@@ -48,12 +48,15 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	@inline @dsp public f32 currentValue { get => f32(self.current); }
 
 	/// Where the value goes. Setting it starts from the current value; what isn't a finite number is ignored.
-	@dsp public f32 targetValue { get => f32(self.target); set {
-		if (Math.isFinite(f64(value))) {
-			self.target = f64(value);
-			self.begin();
+	@dsp public f32 targetValue {
+		get => f32(self.target);
+		set {
+			if (Math.isFinite(f64(value))) {
+				self.target = f64(value);
+				self.begin();
+			}
 		}
-	} }
+	}
 
 	/// Whether the smoother is still moving toward `targetValue`.
 	@inline @dsp public bool isSmoothing { get => self.current != self.target; }

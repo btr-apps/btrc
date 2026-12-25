@@ -79,10 +79,12 @@ public struct Color implements IFormattable {
 	}
 
 	/// How bright the color looks, from 0 for black to 1 for white (WCAG 2.2's relative luminance). Its alpha doesn't count.
-	@noThrow @realtime public f64 luminance { get {
-		TransferFunction curve = TransferFunction.SRGB;
-		return 0.2126 * curve.toLinear(f64(self.r) / 255.0) + 0.7152 * curve.toLinear(f64(self.g) / 255.0) + 0.0722 * curve.toLinear(f64(self.b) / 255.0);
-	} }
+	@noThrow @realtime public f64 luminance {
+		get {
+			TransferFunction curve = TransferFunction.SRGB;
+			return 0.2126 * curve.toLinear(f64(self.r) / 255.0) + 0.7152 * curve.toLinear(f64(self.g) / 255.0) + 0.0722 * curve.toLinear(f64(self.b) / 255.0);
+		}
+	}
 
 	/// The contrast between two colors, from 1 for none to 21 for black and white. WCAG 2.2 asks for 4.5 for text.
 	@noThrow @realtime public f64 contrast(Color other) {

@@ -355,13 +355,15 @@ class DeflateEncoder {
 	private i64 distanceCount { get => Math.max(self.distances.usedLength(), 1); }
 
 	/// How many lengths of the code for lengths a block gives, which leaves out the last ones in their order that are 0.
-	private i64 givenLengths { get {
-		i64 given = CODE_LENGTH_ORDER.length;
-		while (given > 4 && self.lengthCode.lengths[i64(CODE_LENGTH_ORDER[given - 1])] == 0) {
-			given -= 1;
+	private i64 givenLengths {
+		get {
+			i64 given = CODE_LENGTH_ORDER.length;
+			while (given > 4 && self.lengthCode.lengths[i64(CODE_LENGTH_ORDER[given - 1])] == 0) {
+				given -= 1;
+			}
+			return given;
 		}
-		return given;
-	} }
+	}
 
 	private void addRun(u8 symbol, i64 extra) {
 		self.lengthCode.counts[i64(symbol)] += 1;

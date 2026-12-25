@@ -180,8 +180,10 @@ public class BlockingQueue<T> {
 	@send public bool isClosed { get => self.items.lock().value.isClosed; }
 
 	/// How many items wait in the queue.
-	@send @range(min = 0) public i64 length { get {
-		i64 now = self.count.get();
-		return now >= 0 ? now : 0;
-	} }
+	@send @range(min = 0) public i64 length {
+		get {
+			i64 now = self.count.get();
+			return now >= 0 ? now : 0;
+		}
+	}
 }

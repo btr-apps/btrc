@@ -456,40 +456,48 @@ class PlatformTrayPeer {
 		}
 	}
 
-	string nativeTitle { get {
-		NSStatusItem? st = self.item;
-		if (self.isClosed || st == null) {
-			return "";
+	string nativeTitle {
+		get {
+			NSStatusItem? st = self.item;
+			if (self.isClosed || st == null) {
+				return "";
+			}
+			NSView? btn = NSStatusItem_button(st);
+			return btn != null ? appKitText(NSButton_title(btn)) : "";
 		}
-		NSView? btn = NSStatusItem_button(st);
-		return btn != null ? appKitText(NSButton_title(btn)) : "";
-	} }
+	}
 
-	string nativeTooltip { get {
-		NSStatusItem? st = self.item;
-		if (self.isClosed || st == null) {
-			return "";
+	string nativeTooltip {
+		get {
+			NSStatusItem? st = self.item;
+			if (self.isClosed || st == null) {
+				return "";
+			}
+			NSView? btn = NSStatusItem_button(st);
+			return btn != null ? appKitText(NSView_toolTip(btn)) : "";
 		}
-		NSView? btn = NSStatusItem_button(st);
-		return btn != null ? appKitText(NSView_toolTip(btn)) : "";
-	} }
+	}
 
-	bool hasNativeMenu { get {
-		NSStatusItem? st = self.item;
-		if (self.isClosed || st == null) {
-			return false;
+	bool hasNativeMenu {
+		get {
+			NSStatusItem? st = self.item;
+			if (self.isClosed || st == null) {
+				return false;
+			}
+			return NSStatusItem_menu(st) != null;
 		}
-		return NSStatusItem_menu(st) != null;
-	} }
+	}
 
-	bool hasNativeIcon { get {
-		NSStatusItem? st = self.item;
-		if (self.isClosed || st == null) {
-			return false;
+	bool hasNativeIcon {
+		get {
+			NSStatusItem? st = self.item;
+			if (self.isClosed || st == null) {
+				return false;
+			}
+			NSView? btn = NSStatusItem_button(st);
+			return btn != null && NSButton_image(btn) != null;
 		}
-		NSView? btn = NSStatusItem_button(st);
-		return btn != null && NSButton_image(btn) != null;
-	} }
+	}
 
 	void setTitle(string title) {
 		NSStatusItem? st = self.item;

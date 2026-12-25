@@ -179,14 +179,16 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Position of the highest set bit plus 1 (`0` for zero).
-	@range(min = 0) public i64 bitLength { get {
-		if (self.limbs.length == 0) {
-			return 0;
+	@range(min = 0) public i64 bitLength {
+		get {
+			if (self.limbs.length == 0) {
+				return 0;
+			}
+			i64 topIdx = self.limbs.length - 1;
+			i64 bits = topIdx * 32 + (32 - Bits.clz32(self.limbs[topIdx]));
+			return bits >= 0 ? bits : 0;
 		}
-		i64 topIdx = self.limbs.length - 1;
-		i64 bits = topIdx * 32 + (32 - Bits.clz32(self.limbs[topIdx]));
-		return bits >= 0 ? bits : 0;
-	} }
+	}
 
 	/// Returns bit `bitIndex` (`0` or `1`).
 	public u32 getBit(i64 bitIndex) {
@@ -526,10 +528,12 @@ public class MontgomeryContext {
 	}
 
 	/// Number of 64-bit limbs in the modulus and in a residue.
-	@inline @realtime @range(min = 1) public i64 n { get {
-		i64 count = self.limbCount;
-		return count >= 1 ? count : 1;
-	} }
+	@inline @realtime @range(min = 1) public i64 n {
+		get {
+			i64 count = self.limbCount;
+			return count >= 1 ? count : 1;
+		}
+	}
 
 	~MontgomeryContext() {
 		self.modulus.wipe();

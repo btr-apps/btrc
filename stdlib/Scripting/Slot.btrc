@@ -97,24 +97,26 @@ struct Slot {
 	}
 
 	/// The name of the type, as scripts and errors have it.
-	@noThrow string typeName { get {
-		switch (self.kind) {
-			case SlotKind.Bool:
-				return "bool";
-			case SlotKind.Int:
-				return "int";
-			case SlotKind.Float:
-				return "float";
-			case SlotKind.Text:
-				return "string";
-			case SlotKind.List:
-				return "list";
-			case SlotKind.Map:
-				return "map";
-			case SlotKind.Closure, SlotKind.Native:
-				return "function";
-			default:
-				return "null";
+	@noThrow string typeName {
+		get {
+			switch (self.kind) {
+				case SlotKind.Bool:
+					return "bool";
+				case SlotKind.Int:
+					return "int";
+				case SlotKind.Float:
+					return "float";
+				case SlotKind.Text:
+					return "string";
+				case SlotKind.List:
+					return "list";
+				case SlotKind.Map:
+					return "map";
+				case SlotKind.Closure, SlotKind.Native:
+					return "function";
+				default:
+					return "null";
+			}
 		}
-	} }
+	}
 }

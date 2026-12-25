@@ -280,28 +280,32 @@ public struct ExifDocument {
 	public f64? longitude { get => self.position(ExifTag.GPSLongitude, ExifTag.GPSLongitudeRef, "W"); }
 
 	/// Which file rules a camera followed: `R98` for sRGB, `R03` for Adobe RGB, or `null` if it doesn't say.
-	@noThrow public string? interoperabilityIndex { get {
-		ExifEntry? e = self.findIn(ExifDirectory.Interop, EXIF_INTEROP_INDEX);
-		if (e == null) {
-			return null;
-		}
-		switch (e.value) {
-			case ExifValue.ASCII(text):
-				return text;
-			default:
+	@noThrow public string? interoperabilityIndex {
+		get {
+			ExifEntry? e = self.findIn(ExifDirectory.Interop, EXIF_INTEROP_INDEX);
+			if (e == null) {
 				return null;
+			}
+			switch (e.value) {
+				case ExifValue.ASCII(text):
+					return text;
+				default:
+					return null;
+			}
 		}
-	} }
+	}
 
 	/// EXIF Orientation (`1..8`), defaulting to `1`.
-	@noThrow @range(min = 1) public i64 orientation { get {
-		i64? v = self.getInt(ExifTag.Orientation);
-		if (v == null) {
-			return 1;
+	@noThrow @range(min = 1) public i64 orientation {
+		get {
+			i64? v = self.getInt(ExifTag.Orientation);
+			if (v == null) {
+				return 1;
+			}
+			i64 ori = v;
+			return ori >= 1 && ori <= 8 ? ori : 1;
 		}
-		i64 ori = v;
-		return ori >= 1 && ori <= 8 ? ori : 1;
-	} }
+	}
 }
 
 /// Reads the directories of an EXIF block, each of which can name others.

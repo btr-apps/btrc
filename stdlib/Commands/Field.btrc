@@ -69,19 +69,22 @@ public abstract class Field<T> implements IValue<T> {
 	abstract JSONValue toJSON(T value);
 
 	/// The value. Setting it outside a command throws `StateError`.
-	public T value { get {
-		@ui Function<T()>? read = self.read;
-		return read != null ? read() : self.state.value;
-	} set {
-		T next = self.accepted(value);
-		@ui Function<void(T)>? write = self.write;
-		if (write != null) {
-			write(next);
-			return;
+	public T value {
+		get {
+			@ui Function<T()>? read = self.read;
+			return read != null ? read() : self.state.value;
 		}
-		self.keepOld();
-		self.state.value = next;
-	} }
+		set {
+			T next = self.accepted(value);
+			@ui Function<void(T)>? write = self.write;
+			if (write != null) {
+				write(next);
+				return;
+			}
+			self.keepOld();
+			self.state.value = next;
+		}
+	}
 
 	/// The value, without running a binding again when it changes.
 	public T peek() {

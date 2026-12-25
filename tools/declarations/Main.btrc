@@ -19,14 +19,16 @@ class Declarations {
 		self.rows = rows;
 	}
 
-	string text { get {
-		Regex bare = Regex.compile("^[A-Za-z0-9_-]+$");
-		string all = self.comment;
-		for name in self.rows.keys() {
-			all += f"{bare.isMatch(name) ? name : json(name)} = {json(self.rows[name] || "")}\n";
+	string text {
+		get {
+			Regex bare = Regex.compile("^[A-Za-z0-9_-]+$");
+			string all = self.comment;
+			for name in self.rows.keys() {
+				all += f"{bare.isMatch(name) ? name : json(name)} = {json(self.rows[name] || "")}\n";
+			}
+			return all;
 		}
-		return all;
-	} }
+	}
 }
 
 string json(string text) {

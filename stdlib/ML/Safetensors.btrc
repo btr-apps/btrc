@@ -60,22 +60,26 @@ public class SafetensorsFile {
 	@inline @realtime @range(min = 0) public i64 tensorCount { get => self.directory.length; }
 
 	/// A new list of all tensors, in the order of the header.
-	public Vector<SafetensorsEntry> tensors { get {
-		Vector<SafetensorsEntry> tensors = Vector<SafetensorsEntry>(self.length);
-		for (i64 i = 0; i < self.length; i += 1) {
-			tensors.push(SafetensorsEntry(self, i));
+	public Vector<SafetensorsEntry> tensors {
+		get {
+			Vector<SafetensorsEntry> tensors = Vector<SafetensorsEntry>(self.length);
+			for (i64 i = 0; i < self.length; i += 1) {
+				tensors.push(SafetensorsEntry(self, i));
+			}
+			return tensors;
 		}
-		return tensors;
-	} }
+	}
 
 	/// A new map of all keys and texts of `__metadata__`.
-	public Map<string, string> metadata { get {
-		Map<string, string> metadata = Map<string, string>();
-		for (i64 i = 0; i < self.metadataKeys.length; i += 1) {
-			metadata[self.metadataKeys[i]] = self.metadataValues[i];
+	public Map<string, string> metadata {
+		get {
+			Map<string, string> metadata = Map<string, string>();
+			for (i64 i = 0; i < self.metadataKeys.length; i += 1) {
+				metadata[self.metadataKeys[i]] = self.metadataValues[i];
+			}
+			return metadata;
 		}
-		return metadata;
-	} }
+	}
 
 	/// The text of `key` in `__metadata__`, or `null` if it isn't there.
 	public string? metadataValue(string key) {

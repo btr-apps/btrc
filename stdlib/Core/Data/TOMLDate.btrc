@@ -30,13 +30,15 @@ public struct TOMLDate implements IFormattable {
 	}
 
 	/// The moment in UTC, or `null` without an offset.
-	public DateTime? utc { get {
-		i64? offset = self.offsetMinutes;
-		if (offset == null) {
-			return null;
+	public DateTime? utc {
+		get {
+			i64? offset = self.offsetMinutes;
+			if (offset == null) {
+				return null;
+			}
+			return DateTime.fromUnixSeconds(self.local.toUnixSeconds() - offset * 60, self.local.nanosecond);
 		}
-		return DateTime.fromUnixSeconds(self.local.toUnixSeconds() - offset * 60, self.local.nanosecond);
-	} }
+	}
 
 	/// As TOML writes it: `1979-05-27T07:32:00-07:00`, or the date or the time alone.
 	public string toString() {

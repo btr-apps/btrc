@@ -28,26 +28,28 @@ struct Question {
 	}
 
 	/// The engine's name for it.
-	string name { get {
-		switch (self.kind) {
-			case QuestionKind.Text:
-				return "text";
-			case QuestionKind.Close:
-				return "close";
-			case QuestionKind.Files:
-				return "files";
-			case QuestionKind.Errors:
-				return "diagnostics";
-			case QuestionKind.Hover:
-				return "hover";
-			case QuestionKind.Definition:
-				return "definition";
-			case QuestionKind.Completion:
-				return "completions";
-			case QuestionKind.Format:
-				return "syntax";
+	string name {
+		get {
+			switch (self.kind) {
+				case QuestionKind.Text:
+					return "text";
+				case QuestionKind.Close:
+					return "close";
+				case QuestionKind.Files:
+					return "files";
+				case QuestionKind.Errors:
+					return "diagnostics";
+				case QuestionKind.Hover:
+					return "hover";
+				case QuestionKind.Definition:
+					return "definition";
+				case QuestionKind.Completion:
+					return "completions";
+				case QuestionKind.Format:
+					return "syntax";
+			}
 		}
-	} }
+	}
 }
 
 /// A message, and which program sent it: the editor or the engine with that number. A null text is the end of its messages.

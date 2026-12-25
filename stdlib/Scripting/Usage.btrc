@@ -197,10 +197,12 @@ class EngineUsage {
 		self.waitForMore(self.items + count);
 	}
 
-	private bool isCollecting { get {
-		ScriptCollector? collector = self.collector;
-		return collector != null && collector.isUnderWay;
-	} }
+	private bool isCollecting {
+		get {
+			ScriptCollector? collector = self.collector;
+			return collector != null && collector.isUnderWay;
+		}
+	}
 
 	/// Chooses when to collect again, with `used` items in use.
 	private void waitForMore(i64 used) {

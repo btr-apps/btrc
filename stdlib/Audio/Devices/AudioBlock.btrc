@@ -54,10 +54,12 @@ public class AudioBlock {
 	@realtime public i64 stereoRight { get; private set; } = 0;
 
 	/// Frames in this block. Each channel's range has room for `maxFrames`.
-	@inline @realtime @range(min = 0) public i64 frames { get {
-		i64 v = self.count;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 frames {
+		get {
+			i64 v = self.count;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// The number of the first frame, counted from the first frame of the stream.
 	@realtime public i64 firstFrame { get; private set; } = 0;

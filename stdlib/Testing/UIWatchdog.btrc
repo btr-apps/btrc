@@ -448,9 +448,12 @@ public class UIWatchdog implements IUIWatchdog {
 	public const i64 stallThresholdNanos;
 	public const i64 pollIntervalMs;
 	/// Names the function at a stall's address. Without it, stalls have no `symbolName`.
-	public SymbolResolver? symbolResolver { get => self.readings.symbolResolver; set {
-		self.readings.symbolResolver = value;
-	} }
+	public SymbolResolver? symbolResolver {
+		get => self.readings.symbolResolver;
+		set {
+			self.readings.symbolResolver = value;
+		}
+	}
 	private const WatchdogStatus readings;
 	private WatchdogShared shared;
 	private VoidTask? worker = null;

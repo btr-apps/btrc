@@ -107,13 +107,15 @@ public class AppKitWindow {
 	}
 
 	/// Current backing scale factor of this window.
-	public f64 backingScaleFactor { get {
-		NSView? w = self.win;
-		if (self.isClosed || w == null) {
-			throw StateError("AppKitWindow is closed");
+	public f64 backingScaleFactor {
+		get {
+			NSView? w = self.win;
+			if (self.isClosed || w == null) {
+				throw StateError("AppKitWindow is closed");
+			}
+			return NSWindow_backingScaleFactor(w);
 		}
-		return NSWindow_backingScaleFactor(w);
-	} }
+	}
 
 	/// Updates the window title text.
 	public void setTitle(string title) {
@@ -255,21 +257,23 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.AppKit; }
 
 	/// Active backing scale factor (`scaleOverride` when set, else the attached window's scale or `1.0`).
-	public f64 backingScale { get {
-		self.ensureOpen();
-		f64? ov = self.scaleOverride;
-		if (ov != null) {
-			return ov;
-		}
-		AppKitWindow? hw = self.hostWindow;
-		if (hw != null && !hw.isClosed) {
-			f64 ws = hw.backingScaleFactor;
-			if (Math.isFinite(ws) && ws > 0.0) {
-				return ws;
+	public f64 backingScale {
+		get {
+			self.ensureOpen();
+			f64? ov = self.scaleOverride;
+			if (ov != null) {
+				return ov;
 			}
+			AppKitWindow? hw = self.hostWindow;
+			if (hw != null && !hw.isClosed) {
+				f64 ws = hw.backingScaleFactor;
+				if (Math.isFinite(ws) && ws > 0.0) {
+					return ws;
+				}
+			}
+			return 1.0;
 		}
-		return 1.0;
-	} }
+	}
 
 	/// Handles up to `maxEvents` events that have come, and returns how many there were. If there is none, it sleeps up to
 	/// `waitSeconds` until one comes, or until another thread hands a value to the main thread.

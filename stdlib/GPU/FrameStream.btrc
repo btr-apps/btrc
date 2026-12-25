@@ -41,10 +41,12 @@ public class FrameSlot {
 	}
 
 	/// Monotonic frame index assigned when acquired.
-	@inline @realtime @range(min = 0) public i64 frameIndex { get {
-		i64 v = self.frameIdx;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 frameIndex {
+		get {
+			i64 v = self.frameIdx;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Submitted GPU fence value bound to this slot (`0` while available/recording).
 	@realtime public i64 fenceValue { get; private set; } = 0;
@@ -149,43 +151,55 @@ public class FrameStream {
 	@realtime public f64 refreshPeriodNs { get; private set; } = 0.0;
 
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
-	@inline @realtime @range(min = 1) public i32 bufferCount { get {
-		i32 v = self.numBuffers;
-		return v >= 1 ? v : 1;
-	} }
+	@inline @realtime @range(min = 1) public i32 bufferCount {
+		get {
+			i32 v = self.numBuffers;
+			return v >= 1 ? v : 1;
+		}
+	}
 
 	/// Current count of slots recording or submitted without mutating queue state (`@inline @realtime`).
-	@inline @realtime @range(min = 0) public i64 inFlightCount { get {
-		i64 v = self.inFlight;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 inFlightCount {
+		get {
+			i64 v = self.inFlight;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Total frames presented through `present()`.
-	@inline @realtime @range(min = 0) public i64 presentedCount { get {
-		i64 v = self.presented;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 presentedCount {
+		get {
+			i64 v = self.presented;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Total frames dropped because all swapchain slots were busy at `acquireNextFrame()`.
-	@inline @realtime @range(min = 0) public i64 droppedFrameCount { get {
-		i64 v = self.dropped;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 droppedFrameCount {
+		get {
+			i64 v = self.dropped;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Total presented frames that took longer than one refresh period.
-	@inline @realtime @range(min = 0) public i64 missedDeadlineCount { get {
-		i64 v = self.missedDeadlines;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 missedDeadlineCount {
+		get {
+			i64 v = self.missedDeadlines;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// How many timings the stream has. It keeps those of the latest frames.
 	@inline @realtime @range(min = 0) public i64 historyLength { get => self.history.length; }
 
 	/// Duration in nanoseconds of the most recently presented frame (`0` before the first present).
-	@inline @realtime @range(min = 0) public i64 lastFrameDurationNs { get {
-		i64 v = self.lastDurNs;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 lastFrameDurationNs {
+		get {
+			i64 v = self.lastDurNs;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Whether the most recently presented frame took longer than one refresh period.
 	@realtime public bool lastFrameOverBudget { get; private set; } = false;
@@ -201,34 +215,38 @@ public class FrameStream {
 	}
 
 	/// How long a frame took on average, over the timings that the stream has, or 0 without one.
-	@realtime @range(min = 0) public i64 averageFrameNs { get {
-		i64 count = self.history.length;
-		if (count < 1) {
-			return 0;
-		}
-		i64 whole = 0;
-		i64 rest = 0;
-		// Adds quotients and remainders, since the sum of long frames may have more than 64 bits.
-		for (i64 i = 1; i <= count; i += 1) {
-			i64 duration = self.durationBefore(i);
-			whole += duration / count;
-			rest += duration % count;
-			if (rest >= count) {
-				whole += 1;
-				rest -= count;
+	@realtime @range(min = 0) public i64 averageFrameNs {
+		get {
+			i64 count = self.history.length;
+			if (count < 1) {
+				return 0;
 			}
+			i64 whole = 0;
+			i64 rest = 0;
+			// Adds quotients and remainders, since the sum of long frames may have more than 64 bits.
+			for (i64 i = 1; i <= count; i += 1) {
+				i64 duration = self.durationBefore(i);
+				whole += duration / count;
+				rest += duration % count;
+				if (rest >= count) {
+					whole += 1;
+					rest -= count;
+				}
+			}
+			return whole >= 0 ? whole : 0;
 		}
-		return whole >= 0 ? whole : 0;
-	} }
+	}
 
 	/// How long the longest frame took, of the timings that the stream has, or 0 without one.
-	@realtime @range(min = 0) public i64 maxFrameNs { get {
-		i64 most = 0;
-		for (i64 i = 1; i <= self.history.length; i += 1) {
-			most = Math.max(most, self.durationBefore(i));
+	@realtime @range(min = 0) public i64 maxFrameNs {
+		get {
+			i64 most = 0;
+			for (i64 i = 1; i <= self.history.length; i += 1) {
+				most = Math.max(most, self.durationBefore(i));
+			}
+			return most >= 0 ? most : 0;
 		}
-		return most >= 0 ? most : 0;
-	} }
+	}
 
 	/// How long the frame took that was presented as number `back` from the end, from 1 on.
 	@inline @realtime private i64 durationBefore(i64 back) {

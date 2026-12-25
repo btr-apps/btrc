@@ -103,14 +103,16 @@ struct Code {
 	@noThrow bool isJump { get => i32(self.op) >= i32(CodeOp.Jump) && i32(self.op) <= i32(CodeOp.JumpUnlessEqualInt); }
 
 	/// Whether nothing after this instruction belongs to its block.
-	@noThrow bool endsBlock { get {
-		switch (self.op) {
-			case CodeOp.Call, CodeOp.Return, CodeOp.Throw, CodeOp.Fail, CodeOp.Count:
-				return true;
-			default:
-				return self.isJump;
+	@noThrow bool endsBlock {
+		get {
+			switch (self.op) {
+				case CodeOp.Call, CodeOp.Return, CodeOp.Throw, CodeOp.Fail, CodeOp.Count:
+					return true;
+				default:
+					return self.isJump;
+			}
 		}
-	} }
+	}
 }
 
 /// What an instruction stands for. Only errors, limits and the collector read it.

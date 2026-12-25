@@ -134,13 +134,15 @@ class UploadPool extends TransientMemory {
 	}
 
 	/// A worker can finish writing after the pool closes. Take the views before giving it the job.
-	UploadViews views { get {
-		UploadViews? parts = self.mappedParts;
-		if (parts == null) {
-			throw StateError("the UploadPool is closed");
+	UploadViews views {
+		get {
+			UploadViews? parts = self.mappedParts;
+			if (parts == null) {
+				throw StateError("the UploadPool is closed");
+			}
+			return parts;
 		}
-		return parts;
-	} }
+	}
 
 	/// The memory of a part that was taken, for one thread to write until the part is recorded or given back. It stays for as
 	/// long as that thread has the range, also if the pool or the device closes. The CPU reads this memory very slowly on

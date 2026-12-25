@@ -258,11 +258,13 @@ public class Image {
 
 	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or
 	/// something around it is, or its color profile can't be used. The picture can still be whole: `completeRows` says that.
-	public string? problem { get {
-		string? found = self.fileProblem;
-		ColorProfile? profile = self.profile;
-		return found != null || profile == null ? found : (profile.problem || profile.tableProblem);
-	} }
+	public string? problem {
+		get {
+			string? found = self.fileProblem;
+			ColorProfile? profile = self.profile;
+			return found != null || profile == null ? found : (profile.problem || profile.tableProblem);
+		}
+	}
 
 	/// How many rows, from the top, are whole: they have all that the file should have for them, and if the format has checksums
 	/// for their data, all of those were there and are right. These are all rows unless there is a `problem`.
@@ -315,12 +317,14 @@ public class Image {
 	@inline @noThrow @realtime @send public i64 strideBytes { get => self.width * self.format.bytesPerPixel; }
 
 	/// The channels of an image of 32-bit floats, without a copy.
-	public MemoryRange<f32> floats { get {
-		if (self.format.bitDepth != 32) {
-			throw StateError(f"an image in {self.format.name} has no 32-bit floats");
+	public MemoryRange<f32> floats {
+		get {
+			if (self.format.bitDepth != 32) {
+				throw StateError(f"an image in {self.format.name} has no 32-bit floats");
+			}
+			return self.bytes.reinterpret<f32>();
 		}
-		return self.bytes.reinterpret<f32>();
-	} }
+	}
 
 	/// Where the pixel `(x, y)` starts in `bytes`.
 	@inline @send private i64 placeOf(i64 x, i64 y) {

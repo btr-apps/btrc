@@ -69,10 +69,12 @@ public class BLAKE2s implements IDigest {
 	}
 
 	/// Configured digest output length in bytes (`1..32`).
-	@inline @realtime @range(min = 1) public i64 digestSize { get {
-		i64 len = self.outLen;
-		return len >= 1 ? len : 1;
-	} }
+	@inline @realtime @range(min = 1) public i64 digestSize {
+		get {
+			i64 len = self.outLen;
+			return len >= 1 ? len : 1;
+		}
+	}
 
 	/// BLAKE2s compression block length in bytes (`64`).
 	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }

@@ -73,10 +73,12 @@ struct WorkDeque {
 	}
 
 	/// Whether there seems to be nothing to take. Any thread can ask.
-	@inline @noThrow @realtime @send bool isEmpty { get {
-		i64 top = self.ends.get(TOP, MemoryOrder.SequentiallyConsistent);
-		return top >= self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent);
-	} }
+	@inline @noThrow @realtime @send bool isEmpty {
+		get {
+			i64 top = self.ends.get(TOP, MemoryOrder.SequentiallyConsistent);
+			return top >= self.ends.get(BOTTOM, MemoryOrder.SequentiallyConsistent);
+		}
+	}
 
 	/// Puts a piece in, for the owner. Returns false if there is no room.
 	@noThrow @realtime @send bool push(WorkPiece piece) {

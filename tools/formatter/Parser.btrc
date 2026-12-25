@@ -118,10 +118,12 @@ class Parser {
 	private TokenKind kind { get => self.tokens[self.position].kind; }
 
 	/// The next token's number if it is one that a pattern asks for, without what is taken of it.
-	private i64 word { get {
-		i64 word = self.tokens[self.position].word;
-		return self.taken == 0 ? word : self.words.tail(word, self.taken);
-	} }
+	private i64 word {
+		get {
+			i64 word = self.tokens[self.position].word;
+			return self.taken == 0 ? word : self.words.tail(word, self.taken);
+		}
+	}
 
 	private Place here { get => Place(self.position, self.taken, self.nodes.length, self.children.length, self.pending.length); }
 

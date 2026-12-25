@@ -111,50 +111,54 @@ public struct ColorSpace implements IFormattable {
 
 	/// The space that a file of 8-bit values stores colors of this one in. Linear light gets sRGB's curve, since 8 bits have too
 	/// few dark steps for it. XYZ and Oklab go into Display P3, which every reader shows.
-	@noThrow ColorSpace stored { get {
-		if (self.isOklab || self.gamut == Gamut.XYZ) {
-			return ColorSpace.DisplayP3;
+	@noThrow ColorSpace stored {
+		get {
+			if (self.isOklab || self.gamut == Gamut.XYZ) {
+				return ColorSpace.DisplayP3;
+			}
+			return self.transfer.isLinear ? ColorSpace(self.gamut, TransferFunction.SRGB) : self;
 		}
-		return self.transfer.isLinear ? ColorSpace(self.gamut, TransferFunction.SRGB) : self;
-	} }
+	}
 
 	/// What the space is called, or `another color space` for one that isn't among the constants here.
-	public string name { get {
-		if (self == ColorSpace.SRGB) {
-			return "sRGB";
+	public string name {
+		get {
+			if (self == ColorSpace.SRGB) {
+				return "sRGB";
+			}
+			if (self == ColorSpace.LinearSRGB) {
+				return "Linear sRGB";
+			}
+			if (self == ColorSpace.DisplayP3) {
+				return "Display P3";
+			}
+			if (self == ColorSpace.LinearDisplayP3) {
+				return "Linear Display P3";
+			}
+			if (self == ColorSpace.Rec2020) {
+				return "Rec. 2020";
+			}
+			if (self == ColorSpace.Rec2020PQ) {
+				return "Rec. 2020 PQ";
+			}
+			if (self == ColorSpace.Rec2020HLG) {
+				return "Rec. 2020 HLG";
+			}
+			if (self == ColorSpace.AdobeRGB) {
+				return "Adobe RGB (1998)";
+			}
+			if (self == ColorSpace.ProPhotoRGB) {
+				return "ProPhoto RGB";
+			}
+			if (self == ColorSpace.XYZ_D65) {
+				return "CIE XYZ (D65)";
+			}
+			if (self == ColorSpace.Oklab) {
+				return "Oklab";
+			}
+			return "another color space";
 		}
-		if (self == ColorSpace.LinearSRGB) {
-			return "Linear sRGB";
-		}
-		if (self == ColorSpace.DisplayP3) {
-			return "Display P3";
-		}
-		if (self == ColorSpace.LinearDisplayP3) {
-			return "Linear Display P3";
-		}
-		if (self == ColorSpace.Rec2020) {
-			return "Rec. 2020";
-		}
-		if (self == ColorSpace.Rec2020PQ) {
-			return "Rec. 2020 PQ";
-		}
-		if (self == ColorSpace.Rec2020HLG) {
-			return "Rec. 2020 HLG";
-		}
-		if (self == ColorSpace.AdobeRGB) {
-			return "Adobe RGB (1998)";
-		}
-		if (self == ColorSpace.ProPhotoRGB) {
-			return "ProPhoto RGB";
-		}
-		if (self == ColorSpace.XYZ_D65) {
-			return "CIE XYZ (D65)";
-		}
-		if (self == ColorSpace.Oklab) {
-			return "Oklab";
-		}
-		return "another color space";
-	} }
+	}
 
 	public string toString() {
 		return self.name;

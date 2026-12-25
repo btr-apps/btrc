@@ -204,10 +204,12 @@ struct Field25519 {
 	}
 
 	/// Whether this is zero modulo `2^255 - 19`; only the answer is public.
-	@realtime bool isZero { get {
-		u64[FIELD25519_LIMBS] h = self.canonical().limbs;
-		return (h[0] | h[1] | h[2] | h[3] | h[4]) == 0;
-	} }
+	@realtime bool isZero {
+		get {
+			u64[FIELD25519_LIMBS] h = self.canonical().limbs;
+			return (h[0] | h[1] | h[2] | h[3] | h[4]) == 0;
+		}
+	}
 
 	/// `a^(2^250 - 1)` and `a^11`, from which both powers below come. An `eN` is `a^(2^N - 1)`.
 	@realtime private (Field25519, Field25519) longPowers() {

@@ -59,10 +59,12 @@ public struct GGUFNumbers {
 	public const MemoryRange<u8> bytes;
 
 	/// How many bytes one takes.
-	@inline @realtime @range(min = 1) private i64 width { get {
-		i64 width = ggufValueTypeBytes(self.type);
-		return width < 1 ? 1 : width;
-	} }
+	@inline @realtime @range(min = 1) private i64 width {
+		get {
+			i64 width = ggufValueTypeBytes(self.type);
+			return width < 1 ? 1 : width;
+		}
+	}
 
 	/// How many numbers there are.
 	@inline @realtime public i64 length { get => self.bytes.length / self.width; }
@@ -178,28 +180,34 @@ public class GGUFFile {
 	@inline @realtime public u64 metadataKvCount { get => u64(self.valueStarts.length); }
 
 	/// Tensor data alignment in bytes.
-	@inline @realtime @range(min = 1) public i64 alignment { get {
-		i64 bytes = self.alignBytes;
-		return bytes >= 1 ? bytes : 1;
-	} }
+	@inline @realtime @range(min = 1) public i64 alignment {
+		get {
+			i64 bytes = self.alignBytes;
+			return bytes >= 1 ? bytes : 1;
+		}
+	}
 
 	/// A new list of all tensors, in the order of the header.
-	public Vector<GGUFTensorInfo> tensors { get {
-		Vector<GGUFTensorInfo> tensors = Vector<GGUFTensorInfo>(self.length);
-		for (i64 i = 0; i < self.length; i += 1) {
-			tensors.push(GGUFTensorInfo(self, i));
+	public Vector<GGUFTensorInfo> tensors {
+		get {
+			Vector<GGUFTensorInfo> tensors = Vector<GGUFTensorInfo>(self.length);
+			for (i64 i = 0; i < self.length; i += 1) {
+				tensors.push(GGUFTensorInfo(self, i));
+			}
+			return tensors;
 		}
-		return tensors;
-	} }
+	}
 
 	/// A new map of all metadata.
-	public Map<string, GGUFValue> metadata { get {
-		Map<string, GGUFValue> metadata = Map<string, GGUFValue>();
-		for (i64 i = 0; i < self.keys.length; i += 1) {
-			metadata[self.keys[i]] = self.valueAt(i);
+	public Map<string, GGUFValue> metadata {
+		get {
+			Map<string, GGUFValue> metadata = Map<string, GGUFValue>();
+			for (i64 i = 0; i < self.keys.length; i += 1) {
+				metadata[self.keys[i]] = self.valueAt(i);
+			}
+			return metadata;
 		}
-		return metadata;
-	} }
+	}
 
 	/// The metadata value of `key`, or `null` if the file has none. This makes it, so keep it if it's needed again.
 	public GGUFValue? metadataValue(string key) {

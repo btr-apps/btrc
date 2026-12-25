@@ -183,13 +183,15 @@ public struct BluetoothUUID implements IFormattable, IHashable {
 	}
 
 	/// Human-readable GATT service name if listed in `BluetoothTables`, or empty string.
-	@noThrow public string knownServiceName { get {
-		try {
-			return bleGATTServiceNameFromUUID128(self.toString());
-		} catch (IError ignored) {
-			return "";
+	@noThrow public string knownServiceName {
+		get {
+			try {
+				return bleGATTServiceNameFromUUID128(self.toString());
+			} catch (IError ignored) {
+				return "";
+			}
 		}
-	} }
+	}
 }
 
 /// GATT characteristic model with permission checks and cached value storage.

@@ -348,21 +348,23 @@ public class GPUMemoryAllocator {
 	}
 
 	/// What all memory holds.
-	public GPUMemoryUse total { get {
-		GPUMemoryUse sum = GPUMemoryUse();
-		for (i64 k = 0; k < self.uses.length; k += 1) {
-			GPUMemoryUse use = self.useOf(i32(k));
-			sum.resources += use.resources;
-			sum.usedBytes += use.usedBytes;
-			sum.reservedBytes += use.reservedBytes;
-			sum.blocks += use.blocks;
-			sum.aloneBlocks += use.aloneBlocks;
-			sum.aloneBytes += use.aloneBytes;
-			sum.freePieces += use.freePieces;
-			sum.largestFreeBytes = Math.max(sum.largestFreeBytes, use.largestFreeBytes);
+	public GPUMemoryUse total {
+		get {
+			GPUMemoryUse sum = GPUMemoryUse();
+			for (i64 k = 0; k < self.uses.length; k += 1) {
+				GPUMemoryUse use = self.useOf(i32(k));
+				sum.resources += use.resources;
+				sum.usedBytes += use.usedBytes;
+				sum.reservedBytes += use.reservedBytes;
+				sum.blocks += use.blocks;
+				sum.aloneBlocks += use.aloneBlocks;
+				sum.aloneBytes += use.aloneBytes;
+				sum.freePieces += use.freePieces;
+				sum.largestFreeBytes = Math.max(sum.largestFreeBytes, use.largestFreeBytes);
+			}
+			return sum;
 		}
-		return sum;
-	} }
+	}
 
 	/// Whether one more piece of memory can be taken from the device, if need be after giving back the empty blocks.
 	private bool hasBlockLeft() {

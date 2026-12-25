@@ -234,14 +234,16 @@ class QARun {
 	}
 
 	/// Whether no violation fails the gate.
-	public bool passed { get {
-		for v in self.violations {
-			if (v.failsGate) {
-				return false;
+	public bool passed {
+		get {
+			for v in self.violations {
+				if (v.failsGate) {
+					return false;
+				}
 			}
+			return true;
 		}
-		return true;
-	} }
+	}
 }
 
 /// Deterministic finite-state graph QA harness covering 100% of reachable states/edges, journeys, monkey walks, and optional live-Hz budgets.

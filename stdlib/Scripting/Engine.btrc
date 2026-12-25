@@ -31,17 +31,21 @@ public class ScriptEngine {
 	@inline public ScriptCanceller canceller { get => self.machine.usage.own.canceller; }
 
 	/// How many instructions of the bytecode the last `run`, `eval` or `call` has done, and as much work of builtins.
-	@inline @realtime @range(min = 0) public i64 instructionsUsed { get {
-		i64 count = self.machine.usage.own.instructions;
-		return count >= 0 ? count : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 instructionsUsed {
+		get {
+			i64 count = self.machine.usage.own.instructions;
+			return count >= 0 ? count : 0;
+		}
+	}
 
 	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the next
 	/// collection will free.
-	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get {
-		i64 count = self.machine.usage.items;
-		return count >= 0 ? count : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 memoryItemsUsed {
+		get {
+			i64 count = self.machine.usage.items;
+			return count >= 0 ? count : 0;
+		}
+	}
 
 	/// Registers a function of the host that scripts may call as `name` if the policy grants `permission`, which is `name`
 	/// itself unless given. The function may call the engine again: such a call shares the limits of the script around it.

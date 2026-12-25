@@ -117,10 +117,12 @@ public class Bindings {
 	}
 
 	/// Whether `runChanged` has something to run. If not, a window needs no frame for its bindings.
-	public bool hasChanged { get {
-		self.markReaders();
-		return !self.marked.isEmpty;
-	} }
+	public bool hasChanged {
+		get {
+			self.markReaders();
+			return !self.marked.isEmpty;
+		}
+	}
 
 	/// Runs every function that read a state which has changed since, and returns how many there were. What they change
 	/// themselves waits for the next call. An error stops only the function that it's in: the first one is thrown at the end.

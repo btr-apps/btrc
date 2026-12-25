@@ -153,21 +153,23 @@ public class ChannelHandshake {
 	}
 
 	/// The length of the peer's next message, or 0 if none is due.
-	public i64 nextLength { get {
-		if (self.failed) {
-			return 0;
-		}
-		switch (self.step) {
-			case 0:
-				return self.isInitiator ? 0 : CHANNEL_NAME_BYTES + CHANNEL_KEY_BYTES;
-			case 1:
-				return self.isInitiator ? CHANNEL_KEY_BYTES : CHANNEL_KEY_BYTES + CHANNEL_SEALED_PROOF_BYTES;
-			case 2:
-				return self.isInitiator ? CHANNEL_SEALED_PROOF_BYTES : 0;
-			default:
+	public i64 nextLength {
+		get {
+			if (self.failed) {
 				return 0;
+			}
+			switch (self.step) {
+				case 0:
+					return self.isInitiator ? 0 : CHANNEL_NAME_BYTES + CHANNEL_KEY_BYTES;
+				case 1:
+					return self.isInitiator ? CHANNEL_KEY_BYTES : CHANNEL_KEY_BYTES + CHANNEL_SEALED_PROOF_BYTES;
+				case 2:
+					return self.isInitiator ? CHANNEL_SEALED_PROOF_BYTES : 0;
+				default:
+					return 0;
+			}
 		}
-	} }
+	}
 
 	/// Whether both sides have proven who they are, after which `finish` gives the channel.
 	public bool isDone { get => !self.failed && self.remote != null; }
