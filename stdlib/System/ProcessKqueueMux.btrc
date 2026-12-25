@@ -1,7 +1,7 @@
 //! macOS, iOS and iPadOS: the pipes of a child, and one wait for all of them and for its end.
 
 import Library.Core.Time.Duration;
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.ProcessRun;
 import Library.System.RawAppleFcntl;
@@ -82,16 +82,18 @@ class ProcessMux {
 		}
 	}
 
-	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.
-	ProcessEvent waitOne(i64 nanos) {
+	/// Waits up to `nanos`, or without end if that's `null`, for one of them to need attention.
+	ProcessEvent waitOne(i64? nanos) {
 		if (self.hasChildEnded) {
 			self.hasChildEnded = false;
 			return ProcessEvent.ChildEnded;
 		}
-		self.time.setSec(nanos / NANOS_PER_SECOND);
-		self.time.setNsec(nanos % NANOS_PER_SECOND);
+		if (nanos != null) {
+			self.time.setSec(nanos / NANOS_PER_SECOND);
+			self.time.setNsec(nanos % NANOS_PER_SECOND);
+		}
 		try {
-			if (kevent(self.queue.raw(), null, 0, self.event, 1, nanos < 0 ? null : self.time) == 0) {
+			if (kevent(self.queue.raw(), null, 0, self.event, 1, nanos == null ? null : self.time) == 0) {
 				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {

@@ -1,12 +1,11 @@
 //! TLS: RFC 8446 TLS 1.3 stream (`@closes` `TLSStream`), TCP/host dialers, and client handshake.
 
 import Library.Core.Bytes.ByteStream;
-import Library.Crypto.X509;
-import Library.Net.Socket;
+import Library.Crypto.X509Certificate;
+import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSHandshake;
-import Library.Net.TLSKeySchedule;
 import Library.Net.TLSRecord;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
@@ -105,9 +104,6 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Encrypts and writes all bytes in `data`.
-	///
-	/// Records are sealed in place, but sending one allocates a view of it if its length isn't that of the record before, and another each
-	/// time the system takes only a part of it. So 40,000 bytes, written again and again, need two views each time.
 	public override void writeAll(MemoryRange<u8> data) {
 		self.engine.writeAll(data);
 	}
@@ -117,8 +113,7 @@ public class TLSStream extends ByteStream implements ITransport {
 		return self.engine.writeDeadline();
 	}
 
-	/// Encrypts and writes all bytes in `data` before `deadlineNs`. If that fails, by a time-out or otherwise, so does every later write. It
-	/// allocates as `writeAll` does.
+	/// Encrypts and writes all bytes in `data` before `deadlineNs`. If that fails, by a time-out or otherwise, so does every later write.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.engine.writeAllBefore(data, deadlineNs);
 	}

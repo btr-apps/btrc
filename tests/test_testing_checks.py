@@ -14,14 +14,15 @@ import time
 import unittest
 from pathlib import Path
 
-from test_testing_tools import UI, WINDOW, Player, Programs
+from test_testing_journeys import Player
+from test_testing_tools import UI, WINDOW, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
-import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.UIDriver;
 import Library.UI.Inspection;
 
-Handle<View> node(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
 	session.tree.setPreferredSize(made, width, height);
 	session.host.appendChild(parent, made);
@@ -29,8 +30,8 @@ Handle<View> node(UiSession session, Handle<View> parent, ControlKind kind, stri
 }
 
 /// Runs `work` with a session of its own, whose window is `root`.
-void opened(Function<void(UiSession, Handle<View>)> work) {
-	UiSession session = UiSession.headless(640, 400, 120.0);
+void opened(Function<void(UISession, Handle<View>)> work) {
+	UISession session = UISession.headless(640, 400, 120.0);
 	try {
 		work(session, window(session, 640.0, 400.0));
 	} finally {
@@ -50,7 +51,7 @@ import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.UI.View.View;
 
-void ask(UiDriver driver, string method, Map<string, JSONValue> params) {
+void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
 	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
 	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(driver.answer(JSON.stringify(request)) || "{}")) || Map<string, JSONValue>();
@@ -67,11 +68,11 @@ void main() {
 	TestDir folder = TestDir.create();
 	try {
 		string socket = Path.join(folder.root, "s.sock");
-		opened((UiSession session, Handle<View> root) => {
+		opened((UISession session, Handle<View> root) => {
 			session.tree.setText(node(session, root, ControlKind.Label, "label", 80.0, 20.0), "Hello");
 			button(session, root, "plain");
 			session.sync();
-			UiDriver driver = UiDriver.bind(socket, session);
+			UIDriver driver = UIDriver.bind(socket, session);
 			try {
 				JSONValue out = JSONValue.Int(-50);
 				JSONValue x = JSONValue.Int(600);
@@ -100,8 +101,8 @@ void main() {
 				session.host.setFocus(second);
 				ask(driver, "textInput", {"text": JSONValue.Text("the one with the focus")});
 				Console.print(f"{session.tree.textOf(root)}|{session.tree.textOf(first)}|{session.tree.textOf(second)}");
-				Console.print(session.dispatchEvent(UiSyntheticEvent.Blur(first)));
-				Console.print(session.dispatchEvent(UiSyntheticEvent.Blur(second)));
+				Console.print(session.dispatchEvent(UISyntheticEvent.Blur(first)));
+				Console.print(session.dispatchEvent(UISyntheticEvent.Blur(second)));
 				Handle<View> slider = node(session, root, ControlKind.Slider, "slider", 200.0, 30.0);
 				session.sync();
 				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
@@ -133,29 +134,29 @@ void main() {
 
     def test_a_click_ends_where_it_began(self):
         self.assertEqual(self.lines(NODES + """
-void press(UiSession session, Vector<Handle<View>> path) {
+void press(UISession session, Vector<Handle<View>> path) {
 	Vector<string> taken = Vector<string>();
 	for (i64 i = 0; i < path.length; i += 1) {
-		UiInspectNode? seen = session.inspectNode(path[i]);
+		UIInspectNode? seen = session.inspectNode(path[i]);
 		if (seen == null) {
 			return;
 		}
 		f64 x = seen.frame.x + 3.0;
 		f64 y = seen.frame.y + 3.0;
 		if (i == 0) {
-			taken.push(f"{session.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, 1000000000))}");
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, 1000000000))}");
 		}
-		taken.push(f"{session.dispatchEvent(UiSyntheticEvent.PointerMove(x, y, 1000000001 + i))}");
+		taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerMove(x, y, 1000000001 + i))}");
 		if (i == path.length - 1) {
 			Console.print("released");
-			taken.push(f"{session.dispatchEvent(UiSyntheticEvent.PointerUp(x, y, 2000000000))}");
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, 2000000000))}");
 		}
 	}
 	Console.print(string.join(taken, " "));
 }
 
 void main() {
-	opened((UiSession session, Handle<View> root) => {
+	opened((UISession session, Handle<View> root) => {
 		ControlHost host = session.host;
 		Handle<View> play = button(session, root, "play");
 		Handle<View> plain = button(session, root, "plain");
@@ -177,14 +178,14 @@ void main() {
 		Console.print("keys");
 		for chord in ["Space", "Return", "Enter", "Shift+Space"] {
 			host.setFocus(play);
-			Console.print(session.dispatchEvent(UiSyntheticEvent.KeyPress(chord)));
+			Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress(chord)));
 		}
 		host.setFocus(loop);
-		Console.print(session.dispatchEvent(UiSyntheticEvent.KeyPress("Space")));
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
 		host.setFocus(plain);
-		Console.print(session.dispatchEvent(UiSyntheticEvent.KeyPress("Space")));
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
 		host.setFocus(Handle());
-		Console.print(session.dispatchEvent(UiSyntheticEvent.KeyPress("Space")));
+		Console.print(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
 	});
 }
 """, UI), ["released", "play", "true true true", "released", "true true true false", "released", "play",
@@ -195,47 +196,47 @@ void main() {
     def test_a_press_ends_with_its_node(self):
         self.assertEqual(self.lines(NODES + """
 /// Presses a button, lets `between` happen, and shows whether the app takes a move and the release that follow.
-void during(string what, Function<void(UiSession, Handle<View>)> between) {
-	opened((UiSession session, Handle<View> root) => {
+void during(string what, Function<void(UISession, Handle<View>)> between) {
+	opened((UISession session, Handle<View> root) => {
 		Handle<View> cell = node(session, root, ControlKind.Grid, "cell", 640.0, 400.0);
 		Handle<View> play = node(session, cell, ControlKind.Button, "play", 200.0, 100.0);
 		session.tree.setGridPlacement(play, 0, 0);
 		session.host.onClick(play, (Handle<View> clicked) => { Console.print("click"); });
 		session.sync();
-		bool down = session.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 1000));
+		bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000));
 		between(session, play);
 		session.sync();
-		bool moved = session.dispatchEvent(UiSyntheticEvent.PointerMove(21.0, 20.0, 2000));
-		bool up = session.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 3000));
+		bool moved = session.dispatchEvent(UISyntheticEvent.PointerMove(21.0, 20.0, 2000));
+		bool up = session.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 3000));
 		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
 	});
 }
 
 void main() {
-	during("nothing", (UiSession session, Handle<View> play) => {});
-	during("removed", (UiSession session, Handle<View> play) => { session.host.destroySubtree(play); });
-	during("disabled", (UiSession session, Handle<View> play) => { session.tree.setEnabled(play, false); });
-	during("hidden", (UiSession session, Handle<View> play) => { session.tree.setVisible(play, false); });
-	during("disabled for a while", (UiSession session, Handle<View> play) => {
+	during("nothing", (UISession session, Handle<View> play) => {});
+	during("removed", (UISession session, Handle<View> play) => { session.host.destroySubtree(play); });
+	during("disabled", (UISession session, Handle<View> play) => { session.tree.setEnabled(play, false); });
+	during("hidden", (UISession session, Handle<View> play) => { session.tree.setVisible(play, false); });
+	during("disabled for a while", (UISession session, Handle<View> play) => {
 		session.tree.setEnabled(play, false);
 		session.sync();
 		session.tree.setEnabled(play, true);
 	});
-	during("covered", (UiSession session, Handle<View> play) => {
+	during("covered", (UISession session, Handle<View> play) => {
 		Handle<View> cover = node(session, session.tree.parentOf(play), ControlKind.Popover, "cover", 640.0, 400.0);
 		session.tree.setGridPlacement(cover, 0, 0);
 		session.tree.setZIndex(cover, 9);
 		session.sync();
 		Console.print(session.host.hitTest(20.0, 20.0) == cover);
 	});
-	opened((UiSession session, Handle<View> root) => { // a click that removes its own node, also as the first of two
+	opened((UISession session, Handle<View> root) => { // a click that removes its own node, also as the first of two
 		Handle<View> close = button(session, root, "close");
 		session.host.onClick(close, (Handle<View> clicked) => { Console.print("closed"); session.host.destroySubtree(clicked); });
 		session.host.onDoubleClick(close, (Handle<View> clicked) => { Console.print("twice"); });
 		session.sync();
 		for (i64 time = 1000; time < 3000; time += 1000) {
-			bool down = session.dispatchEvent(UiSyntheticEvent.PointerDown(5.0, 5.0, time));
-			Console.print(f"{down} {session.dispatchEvent(UiSyntheticEvent.PointerUp(5.0, 5.0, time + 1))}");
+			bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(5.0, 5.0, time));
+			Console.print(f"{down} {session.dispatchEvent(UISyntheticEvent.PointerUp(5.0, 5.0, time + 1))}");
 		}
 	});
 }
@@ -249,7 +250,7 @@ import Library.Core.Collections.Handle;
 import Library.UI.View.View;
 
 void main() {
-	opened((UiSession session, Handle<View> root) => {
+	opened((UISession session, Handle<View> root) => {
 		Handle<View> mute = button(session, root, "mute");
 		Handle<View> name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
 		session.host.onClick(mute, (Handle<View> clicked) => { Console.print("mute"); });
@@ -261,7 +262,7 @@ void main() {
 			Vector<Handle<View>> places = [Handle(), mute, name];
 			for place in places {
 				session.host.setFocus(place);
-				Console.print(f"{chord} {session.dispatchEvent(UiSyntheticEvent.KeyPress(chord))}");
+				Console.print(f"{chord} {session.dispatchEvent(UISyntheticEvent.KeyPress(chord))}");
 			}
 		}
 	});
@@ -274,18 +275,18 @@ void main() {
 void main() {
 	i64 passed = 0;
 	for (u64 seed = 0; seed < 20; seed += 1) {
-		opened((UiSession session, Handle<View> root) => {
+		opened((UISession session, Handle<View> root) => {
 			session.sync();
-			passed += UiMonkey.runSeededMonkey(session, seed, 10, UiTelemetry(120.0)).passed ? 1 : 0;
+			passed += UIMonkey.runSeededMonkey(session, seed, 10, UITelemetry(120.0)).passed ? 1 : 0;
 		});
 	}
 	Console.print(passed);
-	opened((UiSession session, Handle<View> root) => {
+	opened((UISession session, Handle<View> root) => {
 		node(session, root, ControlKind.Switch, "loop", 600.0, 380.0);
 		session.sync();
 		Vector<i64> lengths = [0, 40];
 		for steps in lengths {
-			MonkeyRunReport ran = UiMonkey.runSeededMonkey(session, 3, steps, UiTelemetry(120.0));
+			MonkeyRunReport ran = UIMonkey.runSeededMonkey(session, 3, steps, UITelemetry(120.0));
 			Console.print(f"{ran.passed} {ran.dispatchedCount > 0} {ran.violations.isEmpty ? "" : ran.violations[0].message}");
 		}
 	});
@@ -306,8 +307,8 @@ void busy() {
 	while ((Measure.nanos() || 0) - start < 360000000) {}
 }
 
-QaSuite suite(QaBudget budget, bool slow) {
-	return QaSuite("App", "here", () => {}, () => "here", budget).addEdge("here", "stay", "here", () => {
+QASuite suite(QABudget budget, bool slow) {
+	return QASuite("App", "here", () => {}, () => "here", budget).addEdge("here", "stay", "here", () => {
 		if (slow) {
 			busy();
 		}
@@ -315,10 +316,10 @@ QaSuite suite(QaBudget budget, bool slow) {
 }
 
 void main() {
-	QaBudget budget = QaBudget(10.0, null, 0, 0);
+	QABudget budget = QABudget(10.0, null, 0, 0);
 	Vector<string> cases = ["fast", "slow suite", "slow click"];
 	for what in cases {
-		opened((UiSession session, Handle<View> root) => {
+		opened((UISession session, Handle<View> root) => {
 			Handle<View> play = node(session, root, ControlKind.Button, "play", 600.0, 380.0);
 			session.tree.setTitle(play, "Play");
 			session.host.onClick(play, (Handle<View> clicked) => {
@@ -327,8 +328,8 @@ void main() {
 				}
 			});
 			session.sync();
-			QaSuite? steps = what == "slow click" ? null : suite(budget, what == "slow suite");
-			AutoQaReport report = AutoQaHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
+			QASuite? steps = what == "slow click" ? null : suite(budget, what == "slow suite");
+			AutoQAReport report = AutoQAHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 12, null, budget, steps);
 			Console.print(f"{what}: {report.passed} {codes(report.violations)} {report.telemetryStats.sampleCount}");
 			Console.print(report.toJSON().contains("\\"watchdog_stalls\\": \\"not measured\\""));
 		});
@@ -342,18 +343,18 @@ void main() {
 import Library.Image.Color;
 import Library.Testing.Goals;
 import Library.Core.Collections.Handle;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 /// An app whose picture is one color, except for its last pixel when it isn't blank.
-class Picture implements IUiDriverTarget {
+class Picture implements IUIDriverTarget {
 	bool blank;
 	public Picture(bool blank) { self.blank = blank; }
-	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
-	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Vector<UIInspectNode> inspectTree() { return Vector<UIInspectNode>(); }
+	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
 	public Handle<View> pressedNode { get => Handle(); }
-	public bool dispatchEvent(UiSyntheticEvent ev) { return false; }
+	public bool dispatchEvent(UISyntheticEvent ev) { return false; }
 	private Commands none = Commands();
 	public Commands commands { get => self.none; }
 	public void captureFrame(FrameBuffer into) {
@@ -367,12 +368,12 @@ class Picture implements IUiDriverTarget {
 	public ThemeMode themeMode { get => ThemeMode.Dark; }
 }
 
-void show(QaCoverageReport report) {
+void show(QACoverageReport report) {
 	Console.print(f"{report.passed} {codes(report.violations)} {report.executedSteps} {report.toJSON().contains("\\"edge_coverage_pct\\": \\"not measured\\"")}");
 }
 
 void main() {
-	QaSuite alone = QaSuite("App", "here", () => {}, () => "here");
+	QASuite alone = QASuite("App", "here", () => {}, () => "here");
 	show(alone.verifyFullCoverage());
 	show(alone.runMonkey(1, 50));
 	alone.addEdge("here", "stay", "here", () => {});
@@ -382,22 +383,22 @@ void main() {
 	Console.print(f"{none.allPassed} {none.progressPercent}");
 	Vector<bool> each = [true, false];
 	for blank in each {
-		Console.print(codes(UiMonkey.benchmarkPlayback(Picture(blank), 1, UiTelemetry(120.0)).violations).contains("empty_framebuffer"));
+		Console.print(codes(UIMonkey.benchmarkPlayback(Picture(blank), 1, UITelemetry(120.0)).violations).contains("empty_framebuffer"));
 	}
 }
 """, UI), ["false nothing_to_cover 0 true", "false walk_did_nothing 0 true", "false walk_did_nothing 0 false",
            "true passes 50 false", "false 0", "true", "false"])
 
     def test_a_walk_can_be_repeated_from_its_trace(self):
-        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+        self.assertEqual(self.lines("""import Library.Testing.QASuite;
 
 void main() {
 	i64 at = 0;
-	QaSuite suite = QaSuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
+	QASuite suite = QASuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
 		.addEdge("a", "go", "b", () => { at = 1; })
 		.addEdge("b", "back", "a", () => { at = 0; })
 		.addEdge("b", "end", "c", () => { at = 2; });
-	QaCoverageReport walked = suite.runMonkey(3, 12);
+	QACoverageReport walked = suite.runMonkey(3, 12);
 	string last = "nowhere";
 	for action in walked.trace {
 		if (action == "<reset>") {
@@ -417,15 +418,15 @@ void main() {
 """)[-1:], ["12 true true"])
 
     def test_a_stall_says_when_nobody_gave_its_address(self):
-        self.assertEqual(self.lines("""import Library.Testing.QaTables;
-import Library.Testing.UiWatchdog;
+        self.assertEqual(self.lines("""import Library.Testing.QATables;
+import Library.Testing.UIWatchdog;
 
 void main() {
 	Vector<u64> addresses = [0, 4096];
 	for address in addresses {
-		UiWatchdog dog = UiWatchdog(20, 5);
+		UIWatchdog dog = UIWatchdog(20, 5);
 		try {
-			dog.beatAt(1, 0, QaPhase.Present, address);
+			dog.beatAt(1, 0, QAPhase.Present, address);
 			dog.beatAt(60000001, 1);
 			string shown = dog.toJSON();
 			Console.print(f"{dog.stallCount > 0} {shown.contains("\\"address\\": 0")} {shown.contains("\\"address\\": \\"not measured\\"")}");
@@ -447,8 +448,8 @@ string faults(LayoutAuditReport report) {
 	return report.passed ? "passes" : string.join(report.violations.map<string>((v) => v.code), " ");
 }
 
-void audit(string what, Function<void(UiSession, Handle<View>)> build) {
-	opened((UiSession session, Handle<View> root) => {
+void audit(string what, Function<void(UISession, Handle<View>)> build) {
+	opened((UISession session, Handle<View> root) => {
 		build(session, root);
 		session.sync();
 		Console.print(f"{what}: {faults(LayoutAudit.audit(session))}");
@@ -463,9 +464,9 @@ class Audit(Programs):
     def test_an_app_that_shows_nothing_fails(self):
         self.assertEqual(self.lines(AUDIT + """
 void main() {
-	Console.print(faults(LayoutAudit.auditNodes(Vector<UiInspectNode>(), 640.0, 400.0)));
-	audit("only a window", (UiSession session, Handle<View> root) => {});
-	audit("a button", (UiSession session, Handle<View> root) => { button(session, root, "play"); });
+	Console.print(faults(LayoutAudit.auditNodes(Vector<UIInspectNode>(), 640.0, 400.0)));
+	audit("only a window", (UISession session, Handle<View> root) => {});
+	audit("a button", (UISession session, Handle<View> root) => { button(session, root, "play"); });
 }
 """, UI), ["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"])
 
@@ -481,7 +482,7 @@ void main() {
 	for kind in kinds {
 		Vector<string> names = ["none", "value", "title", "placeholder", "label"];
 		for how in names {
-			audit(f"{controlKindName(kind)} {how}", (UiSession session, Handle<View> root) => {
+			audit(f"{controlKindName(kind)} {how}", (UISession session, Handle<View> root) => {
 				Handle<View> made = node(session, root, kind, "made", 200.0, 28.0);
 				if (how == "value") {
 					session.tree.setText(made, "44100");
@@ -490,12 +491,12 @@ void main() {
 				} else if (how == "placeholder") {
 					session.tree.setPlaceholder(made, "Rate");
 				} else if (how == "label") {
-					session.tree.setAriaLabel(made, "Rate");
+					session.tree.setARIALabel(made, "Rate");
 				}
 			});
 		}
 	}
-	opened((UiSession session, Handle<View> root) => { // what the prefabs make has names
+	opened((UISession session, Handle<View> root) => { // what the prefabs make has names
 		State<string> query = State("");
 		UI.searchField(query, "Find in the log").mount(session.host, root);
 		UI.commandPalette(session.commands, State(true)).mount(session.host, root);
@@ -520,12 +521,12 @@ void main() {
     def test_what_is_in_a_popover_does_not_overlap(self):
         self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
 
-UiInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
-	return UiInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
+UIInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
+	return UIInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
 }
 
-void overlap(string what, Vector<UiInspectNode> inside) {
-	Vector<UiInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
+void overlap(string what, Vector<UIInspectNode> inside) {
+	Vector<UIInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
 		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
 	for each in inside {
 		all.push(each);
@@ -546,6 +547,7 @@ void main() {
         self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.LayoutEngine;
 import Library.Core.Collections.Handle;
 import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.View;
 
 void main() {
@@ -553,12 +555,12 @@ void main() {
 	Vector<ControlKind> kinds = [ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Button];
 	for kind in kinds {
 		for more in widths {
-			audit(f"{controlKindName(kind)} {more}", (UiSession session, Handle<View> root) => {
+			audit(f"{controlKindName(kind)} {more}", (UISession session, Handle<View> root) => {
 				session.tree.setAlign(root, LayoutAlign.Start);
 				string text = "Built-in microphone";
 				f64 wide = TextMeasureCache().measure(text, 13.0).width;
 				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
-				session.tree.setAriaLabel(made, "Input");
+				session.tree.setARIALabel(made, "Input");
 				session.tree.setTitle(made, text);
 			});
 		}
@@ -571,12 +573,12 @@ void main() {
         self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
 
 void main() {
-	audit("clear text", (UiSession session, Handle<View> root) => {
+	audit("clear text", (UISession session, Handle<View> root) => {
 		Handle<View> label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
 		session.tree.setText(label, "Hello");
 		session.tree.setForeground(label, Color.hex(0x00000000));
 	});
-	UiInspectNode unknown = UiInspectNode(Handle(1), Handle(), "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
+	UIInspectNode unknown = UIInspectNode(Handle(1), Handle(), "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
 	Console.print(faults(LayoutAudit.auditNodes([unknown], 640.0, 400.0)));
 	Console.print(JSON.stringify(unknown.toJSON()).contains("\\"fgRgba\\": null"));
 }
@@ -593,7 +595,7 @@ import Library.UI.View.View;
 void main() {
 	AppKitBackend native = AppKitBackend(ThemeMode.Dark);
 	try {
-		UiSession session = UiSession.withBackend(native, 640.0, 400.0, 120.0);
+		UISession session = UISession.withBackend(native, 640.0, 400.0, 120.0);
 		try {
 			native.attachHost(session.host);
 			Handle<View> root = window(session, 640.0, 400.0);
@@ -602,14 +604,14 @@ void main() {
 			Handle<View> search = node(session, root, ControlKind.SearchField, "search", 200.0, 28.0);
 			Handle<View> open = button(session, root, "open");
 			session.tree.setTitle(loop, "Loop");
-			session.tree.setAriaLabel(search, "Search tracks");
-			session.tree.setAriaLabel(open, "Open a song");
+			session.tree.setARIALabel(search, "Search tracks");
+			session.tree.setARIALabel(open, "Open a song");
 			session.sync();
 			Vector<Handle<View>> shown = [gain, loop, search, open];
 			for each in shown {
 				Console.print(native.nativeAccessibilityLabelOf(each) || "nothing");
 			}
-			session.tree.setAriaLabel(search, "");
+			session.tree.setARIALabel(search, "");
 			session.sync();
 			Console.print(native.nativeAccessibilityLabelOf(search) != "Search tracks");
 		} finally {
@@ -691,19 +693,19 @@ class Overlay(Programs):
         self.assertEqual(self.lines(NODES + """import Library.Image.Color;
 import Library.Core.Reactive.State;
 import Library.Testing.UI.TelemetryView;
-import Library.Testing.UiTelemetry;
+import Library.Testing.UITelemetry;
 import Library.Core.Collections.Handle;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 void main() {
-	opened((UiSession session, Handle<View> root) => {
+	opened((UISession session, Handle<View> root) => {
 		State<TelemetryStats?> stats = State<TelemetryStats?>(null);
 		telemetryView(stats.value).mount(session.host, root);
 		Color good = themeColor(ThemeMode.Dark, Ink.Success);
 		Vector<i64> times = [-1, 0, 1000000];
 		for nanos in times {
-			UiTelemetry telemetry = UiTelemetry(120.0);
+			UITelemetry telemetry = UITelemetry(120.0);
 			if (nanos >= 0) {
 				telemetry.recordFrame(0, 0, nanos, 0, 0, 0, 0);
 			}

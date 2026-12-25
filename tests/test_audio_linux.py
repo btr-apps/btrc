@@ -469,7 +469,7 @@ class AlsaTests(Program):
                 f'  capture.pcm {{ type file slave.pcm nothing file "/dev/null" infile "{raw}/in" format raw }} }}\n')
             with unittest.mock.patch.dict(os.environ, {"ALSA_CONFIG_PATH": f"{raw}/asound.conf"}):
                 lines = self.run_lines("""import Library.Core.Concurrency.Atomic;
-import Library.Audio.Devices.AlsaBackend;
+import Library.Audio.Devices.ALSABackend;
 
 /// Plays what it records, the two channels exchanged.
 class Swap implements IAudioCallback {
@@ -480,21 +480,22 @@ class Swap implements IAudioCallback {
 	@dsp public void process(AudioBlock block) {
 		Vector<MemoryRange<f32>> outputs = block.outputs;
 		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
 		for (i64 c = 0; c < outputs.length; c += 1) {
 			i64 from = inputs.length - 1 - c;
 			if (from >= 0 && from < inputs.length) {
-				outputs[c].tryCopyRange(0, inputs[from], 0, block.frames);
+				outputs[c].tryCopyRange(0, inputs[from], 0, frames);
 			}
 		}
-		self.frames.add(block.frames);
+		self.frames.add(frames);
 	}
 }
 
 /// ALSA with one device, which no sound card has.
 class FileBackend implements IAudioDeviceBackend {
-	AlsaBackend alsa = AlsaBackend();
+	ALSABackend alsa = ALSABackend();
 
-	@realtime public AudioBackendKind kind { get => AudioBackendKind.Alsa; }
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.ALSA; }
 	public string name { get => self.alsa.name; }
 
 	public Vector<AudioDevice> devices() {

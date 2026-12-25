@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.ASCII;
 import Library.System.CurrentTarget;
-import Library.System.PlatformTable;
+import Library.System.TargetOS;
 
 /// The rules a path is written by.
 ///
@@ -26,7 +26,7 @@ public class Path {
 		return style == PathStyle.Windows && path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
 	}
 
-	@inline static bool isUnc(string path, PathStyle style) {
+	@inline static bool isUNC(string path, PathStyle style) {
 		return style == PathStyle.Windows && path.length >= 2 && Path.isSep(path.byteAt(0), style) && Path.isSep(path.byteAt(1), style);
 	}
 
@@ -34,13 +34,14 @@ public class Path {
 		return style == PathStyle.Windows && path.contains("\\") && !path.contains("/");
 	}
 
-	static i64 lastSepIndex(string path, PathStyle style) {
+	/// Where the last separator of `path` is, or `null` if it has none.
+	static i64? lastSeparator(string path, PathStyle style) {
 		for (i64 i = path.length - 1; i >= 0; i -= 1) {
 			if (Path.isSep(path.byteAt(i), style)) {
 				return i;
 			}
 		}
-		return -1;
+		return null;
 	}
 
 	/// Whether `path` starts at a root: `/`, or on Windows also `\`, `C:\` or `\\server`.
@@ -104,7 +105,7 @@ public class Path {
 		if (path.isEmpty) {
 			return ".";
 		}
-		if (Path.isUnc(path, style)) {
+		if (Path.isUNC(path, style)) {
 			Vector<string> raw = Path.split(path, style);
 			if (raw.isEmpty) {
 				return "\\\\";
@@ -157,9 +158,9 @@ public class Path {
 		if (Path.hasTrailingSeparator(a, style)) {
 			return f"{a}{b}";
 		}
-		string near = Path.lastSepIndex(a, style) >= 0 ? a : b;
-		i64 at = Path.lastSepIndex(near, style);
-		string sep = at >= 0 ? near.slice(at, at + 1) : (style == PathStyle.Windows ? "\\" : "/");
+		string near = Path.lastSeparator(a, style) != null ? a : b;
+		i64? at = Path.lastSeparator(near, style);
+		string sep = at != null ? near.slice(at, at + 1) : (style == PathStyle.Windows ? "\\" : "/");
 		return f"{a}{sep}{b}";
 	}
 
@@ -175,7 +176,7 @@ public class Path {
 	/// `path` without the separators at its end, but a root stays as it is.
 	static string trimTrailingSeps(string path, PathStyle style) {
 		i64 minLen = 1;
-		if (Path.isUnc(path, style)) {
+		if (Path.isUNC(path, style)) {
 			minLen = 2;
 		} else if (Path.hasDrivePrefix(path, style) && path.length >= 3 && Path.isSep(path.byteAt(2), style)) {
 			minLen = 3;
@@ -192,7 +193,7 @@ public class Path {
 		if (trimmed == "/" || (style == PathStyle.Windows && (trimmed == "\\" || trimmed == "\\\\"))) {
 			return true;
 		}
-		if (Path.isUnc(trimmed, style) && Path.split(trimmed, style).length <= 2) {
+		if (Path.isUNC(trimmed, style) && Path.split(trimmed, style).length <= 2) {
 			return true;
 		}
 		return Path.hasDrivePrefix(trimmed, style) && trimmed.length == 3 && Path.isSep(trimmed.byteAt(2), style);
@@ -207,8 +208,8 @@ public class Path {
 		if (Path.isRootOnly(trimmed, style)) {
 			return trimmed;
 		}
-		i64 slash = Path.lastSepIndex(trimmed, style);
-		if (slash < 0) {
+		i64? slash = Path.lastSeparator(trimmed, style);
+		if (slash == null) {
 			return Path.hasDrivePrefix(trimmed, style) ? trimmed.slice(2, trimmed.length) : trimmed;
 		}
 		return trimmed.slice(slash + 1, trimmed.length);
@@ -223,14 +224,14 @@ public class Path {
 		if (Path.isRootOnly(trimmed, style)) {
 			return trimmed;
 		}
-		i64 slash = Path.lastSepIndex(trimmed, style);
-		if (slash < 0) {
+		i64? slash = Path.lastSeparator(trimmed, style);
+		if (slash == null) {
 			return Path.hasDrivePrefix(trimmed, style) ? f"{trimmed.slice(0, 2)}." : ".";
 		}
 		if (slash == 0) {
 			return trimmed.slice(0, 1);
 		}
-		if (Path.isUnc(trimmed, style) && slash == 1) {
+		if (Path.isUNC(trimmed, style) && slash == 1) {
 			return "\\\\";
 		}
 		if (Path.hasDrivePrefix(trimmed, style) && slash == 2) {
@@ -282,7 +283,7 @@ public class Path {
 		}
 		string updated = f"{name}{suffix}";
 		string trimmed = Path.trimTrailingSeps(path, style);
-		if (Path.hasDrivePrefix(trimmed, style) && Path.lastSepIndex(trimmed, style) < 0) {
+		if (Path.hasDrivePrefix(trimmed, style) && Path.lastSeparator(trimmed, style) == null) {
 			return f"{trimmed.slice(0, 2)}{updated}";
 		}
 		if (dir == "." && !(path.length > 1 && path.byteAt(0) == '.' && Path.isSep(path.byteAt(1), style)) && !Path.isAbsolute(path, style)) {
@@ -298,9 +299,9 @@ public class Path {
 		if (pAbs != bAbs) {
 			return Path.normalize(path, style);
 		}
-		bool pUnc = Path.isUnc(path, style);
-		bool bUnc = Path.isUnc(base, style);
-		if (pUnc != bUnc) {
+		bool pUNC = Path.isUNC(path, style);
+		bool bUNC = Path.isUNC(base, style);
+		if (pUNC != bUNC) {
 			return Path.normalize(path, style);
 		}
 		bool pDrv = Path.hasDrivePrefix(path, style);
@@ -312,7 +313,7 @@ public class Path {
 		string normB = Path.normalize(base, style);
 		Vector<string> pParts = Vector<string>();
 		Vector<string> bParts = Vector<string>();
-		if (pUnc) {
+		if (pUNC) {
 			Vector<string> rawP = Path.split(normP, style);
 			Vector<string> rawB = Path.split(normB, style);
 			if (rawP.length < 2 || rawB.length < 2) {
@@ -359,31 +360,28 @@ public class Path {
 	static bool isDeviceName(string name) {
 		i64 dot = name.indexOf(".");
 		string stem = (dot < 0 ? name : name.slice(0, dot)).trimEnd().toUpperASCII();
-		if (stem.length < 3 || stem.length > 7) {
-			return false;
-		}
-		if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$") {
-			return true;
+		switch (stem) {
+			case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+				return true;
+			default:
 		}
 		if (!stem.startsWith("COM") && !stem.startsWith("LPT")) {
 			return false;
 		}
-		string number = stem.slice(3, stem.length);
-		return (number.length == 1 && number.byteAt(0) >= '0' && number.byteAt(0) <= '9') || number == "¹" || number == "²" || number == "³";
+		switch (stem.slice(3, stem.length)) {
+			case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+				return true;
+			default:
+				return false;
+		}
 	}
 
 	/// Whether `path` stays inside the folder it is joined to on every system, as the names in a downloaded archive must: it is
 	/// relative and not empty, and `..` never leads out of it. It has no NUL, `\` or `:` (a drive or a second stream of a file), no
 	/// name that is a device on Windows, and none that ends with a dot or a space, which Windows drops.
 	public static bool isSafeRelative(string path) {
-		if (path.isEmpty || path.byteAt(0) == '/') {
+		if (path.isEmpty || path.startsWith("/") || path.contains("\0") || path.contains("\\") || path.contains(":")) {
 			return false;
-		}
-		for (i64 i = 0; i < path.length; i += 1) {
-			u8 ch = path.byteAt(i);
-			if (ch == 0 || ch == '\\' || ch == ':') {
-				return false;
-			}
 		}
 		i64 depth = 0;
 		for name in Path.split(path, PathStyle.Posix) {

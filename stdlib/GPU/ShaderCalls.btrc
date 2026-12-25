@@ -1,22 +1,22 @@
 //! ShaderCalls: runs the `@gpu` functions that host code calls by name.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.CpuShader;
-import Library.Core.Gpu.GpuArguments;
+import Library.Core.GPU.CPUShader;
+import Library.Core.GPU.GPUArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 /// The pipeline of a function, which ends with this object.
 class ReadyPipeline {
-	GpuComputePipeline pipeline;
+	GPUComputePipeline pipeline;
 
-	ReadyPipeline(@closes GpuComputePipeline pipeline) {
+	ReadyPipeline(@closes GPUComputePipeline pipeline) {
 		self.pipeline = pipeline;
 	}
 
@@ -27,9 +27,9 @@ class ReadyPipeline {
 
 /// The render pipeline of two functions, which ends with this object.
 class ReadyDraw {
-	GpuRenderPipeline pipeline;
+	GPURenderPipeline pipeline;
 
-	ReadyDraw(@closes GpuRenderPipeline pipeline) {
+	ReadyDraw(@closes GPURenderPipeline pipeline) {
 		self.pipeline = pipeline;
 	}
 
@@ -54,10 +54,10 @@ struct DrawKey {
 ///
 ///     ShaderCalls shaders = ShaderCalls(device);
 ///     encoder.beginComputePass();
-///     shaders.dispatch(encoder, Gpu.call(brighten, input.argument(), output.argument(), 1.5), width, height);
+///     shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 1.5), width, height);
 ///     encoder.endComputePass();
 ///     encoder.beginRenderPass(ColorAttachmentDesc(target.id));
-///     shaders.draw(encoder, Gpu.call(corner, corners.argument(), place), Gpu.call(shade, picture.argument(), smooth.argument()), 3);
+///     shaders.draw(encoder, GPU.call(corner, corners.argument(), place), GPU.call(shade, picture.argument(), smooth.argument()), 3);
 ///     encoder.endRenderPass();
 ///
 /// The program has each function compiled for the GPUs of its system. The first dispatch of one makes its pipeline, and so
@@ -67,10 +67,10 @@ struct DrawKey {
 /// A draw that needs more than `draw` can say, such as vertex buffers, indexes or a stencil test, has a pipeline that the
 /// app makes. `module` has the functions for it, and `bind` passes the arguments of each:
 ///
-///     GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(corner), shaders.module(shade)));
+///     GPURenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(corner), shaders.module(shade)));
 ///     encoder.setRenderPipeline(pipeline.id);
-///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
-///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument()));
+///     shaders.bind(encoder, GPU.call(corner, corners.argument(), place));
+///     shaders.bind(encoder, GPU.call(shade, picture.argument(), smooth.argument()));
 ///     encoder.drawIndexed(36);
 ///
 /// `constants` are the values of `@specialize` constants, for all functions that this object runs. A variant of them needs
@@ -78,59 +78,56 @@ struct DrawKey {
 ///
 ///     ShaderCalls fast = ShaderCalls(device, [ShaderSpecConstant.fromU32(0, 5)]);
 public class ShaderCalls {
-	GpuDevice device;
+	GPUDevice device;
 	// By the number of the function.
-	Map<u64, ReadyPipeline> ready;
-	Map<DrawKey, ReadyDraw> readyDraws;
+	Map<u64, ReadyPipeline> ready = {};
+	Map<DrawKey, ReadyDraw> readyDraws = {};
 	// The value of one parameter, on its way to the encoder.
-	MemoryRange<u8> value;
+	MemoryRange<u8> value = MemoryRange.allocate<u8>(MAX_PUSH_CONSTANT_BYTES);
 	Vector<ShaderSpecConstant> constants;
 
-	public ShaderCalls(GpuDevice device, Vector<ShaderSpecConstant> constants = []) {
+	public ShaderCalls(GPUDevice device, Vector<ShaderSpecConstant> constants = []) {
 		self.device = device;
 		self.constants = constants;
-		self.ready = Map<u64, ReadyPipeline>();
-		self.readyDraws = Map<DrawKey, ReadyDraw>();
-		self.value = MemoryRange.allocate<u8>(4096);
 	}
 
 	/// The function that `call` names, compiled for the device's GPU, or for the CPU if it's a software device: for a render
 	/// pipeline, or for one of your own. Throws if the program has none for it.
-	public ShaderModule module(GpuCall call) {
-		string name = GpuArguments.name(call);
-		GpuBackendKind kind = self.device.adapterInfo.kind;
+	public ShaderModule module(GPUCall call) {
+		string name = GPUArguments.name(call);
+		GPUBackendKind kind = self.device.adapterInfo.kind;
 		string target = shaderTarget(kind);
-		MemoryRange<u8> shader = GpuArguments.shader(call, target);
-		CpuShader? onCpu = GpuArguments.onCpu(call);
-		if (kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
+		MemoryRange<u8> shader = GPUArguments.shader(call, target);
+		CPUShader? onCPU = GPUArguments.onCPU(call);
+		if (kind == GPUBackendKind.Software ? onCPU == null : shader.isEmpty) {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
-		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
-		u32x3 group = GpuArguments.workgroup(call);
-		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GpuArguments.flatFields(call));
+		GPUShaderStage stage = GPUArguments.isCompute(call) ? GPUShaderStage.Compute : (GPUArguments.isVertex(call) ? GPUShaderStage.Vertex : GPUShaderStage.Pixel);
+		u32x3 group = GPUArguments.workgroup(call);
+		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GPUArguments.flatFields(call));
 		switch (kind) {
-			case GpuBackendKind.Metal:
-				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), label = name);
-			case GpuBackendKind.WebGPU:
-				return ShaderModule(ShaderFormat.Wgsl, reflection, string.fromBytes(shader), label = name);
-			case GpuBackendKind.Cuda:
-				return ShaderModule(ShaderFormat.Cuda, reflection, string.fromBytes(shader), label = name);
-			case GpuBackendKind.Vulkan:
-				return ShaderModule.fromEmbedded(ShaderFormat.Spirv, reflection, shader, name);
-			case GpuBackendKind.D3D12:
-				return ShaderModule.fromEmbedded(ShaderFormat.Dxil, reflection, shader, name);
-			case GpuBackendKind.Software:
-				return ShaderModule(ShaderFormat.Software, reflection, label = name, cpu = onCpu);
+			case GPUBackendKind.Metal:
+				return ShaderModule(ShaderFormat.MSL, reflection, string.fromBytes(shader), label = name);
+			case GPUBackendKind.WebGPU:
+				return ShaderModule(ShaderFormat.WGSL, reflection, string.fromBytes(shader), label = name);
+			case GPUBackendKind.CUDA:
+				return ShaderModule(ShaderFormat.CUDA, reflection, string.fromBytes(shader), label = name);
+			case GPUBackendKind.Vulkan:
+				return ShaderModule.fromEmbedded(ShaderFormat.SPIRV, reflection, shader, name);
+			case GPUBackendKind.D3D12:
+				return ShaderModule.fromEmbedded(ShaderFormat.DXIL, reflection, shader, name);
+			case GPUBackendKind.Software:
+				return ShaderModule(ShaderFormat.Software, reflection, label = name, cpu = onCPU);
 		}
 	}
 
 	/// Makes the pipeline of the function that `call` names, unless it's there. What the call passes doesn't matter.
-	public void prepare(GpuCall call) {
+	public void prepare(GPUCall call) {
 		self.pipelineOf(call);
 	}
 
-	private ReadyPipeline pipelineOf(GpuCall call) {
-		u64 key = GpuArguments.key(call);
+	private ReadyPipeline pipelineOf(GPUCall call) {
+		u64 key = GPUArguments.key(call);
 		ReadyPipeline? found = self.ready[key];
 		if (found != null) {
 			return found;
@@ -141,8 +138,8 @@ public class ShaderCalls {
 	}
 
 	/// Records a run of the function in the encoder's compute pass, at least once for each place in `width` by `height` by
-	/// `depth`. The GPU runs whole groups, so `Gpu.globalId()` can be outside: a function leaves those places alone.
-	public void dispatch(GpuCommandEncoder encoder, GpuCall call, i32 width, i32 height = 1, i32 depth = 1) {
+	/// `depth`. The GPU runs whole groups, so `GPU.globalId()` can be outside: a function leaves those places alone.
+	public void dispatch(GPUCommandEncoder encoder, GPUCall call, i32 width, i32 height = 1, i32 depth = 1) {
 		ReadyPipeline ready = self.pipelineOf(call);
 		encoder.setComputePipeline(ready.pipeline.id);
 		self.bind(encoder, call);
@@ -154,7 +151,7 @@ public class ShaderCalls {
 	///
 	/// It draws over what is there. With `isBlended`, a color covers it only as far as its alpha says. In a pass with a depth
 	/// texture, only pixels that are nearer than what is there are drawn, and their depth is kept.
-	public void draw(GpuCommandEncoder encoder, GpuCall vertex, GpuCall pixel, i32 vertices, i32 instances = 1, bool isBlended = false) {
+	public void draw(GPUCommandEncoder encoder, GPUCall vertex, GPUCall pixel, i32 vertices, i32 instances = 1, bool isBlended = false) {
 		RenderPassDesc pass = encoder.openRenderPass("ShaderCalls.draw");
 		encoder.setRenderPipeline(self.drawPipelineOf(pass, vertex, pixel, isBlended).pipeline.id);
 		self.bind(encoder, vertex);
@@ -162,24 +159,24 @@ public class ShaderCalls {
 		encoder.draw(vertices, instances);
 	}
 
-	private ReadyDraw drawPipelineOf(RenderPassDesc pass, GpuCall vertex, GpuCall pixel, bool isBlended) {
-		GpuResourceTable open = self.device.gpuImpl.resources;
+	private ReadyDraw drawPipelineOf(RenderPassDesc pass, GPUCall vertex, GPUCall pixel, bool isBlended) {
+		GPUResourceTable open = self.device.gpuImpl.resources;
 		Vector<ColorAttachmentDesc> colors = pass.colorAttachments;
 		u64 colorFormats = 0;
 		i32 sampleCount = 1;
 		for (i64 i = 0; i < colors.length; i += 1) {
-			GpuTextureFacts facts = open.textureFacts(colors[i].textureId, "the render pass's color texture");
+			GPUTextureFacts facts = open.textureFacts(colors[i].textureId, "the render pass's color texture");
 			colorFormats |= u64(facts.format) << u64(i * 8);
 			sampleCount = facts.sampleCount;
 		}
 		DepthStencilAttachmentDesc? depth = pass.depthStencilAttachment;
-		GpuFormat? depthFormat = null;
+		GPUFormat? depthFormat = null;
 		if (depth != null) {
-			GpuTextureFacts facts = open.textureFacts(depth.textureId, "the render pass's depth texture");
+			GPUTextureFacts facts = open.textureFacts(depth.textureId, "the render pass's depth texture");
 			depthFormat = facts.format;
 			sampleCount = facts.sampleCount;
 		}
-		DrawKey key = DrawKey(GpuArguments.key(vertex), GpuArguments.key(pixel), colorFormats, depthFormat == null ? 0 : u64(depthFormat), sampleCount, isBlended);
+		DrawKey key = DrawKey(GPUArguments.key(vertex), GPUArguments.key(pixel), colorFormats, depthFormat == null ? 0 : u64(depthFormat), sampleCount, isBlended);
 		ReadyDraw? found = self.readyDraws[key];
 		if (found != null) {
 			return found;
@@ -189,7 +186,7 @@ public class ShaderCalls {
 			targets.push(ColorTargetState(open.textureFacts(color.textureId, "the render pass's color texture").format, isBlended));
 		}
 		DepthStencilState? depthTest = depthFormat == null ? null : DepthStencilState(depthFormat, depthWrite = true);
-		RenderPipelineDesc drawing = RenderPipelineDesc(self.module(vertex), self.module(pixel), targets, depthTest, sampleCount = sampleCount, specializationConstants = self.constants, label = GpuArguments.name(pixel));
+		RenderPipelineDesc drawing = RenderPipelineDesc(self.module(vertex), self.module(pixel), targets, depthTest, sampleCount = sampleCount, specializationConstants = self.constants, label = GPUArguments.name(pixel));
 		ReadyDraw made = ReadyDraw(self.device.createRenderPipeline(drawing));
 		self.readyDraws[key] = made;
 		return made;
@@ -197,25 +194,25 @@ public class ShaderCalls {
 
 	/// Passes the call's arguments to the function in the encoder's pass, for the draws or dispatches that follow. The
 	/// other function of a draw keeps what it has.
-	public void bind(GpuCommandEncoder encoder, GpuCall call) {
-		u32 stage = GpuArguments.isCompute(call) ? SHADER_STAGE_COMPUTE : (GpuArguments.isVertex(call) ? SHADER_STAGE_VERTEX : SHADER_STAGE_PIXEL);
-		for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
+	public void bind(GPUCommandEncoder encoder, GPUCall call) {
+		u32 stage = GPUArguments.isCompute(call) ? SHADER_STAGE_COMPUTE : (GPUArguments.isVertex(call) ? SHADER_STAGE_VERTEX : SHADER_STAGE_PIXEL);
+		for (u32 n = 0; n < GPUArguments.count(call); n += 1) {
 			i32 slot = i32(n);
-			switch (GpuArguments.at(call, n)) {
-				case GpuArgument.Buffer(handle, offset, read, written):
-					encoder.bindBuffer(slot, Handle<GpuBuffer>(handle), i64(offset), stage);
-				case GpuArgument.Texture(handle):
-					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
-				case GpuArgument.WriteTexture(handle, format):
-					encoder.bindTexture(slot, Handle<GpuTexture>(handle), stage);
-				case GpuArgument.Sampler(handle):
-					encoder.bindSampler(slot, Handle<GpuSampler>(handle), stage);
-				case GpuArgument.Value(size):
+			switch (GPUArguments.at(call, n)) {
+				case GPUArgument.Buffer(handle, offset, read, written):
+					encoder.bindBuffer(slot, Handle<GPUBuffer>(handle), i64(offset), stage);
+				case GPUArgument.Texture(handle):
+					encoder.bindTexture(slot, Handle<GPUTexture>(handle), stage);
+				case GPUArgument.WriteTexture(handle, format):
+					encoder.bindTexture(slot, Handle<GPUTexture>(handle), stage);
+				case GPUArgument.Sampler(handle):
+					encoder.bindSampler(slot, Handle<GPUSampler>(handle), stage);
+				case GPUArgument.Value(size):
 					{
-						GpuArguments.copyValue(call, n, self.value);
+						GPUArguments.copyValue(call, n, self.value);
 						encoder.setPushConstants(slot, stage, self.value.subrange(0, i64(size)));
 					}
-				case GpuArgument.None:
+				case GPUArgument.None:
 					{}
 			}
 		}
@@ -236,33 +233,33 @@ public class ShaderCalls {
 	}
 }
 
-GpuFormat storedFormat(GpuStoreFormat format) {
+GPUFormat storedFormat(GPUStoreFormat format) {
 	switch (format) {
-		case GpuStoreFormat.Rgba8Unorm:
-			return GpuFormat.RGBA8Unorm;
-		case GpuStoreFormat.Rgba16Float:
-			return GpuFormat.RGBA16Float;
-		case GpuStoreFormat.Rgba32Float:
-			return GpuFormat.RGBA32Float;
+		case GPUStoreFormat.RGBA8Unorm:
+			return GPUFormat.RGBA8Unorm;
+		case GPUStoreFormat.RGBA16Float:
+			return GPUFormat.RGBA16Float;
+		case GPUStoreFormat.RGBA32Float:
+			return GPUFormat.RGBA32Float;
 	}
 }
 
 /// What the function that `call` names has in each slot. The device adds what it finds in the compiled shader.
-Vector<ShaderBindingInfo> slots(GpuCall call) {
+Vector<ShaderBindingInfo> slots(GPUCall call) {
 	Vector<ShaderBindingInfo> found = Vector<ShaderBindingInfo>();
-	for (u32 n = 0; n < GpuArguments.count(call); n += 1) {
-		switch (GpuArguments.at(call, n)) {
-			case GpuArgument.Buffer(handle, offset, read, written):
+	for (u32 n = 0; n < GPUArguments.count(call); n += 1) {
+		switch (GPUArguments.at(call, n)) {
+			case GPUArgument.Buffer(handle, offset, read, written):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageBuffer, readOnly = !written));
-			case GpuArgument.Texture(handle):
+			case GPUArgument.Texture(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.SampledTexture, readOnly = true));
-			case GpuArgument.WriteTexture(handle, format):
-				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GpuTextureDimension.D2, format = storedFormat(format))));
-			case GpuArgument.Sampler(handle):
+			case GPUArgument.WriteTexture(handle, format):
+				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GPUTextureDimension.D2, format = storedFormat(format))));
+			case GPUArgument.Sampler(handle):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Sampler, readOnly = true));
-			case GpuArgument.Value(size):
+			case GPUArgument.Value(size):
 				found.push(ShaderBindingInfo(i32(n), ShaderBindingKind.Buffer, readOnly = true, byteSize = i64(size)));
-			case GpuArgument.None:
+			case GPUArgument.None:
 				{}
 		}
 	}

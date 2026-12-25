@@ -37,7 +37,7 @@ class ColorConversion {
 		self.from = from;
 		self.profile = profile;
 		self.target = target;
-		self.matrix = profile == null ? from.matrixTo(target) : (target.gamut.fromXyz * profile.matrix);
+		self.matrix = profile == null ? from.matrixTo(target) : (target.gamut.fromXYZ * profile.matrix);
 		self.lights = MemoryRange.allocate<f32>(hasLights ? 256 : 0);
 		if (into.format.bitDepth == 8 && !target.isOklab && target.transfer.isPower && !target.isLinear) {
 			self.shades = TransferTable(target.transfer);

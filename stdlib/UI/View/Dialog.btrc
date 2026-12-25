@@ -1,4 +1,4 @@
-//! Dialog: what lies over the content of a window: a popover, a dialog, and the question before a command.
+//! Dialog: what lies over the content of a window: a popover, a dialog, the question before a command, and why one failed.
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
@@ -49,16 +49,32 @@ Handle<View> askBefore(ControlHost host, Command command, Function<void()> run) 
 		@weak(host)?.destroySubtree(question);
 		run();
 	});
-	Vector<View> parts = [UI.label(f"{command.label}?").font(Font.Title)];
-	if (!command.description.isEmpty) {
-		parts.push(UI.label(command.description).color(Ink.TextSecondary));
-	}
-	parts.push(UI.row([no, yes]));
-	question = dialogView(UI.column(parts).width(QUESTION_WIDTH)).with((_host, node) => {
-		host.tree.setGridPlacement(node, 0, 0);
-		host.tree.setZIndex(node, QUESTION_LEVEL);
-	}).mount(host, host.root);
+	question = overWindow(host, f"{command.label}?", command.description, [no, yes]);
 	// Return gives the answer that does no harm.
 	host.setFocus(command.destructive ? no.handle : yes.handle);
 	return question;
+}
+
+/// Tells in a dialog over the window why `command` failed, and returns the dialog's node. Its button takes the dialog away.
+Handle<View> tellFailure(ControlHost host, Command command, string error) {
+	Handle<View> dialog = Handle();
+	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, () => {
+		@weak(host)?.destroySubtree(dialog);
+	});
+	dialog = overWindow(host, f"{command.label} didn't work", error, [close]);
+	host.setFocus(close.handle);
+	return dialog;
+}
+
+/// Shows a dialog with a title, a text and buttons over all that the window has.
+Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons) {
+	Vector<View> parts = [UI.label(title).font(Font.Title)];
+	if (!text.isEmpty) {
+		parts.push(UI.label(text).color(Ink.TextSecondary));
+	}
+	parts.push(UI.row(buttons));
+	return dialogView(UI.column(parts).width(QUESTION_WIDTH)).with((_host, node) => {
+		host.tree.setGridPlacement(node, 0, 0);
+		host.tree.setZIndex(node, QUESTION_LEVEL);
+	}).mount(host, host.root);
 }

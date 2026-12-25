@@ -21,20 +21,20 @@ KERNELS = """
 public struct Look { public f32 gain; public f32x2 lift; }
 
 @gpu(compute) public void brighten(ReadBuffer<f32x4> input, WriteBuffer<f32x4> output, u32 count, Look look) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	if (i < count) { output[i] = input[i] * look.gain + f32x4(look.lift.x, look.lift.y, 0.0, 0.0); }
 }
 
 // Both functions have a parameter in slot 0, a buffer in one and a value in the other.
-@gpu(vertex) public f32x4 corner(ReadBuffer<f32x4> corners, f32x4 shift) { return corners[Gpu.vertexIndex()] + shift; }
+@gpu(vertex) public f32x4 corner(ReadBuffer<f32x4> corners, f32x4 shift) { return corners[GPU.vertexIndex()] + shift; }
 
 @gpu(pixel) public f32x4 shade(f32x4 color, f32 gain) { return color * gain; }
 """
 
 MAIN = """
 import Library.GPU.{CommandEncoder, Device, Kernels, NativeDevice, PipelineDesc, Queue, RenderPassDesc, ShaderCalls};
-import Library.GPU.PipelineState;
-import Library.GPU.Formats;
+import Library.GPU.Settings;
+import Library.GPU.Format;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.MemoryRange;
@@ -44,18 +44,18 @@ import Calls.Kernels;
 const i32 SIDE = 8;
 
 /// Runs `brighten` over 64 places and compares each number.
-bool computes(GpuDevice device, ShaderCalls shaders) {
+bool computes(GPUDevice device, ShaderCalls shaders) {
 	u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
-	GpuBuffer input = device.createBuffer(1024, usage);
+	GPUBuffer input = device.createBuffer(1024, usage);
 	try {
-		GpuBuffer output = device.createBuffer(1024, usage);
+		GPUBuffer output = device.createBuffer(1024, usage);
 		try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(1024);
 			for (i64 n = 0; n < 256; n += 1) { Bytes.writeF32LE(given, n * 4, f32(n)); }
 			input.writeBytes(0, given);
-			GpuCommandEncoder encoder = device.createCommandEncoder();
+			GPUCommandEncoder encoder = device.createCommandEncoder();
 			encoder.beginComputePass();
-			shaders.dispatch(encoder, Gpu.call(brighten, input.argument(), output.argument(), 64, Look(2.0, f32x2(1.0, 0.5))), 64);
+			shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 64, Look(2.0, f32x2(1.0, 0.5))), 64);
 			encoder.endComputePass();
 			device.queue.submit(encoder.finish());
 			device.queue.waitIdle();
@@ -72,28 +72,28 @@ bool computes(GpuDevice device, ShaderCalls shaders) {
 
 /// Draws a triangle over the left half and the same one, moved and in another color, over the right half, and
 /// compares a pixel of each.
-bool draws(GpuDevice device, ShaderCalls shaders) {
-	GpuBuffer corners = device.createBuffer(48, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+bool draws(GPUDevice device, ShaderCalls shaders) {
+	GPUBuffer corners = device.createBuffer(48, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
 	try {
 		MemoryRange<u8> given = MemoryRange.allocate<u8>(48);
 		Vector<f32> places = [-1.0, -3.0, 0.0, 1.0, -1.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 		for (i64 n = 0; n < places.length; n += 1) { Bytes.writeF32LE(given, n * 4, places[n]); }
 		corners.writeBytes(0, given);
-		GpuTexture color = device.createTexture(SIDE, SIDE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		GPUTexture color = device.createTexture(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 		try {
 			f32x4 red = f32x4(1.0, 0.0, 0.0, 1.0);
 			f32x4 green = f32x4(0.0, 1.0, 0.0, 1.0);
-			GpuCall place = Gpu.call(corner, corners.argument(), f32x4(0.0));
-			GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(Gpu.call(shade, red, 1.0)), label = "typed"));
+			GPUCall place = GPU.call(corner, corners.argument(), f32x4(0.0));
+			GPURenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(GPU.call(shade, red, 1.0)), label = "typed"));
 			try {
-				GpuCommandEncoder encoder = device.createCommandEncoder();
+				GPUCommandEncoder encoder = device.createCommandEncoder();
 				encoder.beginRenderPass(ColorAttachmentDesc(color.id));
 				encoder.setRenderPipeline(pipeline.id);
 				shaders.bind(encoder, place);
-				shaders.bind(encoder, Gpu.call(shade, red, 1.0));
+				shaders.bind(encoder, GPU.call(shade, red, 1.0));
 				encoder.draw(3);
-				shaders.bind(encoder, Gpu.call(corner, corners.argument(), f32x4(1.0, 0.0, 0.0, 0.0)));
-				shaders.bind(encoder, Gpu.call(shade, green, 1.0));
+				shaders.bind(encoder, GPU.call(corner, corners.argument(), f32x4(1.0, 0.0, 0.0, 0.0)));
+				shaders.bind(encoder, GPU.call(shade, green, 1.0));
 				encoder.draw(3);
 				encoder.endRenderPass();
 				device.queue.submit(encoder.finish());
@@ -108,20 +108,20 @@ bool draws(GpuDevice device, ShaderCalls shaders) {
 
 /// Shows a picture of four colors in the right half of two frames, and then in a texture that can be read. The image has a
 /// format that no GPU has.
-bool showsPicture(GpuDevice device, ShaderCalls shaders) {
+bool showsPicture(GPUDevice device, ShaderCalls shaders) {
 	Image image = Image.allocate(4, 4, PixelFormat.RGB8);
 	image.fillRect(0, 0, 2, 2, Color(255, 0, 0));
 	image.fillRect(2, 0, 2, 2, Color(0, 255, 0));
 	image.fillRect(0, 2, 2, 2, Color(0, 0, 255));
 	image.fillRect(2, 2, 2, 2, Color(255, 255, 255));
-	GpuTexture picture = device.createTextureFromImage(image); try {
-	GpuSampler smooth = device.createSampler(); try {
-	IGpuSwapchain chain = device.createSwapchain(SwapchainDesc(2 * SIDE, SIDE)); try {
-		GpuCall corner = Gpu.call(pictureCorner, f32x4(0.5, 0.0, 1.0, 1.0));
-		GpuCall color = Gpu.call(pictureColor, picture.argument(), smooth.argument());
+	GPUTexture picture = device.createTextureFromImage(image); try {
+	GPUSampler smooth = device.createSampler(); try {
+	IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(2 * SIDE, SIDE)); try {
+		GPUCall corner = GPU.call(pictureCorner, f32x4(0.5, 0.0, 1.0, 1.0));
+		GPUCall color = GPU.call(pictureColor, picture.argument(), smooth.argument());
 		bool right = picture.mipLevels == 3;
 		for (i64 n = 0; n < 2; n += 1) {
-			Handle<GpuTexture> shown = Handle<GpuTexture>();
+			Handle<GPUTexture> shown = Handle<GPUTexture>();
 			i64? ticket = device.queue.drawFrame(chain, (encoder, frame) => {
 				shown = frame.textureId;
 				encoder.beginRenderPass(ColorAttachmentDesc(frame.textureId));
@@ -136,9 +136,9 @@ bool showsPicture(GpuDevice device, ShaderCalls shaders) {
 }
 
 /// Draws the picture into a texture, and compares a pixel of each quarter and two beside the picture.
-bool showsColors(GpuDevice device, ShaderCalls shaders, GpuCall corner, GpuCall color) {
-	GpuTexture target = device.createTexture(2 * SIDE, SIDE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
-		GpuCommandEncoder encoder = device.createCommandEncoder();
+bool showsColors(GPUDevice device, ShaderCalls shaders, GPUCall corner, GPUCall color) {
+	GPUTexture target = device.createTexture(2 * SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC); try {
+		GPUCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginRenderPass(ColorAttachmentDesc(target.id));
 		shaders.draw(encoder, corner, color, 6);
 		encoder.endRenderPass();
@@ -157,7 +157,7 @@ bool showsColors(GpuDevice device, ShaderCalls shaders, GpuCall corner, GpuCall 
 }
 
 void main() {
-	GpuDevice device = openNativeDevice();
+	GPUDevice device = openNativeDevice();
 	try {
 		ShaderCalls shaders = ShaderCalls(device);
 		Console.print(f"{device.adapterInfo.name}: {computes(device, shaders)} {draws(device, shaders)} {showsPicture(device, shaders)}");

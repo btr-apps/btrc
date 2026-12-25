@@ -1,7 +1,7 @@
 //! Linux and Android: the pipes of a child, and one wait for all of them and for its end.
 
 import Library.Core.Time.Duration;
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawLinux;
 import Library.System.PidFd;
@@ -72,9 +72,8 @@ class ProcessMux {
 	private EpollEvent change = EpollEvent();
 	private EpollEvent event = EpollEvent();
 	private FileDescriptor? child = null;
-	private i32 childFd = -1;
-	/// The child that has to be asked for, or 0.
-	private i32 askedChild = 0;
+	/// The child that has to be asked for, because the kernel has no descriptor for a process.
+	private i32? askedChild = null;
 
 	ProcessMux() {
 		self.epFd = FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));
@@ -105,17 +104,16 @@ class ProcessMux {
 		FileDescriptor? process = openProcess(pid);
 		self.child = process;
 		if (process != null) {
-			self.childFd = process.raw();
-			self.addRead(self.childFd);
+			self.addRead(process.raw());
 		} else {
 			self.askedChild = pid;
 		}
 	}
 
-	private bool hasAskedChildEnded() {
+	private static bool hasEnded(i32 child) {
 		SignalInfo info = SignalInfo();
 		try {
-			waitid(i32(P_PID()), u32(self.askedChild), info, i32(WEXITED() | WNOWAIT() | WNOHANG()));
+			waitid(i32(P_PID()), u32(child), info, i32(WEXITED() | WNOWAIT() | WNOHANG()));
 		} catch (PlatformError e) {
 			// This program ignores the end of its children, so the system has forgotten it already.
 			return e.code != i32(EINTR());
@@ -123,17 +121,18 @@ class ProcessMux {
 		return info.signalNumber() != 0;
 	}
 
-	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.
-	ProcessEvent waitOne(i64 nanos) {
-		i64 left = nanos;
-		if (self.askedChild != 0) {
-			if (self.hasAskedChildEnded()) {
-				self.askedChild = 0;
+	/// Waits up to `nanos`, or without end if that's `null`, for one of them to need attention.
+	ProcessEvent waitOne(i64? nanos) {
+		i64? left = nanos;
+		i32? asked = self.askedChild;
+		if (asked != null) {
+			if (ProcessMux.hasEnded(asked)) {
+				self.askedChild = null;
 				return ProcessEvent.ChildEnded;
 			}
-			left = nanos < 0 ? CHILD_POLL_NANOS : Math.min(nanos, CHILD_POLL_NANOS);
+			left = nanos == null ? CHILD_POLL_NANOS : Math.min(nanos, CHILD_POLL_NANOS);
 		}
-		i32 millis = left < 0 ? -1 : i32(Math.min(Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
+		i32 millis = left == null ? -1 : i32(Math.min(Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
 		try {
 			if (epoll_wait(self.epFd.raw(), self.event, 1, millis) == 0) {
 				return ProcessEvent.Nothing;
@@ -145,7 +144,8 @@ class ProcessMux {
 			throw e;
 		}
 		i32 fd = self.event.fd();
-		if (fd == self.childFd) {
+		FileDescriptor? child = self.child;
+		if (child != null && fd == child.raw()) {
 			self.remove(fd);
 			return ProcessEvent.ChildEnded;
 		}

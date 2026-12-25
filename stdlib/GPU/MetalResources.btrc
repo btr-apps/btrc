@@ -5,13 +5,13 @@ import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawMetal;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 const i64 MTL_BINDING_BUFFER = 0;
@@ -33,6 +33,7 @@ const u64 MTL_INT = 29;
 const u64 MTL_UINT = 33;
 const u64 MTL_SHORT = 37;
 const u64 MTL_USHORT = 41;
+const u64 MTL_BOOL = 53;
 const u64 MTL_STORAGE_MODE_PRIVATE = 2;
 /// Vertex buffer slot `s` is Metal's buffer index `30 - s`, so the indexes below 23 are free for the shaders' buffers.
 const u64 MTL_VB_BASE_INDEX = 30;
@@ -53,40 +54,40 @@ const i32 NO_FAMILY = 1000;
 /// samples, filter it, and resolve it. The rows are those of Apple's Metal Feature Set Tables of October 23, 2026,
 /// "Texture capabilities by pixel format", which begin with family 2. Every family draws on all of these formats, and
 /// blends those that aren't integers.
-(i32, i32, i32, i32) metalFormatFamilies(GpuFormat format) {
+(i32, i32, i32, i32) metalFormatFamilies(GPUFormat format) {
 	switch (format) {
-		case GpuFormat.R8Unorm, GpuFormat.RG8Unorm, GpuFormat.RGBA8Unorm, GpuFormat.RGBA8UnormSrgb, GpuFormat.BGRA8Unorm, GpuFormat.BGRA8UnormSrgb, GpuFormat.R16Float, GpuFormat.RG16Float, GpuFormat.RGBA16Float:
+		case GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB, GPUFormat.R16Float, GPUFormat.RG16Float, GPUFormat.RGBA16Float:
 			return (2, 2, 2, 2);
-		case GpuFormat.R32Float:
+		case GPUFormat.R32Float:
 			return (2, 2, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.RG32Float, GpuFormat.RGBA32Float:
+		case GPUFormat.RG32Float, GPUFormat.RGBA32Float:
 			return (2, 7, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.R32Uint, GpuFormat.RG32Uint, GpuFormat.RGBA32Uint:
+		case GPUFormat.R32Uint, GPUFormat.RG32Uint, GPUFormat.RGBA32Uint:
 			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.RGB10A2Unorm:
+		case GPUFormat.RGB10A2Unorm:
 			return (3, 2, 2, 2);
-		case GpuFormat.D32Float:
+		case GPUFormat.D32Float:
 			return (NO_FAMILY, 2, ASK_FILTERING, 3);
 		// Metal's Depth32Float_Stencil8 holds both of these.
-		case GpuFormat.D24PlusStencil8, GpuFormat.D32FloatStencil8:
+		case GPUFormat.D24PlusStencil8, GPUFormat.D32FloatStencil8:
 			return (NO_FAMILY, 2, 9, 3);
-		case GpuFormat.R16Unorm, GpuFormat.RGBA16Unorm:
+		case GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm:
 			return (2, 2, 2, 4);
-		case GpuFormat.R16Uint:
+		case GPUFormat.R16Uint:
 			return (2, 2, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.R32Sint:
+		case GPUFormat.R32Sint:
 			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
 	}
 }
 
 /// What a GPU can do, by its family or by its own answer. To make one, Metal needs an autorelease pool.
-struct MetalGpuFacts {
+struct MetalFacts {
 	const i32 family;
 	const bool filtersFloats;
 	const bool samples32Bits;
 	const u32 sampleCounts;
 
-	MetalGpuFacts(MtlObject device) {
+	MetalFacts(MTLObject device) {
 		i32 family = 0;
 		while (MTLDevice_supportsFamily(device, MTL_FAMILY_APPLE + i64(family) + 1)) {
 			family += 1;
@@ -124,10 +125,10 @@ struct MetalGpuFacts {
 	/// has only the buffers.
 	@inline bool writesFromDraws { get => self.family >= 4; }
 
-	GpuFormatSupport of(GpuFormat format) {
+	GPUFormatSupport of(GPUFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
 		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;
-		return GpuFormatSupport(everyFormatSupport(format).usages & ~without, self.can(samples) ? self.sampleCounts : 1, self.can(filters), true, self.can(resolves));
+		return GPUFormatSupport(everyFormatSupport(format).usages & ~without, self.can(samples) ? self.sampleCounts : 1, self.can(filters), true, self.can(resolves));
 	}
 }
 
@@ -138,14 +139,14 @@ struct MetalGpuFacts {
 
 /// A buffer, in memory that the CPU and the GPU share.
 class MetalBufferEntry {
-	MtlObject buffer;
+	MTLObject buffer;
 	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
 	RawVoidPtr memory;
 	i64 byteLength;
 	// Number of the last committed command buffer that uses this one.
 	i64 lastCommit = 0;
 
-	MetalBufferEntry(MtlObject buffer, i64 byteLength) {
+	MetalBufferEntry(MTLObject buffer, i64 byteLength) {
 		self.buffer = buffer;
 		self.memory = MTLBuffer_contents(buffer);
 		self.byteLength = byteLength;
@@ -154,20 +155,20 @@ class MetalBufferEntry {
 
 /// A texture. A swapchain's has a Metal texture only while its frame is acquired.
 class MetalTextureEntry {
-	MtlObject? texture;
+	MTLObject? texture;
 	// The same texels in the linear form of an sRGB format, once a copy needed them.
-	MtlObject? linearView = null;
-	GpuTextureDesc desc;
+	MTLObject? linearView = null;
+	GPUTextureDesc desc;
 	Vector<MipLevelLayout> mips;
 
-	MetalTextureEntry(MtlObject? texture, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	MetalTextureEntry(MTLObject? texture, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.texture = texture;
 		self.desc = desc;
 		self.mips = mips;
 	}
 
-	MtlObject live() {
-		MtlObject? t = self.texture;
+	MTLObject live() {
+		MTLObject? t = self.texture;
 		if (t == null) {
 			throw StateError("the swapchain's frame isn't acquired");
 		}
@@ -176,12 +177,12 @@ class MetalTextureEntry {
 
 	/// The texture for a copy, for which Metal wants the same format on both sides. An sRGB format and its linear
 	/// form have the same bytes.
-	MtlObject liveLinear() {
-		MtlObject whole = self.live();
-		if (!isSrgbFormat(self.desc.format)) {
+	MTLObject liveLinear() {
+		MTLObject whole = self.live();
+		if (!isSRGB(self.desc.format)) {
 			return whole;
 		}
-		MtlObject? made = self.linearView || MTLTexture_newTextureViewWithPixelFormat(whole, u64(metalPixelFormat(linearFormat(self.desc.format))));
+		MTLObject? made = self.linearView || MTLTexture_newTextureViewWithPixelFormat(whole, u64(metalPixelFormat(linearFormat(self.desc.format))));
 		if (made == null) {
 			throw StateError("MTLTexture.newTextureViewWithPixelFormat: returned null");
 		}
@@ -191,15 +192,12 @@ class MetalTextureEntry {
 
 	/// The layout of `mipLevel` in memory.
 	MipLevelLayout mipAt(i32 mipLevel) {
-		if (mipLevel < 0 || i64(mipLevel) >= self.mips.length) {
-			throw IndexError(i64(mipLevel), self.mips.length);
-		}
 		return self.mips[i64(mipLevel)];
 	}
 }
 
 /// The binding numbers that a function of a pipeline reads, one bit for each. `facts` has what Metal found in it.
-u64 metalReads(GpuPipelineFacts facts, i32 stage) {
+u64 metalReads(GPUPipelineFacts facts, i32 stage) {
 	u64 reads = 0;
 	for need in facts.needs {
 		// A command can't bind anything past the slots, so a draw that reads there was refused.
@@ -221,14 +219,14 @@ struct MetalDrawFacts {
 
 /// A render pipeline, and what Metal wants to be told apart from it.
 struct MetalRenderPipelineEntry {
-	const MtlObject pso;
-	const MtlObject? depthStencilState;
+	const MTLObject pso;
+	const MTLObject? depthStencilState;
 	const MetalDrawFacts draw;
 	const u64 cullMode;
 	const u64 winding;
 	const DepthBias depthBias;
 
-	MetalRenderPipelineEntry(MtlObject pso, MtlObject? depthStencilState, RenderPipelineDesc desc, GpuPipelineFacts facts) {
+	MetalRenderPipelineEntry(MTLObject pso, MTLObject? depthStencilState, RenderPipelineDesc desc, GPUPipelineFacts facts) {
 		self.pso = pso;
 		self.depthStencilState = depthStencilState;
 		self.draw = MetalDrawFacts(metalReads(facts, STAGE_FIRST), metalReads(facts, STAGE_PIXEL), u64(metalTopology(desc.topology)));
@@ -247,10 +245,10 @@ struct MetalKernelFacts {
 
 /// A compute pipeline.
 struct MetalComputePipelineEntry {
-	const MtlObject pso;
+	const MTLObject pso;
 	const MetalKernelFacts kernel;
 
-	MetalComputePipelineEntry(MtlObject pso, GpuPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+	MetalComputePipelineEntry(MTLObject pso, GPUPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.pso = pso;
 		self.kernel = MetalKernelFacts(metalReads(facts, STAGE_FIRST), MTLSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
 	}
@@ -258,24 +256,17 @@ struct MetalComputePipelineEntry {
 
 /// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	HandleMap<GpuBuffer, MetalBufferEntry> buffers;
-	HandleMap<GpuTexture, MetalTextureEntry> textures;
-	HandleMap<GpuSampler, MtlObject> samplers;
-	HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
-	HandleMap<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
+	HandleMap<GPUBuffer, MetalBufferEntry> buffers = HandleMap<GPUBuffer, MetalBufferEntry>();
+	HandleMap<GPUTexture, MetalTextureEntry> textures = HandleMap<GPUTexture, MetalTextureEntry>();
+	HandleMap<GPUSampler, MTLObject> samplers = HandleMap<GPUSampler, MTLObject>();
+	HandleMap<GPURenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GPURenderPipeline, MetalRenderPipelineEntry>();
+	HandleMap<GPUComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GPUComputePipeline, MetalComputePipelineEntry>();
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GpuTexture, MetalSwapchainState> swapchains;
+	HandleMap<GPUTexture, MetalSwapchainState> swapchains = HandleMap<GPUTexture, MetalSwapchainState>();
 
-	MetalObjects() {
-		self.buffers = HandleMap<GpuBuffer, MetalBufferEntry>();
-		self.textures = HandleMap<GpuTexture, MetalTextureEntry>();
-		self.samplers = HandleMap<GpuSampler, MtlObject>();
-		self.renderPipelines = HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry>();
-		self.computePipelines = HandleMap<GpuComputePipeline, MetalComputePipelineEntry>();
-		self.swapchains = HandleMap<GpuTexture, MetalSwapchainState>();
-	}
+	MetalObjects() {}
 
-	MetalBufferEntry buffer(Handle<GpuBuffer> id) {
+	MetalBufferEntry buffer(Handle<GPUBuffer> id) {
 		MetalBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
@@ -283,7 +274,7 @@ class MetalObjects {
 		return entry;
 	}
 
-	MetalTextureEntry texture(Handle<GpuTexture> id) {
+	MetalTextureEntry texture(Handle<GPUTexture> id) {
 		MetalTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
@@ -291,8 +282,8 @@ class MetalObjects {
 		return entry;
 	}
 
-	MtlObject sampler(Handle<GpuSampler> id) {
-		MtlObject? state = self.samplers[id];
+	MTLObject sampler(Handle<GPUSampler> id) {
+		MTLObject? state = self.samplers[id];
 		if (state == null) {
 			throw StateError("the sampler is closed");
 		}
@@ -315,13 +306,13 @@ class MetalObjects {
 
 /// Adds to `found` the bindings that a compiled function uses, as Metal reflects them. Those of a vertex function
 /// include the vertex buffers.
-void addMetalNeeds(Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage, bool vertex = false) {
+void addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, i32 stage, bool vertex = false) {
 	if (bindings == null) {
 		return;
 	}
 	u64 count = NSArray_count(bindings);
 	for (u64 i = 0; i < count; i += 1) {
-		MtlObject? binding = NSArray_objectAtIndex(bindings, i);
+		MTLObject? binding = NSArray_objectAtIndex(bindings, i);
 		if (binding == null || !MTLBinding_isUsed(binding)) {
 			continue;
 		}
@@ -331,19 +322,17 @@ void addMetalNeeds(Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage,
 		if (type == MTL_BINDING_BUFFER) {
 			if (!vertex || index < MTL_FIRST_VERTEX_BUFFER_INDEX) {
 				ShaderBindingKind kind = readOnly ? ShaderBindingKind.Buffer : ShaderBindingKind.StorageBuffer;
-				found.push(GpuBindingNeed(stage, i32(index), kind, readOnly, i64(MTLBufferBinding_bufferDataSize(binding))));
+				found.push(GPUBindingNeed(stage, i32(index), kind, readOnly, i64(MTLBufferBinding_bufferDataSize(binding))));
 			}
 		} else if (type == MTL_BINDING_TEXTURE) {
 			ShaderTextureShape shape = metalTextureShape(binding, index);
 			// An array of textures takes a slot for each.
 			u64 end = index + Math.max(MTLTextureBinding_arrayLength(binding), 1);
 			for (u64 slot = index; slot < end; slot += 1) {
-				GpuBindingNeed need = GpuBindingNeed(stage, i32(slot), readOnly ? ShaderBindingKind.Texture : ShaderBindingKind.StorageTexture, readOnly, 0);
-				need.texture = shape;
-				found.push(need);
+				found.push(GPUBindingNeed(stage, i32(slot), readOnly ? ShaderBindingKind.Texture : ShaderBindingKind.StorageTexture, readOnly, texture = shape));
 			}
 		} else if (type == MTL_BINDING_SAMPLER) {
-			found.push(GpuBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true, 0));
+			found.push(GPUBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true));
 		} else {
 			throw InvalidArgumentError(f"argument {index} of the Metal function is neither a buffer, a texture nor a sampler, and nothing can be bound to it");
 		}
@@ -351,7 +340,7 @@ void addMetalNeeds(Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage,
 }
 
 /// What a Metal function takes the texture `binding` for. It doesn't name the format of one that it writes.
-ShaderTextureShape metalTextureShape(MtlObject binding, u64 index) {
+ShaderTextureShape metalTextureShape(MTLObject binding, u64 index) {
 	u64 type = MTLTextureBinding_textureType(binding);
 	u64 holds = MTLTextureBinding_textureDataType(binding);
 	if ((holds >= MTL_SHORT && holds < MTL_SHORT + 4) || (holds >= MTL_USHORT && holds < MTL_USHORT + 4)) {
@@ -362,21 +351,21 @@ ShaderTextureShape metalTextureShape(MtlObject binding, u64 index) {
 	return ShaderTextureShape(metalDimension(type, index), numbers, multisampled);
 }
 
-GpuTextureDimension metalDimension(u64 type, u64 index) {
+GPUTextureDimension metalDimension(u64 type, u64 index) {
 	if (type == MTL_TEXTURE_2D || type == MTL_TEXTURE_2D_MULTISAMPLE) {
-		return GpuTextureDimension.D2;
+		return GPUTextureDimension.D2;
 	}
 	if (type == MTL_TEXTURE_2D_ARRAY || type == MTL_TEXTURE_2D_MULTISAMPLE_ARRAY) {
-		return GpuTextureDimension.D2Array;
+		return GPUTextureDimension.D2Array;
 	}
 	if (type == MTL_TEXTURE_1D) {
-		return GpuTextureDimension.D1;
+		return GPUTextureDimension.D1;
 	}
 	if (type == MTL_TEXTURE_3D) {
-		return GpuTextureDimension.D3;
+		return GPUTextureDimension.D3;
 	}
 	if (type == MTL_TEXTURE_CUBE) {
-		return GpuTextureDimension.Cube;
+		return GPUTextureDimension.Cube;
 	}
 	throw InvalidArgumentError(f"texture {index} of the Metal function is of a kind that btrc has no texture for");
 }
@@ -393,13 +382,13 @@ ShaderNumberKind? metalNumbers(u64 type) {
 }
 
 /// The attributes that a vertex function reads, or null if one isn't made of numbers that btrc knows.
-Vector<ShaderVariable>? metalInputs(MtlObject function) {
+Vector<ShaderVariable>? metalInputs(MTLObject function) {
 	Vector<ShaderVariable> inputs = Vector<ShaderVariable>();
 	// Null for a function that reads none.
-	MtlObject? attributes = MTLFunction_vertexAttributes(function);
+	MTLObject? attributes = MTLFunction_vertexAttributes(function);
 	u64 count = attributes == null ? 0 : NSArray_count(attributes);
 	for (u64 i = 0; i < count; i += 1) {
-		MtlObject? attribute = attributes == null ? null : NSArray_objectAtIndex(attributes, i);
+		MTLObject? attribute = attributes == null ? null : NSArray_objectAtIndex(attributes, i);
 		if (attribute == null || !MTLVertexAttribute_isActive(attribute)) {
 			continue;
 		}

@@ -1,6 +1,6 @@
 //! PassUses: which resources each render pass and each dispatch of a checked command buffer uses, and how.
 //!
-//! `GpuCommandCheck` fills the list while it looks for a resource that is written and read at once. Vulkan and
+//! `GPUCommandCheck` fills the list while it looks for a resource that is written and read at once. Vulkan and
 //! Direct3D 12 make their barriers from it, one for each resource and pass, however many draws bind it.
 
 import Library.Core.Collections.Handle;
@@ -23,7 +23,7 @@ const u32 USED_IN_PIXEL_STAGE = 128;
 const u32 USED_TEXTURE = 256;
 
 /// One resource of one pass or dispatch, with all of its uses there.
-struct GpuPassUse {
+struct GPUPassUse {
 	// The bits of its handle.
 	u64 id;
 	u32 how;
@@ -31,37 +31,28 @@ struct GpuPassUse {
 	@inline @realtime bool isTexture { get => (self.how & USED_TEXTURE) != 0; }
 
 	/// The buffer, if it isn't a texture.
-	@inline @realtime Handle<GpuBuffer> buffer { get => Handle<GpuBuffer>(self.id); }
+	@inline @realtime Handle<GPUBuffer> buffer { get => Handle<GPUBuffer>(self.id); }
 
-	@inline @realtime Handle<GpuTexture> texture { get => Handle<GpuTexture>(self.id); }
+	@inline @realtime Handle<GPUTexture> texture { get => Handle<GPUTexture>(self.id); }
 }
 
 /// The uses of every render pass and dispatch, in the order of the commands. It keeps its memory from frame to frame.
-class GpuPassUses {
-	Vector<GpuPassUse> list;
+class GPUPassUses {
+	Vector<GPUPassUse> list = [];
 	// Where the uses of each pass or dispatch begin in `list`.
-	Vector<i64> starts;
+	Vector<i64> starts = [];
 	// By the slot of a resource: where in `list` it was put last. An old place shows itself by naming another handle.
-	Vector<i64> bufferPlaces;
-	Vector<i64> texturePlaces;
+	Vector<i64> bufferPlaces = [];
+	Vector<i64> texturePlaces = [];
 
-	GpuPassUses() {
-		self.list = Vector<GpuPassUse>();
-		self.starts = Vector<i64>();
-		self.bufferPlaces = Vector<i64>();
-		self.texturePlaces = Vector<i64>();
-	}
+	GPUPassUses() {}
 
 	/// Starts over for a command buffer, on a device with so many slots for buffers and textures.
 	void restart(i64 buffers, i64 textures) {
 		self.list.clear();
 		self.starts.clear();
-		while (self.bufferPlaces.length < buffers) {
-			self.bufferPlaces.push(0);
-		}
-		while (self.texturePlaces.length < textures) {
-			self.texturePlaces.push(0);
-		}
+		self.bufferPlaces.resize(Math.max(self.bufferPlaces.length, buffers), 0);
+		self.texturePlaces.resize(Math.max(self.texturePlaces.length, textures), 0);
 	}
 
 	/// Begins the next render pass or dispatch.
@@ -75,7 +66,7 @@ class GpuPassUses {
 		i64 end = self.list.length;
 		self.begin();
 		for (i64 i = from; i < end; i += 1) {
-			GpuPassUse use = self.list[i];
+			GPUPassUse use = self.list[i];
 			self.push(use);
 		}
 	}
@@ -86,13 +77,13 @@ class GpuPassUses {
 	}
 
 	/// Adds a use in the current pass or dispatch. Returns false if the resource is written there in another way.
-	bool add(GpuPassUse use) {
+	bool add(GPUPassUse use) {
 		i64 at = use.isTexture ? self.texturePlaces[use.texture.slot] : self.bufferPlaces[use.buffer.slot];
 		if (at >= self.starts[self.starts.length - 1] && at < self.list.length) {
-			GpuPassUse known = self.list[at];
+			GPUPassUse known = self.list[at];
 			if (known.id == use.id && known.isTexture == use.isTexture) {
 				u32 all = known.how | use.how;
-				self.list[at] = GpuPassUse(use.id, all);
+				self.list[at] = GPUPassUse(use.id, all);
 				return (all & USED_ALONE) == 0 || (known.how & USE_KINDS) == (use.how & USE_KINDS);
 			}
 		}
@@ -101,7 +92,7 @@ class GpuPassUses {
 	}
 
 	/// Puts a use at the end of the list, and notes its place.
-	private void push(GpuPassUse use) {
+	private void push(GPUPassUse use) {
 		if (use.isTexture) {
 			self.texturePlaces[use.texture.slot] = self.list.length;
 		} else {

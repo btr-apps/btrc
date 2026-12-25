@@ -49,12 +49,13 @@ struct WasapiAnswer {
 		self.kind = kind;
 	}
 
-	/// What went wrong.
+	/// A call that Windows refused.
+	@noThrow static WasapiAnswer refused(PlatformError error) {
+		return WasapiAnswer(DeviceFormat(), false, true, error.text, error.operation, error.code, error.kind);
+	}
+
+	/// What else went wrong.
 	@noThrow static WasapiAnswer failed(IError error) {
-		PlatformError? refused = error as PlatformError?;
-		if (refused != null) {
-			return WasapiAnswer(DeviceFormat(), false, true, refused.text, refused.operation, refused.code, refused.kind);
-		}
 		string reason = "";
 		try {
 			reason = error.message();
@@ -197,10 +198,10 @@ struct WasapiWish {
 class WasapiRequest {
 	WasapiFactory factory = WasapiFactory();
 	MemoryRange<u16> deviceId;
-	ComGuid renderId = comGuid(0xF294ACFC, 0x3146, 0x4483, 0xA7BFADDCA7C260E2);
-	ComGuid captureId = comGuid(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4DE185C395CD317);
-	ComGuid clockId = comGuid(0xCD63314F, 0x3FBA, 0x4A1B, 0x812CEF96358728E7);
-	ComGuid sessionId = comGuid(0xF4B1A599, 0x7266, 0x4319, 0xA8CAE70ACB11E8CD);
+	WinGUID renderId = comGUID(0xF294ACFC, 0x3146, 0x4483, 0xA7BFADDCA7C260E2);
+	WinGUID captureId = comGUID(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4DE185C395CD317);
+	WinGUID clockId = comGUID(0xCD63314F, 0x3FBA, 0x4A1B, 0x812CEF96358728E7);
+	WinGUID sessionId = comGUID(0xF4B1A599, 0x7266, 0x4319, 0xA8CAE70ACB11E8CD);
 	/// What the stream is for, first with the input as the microphone gives it and then as Windows processes it.
 	AudioClientProperties raw = AudioClientProperties();
 	AudioClientProperties usual = AudioClientProperties();
@@ -634,6 +635,8 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 	WasapiAnswer refusal = done;
 	try {
 		run.start();
+	} catch (PlatformError refused) {
+		refusal = WasapiAnswer.refused(refused);
 	} catch (IError failed) {
 		refusal = WasapiAnswer.failed(failed);
 	}
@@ -653,12 +656,14 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 
 /// Body of a stream's thread.
 @noThrow void runWasapiThread(WasapiLink link) {
-	ComApartment apartment = ComApartment();
+	COMApartment apartment = COMApartment();
 	try {
 		WasapiRequest? request = link.takeRequest();
 		if (request != null) {
 			serveWasapi(request, link);
 		}
+	} catch (PlatformError refused) {
+		link.answer(WasapiAnswer.refused(refused));
 	} catch (IError notOpened) {
 		link.answer(WasapiAnswer.failed(notOpened));
 	} finally {
@@ -721,12 +726,12 @@ class WasapiWatch {
 	Atomic<i64> changes = Atomic<i64>(1);
 	/// Keeps COM's multithreaded apartment alive without a thread in it. That keeps the reports coming, and lets the app's
 	/// threads that are in no apartment use COM.
-	ComMtaUsage apartment;
+	COMMtaUsage apartment;
 	IMMDeviceEnumerator? devices = null;
 	WasapiNotifySink? sink = null;
 
 	WasapiWatch() {
-		ComMtaUsage? apartment = CoIncrementMTAUsage();
+		COMMtaUsage? apartment = CoIncrementMTAUsage();
 		if (apartment == null) {
 			throw StateError("Windows has no multithreaded apartment for COM");
 		}

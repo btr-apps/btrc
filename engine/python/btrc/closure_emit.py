@@ -46,6 +46,9 @@ def emit_local(writer, local: Local) -> str:
     base = writer.raw_local(local)
     if local.by_ref and not writer.raw_cell:
         return layout.deref_by_ref(writer, local.type, base)
+    if local in writer.fn_params and local not in writer.env_map and local not in writer.boxed_active and (
+            large := writer.target.by_address(writer.types, local.type)) is not None:
+        return writer.addressed(large, "read", local.type, base)
     if local in writer.boxed_active and not writer.raw_cell:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base
@@ -59,10 +62,9 @@ def box_params(writer, params: list[Local]) -> list[str]:
             writer.scopes[-1].append(local)
         if not local.boxed or local in writer.boxed_active:
             continue
-        raw = writer.raw_local(local)
-        writer.saved_emitted.setdefault(local, raw)
-        boxed = writer.fresh_name(local.text)
-        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed, expr=raw))
+        writer.saved_emitted.setdefault(local, writer.raw_local(local))
+        given, boxed = emit_local(writer, local), writer.fresh_name(local.text)
+        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed, expr=given))
         local.emitted = boxed
         writer.boxed_active.add(local)
         if writer.scopes and local not in writer.scopes[-1]:
@@ -124,14 +126,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     local = next((each for each in flow_analysis.declared(core) if each.boxed), None)
     if local is None:
         return None
-    raw = boxed_name(writer, local)
-    emit = writer.target.emit(core, writer.types)
-    has_index = any(s.name in core.feature.by_name and core.feature.parameters[core.feature.by_name[s.name]].takes
-                    == "Number" for s in template.slots)
-    if has_index and "payloadExpr" in emit.named:
-        expr = emit.named["payloadExpr"].fill(lambda s: writer.slot(core, s)[0])
-        return fill_cell(writer, local.type, "makeParam", name=raw, expr=expr)
-    return fill_cell(writer, local.type, "declareBox", name=raw)
+    return fill_cell(writer, local.type, "declareBox", name=boxed_name(writer, local))
 
 
 def chosen(writer, core: Core, emit, name: str = ""):

@@ -24,7 +24,7 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 /// Sample-accurate DAW/sequencer transport clock and musical timeline converter (packed 64B cache-line aligned).
 @align(64) public struct AudioTransport {
 	f64 rate;
-	f64 tempoBpm;
+	f64 tempoBPM;
 	i64 ticksPerQuarter;
 	i64 position = 0;
 	i64 loopStart = 0;
@@ -43,7 +43,7 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 			throw InvalidArgumentError("AudioTransport ppqn must be positive");
 		}
 		self.rate = sampleRate;
-		self.tempoBpm = bpm;
+		self.tempoBPM = bpm;
 		self.numerator = numerator;
 		self.denominator = denominator;
 		self.ticksPerQuarter = ppqn;
@@ -57,9 +57,9 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 	} }
 
 	/// Current tempo in beats (quarter notes) per minute (setting clamps finite values to `[1.0, 999.0]`, `@dsp`).
-	@inline @dsp public f64 bpm { get => self.tempoBpm; set {
+	@inline @dsp public f64 bpm { get => self.tempoBPM; set {
 		if (Math.isFinite(value)) {
-			self.tempoBpm = Math.clamp(value, MIN_BPM, MAX_BPM);
+			self.tempoBPM = Math.clamp(value, MIN_BPM, MAX_BPM);
 		}
 	} }
 
@@ -100,7 +100,7 @@ public enum TransportState : u8 { Stopped = 0, Playing = 1, Recording = 2 }
 	} }
 
 	/// Number of samples per quarter-note beat (`@dsp`).
-	@inline @dsp public f64 samplesPerBeat { get => self.rate * 60.0 / self.tempoBpm; }
+	@inline @dsp public f64 samplesPerBeat { get => self.rate * 60.0 / self.tempoBPM; }
 
 	/// Number of samples per musical bar (`@dsp`).
 	@inline @dsp public f64 samplesPerBar { get => self.samplesPerBeat * f64(self.numerator) * (4.0 / f64(self.denominator)); }

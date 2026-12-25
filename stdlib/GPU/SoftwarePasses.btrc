@@ -1,16 +1,16 @@
 //! SoftwarePasses: attaches and clears a render pass's textures, resolves them at its end, and copies between
-//! buffers and textures, for `SoftwareGpuBackend`. `GpuCommandCheck` has checked what comes here.
+//! buffers and textures, for `SoftwareBackend`. `GPUCommandCheck` has checked what comes here.
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
 
 /// Copies a rectangle between a buffer and one mip level and layer of a texture.
-void copySoftwareRows(bool bufToTex, SoftwareBufferData buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
+void copySoftwareRows(bool bufToTex, MemoryRange<u8> buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
 	i64 bpp = bytesPerPixel(td.format);
 	i64 rowBytes = i64(at.width) * bpp;
 	i64 pitch = td.mips[i64(at.mipLevel)].rowPitch;
@@ -19,9 +19,9 @@ void copySoftwareRows(bool bufToTex, SoftwareBufferData buf, BufferRows rows, So
 		i64 bOff = rows.offset + row * rows.rowPitch;
 		i64 tOff = first + row * pitch;
 		if (bufToTex) {
-			td.bytes.copyRange(tOff, buf.bytes, bOff, rowBytes);
+			td.bytes.copyRange(tOff, buf, bOff, rowBytes);
 		} else {
-			buf.bytes.copyRange(bOff, td.bytes, tOff, rowBytes);
+			buf.copyRange(bOff, td.bytes, tOff, rowBytes);
 		}
 	}
 }
@@ -51,7 +51,7 @@ void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch,
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
 	rasterizer.setColorTarget(index, tex, desc.mipLevel, desc.arrayLayer);
-	if (desc.loadOp == GpuLoadOp.Clear) {
+	if (desc.loadOp == GPULoadOp.Clear) {
 		clearSoftwareColor(tex, desc.mipLevel, desc.arrayLayer, desc.clearColor, scratch);
 	}
 }
@@ -62,5 +62,5 @@ void attachSoftwareDepth(SoftwareRasterizer rasterizer, SoftwareTextureData tex,
 		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
 	rasterizer.setDepthTarget(tex, desc.mipLevel, desc.arrayLayer);
-	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GpuLoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GpuLoadOp.Clear ? desc.clearStencil : null);
+	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GPULoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GPULoadOp.Clear ? desc.clearStencil : null);
 }

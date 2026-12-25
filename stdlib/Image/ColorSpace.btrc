@@ -12,9 +12,9 @@ const f64[8] SRGB_CHROMATICITIES = [0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 
 /// The red, green and blue that a color space mixes its colors from.
 public struct Gamut {
 	/// Linear light to CIE XYZ for daylight (D65). The columns are the XYZ of red, green and blue.
-	public f32x3x3 toXyz;
+	public f32x3x3 toXYZ;
 	/// The way back.
-	public f32x3x3 fromXyz;
+	public f32x3x3 fromXYZ;
 
 	/// IEC 61966-2-1, which ITU-R BT.709 has too.
 	public static const Gamut SRGB = Gamut(f32x3x3(f32x3(0.4123907993, 0.2126390059, 0.0193308187), f32x3(0.3575843394, 0.7151686788, 0.1191947798), f32x3(0.1804807884, 0.0721923154, 0.9505321522)), f32x3x3(f32x3(3.2409699419, -0.9692436363, 0.0556300797), f32x3(-1.5373831776, 1.8759675015, -0.2039769589), f32x3(-0.4986107603, 0.0415550574, 1.0569715142)));
@@ -90,7 +90,7 @@ public struct ColorSpace implements IFormattable {
 
 	/// The matrix from linear light of this space to linear light of `other`.
 	@noThrow @realtime public f32x3x3 matrixTo(ColorSpace other) {
-		return self.gamut == other.gamut ? f32x3x3(1.0) : other.gamut.fromXyz * self.gamut.toXyz;
+		return self.gamut == other.gamut ? f32x3x3(1.0) : other.gamut.fromXYZ * self.gamut.toXYZ;
 	}
 
 	/// The same color in `other`. It can have values below 0 or above 1 there, if `other` has no such color.

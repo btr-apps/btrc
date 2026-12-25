@@ -29,9 +29,8 @@
 //! pixel, for a target with several samples too, where the center can lie outside of the shape. Along a line, a pixel
 //! gets the values of the point nearest to its center.
 
-import Library.GPU.Formats;
-import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareRasterSampler;
 
@@ -51,9 +50,9 @@ const i64 SW_MAX_PARTS = 10;
 
 /// A value that is linear on the screen: at the center of the pixel in column x and row y, it's `at + x * dx + y * dy`.
 struct SoftwarePlane {
-	f64 at;
-	f64 dx;
-	f64 dy;
+	f64 at = 0.0;
+	f64 dx = 0.0;
+	f64 dy = 0.0;
 
 	@inline @realtime f64 value(f64 x, f64 y) {
 		return self.at + x * self.dx + y * self.dy;
@@ -62,55 +61,33 @@ struct SoftwarePlane {
 
 /// The half of the screen on one side of an edge: `a * x + b * y + c` is 0 or more there, with x and y in 1/256 pixel.
 struct SoftwareEdge {
-	i64 a;
-	i64 b;
-	i64 c;
+	i64 a = 0;
+	i64 b = 0;
+	i64 c = 0;
 }
 
-/// A shape: the pixels in a box that are on the right side of up to four edges.
+/// A shape: the pixels in a box that are on the right side of up to four edges. Without edges, it covers the box.
 struct SoftwareShape {
 	i32 left;
 	i32 top;
 	i32 right;
 	i32 bottom;
-	i32 edgeCount;
-	bool front;
+	i32 edgeCount = 0;
+	bool front = true;
 	/// The numbers of its vertices. The first one gives the flat varyings.
-	i32 first;
-	i32 second;
-	i32 third;
-	SoftwareEdge edge0;
-	SoftwareEdge edge1;
-	SoftwareEdge edge2;
-	SoftwareEdge edge3;
-	SoftwarePlane depth;
+	i32 first = 0;
+	i32 second = 0;
+	i32 third = 0;
+	SoftwareEdge edge0 = SoftwareEdge();
+	SoftwareEdge edge1 = SoftwareEdge();
+	SoftwareEdge edge2 = SoftwareEdge();
+	SoftwareEdge edge3 = SoftwareEdge();
+	SoftwarePlane depth = SoftwarePlane();
 	/// 1/w, and the shares of the second and the third vertex divided by w.
-	SoftwarePlane overW;
-	SoftwarePlane secondOverW;
-	SoftwarePlane thirdOverW;
+	SoftwarePlane overW = SoftwarePlane();
+	SoftwarePlane secondOverW = SoftwarePlane();
+	SoftwarePlane thirdOverW = SoftwarePlane();
 
-	/// A shape without edges that covers a box.
-	SoftwareShape(i32 left, i32 top, i32 right, i32 bottom) {
-		SoftwareEdge none = SoftwareEdge(0, 0, 0);
-		SoftwarePlane flat = SoftwarePlane(0.0, 0.0, 0.0);
-		self.left = left;
-		self.top = top;
-		self.right = right;
-		self.bottom = bottom;
-		self.edgeCount = 0;
-		self.front = true;
-		self.first = 0;
-		self.second = 0;
-		self.third = 0;
-		self.edge0 = none;
-		self.edge1 = none;
-		self.edge2 = none;
-		self.edge3 = none;
-		self.depth = flat;
-		self.overW = flat;
-		self.secondOverW = flat;
-		self.thirdOverW = flat;
-	}
 }
 
 /// The columns from `left` to `right`, without `right`, whose sample at (`subX`, `y`) is on the right side of an edge.
@@ -217,12 +194,12 @@ class SoftwareShapes {
 	/// About how many samples the shapes cover: the sum of their boxes.
 	i64 area = 0;
 	/// The corners of a shape while it's cut, twice, and their positions and values once they are on the screen.
-	MemoryRange<f64> corners;
-	MemoryRange<f64> cut;
-	MemoryRange<i64> xs;
-	MemoryRange<i64> ys;
-	MemoryRange<f64> depths;
-	MemoryRange<f64> overWs;
+	MemoryRange<f64> corners = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
+	MemoryRange<f64> cut = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
+	MemoryRange<i64> xs = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
+	MemoryRange<i64> ys = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
+	MemoryRange<f64> depths = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
+	MemoryRange<f64> overWs = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
 	// The viewport, as what x, y and z are multiplied with and what is added.
 	f64 scaleX = 1.0;
 	f64 middleX = 0.0;
@@ -235,7 +212,7 @@ class SoftwareShapes {
 	i32 right = 0;
 	i32 bottom = 0;
 	i32 samples = 1;
-	GpuCullMode cull = GpuCullMode.None;
+	GPUCullMode cull = GPUCullMode.None;
 	FrontFaceWinding winding = FrontFaceWinding.CounterClockwise;
 	bool biased = false;
 	bool floatDepth = false;
@@ -247,12 +224,6 @@ class SoftwareShapes {
 		self.all = MemoryRange.allocate<SoftwareShape>(room);
 		self.tops = MemoryRange.allocate<i32>(room);
 		self.bottoms = MemoryRange.allocate<i32>(room);
-		self.corners = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
-		self.cut = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
-		self.xs = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
-		self.ys = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
-		self.depths = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
-		self.overWs = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
 	}
 
 	void clear() {
@@ -298,9 +269,9 @@ class SoftwareShapes {
 	/// for a float format the last bit of the triangle's greatest depth, which is 2^-24 at 0.5 and 2^-34 at 0.001.
 	/// The slope is the greater of the two changes of depth from a pixel to the next one, across and down. Lines and
 	/// points have no bias, as in Direct3D 12.
-	void setBias(GpuFormat? format, DepthBias bias) {
+	void setBias(GPUFormat? format, DepthBias bias) {
 		self.biased = bias.amount != 0.0 || bias.slopeScale != 0.0;
-		self.floatDepth = format != null && format != GpuFormat.D24PlusStencil8;
+		self.floatDepth = format != null && format != GPUFormat.D24PlusStencil8;
 		self.bias = f64(bias.amount);
 		self.biasSlope = f64(bias.slopeScale);
 		self.biasClamp = f64(bias.clamp);
@@ -427,8 +398,8 @@ class SoftwareShapes {
 		return (self.xs[b] - self.xs[a]) * (self.ys[c] - self.ys[a]) - (self.ys[b] - self.ys[a]) * (self.xs[c] - self.xs[a]);
 	}
 
-	/// The box of the pixels with a sample between these positions, cut to what is drawn to. False if there is none.
-	private (bool, SoftwareShape) boxed(i64 minX, i64 minY, i64 maxX, i64 maxY) {
+	/// The box of the pixels with a sample between these positions, cut to what is drawn to. Null if there is none.
+	private SoftwareShape? boxed(i64 minX, i64 minY, i64 maxX, i64 maxY) {
 		// With one sample, a pixel is only touched if its center is inside.
 		i64 before = self.samples == 1 ? SW_HALF_PIXEL - 1 : 0;
 		i64 after = self.samples == 1 ? SW_HALF_PIXEL : 0;
@@ -436,8 +407,7 @@ class SoftwareShapes {
 		i32 top = Math.max(self.top, i32((minY + before) >> 8));
 		i32 right = Math.min(self.right, i32((maxX - after) >> 8) + 1);
 		i32 bottom = Math.min(self.bottom, i32((maxY - after) >> 8) + 1);
-		SoftwareShape shape = SoftwareShape(left, top, right, bottom);
-		return (shape.left < shape.right && shape.top < shape.bottom, shape);
+		return left < right && top < bottom ? SoftwareShape(left, top, right, bottom) : null;
 	}
 
 	private void push(SoftwareShape shape) {
@@ -467,7 +437,7 @@ class SoftwareShapes {
 			total += self.doubleArea(0, c, c + 1);
 		}
 		bool front = self.winding == FrontFaceWinding.CounterClockwise ? total < 0 : total > 0;
-		if (total == 0 || (self.cull == GpuCullMode.Front && front) || (self.cull == GpuCullMode.Back && !front)) {
+		if (total == 0 || (self.cull == GPUCullMode.Front && front) || (self.cull == GPUCullMode.Back && !front)) {
 			return;
 		}
 		for (i64 c = 1; c + 1 < count; c += 1) {
@@ -489,10 +459,11 @@ class SoftwareShapes {
 		i64 by = self.ys[b];
 		i64 cx = self.xs[c];
 		i64 cy = self.ys[c];
-		var (some, shape) = self.boxed(Math.min(ax, Math.min(bx, cx)), Math.min(ay, Math.min(by, cy)), Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)));
-		if (!some) {
+		SoftwareShape? box = self.boxed(Math.min(ax, Math.min(bx, cx)), Math.min(ay, Math.min(by, cy)), Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)));
+		if (box == null) {
 			return;
 		}
+		SoftwareShape shape = box;
 		shape.front = front;
 		shape.first = first;
 		shape.second = second;
@@ -552,18 +523,17 @@ class SoftwareShapes {
 		if (x0 == x1 && y0 == y1) {
 			return;
 		}
-		var (some, shape) = self.samples > 1 ? self.wideLine(x0, y0, x1, y1) : self.thinLine(x0, y0, x1, y1);
-		if (!some) {
+		SoftwareShape? line = self.samples > 1 ? self.wideLine(x0, y0, x1, y1) : self.thinLine(x0, y0, x1, y1);
+		if (line == null) {
 			return;
 		}
-		shape.front = true;
+		SoftwareShape shape = line;
 		shape.first = first;
 		shape.second = second;
 		shape.third = first;
 		shape.depth = self.planeAlong(self.depths[0], self.depths[1]);
 		shape.overW = self.planeAlong(self.overWs[0], self.overWs[1]);
 		shape.secondOverW = self.planeAlong(self.shareOverW(0, 4), self.shareOverW(1, 4));
-		shape.thirdOverW = SoftwarePlane(0.0, 0.0, 0.0);
 		self.push(shape);
 	}
 
@@ -592,7 +562,7 @@ class SoftwareShapes {
 
 	/// The pixels whose diamonds a line leaves. In each column of a flat line, or row of a steep one, that's the pixel
 	/// whose center is less than half a pixel from the line, or exactly half above it or left of it.
-	private (bool, SoftwareShape) thinLine(i64 x0, i64 y0, i64 x1, i64 y1) {
+	private SoftwareShape? thinLine(i64 x0, i64 y0, i64 x1, i64 y1) {
 		bool steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
 		var (first, end) = steep ? lineExtent(y0, y1, x0, x1, true) : lineExtent(x0, x1, y0, y1, false);
 		// Along the longer axis, the line always goes up here.
@@ -612,28 +582,35 @@ class SoftwareShapes {
 		i64 right = Math.min(i64(self.right), steep ? otherEnd : end);
 		i64 top = Math.max(i64(self.top), steep ? first : otherFirst);
 		i64 bottom = Math.min(i64(self.bottom), steep ? end : otherEnd);
+		if (left >= right || top >= bottom) {
+			return null;
+		}
 		SoftwareShape shape = SoftwareShape(i32(left), i32(top), i32(right), i32(bottom));
 		shape.edge0 = SoftwareEdge(a, b, c + half);
 		shape.edge1 = SoftwareEdge(-a, -b, half - 1 - c);
 		shape.edgeCount = 2;
-		return (shape.left < shape.right && shape.top < shape.bottom, shape);
+		return shape;
 	}
 
 	/// The rectangle that is 1 pixel wide around a line.
-	private (bool, SoftwareShape) wideLine(i64 x0, i64 y0, i64 x1, i64 y1) {
+	private SoftwareShape? wideLine(i64 x0, i64 y0, i64 x1, i64 y1) {
 		f64 dx = f64(x1 - x0);
 		f64 dy = f64(y1 - y0);
 		f64 toSide = 0.5 / Math.sqrt(dx * dx + dy * dy);
 		i64 sideX = roundToSubpixel(-dy * toSide);
 		i64 sideY = roundToSubpixel(dx * toSide);
-		var (some, shape) = self.boxed(Math.min(x0, x1) - Math.abs(sideX), Math.min(y0, y1) - Math.abs(sideY), Math.max(x0, x1) + Math.abs(sideX), Math.max(y0, y1) + Math.abs(sideY));
+		SoftwareShape? box = self.boxed(Math.min(x0, x1) - Math.abs(sideX), Math.min(y0, y1) - Math.abs(sideY), Math.max(x0, x1) + Math.abs(sideX), Math.max(y0, y1) + Math.abs(sideY));
+		if (box == null) {
+			return null;
+		}
+		SoftwareShape shape = box;
 		// Clockwise: along the side that is left of the way, and back along the other.
 		shape.edge0 = edgeBetween(x0 - sideX, y0 - sideY, x1 - sideX, y1 - sideY);
 		shape.edge1 = edgeBetween(x1 - sideX, y1 - sideY, x1 + sideX, y1 + sideY);
 		shape.edge2 = edgeBetween(x1 + sideX, y1 + sideY, x0 + sideX, y0 + sideY);
 		shape.edge3 = edgeBetween(x0 + sideX, y0 + sideY, x0 - sideX, y0 - sideY);
 		shape.edgeCount = 4;
-		return (some, shape);
+		return shape;
 	}
 
 	/// Adds the point of a vertex.
@@ -645,23 +622,21 @@ class SoftwareShapes {
 		self.project(1);
 		i64 left = self.xs[0] - SW_HALF_PIXEL;
 		i64 top = self.ys[0] - SW_HALF_PIXEL;
-		var (some, shape) = self.boxed(left, top, left + SW_SUBPIXELS - 1, top + SW_SUBPIXELS - 1);
-		if (!some) {
+		SoftwareShape? box = self.boxed(left, top, left + SW_SUBPIXELS - 1, top + SW_SUBPIXELS - 1);
+		if (box == null) {
 			return;
 		}
+		SoftwareShape shape = box;
 		shape.edge0 = SoftwareEdge(1, 0, -left);
 		shape.edge1 = SoftwareEdge(-1, 0, left + SW_SUBPIXELS - 1);
 		shape.edge2 = SoftwareEdge(0, 1, -top);
 		shape.edge3 = SoftwareEdge(0, -1, top + SW_SUBPIXELS - 1);
 		shape.edgeCount = 4;
-		shape.front = true;
 		shape.first = vertex;
 		shape.second = vertex;
 		shape.third = vertex;
-		shape.depth = SoftwarePlane(self.depths[0], 0.0, 0.0);
-		shape.overW = SoftwarePlane(self.overWs[0], 0.0, 0.0);
-		shape.secondOverW = SoftwarePlane(0.0, 0.0, 0.0);
-		shape.thirdOverW = SoftwarePlane(0.0, 0.0, 0.0);
+		shape.depth = SoftwarePlane(self.depths[0]);
+		shape.overW = SoftwarePlane(self.overWs[0]);
 		self.push(shape);
 	}
 }

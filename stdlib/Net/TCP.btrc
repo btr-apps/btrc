@@ -3,9 +3,8 @@
 import Library.Core.Bytes.ByteStream;
 import Library.Net.ConnectRace;
 import Library.Net.DNS;
-import Library.Net.IPAddr;
 import Library.Net.NetSocketBackend;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.Core.Time.Clock;
@@ -92,14 +91,11 @@ public class TCPStream extends ByteStream implements ITransport {
 	}
 
 	/// Writes every byte in `data` within the write time-out. After a time-out the peer may have some of it.
-	///
-	/// Allocates nothing if the system takes all of it at once. Each time it takes only a part, the rest needs a new view.
 	public override void writeAll(MemoryRange<u8> data) {
 		self.writeAllBefore(data, self.writeDeadline());
 	}
 
 	/// Writes every byte in `data` before `deadlineNs`, a time of `Clock.monotonicNanos()`. After a time-out the peer may have some of it.
-	/// It allocates as `writeAll` does.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeParts(data, deadlineNs, false);
 	}

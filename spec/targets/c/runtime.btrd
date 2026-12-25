@@ -413,7 +413,7 @@ irreducible catchClause;
 	choice = "({check} ? {expr} : {ret})",
 	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
-	callVoid = "{expr};", callValue = "{ret} call__{n} = {expr};", emptied = "{expr} = {ret};",
+	callVoid = "{expr};", callValue = "{ret} call__{n} = {expr};", emptied = "*({ret} *)&{expr} = {value};",
 	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",
 	flag = "_Bool failed__{n} = 0; ", flagged = "failed__{n}",
 	hoistRef = "call__{n}",

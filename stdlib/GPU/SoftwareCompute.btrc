@@ -6,12 +6,12 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.CpuShader;
-import Library.GPU.Commands;
+import Library.Core.Collections.HandleMap;
+import Library.Core.GPU.CPUShader;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareRasterSampler;
@@ -24,7 +24,7 @@ const i64 SW_SHARED_TILE_U32S = 1024;
 
 /// What a sampler slot does when nothing is bound to it.
 SamplerDesc plainSampler() {
-	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
+	return SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
 }
 
 /// `n`, or the largest `i32` if it's larger.
@@ -69,82 +69,54 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-class SoftwareResourceTable implements ICpuTextures {
-	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
-	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
-	Map<Handle<GpuSampler>, SamplerDesc> samplers;
-	// By stage and slot, as `rowPlace` counts them: what is bound. Push constants hide a buffer.
-	Vector<SoftwareBufferData?> boundBufs;
-	MemoryRange<i64> boundBufOffs;
-	Vector<PushPayload?> pushed;
-	Vector<SoftwareTextureData?> boundTexs;
-	Vector<SamplerDesc> boundSamps;
-	Vector<ShaderSpecConstant> activeSpecs;
+class SoftwareResourceTable implements ICPUTextures {
+	HandleMap<GPUBuffer, MemoryRange<u8>> buffers = HandleMap<GPUBuffer, MemoryRange<u8>>();
+	HandleMap<GPUTexture, SoftwareTextureData> textures = HandleMap<GPUTexture, SoftwareTextureData>();
+	HandleMap<GPUSampler, SamplerDesc> samplers = HandleMap<GPUSampler, SamplerDesc>();
+	// By stage and slot, as `rowPlace` counts them: what is bound. For a buffer it's the bytes from the offset on, and push
+	// constants take its place.
+	Vector<MemoryRange<u8>?> boundBytes = [];
+	Vector<SoftwareTextureData?> boundTexs = [];
+	Vector<SamplerDesc> boundSamps = [];
+	Vector<ShaderSpecConstant> activeSpecs = [];
 	// The row of the stage that runs.
 	i64 activeRow = 0;
 
-	SoftwareResourceTable(Map<Handle<GpuBuffer>, SoftwareBufferData> buffers, Map<Handle<GpuTexture>, SoftwareTextureData> textures, Map<Handle<GpuSampler>, SamplerDesc> samplers) {
+	SoftwareResourceTable() {
 		i64 places = SW_STAGE_ROWS * SW_MAX_BIND_SLOTS;
-		Vector<PushPayload?> pp = Vector<PushPayload?>(places);
-		Vector<SoftwareBufferData?> bb = Vector<SoftwareBufferData?>(places);
-		Vector<SoftwareTextureData?> bt = Vector<SoftwareTextureData?>(places);
-		Vector<SamplerDesc> bs = Vector<SamplerDesc>(places);
-		for (i64 i = 0; i < places; i += 1) {
-			pp.push(null);
-			bb.push(null);
-			bt.push(null);
-			bs.push(plainSampler());
-		}
-		self.buffers = buffers;
-		self.textures = textures;
-		self.samplers = samplers;
-		self.boundBufs = bb;
-		self.boundBufOffs = MemoryRange.allocate<i64>(places);
-		self.pushed = pp;
-		self.boundTexs = bt;
-		self.boundSamps = bs;
-		self.activeSpecs = Vector<ShaderSpecConstant>();
-		self.clearBindings();
+		self.boundBytes.resize(places, null);
+		self.boundTexs.resize(places, null);
+		self.boundSamps.resize(places, plainSampler());
 	}
 
-	@inline @noThrow void clearBindings() {
-		self.boundBufOffs.fill(0);
-		try {
-			for (i64 i = 0; i < self.pushed.length; i += 1) {
-				self.pushed[i] = null;
-				self.boundBufs[i] = null;
-				self.boundTexs[i] = null;
-				self.boundSamps[i] = plainSampler();
-			}
-		} catch (IError ignored) {}
+	void clearBindings() {
+		for (i64 at = 0; at < self.boundBytes.length; at += 1) {
+			self.boundBytes[at] = null;
+			self.boundTexs[at] = null;
+			self.boundSamps[at] = plainSampler();
+		}
 	}
 
 	@inline @realtime void setActiveStage(u32 stage) {
 		self.activeRow = stage == SHADER_STAGE_PIXEL ? 1 : 0;
 	}
 
-	/// Binds a buffer for the shaders of `stages`, in place of push constants that they had there.
-	void bindBufferAt(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0, u32 stages = SHADER_STAGE_ALL) {
-		SoftwareBufferData? data = self.buffers[bufferId];
+	/// The bytes of a buffer from `offset` on, or null if there is no such buffer.
+	MemoryRange<u8>? bytesFrom(Handle<GPUBuffer> bufferId, i64 offset) {
+		MemoryRange<u8>? bytes = self.buffers[bufferId];
+		return bytes == null ? null : bytes.sliceFrom(offset);
+	}
+
+	/// Binds bytes for the shaders of `stages`: those of a buffer, or push constants.
+	void bindBytes(i32 slot, MemoryRange<u8>? bytes, u32 stages) {
 		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
 			if (hasSoftwareRow(stages, row)) {
-				i64 at = rowPlace(row, slot);
-				self.pushed[at] = null;
-				self.boundBufs[at] = data;
-				self.boundBufOffs[at] = offset;
+				self.boundBytes[rowPlace(row, slot)] = bytes;
 			}
 		}
 	}
 
-	void bindPushConstants(i32 slot, u32 stages, PushPayload payload) {
-		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
-			if (hasSoftwareRow(stages, row)) {
-				self.pushed[rowPlace(row, slot)] = payload;
-			}
-		}
-	}
-
-	void bindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
+	void bindTexture(i32 slot, Handle<GPUTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
 		SoftwareTextureData? data = self.textures[textureId];
 		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
 			if (hasSoftwareRow(stages, row)) {
@@ -153,7 +125,7 @@ class SoftwareResourceTable implements ICpuTextures {
 		}
 	}
 
-	void bindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
+	void bindSampler(i32 slot, Handle<GPUSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
 		SamplerDesc desc = self.samplers[samplerId] || plainSampler();
 		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
 			if (hasSoftwareRow(stages, row)) {
@@ -166,32 +138,19 @@ class SoftwareResourceTable implements ICpuTextures {
 		self.activeSpecs = specs;
 	}
 
-	/// The memory and the offset in it of the `byteCount` bytes at `byteOffset` of what is bound at `slot`. All of them
-	/// are there, so that a caller which writes them can't fail halfway.
-	@send private (MemoryRange<u8>, i64) requireBufferMem(i32 slot, i64 byteOffset, i64 byteCount) {
-		i64 at = rowPlace(self.activeRow, slot);
-		PushPayload? payload = self.pushed[at];
-		if (payload != null) {
-			if (byteOffset < 0 || byteOffset > payload.length - byteCount) {
-				throw IndexError(byteOffset, payload.length);
-			}
-			return (payload.bytes, payload.offset + byteOffset);
-		}
-		SoftwareBufferData? b = self.boundBufs[at];
-		if (b == null) {
-			throw SoftwareShaderError("no buffer bound at software shader slot #", slot);
-		}
-		i64 length = b.bytes.length - self.boundBufOffs[at];
-		if (byteOffset < 0 || byteOffset > length - byteCount) {
-			throw IndexError(byteOffset, length);
-		}
-		return (b.bytes, self.boundBufOffs[at] + byteOffset);
+	/// The `byteCount` bytes at `byteOffset` of what is bound at `slot`. All of them are there, so that a caller which writes
+	/// them can't fail halfway.
+	@send private MemoryRange<u8> requireBytes(i32 slot, i64 byteOffset, i64 byteCount) {
+		return self.requireBound(slot).subrange(byteOffset, byteCount);
 	}
 
-	/// The bytes of what is bound at `slot`, from its offset on, which are at least `byteCount`.
-	@send MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
-		var (bytes, first) = self.requireBufferMem(slot, 0, byteCount);
-		return bytes.slice(first, self.bufferByteLength(slot));
+	/// The bytes of what is bound at `slot`, from its offset on.
+	@send MemoryRange<u8> requireBound(i32 slot) {
+		MemoryRange<u8>? bytes = self.boundBytes[rowPlace(self.activeRow, slot)];
+		if (bytes == null) {
+			throw SoftwareShaderError("no buffer bound at software shader slot #", slot);
+		}
+		return bytes;
 	}
 
 	@send SoftwareTextureData requireTexture(i32 slot) {
@@ -211,100 +170,75 @@ class SoftwareResourceTable implements ICpuTextures {
 		if (slot < 0 || slot >= i32(SW_MAX_BIND_SLOTS)) {
 			return 0;
 		}
-		i64 at = rowPlace(self.activeRow, slot);
-		PushPayload? payload = self.pushed[at];
-		if (payload != null) {
-			return payload.length;
+		MemoryRange<u8>? bytes = self.boundBytes[rowPlace(self.activeRow, slot)];
+		return bytes == null ? 0 : bytes.length;
+	}
+
+	/// The constant `id` of the pipeline: the last one of its number.
+	@send private ShaderSpecConstant? specConstant(u32 id) {
+		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
+			if (self.activeSpecs[i].id == id) {
+				return self.activeSpecs[i];
+			}
 		}
-		SoftwareBufferData? b = self.boundBufs[at];
-		if (b == null) {
-			return 0;
-		}
-		i64 rem = b.bytes.length - self.boundBufOffs[at];
-		return rem > 0 ? rem : 0;
+		return null;
 	}
 
 	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
-		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
-			ShaderSpecConstant sc = self.activeSpecs[i];
-			if (sc.id == id) {
-				return sc.asBool;
-			}
-		}
-		return defaultValue;
+		ShaderSpecConstant? constant = self.specConstant(id);
+		return constant == null ? defaultValue : constant.asBool;
 	}
 
 	@send public i32 specConstantI32(u32 id, i32 defaultValue = 0) {
-		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
-			ShaderSpecConstant sc = self.activeSpecs[i];
-			if (sc.id == id) {
-				return sc.asI32;
-			}
-		}
-		return defaultValue;
+		ShaderSpecConstant? constant = self.specConstant(id);
+		return constant == null ? defaultValue : constant.asI32;
 	}
 
 	@send public u32 specConstantU32(u32 id, u32 defaultValue = 0) {
-		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
-			ShaderSpecConstant sc = self.activeSpecs[i];
-			if (sc.id == id) {
-				return sc.bits;
-			}
-		}
-		return defaultValue;
+		ShaderSpecConstant? constant = self.specConstant(id);
+		return constant == null ? defaultValue : constant.bits;
 	}
 
 	@send public f32 specConstantF32(u32 id, f32 defaultValue = 0.0) {
-		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
-			ShaderSpecConstant sc = self.activeSpecs[i];
-			if (sc.id == id) {
-				return sc.asF32;
-			}
-		}
-		return defaultValue;
+		ShaderSpecConstant? constant = self.specConstant(id);
+		return constant == null ? defaultValue : constant.asF32;
 	}
 
 	@send public f32 readBufferF32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		return Bytes.readF32LE(mem, off);
+		return Bytes.readF32LE(self.requireBytes(slot, byteOffset, 4), 0);
 	}
 
 	@send public void writeBufferF32(i32 slot, i64 byteOffset, f32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		Bytes.writeF32LE(mem, off, value);
+		Bytes.writeF32LE(self.requireBytes(slot, byteOffset, 4), 0, value);
 	}
 
 	@send public u32 readBufferU32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		return Bytes.readU32LE(mem, off);
+		return Bytes.readU32LE(self.requireBytes(slot, byteOffset, 4), 0);
 	}
 
 	@send public void writeBufferU32(i32 slot, i64 byteOffset, u32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		Bytes.writeU32LE(mem, off, value);
+		Bytes.writeU32LE(self.requireBytes(slot, byteOffset, 4), 0, value);
 	}
 
 	@send public i32 readBufferI32(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		return Bytes.readI32LE(mem, off);
+		return Bytes.readI32LE(self.requireBytes(slot, byteOffset, 4), 0);
 	}
 
 	@send public void writeBufferI32(i32 slot, i64 byteOffset, i32 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 4);
-		Bytes.writeI32LE(mem, off, value);
+		Bytes.writeI32LE(self.requireBytes(slot, byteOffset, 4), 0, value);
 	}
 
 	@send public f32x4 readBufferF32x4(i32 slot, i64 byteOffset) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
-		return f32x4(Bytes.readF32LE(mem, off), Bytes.readF32LE(mem, off + 4), Bytes.readF32LE(mem, off + 8), Bytes.readF32LE(mem, off + 12));
+		MemoryRange<u8> bytes = self.requireBytes(slot, byteOffset, 16);
+		return f32x4(Bytes.readF32LE(bytes, 0), Bytes.readF32LE(bytes, 4), Bytes.readF32LE(bytes, 8), Bytes.readF32LE(bytes, 12));
 	}
 
 	@send public void writeBufferF32x4(i32 slot, i64 byteOffset, f32x4 value) {
-		var (mem, off) = self.requireBufferMem(slot, byteOffset, 16);
-		Bytes.writeF32LE(mem, off, value.x);
-		Bytes.writeF32LE(mem, off + 4, value.y);
-		Bytes.writeF32LE(mem, off + 8, value.z);
-		Bytes.writeF32LE(mem, off + 12, value.w);
+		MemoryRange<u8> bytes = self.requireBytes(slot, byteOffset, 16);
+		Bytes.writeF32LE(bytes, 0, value.x);
+		Bytes.writeF32LE(bytes, 4, value.y);
+		Bytes.writeF32LE(bytes, 8, value.z);
+		Bytes.writeF32LE(bytes, 12, value.w);
 	}
 
 	@inline @range(min = 1) @send public i32 textureWidth(i32 slot, i32 mipLevel = 0) {
@@ -321,20 +255,20 @@ class SoftwareResourceTable implements ICpuTextures {
 		return tex.read(tex.nearestTexel(x, y, mipLevel, layer));
 	}
 
-	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) {
+	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) {
 		SoftwareTextureData tex = self.requireTexture(slot);
-		if (tex.integers != (kind != CpuTexel.Float)) {
+		if (tex.integers != (kind != CPUTexel.Float)) {
 			throw SoftwareShaderError("the texture at software shader slot # has other numbers than the function reads", slot);
 		}
-		if (kind != CpuTexel.Float) {
-			return self.loadBits(slot, kind == CpuTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
+		if (kind != CPUTexel.Float) {
+			return self.loadBits(slot, kind == CPUTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
 		}
 		f32x4 color = tex.read(tex.nearestTexel(nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z)));
 		return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
 	}
 
 	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) {
-		if (self.requireTexture(slot).dimension == GpuTextureDimension.D3) {
+		if (self.requireTexture(slot).dimension == GPUTextureDimension.D3) {
 			return self.sampleTexture3D(slot, sampler, at.x, at.y, at.z, level);
 		}
 		return self.sampleTexture2DLevel(slot, sampler, at.x, at.y, level, layer);
@@ -436,8 +370,8 @@ class SoftwareResourceTable implements ICpuTextures {
 public class SoftwareComputeContext {
 	SoftwareResourceTable resources;
 	/// The memory that the invocations of a workgroup share. It's 0 when a workgroup begins.
-	public MemoryRange<f32> sharedFloatTile;
-	public MemoryRange<u32> sharedUintTile;
+	public MemoryRange<f32> sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
+	public MemoryRange<u32> sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
 	i32 gIdX = 0;
 	i32 gIdY = 0;
 	i32 gIdZ = 0;
@@ -456,8 +390,6 @@ public class SoftwareComputeContext {
 
 	SoftwareComputeContext(SoftwareResourceTable resources) {
 		self.resources = resources;
-		self.sharedFloatTile = MemoryRange.allocate<f32>(SW_SHARED_TILE_FLOATS);
-		self.sharedUintTile = MemoryRange.allocate<u32>(SW_SHARED_TILE_U32S);
 	}
 
 	@inline @realtime @range(min = 0) public i32 globalIdX { get => clampMin0I32(self.gIdX); }
@@ -567,17 +499,17 @@ public class SoftwareComputeContext {
 struct SoftwareComputePipelineData {
 	ShaderReflection shader;
 	Function<void(SoftwareComputeContext)>? kernel;
-	CpuShader? cpu;
+	CPUShader? cpu;
 	Vector<ShaderSpecConstant> specConstants;
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
 struct SoftwareComputeRunner {
 	private const SoftwareComputeContext ctx;
-	private const CpuRun cpuRun;
+	private const CPURun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
-		self.cpuRun = CpuRun(resources);
+		self.cpuRun = CPURun(resources);
 		self.ctx = SoftwareComputeContext(resources);
 	}
 
@@ -585,7 +517,7 @@ struct SoftwareComputeRunner {
 		SoftwareComputeContext c = self.ctx;
 		c.resources.setActiveStage(SHADER_STAGE_COMPUTE);
 		c.resources.setSpecConstants(pipe.specConstants);
-		CpuShader? cpu = pipe.cpu;
+		CPUShader? cpu = pipe.cpu;
 		if (cpu != null) {
 			bindSoftwareMemory(self.cpuRun, pipe.shader.bindings, c.resources);
 			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);

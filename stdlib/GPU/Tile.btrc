@@ -2,24 +2,24 @@
 
 import Library.Core.Bytes.Hash;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 
 /// How fine the pixels of a tile are: in full, half or quarter size, or not there.
-public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
+public enum TileLODState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 
 /// The number of a stage, from 0 for `Empty` to 3 for `FullRes`.
-@inline @realtime @range(min = 0) public i32 tileLodRank(TileLodState state) {
+@inline @realtime @range(min = 0) public i32 tileLODRank(TileLODState state) {
 	return u8(state);
 }
 
 /// The mip level that a `TileStore` keeps the pixels of `lod` in: full, half or quarter size.
-@inline @realtime public i32 tileMipLevel(TileLodState lod) {
+@inline @realtime public i32 tileMipLevel(TileLODState lod) {
 	switch (lod) {
-		case TileLodState.Empty, TileLodState.LowRes:
+		case TileLODState.Empty, TileLODState.LowRes:
 			return 2;
-		case TileLodState.MidRes:
+		case TileLODState.MidRes:
 			return 1;
-		case TileLodState.FullRes:
+		case TileLODState.FullRes:
 			return 0;
 	}
 }
@@ -58,13 +58,13 @@ public struct TileKey implements IHashable {
 /// `TileStore.texture` at mip level `mipLevel`.
 public struct TileEntry {
 	public const TileKey key;
-	public const TileLodState lod;
+	public const TileLODState lod;
 	public const i32 layer;
 	public const i32 mipLevel;
 	/// Counts how often the slot got another tile.
 	public const i64 slotGeneration;
 
-	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i32 layer, i64 slotGeneration) {
+	@inline @noThrow TileEntry(TileKey key, TileLODState lod, i32 layer, i64 slotGeneration) {
 		self.key = key;
 		self.lod = lod;
 		self.layer = layer;
@@ -77,7 +77,7 @@ public struct TileEntry {
 struct TileShape {
 	public const i32 width;
 	public const i32 height;
-	public const GpuFormat format;
+	public const GPUFormat format;
 	/// Rows in upload memory start at a multiple of this.
 	public const i64 rowAlignment;
 

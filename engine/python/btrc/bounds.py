@@ -296,7 +296,7 @@ def check(checker, declaration: Core) -> None:
                 if arm.feature.generated != "unreachable":
                     arm_stmts, arm_env = steps(arm), cur.copy()
                     forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
-                                                            if p.has("binds")]))
+                                                            if p.has("matches")]))
                     arm_env = walk_code(arm_stmts, arm_env, ret_min)
                     outs += [] if ends(arm_stmts, "any") else [arm_env]
             break_envs.pop()

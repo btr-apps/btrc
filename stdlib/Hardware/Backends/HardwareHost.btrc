@@ -1,18 +1,16 @@
 //! HardwareHost: the HID and USB devices of the computer, through the provider that its system needs.
 
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.PlatformHardware;
-import Library.Hardware.Hid;
-import Library.Hardware.Usb;
 
 /// What finds and opens HID and USB devices.
 public struct HardwareHost {
-	public IHidProvider hidProvider;
-	public IUsbProvider usbProvider;
+	public IHIDProvider hidProvider;
+	public IUSBProvider usbProvider;
 
 	/// The devices of this computer.
 	public static HardwareHost system() {
-		return HardwareHost(createPlatformHidProvider(), createPlatformUsbProvider());
+		return HardwareHost(createPlatformHIDProvider(), createPlatformUSBProvider());
 	}
 
 	/// Which system's providers `system` gives.

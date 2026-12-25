@@ -2,8 +2,8 @@
 //! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
 
 import Library.Core.Bytes.Bytes;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 
 /// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
 /// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
@@ -40,22 +40,22 @@ import Library.GPU.PipelineState;
 }
 
 /// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
-@inline @realtime bool isSrgbFormat(GpuFormat format) {
-	return format == GpuFormat.RGBA8UnormSrgb || format == GpuFormat.BGRA8UnormSrgb;
+@inline @realtime bool isSRGBFormat(GPUFormat format) {
+	return format == GPUFormat.RGBA8UnormSRGB || format == GPUFormat.BGRA8UnormSRGB;
 }
 
 /// The format with the same channels that stores colors without the sRGB curve.
-@realtime GpuFormat linearFormat(GpuFormat format) {
-	if (format == GpuFormat.RGBA8UnormSrgb) {
-		return GpuFormat.RGBA8Unorm;
+@realtime GPUFormat linearFormat(GPUFormat format) {
+	if (format == GPUFormat.RGBA8UnormSRGB) {
+		return GPUFormat.RGBA8Unorm;
 	}
-	return format == GpuFormat.BGRA8UnormSrgb ? GpuFormat.BGRA8Unorm : format;
+	return format == GPUFormat.BGRA8UnormSRGB ? GPUFormat.BGRA8Unorm : format;
 }
 
 /// Whether a display can show frames of this format. The driver of a window's surface may still refuse one of them.
-@realtime bool canPresent(GpuFormat format) {
-	GpuFormat linear = linearFormat(format);
-	return linear == GpuFormat.BGRA8Unorm || linear == GpuFormat.RGBA8Unorm || format == GpuFormat.RGB10A2Unorm || format == GpuFormat.RGBA16Float;
+@realtime bool canPresent(GPUFormat format) {
+	GPUFormat linear = linearFormat(format);
+	return linear == GPUFormat.BGRA8Unorm || linear == GPUFormat.RGBA8Unorm || format == GPUFormat.RGB10A2Unorm || format == GPUFormat.RGBA16Float;
 }
 
 /// Overflow-safe checked alignment helper for positive power-of-two alignments.
@@ -123,24 +123,24 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 	return i32(v);
 }
 
-/// Evaluates `GpuCompareOp` on floating-point candidate `incoming` against stored `current`.
-@inline @realtime bool evalCompareOp(GpuCompareOp op, f32 incoming, f32 current) {
+/// Evaluates `GPUCompareOp` on floating-point candidate `incoming` against stored `current`.
+@inline @realtime bool evalCompareOp(GPUCompareOp op, f32 incoming, f32 current) {
 	switch (op) {
-		case GpuCompareOp.Never:
+		case GPUCompareOp.Never:
 			return false;
-		case GpuCompareOp.Less:
+		case GPUCompareOp.Less:
 			return incoming < current;
-		case GpuCompareOp.Equal:
+		case GPUCompareOp.Equal:
 			return incoming == current;
-		case GpuCompareOp.LessEqual:
+		case GPUCompareOp.LessEqual:
 			return incoming <= current;
-		case GpuCompareOp.Greater:
+		case GPUCompareOp.Greater:
 			return incoming > current;
-		case GpuCompareOp.NotEqual:
+		case GPUCompareOp.NotEqual:
 			return incoming != current;
-		case GpuCompareOp.GreaterEqual:
+		case GPUCompareOp.GreaterEqual:
 			return incoming >= current;
-		case GpuCompareOp.Always:
+		case GPUCompareOp.Always:
 			return true;
 	}
 }
@@ -153,11 +153,6 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 /// Clamps `v` to at least `0` with a statically proven `@range(min = 0)` contract.
 @inline @realtime @range(min = 0) i32 clampMin0I32(i32 v) {
 	return v >= 0 ? v : 0;
-}
-
-/// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
-@inline @realtime @range(min = 1) i64 clampMin1I64(i64 v) {
-	return v >= 1 ? v : 1;
 }
 
 /// Clamps `v` to at least `1` with a statically proven `@range(min = 1)` contract.
@@ -179,8 +174,8 @@ struct MipLevelLayout {
 }
 
 /// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
-(Vector<MipLevelLayout>, i64) buildMipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GpuFormat format, i64 rowPitchAlignment, GpuTextureDimension dimension) {
-	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GpuTextureDimension.D3 ? depthOrArrayLayers : 1);
+(Vector<MipLevelLayout>, i64) buildMipChain(i32 width, i32 height, i32 depthOrArrayLayers, i32 mipLevels, GPUFormat format, i64 rowPitchAlignment, GPUTextureDimension dimension) {
+	i32 maxMips = calculateTextureMipLevels(width, height, dimension == GPUTextureDimension.D3 ? depthOrArrayLayers : 1);
 	if (mipLevels > maxMips) {
 		throw InvalidArgumentError("texture mipLevels exceeds maximum mip chain for dimensions");
 	}
@@ -189,7 +184,7 @@ struct MipLevelLayout {
 	for (i32 m = 0; m < mipLevels; m += 1) {
 		i32 mw = textureMipExtent(width, m);
 		i32 mh = textureMipExtent(height, m);
-		i32 slices = dimension == GpuTextureDimension.D3 ? textureMipExtent(depthOrArrayLayers, m) : depthOrArrayLayers;
+		i32 slices = dimension == GPUTextureDimension.D3 ? textureMipExtent(depthOrArrayLayers, m) : depthOrArrayLayers;
 		i64? pitchOpt = rowPitch(format, i64(mw), rowPitchAlignment);
 		if (pitchOpt == null) {
 			throw InvalidArgumentError("texture rowPitch overflow");
@@ -241,8 +236,8 @@ const u32 D24_DEPTH_MASK = 0xFFFFFF;
 const u32 D24_STENCIL_SHIFT = 24;
 
 /// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
-void writeDepthStencil(MemoryRange<u8> out, i64 at, GpuFormat format, u32 depth, u8 stencil) {
-	if (format == GpuFormat.D24PlusStencil8) {
+void writeDepthStencil(MemoryRange<u8> out, i64 at, GPUFormat format, u32 depth, u8 stencil) {
+	if (format == GPUFormat.D24PlusStencil8) {
 		Bytes.writeU32LE(out, at, (depth & D24_DEPTH_MASK) | (u32(stencil) << D24_STENCIL_SHIFT));
 		return;
 	}

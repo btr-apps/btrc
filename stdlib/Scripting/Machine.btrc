@@ -1,6 +1,6 @@
 //! Machine: runs the code of scripts.
 
-import Library.Scripting.{Builtins, Calls, Code, Collector, EntryTable, Error, Frames, Heap, Natives, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
+import Library.Scripting.{Builtins, Calls, Code, Collector, EntryTable, Error, Frames, Heap, Natives, Opcode, Operations, Permissions, Program, Slot, Translation, Usage};
 
 /// How many calls from host functions back into the script may be inside each other. Each takes some of the thread's own stack:
 /// 16 fit into 400 KB, and Apple's systems give a thread 512 KB.

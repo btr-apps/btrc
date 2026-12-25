@@ -1,11 +1,10 @@
 //! Linux HID over `hidraw`. Devices are listed and described from sysfs, which needs no permission on the device node.
 
 import Library.Core.Bytes.Hex;
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.KernelDevices;
 import Library.Hardware.Backends.RawKernelHw;
-import Library.Hardware.Hid;
-import Library.Hardware.PacketHeaders;
+import Library.Hardware.HID;
 
 /// `HID_MAX_BUFFER_SIZE`, the longest report hidraw carries.
 const i64 HIDRAW_MAX_REPORT_BYTES = 16384;
@@ -22,9 +21,9 @@ u32 hidrawFeatureRequest(u32 number, i64 length) {
 	return (u32(3) << 30) | (u32(length) << 16) | (u32('H') << 8) | number;
 }
 
-/// Live Linux `/dev/hidrawN` transport implementing `IHidTransport`. It belongs to one thread: a call in another one is a
+/// Live Linux `/dev/hidrawN` transport implementing `IHIDTransport`. It belongs to one thread: a call in another one is a
 /// compile error.
-class HidrawTransport implements IHidTransport {
+class HidrawTransport implements IHIDTransport {
 	KernelNode node;
 	string name;
 	MemoryRange<u8> received;
@@ -110,8 +109,8 @@ string ueventValue(string uevent, string key) {
 	return "";
 }
 
-/// Native Linux `/dev/hidraw*` enumerator and opener (`IHidProvider`).
-class HidrawProvider implements IHidProvider {
+/// Native Linux `/dev/hidraw*` enumerator and opener (`IHIDProvider`).
+class HidrawProvider implements IHIDProvider {
 	public HidrawProvider() {}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
@@ -120,14 +119,14 @@ class HidrawProvider implements IHidProvider {
 	/// What the device is, or `(0, 0)` when its descriptor cannot be read.
 	private static (u16, u16) topLevelUsage(string device) {
 		try {
-			return HidReportDescriptorParser.topLevelUsage(readKernelPath(f"{device}/report_descriptor"));
+			return HIDReportDescriptorParser.topLevelUsage(readKernelPath(f"{device}/report_descriptor"));
 		} catch (IError unreadable) {
 			return (0, 0);
 		}
 	}
 
 	/// Describes `node`, or returns `null` when its device was unplugged while being read.
-	private static HidDeviceInfo? describe(string node) {
+	private static HIDDeviceInfo? describe(string node) {
 		string device = f"/sys/class/hidraw/{node}/device";
 		string uevent = readSysfsText(f"{device}/uevent");
 		// HID_ID is bus:vendor:product, such as 0003:0000046D:0000C52B.
@@ -140,13 +139,13 @@ class HidrawProvider implements IHidProvider {
 		string interfaceNumber = readSysfsText(f"{device}/../bInterfaceNumber");
 		string manufacturer = readSysfsText(f"{device}/../../manufacturer");
 		string product = readSysfsText(f"{device}/../../product");
-		return HidDeviceInfo(f"/dev/{node}", u16(hexNumber(id[1]) & 0xFFFF), u16(hexNumber(id[2]) & 0xFFFF), usagePage, usage, manufacturer, product.isEmpty ? ueventValue(uevent, "HID_NAME") : product, ueventValue(uevent, "HID_UNIQ"), i32(hexNumber(interfaceNumber)));
+		return HIDDeviceInfo(f"/dev/{node}", u16(hexNumber(id[1]) & 0xFFFF), u16(hexNumber(id[2]) & 0xFFFF), usagePage, usage, manufacturer, product.isEmpty ? ueventValue(uevent, "HID_NAME") : product, ueventValue(uevent, "HID_UNIQ"), i32(hexNumber(interfaceNumber)));
 	}
 
-	public Vector<HidDeviceInfo> enumerateDevices() {
-		Vector<HidDeviceInfo> found = Vector<HidDeviceInfo>();
+	public Vector<HIDDeviceInfo> enumerateDevices() {
+		Vector<HIDDeviceInfo> found = Vector<HIDDeviceInfo>();
 		for node in sysfsEntries("/sys/class/hidraw") {
-			HidDeviceInfo? info = HidrawProvider.describe(node);
+			HIDDeviceInfo? info = HidrawProvider.describe(node);
 			if (info != null) {
 				found.push(info);
 			}
@@ -154,11 +153,11 @@ class HidrawProvider implements IHidProvider {
 		return found;
 	}
 
-	public IHidTransport openTransport(HidDeviceInfo info) {
+	public IHIDTransport openTransport(HIDDeviceInfo info) {
 		return HidrawTransport(info.path);
 	}
 
-	public HidDevice openDevice(HidDeviceInfo info) {
-		return HidDevice.open(info, self.openTransport(info));
+	public HIDDevice openDevice(HIDDeviceInfo info) {
+		return HIDDevice.open(info, self.openTransport(info));
 	}
 }

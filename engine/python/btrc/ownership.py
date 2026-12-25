@@ -7,7 +7,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, exclusive, layout, releases
-from .changes import changes, named, runs_other_code
+from .changes import call_parts, changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
 from .intervals import assigned_locals, lasts
@@ -308,6 +308,23 @@ def beside(writer, name: str) -> str:
     """One of the names that the target has for the object that a changed struct is in."""
     emit = writer.target.emits[writer.target.language.mutating_feat.name][-1]
     return emit.named[name].fill(lambda slot: writer.helper(slot.named))
+
+
+def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None = None) -> str:
+    """What a call gives a function that gets the address of a large value, or "" if this isn't such a value. The
+    function reads the value where it is if that is a constant, or a variable that only the caller can reach and that
+    this call doesn't change. `kept` says it of a value that isn't where the program has it any more."""
+    large = writer.target.by_address(writer.types, value.type) if value.type else None
+    if large is None or core.feature.callable or (parts := call_parts(core)) is None or "names" in parts[1] or not any(
+            value is each for each in (*parts[3], None if parts[1].get("mutating") else parts[2])):
+        return ""
+    if kept is None:
+        root = layout.root(writer.types, value)
+        static = layout.static_field(writer.types, value) if isinstance(value, Core) else None
+        kept = static.constant if static else root is not None and not (
+            root.boxed or root.weak or root.by_ref or root in writer.env_map
+            or root in layout.mutated_locals(writer.types, core, every))
+    return writer.addressed(large, "address" if kept else "made", value.type, text)
 
 
 def owner_slot(writer, core: Core, slot: Slot) -> str:

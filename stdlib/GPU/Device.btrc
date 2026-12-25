@@ -1,7 +1,7 @@
 //! Device: a GPU device with its limits, and the buffers, textures, samplers and pipelines that it makes.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.GpuArguments;
+import Library.Core.GPU.GPUArguments;
 import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
@@ -9,14 +9,14 @@ import Library.GPU.DescriptionCheck;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.ImageTextures;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.Queue;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.Image.{ColorSpace, Image};
@@ -43,7 +43,7 @@ const u32 ALL_BUFFER_USAGES = 255;
 const u32 ALL_TEXTURE_USAGES = 31;
 
 /// What a device can do. The numbers here are what a program can count on nearly everywhere.
-public struct GpuLimits {
+public struct GPULimits {
 	public i64 maxBufferBytes = 268435456;
 	public i32 maxTextureDimension2D = 16384;
 	public i32 maxTextureArrayLayers = 2048;
@@ -74,8 +74,8 @@ public struct GpuLimits {
 	public i64 maxStorageBufferBindingBytes = I64_MAX;
 
 	/// These limits, lowered to what `device` can do: the smaller sizes and counts, and the larger alignments.
-	GpuLimits within(GpuLimits device) {
-		GpuLimits can = self;
+	GPULimits within(GPULimits device) {
+		GPULimits can = self;
 		can.maxBufferBytes = Math.min(self.maxBufferBytes, device.maxBufferBytes);
 		can.maxTextureDimension2D = Math.min(self.maxTextureDimension2D, device.maxTextureDimension2D);
 		can.maxTextureArrayLayers = Math.min(self.maxTextureArrayLayers, device.maxTextureArrayLayers);
@@ -101,9 +101,9 @@ public struct GpuLimits {
 }
 
 /// Bytes in a device's memory.
-public class GpuBuffer {
-	IGpuBackend ownerBackend;
-	public const Handle<GpuBuffer> id;
+public class GPUBuffer {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUBuffer> id;
 	@range(min = 0) public const i64 byteLength;
 	@range(min = 0) public const i64 alignedByteLength;
 	@range(min = 1) public const i64 alignment;
@@ -111,7 +111,7 @@ public class GpuBuffer {
 	public const string label;
 	bool closedFlag = false;
 
-	GpuBuffer(IGpuBackend backend, Handle<GpuBuffer> id, @range(min = 0) i64 byteLength, @range(min = 0) i64 alignedByteLength, @range(min = 1) i64 alignment, u32 usage, string label) {
+	GPUBuffer(IGPUBackend backend, Handle<GPUBuffer> id, @range(min = 0) i64 byteLength, @range(min = 0) i64 alignedByteLength, @range(min = 1) i64 alignment, u32 usage, string label) {
 		self.ownerBackend = backend;
 		self.id = id;
 		self.byteLength = byteLength;
@@ -122,12 +122,12 @@ public class GpuBuffer {
 	}
 
 	/// This buffer for a parameter of a `@gpu` function, from an offset in bytes on. The parameter says what its elements
-	/// are: `Gpu.call(clear, buffer.argument())`.
+	/// are: `GPU.call(clear, buffer.argument())`.
 	public T argument<T : gpuBuffer>(i64 offset = 0) {
 		if (offset < 0 || offset > self.byteLength) {
 			throw IndexError(offset, self.byteLength);
 		}
-		return GpuArguments.buffer(self.id, u64(offset));
+		return GPUArguments.buffer(self.id, u64(offset));
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
@@ -193,29 +193,29 @@ public class GpuBuffer {
 		self.release();
 	}
 
-	~GpuBuffer() {
+	~GPUBuffer() {
 		self.release();
 	}
 }
 
 /// An image in a device's memory, with its mip levels and layers.
-public class GpuTexture {
-	IGpuBackend ownerBackend;
-	public const Handle<GpuTexture> id;
+public class GPUTexture {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUTexture> id;
 	@range(min = 1) public const i32 width;
 	@range(min = 1) public const i32 height;
 	@range(min = 1) public const i32 arrayLayers;
 	@range(min = 1) public const i32 mipLevels;
 	@range(min = 1) public const i32 sampleCount;
-	public const GpuTextureDimension dimension;
-	public const GpuFormat format;
+	public const GPUTextureDimension dimension;
+	public const GPUFormat format;
 	public const u32 usage;
 	@range(min = 0) public const i64 totalBytes;
 	public const string label;
 	bool closedFlag = false;
 
 	/// `desc` has passed `requireTextureDesc`, so its sizes are at least 1.
-	GpuTexture(IGpuBackend backend, Handle<GpuTexture> id, GpuTextureDesc desc, i64 totalBytes) {
+	GPUTexture(IGPUBackend backend, Handle<GPUTexture> id, GPUTextureDesc desc, i64 totalBytes) {
 		self.ownerBackend = backend;
 		self.id = id;
 		self.width = clampMin1I32(desc.width);
@@ -232,7 +232,7 @@ public class GpuTexture {
 
 	/// This texture for a parameter of a `@gpu` function, which says what kind it is.
 	@inline public T argument<T : gpuTexture>() {
-		return GpuArguments.texture(self.id);
+		return GPUArguments.texture(self.id);
 	}
 
 	/// How many mip levels a texture of this size has down to a single texel.
@@ -283,19 +283,19 @@ public class GpuTexture {
 		self.release();
 	}
 
-	~GpuTexture() {
+	~GPUTexture() {
 		self.release();
 	}
 }
 
 /// How shaders read a texture between its texels and beyond its edges.
-public class GpuSampler {
-	IGpuBackend ownerBackend;
-	public const Handle<GpuSampler> id;
+public class GPUSampler {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUSampler> id;
 	public const SamplerDesc desc;
 	bool closedFlag = false;
 
-	GpuSampler(IGpuBackend backend, Handle<GpuSampler> id, SamplerDesc desc) {
+	GPUSampler(IGPUBackend backend, Handle<GPUSampler> id, SamplerDesc desc) {
 		self.ownerBackend = backend;
 		self.id = id;
 		self.desc = desc;
@@ -303,7 +303,7 @@ public class GpuSampler {
 
 	/// This sampler for a parameter of a `@gpu` function.
 	@inline public Sampler argument() {
-		return GpuArguments.sampler(self.id);
+		return GPUArguments.sampler(self.id);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
@@ -319,18 +319,18 @@ public class GpuSampler {
 		self.release();
 	}
 
-	~GpuSampler() {
+	~GPUSampler() {
 		self.release();
 	}
 }
 
-/// A render pipeline of a `GpuDevice`, until it's closed.
-public class GpuRenderPipeline {
-	IGpuBackend ownerBackend;
-	public const Handle<GpuRenderPipeline> id;
+/// A render pipeline of a `GPUDevice`, until it's closed.
+public class GPURenderPipeline {
+	IGPUBackend ownerBackend;
+	public const Handle<GPURenderPipeline> id;
 	bool closedFlag = false;
 
-	GpuRenderPipeline(IGpuBackend backend, Handle<GpuRenderPipeline> id) {
+	GPURenderPipeline(IGPUBackend backend, Handle<GPURenderPipeline> id) {
 		self.ownerBackend = backend;
 		self.id = id;
 	}
@@ -348,15 +348,15 @@ public class GpuRenderPipeline {
 		self.release();
 	}
 
-	~GpuRenderPipeline() {
+	~GPURenderPipeline() {
 		self.release();
 	}
 }
 
-/// A compute pipeline of a `GpuDevice`, until it's closed.
-public class GpuComputePipeline {
-	IGpuBackend ownerBackend;
-	public const Handle<GpuComputePipeline> id;
+/// A compute pipeline of a `GPUDevice`, until it's closed.
+public class GPUComputePipeline {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUComputePipeline> id;
 	public const string label;
 	/// The function that it runs, and the size of its workgroups.
 	public const string entryPoint;
@@ -365,7 +365,7 @@ public class GpuComputePipeline {
 	public const i32 workgroupZ;
 	bool closedFlag = false;
 
-	GpuComputePipeline(IGpuBackend backend, Handle<GpuComputePipeline> id, string label, ShaderReflection shader) {
+	GPUComputePipeline(IGPUBackend backend, Handle<GPUComputePipeline> id, string label, ShaderReflection shader) {
 		self.ownerBackend = backend;
 		self.id = id;
 		self.label = label;
@@ -388,7 +388,7 @@ public class GpuComputePipeline {
 		self.release();
 	}
 
-	~GpuComputePipeline() {
+	~GPUComputePipeline() {
 		self.release();
 	}
 }
@@ -402,16 +402,16 @@ StateError closed(string what, string label = "") {
 ///
 /// A program that shows a picture in a window makes these once, and closes them after the window:
 ///
-///     GpuDevice device = openNativeDevice();
-///     GpuTexture picture = device.createTextureFromImage(Image.decode(File.readBytes("picture.png")));
-///     GpuSampler smooth = device.createSampler();
+///     GPUDevice device = openNativeDevice();
+///     GPUTexture picture = device.createTextureFromImage(Image.decode(File.readBytes("picture.png")));
+///     GPUSampler smooth = device.createSampler();
 ///     ShaderCalls shaders = ShaderCalls(device);
-///     IGpuSwapchain chain = device.createSwapchain(SwapchainDesc(width, height), window);
+///     IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(width, height), window);
 ///
 /// and then draws each frame:
 ///
-///     GpuCall corner = Gpu.call(pictureCorner, f32x4(0.0, 0.0, 1.0, 1.0));
-///     GpuCall color = Gpu.call(pictureColor, picture.argument(), smooth.argument());
+///     GPUCall corner = GPU.call(pictureCorner, f32x4(0.0, 0.0, 1.0, 1.0));
+///     GPUCall color = GPU.call(pictureColor, picture.argument(), smooth.argument());
 ///     device.queue.drawFrame(chain, (encoder, frame) => {
 ///         encoder.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 ///         shaders.draw(encoder, corner, color, 6);
@@ -420,74 +420,74 @@ StateError closed(string what, string label = "") {
 ///
 /// `pictureCorner` and `pictureColor` are `@gpu` functions of `Library.GPU.Kernels`. An app writes its own in the same way,
 /// and gives them to `draw`.
-public class GpuDevice {
-	IGpuBackend gpuImpl;
-	public const GpuAdapterInfo adapterInfo;
-	public const GpuLimits limits;
+public class GPUDevice {
+	IGPUBackend gpuImpl;
+	public const GPUAdapterInfo adapterInfo;
+	public const GPULimits limits;
 	/// What this device can do that others can't.
-	public const GpuFeatures features;
-	public const GpuQueue queue;
+	public const GPUFeatures features;
+	public const GPUQueue queue;
 	// The backend's answers so far, by the code of the format.
-	Vector<GpuFormatSupport?> formats;
+	Vector<GPUFormatSupport?> formats;
 	bool closedFlag = false;
 
-	GpuDevice(IGpuBackend backend, GpuLimits limits) {
+	GPUDevice(IGPUBackend backend, GPULimits limits) {
 		self.gpuImpl = backend;
 		self.adapterInfo = backend.adapterInfo;
 		self.limits = limits;
 		self.features = backend.resources.features;
-		self.queue = GpuQueue(backend, limits);
-		self.formats = Vector<GpuFormatSupport?>();
+		self.queue = GPUQueue(backend, limits);
+		self.formats = Vector<GPUFormatSupport?>();
 	}
 
-	/// Creates a device over a backend that the program opened itself, such as `CudaGpuBackend.open()`. It can do what
+	/// Creates a device over a backend that the program opened itself, such as `CUDABackend.open()`. It can do what
 	/// `limits` asks for, or less where the backend can't. Without `limits` it can do all that the backend can.
 	///
 	/// `openNativeDevice` in `Library.GPU.NativeDevice` does it for this system's own backend. This module
 	/// imports no backend but the software device, so that a program needs only the libraries of those it opens.
-	public static GpuDevice create(IGpuBackend backend, GpuLimits? limits = null) {
+	public static GPUDevice create(IGPUBackend backend, GPULimits? limits = null) {
 		if (limits == null) {
-			return GpuDevice(backend, backend.limits);
+			return GPUDevice(backend, backend.limits);
 		}
 		requireLimits(limits);
-		return GpuDevice(backend, limits.within(backend.limits));
+		return GPUDevice(backend, limits.within(backend.limits));
 	}
 
 	/// Creates the software device, which works on every system and needs no library. Without `limits` it has those of
-	/// `GpuLimits()`, so that what works on it works on nearly every GPU.
-	public static GpuDevice createSoftware(GpuLimits? limits = null) {
-		return GpuDevice.create(SoftwareGpuBackend(), limits || GpuLimits());
+	/// `GPULimits()`, so that what works on it works on nearly every GPU.
+	public static GPUDevice createSoftware(GPULimits? limits = null) {
+		return GPUDevice.create(SoftwareBackend(), limits || GPULimits());
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }
 
 	/// Whether `texture` is an open one of this device.
-	@inline @realtime public bool ownsTexture(GpuTexture texture) {
+	@inline @realtime public bool ownsTexture(GPUTexture texture) {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
 
 	/// The commands that this device has run.
-	@inline @realtime public GpuCounts executed { get => self.gpuImpl.executed; }
+	@inline @realtime public GPUCounts executed { get => self.gpuImpl.executed; }
 
 	/// What this device can do with textures of `format`.
-	public GpuFormatSupport formatSupport(GpuFormat format) {
+	public GPUFormatSupport formatSupport(GPUFormat format) {
 		self.requireOpen();
 		i64 at = i64(format);
-		while (self.formats.length <= at) {
-			self.formats.push(null);
+		if (at >= self.formats.length) {
+			self.formats.resize(at + 1, null);
 		}
-		GpuFormatSupport? known = self.formats[at];
+		GPUFormatSupport? known = self.formats[at];
 		if (known != null) {
 			return known;
 		}
-		GpuFormatSupport asked = self.gpuImpl.formatSupport(format).within(everyFormatSupport(format));
+		GPUFormatSupport asked = self.gpuImpl.formatSupport(format).within(everyFormatSupport(format));
 		self.formats[at] = asked;
 		return asked;
 	}
 
 	private void requireOpen() {
 		if (self.isClosed) {
-			throw closed("the GpuDevice", self.adapterInfo.name);
+			throw closed("the GPUDevice", self.adapterInfo.name);
 		}
 	}
 
@@ -500,8 +500,8 @@ public class GpuDevice {
 	}
 
 	/// Checks that textures of `format` can have `usage` and `sampleCount`. `what` begins the error.
-	private GpuFormatSupport requireFormat(string what, GpuFormat format, u32 usage, i32 sampleCount) {
-		GpuFormatSupport can = self.formatSupport(format);
+	private GPUFormatSupport requireFormat(string what, GPUFormat format, u32 usage, i32 sampleCount) {
+		GPUFormatSupport can = self.formatSupport(format);
 		u32 missing = usage & ~can.usages;
 		if (missing != 0) {
 			throw InvalidArgumentError(f"{what} needs {webgpuFormatName(format)} with the usage {usageName(missing)}, which this device doesn't have");
@@ -513,7 +513,7 @@ public class GpuDevice {
 	}
 
 	/// Makes a buffer for the `BUFFER_USAGE_` flags in `usage`. All of its bytes are zeros.
-	public GpuBuffer createBuffer(i64 byteLength, u32 usage, i64 alignment = 256, string label = "") {
+	public GPUBuffer createBuffer(i64 byteLength, u32 usage, i64 alignment = 256, string label = "") {
 		self.requireOpen();
 		if (usage == 0 || (usage & ~ALL_BUFFER_USAGES) != 0) {
 			throw InvalidArgumentError(f"a buffer got the usage {usage}: say what it is for with BUFFER_USAGE_ flags");
@@ -526,74 +526,74 @@ public class GpuDevice {
 			throw InvalidArgumentError(f"a buffer of {byteLength} bytes is too large: the device allows {self.limits.maxBufferBytes}, its limit maxBufferBytes");
 		}
 		reserveOne(self.gpuImpl.resources.bufferIds);
-		Handle<GpuBuffer> id = self.gpuImpl.createBuffer(byteLength, aligned, usage, label);
-		return GpuBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
+		Handle<GPUBuffer> id = self.gpuImpl.createBuffer(byteLength, aligned, usage, label);
+		return GPUBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
 	/// Makes a texture for the `TEXTURE_USAGE_` flags in `usage`. What its texels are before something is written to them
 	/// depends on the device: they can have what a closed texture left in the same memory.
-	public GpuTexture createTexture(i32 width, i32 height, GpuFormat format, u32 usage, i32 mipLevels = 1, i32 arrayLayers = 1, string label = "") {
-		GpuTextureDimension dimension = arrayLayers > 1 ? GpuTextureDimension.D2Array : GpuTextureDimension.D2;
-		return self.createTextureWithDesc(GpuTextureDesc(width, height, format, usage, dimension, mipLevels, arrayLayers, 1, label));
+	public GPUTexture createTexture(i32 width, i32 height, GPUFormat format, u32 usage, i32 mipLevels = 1, i32 arrayLayers = 1, string label = "") {
+		GPUTextureDimension dimension = arrayLayers > 1 ? GPUTextureDimension.D2Array : GPUTextureDimension.D2;
+		return self.createTextureWithDesc(GPUTextureDesc(width, height, format, usage, dimension, mipLevels, arrayLayers, 1, label));
 	}
 
 	/// Makes any kind of texture, also with three dimensions, as a cube or with several samples.
-	public GpuTexture createTextureWithDesc(GpuTextureDesc desc) {
+	public GPUTexture createTextureWithDesc(GPUTextureDesc desc) {
 		self.requireGraphics("texture");
 		requireTextureDesc(desc, self.limits, self.features);
-		GpuFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
+		GPUFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
 		reserveOne(self.gpuImpl.resources.textureIds);
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
 		self.gpuImpl.resources.noteSupport(id, can);
-		return GpuTexture(self.gpuImpl, id, desc, totalBytes);
+		return GPUTexture(self.gpuImpl, id, desc, totalBytes);
 	}
 
 	/// Makes a texture that shows `image` upright, with all its mip levels, so that it looks right at every size. Its texels
 	/// have the colors of the image in `colorSpace`, stored as in the image: linear filters and blending work on these numbers.
 	///
 	/// It returns before the device has copied the pixels, and everything that is submitted later sees them.
-	public GpuTexture createTextureFromImage(Image image, ColorSpace colorSpace = ColorSpace.SRGB, string label = "") {
+	public GPUTexture createTextureFromImage(Image image, ColorSpace colorSpace = ColorSpace.SRGB, string label = "") {
 		return textureFromImage(self, image, colorSpace, label);
 	}
 
 	/// Makes a sampler. Without `desc` it filters between texels and mip levels, and repeats the last texel at an edge.
-	public GpuSampler createSampler(SamplerDesc desc = SamplerDesc()) {
+	public GPUSampler createSampler(SamplerDesc desc = SamplerDesc()) {
 		self.requireGraphics("sampler");
 		requireSamplerDesc(desc);
 		reserveOne(self.gpuImpl.resources.samplerIds);
-		Handle<GpuSampler> id = self.gpuImpl.createSampler(desc);
-		return GpuSampler(self.gpuImpl, id, desc);
+		Handle<GPUSampler> id = self.gpuImpl.createSampler(desc);
+		return GPUSampler(self.gpuImpl, id, desc);
 	}
 
 	/// Compiles a render pipeline, which can take a while: make it before the frame that needs it.
-	public GpuRenderPipeline createRenderPipeline(RenderPipelineDesc desc) {
+	public GPURenderPipeline createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireGraphics("render pipeline");
 		requirePipeline(desc, self.limits, self.features);
 		for target in desc.colorTargets {
-			GpuFormatSupport can = self.requireFormat("the pipeline's color target", target.format, TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
+			GPUFormatSupport can = self.requireFormat("the pipeline's color target", target.format, TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 			if (target.blendEnabled && !can.canBlend) {
 				throw InvalidArgumentError(f"the pipeline blends into {webgpuFormatName(target.format)}, which this device can't");
 			}
 		}
-		GpuFormat? depth = desc.depthStencil.format;
+		GPUFormat? depth = desc.depthStencil.format;
 		if (depth != null) {
 			self.requireFormat("the pipeline's depth", depth, TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 		}
 		reserveOne(self.gpuImpl.resources.renderIds);
-		Handle<GpuRenderPipeline> id = self.gpuImpl.createRenderPipeline(desc);
-		GpuResourceTable open = self.gpuImpl.resources;
+		Handle<GPURenderPipeline> id = self.gpuImpl.createRenderPipeline(desc);
+		GPUResourceTable open = self.gpuImpl.resources;
 		try {
 			requireStages(open.renderPipelines[open.renderIds.slotOf(id)], self.limits, self.features);
 		} catch (IError err) {
 			self.gpuImpl.destroyRenderPipeline(id);
 			throw err;
 		}
-		return GpuRenderPipeline(self.gpuImpl, id);
+		return GPURenderPipeline(self.gpuImpl, id);
 	}
 
 	private void requireWorkgroup(ShaderReflection shader) {
 		var (x, y, z) = (shader.workgroupX, shader.workgroupY, shader.workgroupZ);
-		GpuLimits most = self.limits;
+		GPULimits most = self.limits;
 		if (x < 1 || y < 1 || z < 1 || x > most.maxComputeWorkgroupSizeX || y > most.maxComputeWorkgroupSizeY || z > most.maxComputeWorkgroupSizeZ) {
 			throw InvalidArgumentError(f"{shader.entryPoint} has workgroups of {x}x{y}x{z}, and the device allows 1x1x1 to {most.maxComputeWorkgroupSizeX}x{most.maxComputeWorkgroupSizeY}x{most.maxComputeWorkgroupSizeZ}");
 		}
@@ -603,26 +603,26 @@ public class GpuDevice {
 	}
 
 	/// Compiles a compute pipeline, with values for the constants that its shader leaves open.
-	public GpuComputePipeline createComputePipeline(ShaderModule shader, string label = "", Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public GPUComputePipeline createComputePipeline(ShaderModule shader, string label = "", Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen();
-		requireShader(shader, GpuShaderStage.Compute, "shader");
+		requireShader(shader, GPUShaderStage.Compute, "shader");
 		requireConstants(specializationConstants || [], self.features);
 		self.requireWorkgroup(shader.reflection);
 		string name = label.isEmpty ? shader.label : label;
 		reserveOne(self.gpuImpl.resources.computeIds);
-		Handle<GpuComputePipeline> id = self.gpuImpl.createComputePipeline(shader, name, specializationConstants);
-		GpuResourceTable open = self.gpuImpl.resources;
+		Handle<GPUComputePipeline> id = self.gpuImpl.createComputePipeline(shader, name, specializationConstants);
+		GPUResourceTable open = self.gpuImpl.resources;
 		try {
 			requireStages(open.computePipelines[open.computeIds.slotOf(id)], self.limits, self.features);
 		} catch (IError err) {
 			self.gpuImpl.destroyComputePipeline(id);
 			throw err;
 		}
-		return GpuComputePipeline(self.gpuImpl, id, name, shader.reflection);
+		return GPUComputePipeline(self.gpuImpl, id, name, shader.reflection);
 	}
 
 	/// Creates a swapchain that shows its frames in `window`. Without one they are textures that no display shows.
-	public IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window = null) {
+	public IGPUSwapchain createSwapchain(SwapchainDesc desc, GPUWindow? window = null) {
 		self.requireGraphics("swapchain");
 		requireSwapchainDesc(desc, self.limits);
 		self.requireFormat("the swapchain", desc.format, TEXTURE_USAGE_RENDER_TARGET, 1);
@@ -630,18 +630,18 @@ public class GpuDevice {
 	}
 
 	/// An encoder to record commands with. Keep it, and `reset` it for the next frame.
-	public GpuCommandEncoder createCommandEncoder(string label = "") {
+	public GPUCommandEncoder createCommandEncoder(string label = "") {
 		self.requireOpen();
-		return GpuCommandEncoder(label);
+		return GPUCommandEncoder(label);
 	}
 
 	/// The state that the last submitted barrier left the buffer in, or null if it isn't open on this device.
-	public GpuResourceState? bufferState(Handle<GpuBuffer> id) {
+	public GPUResourceState? bufferState(Handle<GPUBuffer> id) {
 		return self.gpuImpl.resources.bufferState(id);
 	}
 
 	/// The state that the last submitted barrier left the texture in, or null if it isn't open on this device.
-	public GpuResourceState? textureState(Handle<GpuTexture> id) {
+	public GPUResourceState? textureState(Handle<GPUTexture> id) {
 		return self.gpuImpl.resources.textureState(id);
 	}
 
@@ -657,7 +657,7 @@ public class GpuDevice {
 		self.release();
 	}
 
-	~GpuDevice() {
+	~GPUDevice() {
 		self.release();
 	}
 }

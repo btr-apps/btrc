@@ -50,16 +50,13 @@ import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Hardware.Backends.HardwareHost;
-import Library.Hardware.Backends.HardwareTypes;
-import Library.Hardware.Hid;
-import Library.Hardware.Usb;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.HID;
+import Library.Hardware.USB;
 
 class SilentCallback implements IAudioCallback {
 \t@dsp public void process(AudioBlock block) {
-\t\tVector<MemoryRange<f32>> outputs = block.outputs;
-\t\tfor (i64 c = 0; c < outputs.length; c += 1) {
-\t\t\toutputs[c].tryFillRange(0.0, 0, block.frames);
-\t\t}
+\t\tfor output in block.outputs { output.tryFillRange(0.0, 0, block.frames); }
 \t}
 }
 
@@ -81,8 +78,8 @@ void main() {
 \t}
 \tHardwareHost hhost = HardwareHost.system();
 \tHardwareBackendKind hk = HardwareHost.platformBackendKind();
-\tVector<HidDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
-\tVector<UsbDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
+\tVector<HIDDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
+\tVector<USBDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
 \tConsole.print(f"{u8(ak)},{adevs.length},{defOut != null},{defIn != null},{u8(hk)},{hids.length},{usbs.length}");
 }
 """
@@ -190,9 +187,9 @@ import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Hardware.Backends.HardwareHost;
-import Library.Hardware.Backends.HardwareTypes;
-import Library.Hardware.Hid;
-import Library.Hardware.Usb;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.HID;
+import Library.Hardware.USB;
 
 void main() {
 \tAudioDeviceHost ahost = AudioDeviceHost.system();
@@ -245,8 +242,8 @@ void main() {
 \t}
 
 \tHardwareHost hhost = HardwareHost.system();
-\tVector<HidDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
-\tVector<UsbDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
+\tVector<HIDDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
+\tVector<USBDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
 \tConsole.print(f"{ahost.backend.name}|{rateValid}|{peak > 0.1}|{ringMatch}|{hhost.hidProvider.name}|{hhost.usbProvider.name}|{adevs.length > 0 == (defOut != null || ahost.defaultInput() != null)}|{hids.length >= 0}|{usbs.length >= 0}");
 }
 """

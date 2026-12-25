@@ -16,9 +16,8 @@
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Thread;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
@@ -117,7 +116,7 @@ class SoftwareDepthSlot {
 	bool active = false;
 	bool writes = false;
 	bool stencil = false;
-	GpuCompareOp compare = GpuCompareOp.Always;
+	GPUCompareOp compare = GPUCompareOp.Always;
 	StencilFaceState front = StencilFaceState();
 	StencilFaceState back = StencilFaceState();
 	u32 frontReference = 0;
@@ -145,10 +144,10 @@ class SoftwareDepthSlot {
 	}
 
 	/// Whether a test can keep a pixel from being stored.
-	@inline @realtime bool drops { get => self.active && (self.stencil || self.compare != GpuCompareOp.Always); }
+	@inline @realtime bool drops { get => self.active && (self.stencil || self.compare != GPUCompareOp.Always); }
 
-	@send private SoftwareDepthResult update(SoftwareTextureData tex, i64 at, GpuStencilOp op, u8 old, u32 reference, bool stores) {
-		if (op == GpuStencilOp.Keep || self.writeMask == 0) {
+	@send private SoftwareDepthResult update(SoftwareTextureData tex, i64 at, GPUStencilOp op, u8 old, u32 reference, bool stores) {
+		if (op == GPUStencilOp.Keep || self.writeMask == 0) {
 			return SoftwareDepthResult.Dropped;
 		}
 		if (stores) {
@@ -192,10 +191,10 @@ class SoftwareDepthSlot {
 /// What the workers of a draw share. None of them changes any of it, only the memory of the targets, each one in its
 /// own rows.
 class SoftwareDraw {
-	SoftwareShapes shapes;
-	SoftwareVertexPool vertices;
-	Vector<SoftwareColorSlot> colors;
-	SoftwareDepthSlot depth;
+	SoftwareShapes shapes = SoftwareShapes(64);
+	SoftwareVertexPool vertices = SoftwareVertexPool();
+	Vector<SoftwareColorSlot> colors = [];
+	SoftwareDepthSlot depth = SoftwareDepthSlot();
 	@send Function<void(SoftwareFragmentInput)>? pixel = null;
 	/// What a `@gpu(pixel)` function has in its slots. Null for any other shader.
 	Vector<ShaderBindingInfo>? pixelBound = null;
@@ -205,20 +204,13 @@ class SoftwareDraw {
 	u32 flat = 0;
 	/// The color targets that hold whole numbers, as bits.
 	u32 integerTargets = 0;
-	MemoryRange<i64> sampleX;
-	MemoryRange<i64> sampleY;
+	MemoryRange<i64> sampleX = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
+	MemoryRange<i64> sampleY = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
 
 	SoftwareDraw() {
-		Vector<SoftwareColorSlot> colors = Vector<SoftwareColorSlot>(i64(MAX_COLOR_ATTACHMENTS));
 		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
-			colors.push(SoftwareColorSlot());
+			self.colors.push(SoftwareColorSlot());
 		}
-		self.shapes = SoftwareShapes(64);
-		self.vertices = SoftwareVertexPool();
-		self.colors = colors;
-		self.depth = SoftwareDepthSlot();
-		self.sampleX = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
-		self.sampleY = MemoryRange.allocate<i64>(SW_MAX_SAMPLES);
 	}
 
 	/// Sets the size of the targets, and how many samples each of their pixels has.

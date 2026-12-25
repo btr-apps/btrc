@@ -1,4 +1,4 @@
-//! TLSKeySchedule: RFC 8446 §7 key schedule, exporters, zero-alloc AEAD record cipher, and `ITlsKeyExchange`.
+//! TLSKeySchedule: the keys of TLS 1.3 (RFC 8446, 7), the key exchange before them, and the cipher that seals and opens records.
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Crypto.AESGCM;
@@ -8,9 +8,9 @@ import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
-import Library.Crypto.NistCurve;
+import Library.Crypto.NISTCurve;
 import Library.Crypto.X25519;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Crypto.X509Name;
@@ -202,31 +202,16 @@ public interface ICertificateVerifier {
 	return scheme == TLSSignatureScheme.RsaPssRsaeSha256 || scheme == TLSSignatureScheme.RsaPssRsaeSha384 || scheme == TLSSignatureScheme.RsaPssRsaeSha512;
 }
 
-/// Asymmetric key-exchange interface supporting ECDHE (`X25519`, `P-256`, `P-384`) and future PQ KEMs (e.g. `X25519MLKEM768`).
-public interface ITlsKeyExchange {
-	/// Negotiated TLS named group.
-	@realtime TLSNamedGroup group { get; }
-
-	/// Returns the wire key-share public bytes to transmit to the peer.
-	MemoryRange<u8> publicKey();
-
-	/// Computes the shared secret from `peerShare` and wipes local ephemeral copies immediately.
-	MemoryRange<u8> decapsulate(MemoryRange<u8> peerShare);
-
-	/// Wipes ephemeral private key material deterministically.
-	@closes @noThrow void close();
-}
-
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
-public class ECDHEKeyExchange implements ITlsKeyExchange {
+public class ECDHEKeyExchange {
 	/// Negotiated TLS named group.
 	public const TLSNamedGroup group;
 	/// Null for X25519.
-	private NistCurve? curve;
+	private NISTCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
-	private ECDHEKeyExchange(TLSNamedGroup group, NistCurve? curve) {
+	private ECDHEKeyExchange(TLSNamedGroup group, NISTCurve? curve) {
 		self.group = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
@@ -249,9 +234,9 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 			case TLSNamedGroup.X25519:
 				return ECDHEKeyExchange(group, null);
 			case TLSNamedGroup.Secp256r1:
-				return ECDHEKeyExchange(group, NistCurve.p256());
+				return ECDHEKeyExchange(group, NISTCurve.p256());
 			case TLSNamedGroup.Secp384r1:
-				return ECDHEKeyExchange(group, NistCurve.p384());
+				return ECDHEKeyExchange(group, NISTCurve.p384());
 		}
 	}
 
@@ -270,7 +255,7 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
 		try {
-			NistCurve? curve = self.curve;
+			NISTCurve? curve = self.curve;
 			return curve == null ? X25519.scalarMult(sk, peerShare) : curve.sharedSecret(sk, peerShare);
 		} catch (InvalidKeyError e) {
 			throw TLSError(f"invalid peer ECDHE key_share: {e.message()}", TLSAlertDescription.IllegalParameter);
@@ -319,21 +304,16 @@ public class TLSKeySchedule {
 	public const TLSCipherSuite cipherSuite;
 	/// Hash algorithm bound to the negotiated cipher suite.
 	public const HashAlgorithm hashAlgorithm;
-	private i64 hashLen;
 	private MemoryRange<u8> currentSecret;
 	private bool closed = false;
 
 	/// Initializes the TLS 1.3 key schedule for `suite` at the Early Secret stage (zero PSK).
 	public TLSKeySchedule(TLSCipherSuite suite) {
-		HashAlgorithm algo = tlsCipherUsesSHA384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
-		i64 hLen = tlsCipherHashBytes(suite);
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(hLen);
-		// Note: Library.Crypto.HKDF.extract(algo, ikm, salt) takes IKM 2nd and salt 3rd.
-		MemoryRange<u8> earlySecret = HKDF.extract(algo, zeros, zeros);
+		HashAlgorithm algo = tlsCipherHash(suite);
+		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(hashDigestSize(algo));
 		self.cipherSuite = suite;
 		self.hashAlgorithm = algo;
-		self.hashLen = hLen;
-		self.currentSecret = earlySecret;
+		self.currentSecret = HKDF.extract(algo, zeros, zeros);
 	}
 
 	~TLSKeySchedule() {
@@ -407,51 +387,47 @@ public class TLSKeySchedule {
 		}
 	}
 
-	/// Advances to Handshake Secret using `sharedSecret` and returns `(clientHandshakeSecret, serverHandshakeSecret)`.
-	public (MemoryRange<u8>, MemoryRange<u8>) deriveHandshakeSecrets(MemoryRange<u8> sharedSecret, MemoryRange<u8> transcriptHash) {
+	private void requireOpen() {
 		if (self.closed) {
 			throw StateError("TLSKeySchedule has already been closed");
 		}
+	}
+
+	/// Goes on to the next secret of the schedule, which takes in `input`, and returns it.
+	private MemoryRange<u8> advance(MemoryRange<u8> input) {
+		self.requireOpen();
 		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
 		MemoryRange<u8> derived = TLSKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
 		try {
-			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgorithm, sharedSecret, derived);
+			MemoryRange<u8> next = HKDF.extract(self.hashAlgorithm, input, derived);
 			self.currentSecret.wipe();
-			self.currentSecret = hsSecret;
-			MemoryRange<u8> cHs = TLSKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "c hs traffic", transcriptHash);
-			MemoryRange<u8> sHs = TLSKeySchedule.deriveSecret(self.hashAlgorithm, hsSecret, "s hs traffic", transcriptHash);
-			return (cHs, sHs);
+			self.currentSecret = next;
+			return next;
 		} finally {
 			derived.wipe();
 		}
+	}
+
+	/// Advances to Handshake Secret using `sharedSecret` and returns `(clientHandshakeSecret, serverHandshakeSecret)`.
+	public (MemoryRange<u8>, MemoryRange<u8>) deriveHandshakeSecrets(MemoryRange<u8> sharedSecret, MemoryRange<u8> transcriptHash) {
+		MemoryRange<u8> secret = self.advance(sharedSecret);
+		MemoryRange<u8> ofClient = TLSKeySchedule.deriveSecret(self.hashAlgorithm, secret, "c hs traffic", transcriptHash);
+		MemoryRange<u8> ofServer = TLSKeySchedule.deriveSecret(self.hashAlgorithm, secret, "s hs traffic", transcriptHash);
+		return (ofClient, ofServer);
 	}
 
 	/// Advances to Master Secret and returns `(clientAppSecret, serverAppSecret, exporterMasterSecret)`.
 	public (MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>) deriveApplicationSecretsWithExporter(MemoryRange<u8> transcriptHash) {
-		if (self.closed) {
-			throw StateError("TLSKeySchedule has already been closed");
-		}
-		MemoryRange<u8> emptyHash = hashWith(self.hashAlgorithm, MemoryRange.allocate<u8>(0));
-		MemoryRange<u8> derived = TLSKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "derived", emptyHash);
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(self.hashLen);
-		try {
-			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgorithm, zeros, derived);
-			self.currentSecret.wipe();
-			self.currentSecret = masterSecret;
-			MemoryRange<u8> cApp = TLSKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "c ap traffic", transcriptHash);
-			MemoryRange<u8> sApp = TLSKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "s ap traffic", transcriptHash);
-			MemoryRange<u8> expSec = TLSKeySchedule.deriveSecret(self.hashAlgorithm, masterSecret, "exp master", transcriptHash);
-			return (cApp, sApp, expSec);
-		} finally {
-			derived.wipe();
-		}
+		MemoryRange<u8> secret = self.advance(MemoryRange.allocate<u8>(hashDigestSize(self.hashAlgorithm)));
+		MemoryRange<u8> ofClient = TLSKeySchedule.deriveSecret(self.hashAlgorithm, secret, "c ap traffic", transcriptHash);
+		MemoryRange<u8> ofServer = TLSKeySchedule.deriveSecret(self.hashAlgorithm, secret, "s ap traffic", transcriptHash);
+		MemoryRange<u8> exporter = TLSKeySchedule.deriveSecret(self.hashAlgorithm, secret, "exp master", transcriptHash);
+		return (ofClient, ofServer, exporter);
 	}
 
 	/// Derives `resumption_master_secret` from the current Master Secret and post-client-Finished transcript hash.
 	public MemoryRange<u8> deriveResumptionMasterSecret(MemoryRange<u8> clientFinishedTranscriptHash) {
-		if (self.closed) {
-			throw StateError("TLSKeySchedule has already been closed");
-		}
+		self.requireOpen();
 		return TLSKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "res master", clientFinishedTranscriptHash);
 	}
 
@@ -477,7 +453,7 @@ public class TLSRecordCipher {
 
 	/// Installs a new directional TLS 1.3 record cipher derived from `secret`.
 	public TLSRecordCipher(TLSCipherSuite suite, MemoryRange<u8> secret) {
-		HashAlgorithm algo = tlsCipherUsesSHA384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+		HashAlgorithm algo = tlsCipherHash(suite);
 		bool useChaCha = tlsCipherIsChaCha(suite);
 		MemoryRange<u8> secCopy = secret.clone();
 		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -571,7 +547,7 @@ public class TLSRecordCipher {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
 		MemoryRange<u8> header = buffer.sliceTo(TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> sealed = buffer.slice(TLS_RECORD_HEADER_BYTES, ctLen);
+		MemoryRange<u8> sealed = buffer.subrange(TLS_RECORD_HEADER_BYTES, ctLen);
 		header.write(0, TLSRecordHeader(u8(TLSContentType.ApplicationData), TLS_LEGACY_VERSION, u16(ctLen)));
 		sealed[length] = u8(contentType);
 		sealed.fillRange(0, length + 1, zeroPadBytes);

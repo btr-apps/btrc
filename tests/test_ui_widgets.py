@@ -29,7 +29,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// Has one object for each node, and fails at its call number `at`.
-class Failing implements IUiBackend {
+class Failing implements IUIBackend {
 	public Set<Handle<View>> nodes = Set<Handle<View>>();
 	public i64 calls = 0;
 	public i64 at = -1;
@@ -38,7 +38,7 @@ class Failing implements IUiBackend {
 		self.calls += 1;
 		if (self.calls == self.at) { throw StateError("no more views"); }
 	}
-	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -161,7 +161,7 @@ void ends(string what, Function<void(ControlHost, Handle<View>, Vector<IWatched>
 }
 
 void inSession(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Vector<IWatched> all) {
-	UiSession session = UiSession.headless(320, 240, 120.0);
+	UISession session = UISession.headless(320, 240, 120.0);
 	try {
 		ControlHost host = session.host;
 		Handle<View> root = host.createNode(ControlKind.Window, "root");
@@ -173,7 +173,7 @@ void inSession(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make,
 		all.push(Watched<ViewTree>("tree", host.tree));
 		all.push(Watched<Commands>("commands", session.commands));
 		all.push(Watched<Animator>("animator", session.animator));
-		all.push(Watched<IUiBackend>("backend", session.backend));
+		all.push(Watched<IUIBackend>("backend", session.backend));
 	} finally {
 		session.close();
 	}
@@ -187,12 +187,12 @@ void inHost(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Ve
 	host.syncFrame(320.0, 240.0);
 	all.push(Watched<ControlHost>("host", host));
 	all.push(Watched<ViewTree>("tree", host.tree));
-	all.push(Watched<IUiBackend>("backend", host.backend));
+	all.push(Watched<IUIBackend>("backend", host.backend));
 }
 
-class Quiet implements IUiBackend {
+class Quiet implements IUIBackend {
 	public Quiet() {}
-	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
@@ -213,7 +213,7 @@ class Loop {
 }
 
 void useSession(Vector<IWatched> all) {
-	UiSession session = UiSession.headless(320, 240, 120.0);
+	UISession session = UISession.headless(320, 240, 120.0);
 	try {
 		ControlHost host = session.host;
 		Animator animator = session.animator;
@@ -234,7 +234,7 @@ void useSession(Vector<IWatched> all) {
 		all.push(Watched<ViewTree>("tree", host.tree));
 		all.push(Watched<Commands>("commands", commands));
 		all.push(Watched<Animator>("animator", animator));
-		all.push(Watched<IUiBackend>("backend", session.backend));
+		all.push(Watched<IUIBackend>("backend", session.backend));
 		all.push(Watched<State<f64>>("state", width));
 	} finally {
 		session.close();

@@ -1,0 +1,99 @@
+//! Autorelease-free macOS IOKit power-sources telemetry over `CoreFoundation` + `IOKit/ps/IOPowerSources.h`.
+
+import Library.Interop.Apple.RawMacPower;
+
+const i64 MAC_POWER_MAX_PERCENT = 100;
+
+/// Live macOS IOKit battery and AC power telemetry snapshot.
+public struct MacPowerSnapshot {
+	public const bool isSupported;
+	public const bool hasBattery;
+	public const bool onACPower;
+	public const bool isCharging;
+	public const bool isCharged;
+	public const u8? batteryPercent;
+}
+
+/// Returns whether IOKit reports a power sources snapshot on this Mac.
+bool iopsHasPowerSourcesInfo() {
+	PowerRef? info = IOPSCopyPowerSourcesInfo();
+	return info != null;
+}
+
+PowerRef? lookupPowerDictValue(PowerRef dict, string key) {
+	PowerRef? cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8());
+	if (cfKey == null) {
+		return null;
+	}
+	return NSDictionary_objectForKey(dict, cfKey);
+}
+
+bool powerDictStringEquals(PowerRef dict, string key, string expected) {
+	PowerRef? val = lookupPowerDictValue(dict, key);
+	if (val == null || CFGetTypeID(val) != CFStringGetTypeID()) {
+		return false;
+	}
+	PowerRef? cfExpected = CFStringCreateWithCString(null, expected, kCFStringEncodingUTF8());
+	if (cfExpected == null) {
+		return false;
+	}
+	return CFEqual(val, cfExpected);
+}
+
+bool? readPowerDictBool(PowerRef dict, string key) {
+	PowerRef? val = lookupPowerDictValue(dict, key);
+	if (val == null || CFGetTypeID(val) != CFBooleanGetTypeID()) {
+		return null;
+	}
+	return CFBooleanGetValue(val);
+}
+
+i64? readPowerDictInt(PowerRef dict, string key) {
+	PowerRef? val = lookupPowerDictValue(dict, key);
+	if (val == null || CFGetTypeID(val) != CFNumberGetTypeID()) {
+		return null;
+	}
+	return NSNumber_integerValue(val);
+}
+
+/// Queries live macOS IOKit power sources for battery presence, AC power, charging/charged state, and charge percentage.
+public MacPowerSnapshot queryMacPowerSnapshot() {
+	PowerRef? info = IOPSCopyPowerSourcesInfo();
+	if (info == null) {
+		return MacPowerSnapshot(false, false, false, false, false, null);
+	}
+	PowerRef? list = IOPSCopyPowerSourcesList(info);
+	if (list == null) {
+		return MacPowerSnapshot(true, false, true, false, false, null);
+	}
+	u64 count = NSArray_count(list);
+	if (count == 0) {
+		return MacPowerSnapshot(true, false, true, false, false, null);
+	}
+	for (u64 i = 0; i < count; i += 1) {
+		PowerRef? ps = NSArray_objectAtIndex(list, i);
+		if (ps == null) {
+			continue;
+		}
+		PowerRef? desc = IOPSGetPowerSourceDescription(info, ps);
+		if (desc == null) {
+			continue;
+		}
+		bool? present = readPowerDictBool(desc, "Is Present");
+		if (present == false) {
+			continue;
+		}
+		bool onAC = powerDictStringEquals(desc, "Power Source State", "AC Power");
+		bool charging = readPowerDictBool(desc, "Is Charging") == true;
+		bool charged = readPowerDictBool(desc, "Is Charged") == true;
+		i64? curCap = readPowerDictInt(desc, "Current Capacity");
+		i64? maxCap = readPowerDictInt(desc, "Max Capacity");
+		u8? pct = null;
+		if (curCap != null && maxCap != null && maxCap > 0 && curCap >= 0) {
+			i64 rawPct = (Math.min(curCap, maxCap) * MAC_POWER_MAX_PERCENT) / maxCap;
+			pct = u8(Math.clamp(rawPct, 0, MAC_POWER_MAX_PERCENT));
+		}
+		return MacPowerSnapshot(true, true, onAC, charging, charged, pct);
+	}
+	return MacPowerSnapshot(true, false, true, false, false, null);
+}

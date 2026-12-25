@@ -825,12 +825,12 @@ class LanguageFilesMore(Case):
         self.assertEqual(set(convs), {"c", "posix", "apple", "windows", "android", "web"})
         self.assertEqual(convs["apple"].reader, "c")
         self.assertEqual(convs["android"].reader, "java")
-        self.assertEqual(convs["web"].reader, "webidl")
+        self.assertEqual(convs["web"].reader, "idl")
         # Inheritance apple -> posix -> c merges scalar maps, handles, and syntax tables.
         self.assertEqual(convs["apple"].type_maps["int"]["to"], "i32")
         self.assertEqual(convs["apple"].type_maps["pid_t"]["to"], "i32")
         self.assertEqual(convs["apple"].type_maps["CFIndex"]["to"], "i64")
-        self.assertIn("CF_RETURNS_RETAINED", convs["apple"].syntax_set("returns_retained"))
+        self.assertIn("cf_returns_retained", convs["apple"].syntax_set("returns_retained"))
         self.assertIn("typedef", convs["apple"].syntax_set("type_decl"))
         # Surface templates load cleanly.
         surf = conventions.load_surface(loaded)

@@ -4,30 +4,36 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
 import Library.GPU.MetalFoundation;
-import Library.GPU.PipelineState;
+import Library.GPU.MetalResources;
+import Library.GPU.Settings;
 import Library.GPU.RawMetal;
 import Library.GPU.ShaderModule;
 import Library.System.Directory;
 import Library.System.File;
 import Library.System.Path;
 
-const u64 MTL_DATA_TYPE_FLOAT = 3;
-const u64 MTL_DATA_TYPE_INT = 29;
-const u64 MTL_DATA_TYPE_UINT = 33;
-const u64 MTL_DATA_TYPE_BOOL = 53;
-const i64 MTL_SPEC_SCRATCH_BYTES = 8;
-
-/// Caches compiled `MTLLibrary` objects by source text or binary FNV-1a hash and builds specialized `MTLFunction`s.
-class MetalShaderCache {
-	Map<string, MtlObject> sourceLibs;
-	Map<u64, MtlObject> binaryLibs;
-	MemoryRange<u8> scalarScratch;
-
-	MetalShaderCache() {
-		self.sourceLibs = Map<string, MtlObject>();
-		self.binaryLibs = Map<u64, MtlObject>();
-		self.scalarScratch = MemoryRange.allocate<u8>(MTL_SPEC_SCRATCH_BYTES);
+/// The `MTLDataType` of a constant.
+u64 metalConstantType(ShaderSpecKind kind) {
+	switch (kind) {
+		case ShaderSpecKind.Bool:
+			return MTL_BOOL;
+		case ShaderSpecKind.Int32:
+			return MTL_INT;
+		case ShaderSpecKind.Uint32:
+			return MTL_UINT;
+		case ShaderSpecKind.Float32:
+			return MTL_FLOAT;
 	}
+}
+
+/// The compiled libraries by their source text, or by the hash of their bytes, and the functions with constants in them.
+class MetalShaderCache {
+	Map<string, MTLObject> sourceLibs = {};
+	Map<u64, MTLObject> binaryLibs = {};
+	/// The value of one constant.
+	MemoryRange<u8> constant = MemoryRange.allocate<u8>(4);
+
+	MetalShaderCache() {}
 
 	@noThrow void clear() {
 		try {
@@ -37,12 +43,12 @@ class MetalShaderCache {
 	}
 
 	/// Compiles `mslSource` into a cached `MTLLibrary` with IEEE-754 safe math (`fastMathEnabled = false`).
-	MtlObject compileSourceLibrary(MtlObject dev, string mslSource) {
-		MtlObject? cached = self.sourceLibs[mslSource];
+	MTLObject compileSourceLibrary(MTLObject dev, string mslSource) {
+		MTLObject? cached = self.sourceLibs[mslSource];
 		if (cached != null) {
 			return cached;
 		}
-		MtlObject opts = checkMade(MTLCompileOptions_new(), "compile options");
+		MTLObject opts = checkMade(MTLCompileOptions_new(), "compile options");
 		MTLCompileOptions_setFastMathEnabled(opts, false);
 		var (lib, err) = MTLDevice_newLibraryWithSource_options_error(dev, makeNSString(mslSource), opts);
 		if (lib == null) {
@@ -53,13 +59,13 @@ class MetalShaderCache {
 		return lib;
 	}
 
-	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory and caches by FNV-1a content hash.
-	MtlObject loadBinaryLibrary(MtlObject dev, MemoryRange<u8> binaryBytes) {
+	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory, once for the same bytes.
+	MTLObject loadBinaryLibrary(MTLObject dev, MemoryRange<u8> binaryBytes) {
 		if (binaryBytes.isEmpty) {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
 		}
 		u64 key = Hash.ofBytes(binaryBytes);
-		MtlObject? cached = self.binaryLibs[key];
+		MTLObject? cached = self.binaryLibs[key];
 		if (cached != null) {
 			return cached;
 		}
@@ -67,7 +73,7 @@ class MetalShaderCache {
 		try {
 			string libPath = Path.join(tmpDir, "shader.metallib");
 			File.atomicWrite(libPath, binaryBytes, 0o600);
-			MtlObject? url = NSURL_fileURLWithPath(makeNSString(libPath));
+			MTLObject? url = NSURL_fileURLWithPath(makeNSString(libPath));
 			if (url == null) {
 				throw StateError("NSURL.fileURLWithPath: failed for Metal binary library");
 			}
@@ -85,31 +91,20 @@ class MetalShaderCache {
 		}
 	}
 
-	private MtlObject buildFunctionConstants(Vector<ShaderSpecConstant> specs) {
-		MtlObject fcv = checkMade(MTLFunctionConstantValues_new(), "function constants");
+	private MTLObject buildFunctionConstants(Vector<ShaderSpecConstant> specs) {
+		MTLObject fcv = checkMade(MTLFunctionConstantValues_new(), "function constants");
 		for sc in specs {
-			switch (sc.kind) {
-				case ShaderSpecKind.Bool:
-					self.scalarScratch[0] = sc.asBool ? 1 : 0;
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 1), MTL_DATA_TYPE_BOOL, u64(sc.id));
-				case ShaderSpecKind.Int32:
-					Bytes.writeI32LE(self.scalarScratch, 0, sc.asI32);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_INT, u64(sc.id));
-				case ShaderSpecKind.Uint32:
-					Bytes.writeU32LE(self.scalarScratch, 0, sc.bits);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_UINT, u64(sc.id));
-				case ShaderSpecKind.Float32:
-					Bytes.writeF32LE(self.scalarScratch, 0, sc.asF32);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_FLOAT, u64(sc.id));
-			}
+			// Metal reads the first byte of a bool.
+			Bytes.writeU32LE(self.constant, 0, sc.bits);
+			MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.constant, metalConstantType(sc.kind), u64(sc.id));
 		}
 		return fcv;
 	}
 
 	/// A function that has constants is good for a pipeline only if it was looked up with their values, even without any:
 	/// so all of them are.
-	private MtlObject lookupInLibrary(MtlObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
-		MtlObject fcv = self.buildFunctionConstants(specs);
+	private MTLObject lookupInLibrary(MTLObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
+		MTLObject fcv = self.buildFunctionConstants(specs);
 		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, makeNSString(entryPoint), fcv);
 		if (fn == null) {
 			string reason = describeError(err);
@@ -120,27 +115,27 @@ class MetalShaderCache {
 
 	/// Finds the function of `shader` in its MSL or its `.metallib` bytes, or without either in `libraries`, the latest one
 	/// first. `specConstants` win over the ones of the shader.
-	MtlObject resolveFunction(MtlObject dev, Vector<MtlObject> libraries, ShaderModule shader, Vector<ShaderSpecConstant> specConstants) {
-		if (shader.format != ShaderFormat.Msl) {
-			throw InvalidArgumentError("MetalGpuBackend requires ShaderFormat.Msl shaders");
+	MTLObject resolveFunction(MTLObject dev, Vector<MTLObject> libraries, ShaderModule shader, Vector<ShaderSpecConstant> specConstants) {
+		if (shader.format != ShaderFormat.MSL) {
+			throw InvalidArgumentError("MetalBackend requires ShaderFormat.MSL shaders");
 		}
 		string entryPoint = shader.entryPoint;
 		Vector<ShaderSpecConstant> effSpecs = mergeSpecConstants(shader.reflection.specConstants, specConstants);
 		string? src = shader.sourceText;
 		if (src != null) {
-			MtlObject lib = self.compileSourceLibrary(dev, src);
+			MTLObject lib = self.compileSourceLibrary(dev, src);
 			return self.lookupInLibrary(lib, entryPoint, effSpecs);
 		}
 		MemoryRange<u8>? bin = shader.binaryBytes;
 		if (bin != null) {
-			MtlObject lib = self.loadBinaryLibrary(dev, bin);
+			MTLObject lib = self.loadBinaryLibrary(dev, bin);
 			return self.lookupInLibrary(lib, entryPoint, effSpecs);
 		}
 		if (libraries.isEmpty) {
 			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
 		}
 		NSString fnName = makeNSString(entryPoint);
-		MtlObject fcv = self.buildFunctionConstants(effSpecs);
+		MTLObject fcv = self.buildFunctionConstants(effSpecs);
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
 			var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(libraries[i], fnName, fcv);
 			if (fn != null) {

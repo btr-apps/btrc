@@ -1,9 +1,9 @@
 //! PlatformAudio on Linux.
 
-import Library.Audio.Devices.AlsaBackend;
+import Library.Audio.Devices.ALSABackend;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.Linux.RawAlsa;
+import Library.Audio.Devices.Linux.RawALSA;
 import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Audio.Devices.PipeWireBackend;
 import Library.Audio.Devices.PipeWireGraph;
@@ -14,10 +14,9 @@ IAudioDeviceBackend createPlatformAudioBackend(bool records) {
 		if (RawPipeWireLibrary.isLoaded()) {
 			return PipeWireBackend();
 		}
-	} catch (PipeWireUnavailableError noDaemon) {
+	} catch (PipeWireUnavailableError noDaemon) {}
+	if (RawALSALibrary.isLoaded()) {
+		return ALSABackend();
 	}
-	if (RawAlsaLibrary.isLoaded()) {
-		return AlsaBackend();
-	}
-	return UnsupportedAudioBackend(AudioBackendKind.Alsa, "this computer has no sound system: no PipeWire daemon runs for this user, and ALSA's library isn't there");
+	return UnsupportedAudioBackend(AudioBackendKind.ALSA, "this computer has no sound system: no PipeWire daemon runs for this user, and ALSA's library isn't there");
 }

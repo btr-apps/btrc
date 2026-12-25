@@ -8,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-from test_gpu import build, verify_metal_live, verify_spirv
+from test_gpu import build, verify_dxil, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 
 SHADERS = """
@@ -27,7 +27,7 @@ public struct Vertex {
 }
 
 @gpu(pixel) public f32x4 paint(Vertex at, Texture2DArray<f32> pages, Sampler smooth) {
-	return sample(pages, smooth, at.uv, at.layer) * at.tint * (at.position.x + Gpu.pixelPosition().y);
+	return sample(pages, smooth, at.uv, at.layer) * at.tint * (at.position.x + GPU.pixelPosition().y);
 }
 
 @gpu(vertex) public f32x4 plain(@vertexInput f32x4 point) { return point; }
@@ -54,9 +54,9 @@ WRONG = {
 
 # What a call can't be. The function takes the vertex function's output, so the call has nothing for it.
 WRONG_CALLS = {
-    "Gpu.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
-    "Gpu.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
-    "Gpu.call(both)": "E0103: 'both' has more than one parameter that a call leaves out",
+    "GPU.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
+    "GPU.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
+    "GPU.call(both)": "E0103: 'both' has more than one parameter that a call leaves out",
 }
 
 
@@ -98,6 +98,30 @@ class Stages(GpuCase):
         self.assertEqual(sorted(locations.values()), [0, 1, 1, 2, 2, 3, 3])
         self.assertEqual(sorted(locations[each] for each in flat), [2, 2, 3, 3])
 
+    def test_direct3d(self):
+        """What a vertex shader gives is what the pixel shader takes: the position first, and a register for each field."""
+        found = {}
+        for path in self.built(self.package("Shaders", {"Stages.btrc": SHADERS}), "dxil").outputs:
+            self.validate("dxil", str(path))
+            found[Path(path).stem.rpartition(".")[2]] = verify_dxil(Path(path).read_bytes())
+        given = found["spread"]["outputs"]
+        self.assertEqual([(each.name, each.kind, each.lanes) for each in given],
+                         [("SV_Position", 3, 15), ("VARYING", 3, 3), ("VARYING", 1, 1), ("VARYING", 3, 15)])
+        self.assertEqual((found["paint"]["inputs"], found["plain"]["outputs"]), (given, given[:1]))
+        divided = [operands for block, code, operands in found["paint"]["records"] if (block, code) == (12, 2) and operands[2] == 4]
+        self.assertEqual(len(divided), 1, "the position's w is one divided by the one that Direct3D gives")
+
+    def test_direct3d_has_a_register_for_each_of_sixteen_fields(self):
+        fields = " ".join(f"public f32x{2 + n % 3} n{n};" for n in range(15))
+        shaders = f"""public struct Wide {{ {fields} @position public f32x4 position; }}
+@gpu(vertex) public Wide wide(@vertexInput Wide given) {{ return given; }}
+@gpu(pixel) public f32x4 last(Wide at) {{ return at.n14 + at.position * at.n0.x; }}
+"""
+        vertex, pixel = [Path(each).read_bytes() for each in sorted(
+            self.built(self.package("Wide", {"Stages.btrc": shaders}), "dxil").outputs, key=lambda each: "last" in str(each))]
+        self.assertEqual(verify_dxil(vertex)["outputs"], verify_dxil(pixel)["inputs"])
+        self.assertEqual(len(verify_dxil(pixel)["inputs"]), 16)
+
     def test_targets_that_draw_nothing_say_so(self):
         found = build(self.package("Shaders", {"Stages.btrc": SHADERS}), self.store, target="ptx")
         self.assertTrue(found.diagnostics)
@@ -114,9 +138,9 @@ class Stages(GpuCase):
 @gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {{ return tint; }}
 @gpu(pixel) f32x4 both(Vertex a, Other b) {{ return a.position; }}
 """
-        for call, error in {**WRONG_CALLS, "Gpu.call(paint, f32x4(1.0))": None}.items():
+        for call, error in {**WRONG_CALLS, "GPU.call(paint, f32x4(1.0))": None}.items():
             with self.subTest(call):
-                main = f"{shaders}\nvoid main() {{\n\tGpuCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
+                main = f"{shaders}\nvoid main() {{\n\tGPUCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
                 found = build(self.package("Host", {"Main.btrc": main}), self.store)
                 self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [],
                                  found.diagnostics)

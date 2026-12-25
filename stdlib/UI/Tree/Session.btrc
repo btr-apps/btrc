@@ -1,4 +1,4 @@
-//! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
+//! Session: backend-agnostic `UISession` (`@closes`, `IUIDriverTarget`) uniting any `IUIBackend`,
 //! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer` and `Animator`.
 
 import Library.Core.Memory.Runtime;
@@ -8,14 +8,14 @@ import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -26,13 +26,15 @@ import Library.UI.Virtual.ViewportMode;
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
 const f64 NANOS_PER_SECOND = 1.0e9;
+/// How long a window that closes waits for the commands that still work in the background.
+const i64 CLOSING_NANOS = 5000000000;
 /// Each frame takes one part in so many off the length that a job is expected to have.
 const i64 JOB_LENGTH_FADE = 8;
 
-/// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `Commands`,
+/// Backend-agnostic UI session (`@closes`, `IUIDriverTarget`) wiring `ControlHost`, `Commands`,
 /// `Keymap`, `GestureRecognizer` and `Animator`.
-public class UiSession implements IUiDriverTarget, IFrameCapture {
-	public const IUiBackend backend;
+public class UISession implements IUIDriverTarget, IFrameCapture {
+	public const IUIBackend backend;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
 	public const Commands commands;
@@ -55,15 +57,15 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// How long a job is expected to run on this thread.
 	i64 jobNanos = 0;
 
-	private UiSession(IUiBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
+	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
-			throw InvalidArgumentError(f"UiSession dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
+			throw InvalidArgumentError(f"UISession dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
 		if (!Math.isFinite(displayRefreshHz) || displayRefreshHz <= 0.0) {
-			throw InvalidArgumentError("UiSession displayRefreshHz must be finite and positive");
+			throw InvalidArgumentError("UISession displayRefreshHz must be finite and positive");
 		}
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
-			throw InvalidArgumentError(f"UiSession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
+			throw InvalidArgumentError(f"UISession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		ConsoleOutput.useThread();
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
@@ -85,26 +87,29 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.ask(command, run);
 		};
+		self.commands.showError = (command, error) => {
+			@weak(self)?.tell(command, error);
+		};
 	}
 
-	/// Creates a deterministic headless `GpuSdfBackend` session with explicit hardware/test `displayRefreshHz`.
-	public static UiSession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
-		GpuSdfBackend sdf = GpuSdfBackend(width, height, theme, backingScale);
-		UiSession ses = UiSession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
+	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		DrawnUIBackend sdf = DrawnUIBackend(width, height, theme, backingScale);
+		UISession ses = UISession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
 		sdf.bindScene(ses.host.tree, ses.host.layout);
 		return ses;
 	}
 
-	/// Creates a session over any caller-supplied `IUiBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
-	public static UiSession withBackend(IUiBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
-		return UiSession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	/// Creates a session over any caller-supplied `IUIBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
+	public static UISession withBackend(IUIBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		return UISession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
 	}
 
 	@inline @realtime public ViewTree tree { get => self.host.tree; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
-			throw StateError("UiSession is closed");
+			throw StateError("UISession is closed");
 		}
 	}
 
@@ -116,14 +121,30 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.question = askBefore(self.host, command, run);
 	}
 
-	/// Does one frame, and returns how many nodes were arranged: moves the animations by `dtSeconds`, shows what has changed,
-	/// and calls `draw`, which draws the window and gives it to the display. Call it when the display begins a new refresh.
+	/// Tells in a dialog why `command` failed, in place of a question or another error that is still there.
+	private void tell(Command command, string error) {
+		if (self.host.tree.isValid(self.question)) {
+			self.host.destroySubtree(self.question);
+		}
+		self.question = tellFailure(self.host, command, error);
+	}
+
+	/// Does one frame, and returns how many nodes were arranged: takes what other threads have for the main thread, such as the
+	/// results of a `Background`, moves the animations by `dtSeconds`, shows what has changed, and calls `draw`, which draws the
+	/// window and gives it to the display. Call it when the display begins a new refresh. An error in a function that takes a
+	/// result is thrown at the end of the frame.
 	///
 	/// On a system without threads, such as the web, the time that is left until the next refresh goes to the jobs that wait
 	/// in the program's queues. Elsewhere its threads do them.
 	public i64 frame(f64 dtSeconds, Function<void()> draw) {
 		self.ensureOpen();
 		i64 begin = Clock.monotonicNanos();
+		IError? failed = null;
+		try {
+			MainThread.takeAll();
+		} catch (IError error) {
+			failed = error;
+		}
 		self.animator.tick(dtSeconds);
 		i64 arranged = self.sync();
 		draw();
@@ -132,6 +153,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			i64 period = i64(NANOS_PER_SECOND / self.displayRefreshHz);
 			i64 missed = period > 0 ? (Clock.monotonicNanos() - begin) / period : 0;
 			self.runJobs(begin + (missed + 1) * period);
+		}
+		if (failed != null) {
+			throw failed;
 		}
 		return arranged;
 	}
@@ -148,25 +172,19 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Takes what other threads have handed to the main thread, then reconciles dirty properties and runs 6-pass layout at the
-	/// session's logical viewport dimensions.
+	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions. It doesn't take the
+	/// results of other threads: `frame` does.
 	public i64 sync() {
 		self.ensureOpen();
-		i64 arranged = 0;
-		try {
-			MainThread.takeAll();
-		} finally {
-			arranged = self.host.syncFrame(self.viewportW, self.viewportH);
-		}
-		return arranged;
+		return self.host.syncFrame(self.viewportW, self.viewportH);
 	}
 
-	public Vector<UiInspectNode> inspectTree() {
+	public Vector<UIInspectNode> inspectTree() {
 		self.ensureOpen();
 		return self.host.inspectTree();
 	}
 
-	public UiInspectNode? inspectNode(Handle<View> handle) {
+	public UIInspectNode? inspectNode(Handle<View> handle) {
 		self.ensureOpen();
 		return self.host.inspectNode(handle);
 	}
@@ -190,8 +208,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		Rect? solved = self.host.layout.frame.rectOf(tree, node);
 		f64 width = solved != null && solved.width > 0.0 ? solved.width : self.viewportW;
 		f64 height = solved != null && solved.height > 0.0 ? solved.height : self.viewportH;
-		f64 toX = both || mode == ViewportMode.ScrollX ? UiSession.scrolledTo(fromX, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : fromX;
-		f64 toY = both || mode == ViewportMode.ScrollY ? UiSession.scrolledTo(fromY, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : fromY;
+		f64 toX = both || mode == ViewportMode.ScrollX ? UISession.scrolledTo(fromX, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : fromX;
+		f64 toY = both || mode == ViewportMode.ScrollY ? UISession.scrolledTo(fromY, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : fromY;
 		if (toX != fromX || toY != fromY) {
 			tree.setViewportCamera(node, toX, toY, zoom);
 		}
@@ -368,17 +386,17 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 	}
 
-	public bool dispatchEvent(UiSyntheticEvent ev) {
+	public bool dispatchEvent(UISyntheticEvent ev) {
 		self.ensureOpen();
 		switch (ev) {
-			case UiSyntheticEvent.Click(target):
+			case UISyntheticEvent.Click(target):
 				return self.host.dispatchClick(target);
-			case UiSyntheticEvent.DoubleClick(target):
+			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
 					return false;
 				}
 				return self.host.dispatchDoubleClick(target);
-			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
+			case UISyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
 				if (!self.host.isSlider(target)) {
 					self.draggedNode = self.host.isInteractable(target) ? self.dragTakerOf(target) : Handle();
 					self.dragStart = Point(startX, startY);
@@ -397,9 +415,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
-			case UiSyntheticEvent.PointerDown(x, y, _ts):
+			case UISyntheticEvent.PointerDown(x, y, _ts):
 				return self.press(x, y);
-			case UiSyntheticEvent.PointerMove(x, y, _ts):
+			case UISyntheticEvent.PointerMove(x, y, _ts):
 				Handle<View> active = self.pressedNode;
 				if (active.isNone) {
 					return false;
@@ -412,9 +430,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					self.drag(DragPhase.Move, Point(x, y));
 				}
 				return true;
-			case UiSyntheticEvent.PointerUp(x, y, ts):
+			case UISyntheticEvent.PointerUp(x, y, ts):
 				return self.release(x, y, ts);
-			case UiSyntheticEvent.KeyPress(chord):
+			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
 				if (pressed == null || self.typesInField(pressed)) {
 					return false;
@@ -438,9 +456,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					case KeyDispatchOutcome.Unhandled:
 						return false;
 				}
-			case UiSyntheticEvent.Scroll(target, deltaX, deltaY):
+			case UISyntheticEvent.Scroll(target, deltaX, deltaY):
 				return Math.isFinite(deltaX) && Math.isFinite(deltaY) && self.host.isInteractable(target) && self.scrollFrom(target, deltaX, deltaY);
-			case UiSyntheticEvent.Resize(width, height):
+			case UISyntheticEvent.Resize(width, height):
 				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 					return false;
 				}
@@ -449,22 +467,22 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				self.viewportH = height;
 				self.host.syncFrame(width, height);
 				return true;
-			case UiSyntheticEvent.TextInput(target, text):
+			case UISyntheticEvent.TextInput(target, text):
 				return self.host.dispatchSetText(target, text);
-			case UiSyntheticEvent.SetSlider(target, value, commit):
+			case UISyntheticEvent.SetSlider(target, value, commit):
 				return self.host.dispatchSlider(target, value, commit);
-			case UiSyntheticEvent.ToggleSwitch(target):
+			case UISyntheticEvent.ToggleSwitch(target):
 				return self.host.dispatchToggle(target);
-			case UiSyntheticEvent.Focus(target):
+			case UISyntheticEvent.Focus(target):
 				return self.host.setFocus(target);
-			case UiSyntheticEvent.Blur(target):
+			case UISyntheticEvent.Blur(target):
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
-			case UiSyntheticEvent.SetTheme(themeMode):
+			case UISyntheticEvent.SetTheme(themeMode):
 				self.backend.setThemeMode(themeMode);
 				self.themeMode = themeMode;
 				self.host.themeMode = themeMode;
 				return true;
-			case UiSyntheticEvent.SetScale(backingScale):
+			case UISyntheticEvent.SetScale(backingScale):
 				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
 					return false;
 				}
@@ -481,7 +499,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.sync();
 		IFrameCapture? cap = self.frameCapture;
 		if (cap == null) {
-			throw StateError("UiSession has no attached IFrameCapture backend");
+			throw StateError("UISession has no attached IFrameCapture backend");
 		}
 		cap.captureFrame(into);
 	}
@@ -498,6 +516,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.isClosed = true;
 		self.host.commands = null;
 		self.commands.askFirst = null;
+		self.commands.showError = null;
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
@@ -512,11 +531,18 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		} catch (IError ignored) {}
 	}
 
+	/// Waits until the commands that work in the background are done, but not longer than five seconds, and closes the window.
+	/// A session that nobody closes ends without waiting.
 	@closes @noThrow public void close() {
+		if (!self.isClosed) {
+			try {
+				self.commands.waitForRuns(CLOSING_NANOS);
+			} catch (IError ignored) {}
+		}
 		self.closeInternal();
 	}
 
-	~UiSession() {
+	~UISession() {
 		self.closeInternal();
 	}
 }

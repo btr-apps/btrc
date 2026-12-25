@@ -64,20 +64,20 @@ class TestStdlibUiNative(unittest.TestCase):
             td.cleanup()
 
     def test_gpu_sdf_image_blitting_and_premultiplied_bilinear(self):
-        """GpuSdfBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe."""
+        """DrawnUIBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe."""
         lines = self._run_prog("""
 import Library.Image.{Color, Image};
 import Library.UI.BitmapFont;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 
-Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
-	UiSession ses = UiSession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
+	UISession ses = UISession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 		Handle<View> img = ses.host.createNode(ControlKind.Image, "img");
@@ -234,7 +234,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies the pictures of recycled items, a picker of a command, and LodRefinery."""
+        """Verifies the pictures of recycled items, a picker of a command, and LODRefinery."""
         lines = self._run_prog("""
 import Library.Commands.{Command, Commands};
 import Library.Commands.Parameter;
@@ -252,15 +252,15 @@ import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 
 void main() {
-	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
+	UISession ses = UISession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 		Handle<View> spot = ses.host.createNode(ControlKind.Canvas, "spot");
@@ -291,7 +291,7 @@ void main() {
 		Handle<View> grid = UI.items<i64>(numbers.value, picture, ItemLayout.Grid(80.0), gap = 4.0).size(170.0, 180.0).mount(ses.host, root);
 		ses.sync();
 		bool gridImgBound = count(grid, true) >= 6 && count(grid, false) == 0;
-		ses.dispatchEvent(UiSyntheticEvent.Scroll(grid, 0.0, 250.0));
+		ses.dispatchEvent(UISyntheticEvent.Scroll(grid, 0.0, 250.0));
 		ses.sync();
 		gridImgBound = gridImgBound && count(grid, true) >= 6 && count(grid, false) == 0;
 		numbers.value = StateList<i64>([1]);
@@ -315,7 +315,7 @@ void main() {
 		ses.tree.setOptions(pk, Vector<string>());
 		bool emptyResetOk = ses.tree.selectedIndexOf(pk) == 0;
 
-		// Blocker #2: UiSession.dispatchEvent slider drag (PointerDown/Move/Up), double-click via PointerUp, and clamped Scroll.
+		// Blocker #2: UISession.dispatchEvent slider drag (PointerDown/Move/Up), double-click via PointerUp, and clamped Scroll.
 		Handle<View> dragSld = ses.host.createNode(ControlKind.Slider, "drag_sld");
 		Handle<View> dblBtn = ses.host.createNode(ControlKind.Button, "dbl_btn");
 		Handle<View> scrollVp = ses.host.createNode(ControlKind.Viewport, "scroll_vp");
@@ -345,36 +345,36 @@ void main() {
 				previewCalls += 1;
 			}
 		});
-		ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 1000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerMove(70.0, 20.0, 2000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerUp(70.0, 20.0, 3000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerMove(70.0, 20.0, 2000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(70.0, 20.0, 3000000));
 		bool dragOk = previewCalls == 1 && commitCalls == 1 && Math.absFloat(committedVal - 70.0) < 0.1;
 
 		// Round-2 #1: Slider click/double-click without drag clears sliderActive so later Escape does not revert; disabled PointerDown does not capture.
-		ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 4000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 4100000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 4200000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 4300000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 4000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 4100000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 4200000));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 4300000));
 		ses.tree.setValue(dragSld, 42.0);
-		ses.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
-		bool disDown = ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 5000000));
+		bool disDown = ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 5000000));
 		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
 		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => { ptrDbl += 1; });
-		ses.dispatchEvent(UiSyntheticEvent.PointerDown(30.0, 60.0, 10000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerUp(30.0, 60.0, 11000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerDown(30.0, 60.0, 12000000));
-		ses.dispatchEvent(UiSyntheticEvent.PointerUp(30.0, 60.0, 13000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(30.0, 60.0, 10000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(30.0, 60.0, 11000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(30.0, 60.0, 12000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(30.0, 60.0, 13000000));
 		bool ptrDblOk = ptrDbl == 1;
 
-		bool sc1 = ses.dispatchEvent(UiSyntheticEvent.Scroll(scrollVp, 50.0, 500.0));
+		bool sc1 = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 50.0, 500.0));
 		bool scrollClampOk = sc1 && Math.absFloat(ses.tree.viewportScrollXOf(scrollVp)) < 0.01 && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 		ses.tree.setEnabled(scrollVp, false);
-		bool scDisabled = ses.dispatchEvent(UiSyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
+		bool scDisabled = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
 		bool scrollGateOk = !scDisabled && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 
 		// Major #14 + Audit #11: 24 by 24 points for the points of a curve, and for the button that opens a node of a tree.
@@ -392,7 +392,7 @@ void main() {
 		Vector<(f64, f64)> edges = [(-11.9, 0.0), (11.9, 0.0), (0.0, -11.9), (0.0, 11.9)];
 		for edge in edges {
 			var (x, y) = edge;
-			ses.dispatchEvent(UiSyntheticEvent.Drag(curve, area.centerX + x, area.centerY + y, area.centerX, area.centerY, false, true));
+			ses.dispatchEvent(UISyntheticEvent.Drag(curve, area.centerX + x, area.centerY + y, area.centerX, area.centerY, false, true));
 			pointsOk = pointsOk && tones.value.length == 3;
 		}
 		Rect? tvDiscRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.firstChildOf(ses.tree.firstChildOf(rows)));
@@ -408,23 +408,23 @@ void main() {
 		ses.host.dispatchDoubleClick(spot);
 		bool eventsOk = dblCount == 1 && Math.absFloat(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
 
-		// Portable 4-arg LodRefinery inline mode (matches windows/web API).
-		LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
+		// Portable 4-arg LODRefinery inline mode (matches windows/web API).
+		LODRefinery<i64> lod = createLocalLODRefinery<i64>(4, 4, 4, 4);
 		bool lodOk = false;
 		try {
 			lod.setVisibleWindow(0, 10);
-			lod.requestRefine(1, LodStage.Preview, 5, () => 111);
-			lod.requestRefinePhysical(2, LodStage.Viewport, 1, 100.0, 2.0, 2.0, (i64 px) => px);
-			lod.requestRefine(3, LodStage.Full, 0, () => 999);
-			lod.commitDirect(3, LodStage.Full, 777);
+			lod.requestRefine(1, LODStage.Preview, 5, () => 111);
+			lod.requestRefinePhysical(2, LODStage.Viewport, 1, 100.0, 2.0, 2.0, (i64 px) => px);
+			lod.requestRefine(3, LODStage.Full, 0, () => 999);
+			lod.commitDirect(3, LODStage.Full, 777);
 			i64 drained = lod.drainCompleted(8);
 			var (st1, v1) = lod.bestAvailable(1);
 			var (st2, v2) = lod.bestAvailable(2);
 			var (st3, v3) = lod.bestAvailable(3);
-			lod.requestRefine(4, LodStage.Preview, 0, () => 555);
+			lod.requestRefine(4, LODStage.Preview, 0, () => 555);
 			lod.cancelStaleWork();
 			i64 staleDrained = lod.drainCompleted(8);
-			lodOk = drained == 2 && staleDrained == 0 && v1 == 111 && v2 == 400 && v3 == 777 && st1 == LodStage.Preview && st2 == LodStage.Viewport && st3 == LodStage.Full && lod.staleDroppedCount == 2;
+			lodOk = drained == 2 && staleDrained == 0 && v1 == 111 && v2 == 400 && v3 == 777 && st1 == LODStage.Preview && st2 == LODStage.Viewport && st3 == LODStage.Full && lod.staleDroppedCount == 2;
 		} finally {
 			lod.close();
 		}
@@ -452,12 +452,12 @@ import Library.UI.Virtual.ViewportMode;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 
-Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
 	AppKitWindow win = AppKitWindow.create("BtrcNativeTest", ThemeMode.Dark);
 	try {
@@ -473,7 +473,7 @@ void main() {
 		AppKitBackend be = AppKitBackend(ThemeMode.Dark);
 		try {
 			be.attachWindow(win);
-			UiSession ses = UiSession.withBackend(be, 420.0, 320.0, 120.0, be, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			UISession ses = UISession.withBackend(be, 420.0, 320.0, 120.0, be, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
 				be.attachHost(ses.host);
 				Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
@@ -643,7 +643,7 @@ void main() {
 					&& pkSel == 1 && segSel == 1
 					&& tfVal == "hello" && sfVal == "filter";
 
-				// Live IFrameCapture through UiSession (backed by AppKitBackend.captureFrame).
+				// Live IFrameCapture through UISession (backed by AppKitBackend.captureFrame).
 				Image cap = shot(ses);
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
 				Color redPx = cap.colorAt(52 * sc, 52 * sc);
@@ -666,20 +666,20 @@ void main() {
 				be.setThemeMode(ThemeMode.Dark);
 				bool darkOk = be.nativeAppearanceNameOf(root) == "NSAppearanceNameDarkAqua";
 
-				// Audit #13: UiSession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
-				bool evLight = ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
+				// Audit #13: UISession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
+				bool evLight = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.nativeAppearanceNameOf(root) == "NSAppearanceNameAqua" && be.nativeAppearanceNameOf(surf) == "NSAppearanceNameAqua";
-				bool evHc = ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.HighContrast));
+				bool evHc = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
 				string hcRootApp = be.nativeAppearanceNameOf(root) || "";
 				string hcSurfApp = be.nativeAppearanceNameOf(surf) || "";
 				bool hcNameOk = hcRootApp == "NSAppearanceNameAccessibilityHighContrastDarkAqua" || hcRootApp == "NSAppearanceNameDarkAqua";
 				bool sesHcOk = evHc && ses.themeMode == ThemeMode.HighContrast && be.themeMode == ThemeMode.HighContrast && hcNameOk && hcSurfApp == hcRootApp;
-				bool evResize = ses.dispatchEvent(UiSyntheticEvent.Resize(300.0, 220.0));
+				bool evResize = ses.dispatchEvent(UISyntheticEvent.Resize(300.0, 220.0));
 				Rect? resizedRoot = be.nativeFrameOf(root);
 				bool sesResizeOk = evResize && resizedRoot != null && Math.absFloat(resizedRoot.width - 300.0) < 0.5 && Math.absFloat(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
-				bool evScale2 = ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
+				bool evScale2 = ses.dispatchEvent(UISyntheticEvent.SetScale(2.0));
 				Image cap2x = shot(ses);
-				bool evScale1 = ses.dispatchEvent(UiSyntheticEvent.SetScale(1.0));
+				bool evScale1 = ses.dispatchEvent(UISyntheticEvent.SetScale(1.0));
 				Image cap1x = shot(ses);
 				bool sesScaleOk = evScale2 && evScale1 && Math.absFloat(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.absFloat(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.absFloat(be.backingScale - 1.0) < 0.001;
 
@@ -753,12 +753,12 @@ void main() {
 		try {
 			bar.install();
 			bool trigSubParent = bar.triggerItem("Export");
-			bool barOk = bar.isNative && bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
+			bool barOk = bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
 
 			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
-				bool ctxOk = ctx.isNative && ctx.itemCount == 1 && ctx.triggerItem("doc.export");
-				menuOk = fileMenu.isNative && fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
+				bool ctxOk = ctx.itemCount == 1 && ctx.triggerItem("doc.export");
+				menuOk = fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
 					&& newCount == 2 && subCount == 3 && disabledCount == 0 && barOk && ctxOk;
 			} finally {
 				ctx.close();
@@ -771,7 +771,7 @@ void main() {
 		TrayItem tray = TrayItem("VPN", "Connected", "shield");
 		try {
 			tray.menu = fileMenu;
-			bool beforeClose = tray.isNative && tray.nativeTitle == "VPN" && tray.nativeTooltip == "Connected" && tray.hasNativeIcon && tray.hasNativeMenu && !tray.isClosed;
+			bool beforeClose = tray.nativeTitle == "VPN" && tray.nativeTooltip == "Connected" && tray.hasNativeIcon && tray.hasNativeMenu && !tray.isClosed;
 			tray.title = "VPN2";
 			tray.tooltip = "Idle";
 			bool mutated = tray.nativeTitle == "VPN2" && tray.nativeTooltip == "Idle";
@@ -884,7 +884,7 @@ void main() { AppKitBackend b = AppKitBackend(); }
                     unused.append((mod, sym))
         self.assertEqual(unused, [], f"Unused bound symbols in stdlib/UI/btrc.toml: {unused}")
 
-        # Cross-target windows and web typecheck using portable LodRefinery + Widgets + all 4 Services.
+        # Cross-target windows and web typecheck using portable LODRefinery + Widgets + all 4 Services.
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -895,7 +895,7 @@ import Library.Core.Math.Curve;
 import Library.UI.ControlCatalog;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;
 import Library.UI.Services.Menu;
@@ -905,14 +905,14 @@ import Library.UI.Tree.Session;
 import Library.UI.View.Pane;
 import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 
 void main() {
-	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
+	LODRefinery<i64> lod = createLocalLODRefinery<i64>(4, 4, 4, 4);
 	try {
 		lod.setVisibleWindow(0, 8);
-		lod.requestRefine(1, LodStage.Preview, 0, () => 10);
-		lod.requestRefinePhysical(2, LodStage.Viewport, 1, 64.0, 2.0, 2.0, (i64 px) => px);
+		lod.requestRefine(1, LODStage.Preview, 0, () => 10);
+		lod.requestRefinePhysical(2, LODStage.Viewport, 1, 64.0, 2.0, 2.0, (i64 px) => px);
 		lod.drainCompleted(8);
 		lod.cancelStaleWork();
 	} finally {
@@ -941,7 +941,7 @@ void main() {
 	FilePickerResult _o = FilePicker.probeOpenPanel(opts);
 	FilePickerResult _s = FilePicker.probeSavePanel(opts);
 
-	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
+	UISession ses = UISession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 		UI.split([UI.pane(UI.image(Image.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);

@@ -35,29 +35,23 @@ const i64 SET_WITHOUT_KEY = -2;
 /// is never found again. The set whose last use is the longest ago is written for another key, but only when the GPU has
 /// finished with it and `SETS_KEPT_FOR` submissions didn't use it. So there are as many sets as those submissions need,
 /// however long the program runs.
-class GpuSetTable {
+class GPUSetTable {
 	i64 keyLength;
 	// `keyLength` words for each set.
-	Vector<u64> keys;
+	Vector<u64> keys = [];
 	// The last submission that uses each set, or 0.
-	Vector<i64> serials;
+	Vector<i64> serials = [];
 	// Chains of sets whose keys have the same hash: the first set for each hash, and the next one for each set.
-	Vector<i64> heads;
-	Vector<i64> nexts;
+	Vector<i64> heads = [];
+	Vector<i64> nexts = [];
 	// All sets in the order of their last use: the ones before and after each set, or -1, and both ends.
-	Vector<i64> before;
-	Vector<i64> after;
+	Vector<i64> before = [];
+	Vector<i64> after = [];
 	i64 oldest = -1;
 	i64 newest = -1;
 
-	GpuSetTable(i64 bindings) {
+	GPUSetTable(i64 bindings) {
 		self.keyLength = bindings * SET_KEY_WORDS;
-		self.keys = Vector<u64>();
-		self.serials = Vector<i64>();
-		self.heads = Vector<i64>();
-		self.nexts = Vector<i64>();
-		self.before = Vector<i64>();
-		self.after = Vector<i64>();
 	}
 
 	/// How many sets there are.
@@ -217,7 +211,7 @@ class GpuSetTable {
 }
 
 /// Binds a texture or a sampler, by its binding number, for the shaders of `stages`.
-@inline void bindIn(u32 stages, GpuStageBinds first, GpuStageBinds pixel, i64 binding, u64 id) {
+@inline void bindIn(u32 stages, GPUStageBinds first, GPUStageBinds pixel, i64 binding, u64 id) {
 	if (hasFirstStage(stages)) {
 		first.bind(binding, id);
 	}
@@ -227,7 +221,7 @@ class GpuSetTable {
 }
 
 /// Binds a buffer from `offset` on, for the shaders of `stages`.
-@inline void bindBufferIn(u32 stages, GpuStageBinds first, GpuStageBinds pixel, i64 slot, Handle<GpuBuffer> id, i64 offset) {
+@inline void bindBufferIn(u32 stages, GPUStageBinds first, GPUStageBinds pixel, i64 slot, Handle<GPUBuffer> id, i64 offset) {
 	if (hasFirstStage(stages)) {
 		first.bindBuffer(slot, id.bits, offset);
 	}
@@ -237,7 +231,7 @@ class GpuSetTable {
 }
 
 /// Where in its memory a buffer slot is bound.
-struct GpuBufferPlace {
+struct GPUBufferPlace {
 	i64 offset = 0;
 	// The number of the block of push constant memory, or -1 for a buffer, and how many bytes of it are bound.
 	i64 pushMemory = -1;
@@ -245,11 +239,11 @@ struct GpuBufferPlace {
 }
 
 /// What one shader stage has bound to each binding number, and what changed since a draw took it over.
-class GpuStageBinds {
+class GPUStageBinds {
 	// The bits of the resource's handle, or 0 for none and where push constant memory is bound.
 	u64[GPU_BINDING_COUNT] ids = [0; GPU_BINDING_COUNT];
 	// By buffer slot.
-	GpuBufferPlace[GPU_BIND_SLOTS] places = [GpuBufferPlace(); GPU_BIND_SLOTS];
+	GPUBufferPlace[GPU_BIND_SLOTS] places = [GPUBufferPlace(); GPU_BIND_SLOTS];
 	// One bit for each binding number: another resource, or only another offset.
 	u64 changed = 0;
 	u64 moved = 0;
@@ -257,7 +251,7 @@ class GpuStageBinds {
 	/// Starts a pass: nothing is bound.
 	void reset() {
 		self.ids = [0; GPU_BINDING_COUNT];
-		self.places = [GpuBufferPlace(); GPU_BIND_SLOTS];
+		self.places = [GPUBufferPlace(); GPU_BIND_SLOTS];
 		self.changed = 0;
 		self.moved = 0;
 	}
@@ -324,7 +318,7 @@ class GpuStageBinds {
 				continue;
 			}
 			bool isDynamic = (dynamic & bindingBit(b)) != 0;
-			GpuBufferPlace place = self.places[b];
+			GPUBufferPlace place = self.places[b];
 			if (place.pushMemory < 0) {
 				key.push(self.ids[b]);
 				key.push(u64(isDynamic ? place.offset >> 32 : place.offset));

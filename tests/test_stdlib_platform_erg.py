@@ -265,9 +265,9 @@ void main() {{
 
     def test_app_dirs_cross_platform_live_and_traversal_rejection(self):
         lines = self._run(["Library.Core", "Library.System"], """
-import Library.System.AppDirs;
+import Library.System.ApplicationDirectories;
 import Library.System.Env;
-import Library.System.PlatformTable;
+import Library.System.TargetOS;
 
 void main() {
 	// Apple (macOS / iOS / iPadOS)
@@ -356,8 +356,8 @@ void main() {
             app.mkdir()
             (app / "btrc.toml").write_text(manifest("AppDirsCross", "Library.Core", "Library.System"))
             (app / "Main.btrc").write_text(
-                "import Library.System.AppDirs;\n"
-                "import Library.System.PlatformTable;\n\n"
+                "import Library.System.ApplicationDirectories;\n"
+                "import Library.System.TargetOS;\n\n"
                 "void main() {\n"
                 "\tMap<string, string> env = {\"HOME\": \"/u\", \"APPDATA\": \"C:\\\\App\"};\n"
                 "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOS.Windows, env));\n"
@@ -573,7 +573,7 @@ void main() {{
             """import Library.Core.Concurrency.{Atomic, JobQueue, Task};
 import Library.Core.Time.Clock;
 import Library.System.Path;
-import Library.System.Power;
+import Library.System.PowerState;
 import Library.System.PowerTypes;
 import Library.Core.Concurrency.BlockingQueue;
 

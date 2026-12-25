@@ -6,16 +6,16 @@ import Library.Audio.Devices.Apple.RawCoreAudioText;
 const u32 POINTER_BYTES = 8;
 
 /// The text of a property, or empty when the object doesn't have it.
-string readHalText(u32 objectId, u32 selector, u32 scope, u32 element) {
-	HalTextAddress address = HalTextAddress();
+string readHALText(u32 objectId, u32 selector, u32 scope, u32 element) {
+	HALTextAddress address = HALTextAddress();
 	address.setSelector(selector);
 	address.setScope(scope);
 	address.setElement(element);
 	try {
-		HalObject object = HalObject();
+		HALObject object = HALObject();
 		AudioObjectGetPropertyData(objectId, address, 0, null, POINTER_BYTES, object.asView());
 		// The caller owns the string.
-		HalString? text = object.takeText();
+		HALString? text = object.takeText();
 		return text == null ? "" : NSString_UTF8String(text) || "";
 	} catch (IError missing) {
 		return "";

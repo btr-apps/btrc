@@ -3,10 +3,10 @@
 
 import Library.Core.Collections.Deque;
 import Library.GPU.CommandEncoder;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.Queue;
 import Library.GPU.TransientMemory;
 
@@ -19,7 +19,7 @@ const i64 NOT_SUBMITTED = I64_MAX;
 
 /// The rows of a picture in upload memory are a multiple of this apart. Metal copies rows whose pitch is a multiple of 4
 /// at least.
-i64 uploadRowAlignment(GpuDevice device) {
+i64 uploadRowAlignment(GPUDevice device) {
 	return Math.max(device.limits.textureRowPitchAlignment, 4);
 }
 
@@ -49,8 +49,8 @@ public class UploadRing extends TransientMemory {
 	/// How many bytes one frame can upload, so that no frame gets long: more can't wait to be submitted.
 	public const i64 perFrameBudgetBytes;
 	/// The mapped GPU buffer that the ring is.
-	public const GpuBuffer buffer;
-	const GpuQueue queue;
+	public const GPUBuffer buffer;
+	const GPUQueue queue;
 	const i64 rowAlignment;
 	// What was taken and that the GPU may still read, the oldest first. The first run has the number `firstRun`, and each
 	// other one the next number.
@@ -68,7 +68,7 @@ public class UploadRing extends TransientMemory {
 
 	/// Takes a buffer of `capacityBytes` from `device`, of which one frame can use `perFrameBudgetBytes`. Three times as
 	/// much as a frame needs is enough for a GPU that is two frames behind.
-	public UploadRing(GpuDevice device, i64 capacityBytes, i64 perFrameBudgetBytes) {
+	public UploadRing(GPUDevice device, i64 capacityBytes, i64 perFrameBudgetBytes) {
 		super();
 		if (perFrameBudgetBytes < 1 || perFrameBudgetBytes > capacityBytes) {
 			throw InvalidArgumentError("an UploadRing needs a budget for each frame of 1 byte up to its capacity");
@@ -83,7 +83,7 @@ public class UploadRing extends TransientMemory {
 
 	/// Takes `size` bytes at a multiple of `align`, a power of two, for the commands that `enc` records, to write into bit by
 	/// bit. Returns null if the frame's budget or the ring is used up: try again in a later frame.
-	public UploadSlice? slice(GpuCommandEncoder enc, i64 size, i64 align = 256) {
+	public UploadSlice? slice(GPUCommandEncoder enc, i64 size, i64 align = 256) {
 		if (align < 1 || (align & (align - 1)) != 0) {
 			throw InvalidArgumentError(f"the alignment of an upload is a power of two, not {align}");
 		}
@@ -93,7 +93,7 @@ public class UploadRing extends TransientMemory {
 
 	/// Takes room for a picture that `UploadSlice.copyToTexture` copies to a texture of `format`, or returns null like
 	/// `slice`. The rows are `UploadSlice.rowPitch` bytes apart.
-	public UploadSlice? textureSlice(GpuCommandEncoder enc, GpuFormat format, i32 width, i32 height) {
+	public UploadSlice? textureSlice(GPUCommandEncoder enc, GPUFormat format, i32 width, i32 height) {
 		if (width <= 0 || height <= 0) {
 			throw InvalidArgumentError(f"a texture upload can't be {width}x{height} texels");
 		}
@@ -113,7 +113,7 @@ public class UploadRing extends TransientMemory {
 	@inline i64 lastRun { get => self.firstRun + self.runs.length - 1; }
 
 	/// Where `size` bytes for the commands of `enc` start, or -1 if there is no room now. Throws if no frame ever has room.
-	private i64 take(GpuCommandEncoder enc, i64 size, i64 align) {
+	private i64 take(GPUCommandEncoder enc, i64 size, i64 align) {
 		CommandList commands = enc.openList("taking a slice of an UploadRing");
 		if (size < 1 || size > self.perFrameBudgetBytes) {
 			throw InvalidArgumentError(f"one frame of this UploadRing can upload from 1 to {self.perFrameBudgetBytes} bytes, not {size}");
@@ -200,7 +200,7 @@ public class UploadRing extends TransientMemory {
 	/// Copies `src` through the ring to `dst` at `dstOffset`, recording the GPU's part in `enc`. The offset and
 	/// the length must be multiples of 4.
 	/// Returns false when the frame's budget or the ring is used up: try again in a later frame.
-	public bool uploadToBuffer(GpuCommandEncoder enc, GpuBuffer dst, i64 dstOffset, MemoryRange<u8> src) {
+	public bool uploadToBuffer(GPUCommandEncoder enc, GPUBuffer dst, i64 dstOffset, MemoryRange<u8> src) {
 		if (((dstOffset | src.length) & 3) != 0) {
 			throw InvalidArgumentError("upload offset and length must be multiples of 4");
 		}
@@ -215,7 +215,7 @@ public class UploadRing extends TransientMemory {
 
 	/// Copies `pixels`, whose rows have no padding, through the ring to a rectangle of one mip level and layer of
 	/// `dst`, recording the GPU's part in `enc`. Returns false when the frame's budget or the ring is used up.
-	public bool uploadToTexture(GpuCommandEncoder enc, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, MemoryRange<u8> pixels) {
+	public bool uploadToTexture(GPUCommandEncoder enc, GPUTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height, MemoryRange<u8> pixels) {
 		i64 rowBytes = bytesPerPixel(dst.format) * i64(width);
 		if (pixels.length != rowBytes * i64(height)) {
 			throw InvalidArgumentError(f"texture upload of {width}x{height} texels needs {rowBytes * i64(height)} bytes, not {pixels.length}");
@@ -243,7 +243,7 @@ public class UploadRing extends TransientMemory {
 /// slowly on some devices, so there is no way to read it.
 public struct UploadSlice {
 	const UploadRing ring;
-	const GpuCommandEncoder encoder;
+	const GPUCommandEncoder encoder;
 	// Which run of the ring it is in, and the note of that in the list of the commands.
 	const i64 run;
 	const i64 note;
@@ -255,10 +255,10 @@ public struct UploadSlice {
 	public const i64 rowPitch;
 	i32 width = 0;
 	i32 height = 0;
-	GpuFormat format = GpuFormat.R8Unorm;
+	GPUFormat format = GPUFormat.R8Unorm;
 
 	/// A slice of the newest run.
-	@noThrow UploadSlice(UploadRing ring, GpuCommandEncoder enc, i64 start, i64 bytes, i64 pitch) {
+	@noThrow UploadSlice(UploadRing ring, GPUCommandEncoder enc, i64 start, i64 bytes, i64 pitch) {
 		self.ring = ring;
 		self.encoder = enc;
 		self.run = ring.lastRun;
@@ -298,14 +298,14 @@ public struct UploadSlice {
 	}
 
 	/// Records that the GPU copies the slice to `dst` at `dstOffset`, a multiple of 4 like the slice's length.
-	public void copyToBuffer(GpuBuffer dst, i64 dstOffset = 0) {
+	public void copyToBuffer(GPUBuffer dst, i64 dstOffset = 0) {
 		self.requireRecording("copyToBuffer");
 		self.encoder.copyBufferToBuffer(self.ring.buffer.id, self.offset, dst.id, dstOffset, self.length);
 	}
 
 	/// Records that the GPU copies the picture in this slice, one of `UploadRing.textureSlice`, to `x`, `y` in one mip level
 	/// and layer of `dst`.
-	public void copyToTexture(GpuTexture dst, i32 mipLevel = 0, i32 layer = 0, i32 x = 0, i32 y = 0) {
+	public void copyToTexture(GPUTexture dst, i32 mipLevel = 0, i32 layer = 0, i32 x = 0, i32 y = 0) {
 		self.requireRecording("copyToTexture");
 		if (self.width == 0 || self.format != dst.format) {
 			throw InvalidArgumentError("copyToTexture needs an UploadSlice from textureSlice, with the format of the texture");
