@@ -118,11 +118,11 @@ public class RPCDecoder {
 	/// The next line without its end, or null if it isn't there as a whole. What stands behind the last line end is a line too.
 	private MemoryRange<u8>? line() {
 		i64 most = self.isInHeader ? RPC_MAX_HEADER_BYTES : self.maxBytes;
-		i64 length = self.incoming.find("\n");
-		if ((length < 0 ? self.incoming.length : length) > most) {
+		i64? length = self.incoming.find("\n");
+		if ((length || self.incoming.length) > most) {
 			throw FormatError(f"a line of a message has more than {most} bytes");
 		}
-		if (length >= 0) {
+		if (length != null) {
 			return self.incoming.take(length + 1).sliceTo(length);
 		}
 		return self.hasEnded && self.incoming.length > 0 ? self.incoming.take(self.incoming.length) : null;
