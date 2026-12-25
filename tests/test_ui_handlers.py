@@ -1,0 +1,138 @@
+"""What a handler of Library.UI and a command can't do: wait. The library says it, and the app writes nothing for it.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_ui_handlers.py
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import test_stdlib_ui
+
+HEAD = """import Library.Commands.{Command, CommandLine, Commands};
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, State, StateList};
+import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.{Canvas, UI, View, Window};
+
+"""
+
+# One line for each kind of handler, and what it does in the frame.
+WAITS = {
+    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_node) => { note.value = File.readText(path); }); })',
+    "a value in a view": "UI.label(File.readText(path))",
+    "a cell": 'UI.items(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24))',
+    "a drawing": "UI.canvas((_canvas) => { note.value = File.readText(path); })",
+    "a lock": "UI.label(held.lock().value)",
+}
+
+COMMANDS = {
+    "a command": 'commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path)));',
+    "whether a command can be used": 'commands.action("note.open", "Open", () => {}, isEnabled = () => File.exists(path));',
+    "an undo": 'commands.action("note.open", "Open", () => { commands.record(() => { File.delete(path); }, () => {}); });',
+    "a value of a document": 'commands.text("note.text", "Text", read = () => File.readText(path));',
+}
+
+SCREEN = HEAD + """
+public class Notes {
+	public State<string> path = State("lakes.txt");
+	public Background<string> text = Background("");
+	public StateList<i64> sizes = StateList<i64>([3, 1, 2]);
+	public i64 most = 0;
+	public Map<string, i64> opened = {};
+	public Notes() {}
+
+	/// All that a click may do: change states and maps, sort, print, and begin work in the background.
+	public void open() {
+		string path = self.path.value;
+		self.opened[path] = (self.opened[path] || 0) + 1;
+		Vector<i64> sorted = [3, 1, 2].map((each) => each * 2).filter((each) => each > 2);
+		sorted.sortBy((a, b) => b - a);
+		self.most = sorted[0];
+		Console.print(f"opens {path}, {sorted}");
+		self.text.run(() => {
+			File.writeText(path, "Lakes and rivers");
+			string read = File.readText(path);
+			File.delete(path);
+			return read;
+		});
+	}
+}
+
+void main() {
+	UiSession session = UiSession.headless(300, 200, 120.0);
+	Notes notes = Notes();
+	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = () => !notes.text.isRunning);
+	View button = UI.button(open);
+	View text = UI.label(notes.text.value);
+	View list = UI.items(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
+	UI.window("Notes", 300, 200).body(UI.column([button, text, list.grow()])).mount(session.host);
+	session.sync();
+	session.host.dispatchClick(button.handle);
+	Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
+	while (notes.text.isRunning) { MainThread.waitForValues(1000000000); }
+	session.sync();
+	Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
+	session.close();
+}
+"""
+
+TOOL = HEAD + """
+i32 main() {
+	CommandLine line = CommandLine("notes");
+	line.register(Command("write"), (_args) => {
+		File.writeText("tool.txt", "from a tool");
+		string read = File.readText("tool.txt");
+		File.delete("tool.txt");
+		return JSONValue.Text(read);
+	});
+	return line.run(["write"]);
+}
+"""
+
+
+class Handlers(test_stdlib_ui.UiProgram):
+    def refused(self, body: str) -> str:
+        """The one error of a program with `body` in its main."""
+        td, made = self._build_ui_prog(HEAD + f"""void main() {{
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	{body}
+}}
+""", check_only=True)
+        td.cleanup()
+        self.assertEqual(len(made.diagnostics), 1, "\n".join(made.diagnostics))
+        return made.diagnostics[0]
+
+    def test_a_file_or_a_lock_in_a_view_is_refused(self):
+        for name, view in WAITS.items():
+            with self.subTest(name):
+                error = self.refused(f"View view = {view};")
+                self.assertIn("E0136", error)
+                self.assertIn("Background", error)
+
+    def test_a_command_that_waits_is_refused(self):
+        for name, line in COMMANDS.items():
+            with self.subTest(name):
+                error = self.refused(line)
+                self.assertIn("E0136", error)
+                self.assertIn("Background", error)
+
+    def test_a_click_changes_states_and_begins_work(self):
+        self.assertEqual(self._run_ui_prog(SCREEN), [
+            "opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers "])
+
+    def test_a_command_of_a_program_without_a_window_may_wait(self):
+        self.assertEqual(self._run_ui_prog(TOOL), ["from a tool"])
+
+
+if __name__ == "__main__":
+    unittest.main()
