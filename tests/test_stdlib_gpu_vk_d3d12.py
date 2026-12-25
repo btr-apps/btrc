@@ -505,7 +505,7 @@ void runFrames(GPUDevice dev, ShaderModule spin) {
 \t\t}
 \t\tFrameTiming slow = chain.frameStream[0];
 \t\tFrameTiming quick = chain.frameStream[1];
-\t\tConsole.print(f"slow frame late: {slow.overBudget && slow.finishedNs > slow.presentNs}, quick frame late: {quick.overBudget}, finish time known: {quick.acquireNs > 0 && quick.finishedNs >= quick.acquireNs}");
+\t\tConsole.print(f"slow frame late: {slow.overBudget && (slow.finishedNs || 0) > slow.presentNs}, quick frame late: {quick.overBudget}, finish time known: {quick.acquireNs > 0 && (quick.finishedNs || 0) >= quick.acquireNs}");
 \t} finally { chain.close(); } } finally { work.close(); } } finally { pipe.close(); }
 }
 

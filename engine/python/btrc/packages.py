@@ -80,6 +80,7 @@ class Graph:
         entry = next((each for each in self.held
                       if (each["name"], each["git"], each["version"]) == (name, url, version)), {})
         if entry and os.path.isdir(self.place(entry)):
+            os.utime(self.place(entry))  # so that a sweep beside this build keeps it
             if self.content(self.place(entry)) != entry["sha256"]:
                 raise BuildError("E0004", f"{self.place(entry)} doesn't have the files of {name} that {LOCK} says. "
                                           "Delete it, and the next build fetches them again")

@@ -98,8 +98,8 @@ class D3D12TableSet {
 		self.table = GPUSetTable(self.bindings.length);
 	}
 
-	/// The number of the table with `key`, or -1.
-	i64 find(D3D12ShaderHeap heap, Vector<u64> key) {
+	/// The number of the table with `key`, or null.
+	i64? find(D3D12ShaderHeap heap, Vector<u64> key) {
 		if (self.heapNumber != heap.number) {
 			self.table.clear();
 			self.starts.clear();
@@ -111,15 +111,14 @@ class D3D12TableSet {
 	/// The number of a table to write for submission `serial`, after `find`. The heap has room for more tables, and the
 	/// GPU has finished with submission `finished`.
 	i64 take(D3D12ShaderHeap heap, i64 finished, i64 serial) {
-		i64 at = self.table.take(finished, serial);
-		if (at >= 0) {
-			return at;
+		i64? free = self.table.take(finished, serial);
+		if (free != null) {
+			return free;
 		}
 		for (i64 i = 0; i < D3D12_TABLES_AT_ONCE; i += 1) {
 			self.starts.push(heap.used);
 			heap.used += self.bindings.length;
 		}
-		self.table.add(D3D12_TABLES_AT_ONCE);
-		return self.table.take(finished, serial);
+		return self.table.add(D3D12_TABLES_AT_ONCE);
 	}
 }

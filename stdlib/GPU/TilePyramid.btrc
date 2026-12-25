@@ -443,7 +443,9 @@ public class TilePyramid {
 		self.wishes.insert(at, TileWish(key, stage, score));
 	}
 
-	@noThrow private void closeInternal() {
+	/// Drops the picture's tiles, so that its store can show another one. `fill` isn't called again after this. Where a worker
+	/// is in it, it goes on to its end, and nobody waits for that.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.store.clear();
@@ -451,13 +453,7 @@ public class TilePyramid {
 		}
 	}
 
-	/// Drops the picture's tiles, so that its store can show another one. `fill` isn't called again after this. Where a worker
-	/// is in it, it goes on to its end, and nobody waits for that.
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
 	~TilePyramid() {
-		self.closeInternal();
+		self.close();
 	}
 }

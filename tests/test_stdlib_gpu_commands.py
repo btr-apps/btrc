@@ -34,16 +34,17 @@ class Model {
 	/// Binds resources `a` and `b` in submission `serial`, as a backend does.
 	void bind(i64 a, i64 b, i64 serial, bool fails) {
 		Vector<u64> key = [u64(a), 0, u64(b), 0];
-		i64 at = self.table.find(key);
-		if (at < 0) {
-			at = self.table.take(self.finished, serial);
-			if (at < 0) {
-				self.table.add(4);
+		i64? found = self.table.find(key);
+		i64 at = found || 0;
+		if (found == null) {
+			i64? free = self.table.take(self.finished, serial);
+			at = free || 0;
+			if (free == null) {
+				at = self.table.add(4);
 				for (i32 i = 0; i < 4; i += 1) {
 					self.written.push(0);
 					self.usedBy.push(0);
 				}
-				at = self.table.take(self.finished, serial);
 			}
 			// Nobody may write a set that the GPU still reads.
 			self.mistakes += self.usedBy[at] > self.finished ? 1 : 0;

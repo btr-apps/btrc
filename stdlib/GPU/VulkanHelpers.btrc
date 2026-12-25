@@ -110,8 +110,6 @@ const i32 VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR = 2;
 const i32 VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR = 8;
 const i32 VK_FILTER_LINEAR = 1;
 
-// Disjoint descriptor binding layout inside set 0 (`0..15` buffers, `16..31` sampled images, `32..47` samplers).
-
 // Access and pipeline stage masks.
 const u32 VK_ACCESS_INDEX_READ_BIT = 2;
 const u32 VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT = 4;
@@ -245,7 +243,7 @@ struct VkUse {
 	if ((usage & TEXTURE_USAGE_SAMPLED) != 0) {
 		out |= VK_IMAGE_USAGE_SAMPLED_BIT;
 	}
-	if ((usage & TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSRGBFormat(fmt) && sampleCount == 1) {
+	if ((usage & TEXTURE_USAGE_STORAGE) != 0 && !isDepth(fmt) && !isSRGB(fmt) && sampleCount == 1) {
 		out |= VK_IMAGE_USAGE_STORAGE_BIT;
 	}
 	if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(fmt)) {

@@ -22,6 +22,25 @@ static inline double mark_sum(const struct mark *m) {
 static inline struct mark mark_moved(struct mark m, double by) { m.at.x += by; return m; }
 """
 
+PACKED = """
+#include <stdint.h>
+#pragma pack(push, 1)
+typedef struct Wave { uint32_t rate; uint32_t bytes; uint64_t place; uint16_t more; } Wave;
+typedef struct Even { uint32_t a; uint32_t b; } Even;
+#pragma pack(push, half, 2)
+typedef struct Half { uint8_t a; uint32_t b; uint16_t c; } Half;
+#pragma pack(pop, half)
+typedef struct WaveMore { Wave wave; uint32_t mask; } WaveMore;
+#pragma pack(pop)
+typedef struct After { uint8_t a; uint32_t b; } After;
+typedef struct __attribute__((packed)) Shut { uint8_t a; uint32_t b; Half c; } Shut;
+_Static_assert(sizeof(After) == 8 && sizeof(Shut) == 13, "packed as this test means it");
+static inline int wave_rate(const WaveMore *w) { return (int)w->wave.rate; }
+static inline int shut_sum(const Shut *s) { return (int)(s->a + s->b + s->c.b); }
+static inline int even_sum(Even e) { return (int)(e.a + e.b); }
+static inline int after_sum(After a) { return (int)(a.a + a.b); }
+"""
+
 LINKED = """
 #include <stddef.h>
 #include <stdint.h>
@@ -276,9 +295,20 @@ class StructsOfAHeader(Interop):
     def test_a_struct_that_btrc_lays_out_in_another_way_is_refused(self):
         self.refuses(
             "btrc gives Tight another size than C", 'symbols = ["tight_sum"]\n',
-            "#include <stdint.h>\n#pragma pack(push, 1)\ntypedef struct { uint8_t a; uint32_t b; } Tight;\n"
-            "#pragma pack(pop)\nstatic inline int tight_sum(Tight t) { return (int)(t.a + t.b); }\n",
+            "#include <stdint.h>\ntypedef struct { uint8_t a; _Alignas(16) uint32_t b; } Tight;\n"
+            "static inline int tight_sum(Tight t) { return (int)(t.a + t.b); }\n",
             'void main() {\n\tConsole.print(f"{tight_sum(Tight(1, 2))}");\n}\n')
+
+    def test_a_struct_that_c_packs_has_the_memory_of_c(self):
+        """`#pragma pack` and the attribute change where the fields are. One that has the same places is a value."""
+        self.prints(
+            ["18 13 8 22", "13 7 4", "300 2"],
+            'symbols = ["wave_rate", "shut_sum", "even_sum", "after_sum"]\n', PACKED,
+            "void main() {\n\tWaveMore wave = WaveMore();\n\twave.wave.rate = 13;\n\twave.mask = 7;\n"
+            "\tShut shut = Shut();\n\tshut.b = 4;\n"
+            '\tConsole.print(f"{Wave.byteSize()} {Shut.byteSize()} {Half.byteSize()} {WaveMore.byteSize()}");\n'
+            '\tConsole.print(f"{wave_rate(wave)} {wave.mask} {shut_sum(shut)}");\n'
+            '\tConsole.print(f"{even_sum(Even(100, 200))} {after_sum(After(1, 1))}");\n}\n')
 
     def test_a_fact_that_fits_no_field_is_an_error(self):
         for message, fact in (("no field or parameter is named 'Pair.z'", '"Pair.z" = "memory"'),
