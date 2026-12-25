@@ -155,13 +155,11 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
 def check_exhaustive(checker: Checker, body) -> None:
     """Checks every @exhaustive branch for completeness, duplicates, and unreachable defaults."""
     for node in every(body):
-        exh = node.feature.annotation("exhaustive")
-        if exh is None or "wildcard" in exh.words():
+        if node.feature.scrutinee is None:
             continue
-        scrut = node.values[node.feature.scrutinee]
-        scrut_type = checker.types[scrut.type]
+        scrut_type = checker.types[node.values[node.feature.scrutinee].type]
         variants = (scrut_type.shape or {}).get("variants")
-        seen_vars, seen_vals, wildcard = set(), set(), None
+        seen, wildcard = set(), None
         arms = marked(node, "matches", "code")
         if not arms and isinstance(scrut_type, TypeParameter):  # it has no cases yet: see @parts
             continue
@@ -181,37 +179,32 @@ def check_exhaustive(checker: Checker, body) -> None:
                       and parameter.takes == "code" for each in (value if isinstance(value, list) else [value])]
             for label in labels:
                 if variants is not None:
-                    if (name := member(label)) is None:
+                    if (value := member(label)) is None:
                         raise CheckError(label.word, "E0135", f"expected a variant of '{scrut_type.word}'")
-                    if name in seen_vars:
-                        raise CheckError(label.word, "E0135", f"duplicate '{scrut_type.word}.{name}'")
-                    seen_vars.add(name)
+                    what = f"'{scrut_type.word}.{value}'"
                 else:
-                    val = marked(label, "matches")
-                    cval = branch_value(checker, val) if isinstance(val, Core) else None
-                    if cval is None:
-                        where = val.word if isinstance(val, Core) else label.word
+                    written = marked(label, "matches")
+                    value = branch_value(checker, written) if isinstance(written, Core) else None
+                    if value is None:
+                        where = written.word if isinstance(written, Core) else label.word
                         kind = "a text in quotes" if scrut_type.reference_counted else "an integer constant"
                         raise CheckError(where, "E0135", f"branch value must be {kind}")
-                    if cval in seen_vals:
-                        raise CheckError(label.word, "E0135", f"duplicate value {cval}")
-                    seen_vals.add(cval)
+                    what = f"value {value}"
+                if value in seen:
+                    raise CheckError(label.word, "E0135", f"duplicate {what}")
+                seen.add(value)
         if variants is not None:
-            missing = [name for name in variants if name not in seen_vars]
-            if missing and wildcard is None:
-                listed = ", ".join(f"'{scrut_type.word}.{name}'" for name in missing)
-                raise CheckError(node.word, "E0135", f"missing: {listed}")
-            if not missing and wildcard is not None:
-                raise CheckError(wildcard.word, "E0135",
-                                 f"default branch is unreachable: all of '{scrut_type.word}' are handled")
+            missing = [f"'{scrut_type.word}.{name}'" for name in variants if name not in seen]
+            why, handled = f"missing: {', '.join(missing)}", f"all of '{scrut_type.word}'"
         else:
             finite = not scrut_type.abstract and scrut_type.lowest is not None and scrut_type.highest is not None
-            all_covered = finite and len(seen_vals) == scrut_type.highest - scrut_type.lowest + 1
-            if not all_covered and wildcard is None:
-                raise CheckError(node.word, "E0135", f"'{node.feature.label}' on {scrut_type.word} needs a default")
-            if all_covered and wildcard is not None:
-                raise CheckError(wildcard.word, "E0135",
-                                 f"default branch is unreachable: all values of {scrut_type.word} are handled")
+            missing = not finite or len(seen) != scrut_type.highest - scrut_type.lowest + 1
+            why = f"'{node.feature.label}' on {scrut_type.word} needs a default"
+            handled = f"all values of {scrut_type.word}"
+        if missing and wildcard is None:
+            raise CheckError(node.word, "E0135", why)
+        if not missing and wildcard is not None:
+            raise CheckError(wildcard.word, "E0135", f"default branch is unreachable: {handled} are handled")
         if wildcard is None and checker.language.unreachable is not None:
             marked(node, "matches", "code").append(Core(checker.language.unreachable, [], node.word))
 
