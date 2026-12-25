@@ -41,10 +41,6 @@ def takes_context(cb: dict) -> bool:
     return cb.get("mode", "c") == "c" and not cb.get("contextless")
 
 
-def is_ascii_id(val: str) -> bool:
-    return isinstance(val, str) and val.isascii() and val.isidentifier()
-
-
 def check_bind(bad: bool, msg: str) -> None:
     if bad:
         raise BindingError("E0144", msg)
