@@ -276,7 +276,8 @@ void main() {
            "zoom 0.5, by 10: false, at 0", "zoom 0.5, by 1000: false, at 0"])
 
     def test_a_quiet_scroll_moves_the_content_without_calling_the_app(self):
-        self.assertEqual(self.lines("""import Library.UI.Tree.ControlHost;
+        self.assertEqual(self.lines("""import Library.UI.Inspection;
+import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
