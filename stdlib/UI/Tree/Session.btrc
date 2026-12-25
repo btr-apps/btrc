@@ -548,9 +548,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			try {
 				self.commands.waitForRuns(self.closingNanos);
 			} catch (IError ignored) {}
-			for command in self.commands.working {
-				Console.printError(f"the window closed while '{command.label}' still worked");
-			}
+			try {
+				for command in self.commands.working {
+					Console.printError(f"the window closed while '{command.label}' still worked");
+				}
+			} catch (IError ignored) {}
 		}
 		self.closeInternal();
 	}
