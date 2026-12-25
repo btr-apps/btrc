@@ -271,6 +271,17 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
+    def test_a_struct_owns_its_utf16_text(self):
+        self.prints(
+            ["1 72", "0", "true"], 'symbols = ["rich_rec_t"]\n[native.bindings.fields]\n"rich_rec_t.wtitle" = "text"\n',
+            "#include <stdint.h>\ntypedef struct {\n    const uint16_t *wtitle;\n} rich_rec_t;\n",
+            "void main() {\n\trich_rec_t record = rich_rec_t();\n\tMemoryRange<u16> units = MemoryRange.allocate<u16>(1);\n"
+            "\tunits[0] = 72;\n\trecord.wtitle = units;\n\tunits[0] = 0;\n\tMemoryRange<u16>? text = record.wtitle;\n"
+            '\tif (text != null) { Console.print(f"{text.length} {text[0]}"); }\n'
+            "\trecord.wtitle = MemoryRange.allocate<u16>(0);\n\tMemoryRange<u16>? empty = record.wtitle;\n"
+            "\tif (empty != null) { Console.print(empty.length); }\n"
+            "\trecord.wtitle = null;\n\tConsole.print(record.wtitle == null);\n}\n")
+
     def test_a_struct_that_c_lends_is_a_view(self):
         self.prints(
             ["true", "first 2 8 true", "4", "28", "4 one", "6 none", "true"], LENT_MANIFEST, LENT,
