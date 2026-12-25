@@ -85,13 +85,9 @@ const u8[65][7] GLYPHS = [
 
 /// A font of 5 x 7 dots with the capitals, the digits and most punctuation of ASCII. A small letter is drawn as its capital.
 public class BitmapFont {
-	/// Where the rows of `character` are in `GLYPHS`, or -1 when the font doesn't have it.
-	@inline @realtime private static i64 glyphOf(u8 character) {
-		if (character == '|') {
-			return BAR_GLYPH;
-		}
-		i64 place = i64(ASCII.toUpperByte(character)) - i64(FIRST_GLYPH);
-		return place >= 0 && place < BAR_GLYPH ? place : -1;
+	/// The place of `character` in `GLYPHS`. For one that the font doesn't have it's outside of the table.
+	@inline @realtime private static i64 placeOf(u8 character) {
+		return character == '|' ? BAR_GLYPH : i64(ASCII.toUpperByte(character)) - i64(FIRST_GLYPH);
 	}
 
 	/// Draws `text` in `color` over `image`, with the top left corner of its first letter at `(startX, startY)`. Each dot of a letter
@@ -119,9 +115,9 @@ public class BitmapFont {
 			if (cursorX >= x1) {
 				break;
 			}
-			if (cursorX + glyphW > x0) {
-				i64 glyph = BitmapFont.glyphOf(text.byteAt(i));
-				for (i64 row = 0; glyph >= 0 && row < BITMAP_FONT_HEIGHT; row += 1) {
+			i64 glyph = BitmapFont.placeOf(text.byteAt(i));
+			if (cursorX + glyphW > x0 && glyph >= 0 && glyph < GLYPHS.length) {
+				for (i64 row = 0; row < BITMAP_FONT_HEIGHT; row += 1) {
 					u8 dots = GLYPHS[glyph][row];
 					i64 top = Math.max(y0, startY + row * pixScale);
 					i64 bottom = Math.min(y1, startY + (row + 1) * pixScale);
