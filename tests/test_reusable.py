@@ -198,10 +198,13 @@ class ReusableObjects(Case):
         for line, text in (
                 ("Page page = Page(); Console.print(@isUnique(page));",
                  "'@isUnique' is for a field of an object: a variable can have an object without being counted"),
-                ("Console.print(@isUnique(Reusable(Page()).value));",
-                 "'value' never changes, so only the file of 'Reusable' can use '@isUnique' on it")):
+                ("Console.print(@isUnique(Shelf().rows));",
+                 "'rows' never changes, so only the file of 'Shelf' can use '@isUnique' on it")):
             with self.subTest(line):
-                result = self.program((line,), ASKING, "Gallery", {}).build()
+                shelf = "public class Shelf {\n\tpublic const Vector<i64> rows = [1];\n\tpublic Shelf() {}\n}\n"
+                workspace = self.program((line,), ASKING, "Gallery", {"Shelf": shelf})
+                workspace.edit("Program.btrc", "\nclass Page", "import Gallery.Shelf;\nclass Page")
+                result = workspace.build()
                 self.assertEqual([each.partition("error ")[2] for each in result.diagnostics], [f"E0123: {text}"])
 
 
