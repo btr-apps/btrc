@@ -23,8 +23,8 @@ from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, Raw
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "fields",
-          "tables")
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
+          "fields", "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 

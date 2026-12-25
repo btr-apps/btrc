@@ -7,8 +7,7 @@ which field counts what a pointer goes to, stands in `[native.bindings.fields]` 
 from __future__ import annotations
 
 import re
-from functools import partial
-from math import prod
+from functools import partial, reduce
 
 from .bind_checks import in_c
 from .bind_com import find_method
@@ -28,7 +27,7 @@ class Facts:
 
     def __init__(self, said: dict[str, str]):
         self.said, self.unused = sorted(said.items(), key=lambda each: ("*" in each[0], "." not in each[0])), set(said)
-        self.links = "struct" in said.values()  # whether a field can point to any struct
+        self.links = "any" in said.values()  # whether a field can point to any struct
 
     def of(self, owner: str, name: str, others: list[str]) -> tuple[str, str]:
         """What is said of a field, and which of the other fields has the count."""
@@ -52,8 +51,8 @@ class Facts:
         for name, declared in types.items():
             kind, count = self.of(fn.name, name, list(types))
             before, ref = given.get(name, ""), cls._resolve_alias(declared)
-            if kind == "null" and not before:
-                made[name] = cls.surf.part("host", "leftOut")
+            if kind == (left_out := cls.surf.part("host", "leftOut")) and not before:
+                made[name] = left_out
             elif count and before in ("", "nullable") and ref.pointers == 1 and cls._int_len_type(
                     RawParam(count, types[count])) and (cls._match_handle(ref.raw, ref.c_tag) or not before
                                                         and buffer_elem(cls, ref)):
@@ -178,10 +177,10 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
 def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, tuple[str, int]]:
     """The enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo."""
     facts, plain, ends, made = Facts(said), lambda text: text.replace("_", "").lower(), {}, {}
-    for owner, known in unit.types.items() if "struct name" in said.values() else ():
+    for owner, known in unit.types.items() if "own name" in said.values() else ():
         names = [each.name for each in known.fields or () if each.name]
         for each in known.fields or ():
-            if not each.name or facts.of(owner, each.name, names)[0] != "struct name":
+            if not each.name or facts.of(owner, each.name, names)[0] != "own name":
                 continue
             kind, struct = plain(each.type.base), plain(owner)
             if kind not in ends:
@@ -212,7 +211,7 @@ class ClassWriter:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
         goes = lambda name, raw, address: {"type": name, "raw": raw, "address": self.part(address),
                                            "zero": zero_literal(self.surf, raw, self.floats)}
-        if kind == "struct":
+        if kind == "any":
             return goes(self.part("anyStruct"), self.module("rawPtr"), "ofStruct")
         if (h := None if ref.dims else self.cls._match_handle(ref.raw, ref.c_tag)) is not None:
             return goes(h.name, h.raw_type, "ofHandle")
@@ -220,15 +219,15 @@ class ClassWriter:
             self.module("rawByte") if kind == "bytes" else buffer_elem(self.cls, ref))
         return {"type": self.module("rangeType").format(elem=element), "address": self.part("ofRange"),
                 "raw": self.module("addrType").format(elem=element),
-                "zero": self.part("null").format(elem=element)} if element else None
+                "zero": self.part("nowhere").format(elem=element)} if element else None
 
     def field(self, each: RawParam, btrc: str) -> bool:
         """Writes what the class has for a field, and returns whether it has anything."""
         ref, (kind, count) = self.cls._resolve_alias(each.type), self.said[each.name]
         value = self.structs._field(each)
         inner = None if ref.pointers or value else self.classes.get(self.structs.c_type(ref))
-        at = {"c_type": self.c_type, "field": each.name, "btrc": btrc, "owner": self.name}
-        write = lambda part, **more: self.part(part).format(**at, **more)
+        at = {"c_type": self.c_type, "btrc": btrc, "owner": self.name}
+        write = lambda part, **more: self.part(part).format(field=each.name, **at, **more)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims:
             return False
         if count:
@@ -238,7 +237,7 @@ class ClassWriter:
                    "counted": write("counted", count=safe_ident(count, self.cls.reserved))}
         else:
             at |= {"limit": "", "counted": ""}
-        if kind == "struct name":
+        if kind == "own name":
             check_bind(self.name not in self.tags, f"no value of '{ref.base}' has the name of '{self.name}'")
             self.made.append(write("set", type=value["type"], value=self.tags[self.name][1]))
         elif kind == "size":
@@ -257,7 +256,7 @@ class ClassWriter:
             self.counts[count].append(write("least", type=kept))
         elif inner:
             self.kept.append(write("inner", type=inner))
-            self.made.append(write("make", type=inner, count=prod(ref.dims)))
+            self.made.append(write("make", type=inner, count=reduce(lambda a, b: a * b, ref.dims, 1)))
         elif goes := self.pointer(ref, kind, count):
             self.kept.append(write("kept", type=goes["type"]))
             self.members.append(write("pointer", **goes))
