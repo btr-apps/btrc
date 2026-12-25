@@ -184,13 +184,13 @@ void fill(SqliteRow row, sqlite3 db) {
 		body[2] = 7;
 		sqlite3_bind_text(insert, 1, "zwei é");
 		sqlite3_bind_blob(insert, 2, body);
-		body[1] = 1;
-		Console.print(sqlite3_step(insert) == SQLITE_DONE());
 		try {
 			sqlite3_bind_text(insert, 9, "too many");
 		} catch (PlatformError error) {
 			Console.print(error.message());
 		}
+		body[1] = 1;
+		Console.print(sqlite3_step(insert) == SQLITE_DONE());
 	}
 	sqlite3_stmt? select = sqlite3_prepare_v2(db, "SELECT title, body, NULL FROM notes");
 	if (select != null) {
@@ -201,7 +201,7 @@ void fill(SqliteRow row, sqlite3 db) {
 			Console.print(f"{title}, {none}, {body.length} bytes: {body[0]} {body[1]} {body[2]}");
 		}
 	}
-	sqlite3_exec(row, db, "SELECT title, NULL AS nothing, length(body) AS size FROM notes");
+	sqlite3_exec(row, db, "SELECT title, NULL AS none, length(body) AS size FROM notes");
 	try {
 		sqlite3_prepare_v2(db, "SELECT * FROM missing");
 	} catch (PlatformError error) {
@@ -236,8 +236,8 @@ void main() {
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60)
         self.assertEqual([
-            "true", "sqlite3_bind_text: column index out of range (code 25)", "zwei é, null, 3 bytes: 0 255 7",
-            "title = zwei é", "nothing = null", "size = 3", "sqlite3_prepare_v2: no such table: missing (code 1)",
+            "sqlite3_bind_text: column index out of range (code 25)", "true", "zwei é, null, 3 bytes: 0 255 7",
+            "title = zwei é", "none = null", "size = 3", "sqlite3_prepare_v2: no such table: missing (code 1)",
             "sqlite3_open: unable to open database file (code 14)"], ran.stdout.splitlines())
         self.assertEqual((0, ""), (ran.returncode, ran.stderr))
 
