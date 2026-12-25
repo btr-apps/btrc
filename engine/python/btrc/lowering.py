@@ -31,8 +31,6 @@ from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, below
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
 
-LET, STEP, RESULT = range(3)  # the kinds of step in an expression shorthand's statement body
-
 
 def prepare(language: Language) -> None:
     """Parses every shorthand's body. Reports a body that doesn't use each expression it is given,
@@ -94,7 +92,9 @@ def check_structural_cycles(language: Language, structural: list[Feature]) -> No
 
 def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict, first_error: ParseError,
                   where: str) -> list[tuple]:
-    """Parses a multi-statement body for an expression shorthand into LET, STEP and RESULT steps."""
+    """Parses the body of an expression shorthand that has statements into steps. Each step is the type that it writes
+    for a variable, its value, the variable, and the parameters whose items it repeats for. A variable and the result,
+    which is the last step, are there once and have None for these."""
     parser, statements = Parser(tokens, language.grammar, parameters), []
     try:
         while tokens.kinds[parser.position] != END:
@@ -104,7 +104,6 @@ def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict
         raise LanguageError(f"{where}: in its body, {best.message(tokens)}") from None
     steps: list[tuple] = []
     for index, statement in enumerate(statements):
-        last = index == len(statements) - 1
         stmt_feature = language.grammar.patterns[statement[1]][0]
         children = [(stmt_feature.parameters[i], child) for i, child in zip(stmt_feature.order, statement[4])]
         result = next((child for parameter, child in children if parameter.has("result")), None)
@@ -112,23 +111,23 @@ def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict
                          if parameter.has("declares") and parameter.takes == "Variable"), None)
         values = [child for parameter, child in children if parameter.takes == "value"]
         if result is not None:
-            if not last:
+            if index < len(statements) - 1:
                 raise LanguageError(f"{where}: in its body, the final statement must come last")
-            steps.append((RESULT, result))
+            steps.append((None, result, None, None))
         elif declared is not None and len(values) == 1:
             written = next((child for parameter, child in children if parameter.takes == TYPE), None)
-            steps.append((LET, written, declared, values[0]))
+            steps.append((written, values[0], declared, None))
         elif len(children) == 1 and len(values) == 1 and stmt_feature.annotation("terminates") is None and not (
                 stmt_feature.declares):
             used = uses(language, values[0], False, False, False, [])
             repeats = tuple(dict.fromkeys(
                 use[0] for use in used if use[0] in feature.repeats
                 and feature.parameters[use[0]].takes not in ("Arguments", "TypeArguments")))
-            steps.append((STEP, values[0], repeats))
+            steps.append((None, values[0], None, repeats))
         else:
             raise LanguageError(f"{where}: in its body, only a variable declaration, an expression statement and a "
                                 f"final result are allowed")
-    if not steps or steps[-1][0] != RESULT:
+    if not steps or result is None:
         raise LanguageError(f"{where}: its body must end with a final result")
     return steps
 
@@ -137,17 +136,13 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     """Checks that a shorthand's body uses each expression parameter safely and doesn't assign to
     non-@lvalue parameters."""
     found: list[tuple] = []
-    if feature.trees is not None:
-        for tree in feature.trees:
-            uses(language, tree, False, False, False, found)
-    elif feature.steps is None:
-        uses(language, feature.tree, False, False, False, found)
-    else:
-        for step in feature.steps:
-            part = uses(language, step[-1] if step[0] == LET else step[1], False, False, False, [])
-            if step[0] != STEP and any(use[0] in feature.repeats and not use[1] for use in part):
-                raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
-            found += part
+    for _, value, _, repeats in feature.steps or ():
+        part = uses(language, value, False, False, False, [])
+        if repeats is None and any(use[0] in feature.repeats and not use[1] for use in part):
+            raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
+        found += part
+    for tree in () if feature.steps else body_nodes(feature):
+        uses(language, tree, False, False, False, found)
     counts = collections.Counter(use[0] for use in found)
     keeps = language.temporary is not None and feature.kind == VALUE and not any(
         parameter.takes == "code" and not parameter.has("parts") for parameter in feature.parameters)
@@ -184,19 +179,8 @@ def declared_fields(language: Language, trees: list[list]) -> set[str]:
 
 def body_nodes(feature: Feature) -> list[list]:
     """Every parsed tree belonging to a shorthand's body."""
-    if feature.trees is not None:
-        return feature.trees
-    if feature.tree is not None:
-        return [feature.tree]
-    if feature.steps is None:
-        return []
-    found = []
-    for step in feature.steps:
-        if step[0] == LET:
-            found += [each for each in (step[1], step[3]) if each is not None]
-        else:
-            found.append(step[1])
-    return found
+    steps = feature.steps or [(None, feature.tree)]
+    return feature.trees or [each for written, value, *_ in steps for each in (written, value) if each is not None]
 
 
 def uses(language: Language, node: list, several: bool, assigned: bool, guarded: bool, found: list) -> list[tuple]:
@@ -285,20 +269,20 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
     steps = core.feature.steps
 
     def run(position: int) -> Core:
-        step = steps[position]
-        if step[0] == RESULT:
-            return checker.node(step[1], expansion)
-        if step[0] == LET:
-            init = checker.node(step[3], expansion)
-            if step[1] is not None:
-                expected = checker.written(step[1], expansion).text
+        written, value, declared, repeats = steps[position]
+        if position == len(steps) - 1:
+            return checker.node(value, expansion)
+        if declared is not None:
+            init = checker.node(value, expansion)
+            if written is not None:
+                expected = checker.written(written, expansion).text
                 if init.pending is not None:
                     checker.infer(init, expected)
                 elif init.type != expected:
                     raise checker.mismatch(init.word, expected, init.type)
             elif init.type is None:
                 raise CheckError(init.word, "E0104", "can't infer which type this is")
-            name = checker.words("Variable", step[2], expansion)
+            name = checker.words("Variable", declared, expansion)
             local = checker.table.declare(name, init.type, False)
             checker.provided.append(local)
             try:
@@ -306,27 +290,20 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
             finally:
                 checker.provided.pop()
             return checker.added(checker.language.temporary, [local, init, rest], core.word)
-        repeats = step[2]
-        if not repeats:
-            effect = checker.node(step[1], expansion)
-            if constant(effect) or repeatable(checker.types, effect, False):  # it only reads, so there is nothing to do
-                return run(position + 1)
-            return checker.added(checker.language.sequence, [effect, run(position + 1)], core.word)
-        items = {}
+        items, times = {}, [] if repeats else [expansion]
         for index in repeats:
             argument = expansion.arguments[index]
             if isinstance(argument, tuple):
-                child, arg_expansion = argument
-                items[index] = [(each, arg_expansion) for each in (child[1] if child[0] == MANY else [child])]
-            else:
-                items[index] = argument
-        effects = []
-        for slot in range(len(items[repeats[0]])):
-            arguments = list(expansion.arguments)
-            for index in repeats:
-                arguments[index] = items[index][slot]
-            step_expansion = Expansion(expansion.number, expansion.feature, arguments, expansion.word, expansion.types)
-            effects.append(checker.node(step[1], step_expansion))
+                child, outside = argument
+                argument = [(each, outside) for each in (child[1] if child[0] == MANY else [child])]
+            items[index] = argument
+        for item in range(len(items[repeats[0]]) if repeats else 0):
+            arguments = [items[index][item] if index in items else each
+                         for index, each in enumerate(expansion.arguments)]
+            times.append(Expansion(expansion.number, expansion.feature, arguments, expansion.word, expansion.types))
+        effects = [checker.node(value, each) for each in times]
+        if not repeats and (constant(effects[0]) or repeatable(checker.types, effects[0], False)):
+            effects = []  # it only reads, so there is nothing to do
         rest = run(position + 1)
         for effect in reversed(effects):
             rest = checker.added(checker.language.sequence, [effect, rest], core.word)
