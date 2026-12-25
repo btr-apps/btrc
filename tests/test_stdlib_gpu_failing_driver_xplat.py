@@ -47,9 +47,9 @@ class VulkanStage implements IStage {
 	GpuDevice dev;
 
 	VulkanStage() {
-		VulkanGpuBackend backend = VulkanGpuBackend.create();
+		VulkanGpuBackend backend = VulkanGpuBackend.open();
 		self.vulkan = backend;
-		self.dev = GpuDevice.create(backend, GpuAdapterInfo(backend.deviceName, backend.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits()));
+		self.dev = GpuDevice.create(backend, GpuLimits());
 	}
 
 	public GpuDevice device() {
@@ -140,10 +140,10 @@ def vulkan_layer(tmp: Path) -> dict[str, str]:
 
 # Direct3D 12, whose functions are the methods of its objects. Closing a command list fails after it has closed.
 D3D12_FAILURES = [
-    "CreateDXGIFactory2", "D3D12CreateDevice", "D3D12SerializeRootSignature", "D3D12Device_createCommandQueue", "D3D12Device_createCommandAllocator",
-    "D3D12Device_createGraphicsPso", "D3D12Device_createComputePso", "D3D12Device_createQueryHeap", "D3D12Device_createCommandList",
-    "D3D12Device_createDescriptorHeap", "D3D12Device_createRootSignature", "D3D12Device_createCommittedResource", "D3D12Device_createFence",
-    "D3D12CmdQueue_signal", "D3D12CmdQueue_getTimestampFrequency", "D3D12CmdAlloc_reset", "D3D12CmdList_close", "D3D12CmdList_reset", "D3D12Resource_map", "D3D12Fence_setEventOnCompletion",
+    "CreateDXGIFactory2", "D3D12CreateDevice", "D3D12SerializeRootSignature", "ID3D12Device_CreateCommandQueue", "ID3D12Device_CreateCommandAllocator",
+    "ID3D12Device_CreateGraphicsPipelineState", "ID3D12Device_CreateComputePipelineState", "ID3D12Device_CreateQueryHeap", "ID3D12Device_CreateCommandList",
+    "ID3D12Device_CreateDescriptorHeap", "ID3D12Device_CreateRootSignature", "ID3D12Device_CreateCommittedResource", "ID3D12Device_CreateFence",
+    "ID3D12CommandQueue_Signal", "ID3D12CommandQueue_GetTimestampFrequency", "ID3D12CommandAllocator_Reset", "ID3D12GraphicsCommandList_Close", "ID3D12GraphicsCommandList_Reset", "ID3D12Resource_Map", "ID3D12Fence_SetEventOnCompletion",
 ]
 D3D12_HANDLES = [
     "ID3D12CommandAllocator", "ID3D12CommandQueue", "ID3D12DescriptorHeap", "ID3D12Device", "ID3D12Fence", "ID3D12GraphicsCommandList", "ID3D12PipelineState",
@@ -153,13 +153,13 @@ D3D12_HANDLES = [
 
 def d3d12_changes() -> Changed:
     lines = {f"raw_{name}": f"if (gpu_test_fails({number})) {{ return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x8007000Eu); }}" for number, name in enumerate(D3D12_FAILURES)}
-    close = D3D12_FAILURES.index("D3D12CmdList_close")
-    lines["raw_D3D12CmdList_close"] = (
-        f"static int real; if (!real && gpu_test_fails({close})) {{ real = 1; Library__GPU__RawD3d12__raw_D3D12CmdList_close(target__1); real = 0; "
+    close = D3D12_FAILURES.index("ID3D12GraphicsCommandList_Close")
+    lines["raw_ID3D12GraphicsCommandList_Close"] = (
+        f"static int real; if (!real && gpu_test_fails({close})) {{ real = 1; Library__GPU__RawD3d12__raw_ID3D12GraphicsCommandList_Close(This); real = 0; "
         "return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x80070057u); }"
     )
-    lines["raw_D3D12Fence_getCompletedValue"] = "if (gpu_test_is_lost()) { return UINT64_MAX; }"
-    lines["raw_D3D12Device_getRemovedReason"] = "if (gpu_test_is_lost()) { return (int32_t)0x887A0005u; }"
+    lines["raw_ID3D12Fence_GetCompletedValue"] = "if (gpu_test_is_lost()) { return UINT64_MAX; }"
+    lines["raw_ID3D12Device_GetDeviceRemovedReason"] = "if (gpu_test_is_lost()) { return (int32_t)0x887A0005u; }"
     for handle in D3D12_HANDLES:
         lines[f"{handle}__{handle}"] = "gpu_test_live(1);"
         lines[f"{handle}__destroy____body__"] = "gpu_test_live(-1);"
@@ -212,7 +212,7 @@ class D3d12FailureTests(unittest.TestCase):
 
     def test_every_failing_call_is_an_error(self):
         # A signal that fails is tried again with the next one.
-        quiet = [run for run in self.runs if not run.error and not run.later and run.function not in ("none", "D3D12CmdQueue_signal")]
+        quiet = [run for run in self.runs if not run.error and not run.later and run.function not in ("none", "ID3D12CommandQueue_Signal")]
         self.assertEqual([run for run in quiet if run.operation not in D3D12_CLOSING], [])
         for operation in D3D12_CLOSING:
             # Closing can't fail, and it's the last thing that these operations do.

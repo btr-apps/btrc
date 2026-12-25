@@ -9,10 +9,11 @@ import Library.Core.Math.ParameterRange;
 
 /// How a parameter's value is written for a person.
 public enum Unit : u8 {
-/// The number alone.
-None = 0,
-/// 1 is written as 100%.
-Percent = 1, Decibels = 2, Hertz = 3, Seconds = 4, Degrees = 5 }
+	/// The number alone.
+	None = 0,
+	/// 1 is written as 100%.
+	Percent = 1, Decibels = 2, Hertz = 3, Seconds = 4, Degrees = 5,
+}
 
 /// `value` as a person reads it, with as many digits as tell two neighbouring values of a control apart.
 public string textIn(Unit unit, f64 value) {
@@ -38,7 +39,7 @@ public class Parameter extends Field<f64> {
 	public const Unit unit;
 
 	public Parameter(Commands commands, string name, string label, ParameterRange range, Unit unit = Unit.None, Function<f64()>? read = null, Function<void(f64)>? write = null) {
-		super(commands, name, label, ParameterKind.Number, f"From {range.minimum} to {range.maximum}", range.initial, read, write);
+		super(commands, Command(name, label, parameters = [CommandParameter("value", ParameterKind.Number, description = f"From {range.minimum} to {range.maximum}")]), range.initial, read, write);
 		self.range = range;
 		self.unit = unit;
 	}
@@ -68,7 +69,7 @@ public class Choice extends Field<i64> {
 	public const Vector<string> options;
 
 	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
-		super(commands, name, label, ParameterKind.Text, f"One of {string.join(options, ", ")}", initial, read, write);
+		super(commands, Command(name, label, parameters = [CommandParameter("value", description = f"One of {string.join(options, ", ")}")]), initial, read, write);
 		self.options = options;
 		if (options.isEmpty || initial < 0 || initial >= options.length) {
 			throw InvalidArgumentError(f"the choice '{name}' starts with an option that it doesn't have");

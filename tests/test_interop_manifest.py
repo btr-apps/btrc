@@ -183,6 +183,124 @@ class LeftOut(Interop):
                      self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
+class Methods(Interop):
+    """`<type>_<method>` is a function in a table that an object of that type leads to: in COM, in Apple's plugins and in
+    PipeWire, each by its own way."""
+
+    HEADER = (
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef int32_t HRESULT;\ntypedef float FLOAT;\n"
+        "typedef struct Unit Unit;\ntypedef struct UnitVtbl {\n    HRESULT (*Add)(Unit *This, int32_t by, int32_t *sum);\n"
+        "    void (*Reset)(Unit *This);\n    FLOAT (*Share)(Unit *This, uint8_t of);\n    int32_t (*Gone)(Unit *This);\n"
+        "    Unit *(*Other)(Unit *This);\n    HRESULT (*Fill)(Unit *This, uint8_t *data, size_t size);\n} UnitVtbl;\n"
+        "struct Unit { const struct UnitVtbl *lpVtbl; int32_t sum; };\n"
+        "static HRESULT unit_add(Unit *This, int32_t by, int32_t *sum) {\n"
+        "    if (by < 0) return -5;\n    *sum = This->sum += by;\n    return 0;\n}\n"
+        "static void unit_reset(Unit *This) { This->sum = 0; }\n"
+        "static FLOAT unit_share(Unit *This, uint8_t of) { return (float)This->sum / (float)of; }\n"
+        "static Unit *unit_other(Unit *This) { return This; }\n"
+        "static HRESULT unit_fill(Unit *This, uint8_t *data, size_t size) {\n"
+        "    for (size_t i = 0; i < size; i++) data[i] = (uint8_t)This->sum;\n    return 0;\n}\n"
+        "static inline Unit *unit_make(void) {\n    static const UnitVtbl table = { unit_add, unit_reset, unit_share, NULL,\n"
+        "        unit_other, unit_fill };\n    static Unit unit = { &table, 0 };\n    return &unit;\n}\n"
+        "typedef struct Plugin {\n    void *reserved;\n    int32_t (*Count)(void *self, int32_t from);\n} Plugin;\n"
+        "static int32_t plugin_count(void *self, int32_t from) { return from + (((Plugin **)self)[0]->reserved != NULL); }\n"
+        "static inline Plugin **plugin_make(void) {\n    static Plugin plugin = { NULL, plugin_count };\n"
+        "    static Plugin *made = &plugin;\n    return &made;\n}\n"
+        "struct face { const char *type; uint32_t version; struct { const void *funcs; void *data; } cb; };\n"
+        "struct pw_core;\nstruct pw_core_methods {\n    uint32_t version;\n    int32_t (*sync)(void *object, int32_t seq);\n"
+        "    int32_t (*ping)(void *object);\n};\n"
+        "static int32_t core_sync(void *object, int32_t seq) { return *(int32_t *)object + seq; }\n"
+        "static inline struct pw_core *core_make(int32_t all) {\n    static int32_t base = 40;\n"
+        "    static const struct pw_core_methods methods = { 0, core_sync, NULL };\n"
+        "    static struct face full = { \"core\", 3, { &methods, &base } };\n"
+        "    static struct face bare = { \"core\", 3, { NULL, NULL } };\n"
+        "    return (struct pw_core *)(all ? &full : &bare);\n}\n")
+    RULES = BOX_RULES + "".join(
+        f'\n@map(pattern = "{pattern}", name = "{name}", ownership = "borrowed")\nhandle {name.lower()}_handle;\n'
+        for pattern, name in (("^Unit\\\\s*\\\\*$", "Unit"), ("^Plugin\\\\s*\\\\*\\\\s*\\\\*$", "Plugin"))) + (
+        '\n@map(kind = "status", types = "HRESULT", check = "negative", consumes = "true")\nrule hresult;\n')
+    CORE = (
+        '[native.bindings.resources.Core]\ntypes = ["struct pw_core"]\nownership = "borrowed"\n'
+        'methods = { record = "struct face", table = "cb.funcs", functions = "struct {type}_methods", first = "cb.data" }\n')
+    MADE = '"unit_make", "plugin_make", "core_make"'
+
+    def test_the_header_says_all_of_a_method(self):
+        self.prints(
+            ["5 12 6 1", "-5", "3 3", "0 0", "4 47"],
+            f'symbols = [{self.MADE}, "Unit_Add", "Unit_Reset", "Unit_Share", "Unit_Other", "Unit_Fill", "Plugin_Count", '
+            '"pw_core_sync"]\n[native.bindings.overrides]\nUnit_Add = { parameters = { sum = "out" } }\n'
+            'Unit_Other = { result = "handle:Unit" }\nunit_make = { result = "handle:Unit" }\n'
+            'plugin_make = { result = "handle:Plugin" }\ncore_make = { result = "handle:Core" }\n'
+            'pw_core_sync = { realtime = true }\n' + self.CORE, self.HEADER,
+            "@realtime i32 later(Core core) {\n\treturn pw_core_sync(core, 7);\n}\n\n"
+            "void main() {\n\tUnit unit = unit_make();\n\ti32 first = Unit_Add(unit, 5);\n"
+            "\ti32 second = Unit_Add(Unit_Other(unit), 7);\n"
+            '\tConsole.print(f"{first} {second} {Unit_Share(unit, 2)} {Unit_Share(unit, 12)}");\n'
+            "\ttry {\n\t\tUnit_Add(unit, -1);\n\t} catch (PlatformError error) {\n\t\tConsole.print(error.code);\n\t}\n"
+            "\tUnit_Reset(unit);\n\ti32 third = Unit_Add(unit, 3);\n\tMemoryRange<u8> data = MemoryRange.allocate<u8>(2);\n"
+            '\tUnit_Fill(unit, data);\n\tConsole.print(f"{data[0]} {data[1]}");\n'
+            "\tUnit_Reset(unit);\n\tUnit_Fill(unit, data);\n"
+            '\tConsole.print(f"{data[0]} {later(core_make(0))}");\n'
+            '\tConsole.print(f"{Plugin_Count(plugin_make(), 4)} {later(core_make(1))}");\n}\n', self.RULES)
+
+    def test_a_method_that_is_not_there_is_an_error_before_the_call(self):
+        self.prints(
+            ["Unit_Gone", "pw_core_ping", "pw_core_sync"],
+            f'symbols = [{self.MADE}, "Unit_Gone", "pw_core_ping", "pw_core_sync"]\n[native.bindings.overrides]\n'
+            'unit_make = { result = "handle:Unit" }\nplugin_make = { result = "handle:Plugin" }\n'
+            'core_make = { result = "handle:Core" }\n' + self.CORE, self.HEADER,
+            "void main() {\n" + "".join(
+                f"\ttry {{\n\t\ti32 got = {call};\n\t}} catch (PlatformError error) {{\n\t\tConsole.print(error.operation);\n\t}}\n"
+                for call in ("Unit_Gone(unit_make())", "pw_core_ping(core_make(1))", "pw_core_sync(core_make(0), 1)"))
+            + "}\n", self.RULES)
+
+    def test_a_method_that_the_header_does_not_have(self):
+        for name in ("Unit_Nothing", "Nothing_Add", "pw_core_nothing", "pw_other_sync", "Unit_", "_Add"):
+            with self.subTest(name=name):
+                self.refuses(f"symbol '{name}' not found in declared headers/sources", f'symbols = ["{name}"]\n' + self.CORE,
+                             self.HEADER)
+
+    # A machine is a unit with more functions, as an interface in COM is with those of its base before its own.
+    MACHINE = HEADER + (
+        "#include <stdarg.h>\ntypedef struct Machine Machine;\ntypedef struct { int32_t x; double y; } Pair;\n"
+        "typedef struct MachineVtbl {\n    HRESULT (*Add)(Machine *This, int32_t by, int32_t *sum);\n"
+        "    void (*Reset)(Machine *This);\n    FLOAT (*Share)(Machine *This, uint8_t of);\n"
+        "    int32_t (*Gone)(Machine *This);\n    Machine *(*Other)(Machine *This);\n"
+        "    HRESULT (*Fill)(Machine *This, uint8_t *data, size_t size);\n    HRESULT (*Open)(Machine *This, int which, void **made);\n"
+        "    Pair (*Both)(Machine *This, Pair more);\n    int (*All)(Machine *This, int count, ...);\n} MachineVtbl;\n"
+        "struct Machine { const MachineVtbl *lpVtbl; int32_t sum; };\n"
+        "static HRESULT machine_open(Machine *This, int which, void **made) {\n"
+        "    *made = which ? (void *)unit_make() : (void *)This;\n    return 0;\n}\n"
+        "static Pair machine_both(Machine *This, Pair more) { more.x += This->sum; return more; }\n"
+        "static int machine_all(Machine *This, int count, ...) {\n    va_list rest;\n    va_start(rest, count);\n"
+        "    int sum = This->sum;\n    for (int i = 0; i < count; i++) sum += va_arg(rest, int);\n    va_end(rest);\n"
+        "    return sum;\n}\n"
+        "static inline Machine *machine_make(void) {\n    static const MachineVtbl table = { .Open = machine_open,\n"
+        "        .Both = machine_both, .All = machine_all };\n    static Machine machine = { &table, 30 };\n    return &machine;\n}\n"
+        "static inline int32_t sum_of(Unit *unit) { return unit->sum; }\n")
+
+    def test_one_function_of_a_header_with_several_classes(self):
+        rules = self.RULES + (
+            '\n@map(pattern = "^Machine\\\\s*\\\\*$", name = "Machine", ownership = "borrowed")\nhandle machine_handle;\n')
+        entry = (
+            'symbols = ["machine_make", "openUnit", "openMachine", "Machine_Both", "Machine_All", "sum_of", "sumOf"]\n'
+            '[native.bindings.overrides]\nmachine_make = { result = "handle:Machine" }\n'
+            'openUnit = { of = "Machine_Open", parameters = { made = "out_handle:Unit" } }\n'
+            'openMachine = { of = "Machine_Open", parameters = { made = "out_handle:Machine" } }\n'
+            'Machine_All = { variadic = ["int", "int"] }\nsumOf = { of = "sum_of", parameters = { unit = "handle:%s" } }\n'
+            '[[native.bindings.records]]\nname = "Pair"\nc-type = "Pair"\nby-value = true\n'
+            'fields = [{ name = "x" }, { name = "y" }]\n')
+        self.prints(
+            ["0 30 30", "32 2.5", "41"], entry % "Machine", self.MACHINE,
+            "void main() {\n\tMachine machine = machine_make();\n"
+            '\tConsole.print(f"{sum_of(openUnit(machine, 1))} {sumOf(openMachine(machine, 0))} {sumOf(machine)}");\n'
+            "\tPair both = Machine_Both(machine, Pair(2, 2.5));\n"
+            '\tConsole.print(f"{both.x} {both.y}");\n\tConsole.print(Machine_All(machine, 2, 5, 6));\n}\n', rules)
+        # A plugin's functions don't begin with those of a unit, so none stands for one.
+        found = self.package(entry % "Plugin", self.MACHINE, "void main() {}\n", rules)
+        self.assertIn("override 'handle:Plugin' is incompatible with 'sum_of'", "\n".join(found.diagnostics))
+
+
 class FieldTypes(Interop):
     """A field of a record has the type that the header says, and the manifest needs only its name."""
 
@@ -429,6 +547,40 @@ class Resources(Interop):
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
 
 
+class FunctionsThatWait(Interop):
+    """`@ui` code can't call a function that the convention of its system lists, or that the manifest marks."""
+
+    HEADER = "static inline int lib_wait(void) { return 1; }\nstatic inline int lib_now(void) { return 2; }\n"
+
+    @staticmethod
+    def entry(overrides: str = "") -> str:
+        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nheader = ["box.h"]\nsdk-header = ["unistd.h"]\n'
+                f'symbols = ["lib_wait", "lib_now", "usleep", "getpid"]\n[native.bindings.overrides]\n{overrides}')
+
+    @staticmethod
+    def program(*lines: str) -> str:
+        body = "".join(f"\t{line}\n" for line in lines)
+        return (f"import App.Lib;\n\n@ui void press() {{\n{body}}}\n\n"
+                'void main() {\n\tpress();\n\tConsole.print("pressed");\n}\n')
+
+    def test_the_convention_or_the_manifest_says_which_function_waits(self):
+        for name, kind, overrides in (("usleep", "threadWait", ""), ("lib_wait", "io", 'lib_wait.blocking = "io"\n')):
+            with self.subTest(function=name):
+                self.refuses(f"'{name}' has effect 'blocks:{kind}'", self.entry(overrides), self.HEADER,
+                             self.program("usleep(1);" if name == "usleep" else "lib_wait();"))
+
+    def test_a_manifest_can_take_the_mark_away(self):
+        self.prints(["pressed"], self.entry('usleep.blocking = ""\n'), self.HEADER,
+                    self.program("usleep(1);", "getpid();", "lib_now();", "lib_wait();"))
+
+    @live_macos
+    def test_a_method_waits_in_each_class_that_has_it(self):
+        self.refuses("'NSRecursiveLock_lock' has effect 'blocks:threadWait'", (
+            'symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nsdk-header = ["Foundation/Foundation.h"]\n'
+            'symbols = ["NSRecursiveLock.new", "NSRecursiveLock.lock"]\n'), "",
+            self.program("NSRecursiveLock? lock = NSRecursiveLock_new();", "if (lock != null) { NSRecursiveLock_lock(lock); }"))
+
+
 class WhatHeadersSay(unittest.TestCase):
     """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
 
@@ -584,8 +736,8 @@ class Tables(Interop):
                  'symbols = []\n[[native.bindings.records]]\nc-type = "Point"\nname = "a point"\n'),
                 (8, "'native.bindings.records.by-value' has to be true or false",
                  'symbols = []\n[[native.bindings.records]]\nby-value = 1\nname = "Point"\nc-type = "Point"\n'),
-                (8, "'native.bindings.com-calls.slot' has to be a whole number",
-                 'symbols = []\n[[native.bindings.com-calls]]\nslot = -1\nname = "a"\nhandle = "b"\n'),
+                (8, "'native.bindings.records.fields.max-len' has to be a whole number",
+                 'symbols = []\n[[native.bindings.records]]\nfields = [{ name = "a", max-len = -1 }]\nname = "B"\nc-type = "B"\n'),
                 (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
                  'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
             with self.subTest(message=message):

@@ -4,11 +4,11 @@ import Library.Audio.Devices.Linux.RawLinuxThreads;
 
 // The kernel's own calls, in which 0 is the calling thread: musl's `sched_setscheduler` only returns ENOSYS.
 
-/// Whether the system runs the calling thread before all ordinary ones.
-@noThrow bool runsBeforeOthers() {
+/// Whether the system runs the thread with the number `thread` before all ordinary ones.
+@noThrow bool runsBeforeOthers(i32 thread) {
 	try {
 		// PipeWire adds the flag that threads which this one starts are ordinary ones.
-		i64 policy = syscall(SYS_sched_getscheduler(), 0, 0, null) & ~SCHED_RESET_ON_FORK();
+		i64 policy = syscall(SYS_sched_getscheduler(), i64(thread), 0, null) & ~SCHED_RESET_ON_FORK();
 		return policy == SCHED_FIFO() || policy == SCHED_RR();
 	} catch (IError unknown) {
 		return false;
