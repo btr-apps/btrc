@@ -1,12 +1,8 @@
-//! Engine: high-level sandboxed scripting facade with host callbacks and output capture.
+//! Engine: runs scripts, with global variables, host functions and limits.
 
-import Library.Scripting.Bytecode;
-import Library.Scripting.Limits;
-import Library.Scripting.Permissions;
-import Library.Scripting.VM;
-import Library.Scripting.Value;
+import Library.Scripting.{Bytecode, Compiler, Error, Heap, Limits, Machine, Natives, Operations, Permissions, Program, Slot, Translation, Translator, Usage, Value};
 
-/// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
+/// Compiles and runs scripts within strict limits for instructions, time, calls inside each other, and memory.
 ///
 /// Functions of a script share the variables around them. Each iteration of a loop has variables of its own, also the one
 /// that a `for` declares, so a function that is made in a loop keeps those of its iteration.
@@ -19,54 +15,105 @@ import Library.Scripting.Value;
 /// to the scripts from then on. If the host puts a value into a list of its own that this value leads to, the two keep each
 /// other after the engine has ended, like any objects of the host that refer to each other.
 public class ScriptEngine {
-	private ScriptVM vm;
+	private ScriptMachine machine;
 
-	/// Creates a scripting engine governed by `permissions` (defaults to `ScriptPermissions.standard()`).
+	/// Takes a copy of `permissions`, or those of `ScriptPermissions.standard()`.
 	public ScriptEngine(ScriptPermissions? permissions = null) {
-		self.vm = ScriptVM(permissions || ScriptPermissions.standard());
+		ScriptPermissions own = permissions?.clone() || ScriptPermissions.standard();
+		own.requireValid();
+		self.machine = ScriptMachine(own);
 	}
 
-	/// Defensive copy of the active sandbox permissions policy.
-	@inline public ScriptPermissions permissions { get => self.vm.permissions; }
+	/// A copy of what the scripts may do.
+	public ScriptPermissions permissions { get => self.machine.permissions.clone(); }
+
+	/// Stops this engine's scripts, from any thread.
+	@inline public ScriptCanceller canceller { get => self.machine.usage.own.canceller; }
+
+	/// How many instructions of the bytecode the last `run`, `eval` or `call` has done, and as much work of builtins.
+	@inline @realtime @range(min = 0) public i64 instructionsUsed { get {
+		i64 count = self.machine.usage.own.instructions;
+		return count >= 0 ? count : 0;
+	} }
+
+	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the next
+	/// collection will free.
+	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get {
+		i64 count = self.machine.usage.items;
+		return count >= 0 ? count : 0;
+	} }
 
 	/// Registers a function of the host that scripts may call as `name` if the policy grants `permission`, which is `name`
 	/// itself unless given. The function may call the engine again: such a call shares the limits of the script around it.
 	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback, string? permission = null) {
-		self.vm.registerHostFunction(name, callback, permission);
+		self.requireOpen();
+		ScriptNatives natives = self.machine.heap.natives;
+		i64 number = natives.numberOf(name);
+		natives.get(number).permission = permission || name;
+		natives.get(number).callback = callback;
+		self.machine.globals.addNative(name, number);
 	}
-
-	/// Stops this engine's scripts, from any thread.
-	@inline public ScriptCanceller canceller { get => self.vm.canceller; }
 
 	/// Defines or updates a global variable visible to scripts.
 	public void setGlobal(string name, ScriptValue value) {
-		self.vm.setGlobal(name, value);
+		self.requireOpen();
+		ScriptGlobals globals = self.machine.globals;
+		i64 number = globals.numberOf(name);
+		globals.set(number, self.machine.heap.slotOf(value, globals.values[number]));
+		self.machine.settle();
 	}
 
 	/// Reads a global variable by `name`, or `null` if absent.
 	public ScriptValue? getGlobal(string name) {
-		return self.vm.getGlobal(name);
+		Slot? value = self.machine.globals.valueOf(name);
+		return value == null ? null : self.machine.heap.valueOf(value);
 	}
 
-	/// Compiles `source` into reusable bytecode without executing it. The limits and the canceller of the engine hold for
-	/// that as they do for a script that runs.
+	/// Compiles `source` without running it. That counts as work of the running script, or has the limits of a call of its own.
 	public CompiledScript compile(string source) {
-		return self.vm.compile(source);
+		self.begin();
+		return ScriptCompiler.compileWithin(source, self.machine.usage.counts);
 	}
 
-	/// Executes a precompiled `CompiledScript` and returns its result value.
-	public ScriptValue run(CompiledScript script) {
-		return self.vm.run(script);
-	}
-
-	/// Compiles and executes `source` in one call, returning its result value. The time limit is for both together.
+	/// Compiles and runs `source`. The time limit is for both together, and each may do the work of `maxInstructions`.
 	public ScriptValue eval(string source) {
-		return self.vm.eval(source);
+		return self.runCompiled(self.compile(source));
 	}
 
-	/// Calls a script function previously defined in globals with `args`.
-	public ScriptValue call(string fnName, Vector<ScriptValue> args) {
-		return self.vm.callFunction(fnName, args);
+	/// Checks a `CompiledScript` and runs it from its start. What happens to `script` meanwhile changes nothing.
+	public ScriptValue run(CompiledScript script) {
+		self.begin();
+		return self.runCompiled(script);
+	}
+
+	/// Calls the script function that the global variable `name` has. A host function may do this while a script runs.
+	public ScriptValue call(string name, Vector<ScriptValue> args) {
+		self.begin();
+		ScriptMachine machine = self.machine;
+		Slot? function = machine.globals.valueOf(name);
+		if (function == null) {
+			throw ScriptRuntimeError(f"undefined script function '{name}'");
+		}
+		if (function.kind != SlotKind.Closure) {
+			throw ScriptRuntimeError(f"global '{name}' is not a script function");
+		}
+		Vector<Slot> given = Vector<Slot>(args.length);
+		for argument in args {
+			given.push(machine.heap.slotOf(argument, Slot.ofNull()));
+		}
+		ScriptValue result = machine.heap.valueOf(machine.callFunction(function, given));
+		machine.settle();
+		return result;
+	}
+
+	/// A copy of the lines that scripts have printed.
+	public Vector<string> output() {
+		return self.machine.operations.output.lines.clone();
+	}
+
+	/// Forgets the lines that scripts have printed.
+	public void clearOutput() {
+		self.machine.operations.output.clear();
 	}
 
 	/// Ends the use of this engine and frees all values of its scripts but those that the host still has, which stay as they
@@ -78,23 +125,53 @@ public class ScriptEngine {
 	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
 	/// ends that. A function that has the engine as `ScriptEngine? live = @weak(engine);` doesn't keep it.
 	public void close() {
-		self.vm.close();
+		if (self.machine.isRunning) {
+			throw StateError("a script is running");
+		}
+		self.machine.release();
 	}
 
-	/// Returns all lines captured from script `print(...)` calls.
-	public Vector<string> output() {
-		return self.vm.output();
+	~ScriptEngine() {
+		try {
+			self.machine.end();
+		} catch (IError ignored) {}
 	}
 
-	/// Clears the captured `print(...)` output buffer.
-	public void clearOutput() {
-		self.vm.clearOutput();
+	private void requireOpen() {
+		if (!self.machine.isOpen) {
+			throw StateError("the script engine is closed");
+		}
 	}
 
-	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that
-	/// the next collection will free.
-	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get => self.vm.allocatedItems; }
+	/// Starts the counts, unless a script is running whose limits hold for this call too.
+	private void begin() {
+		self.requireOpen();
+		if (!self.machine.isRunning) {
+			self.machine.usage.own.begin();
+		}
+	}
 
-	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`, and as much work of builtins.
-	@inline @realtime @range(min = 0) public i64 instructionsUsed { get => self.vm.instructionsExecuted; }
+	private ScriptValue runCompiled(CompiledScript script) {
+		ScriptMachine machine = self.machine;
+		if (!machine.isRunning) {
+			machine.usage.own.restart();
+		}
+		Vector<string> names = [];
+		for function in script.functions {
+			machine.usage.workOnValues(function.chunk.code.length + function.chunk.constants.length);
+			names.push(function.name);
+		}
+		script.verify();
+		TranslatedScript code = Translator.translate(script.functions, (name) => machine.globals.numberOf(name));
+		i64 number = machine.program.load(code, names, machine.heap);
+		ScriptValue result = ScriptValue.ofNull();
+		try {
+			i64 entry = machine.program.entryOf(number);
+			result = machine.heap.valueOf(machine.run(entry, Slot.ofNull(), []));
+		} finally {
+			machine.program.endRun(number);
+		}
+		machine.settle();
+		return result;
+	}
 }

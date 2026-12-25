@@ -32,7 +32,7 @@ ID3D12InfoQueue_GetMessage = { parameters = { arg3 = "inout" } }
 name = "LayerGuid"
 c-type = "GUID"
 handle-pattern = "^REFIID$"
-fields = [{ name = "Data1", type = "u32", c-type = "unsigned __LONG32" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
+fields = [{ name = "Data1", type = "u32", c-type = "unsigned long" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
 
 [[native.bindings.records]]
 name = "LayerMessage"

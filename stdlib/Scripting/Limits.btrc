@@ -1,9 +1,14 @@
 //! Limits: how the engine counts what a script uses, and how the host cancels a script.
 
-/// How many bytes of text make one memory item, and one instruction of a builtin's work.
 import Library.Core.Concurrency.Atomic;
 
+/// How many bytes of text make one memory item, and one instruction of a builtin's work.
 const i64 LIMITS_BYTES_PER_ITEM = 64;
+
+/// How many memory items a text of `bytes` takes.
+i64 textItems(i64 bytes) {
+	return Math.satAdd(bytes, LIMITS_BYTES_PER_ITEM - 1) / LIMITS_BYTES_PER_ITEM;
+}
 
 /// How many instructions, or as much work of a builtin, run between two looks at the clock and the canceller.
 const i64 LIMITS_CHECK_INTERVAL = 256;

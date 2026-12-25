@@ -102,14 +102,20 @@ sdk-jar = ["{input}"]
 idl = ["{input}"]
 symbols = ["{text}"]
 infallible = ["{text}"]
+error-text = ["{text}"]
 
+# How a result of a C type says that the call failed. The number that `nonZero` and `negative` find is the library's own
+# here, and the error's text comes from the first function of `error-text` that the failed call has arguments for: the
+# number, or an object that the call had too. In `status` below, it's a number of the system.
 [native.bindings.errors]
 "*" = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 
 # Which class holds a library's objects, and what ends one: `release` alone if an object has one owner, `retain` and
 # `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
-# name of the C type. What isn't said is as the system's own convention has it for these types.
+# name of the C type. What isn't said is as the system's own convention has it for these types. A class that another
+# binding has made is taken from there with `module` alone: one above in this file, or one of a package in `uses`.
 [native.bindings.resources."*"]
+module = "{module}"
 types = ["{text}"]
 prefixes = ["{text}"]
 ownership = "unique|counted|borrowed"
@@ -147,7 +153,8 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 |consumed|nullable_consumed|borrowed|nonnull|nullable|{leftOut}|out|inout|out_array|in_array|as:{name}|constant:{name}\
 |view:{name}|out_view:{name}|handle:{name}|nullable_handle:{name}|out_handle:{name}|nullable_out_handle:{name}\
 |callback_ctx:{name}\
-|nullable_callback_ctx:{name}|callback_fn:{name}|buffer:{name}|inout_buffer:{name}|nullable_inout_buffer:{name}"""
+|nullable_callback_ctx:{name}|callback_fn:{name}|buffer:{name}|text:{name}|inout_buffer:{name}\
+|nullable_inout_buffer:{name}"""
 
 # What the name of a field or a parameter says that its type doesn't. A key is `name` or `Struct.name`, and a `*` in it
 # stands for any letters: "p*s" = "count:*Count" says that pBindings goes to as many as bindingCount says.
@@ -215,7 +222,7 @@ calls = []
 
 [[native.bindings.callbacks.params]]
 name = "{name}"
-role = "value|context|view|handle"
+role = "value|context|view|handle|text|texts"
 c-type = "{text}"
 type = "{text}"
 view = "{name}"
@@ -241,7 +248,7 @@ encoding = "{text}"
 
 [[native.bindings.delegates.methods.params]]
 name = "{name}"
-role = "value|context|view|handle"
+role = "value|context|view|handle|text|texts"
 c-type = "{text}"
 type = "{text}"
 view = "{name}"

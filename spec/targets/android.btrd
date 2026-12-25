@@ -2,6 +2,8 @@
 //! atomic JavaVM storage with thread-exit detach, and Android probe guard.
 
 @extends(c)
+// Without this, `ioctl` is two functions by one name, and then nothing can take its address or name its type.
+@flags("-DBIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD")
 @flags("-llog", "-ldl", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
 @flags("{name}", "7f454c46", stage = library)

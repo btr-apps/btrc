@@ -7,83 +7,76 @@ const i64 PROGRAM_FIRST_ROOM = 256;
 /// Tells the function that a name has anyway from one that a script or the host put into a global.
 const i32 GLOBAL_NATIVE = 1;
 
+/// A part of an array.
+struct ArrayPart {
+	i64 first = 0;
+	i64 count = 0;
+
+	@inline @noThrow i64 end { get => self.first + self.count; }
+}
+
 /// The parts of an array that are taken. A part that is given back is used again.
 class ArrayParts {
 	/// Nothing from here on is taken.
 	i64 end = 0;
 
-	/// The free parts before the end, in their order: where each starts, and how long it is.
-	private Vector<(i64, i64)> free = [];
+	/// The free parts before the end, in their order.
+	private Vector<ArrayPart> free = [];
 
-	/// Takes `count` places next to each other and returns the first one.
-	i64 take(i64 count) {
+	/// Takes `count` places next to each other.
+	ArrayPart take(i64 count) {
 		for (i64 i = 0; i < self.free.length; i += 1) {
-			var (first, length) = self.free[i];
-			if (length >= count) {
-				if (length == count) {
-					self.free.removeAt(i);
-				} else {
-					self.free[i] = (first + count, length - count);
-				}
-				return first;
+			ArrayPart part = self.free[i];
+			if (part.count == count) {
+				self.free.removeAt(i);
+				return part;
+			}
+			if (part.count > count) {
+				self.free[i] = ArrayPart(part.first + count, part.count - count);
+				return ArrayPart(part.first, count);
 			}
 		}
-		i64 first = self.end;
 		self.end += count;
-		return first;
+		return ArrayPart(self.end - count, count);
 	}
 
-	void giveBack(i64 first, i64 count) {
-		if (count == 0) {
+	void giveBack(ArrayPart part) {
+		if (part.count == 0) {
 			return;
 		}
 		i64 at = 0;
-		while (at < self.free.length) {
-			var (start, _) = self.free[at];
-			if (start > first) {
-				break;
-			}
+		while (at < self.free.length && self.free[at].first < part.first) {
 			at += 1;
 		}
-		self.free.insert(at, (first, count));
+		self.free.insert(at, part);
 		self.join(at);
 		if (at > 0) {
 			self.join(at - 1);
 		}
-		var (last, length) = self.free[self.free.length - 1];
-		if (last + length == self.end) {
-			self.end = last;
+		ArrayPart last = self.free[self.free.length - 1];
+		if (last.end == self.end) {
+			self.end = last.first;
 			self.free.pop();
 		}
 	}
 
 	/// Makes the free part `at` and the one after it one, if they touch.
 	private void join(i64 at) {
-		if (at + 1 < self.free.length) {
-			var (first, length) = self.free[at];
-			var (next, more) = self.free[at + 1];
-			if (first + length == next) {
-				self.free[at] = (first, length + more);
-				self.free.removeAt(at + 1);
-			}
+		if (at + 1 < self.free.length && self.free[at].end == self.free[at + 1].first) {
+			self.free[at] = ArrayPart(self.free[at].first, self.free[at].count + self.free[at + 1].count);
+			self.free.removeAt(at + 1);
 		}
 	}
 }
 
 /// A loaded script: which parts of the tables are its own.
 class LoadedScript {
-	i64 code = 0;
-	i64 codeCount = 0;
-	i64 lines = 0;
-	i64 lineCount = 0;
-	i64 constants = 0;
-	i64 constantCount = 0;
-	i64 sites = 0;
-	i64 siteCount = 0;
-	i64 functions = 0;
-	i64 functionCount = 0;
-	i64 captures = 0;
-	i64 captureCount = 0;
+	ArrayPart code = ArrayPart();
+	ArrayPart lines = ArrayPart();
+	ArrayPart constants = ArrayPart();
+	ArrayPart sites = ArrayPart();
+	ArrayPart functions = ArrayPart();
+	ArrayPart captures = ArrayPart();
 
 	/// The names of its functions.
 	Vector<string> names = [];
@@ -107,8 +100,6 @@ class ScriptGlobals {
 	/// generation `GLOBAL_NATIVE`, or is `Undefined`.
 	MemoryRange<Slot> values = MemoryRange.allocate<Slot>(PROGRAM_FIRST_ROOM);
 
-	/// How many memory items the names take that scripts declared.
-	i64 items = 0;
 	private Map<string, i64> natives = {};
 	private TableChanges changes;
 
@@ -124,8 +115,8 @@ class ScriptGlobals {
 	/// Makes the function number `native` the meaning of `name` as long as no global has that name.
 	void addNative(string name, i64 native) {
 		self.natives[name] = native;
-		i64 number = self.knownNumber(name);
-		if (number >= 0 && self.values[number].kind == SlotKind.Undefined) {
+		i64? number = self.numbers[name];
+		if (number != null && self.values[number].kind == SlotKind.Undefined) {
 			self.values[number] = Slot(SlotKind.Native, native, GLOBAL_NATIVE);
 		}
 	}
@@ -155,10 +146,10 @@ class ScriptGlobals {
 		return number;
 	}
 
-	/// The number of the global `name`, or -1 if nothing has named it.
-	i64 knownNumber(string name) {
-		i64? known = self.numbers[name];
-		return known == null ? -1 : known;
+	/// The value of the global `name`, or `null` if there is none.
+	Slot? valueOf(string name) {
+		i64? number = self.numbers[name];
+		return number == null || !self.isDefined(number) ? null : self.values[number];
 	}
 
 	string nameOf(i64 number) {
@@ -179,7 +170,6 @@ class ScriptGlobals {
 		for (i64 number = 0; number < self.names.length; number += 1) {
 			self.values[number] = self.initial(self.names[number]);
 		}
-		self.items = 0;
 	}
 }
 
@@ -199,8 +189,7 @@ class ScriptProgram {
 	private ArrayParts functionParts = ArrayParts();
 	private ArrayParts captureParts = ArrayParts();
 
-	/// The loaded scripts, by number. A place without one is used again.
-	Vector<LoadedScript?> scripts = [];
+	private FreeListTable<LoadedScript> scripts = FreeListTable<LoadedScript>();
 	private TableChanges changes;
 
 	/// How many instructions were loaded since the last collection.
@@ -209,7 +198,7 @@ class ScriptProgram {
 	ScriptProgram(TableChanges changes) {
 		self.changes = changes;
 		// Function number 0, `FUNCTION_ELSEWHERE`, has no code, and no call has a number of arguments that fits it.
-		FunctionEntry none = self.functions[self.functionParts.take(1)];
+		FunctionEntry none = self.functions[self.functionParts.take(1).first];
 		none.arity = -1;
 		self.functions[0] = none;
 	}
@@ -223,31 +212,17 @@ class ScriptProgram {
 	}
 
 	/// Loads a script whose functions have the names `names`, and returns its number. The function `i` of the script gets the
-	/// number `scripts[number].functions + i`.
+	/// number `entryOf(number) + i`.
 	i64 load(TranslatedScript script, Vector<string> names, ScriptHeap heap) {
 		LoadedScript loaded = LoadedScript();
-		i64 number = 0;
-		while (number < self.scripts.length && self.scripts[number] != null) {
-			number += 1;
-		}
-		if (number == self.scripts.length) {
-			self.scripts.push(loaded);
-		} else {
-			self.scripts[number] = loaded;
-		}
+		i64 number = self.scripts.add(loaded);
 		loaded.names = names;
-		loaded.codeCount = script.code.length;
-		loaded.lineCount = script.lines.length;
-		loaded.constantCount = script.constants.length;
-		loaded.siteCount = script.sites.length;
-		loaded.functionCount = script.functions.length;
-		loaded.captureCount = script.captures.length;
-		loaded.code = self.codeParts.take(loaded.codeCount);
-		loaded.lines = self.lineParts.take(loaded.lineCount);
-		loaded.constants = self.constantParts.take(loaded.constantCount);
-		loaded.sites = self.siteParts.take(loaded.siteCount);
-		loaded.functions = self.functionParts.take(loaded.functionCount);
-		loaded.captures = self.captureParts.take(loaded.captureCount);
+		loaded.code = self.codeParts.take(script.code.length);
+		loaded.lines = self.lineParts.take(script.lines.length);
+		loaded.constants = self.constantParts.take(script.constants.length);
+		loaded.sites = self.siteParts.take(script.sites.length);
+		loaded.functions = self.functionParts.take(script.functions.length);
+		loaded.captures = self.captureParts.take(script.captures.length);
 		self.code = self.withRoom<Code>(self.code, self.codeParts.end);
 		self.origins = self.withRoom<Origin>(self.origins, self.codeParts.end);
 		self.lines = self.withRoom<i32>(self.lines, self.lineParts.end);
@@ -255,37 +230,37 @@ class ScriptProgram {
 		self.sites = self.withRoom<KeySite>(self.sites, self.siteParts.end);
 		self.functions = self.withRoom<FunctionEntry>(self.functions, self.functionParts.end);
 		self.captures = self.withRoom<i32>(self.captures, self.captureParts.end);
-		self.loaded += loaded.codeCount;
-		for (i64 i = 0; i < loaded.codeCount; i += 1) {
+		self.loaded += loaded.code.count;
+		for (i64 i = 0; i < loaded.code.count; i += 1) {
 			Code code = ScriptProgram.placed(script.code[i], loaded);
 			if (i > 0 && script.code[i - 1].op == CodeOp.MakeRecord) {
-				code.d += i32(loaded.sites);
+				code.d += i32(loaded.sites.first);
 			}
-			self.code[loaded.code + i] = code;
+			self.code[loaded.code.first + i] = code;
 			Origin origin = script.origins[i];
-			origin.line += i32(loaded.lines);
-			self.origins[loaded.code + i] = origin;
+			origin.line += i32(loaded.lines.first);
+			self.origins[loaded.code.first + i] = origin;
 		}
-		for (i64 i = 0; i < loaded.lineCount; i += 1) {
-			self.lines[loaded.lines + i] = i32(Math.min(script.lines[i], I32_MAX));
+		for (i64 i = 0; i < loaded.lines.count; i += 1) {
+			self.lines[loaded.lines.first + i] = i32(Math.min(script.lines[i], I32_MAX));
 		}
-		for (i64 i = 0; i < loaded.constantCount; i += 1) {
-			self.constants[loaded.constants + i] = heap.constant(script.constants[i]);
+		for (i64 i = 0; i < loaded.constants.count; i += 1) {
+			self.constants[loaded.constants.first + i] = heap.constant(script.constants[i]);
 		}
-		for (i64 i = 0; i < loaded.siteCount; i += 1) {
+		for (i64 i = 0; i < loaded.sites.count; i += 1) {
 			KeySite site = script.sites[i];
-			site.constant += i32(loaded.constants);
-			self.sites[loaded.sites + i] = site;
+			site.constant += i32(loaded.constants.first);
+			self.sites[loaded.sites.first + i] = site;
 		}
-		for (i64 i = 0; i < loaded.functionCount; i += 1) {
+		for (i64 i = 0; i < loaded.functions.count; i += 1) {
 			FunctionEntry entry = script.functions[i];
-			entry.code += i32(loaded.code);
-			entry.captures += i32(loaded.captures);
+			entry.code += i32(loaded.code.first);
+			entry.captures += i32(loaded.captures.first);
 			entry.script = i32(number);
-			self.functions[loaded.functions + i] = entry;
+			self.functions[loaded.functions.first + i] = entry;
 		}
-		for (i64 i = 0; i < loaded.captureCount; i += 1) {
-			self.captures[loaded.captures + i] = i32(script.captures[i]);
+		for (i64 i = 0; i < loaded.captures.count; i += 1) {
+			self.captures[loaded.captures.first + i] = i32(script.captures[i]);
 		}
 		return number;
 	}
@@ -295,11 +270,11 @@ class ScriptProgram {
 		Code code = given;
 		switch (code.op) {
 			case CodeOp.Const:
-				code.d += i32(script.constants);
+				code.d += i32(script.constants.first);
 			case CodeOp.GetField, CodeOp.SetField:
-				code.d += i32(script.sites);
+				code.d += i32(script.sites.first);
 			case CodeOp.MakeFunction:
-				code.d += i32(script.functions);
+				code.d += i32(script.functions.first);
 			default:
 				break;
 		}
@@ -318,8 +293,8 @@ class ScriptProgram {
 			self.markScript(i64(stack.frames[i].function), heap.marking);
 		}
 		i64 passed = heap.functions.end;
-		for (i64 number = 0; number < self.scripts.length; number += 1) {
-			LoadedScript? script = self.scripts[number];
+		for (i64 number = 0; number < self.scripts.all.length; number += 1) {
+			LoadedScript? script = self.scripts.all[number];
 			if (script == null) {
 				continue;
 			}
@@ -327,69 +302,60 @@ class ScriptProgram {
 				self.unload(number);
 				continue;
 			}
-			for (i64 i = 0; i < script.constantCount; i += 1) {
-				heap.mark(self.constants[script.constants + i]);
+			for (i64 i = 0; i < script.constants.count; i += 1) {
+				heap.mark(self.constants[script.constants.first + i]);
 			}
-			passed += script.constantCount;
+			passed += script.constants.count;
 		}
 		return passed;
 	}
 
 	private void markScript(i64 function, i32 collection) {
-		if (function == i64(FUNCTION_ELSEWHERE)) {
-			return;
-		}
-		LoadedScript? script = self.scripts[i64(self.functions[function].script)];
-		if (script != null) {
-			script.mark = collection;
+		if (function != i64(FUNCTION_ELSEWHERE)) {
+			self.scriptOf(function).mark = collection;
 		}
 	}
 
+	private LoadedScript scriptOf(i64 function) {
+		return self.scripts.get(i64(self.functions[function].script));
+	}
+
 	/// Gives the tables of a script back.
-	void unload(i64 number) {
-		LoadedScript? script = self.scripts[number];
-		if (script == null) {
-			return;
-		}
-		self.codeParts.giveBack(script.code, script.codeCount);
-		self.lineParts.giveBack(script.lines, script.lineCount);
-		self.constantParts.giveBack(script.constants, script.constantCount);
-		self.siteParts.giveBack(script.sites, script.siteCount);
-		self.functionParts.giveBack(script.functions, script.functionCount);
-		self.captureParts.giveBack(script.captures, script.captureCount);
-		self.scripts[number] = null;
+	private void unload(i64 number) {
+		LoadedScript script = self.scripts.get(number);
+		self.codeParts.giveBack(script.code);
+		self.lineParts.giveBack(script.lines);
+		self.constantParts.giveBack(script.constants);
+		self.siteParts.giveBack(script.sites);
+		self.functionParts.giveBack(script.functions);
+		self.captureParts.giveBack(script.captures);
+		self.scripts.drop(number);
 	}
 
 	/// Ends the only run of a script. If it has made no function, nothing needs its code any more. Values can still refer to its
 	/// constants, so a collection frees those.
 	void endRun(i64 number) {
-		LoadedScript? script = self.scripts[number];
-		if (script != null) {
-			script.isActive = false;
-			if (!script.madeFunctions) {
-				self.unload(number);
-			}
+		LoadedScript script = self.scripts.get(number);
+		script.isActive = false;
+		if (!script.madeFunctions) {
+			self.unload(number);
 		}
 	}
 
-	/// Notes that a script has made a function.
-	void keep(i64 number) {
-		LoadedScript? script = self.scripts[number];
-		if (script != null) {
-			script.madeFunctions = true;
-		}
+	/// Notes that the script of `function` has made a function value.
+	void keepScriptOf(i64 function) {
+		self.scriptOf(function).madeFunctions = true;
 	}
 
 	/// The function that is the code of a script outside of all its functions.
 	i64 entryOf(i64 number) {
-		LoadedScript? script = self.scripts[number];
-		return script == null ? i64(FUNCTION_ELSEWHERE) : script.functions;
+		return self.scripts.get(number).functions.first;
 	}
 
 	/// The name of a function.
 	string nameOf(i64 function) {
-		LoadedScript? script = self.scripts[i64(self.functions[function].script)];
-		return script == null ? "" : script.names[function - script.functions];
+		LoadedScript script = self.scriptOf(function);
+		return script.names[function - script.functions.first];
 	}
 
 	/// The line of the instruction at `at`.
@@ -399,12 +365,11 @@ class ScriptProgram {
 
 	/// Forgets what the places in the code have seen of layouts and keys.
 	void forgetLayouts() {
-		for script in self.scripts {
-			if (script == null) {
-				continue;
-			}
-			for (i64 i = script.sites; i < script.sites + script.siteCount; i += 1) {
-				self.sites[i] = KeySite(i64(self.sites[i].constant));
+		for script in self.scripts.all {
+			if (script != null) {
+				for (i64 i = script.sites.first; i < script.sites.end; i += 1) {
+					self.sites[i] = KeySite(i64(self.sites[i].constant));
+				}
 			}
 		}
 	}

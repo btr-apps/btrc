@@ -2,7 +2,7 @@
 
 from . import bind_report as brep, bind_rules as br
 from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawTypeRef, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
 
 HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
                   "readWrite": ("memoryRead", "asReadView", "memoryWrite", "asWriteView")}
@@ -62,14 +62,54 @@ def resolve_lengths(surf: Surface, conv: Convention, funcs: list[BoundFunc], han
         fn.length = value if fn.ret_role == "copy" else length_args(surf, conv, value, *memory[0])
 
 
+def inout_len_type(cls, p: RawParam) -> str:
+    """Returns integer btrc type if `p` is a non-const 1-pointer integer length out/inout param."""
+    lref = cls._resolve_alias(p.type)
+    if lref.c_tag or lref.pointers != 1 or lref.is_const or lref.array_len is not None or lref.sal_count:
+        return ""
+    tm = cls.conv.type_maps.get(lref.base, {})
+    bt = "" if tm.get("valueRecord") else tm.get("to", "")
+    return bt if bt in cls.int_types else ""
+
+
+def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
+                      p_ov: dict[str, str], skip: set[int], sym_key: str) -> dict[int, tuple[str, int]]:
+    """Pre-pass pairing non-adjacent `text:<len>`, `[nullable_]buffer:<len>` and `[nullable_]inout_buffer:<len>`."""
+    pairs: dict[int, tuple[str, int]] = {}
+    for i, p in enumerate(raw_params):
+        if i in skip:
+            continue
+        okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
+        po = p_ov.get(okey, "")
+        if not po.startswith(("buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:")):
+            continue
+        if p.type.sal_count:
+            raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
+        mode, lname = po.split(":", 1)
+        if lname not in by_name:
+            raise cls._err(f"buffer override on '{p.name or pnames[i]}' names unknown length '{lname}' in '{sym_key}'")
+        lidx = by_name[lname]
+        if lidx == i or lidx in skip:
+            raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
+        if mode in ("buffer", "nullable_buffer", "text"):
+            if not cls._int_len_type(raw_params[lidx]):
+                raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
+        elif not inout_len_type(cls, raw_params[lidx]):
+            raise cls._err(f"inout_buffer length '{lname}' must be non-const integer pointer in '{sym_key}'")
+        skip.add(lidx)
+        pairs[i] = (mode, lidx)
+    return pairs
+
+
 def lend_lengths(surf: Surface, conv: Convention, params: list[dict], int_types) -> None:
     """Turns the `length` of each parameter of a callback, the name of another one, into arguments."""
     numbers = {p["name"] for p in params if p["role"] == "value" and p["type"] in int_types}
     for p in params:
         if name := p["length"]:
-            check_bind(name not in numbers or not (p["role"] == "view" or p.get("memory")),
+            check_bind(name not in numbers or not (p["role"] in ("view", "texts") or p.get("memory")),
                        f"length '{name}' of '{p['name']}' is no integer parameter, or '{p['name']}' is no memory")
-            p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
+            if p["role"] != "texts":
+                p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
 
 
 def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[dict], field: dict, c_type: str,
