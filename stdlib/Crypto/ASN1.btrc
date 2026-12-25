@@ -457,7 +457,7 @@ public class ASN1 {
 			if ((bigEndianBytes[start] & ASN1_SIGN_BIT) != 0) {
 				body.writeU8(0);
 			}
-			body.writeBytes(bigEndianBytes.slice(start, bigEndianBytes.length - start));
+			body.writeBytes(bigEndianBytes.sliceFrom(start));
 		}
 		return ASN1.encodeTlv(ASN1_TAG_INTEGER, body.toMemoryRange());
 	}
