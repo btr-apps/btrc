@@ -228,12 +228,12 @@ class Recorder implements IUIBackend {
 	public Set<Handle<View>> nodes = Set<Handle<View>>();
 	public i64 calls = 0;
 	public i64 at = -1;
-	public Function<void()> inside = () => {};
+	public @ui Function<void()> inside = () => {};
 	public Recorder() {}
 	void count() {
 		self.calls += 1;
 		if (self.calls == self.at) {
-			Function<void()> now = self.inside;
+			@ui Function<void()> now = self.inside;
 			now();
 		}
 	}
