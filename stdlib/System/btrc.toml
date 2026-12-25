@@ -96,17 +96,8 @@ status = "nonZero"
 [native.bindings.overrides.mach_port_deallocate]
 status = "none"
 [native.bindings.overrides.task_info.parameters]
-arg2 = "view:MachTaskInfoView"
+arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
-
-[[native.bindings.records]]
-name = "MachTaskInfo"
-c-type = "struct mach_task_basic_info"
-view = true
-fields = [
-	{ name = "resident_size", btrc = "residentBytes", type = "i64" },
-	{ name = "resident_size_max", btrc = "peakResidentBytes", type = "i64" },
-]
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
@@ -179,31 +170,15 @@ module = "Library.System.RawAppleKqueue"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
-symbols = ["kqueue", "kevent", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_PROC", "EV_ADD", "EV_DELETE", "EV_ONESHOT", "EV_EOF", "EV_ERROR", "NOTE_EXIT"]
+symbols = ["kqueue", "kqueueWait", "KqueueTimespec", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_PROC", "EV_ADD", "EV_DELETE", "EV_ONESHOT", "EV_EOF", "EV_ERROR", "NOTE_EXIT"]
 
-[native.bindings.overrides.kevent.parameters]
-arg1 = "nullable"
-arg3 = "nullable"
-arg5 = "nullable"
+# C has a struct `kevent` too, which keeps the name.
+[native.bindings.overrides]
+kqueueWait = { of = "kevent", parameters = { changelist = "nullable", eventlist = "nullable", timeout = "nullable_handle:KqueueTimespec" } }
+KqueueTimespec.of = "timespec"
 
-[[native.bindings.records]]
-name = "Kevent"
-c-type = "struct kevent"
-fields = [
-	{ name = "ident", btrc = "ident", type = "u64", c-type = "uintptr_t" },
-	{ name = "filter", btrc = "filter", type = "i16", c-type = "int16_t" },
-	{ name = "flags", btrc = "flags", type = "u16", c-type = "uint16_t" },
-	{ name = "fflags", btrc = "fflags", type = "u32", c-type = "uint32_t" },
-	{ name = "data", btrc = "data", type = "i64", c-type = "intptr_t" },
-]
-
-[[native.bindings.records]]
-name = "KqTimespec"
-c-type = "struct timespec"
-fields = [
-	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
-	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
-]
+[native.bindings.fields]
+"kevent.*list" = "count:n*s"
 
 # Each system has its own extra calls for starting a child.
 [[native.bindings]]
@@ -212,11 +187,10 @@ os = ["macos"]
 conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
-	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
-records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
 [native.bindings.overrides]
 posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
@@ -236,11 +210,10 @@ os = ["ios", "ipados"]
 conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
-	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
-records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
 [native.bindings.overrides]
 posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
@@ -259,14 +232,13 @@ os = ["linux"]
 conventions = "posix"
 sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
-	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np",
 ]
-records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
 [native.bindings.overrides]
-posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
+posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable_handle:posix_spawnattr_t" } }
 posix_spawn_file_actions_init.status = "nonZero"
 posix_spawn_file_actions_adddup2.status = "nonZero"
 posix_spawn_file_actions_addopen.status = "nonZero"
@@ -283,10 +255,9 @@ os = ["android"]
 conventions = "posix"
 sdk-header = ["spawn.h"]
 symbols = [
-	"posix_spawn", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
 ]
-records = [{ name = "SpawnFileActions", c-type = "posix_spawn_file_actions_t" }, { name = "SpawnAttr", c-type = "posix_spawnattr_t" }]
 
 [native.bindings.overrides]
 posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
@@ -337,10 +308,11 @@ module = "Library.System.RawSignalMask"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["signal.h", "pthread.h"]
-symbols = ["sigemptyset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
-records = [{ name = "SignalSet", c-type = "sigset_t" }, { name = "NoTime", c-type = "struct timespec" }]
+symbols = ["NoTime", "sigemptyset", "sigaddset", "sigismember", "sigpending", "pthread_sigmask", "sigtimedwait", "SIG_BLOCK", "SIG_SETMASK"]
 
 [native.bindings.overrides]
+NoTime.of = "timespec"
+sigemptyset.parameters = { arg0 = "handle:sigset_t" }
 pthread_sigmask = { status = "nonZero", parameters = { arg2 = "nullable" } }
 sigtimedwait.parameters = { arg1 = "null" }
 
@@ -353,29 +325,8 @@ symbols = ["proc_listallpids", "proc_pidinfo", "proc_pidfdinfo", "getsid", "PROC
 
 [native.bindings.overrides]
 proc_listallpids = { status = "none", parameters = { buffer = "nullable_raw_buffer" } }
-proc_pidinfo = { status = "none", parameters = { buffer = "view:MacProcessInfoView" } }
-proc_pidfdinfo = { status = "none", parameters = { buffer = "view:MacPipeInfoView" } }
-
-[[native.bindings.records]]
-name = "MacProcessInfo"
-c-type = "struct proc_bsdinfo"
-view = true
-fields = [
-	{ name = "pbi_ppid", btrc = "parent", type = "u32" },
-	{ name = "pbi_pgid", btrc = "group", type = "u32" },
-	{ name = "pbi_nfiles", btrc = "descriptors", type = "u32" },
-	{ name = "pbi_start_tvsec", btrc = "startSec", type = "i64" },
-	{ name = "pbi_start_tvusec", btrc = "startMicros", type = "i64" },
-]
-
-[[native.bindings.records]]
-name = "MacPipeInfo"
-c-type = "struct pipe_fdinfo"
-view = true
-fields = [
-	{ name = "pipeinfo.pipe_handle", btrc = "end", type = "u64" },
-	{ name = "pipeinfo.pipe_peerhandle", btrc = "otherEnd", type = "u64" },
-]
+proc_pidinfo = { status = "none", parameters = { buffer = "handle:proc_bsdinfo" } }
+proc_pidfdinfo = { status = "none", parameters = { buffer = "handle:pipe_fdinfo" } }
 
 [[native.bindings]]
 module = "Library.System.RawLinuxEpoll"
@@ -386,14 +337,6 @@ symbols = ["epoll_ctl", "epoll_wait", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN
 
 [native.bindings.overrides.epoll_ctl.parameters]
 arg3 = "nullable"
-
-[[native.bindings.records]]
-name = "EpollEvent"
-c-type = "struct epoll_event"
-fields = [
-	{ name = "events", btrc = "events", type = "u32", c-type = "uint32_t" },
-	{ name = "data.fd", btrc = "fd", type = "i32", c-type = "int" },
-]
 
 [[native.bindings]]
 module = "Library.System.RawAppleDyld"

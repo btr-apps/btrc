@@ -10,9 +10,9 @@ import Library.System.RawSpawn;
 }
 
 /// Nothing to do: the child gets what isn't marked.
-@inline void shareDescriptor(SpawnFileActions actions, i32 fd) {}
+@inline void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {}
 
-void startInFolder(SpawnFileActions actions, string cwd) {
+void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
 	posix_spawn_file_actions_addchdir_np(actions, cwd);
 }
 
@@ -20,7 +20,7 @@ void startInFolder(SpawnFileActions actions, string cwd) {
 ///
 /// glibc refuses one that is above the limit this program has now, which can have been higher when it was opened. Such a one is
 /// marked in this program instead, and stays so. Nothing that starts a program through the C library could have handed it on either.
-void closeOthers(SpawnFileActions actions) {
+void closeOthers(posix_spawn_file_actions_t actions) {
 	for fd in inheritedDescriptors() {
 		try {
 			posix_spawn_file_actions_addclose(actions, fd);

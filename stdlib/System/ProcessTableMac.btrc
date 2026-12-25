@@ -16,9 +16,9 @@ bool canSeeProcesses() {
 
 /// Reads what there is to know about `pid`, or returns `null` if it's gone or belongs to another user.
 ProcessFacts? readProcessFacts(i32 pid) {
-	MacProcessInfo info = MacProcessInfo();
+	proc_bsdinfo info = proc_bsdinfo();
 	// With 1 it also finds a process that has ended and that nobody has waited for.
-	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 1, info.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
+	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 1, info, i32(proc_bsdinfo.byteSize())) <= 0) {
 		return null;
 	}
 	i32 session = 0;
@@ -29,7 +29,7 @@ ProcessFacts? readProcessFacts(i32 pid) {
 		// macOS tells the session of no process that has ended.
 		hasEnded = true;
 	}
-	return ProcessFacts(pid, i32(info.parent()), i32(info.group()), session, info.startSec() * MICROS_PER_SECOND + info.startMicros(), hasEnded);
+	return ProcessFacts(pid, i32(info.pbi_ppid), i32(info.pbi_pgid), session, i64(info.pbi_start_tvsec) * MICROS_PER_SECOND + i64(info.pbi_start_tvusec), hasEnded);
 }
 
 /// Whether the child `pid` of this program belongs to another run. All of them do, because macOS gives every process that has lost its
@@ -53,25 +53,25 @@ Vector<i32> processNumbers() {
 
 /// What a process that holds the writing end of the pipe of `reader` shows for it.
 string pipeName(i32 reader) {
-	MacPipeInfo info = MacPipeInfo();
-	proc_pidfdinfo(processId(), reader, i32(PROC_PIDFDPIPEINFO()), info.asView(), i32(MacPipeInfo.byteSize()));
-	return f"{info.otherEnd()}";
+	pipe_fdinfo info = pipe_fdinfo();
+	proc_pidfdinfo(processId(), reader, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize()));
+	return f"{info.pipeinfo.pipe_peerhandle}";
 }
 
 /// Whether `pid` holds the writing end of one of the pipes `names`, or `null` if it doesn't say, because it's ending or has ended.
 bool? holdsPipe(i32 pid, Vector<string> names) {
-	MacProcessInfo process = MacProcessInfo();
-	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) <= 0) {
+	proc_bsdinfo process = proc_bsdinfo();
+	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process, i32(proc_bsdinfo.byteSize())) <= 0) {
 		return null;
 	}
-	MacPipeInfo info = MacPipeInfo();
-	for (i32 fd = 0; fd < i32(process.descriptors()); fd += 1) {
-		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info.asView(), i32(MacPipeInfo.byteSize())) > 0 && names.contains(f"{info.end()}")) {
+	pipe_fdinfo info = pipe_fdinfo();
+	for (i32 fd = 0; fd < i32(process.pbi_nfiles); fd += 1) {
+		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize())) > 0 && names.contains(f"{info.pipeinfo.pipe_handle}")) {
 			return true;
 		}
 	}
 	// If it has ended meanwhile, it had no pipe any more when it was asked.
-	return proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process.asView(), i32(MacProcessInfo.byteSize())) > 0 ? false : null;
+	return proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process, i32(proc_bsdinfo.byteSize())) > 0 ? false : null;
 }
 
 /// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.

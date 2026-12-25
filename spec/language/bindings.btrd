@@ -948,7 +948,7 @@ surface thread;
 	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", {max_len}, self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
 	recSetCallback = "\n\tpublic void {setter}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n{ctx_set}\t\tself.pin_{pin_id} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n\t}}\n",
 	recSetCbCtx = "\t\tAddress<u8> ctx = cb.slotRaw();\n\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n",
-	valRecStruct = "public struct {name} {{\n{fields}\n}}",
+	valRecStruct = "public struct {name} {{\n{fields}\n\n\t/// The size of one in C, for a function that wants it.\n\t@realtime @noThrow public static i64 byteSize() {{\n\t\treturn @externRecordSize(\"{c_type}\");\n\t}}\n}}",
 	valRecField = "\tpublic {type} {name} = {init};",
 	valRecZeroStruct = "{type}()",
 	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",

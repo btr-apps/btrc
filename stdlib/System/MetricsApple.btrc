@@ -8,12 +8,12 @@ import Library.System.RawMachTask;
 const i64 MACH_INFO_UNIT_BYTES = 4;
 
 ProcessUsage? platformProcessUsage() {
-	MachTaskInfo info = MachTaskInfo();
+	mach_task_basic_info_data_t info = mach_task_basic_info_data_t();
 	u32 task = task_self_trap();
 	try {
-		task_info(task, u32(MACH_TASK_BASIC_INFO()), info.asView(), u32(MachTaskInfo.byteSize() / MACH_INFO_UNIT_BYTES));
+		task_info(task, u32(MACH_TASK_BASIC_INFO()), info, u32(mach_task_basic_info_data_t.byteSize() / MACH_INFO_UNIT_BYTES));
 	} finally {
 		mach_port_deallocate(task, task);
 	}
-	return ProcessUsage(info.residentBytes(), info.peakResidentBytes(), posixCPUNanos());
+	return ProcessUsage(i64(info.resident_size), i64(info.resident_size_max), posixCPUNanos());
 }

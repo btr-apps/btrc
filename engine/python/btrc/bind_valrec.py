@@ -38,7 +38,8 @@ def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sy
                       nxt: RawParam | None) -> None:
     """Rejects `_Nullable` and `(T*, count)` array-pair patterns on by-value foreign record pointers."""
     if po == "nullable" or (po != "out" and (ref.nullable is True or p.optional)):
-        raise cls._err(f"nullable by-value pointer '{p.name or pname}' of '{sym_key}' is not supported")
+        raise cls._err(f"'{p.name or pname}' of '{sym_key}' can be null, and '{ref.base}' is a value: with "
+                       f"'nullable_handle:{ref.base}' it's an object")
     if nxt is not None and cls._int_len_type(nxt):
         unnamed = {x.strip() for r in cls.conv.rules_of("buffer_unnamed")
                    for x in r.get("lenTypes", "").split(",") if x.strip()}
@@ -70,7 +71,8 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
                          nxt: RawParam | None = None) -> BoundParam | None:
     """Classifies a scalar, enum, by-value struct (`T` / `const T`), or `const T *` struct parameter."""
     if (ref.pointers == 1 and ref.is_const and ref.array_len is None and ref.fn_ptr is None
-            and fn_kind in ("c_fn", "objc_msg") and (ptm := _valrec_lookup(cls.conv, ref)) is not None):
+            and fn_kind in ("c_fn", "objc_msg") and (ptm := _valrec_lookup(cls.conv, ref)) is not None
+            and not cls.has_handle(ref)):
         _check_valrec_ptr(cls, ref, p, pname, po, sym_key, nxt)
         if po:
             raise cls._err(f"incompatible override '{po}' on by-value pointer '{p.name or pname}' of '{sym_key}'")
@@ -198,7 +200,7 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
         m_lines.append(surf.part("cb", "valRecMapField").format(
             c_field=fname, c_field_type=fct, owner=name, field=btrc))
         rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
-    return ([surf.part("cb", "valRecStruct").format(name=name, fields="\n".join(f_lines)),
+    return ([surf.part("cb", "valRecStruct").format(name=name, c_type=ct, fields="\n".join(f_lines)),
              surf.part("cb", "structMap" if rec.get("whole") else "valRecMap").format(
                  c_type=ct, name=name, fields="\n".join(m_lines))],
             {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
@@ -283,8 +285,10 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 else (
-            cls._match_handle(f"{ref.base} *", ref.c_tag) if ref.pointers == 2 else None)
+        inner = RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)
+        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) or (
+            ref.pointers == 2 and cls.stands_for(hn, inner)) else (
+            cls._match_handle(inner.raw, ref.c_tag) if ref.pointers == 2 else None)
         if bh is None or bh.name != hn or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
@@ -398,7 +402,9 @@ def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> 
 def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, blocking: str,
                            params: list[BoundParam]) -> None:
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
-    if fn.kind != "c_fn" or status or blocking or ret_role not in ("unit", "scalar", "view"):
+    ref = cls._resolve_alias(fn.result)
+    lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
+    if fn.kind != "c_fn" or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"):
         raise cls._err(f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")
