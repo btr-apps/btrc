@@ -158,11 +158,14 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
     for system in (*[target][:not (other and needs)], *filter(None, [other])):
         loaded, sources = jobs.language({**job, "target": system}), []
         flags = job["flags"] if system == target else templates.load(loaded, system).flags_for("")
-        compiler = conv.compiled_for(loaded.targets, system, flags, other * (system == other),
+        # Another compiler defines the macros of this computer, which only the table of its own target names.
+        native = job["native"] if system == target else not os.environ.get("SDKROOT")
+        tables = loaded.targets if native else jobs.language({**job, "target": ""}).targets | loaded.targets
+        compiler = conv.compiled_for(tables, system, flags, other * (system == other),
                                      job["processor"] * (system == target))
         folders = [part for d in job["quote_dirs"] for part in ("-iquote", d)]
         folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
-        if not (job["native"] if system == target else not os.environ.get("SDKROOT")):
+        if not native:
             flags = compiler.command[1:]
             folders += bind_scan.sdk_flags(compiler, job["cc"], system == (other or target))
         try:
