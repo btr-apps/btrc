@@ -9,12 +9,16 @@ import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareTexOps;
 
-/// Gives a run the buffers and values that are bound for its function.
+/// Gives a run the buffers and values that are bound for its function, and the constants of its pipeline.
 @send void bindSoftwareMemory(CpuRun run, Vector<ShaderBindingInfo> bindings, SoftwareResourceTable resources) {
 	for binding in bindings {
 		if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
 			run.setMemory(binding.slot, resources.requireBytes(binding.slot, binding.byteSize));
 		}
+	}
+	run.clearConstants();
+	for constant in resources.activeSpecs {
+		run.setConstant(constant.id, constant.bits);
 	}
 }
 

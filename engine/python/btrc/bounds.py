@@ -15,7 +15,7 @@ from .intervals import (
     against, among, assigned_locals, const_range, eval_iv, expr_key, forget, form, getter_key, guards, not_eq,
     refine, rooted, settled, type_iv, unwrap_expr,
 )
-from .loader import VALUE, split
+from .loader import VALUE
 from .loop_ends import MOST
 from .releases import called, runs_functions
 from .rules import returns, within
@@ -173,8 +173,6 @@ def check(checker, declaration: Core) -> None:
     """Validates `@range`/`@proven`, proves bounds and divisors, and rewrites proven calls."""
     fn_node = within(declaration, lambda p: p.has("body"))
     own, native = checker.table.own, checker.table.native
-    # The type whose fixed fields this can assign.
-    checker.types.starting = split(checker.table.owner)[0] if own.get("constructor") else ""
     env = seed_env(checker, declaration, fn_node)
     res_rng, language = own.get("result_range"), checker.language
     break_envs: list[list[Env] | None] = []

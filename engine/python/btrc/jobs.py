@@ -9,8 +9,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, changes, code_generator, effects, interface as declarations, layout, loader, lowering, meta,
-               ownership, parts, reader, rules, symbol_table, synthesized, templates)
+from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
+               meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location
@@ -295,9 +295,9 @@ class Declarations:
                     added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
                     added.update({"implicit": True, "end": added["first"]} if end else {})
-                for each in synthesized.derived_members(loaded, declared, [each["name"] for each in has]):
+                for each, known in synthesized.derived_members(loaded, declared, whole, [each["name"] for each in has]):
                     added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)
-                    added["declares"]["derived"] = True
+                    added["declares"].update(known, derived=True)
                     added.update({"implicit": True, "end": added["first"]} if end else {})
         for each in self.declarations:  # each tree as one string, now that it is whole
             each["tree"] = written(each["tree"])
@@ -401,7 +401,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
-    if own.get("derived") and own["name"].rpartition(".")[2] not in checker.types[checker.table.owner].functions:
+    if own.get("derived") and derived.dropped(checker.types[checker.table.owner], own):
         return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)

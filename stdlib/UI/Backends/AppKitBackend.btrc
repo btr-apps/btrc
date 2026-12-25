@@ -8,10 +8,12 @@
 //! Layout), and captures live snapshots without Screen Recording permission.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.AppKitWake;
 import Library.UI.ControlCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
@@ -225,6 +227,9 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.eventHost = null;
 		self.themeMode = theme;
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
+		MainThread.wakeWith(() => {
+			wakeAppKit();
+		});
 	}
 
 	private void ensureOpen() {
@@ -267,15 +272,17 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return 1.0;
 	} }
 
-	/// Non-blocking AppKit event pump processing up to `maxEvents` queued events (`NSDate.distantPast`).
-	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT) {
+	/// Handles up to `maxEvents` events that have come, and returns how many there were. If there is none, it sleeps up to
+	/// `waitSeconds` until one comes, or until another thread hands a value to the main thread.
+	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT, f64 waitSeconds = 0.0) {
 		self.ensureOpen();
 		NSApplication app = ensureAppKitApplication();
 		NSDate? past = NSDate_distantPast();
+		NSDate? until = waitSeconds > 0.0 ? NSDate_dateWithTimeIntervalSinceNow(waitSeconds) : past;
 		i64 limit = Math.max(0, maxEvents);
 		i64 count = 0;
 		while (count < limit) {
-			NSEvent? ev = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, past, self.runLoopDefaultModeStr, true);
+			NSEvent? ev = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, count == 0 ? until : past, self.runLoopDefaultModeStr, true);
 			if (ev == null) {
 				break;
 			}

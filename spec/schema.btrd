@@ -308,6 +308,12 @@ annotation overload;
 @on(feature) @takes(1, any)
 annotation contextual;
 
+/// On a `@reducible` member feature with a type and a `Name`: makes the `get` or the `set` accessor of a public field.
+/// A type that implements an interface has it if the interface has a property of that name, and otherwise doesn't. A
+/// `const` field gets no `set`, and neither does a field of a value type.
+@on(feature, Member) @takes(1) @words(get, set)
+annotation fieldAccessor;
+
 /// On an `@irreducible` wrapper feature (or an expression/`@assignTarget` feature with a `@memberOf` `Function`
 /// parameter): marks a member function declaration or lookup as a property `get` (0 parameters) or
 /// `set` (1 parameter) accessor instead of a regular method.

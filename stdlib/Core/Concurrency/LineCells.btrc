@@ -12,10 +12,6 @@ const i64 LINE_WORDS = 16;
 struct LineCells {
 	Address<AtomicCell<i64>> start;
 
-	LineCells(Address<AtomicCell<i64>> start) {
-		self.start = start;
-	}
-
 	/// How many words `count` cells need. A line is left free at both ends, because the neighbours in memory belong to
 	/// somebody else.
 	static i64 words(i64 count) {
