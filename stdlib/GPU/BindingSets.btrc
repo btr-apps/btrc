@@ -66,16 +66,16 @@ class GPUSetTable {
 		return i64(hash & u64(self.heads.length - 1));
 	}
 
-	/// The set with `key`, or -1.
-	i64 find(Vector<u64> key) {
+	/// The set with `key`, or null.
+	i64? find(Vector<u64> key) {
 		if (self.length == 0) {
-			return -1;
+			return null;
 		}
 		i64 at = self.heads[self.chainOf(key, 0)];
 		while (at >= 0 && !self.hasKey(at, key)) {
 			at = self.nexts[at];
 		}
-		return at;
+		return at < 0 ? null : at;
 	}
 
 	private bool hasKey(i64 at, Vector<u64> key) {
@@ -116,15 +116,15 @@ class GPUSetTable {
 	}
 
 	/// A set for submission `serial`, which the caller writes and then has to `keep`. The GPU has finished with
-	/// submission `finished`. Returns -1 if the caller has to add sets first.
-	i64 take(i64 finished, i64 serial) {
+	/// submission `finished`. Returns null if the caller has to `add` sets.
+	i64? take(i64 finished, i64 serial) {
 		i64 at = self.oldest;
 		if (at < 0) {
-			return -1;
+			return null;
 		}
 		i64 last = self.serials[at];
 		if (last > 0 && (last > finished || last + SETS_KEPT_FOR > serial)) {
-			return -1;
+			return null;
 		}
 		if (self.nexts[at] != SET_WITHOUT_KEY) {
 			self.unlink(at);
@@ -161,8 +161,9 @@ class GPUSetTable {
 		self.nexts[from] = next;
 	}
 
-	/// Adds the numbers of `count` new sets, which are the next ones that `take` returns.
-	void add(i64 count) {
+	/// Adds the numbers of `count` new sets and returns one of them, which the caller writes and then has to `keep`. The
+	/// next calls of `take` return the others.
+	i64 add(i64 count) {
 		for (i64 i = 0; i < count; i += 1) {
 			i64 at = self.length;
 			self.serials.push(0);
@@ -180,6 +181,7 @@ class GPUSetTable {
 		if (self.heads.length < self.length) {
 			self.spread();
 		}
+		return self.oldest;
 	}
 
 	/// Gives the table at least one chain for each set, and puts the sets into them again.

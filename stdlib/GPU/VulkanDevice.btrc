@@ -159,30 +159,33 @@ bool hasVkDeviceExtension(VkPhysicalDevice physical, string wanted) {
 
 /// Ranks a GPU: discrete before integrated before virtual before a CPU implementation.
 i32 vkDeviceRank(i32 deviceType) {
-	if (deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-		return 4;
+	switch (deviceType) {
+		case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+			return 4;
+		case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+			return 3;
+		case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+			return 2;
+		default:
+			return 1;
 	}
-	if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-		return 3;
-	}
-	return deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 2 : 1;
 }
 
-/// The first queue family that does both graphics and compute, or `-1`, and how many bits its timestamps have.
-(i32, i64) findVkQueueFamily(VkPhysicalDevice physical) {
+/// The first queue family that does both graphics and compute, and how many bits its timestamps have, or null.
+(u32, i64)? findVkQueueFamily(VkPhysicalDevice physical) {
 	u32 count = vkGetPhysicalDeviceQueueFamilyProperties(physical, 0, null);
 	if (count == 0) {
-		return (-1, 0);
+		return null;
 	}
 	MemoryRange<VkQueueFamilyProperties> families = MemoryRange.allocate<VkQueueFamilyProperties>(i64(count));
 	u32 got = vkGetPhysicalDeviceQueueFamilyProperties(physical, count, families);
 	u32 both = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
 	for (i64 i = 0; i < i64(got); i += 1) {
 		if ((families[i].queueFlags & both) == both) {
-			return (i32(i), i64(families[i].timestampValidBits));
+			return (u32(i), i64(families[i].timestampValidBits));
 		}
 	}
-	return (-1, 0);
+	return null;
 }
 
 /// A feature chain from `VkPhysicalDeviceFeatures2` through the features of Vulkan 1.1 to 1.3.
@@ -270,6 +273,46 @@ VkInstance createVkInstance(Vector<string> extensions) {
 	throw StateError("Vulkan found no GPU");
 }
 
+/// A GPU that the backend can use, and what it says of itself.
+struct VkCandidate {
+	VkPhysicalDevice physical;
+	VkFeatureChain features;
+	VkPhysicalDeviceProperties props;
+	VkPhysicalDeviceVulkan12Properties props12;
+	VkPhysicalDeviceVulkan13Properties props13;
+	u32 family;
+	i64 timestampBits;
+	i32 rank;
+	i32 maxDivisor;
+}
+
+/// What `physical` says of itself, or null if it lacks Vulkan 1.3, dynamic rendering, or a queue for graphics and compute.
+VkCandidate? vkCandidate(VkPhysicalDevice physical) {
+	bool withDivisor = hasVkDeviceExtension(physical, vkDivisorExtension());
+	VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisorProps = VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT();
+	VkPhysicalDeviceVulkan13Properties props13 = VkPhysicalDeviceVulkan13Properties();
+	if (withDivisor) {
+		props13.pNext = divisorProps;
+	}
+	VkPhysicalDeviceVulkan12Properties props12 = VkPhysicalDeviceVulkan12Properties();
+	props12.pNext = props13;
+	VkPhysicalDeviceProperties2 asked = VkPhysicalDeviceProperties2();
+	asked.pNext = props12;
+	vkGetPhysicalDeviceProperties2(physical, asked);
+	VkPhysicalDeviceProperties props = asked.properties;
+	(u32, i64)? queue = findVkQueueFamily(physical);
+	if (props.apiVersion < VK_API_VERSION_1_3 || queue == null) {
+		return null;
+	}
+	VkFeatureChain has = VkFeatureChain(withDivisor);
+	vkGetPhysicalDeviceFeatures2(physical, has.core);
+	if (has.v13.dynamicRendering == 0) {
+		return null;
+	}
+	var (family, timestampBits) = queue;
+	return VkCandidate(physical, has, props, props12, props13, family, timestampBits, vkDeviceRank(props.deviceType), has.canDivide ? clampVkLimit(divisorProps.maxVertexAttribDivisor) : 1);
+}
+
 /// Opens the best GPU that has Vulkan 1.3, dynamic rendering, and one queue for graphics and compute.
 ///
 /// The instance enables every window-system surface extension the loader has, so a window toolkit can
@@ -288,65 +331,27 @@ VkOpenDevice openVkDevice() {
 		}
 		VkPhysicalDeviceArray all = VkPhysicalDeviceArray(i64(count));
 		u32 got = vkEnumeratePhysicalDevices(inst, count, all);
-		VkPhysicalDevice? chosen = null;
-		VkFeatureChain chosenFeatures = VkFeatureChain(false);
-		VkPhysicalDeviceProperties chosenProps = VkPhysicalDeviceProperties();
-		VkPhysicalDeviceVulkan12Properties chosenProps12 = VkPhysicalDeviceVulkan12Properties();
-		VkPhysicalDeviceVulkan13Properties chosenProps13 = VkPhysicalDeviceVulkan13Properties();
-		i32 chosenFamily = -1;
-		i64 chosenTimestampBits = 0;
-		i32 chosenRank = 0;
-		i32 chosenDivisor = 1;
+		VkCandidate? best = null;
 		for (i64 i = 0; i < i64(got); i += 1) {
-			VkPhysicalDevice? cand = all.at(i);
-			if (cand == null) {
-				continue;
+			VkPhysicalDevice? physical = all.at(i);
+			VkCandidate? found = physical == null ? null : vkCandidate(physical);
+			if (found != null && (best == null || found.rank > best.rank)) {
+				best = found;
 			}
-			bool withDivisor = hasVkDeviceExtension(cand, vkDivisorExtension());
-			VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisorProps = VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT();
-			VkPhysicalDeviceVulkan13Properties props13 = VkPhysicalDeviceVulkan13Properties();
-			if (withDivisor) {
-				props13.pNext = divisorProps;
-			}
-			VkPhysicalDeviceVulkan12Properties props12 = VkPhysicalDeviceVulkan12Properties();
-			props12.pNext = props13;
-			VkPhysicalDeviceProperties2 asked = VkPhysicalDeviceProperties2();
-			asked.pNext = props12;
-			vkGetPhysicalDeviceProperties2(cand, asked);
-			VkPhysicalDeviceProperties props = asked.properties;
-			i32 rank = vkDeviceRank(props.deviceType);
-			var (family, timestampBits) = findVkQueueFamily(cand);
-			if (props.apiVersion < VK_API_VERSION_1_3 || family < 0 || rank <= chosenRank) {
-				continue;
-			}
-			VkFeatureChain has = VkFeatureChain(withDivisor);
-			vkGetPhysicalDeviceFeatures2(cand, has.core);
-			if (has.v13.dynamicRendering == 0) {
-				continue;
-			}
-			chosen = cand;
-			chosenFeatures = has;
-			chosenProps = props;
-			chosenProps12 = props12;
-			chosenProps13 = props13;
-			chosenFamily = family;
-			chosenTimestampBits = timestampBits;
-			chosenRank = rank;
-			chosenDivisor = has.canDivide ? clampVkLimit(divisorProps.maxVertexAttribDivisor) : 1;
 		}
-		if (chosen == null) {
+		if (best == null) {
 			throw StateError("Vulkan found no GPU with Vulkan 1.3, dynamic rendering, and a graphics and compute queue");
 		}
 		MemoryRange<f32> priority = MemoryRange.allocate<f32>(1);
 		priority[0] = 1.0;
 		VkDeviceQueueCreateInfo qci = VkDeviceQueueCreateInfo();
-		qci.queueFamilyIndex = u32(chosenFamily);
+		qci.queueFamilyIndex = best.family;
 		qci.pQueuePriorities = priority;
-		VkFeatureChain enabled = VkFeatureChain.enabledFrom(chosenFeatures);
+		VkFeatureChain enabled = VkFeatureChain.enabledFrom(best.features);
 		VkDeviceCreateInfo dci = VkDeviceCreateInfo();
 		dci.pNext = enabled.core;
 		dci.pQueueCreateInfos = qci;
-		bool canPresent = surfaces.contains("VK_KHR_surface") && hasVkDeviceExtension(chosen, "VK_KHR_swapchain");
+		bool canPresent = surfaces.contains("VK_KHR_surface") && hasVkDeviceExtension(best.physical, "VK_KHR_swapchain");
 		Vector<string> extensions = Vector<string>();
 		if (canPresent) {
 			extensions.push("VK_KHR_swapchain");
@@ -355,19 +360,20 @@ VkOpenDevice openVkDevice() {
 			extensions.push(vkDivisorExtension());
 		}
 		dci.ppEnabledExtensionNames = extensions;
-		dev = vkCreateDevice(chosen, dci);
+		dev = vkCreateDevice(best.physical, dci);
 		if (dev == null) {
 			throw StateError("vkCreateDevice returned null");
 		}
-		VkQueue? queue = vkGetDeviceQueue(dev, u32(chosenFamily), 0);
+		VkQueue? queue = vkGetDeviceQueue(dev, best.family, 0);
 		if (queue == null) {
 			throw StateError("vkGetDeviceQueue returned null");
 		}
-		VkDeviceLimits limits = VkDeviceLimits(chosenProps.limits, chosenProps12, chosenProps13, chosenDivisor, enabled.core.features);
-		bool isSoftware = chosenProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-		bool unified = isSoftware || chosenProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		GPUAdapterInfo info = GPUAdapterInfo(vkText(chosenProps.deviceName), gpuVendorName(chosenProps.vendorID), GPUBackendKind.Vulkan, isSoftware, unified);
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, VkMemory(dev, vkGetPhysicalDeviceMemoryProperties(chosen), chosenProps.limits), limits, describeVkLimits(chosenProps.limits, limits), info, canPresent);
+		VkPhysicalDeviceProperties props = best.props;
+		VkDeviceLimits limits = VkDeviceLimits(props.limits, best.props12, best.props13, best.maxDivisor, enabled.core.features);
+		bool isSoftware = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+		bool unified = isSoftware || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified);
+		return VkOpenDevice(inst, best.physical, dev, queue, best.family, best.timestampBits, VkMemory(dev, vkGetPhysicalDeviceMemoryProperties(best.physical), props.limits), limits, describeVkLimits(props.limits, limits), info, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev);

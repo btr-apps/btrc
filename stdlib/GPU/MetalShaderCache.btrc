@@ -1,5 +1,5 @@
-//! MetalShaderCache: content-keyed `MTLLibrary` compilation cache, IEEE-754 safe-math
-//! `MTLCompileOptions`, `.metallib` binary loading, and `MTLFunctionConstantValues` specialization.
+//! MetalShaderCache: the libraries that a Metal device has compiled or loaded, so the same shader is compiled once, and the
+//! functions in them with the values of their constants.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
@@ -26,10 +26,16 @@ u64 metalConstantType(ShaderSpecKind kind) {
 	}
 }
 
-/// The compiled libraries by their source text, or by the hash of their bytes, and the functions with constants in them.
+/// A library that was loaded from the bytes of a `.metallib` file.
+struct MetalBinaryLibrary {
+	const MemoryRange<u8> bytes;
+	const MTLObject library;
+}
+
+/// The compiled libraries by their source text, and the loaded ones by the hash of their bytes.
 class MetalShaderCache {
 	Map<string, MTLObject> sourceLibs = {};
-	Map<u64, MTLObject> binaryLibs = {};
+	Map<u64, MetalBinaryLibrary> binaryLibs = {};
 	/// The value of one constant.
 	MemoryRange<u8> constant = MemoryRange.allocate<u8>(4);
 
@@ -65,9 +71,10 @@ class MetalShaderCache {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
 		}
 		u64 key = Hash.ofBytes(binaryBytes);
-		MTLObject? cached = self.binaryLibs[key];
-		if (cached != null) {
-			return cached;
+		MetalBinaryLibrary? cached = self.binaryLibs[key];
+		// Other bytes can have the same hash. The library that came last stays.
+		if (cached != null && cached.bytes == binaryBytes) {
+			return cached.library;
 		}
 		string tmpDir = Directory.makeTempDir("btrc_metallib_");
 		try {
@@ -82,7 +89,7 @@ class MetalShaderCache {
 				string reason = describeError(err);
 				throw InvalidArgumentError(f"Metal binary library load failed: {reason}");
 			}
-			self.binaryLibs[key] = lib;
+			self.binaryLibs[key] = MetalBinaryLibrary(binaryBytes.clone(), lib);
 			return lib;
 		} finally {
 			try {
@@ -120,22 +127,20 @@ class MetalShaderCache {
 			throw InvalidArgumentError("MetalBackend requires ShaderFormat.MSL shaders");
 		}
 		string entryPoint = shader.entryPoint;
-		Vector<ShaderSpecConstant> effSpecs = mergeSpecConstants(shader.reflection.specConstants, specConstants);
+		Vector<ShaderSpecConstant> constants = mergeSpecConstants(shader.reflection.specConstants, specConstants);
 		string? src = shader.sourceText;
 		if (src != null) {
-			MTLObject lib = self.compileSourceLibrary(dev, src);
-			return self.lookupInLibrary(lib, entryPoint, effSpecs);
+			return self.lookupInLibrary(self.compileSourceLibrary(dev, src), entryPoint, constants);
 		}
 		MemoryRange<u8>? bin = shader.binaryBytes;
 		if (bin != null) {
-			MTLObject lib = self.loadBinaryLibrary(dev, bin);
-			return self.lookupInLibrary(lib, entryPoint, effSpecs);
+			return self.lookupInLibrary(self.loadBinaryLibrary(dev, bin), entryPoint, constants);
 		}
 		if (libraries.isEmpty) {
 			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
 		}
 		NSString fnName = makeNSString(entryPoint);
-		MTLObject fcv = self.buildFunctionConstants(effSpecs);
+		MTLObject fcv = self.buildFunctionConstants(constants);
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
 			var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(libraries[i], fnName, fcv);
 			if (fn != null) {

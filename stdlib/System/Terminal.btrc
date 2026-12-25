@@ -4,12 +4,13 @@ import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 import Library.System.StdioStream;
 import Library.System.TerminalBackend;
-import Library.System.TerminalTable;
 
 const u8 ASCII_ESC = 0x1B;
 const i32 STDOUT_FD = 1;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
 const i64 MAX_CUT_BYTES = 3;
+/// What to add to the number of a color for the background.
+const i32 ANSI_BACKGROUND = 10;
 
 /// The texts that style what a terminal shows, move its cursor and clear it. Print them like any other text.
 public class Terminal {
@@ -50,36 +51,31 @@ public class Terminal {
 		return codes.isEmpty ? text : f"{Terminal.csiPrefix()}{string.join(codes, ";")}m{text}{Terminal.ansiReset()}";
 	}
 
-	/// Builds a CSI sequence for a typed `CSICommand` with optional parameters.
-	static string csi(CSICommand command, string params = "") {
-		return f"{Terminal.csiPrefix()}{params}{csiCode(command)}";
-	}
-
 	/// Returns the VT100 sequence to position the cursor at 1-based `(row, col)`.
 	public static string moveCursor(i64 row, i64 col) {
 		i64 r = Math.max(1, row);
 		i64 c = Math.max(1, col);
-		return Terminal.csi(CSICommand.CursorPos, f"{r};{c}");
+		return f"{Terminal.csiPrefix()}{r};{c}H";
 	}
 
 	/// Returns the VT100 sequence to clear the screen and move the cursor home.
 	public static string clearScreen() {
-		return Terminal.csi(CSICommand.ClearScreen) + Terminal.csi(CSICommand.CursorHome);
+		return f"{Terminal.csiPrefix()}2J{Terminal.csiPrefix()}H";
 	}
 
 	/// Returns the VT100 sequence to clear the current line.
 	public static string clearLine() {
-		return Terminal.csi(CSICommand.ClearLine);
+		return f"{Terminal.csiPrefix()}2K";
 	}
 
 	/// Returns the VT100 sequence to hide the terminal cursor.
 	public static string hideCursor() {
-		return Terminal.csi(CSICommand.HideCursor);
+		return f"{Terminal.csiPrefix()}?25l";
 	}
 
 	/// Returns the VT100 sequence to show the terminal cursor.
 	public static string showCursor() {
-		return Terminal.csi(CSICommand.ShowCursor);
+		return f"{Terminal.csiPrefix()}?25h";
 	}
 }
 

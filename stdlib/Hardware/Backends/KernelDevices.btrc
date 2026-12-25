@@ -19,7 +19,7 @@ class KernelNode {
 	}
 
 	~KernelNode() {
-		self.end();
+		self.close();
 	}
 
 	/// Opens `path` with `access` (`O_RDONLY` or `O_RDWR`) in a descriptor that a child process does not inherit.
@@ -49,10 +49,6 @@ class KernelNode {
 	}
 
 	@closes @noThrow void close() {
-		self.end();
-	}
-
-	@noThrow private void end() {
 		i32 fd = self.fd;
 		self.fd = -1;
 		if (self.closesFd && fd >= 0) {

@@ -112,7 +112,7 @@ class MetalEncoder {
 			case GPUCommand.BindBuffer(slot, id, offset, stages):
 				bindBufferIn(stages, self.first, self.pixel, i64(slot), id, offset);
 			case GPUCommand.SetPushConstants(slot, stages, index):
-				i64 length = cmdBuf.pushPayloadAt(index).length;
+				i64 length = cmdBuf.pushConstantsAt(index).length;
 				if (hasFirstStage(stages)) {
 					self.first.bindPushed(i64(slot), i64(index), 0, length);
 				}
@@ -318,7 +318,7 @@ class MetalEncoder {
 			} else if (binding >= GPU_BIND_TEXTURES) {
 				MetalEncoder.sendTexture(enc, kind, self.objects.texture(Handle<GPUTexture>(id)).live(), u64(binding - GPU_BIND_TEXTURES));
 			} else if (binds.places[binding].pushMemory >= 0) {
-				self.sendBytes(enc, kind, cmdBuf.pushPayloadAt(i32(binds.places[binding].pushMemory)), u64(binding));
+				self.sendBytes(enc, kind, cmdBuf.pushConstantsAt(i32(binds.places[binding].pushMemory)), u64(binding));
 			} else if ((changed & bindingBit(binding)) == 0) {
 				MetalEncoder.sendOffset(enc, kind, u64(binds.places[binding].offset), u64(binding));
 			} else {
@@ -351,9 +351,8 @@ class MetalEncoder {
 		}
 	}
 
-	private void sendBytes(MTLObject enc, MetalFunctionKind kind, PushPayload payload, u64 slot) {
-		MemoryRange<u8> bytes = payload.bytes.subrange(payload.offset, payload.length);
-		u64 length = u64(payload.length);
+	private void sendBytes(MTLObject enc, MetalFunctionKind kind, MemoryRange<u8> bytes, u64 slot) {
+		u64 length = u64(bytes.length);
 		switch (kind) {
 			case MetalFunctionKind.Vertex:
 				MTLRenderCommandEncoder_setVertexBytes_length_atIndex(enc, bytes, length, slot);

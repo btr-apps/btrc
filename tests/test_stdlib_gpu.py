@@ -626,9 +626,9 @@ bool buffers() {
 		GPUBuffer gb = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
 		try {
 			gb.writeBytes(4, bytesOf(40, 8));
-			gb.readInto(4, out, 16, 4);
+			gb.readInto(4, out.subrange(16, 4));
 			bool directIntoOk = out[16] == 40 && out[19] == 43;
-			try { gb.readInto(4, out, 62, 4); directIntoOk = false; } catch (IndexError e) {}
+			try { gb.readInto(62, out.sliceTo(4)); directIntoOk = false; } catch (IndexError e) {}
 			ReadbackRing rb = ReadbackRing(dev, 3, 64);
 			GPUCommandEncoder enc = dev.createCommandEncoder();
 			i64? bt = rb.requestCopy(enc, gb, 4, 8, 777);
