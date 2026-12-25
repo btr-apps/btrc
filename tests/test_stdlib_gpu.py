@@ -6,7 +6,7 @@ codecs, `GpuCommandEncoder` pass state machine + NaN/Inf viewport guards, softwa
 `GpuDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
 propagation, limit/index-buffer enforcement, NaN clear safety), `E0141` `@closes` compile checks,
 `UploadRing` wrap-around/open-frame reset/monotonic fences, `ReadbackRing` tagged-union polling,
-`TilePyramidCache` slot/cache sync under cancellation/eviction, `FrameStream` foreign-slot
+`TileStore` slot/request sync under cancellation/eviction, `FrameStream` foreign-slot
 rejection + overflow-safe averaging, and cross-target GPU shader compilation across all 5 targets.
 
 From the repository root:
@@ -155,7 +155,7 @@ void main() {
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GpuShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GpuShaderStage.Pixel))); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.TilePyramid;\nvoid main() { TilePyramidCache c = TilePyramidCache(4, 1024, 512, JobGroup(1, 2), 0); }\n"),
+            ("TileStore", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.Device;\nimport Library.GPU.Formats;\nimport Library.GPU.TileStore;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { TileStore s = TileStore(d, 8, 8, GpuFormat.R8Unorm, 4, 65536, JobGroup(1)); } finally { d.close(); } }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -489,116 +489,180 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
+    def test_a_tile_request_needs_a_function_that_makes_it(self):
+        td, res = _build_gpu_prog("""import Library.Core.Concurrency.JobQueue;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
+void main() {
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 8, 8, GpuFormat.R8Unorm, 4, 65536, JobGroup(1)); try {
+		store.request(TileKey(0, 1, 2), TileLodState.LowRes, null);
+	} finally { store.close(); } } finally { dev.close(); }
+}
+""")
+        try:
+            self.assertTrue(any("Main.btrc:9" in d and "null" in d for d in res.diagnostics), res.diagnostics)
+        finally:
+            td.cleanup()
+
     def test_upload_ring_and_readback_ring(self):
-        lines = _run_gpu_prog("""import Library.GPU.Device;
+        lines = _run_gpu_prog("""import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
 import Library.GPU.ReadbackRing;
+import Library.GPU.SoftwareBackend;
 import Library.GPU.UploadRing;
 
-void main() {
-	// 1. UploadRing: optional tryAllocate, monotonic fences, open-frame empty-ring head reset, 100-frame cycle.
-	UploadRing ring = UploadRing(4096, 4096, 3, 32);
-	ring.beginFrame();
-	i64? o0 = ring.tryAllocate(100, 256);
-	i64? o1 = ring.tryAllocate(300, 256);
-	bool alignOk = o0 != null && o0 == 0 && o1 != null && o1 == 256;
-	if (o1 != null) {
-		ring[o1] = 0xAB;
-		alignOk = alignOk && ring[o1] == 0xAB;
+/// A device that has finished only what the test says.
+class LateGpu extends SoftwareGpuBackend {
+	public i64 done = 0;
+	public LateGpu() { super(); }
+	public override i64 pollCompletedFence() { return self.done; }
+
+	GpuDevice open() {
+		return GpuDevice.create(self, GpuAdapterInfo("late", "test", GpuBackendKind.Software, true, true, GpuLimits()));
 	}
-	ring.endFrame(5);
-	// Non-monotonic fence must throw InvalidArgumentError.
+}
+
+MemoryRange<u8> bytesOf(u8 first, i64 length) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+	for (i64 i = 0; i < length; i += 1) { out[i] = u8(i64(first) + i); }
+	return out;
+}
+
+bool uploads(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
+	// Aligned slices, tickets that are checked, and a whole ring that fits again once the GPU has read the first frame.
+	UploadRing ring = UploadRing(dev, 4096, 4096);
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	UploadSlice? o0 = ring.slice(100, 256);
+	UploadSlice? o1 = ring.slice(300, 256);
+	bool alignOk = false;
+	if (o0 != null && o1 != null) {
+		alignOk = o0.offset == 0 && o1.offset == 256;
+		o1.write(0, bytesOf(0xAB, 1));
+		o1.copyToBuffer(enc, dst, 1000);
+	}
+	i64 first = dev.queue.submit(enc.finish());
+	ring.endFrame(first);
+	alignOk = alignOk && dst.readBytes(1000, 1)[0] == 0xAB;
+	// The ticket of an earlier submission must throw InvalidArgumentError.
 	bool monoErr = false;
-	ring.beginFrame();
-	try { ring.endFrame(4); } catch (InvalidArgumentError e) { monoErr = true; }
-	// Retire previous frame WHILE new empty frame is open -> writeHead MUST reset to 0 so full 4096 alloc fits!
-	i64 freed = ring.retireFrame(5);
-	i64? fullAlloc = ring.tryAllocate(4096, 256);
-	bool openResetOk = freed > 0 && ring.usedBytes == 4096 && fullAlloc != null && fullAlloc == 0;
-	ring.endFrame(6);
-	ring.retireFrame(6);
+	GpuCommandEncoder second = dev.createCommandEncoder();
+	ring.uploadToBuffer(second, dst, 0, bytesOf(1, 4));
+	second.finish();
+	try { ring.endFrame(first); } catch (InvalidArgumentError e) { monoErr = true; }
+	ring.cancelFrame();
+	bool tooEarly = ring.slice(4096, 256) != null;
+	gpu.done = first;
+	UploadSlice? all = ring.slice(4096, 256);
+	return alignOk && monoErr && !tooEarly && all != null && all.offset == 0 && ring.usedBytes == 4096;
+}
 
+bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 	// 100 simulated frames with budget enforcement and repeated wrap-arounds.
-	UploadRing ring2 = UploadRing(4096, 1536, 3, 32);
-	bool loopOk = true;
-	i64 nextFence = 1;
+	UploadRing ring = UploadRing(dev, 4096, 1536);
+	i64 before = 0;
+	i64 wraps = 0;
 	for (i64 f = 0; f < 100; f += 1) {
-		if (f >= 2) {
-			ring2.retireFrame(nextFence - 2);
+		gpu.done = dev.queue.fence.submittedValue - 1;
+		GpuCommandEncoder enc = dev.createCommandEncoder();
+		UploadSlice? a = ring.slice(512, 256);
+		UploadSlice? b = ring.slice(600, 256);
+		UploadSlice? over = ring.slice(500, 256);
+		if (a == null || b == null || over != null || (a.offset & 255) != 0 || (b.offset & 255) != 0) {
+			return false;
 		}
-		ring2.beginFrame();
-		i64? a = ring2.tryAllocate(512, 256);
-		i64? b = ring2.tryAllocate(600, 256);
-		i64? over = ring2.tryAllocate(500, 256);
-		if (a == null || b == null || over != null || (a & 255) != 0 || (b & 255) != 0) {
-			loopOk = false;
-			break;
-		}
+		wraps += a.offset < before || b.offset < a.offset ? 1 : 0;
+		before = b.offset;
 		u8 marker = u8((f + 17) & 255);
-		ring2[a] = marker;
-		ring2[b + 599] = marker;
-		if (ring2[a] != marker || ring2[b + 599] != marker) {
-			loopOk = false;
-			break;
+		a.write(0, bytesOf(marker, 1));
+		b.write(599, bytesOf(marker, 1));
+		a.copyToBuffer(enc, dst, 0);
+		b.copyToBuffer(enc, dst, 512);
+		ring.endFrame(dev.queue.submit(enc.finish()));
+		if (dst.readBytes(0, 1)[0] != marker || dst.readBytes(1111, 1)[0] != marker) {
+			return false;
 		}
-		ring2.endFrame(nextFence);
-		nextFence += 1;
 	}
-	ring2.retireFrame(nextFence);
-	bool zeroLeak = ring2.usedBytes == 0 && ring2.inFlightFrames == 0 && ring2.wrapAroundCount > 0 && ring2.lastFramePayloadBytes == 1112;
+	// Nothing leaks: with the GPU done, only the new slice is in use.
+	gpu.done = dev.queue.fence.submittedValue;
+	return ring.slice(256) != null && ring.usedBytes == 256 && wraps > 0;
+}
 
-	// 2. ReadbackRing: optional tickets, tagged-union ReadbackPollResult, direct pollNextReady, GpuBuffer integration.
-	ReadbackRing rb = ReadbackRing(3, 64);
-	MemoryRange<u8> p1 = MemoryRange.allocate<u8>(8);
-	MemoryRange<u8> p2 = MemoryRange.allocate<u8>(8);
-	MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
-	for (i64 i = 0; i < 8; i += 1) {
-		p1[i] = u8(10 + i);
-		p2[i] = u8(40 + i);
-	}
-	i64? t1Opt = rb.requestReadback(p1, 10, 101);
-	i64? t2Opt = rb.requestReadback(p2, 12, 102);
-	i64? t3Opt = rb.requestReadback(p1, 15, 103);
-	i64? fullReject = rb.requestReadback(p1, 16, 104);
+bool readbacks(LateGpu gpu, GpuDevice dev) {
+	// Optional tickets, the tagged union ReadbackPollResult, and pollNextReady.
 	bool rbOk = false;
-	if (t1Opt != null && t2Opt != null && t3Opt != null && fullReject == null) {
-		i64 t1 = t1Opt;
-		i64 t2 = t2Opt;
-		i64 t3 = t3Opt;
+	GpuBuffer from = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
+		from.writeBytes(0, bytesOf(10, 8));
+		from.writeBytes(8, bytesOf(40, 8));
+		ReadbackRing rb = ReadbackRing(dev, 3, 64);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
+		Vector<i64> tickets = Vector<i64>();
+		Vector<i64> fences = Vector<i64>();
+		for (i64 i = 0; i < 3; i += 1) {
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			tickets.push(rb.requestCopy(enc, from, i == 1 ? 8 : 0, 8, 101 + i) || 0);
+			fences.push(dev.queue.submit(enc.finish()));
+			rb.endFrame(fences[i]);
+		}
+		bool fullReject = rb.requestCopy(dev.createCommandEncoder(), from, 0, 8, 104) == null;
+		gpu.done = fences[0] - 1;
 		bool pendMatch = false;
-		switch (rb.pollReadback(t1, 9, out)) { case ReadbackPollResult.Pending: pendMatch = true; default: pendMatch = false; }
+		switch (rb.pollReadback(tickets[0], out)) { case ReadbackPollResult.Pending: pendMatch = true; default: pendMatch = false; }
+		gpu.done = fences[0];
 		bool readyMatch = false;
-		switch (rb.pollReadback(t1, 10, out)) { case ReadbackPollResult.Ready(n): readyMatch = n == 8 && out[0] == 10 && out[7] == 17; default: readyMatch = false; }
+		switch (rb.pollReadback(tickets[0], out)) { case ReadbackPollResult.Ready(n): readyMatch = n == 8 && out[0] == 10 && out[7] == 17; default: readyMatch = false; }
 		bool unknownMatch = false;
-		switch (rb.pollReadback(t1, 10, out)) { case ReadbackPollResult.Unknown: unknownMatch = true; default: unknownMatch = false; }
-		bool cancelOk = rb.cancel(t3) && !rb.cancel(t3);
-		(i64, i64, i64)? nxt = rb.pollNextReady(12, out);
+		switch (rb.pollReadback(tickets[0], out)) { case ReadbackPollResult.Unknown: unknownMatch = true; default: unknownMatch = false; }
+		bool cancelOk = rb.cancel(tickets[2]) && !rb.cancel(tickets[2]);
+		bool notYet = rb.pollNextReady(out) == null;
+		gpu.done = fences[1];
+		(i64, i64, i64)? nxt = rb.pollNextReady(out);
+		gpu.done = fences[2];
 		bool nextOk = false;
 		if (nxt != null) {
 			var (ntk, ntag, nlen) = nxt;
-			nextOk = ntk == t2 && ntag == 102 && nlen == 8 && out[0] == 40 && rb.pollNextReady(20, out) == null;
+			nextOk = ntk == tickets[1] && ntag == 102 && nlen == 8 && out[0] == 40 && rb.pollNextReady(out) == null;
 		}
-		rbOk = pendMatch && readyMatch && unknownMatch && cancelOk && nextOk && rb.activeCount == 0;
-	}
+		rbOk = fullReject && pendMatch && readyMatch && unknownMatch && cancelOk && notYet && nextOk && rb.activeCount == 0;
+	} finally { from.close(); }
+	return rbOk;
+}
 
-	GpuDevice dev = GpuDevice.createSoftware();
+bool buffers() {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
 	bool bufRbOk = false;
+	GpuDevice dev = GpuDevice.createSoftware();
 	try {
 		GpuBuffer gb = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
 		try {
-			gb.writeBytes(4, p2);
+			gb.writeBytes(4, bytesOf(40, 8));
 			gb.readInto(4, out, 16, 4);
 			bool directIntoOk = out[16] == 40 && out[19] == 43;
 			try { gb.readInto(4, out, 62, 4); directIntoOk = false; } catch (IndexError e) {}
-			i64? bt = rb.requestFromBuffer(gb, 4, 8, 20, 777);
+			ReadbackRing rb = ReadbackRing(dev, 3, 64);
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			i64? bt = rb.requestCopy(enc, gb, 4, 8, 777);
+			i64 fence = dev.queue.submit(enc.finish());
+			rb.endFrame(fence);
+			dev.queue.waitFor(fence);
 			if (bt != null) {
-				switch (rb.pollReadback(bt, 20, out)) { case ReadbackPollResult.Ready(n): bufRbOk = directIntoOk && n == 8 && out[0] == 40 && out[7] == 47 && rb.activeCount == 0; default: bufRbOk = false; }
+				switch (rb.pollReadback(bt, out)) { case ReadbackPollResult.Ready(n): bufRbOk = directIntoOk && n == 8 && out[0] == 40 && out[7] == 47 && rb.activeCount == 0; default: bufRbOk = false; }
 			}
 		} finally { gb.close(); }
 	} finally { dev.close(); }
+	return bufRbOk;
+}
 
-	Console.print(alignOk && monoErr && openResetOk);
-	Console.print(loopOk && zeroLeak);
-	Console.print(rbOk && bufRbOk);
+void main() {
+	LateGpu gpu = LateGpu();
+	GpuDevice dev = gpu.open(); try {
+	GpuBuffer dst = dev.createBuffer(4096, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+		Console.print(uploads(gpu, dev, dst));
+		Console.print(frames(gpu, dev, dst));
+		Console.print(readbacks(gpu, dev) && buffers());
+	} finally { dst.close(); } } finally { dev.close(); }
 }
 """)
         self.assertEqual(lines, ["true", "true", "true"])
@@ -607,10 +671,23 @@ void main() {
         lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.ASCII;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
 import Library.GPU.FrameStream;
-import Library.GPU.TilePyramid;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
 import Library.Core.Time.Clock;
 import Library.Core.Concurrency.BlockingQueue;
+
+/// Puts a tile into a store in a view of its own, and submits its upload. Returns whether there was room.
+bool put(GpuDevice dev, TileStore store, TileKey key, TileLodState lod) {
+	store.beginView();
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	bool isThere = store.put(enc, key, lod, MemoryRange.allocate<u8>(store.tileBytes(tileMipLevel(lod))));
+	store.endFrame(dev.queue.submit(enc.finish()));
+	return isThere;
+}
 
 void main() {
 	// 1. TileKey bit-width validation, equality, hashing, and injective packedKey.
@@ -628,41 +705,30 @@ void main() {
 	bool tileSyncOk = false;
 	bool tileCancelSyncOk = false;
 	bool slotPressOk = false;
-	{
-		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, jobs, 0);
-		try {
-			cache.beginFrame();
-			bool rLow = cache.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
-			bool rMid = cache.refineTileSync(k0, TileLodState.MidRes, MemoryRange.allocate<u8>(256));
-			bool rOverBudget = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
-			cache.beginFrame();
-			bool rFull = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
-			// Oversized tile (> maxMemoryBytes) must fail cleanly without leaking a SlotPool slot!
-			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, jobs, 3);
+	GpuDevice dev = GpuDevice.createSoftware(); try {
+		// Rows are 256 bytes apart, so the tiles take 1024, 2048 and 4096 bytes. A frame has a byte too little for all three.
+		TileStore store = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 2, 7167, jobs); try {
+			GpuCommandEncoder enc = dev.createCommandEncoder();
+			bool rLow = store.put(enc, k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
+			bool rMid = store.put(enc, k0, TileLodState.MidRes, MemoryRange.allocate<u8>(256));
+			bool rOverBudget = store.put(enc, k0, TileLodState.FullRes, MemoryRange.allocate<u8>(1024));
+			store.endFrame(dev.queue.submit(enc.finish()));
+			bool rFull = put(dev, store, k0, TileLodState.FullRes);
+			// A tile of the wrong size must fail cleanly without taking a slot.
 			bool oversizedSafe = false;
 			try {
-				tinyMem.beginFrame();
-				bool okSmall = tinyMem.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
-				bool failBig = tinyMem.refineTileSync(k1, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
-				oversizedSafe = !tinyMem.isClosed && okSmall && !failBig && tinyMem.activeSlotCount == tinyMem.residentCount && tinyMem.residentCount == 1;
-			} finally {
-				tinyMem.close();
+				store.put(dev.createCommandEncoder(), k1, TileLodState.FullRes, MemoryRange.allocate<u8>(1028));
+			} catch (InvalidArgumentError e) {
+				oversizedSafe = store.lodOf(k1) == TileLodState.Empty && store.residentCount == 1;
 			}
-			// Weighted eviction sync: k1 (512) + k2 (512) evicts k0; slot count always == residentCount!
-			cache.beginFrame();
-			bool addK1 = cache.refineTileSync(k1, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
-			cache.beginFrame();
-			bool addK2 = cache.refineTileSync(k2, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
+			// k1 and k2 fill the two slots for full tiles, and k0 has to go.
+			bool addK1 = put(dev, store, k1, TileLodState.FullRes);
+			bool addK2 = put(dev, store, k2, TileLodState.FullRes);
 			tileSyncOk = rLow && rMid && !rOverBudget && rFull && oversizedSafe && addK1 && addK2
-				&& cache.lodOf(k0) == TileLodState.Empty && cache[k1] != null && cache[k2] != null
-				&& cache.residentBytes == 1024 && cache.weightedEvictions >= 1
-				&& cache.activeSlotCount == cache.residentCount;
+				&& store.lodOf(k0) == TileLodState.Empty && store[k1] != null && store[k2] != null
+				&& store.evictedCount == 1 && store.residentCount == 2;
 
-			// Null producer must throw InvalidArgumentError; TileLodState.Empty must short-circuit without scheduling.
-			bool nullProducerRejected = false;
-			try { cache.requestTileAsync(k0, TileLodState.LowRes, null, 100); } catch (InvalidArgumentError e) { nullProducerRejected = true; }
-
-			// Dropped requests must NEVER leak or desync SlotPool slots!
+			// TileLodState.Empty must short-circuit without scheduling, and dropped requests never take a slot.
 			BlockingQueue<i64> gate = BlockingQueue<i64>();
 			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
@@ -671,80 +737,53 @@ void main() {
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
-			@send Function<MemoryRange<u8>(TileKey, TileLodState)> tileMaker = (TileKey tk, TileLodState lod) => {
-				i64 sz = lod == TileLodState.FullRes ? 512 : (lod == TileLodState.MidRes ? 256 : 64);
-				MemoryRange<u8> buf = MemoryRange.allocate<u8>(sz);
-				buf.fill(u8((tk.x + tk.y + tileLodRank(lod)) & 255));
-				return buf;
+			@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> tileMaker = (TileKey tk, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => {
+				into.fill(u8((tk.x + tk.y + tileLodRank(lod)) & 255));
 			};
-			bool emptyLodSkipped = !cache.requestTileAsync(k0, TileLodState.Empty, tileMaker, 100) && cache.lodOf(k0) == TileLodState.Empty;
-			cache.requestTileAsync(staleA, TileLodState.LowRes, tileMaker, 100);
-			cache.requestTileAsync(staleB, TileLodState.LowRes, tileMaker, 110);
-			i64 genNext = cache.beginViewport(freshTile.packedKey, freshTile.packedKey + 1);
-			cache.requestTileAsync(freshTile, TileLodState.MidRes, tileMaker, 50);
+			bool emptyLodSkipped = !store.request(k0, TileLodState.Empty, tileMaker, 100) && store.lodOf(k0) == TileLodState.Empty;
+			store.request(staleA, TileLodState.LowRes, tileMaker, 100);
+			store.request(staleB, TileLodState.LowRes, tileMaker, 110);
+			store.beginView();
+			store.request(freshTile, TileLodState.MidRes, tileMaker, 50);
+			GpuCommandEncoder later = dev.createCommandEncoder();
+			store.upload(later);
 			gate.push(1);
-			for (i64 spin = 0; spin < 200; spin += 1) {
-				cache.pumpUploads();
-				if (cache.lodOf(freshTile) == TileLodState.MidRes) {
-					break;
-				}
+			for (i64 spin = 0; spin < 2000 && store.lodOf(freshTile) != TileLodState.MidRes; spin += 1) {
+				store.upload(later);
 				Clock.sleepMillis(2);
 			}
-			tileCancelSyncOk = nullProducerRejected && emptyLodSkipped && genNext > 1
-				&& cache.lodOf(freshTile) == TileLodState.MidRes
-				&& cache.lodOf(staleA) == TileLodState.Empty
-				&& cache.lodOf(staleB) == TileLodState.Empty
-				&& cache.totalDroppedStale >= 2
-				&& cache.activeSlotCount == cache.residentCount;
-		} finally {
-			cache.close();
-		}
+			store.endFrame(dev.queue.submit(later.finish()));
+			TileEntry? fresh = store.tile(freshTile);
+			tileCancelSyncOk = emptyLodSkipped && fresh != null
+				&& store.texture.readMipBytes(fresh.mipLevel, fresh.layer)[0] == 14
+				&& store.lodOf(staleA) == TileLodState.Empty
+				&& store.lodOf(staleB) == TileLodState.Empty
+				&& store.droppedCount >= 2
+				&& store.residentCount == 3;
+		} finally { store.close(); }
 
-		// SlotPool fixed slot-pressure eviction stays 100% synced with WeightedCache.
-		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, jobs, 2);
-		try {
-			slotPress.beginFrame();
-			bool a = slotPress.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
-			bool b = slotPress.refineTileSync(k1, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
-			bool c = slotPress.refineTileSync(k2, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
-			slotPressOk = a && b && c && slotPress.residentCount == 2 && slotPress.activeSlotCount == 2;
-		} finally {
-			slotPress.close();
-		}
+		// Under slot pressure there are never more tiles than slots.
+		TileStore slotPress = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 2, 7167, jobs, 2); try {
+			bool a = put(dev, slotPress, k0, TileLodState.LowRes);
+			bool b = put(dev, slotPress, k1, TileLodState.LowRes);
+			bool c = put(dev, slotPress, k2, TileLodState.LowRes);
+			slotPressOk = a && b && c && slotPress.residentCount == 2 && slotPress.evictedCount == 1;
+		} finally { slotPress.close(); }
 
-		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions.
-		bool o1EvictOk = true;
-		{
-			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, jobs, 2);
-			try {
-				evCache.beginFrame();
-				for (i64 i = 0; i < 64; i += 1) {
-					TileKey tk = TileKey(0, i32(i), 0, 0);
-					if (!evCache.refineTileSync(tk, TileLodState.LowRes, MemoryRange.allocate<u8>(128))) {
-						o1EvictOk = false;
-						break;
-					}
-					if (evCache.activeSlotCount != evCache.residentCount || evCache.residentBytes > 512) {
-						o1EvictOk = false;
-						break;
-					}
-				}
-				// In-place upgrade of resident tile evicts older peers without releasing its own slot.
-				TileKey lastKey = TileKey(0, 63, 0, 0);
-				if (!evCache.refineTileSync(lastKey, TileLodState.FullRes, MemoryRange.allocate<u8>(384))) {
-					o1EvictOk = false;
-				}
-				o1EvictOk = o1EvictOk && evCache.lodOf(lastKey) == TileLodState.FullRes
-					&& evCache.weightedEvictions >= 62
-					&& evCache.activeSlotCount == evCache.residentCount
-					&& evCache.residentCount == 2
-					&& evCache.residentBytes == 512;
-			} finally {
-				evCache.close();
+		// Repeated evictions, each of the tile that wasn't used for the longest time.
+		TileStore evStore = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 32, 7167, jobs, 2); try {
+			for (i64 i = 0; i < 64; i += 1) {
+				slotPressOk = slotPressOk && put(dev, evStore, TileKey(0, i32(i), 0, 0), TileLodState.LowRes)
+					&& evStore.residentCount == Math.min(i + 1, 32)
+					&& (i < 32 || evStore.lodOf(TileKey(0, i32(i - 32), 0, 0)) == TileLodState.Empty);
 			}
-		}
-		slotPressOk = slotPressOk && o1EvictOk;
-	}
+			// A tile that gets finer in place takes nobody's slot, and gives its own back.
+			TileKey lastKey = TileKey(0, 63, 0, 0);
+			slotPressOk = slotPressOk && put(dev, evStore, lastKey, TileLodState.FullRes)
+				&& evStore.lodOf(lastKey) == TileLodState.FullRes && evStore.evictedCount == 32 && evStore.residentCount == 32
+				&& put(dev, evStore, TileKey(0, 64, 0, 0), TileLodState.LowRes) && evStore.evictedCount == 32 && evStore.residentCount == 33;
+		} finally { evStore.close(); }
+	} finally { dev.close(); }
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
 	bool fsBoundsOk = FrameStream.frameBudgetNs(60) == 16666666

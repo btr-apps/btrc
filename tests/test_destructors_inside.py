@@ -258,38 +258,48 @@ void main() {
 """)
 
     def test_a_tile_that_is_refined(self):
-        self.none_wrong("GPU System", "GPU.TilePyramid", """
+        self.none_wrong("GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Tiles {
-	public TilePyramidCache cache;
-	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
-	~Tiles() { self.cache.close(); }
+	public GpuDevice device;
+	public TileStore store;
+	GpuCommandEncoder encoder;
+	public Tiles(@closes GpuDevice device, i32 slots) {
+		self.device = device;
+		self.store = TileStore(device, 8, 8, GpuFormat.R8Unorm, slots, 1 << 20, JobGroup(1));
+		self.encoder = device.createCommandEncoder();
+	}
+	public void put(TileKey key, TileLodState lod) {
+		self.store.beginView();
+		self.store.put(self.encoder, key, lod, MemoryRange.allocate<u8>(self.store.tileBytes(tileMipLevel(lod))));
+	}
+	~Tiles() {
+		self.store.close();
+		self.device.close();
+	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 slots, i64 what) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 1024, 1024, JobGroup(1, 2), 0));
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(100);
-	for (i64 index = 0; index < slots; index += 1) { tiles.cache.refineTileSync(TileKey(0, i32(index), 0), TileLodState.LowRes, pixels); }
-	Function<void()> change = () => { tiles.cache.refineTileSync(TileKey(1, 7, 0), TileLodState.LowRes, pixels); };
-	if (what == 1) { change = () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.FullRes, pixels); }; }
-	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.cache.refineTileSync(TileKey(2, i32(index), 0), TileLodState.MidRes, pixels); } }; }
+	Tiles tiles = Tiles(GpuDevice.createSoftware(), i32(slots));
+	for (i64 index = 0; index < slots; index += 1) { tiles.put(TileKey(0, i32(index), 0), TileLodState.LowRes); }
+	Function<void()> change = () => { tiles.put(TileKey(1, 7, 0), TileLodState.LowRes); };
+	if (what == 1) { change = () => { tiles.put(TileKey(1, 5, 0), TileLodState.FullRes); }; }
+	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.put(TileKey(2, i32(index), 0), TileLodState.MidRes); } }; }
 	Function<bool()> isRight = () => {
 		// Each tile that is there has a slot of its own.
 		Set<i64> used = Set<i64>();
 		i64 found = 0;
 		for (i64 level = 0; level < 3; level += 1) {
 			for (i64 index = 0; index < 8; index += 1) {
-				TileEntry? entry = tiles.cache.tile(TileKey(i32(level), i32(index), 0));
+				TileEntry? entry = tiles.store.tile(TileKey(i32(level), i32(index), 0));
 				if (entry != null) {
 					found += 1;
-					if (!used.add(entry.slotIndex)) { return false; }
+					if (!used.add(i64(entry.layer) * 3 + i64(entry.mipLevel))) { return false; }
 				}
 			}
 		}
-		bool isThere = tiles.cache.tile(TileKey(1, 5, 0)) != null;
-		bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
-		return isRight;
+		return found == tiles.store.residentCount && tiles.store.tile(TileKey(1, 5, 0)) != null;
 	};
-	return (change, () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, isRight);
+	return (change, () => { tiles.put(TileKey(1, 5, 0), TileLodState.MidRes); }, isRight);
 }
 void main() {
 	for (i64 slots = 1; slots <= 3; slots += 1) {

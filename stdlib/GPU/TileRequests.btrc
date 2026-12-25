@@ -141,13 +141,8 @@ class TileRequests {
 
 /// The job of making the tile that a request is for.
 struct TileJob {
-	public TileRequests requests;
-	public i64 at;
-
-	@inline @noThrow public TileJob(TileRequests requests, i64 at) {
-		self.requests = requests;
-		self.at = at;
-	}
+	public const TileRequests requests;
+	public const i64 at;
 }
 
 // Stands for the view of a request that `dropAll` has dropped.

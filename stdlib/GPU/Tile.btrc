@@ -76,14 +76,8 @@ struct TileShape {
 	public const i32 width;
 	public const i32 height;
 	public const GpuFormat format;
-	const i64 rowAlignment;
-
-	@noThrow TileShape(i32 width, i32 height, GpuFormat format, i64 rowAlignment) {
-		self.width = width;
-		self.height = height;
-		self.format = format;
-		self.rowAlignment = rowAlignment;
-	}
+	/// Rows in upload memory start at a multiple of this.
+	public const i64 rowAlignment;
 
 	@inline i32 widthAt(i32 mipLevel) {
 		return textureMipExtent(self.width, mipLevel);

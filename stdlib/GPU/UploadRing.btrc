@@ -22,13 +22,8 @@ i64 uploadRowAlignment(GpuDevice device) {
 
 /// A frame that ended, and how many bytes of the ring it has. They are free once the GPU has passed `fence`.
 struct UploadFrame {
-	public i64 fence;
-	public i64 ringBytes;
-
-	@inline @noThrow UploadFrame(i64 fence, i64 ringBytes) {
-		self.fence = fence;
-		self.ringBytes = ringBytes;
-	}
+	public const i64 fence;
+	public const i64 ringBytes;
 }
 
 /// A mapped GPU buffer that the CPU writes into and the GPU copies out of, which the frames in flight share.

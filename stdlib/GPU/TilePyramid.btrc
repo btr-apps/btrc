@@ -48,15 +48,9 @@ struct TileView {
 
 /// A missing tile that a view wants.
 struct TileWish {
-	public TileKey key;
-	public TileLodState stage;
-	public i64 score;
-
-	@inline @noThrow public TileWish(TileKey key, TileLodState stage, i64 score) {
-		self.key = key;
-		self.stage = stage;
-		self.score = score;
-	}
+	public const TileKey key;
+	public const TileLodState stage;
+	public const i64 score;
 }
 
 /// A picture of any size, shown from tiles of a `TileStore`.

@@ -23,8 +23,8 @@ enum UploadPartState : u8 { Free = 0, Writable = 1, Recorded = 2 }
 
 /// Names a part that was taken from an `UploadPool`. Once the part is given back, the pool refuses this name.
 struct UploadPart {
-	public i64 slot = -1;
-	public i64 use = 0;
+	public const i64 slot = -1;
+	public const i64 use = 0;
 
 	@inline @realtime public bool isNone { get => self.slot < 0; }
 }
@@ -40,13 +40,8 @@ struct UploadPartRecord {
 
 /// A part that the GPU may read until it has passed `fence`.
 struct UploadWait {
-	public i64 slot;
-	public i64 fence;
-
-	@inline @noThrow public UploadWait(i64 slot, i64 fence) {
-		self.slot = slot;
-		self.fence = fence;
-	}
+	public const i64 slot;
+	public const i64 fence;
 }
 
 /// Parts of mapped upload memory. Only the thread that draws calls this, and gives the bytes of a part to another one.
@@ -113,9 +108,8 @@ class UploadPool {
 		if (self.closedFlag) {
 			throw StateError("the UploadPool is closed");
 		}
-		UploadPart out = UploadPart();
 		if (!self.hasFree()) {
-			return out;
+			return UploadPart();
 		}
 		i64 slot = self.firstFree;
 		UploadPartRecord record = self.parts[slot];
@@ -123,9 +117,7 @@ class UploadPool {
 		record.state = UploadPartState.Writable;
 		record.use += 1;
 		self.parts[slot] = record;
-		out.slot = slot;
-		out.use = record.use;
-		return out;
+		return UploadPart(slot, record.use);
 	}
 
 	@inline private bool isWritable(UploadPart part) {
