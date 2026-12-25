@@ -24,7 +24,7 @@ import Library.UI.View.{Canvas, UI, View, Window};
 
 # One line for each kind of handler, and what it does in the frame.
 WAITS = {
-    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_node) => { open(); }); })',
+    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_) => { note.value = File.readText(path); }); })',
     "a value in a view": "UI.label(File.readText(path))",
     "a cell": 'UI.items(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24))',
     "a drawing": "UI.canvas((_canvas) => { note.value = File.readText(path); })",
@@ -33,7 +33,7 @@ WAITS = {
 
 COMMANDS = {
     "a command": 'commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path)));',
-    "whether a command is enabled": 'commands.action("note.open", "Open", () => {}, isEnabled = () => File.exists(path));',
+    "whether a command is enabled": 'commands.action("open", "Open", () => {}, isEnabled = () => File.exists(path));',
     "an undo": "commands.record(() => { File.delete(path); }, () => {});",
     "a value of a document": 'commands.text("note.text", "Text", read = () => File.readText(path));',
 }
@@ -106,7 +106,6 @@ class Handlers(test_stdlib_ui.UiProgram):
 	Commands commands = Commands();
 	Mutex<string> held = Mutex<string>("");
 	StateList<string> names = StateList<string>(["lakes.txt"]);
-	Function<void()> open = () => {{ note.value = File.readText(path); }};
 	{body}
 }}
 """, check_only=True)
