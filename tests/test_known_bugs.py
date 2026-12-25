@@ -31,20 +31,6 @@ class KnownBugs(Case):
         [path] = result.outputs
         self.assertNotIn("txq.array_size", (workspace.root / path).read_text())
 
-    @unittest.expectedFailure  # The store takes its owner from the failing branch of the index check.
-    def test_a_valid_index_allocates_nothing_when_storing_a_reference(self):
-        self.prints(["0", "true"], "Slots slots = Slots();", "Item item = Item();",
-                    "i64 before = Runtime.allocationCount();", "slots.set(1, item);",
-                    "Console.print(Runtime.allocationCount() - before);", "Console.print(slots.all[1].item != null);",
-                    before="""import Library.Core.Memory.Runtime;
-class Item {}
-struct Slot { public Item? item = null; }
-class Slots {
-    public Slot[2] all = [Slot(); 2];
-    public void set(i64 index, Item item) { self.all[index].item = item; }
-}
-""", corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

@@ -295,14 +295,12 @@ def place_owner(writer, place) -> str:
     """The object that a place is in, in the target's code. Whoever can reach it can reach what is stored in the place.
     Empty for a variable, which only its own thread can reach, and for a static field, which has no references."""
     while isinstance(place, Core):
-        named = {each.takes: value for each, value in zip(place.feature.parameters, place.values)}
-        inner = named.get("value", next((each for each in place.values if isinstance(each, Local)), None))
-        if inner is None:
-            return ""
-        if "value" in named and writer.types[inner.type].heap:
+        # As in releases.object_of, the first operand holds the place. An index only selects a part of it.
+        inner = next((v for p, v in zip(place.feature.parameters, place.values) if p.takes == "value"), None)
+        if inner is not None and writer.types[inner.type].heap:
             return writer.emit(inner)[0] if isinstance(inner, Core) else writer.local(inner)
-        place = inner
-    return (beside(writer, "inside") if place.by_ref else
+        place = inner if inner is not None else variable(place, True)
+    return (beside(writer, "inside") if place and place.by_ref else
             writer.raw_local(place) if place in writer.boxed_active else "")
 
 
