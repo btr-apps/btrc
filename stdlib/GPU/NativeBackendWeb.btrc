@@ -16,6 +16,6 @@ import Library.GPU.PipelineState;
 	return false;
 }
 
-OpenedBackend openNativeBackend() {
+IGpuBackend openNativeBackend() {
 	throw StateError("btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web");
 }

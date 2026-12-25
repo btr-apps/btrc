@@ -55,48 +55,22 @@ const i32 NO_FAMILY = 1000;
 /// blends those that aren't integers.
 (i32, i32, i32, i32) metalFormatFamilies(GpuFormat format) {
 	switch (format) {
-		case GpuFormat.R8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RG8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA8UnormSrgb:
-			return (2, 2, 2, 2);
-		case GpuFormat.BGRA8Unorm:
-			return (2, 2, 2, 2);
-		case GpuFormat.BGRA8UnormSrgb:
-			return (2, 2, 2, 2);
-		case GpuFormat.R16Float:
-			return (2, 2, 2, 2);
-		case GpuFormat.RG16Float:
-			return (2, 2, 2, 2);
-		case GpuFormat.RGBA16Float:
+		case GpuFormat.R8Unorm, GpuFormat.RG8Unorm, GpuFormat.RGBA8Unorm, GpuFormat.RGBA8UnormSrgb, GpuFormat.BGRA8Unorm, GpuFormat.BGRA8UnormSrgb, GpuFormat.R16Float, GpuFormat.RG16Float, GpuFormat.RGBA16Float:
 			return (2, 2, 2, 2);
 		case GpuFormat.R32Float:
 			return (2, 2, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.RG32Float:
+		case GpuFormat.RG32Float, GpuFormat.RGBA32Float:
 			return (2, 7, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.RGBA32Float:
-			return (2, 7, ASK_FILTERING, ASK_BOTH);
-		case GpuFormat.R32Uint:
-			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.RG32Uint:
-			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
-		case GpuFormat.RGBA32Uint:
+		case GpuFormat.R32Uint, GpuFormat.RG32Uint, GpuFormat.RGBA32Uint:
 			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
 		case GpuFormat.RGB10A2Unorm:
 			return (3, 2, 2, 2);
 		case GpuFormat.D32Float:
 			return (NO_FAMILY, 2, ASK_FILTERING, 3);
 		// Metal's Depth32Float_Stencil8 holds both of these.
-		case GpuFormat.D24PlusStencil8:
+		case GpuFormat.D24PlusStencil8, GpuFormat.D32FloatStencil8:
 			return (NO_FAMILY, 2, 9, 3);
-		case GpuFormat.D32FloatStencil8:
-			return (NO_FAMILY, 2, 9, 3);
-		case GpuFormat.R16Unorm:
-			return (2, 2, 2, 4);
-		case GpuFormat.RGBA16Unorm:
+		case GpuFormat.R16Unorm, GpuFormat.RGBA16Unorm:
 			return (2, 2, 2, 4);
 		case GpuFormat.R16Uint:
 			return (2, 2, NO_FAMILY, NO_FAMILY);
@@ -152,7 +126,7 @@ struct MetalGpuFacts {
 
 	GpuFormatSupport of(GpuFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
-		u32 without = self.can(stores) ? 0 : GPU_TEXTURE_USAGE_STORAGE;
+		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;
 		return GpuFormatSupport(everyFormatSupport(format).usages & ~without, self.can(samples) ? self.sampleCounts : 1, self.can(filters), true, self.can(resolves));
 	}
 }

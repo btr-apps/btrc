@@ -95,7 +95,7 @@ class Rig {
 		self.pictures = made;
 		self.pictureIds = ids;
 		self.pipe = dev.createRenderPipeline(RenderPipelineDesc(spirv("placed", GpuShaderStage.Vertex), spirv("shown", GpuShaderStage.Pixel), label = "placed"));
-		self.fill = dev.createComputePipelineFromShader(spirv("fill", GpuShaderStage.Compute));
+		self.fill = dev.createComputePipeline(spirv("fill", GpuShaderStage.Compute));
 		GpuCommandEncoder encoder = dev.createCommandEncoder();
 		self.frame = encoder.finish();
 		self.encoder = encoder;

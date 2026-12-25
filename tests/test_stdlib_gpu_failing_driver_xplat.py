@@ -47,9 +47,9 @@ class VulkanStage implements IStage {
 	GpuDevice dev;
 
 	VulkanStage() {
-		VulkanGpuBackend backend = VulkanGpuBackend.create();
+		VulkanGpuBackend backend = VulkanGpuBackend.open();
 		self.vulkan = backend;
-		self.dev = GpuDevice.create(backend, GpuAdapterInfo(backend.deviceName, backend.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits()));
+		self.dev = GpuDevice.create(backend, GpuLimits());
 	}
 
 	public GpuDevice device() {
