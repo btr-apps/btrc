@@ -203,8 +203,7 @@ def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
                f"callback '{name}' call 'nullable' must be string list")
     check_bind(fn_only and bool(ctx), f"callback '{name}' has no context, so its call cannot specify 'ctx'")
     param, _, field = str(call.get("fn", "")).partition(".")
-    unfit = not param or not (ctx or fn_only and not field)
-    check_bind(unfit, f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
+    check_bind(not param or not (ctx or fn_only), f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
     check_bind(not isinstance(call.get("values", {}), dict) or not field and "values" in call,
                f"callback '{name}' call '{sym}': 'values' are for the other fields of a record that 'fn' names")
     brec.check_c_helper(sym, f"callback '{name}' call", cls.unit)

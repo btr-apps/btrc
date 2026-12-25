@@ -45,8 +45,8 @@ def memory_views(surf: Surface) -> dict[str, str]:
 
 def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                        unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
-    """Augments `conv` with synthetic handle rules for structs, arrays, delegates, and COM sinks, and with what the entry
-    says of C types: its resources, which of their values are errors, and what never reports one."""
+    """Augments `conv` with synthetic handle rules for structs, arrays, delegates, and COM sinks, and with what the
+    entry says of C types: its resources, which of their values are errors, and what never reports one."""
     extra_handles = []
     skip = set()
     structs = entry.get("structs", ())
@@ -56,7 +56,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
         skip.add(name)
         keyword, tag = bhand.tag_of(conv, ct)
         base = {"name": name, "ownership": "borrowed" if lent else "rec_alloc", "rawType": ptr_t, "noAggregate": f_b,
-                "cType": f"{ct} *", "unify": t_b, "_synthetic": t_b, **({"nullable": t_b, "_lent": t_b} if lent else {})}
+                "cType": f"{ct} *", "unify": t_b, "_synthetic": t_b, **dict.fromkeys(("nullable", "_lent") * lent, t_b)}
         names, c_tag = rec_tag_aliases(tag, conv, unit) if keyword == "*" else ([tag], None)
         for alt, tag_kw in [("|".join(map(re.escape, names)), keyword),
                             *([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])]:
@@ -77,7 +77,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
     if not extra_handles and handles is conv.handles and not structs and not skip and not rules:
         return conv, skip
-    return replace(conv, type_maps=register_values(conv, structs, unit), handles=[*extra_handles, *handles], rules=[*rules, *conv.rules]), skip
+    return replace(conv, type_maps=register_values(conv, structs, unit), handles=[*extra_handles, *handles],
+                   rules=[*rules, *conv.rules]), skip
 
 
 def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
@@ -247,7 +248,8 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
 def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit,
                 reserved: frozenset[str], scalar_types: frozenset[str],
                 type_ranges: dict[str, tuple[int, int]], signed_types: frozenset[str] = frozenset(),
-                int_types: frozenset[str] = frozenset(), float_types: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
+                int_types: frozenset[str] = frozenset(),
+                float_types: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
     """Emits safe btrc blocks and canonical report data for structs, callbacks, delegates, and COM."""
     blocks, views = [], memory_views(surf)
     handle_meta = bhand.build_handle_meta(entry, mod, surf, conv)

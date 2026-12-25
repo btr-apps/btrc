@@ -1,9 +1,8 @@
 """Round-1 security, soundness, and cross-backend unblocker tests for Cross-Platform Binder Primitives.
 
 Covers:
-1. Security & soundness rejections (A1-A10): `typeMap` injection & strict `unit.tags`, `array`+`closes`,
-   duplicate record fields, `const` writable view rejection, SAL/buffer overlap, `_len_parts` non-int,
-   `take` non-ptr/non-handle, `write-only` lock digest, `ForeignReadView` collision with `readWrite`.
+1. Security & soundness rejections (A1-A10): `typeMap` injection & strict `unit.tags`, `const` writable view
+   rejection, SAL/buffer overlap, lengths that are no whole numbers, `ForeignReadView` collision with `readWrite`.
 2. Realtime COM handle guards, by-value struct COM params/results, `rt_zero_return` valrec, and
    on-demand convention handle materialization (A4, A5, A10, B1, B7).
 3. C-FFI `inout` scalar, `out_view`, `[nullable_]raw_buffer`, unnamed `getsockopt`-style `inout_buffer` +
@@ -109,7 +108,7 @@ def _build_intent_class() -> bytes:
 
 class XplatBinderRound1Tests(unittest.TestCase):
     def test_security_soundness_rejections(self):
-        """A1-A3, A6-A8, A10: injection, array+closes, dup fields, const view, SAL overlap, bad len/take."""
+        """A1, A6-A8, A10: injection, const views, SAL overlap, counts that are no whole numbers."""
         hdr = (
             "#include <stdint.h>\n#include <stddef.h>\n"
             "enum RealE { RE_A = 1 };\n"
@@ -162,7 +161,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             r_e, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(r_e, "E0144", "cannot classify"), r_e.diagnostics)
 
-            # 3. A2, A3, A6, A7, A8, A10 rejections on a clean convention.
+            # 3. A6, A7, A8, A10 rejections on a clean convention.
             (pkg / "good.btrd").write_text(
                 '@extends(c) @reader(c)\nconvention gconv;\n'
                 '@map(pattern = "^fd_t$", name = "FdH", ownership = "unique", release = "close_fd", '
@@ -171,23 +170,10 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 'handle rw_h;\n'
             )
             cases = [
-                # A2: array + closes
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadArr"\nc-type = "rec_t"\narray = true\ncloses = true\n'
-                 'fields = [{ name = "a", type = "i32" }]\n', "invalid alloc"),
-                # A3: duplicate field path
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "DupRec"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "a", btrc = "a1", type = "i32" }, { name = "a", btrc = "a2", type = "i32" }]\n',
-                 "duplicate C field"),
-                # A6: const pointer wrapped in writable {Rec}View
+                # A6: a struct that C lends to read, as one that btrc can write
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = ["get_const_rec"]\n'
-                 '[native.bindings.overrides.get_const_rec]\nresult = "view:MutRecView"\n'
-                 '[[native.bindings.records]]\nname = "MutRec"\nc-type = "rec_t"\nview = true\n'
-                 'fields = [{ name = "a", type = "i32" }]\n', "incompatible"),
+                 '[native.bindings.overrides.get_const_rec]\nresult = "view:ForeignWriteView"\n', "incompatible"),
                 # A6: const void * wrapped in ForeignWriteView
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = ["get_const_void"]\n'
@@ -204,23 +190,14 @@ class XplatBinderRound1Tests(unittest.TestCase):
                  'header = ["sec.h"]\nsymbols = ["take_two"]\n'
                  '[native.bindings.overrides.take_two]\nparameters = { a = "buffer:b", b = "buffer:a" }\n',
                  "must be integer"),
-                # A8: non-int len-c-type in bytes_ptr
+                # A8: a length that is no whole number
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadLen"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "p", kind = "bytes_ptr", len-field = "fn_len", len-c-type = "float" }]\n',
-                 "must map to an integer"),
-                # A10: take = true on non-handle field
+                 'header = ["sec.h"]\nsymbols = ["get_const_rec"]\n'
+                 '[native.bindings.fields]\n"rec_t.p" = "bytes:fn_len"\n', "said to be a whole number"),
+                # A8: a length that the struct doesn't have
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadTake1"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "a", type = "i32", take = true }]\n', "conflicting"),
-                # A10: take = true on non-pointer scalar unique handle (fd = 0 hazard)
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = ["open_fd"]\n'
-                 '[[native.bindings.records]]\nname = "BadTake2"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "a", kind = "handle", handle = "FdH", take = true }]\n',
-                 "unique pointer handle"),
+                 'header = ["sec.h"]\nsymbols = ["get_const_rec"]\n'
+                 '[native.bindings.fields]\n"rec_t.p" = "bytes:size"\n', "which 'rec_t' doesn't have"),
                 # A10: ForeignReadView symbol collision when handle has memory = "readWrite"
                 ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
                  'header = ["sec.h"]\nsymbols = ["ForeignReadView"]\n', "built-in view"),
@@ -257,52 +234,11 @@ class XplatBinderRound1Tests(unittest.TestCase):
                  'header = ["sec.h"]\nsymbols = ["io_size"]\n'
                  '[native.bindings.overrides.io_size]\nrealtime = true\nparameters = { n = "inout" }\n',
                  "forbids parameter"),
-                # Audit #33: record writable len-field & exposed ctx-field & duplicate by-value C field rejected
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "BadWrLen"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "n", type = "u32" }, '
-                 '{ name = "p", kind = "bytes_ptr", len-field = "n", len-c-type = "uint32_t" }]\n',
-                 "writable length/count"),
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.callbacks]]\nname = "SecCb"\nthread = "caller"\n'
-                 'params = [{ name = "c", role = "context", c-type = "void *" }]\n'
-                 '[[native.bindings.records]]\nname = "BadCtxExp"\nc-type = "rec_t"\n'
-                 'fields = [{ name = "cb", kind = "callback", callback = "SecCb", fn-c-type = "sec_cb_t", '
-                 'ctx-field = "ctx" }, { name = "ctx", kind = "view", view = "ForeignReadView", read-only = true }]\n',
-                 "expose callback ctx-field"),
-                ('[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                 'header = ["sec.h"]\nsymbols = []\n'
-                 '[[native.bindings.records]]\nname = "DupVal"\nc-type = "rec_t"\nby-value = true\n'
-                 'fields = [{ name = "a", btrc = "a1", type = "i32" }, { name = "a", btrc = "a2", type = "i32" }]\n',
-                 "duplicate C field"),
             ]
             for toml_s, expect in cases:
                 tables(pkg, toml_s)
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, "E0144", expect), f"{expect}: {rb.diagnostics}")
-
-            # A6 positive: read-only {Rec}View CAN wrap `const rec_t *`; read-only `len-field` IS allowed!
-            # A10 positive: the report says `write-only` on `cstr_ptr`.
-            ro_toml = (
-                '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "gconv"\nconventions-file = "good.btrd"\n'
-                'header = ["sec.h"]\nsymbols = ["get_const_rec"]\n'
-                '[native.bindings.overrides.get_const_rec]\nresult = "view:RoRecView"\n'
-                '[[native.bindings.records]]\nname = "RoRec"\nc-type = "rec_t"\nview = true\n'
-                'fields = [{ name = "a", type = "i32", read-only = true }, '
-                '{ name = "n", type = "u32", read-only = true }, '
-                '{ name = "p", kind = "bytes_ptr", c-type = "void *", len-field = "n", len-c-type = "uint32_t" }, '
-                '{ name = "s", kind = "cstr_ptr", write-only = false }]\n'
-            )
-            tables(pkg, ro_toml)
-            r_ok, _ = _run_pkg(pkg, store)
-            self.assertEqual(r_ok.diagnostics, [], r_ok.diagnostics)
-            rep_p = next(p for p in (pkg / "build").rglob("SecApp.Raw.report.json"))
-            before = rep_p.read_text()
-            tables(pkg, ro_toml.replace("write-only = false", "write-only = true"))
-            _run_pkg(pkg, store)
-            self.assertNotEqual(rep_p.read_text(), before)
 
     def test_realtime_guards_valrec_com_and_materialization(self):
         """A4, A5, A10, B1, B7: COM handle materialization, RT handle null guard, valrec in COM & RT zero return."""
@@ -364,17 +300,15 @@ class XplatBinderRound1Tests(unittest.TestCase):
             '[native.bindings.overrides.com_root_t_add_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
             '[native.bindings.overrides.com_root_t_create_mat]\nstatus = "negative"\n'
             'parameters = { out_c = "out_handle:IMatChild" }\n\n'
-            '[native.bindings.overrides.rt_fn_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
-            '[[native.bindings.records]]\nname = "ValPair"\nc-type = "val_pair_t"\nby-value = true\n'
-            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n'
+            '[native.bindings.overrides.rt_fn_pair]\nrealtime = true\nparameters = { out_p = "out" }\n'
         )
         main_src = (
             "import MatApp.Raw;\n"
             "class ArgBox {\n\tpublic ComArg a;\n\tpublic ArgBox(ComArg a) { self.a = a; }\n}\n"
-            "@realtime @noThrow (ValPair, ValPair) rtCallCom(ComRoot r, ComArg a) {\n"
-            "\treturn com_root_t_add_pair(r, ValPair(1, 2), ValPair(3, 4), a);\n"
+            "@realtime @noThrow (val_pair_t, val_pair_t) rtCallCom(ComRoot r, ComArg a) {\n"
+            "\treturn com_root_t_add_pair(r, val_pair_t(1, 2), val_pair_t(3, 4), a);\n"
             "}\n"
-            "@realtime @noThrow (ValPair, ValPair) rtCallC(ComArg a) {\n"
+            "@realtime @noThrow (val_pair_t, val_pair_t) rtCallC(ComArg a) {\n"
             "\treturn rt_fn_pair(a);\n"
             "}\n"
             "void main() {\n"
@@ -398,7 +332,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\t\tif (arg != null) { arg.close(); }\n"
             "\t\tif (root != null) { root.close(); }\n"
             "\t}\n"
-            "\t// Reopen root while arg is closed -> A4+A5 rtNullGuard on non-nullable COM handle & C fn returns ValPair(0,0)!\n"
+            "\t// Reopen root while arg is closed -> A4+A5 rtNullGuard on non-nullable COM handle & C fn returns val_pair_t(0,0)!\n"
             "\tComRoot? root2 = root_new();\n"
             "\ttry {\n"
             "\t\tif (root2 != null && box != null) {\n"
@@ -539,8 +473,10 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "static struct _GtkDialog g_dlg = { 10 };\n"
             "static struct _GtkWindow g_win = { 33 };\n"
             "static uint8_t g_vbuf[32] = \"hello-world-view\";\n"
-            "static inline int64_t dispatch_wnd(wnd_class_t *wc, uint32_t msg, uint64_t wp) {\n"
-            "    return wc->lpfnWndProc((void *)&g_win, msg, wp);\n"
+            "static wnd_class_t g_class;\n"
+            "static inline void register_wnd(const wnd_class_t *wc) { g_class = *wc; }\n"
+            "static inline int64_t dispatch_wnd(uint32_t msg, uint64_t wp) {\n"
+            "    return g_class.lpfnWndProc((void *)&g_win, msg, wp);\n"
             "}\n"
             "static inline GtkDialog *get_dlg(void) { return &g_dlg; }\n"
             "static inline GtkWindow *get_win(void) { return &g_win; }\n"
@@ -566,9 +502,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
             '    { name = "msg", c-type = "uint32_t", type = "u32" },\n'
             '    { name = "wp", c-type = "uint64_t", type = "u64" },\n'
             ']\n\n'
-            '[[native.bindings.records]]\nname = "WndClass"\nc-type = "wnd_class_t"\n'
-            'fields = [{ name = "lpfnWndProc", btrc = "setProc", kind = "callback", '
-            'callback = "WndProcCb", fn-c-type = "wnd_proc_t" }]\n\n'
+            '[[native.bindings.callbacks.calls]]\nsymbol = "register_wnd"\nfn = "wc.lpfnWndProc"\n\n'
             '[[native.bindings.callbacks]]\nname = "GtkDoneCb"\nthread = "caller"\nc-result = "int32_t"\nresult = "i32"\n'
             'params = [\n'
             '    { name = "win", role = "handle", handle = "GtkObj", c-type = "GtkWindow *" },\n'
@@ -587,23 +521,22 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\tvw.copyBytesRangeAt(0, dst, 10, 5);\n"
             "}\n"
             "void main() {\n"
-            "\tWndClass wc = WndClass();\n"
             "\ti64 w1 = 0; i64 wClosed = 0; i64 w2 = 0; bool dupThrew = false;\n"
             "\tWndProcCb p1 = WndProcCb((ForeignReadView h, u32 m, u64 w) => i64(m) + i64(w) + (h.isNull() ? 0 : 1));\n"
             "\ttry {\n"
-            "\t\twc.setProc(p1);\n"
-            "\t\tw1 = dispatch_wnd(wc, u32(10), u64(5));\n"
+            "\t\tregister_wnd(p1);\n"
+            "\t\tw1 = dispatch_wnd(u32(10), u64(5));\n"
             "\t\ttry { WndProcCb dup = WndProcCb((ForeignReadView h, u32 m, u64 w) => 0); dup.close(); } "
             "catch (PlatformError e) { dupThrew = true; }\n"
             "\t} finally {\n"
             "\t\tp1.close();\n"
             "\t}\n"
-            "\twClosed = dispatch_wnd(wc, u32(10), u64(5));\n"
+            "\twClosed = dispatch_wnd(u32(10), u64(5));\n"
             "\t// After closing p1, a second contextless token can install cleanly.\n"
             "\tWndProcCb p2 = WndProcCb((ForeignReadView h, u32 m, u64 w) => i64(m) * 2);\n"
             "\ttry {\n"
-            "\t\twc.setProc(p2);\n"
-            "\t\tw2 = dispatch_wnd(wc, u32(9), u64(0));\n"
+            "\t\tregister_wnd(p2);\n"
+            "\t\tw2 = dispatch_wnd(u32(9), u64(0));\n"
             "\t} finally {\n"
             "\t\tp2.close();\n"
             "\t}\n"

@@ -344,7 +344,7 @@ class ClassWriter:
         elif value:
             self.counts[each.name].append((write, value["type"]))  # its pointers can come after it
         elif kind == "text" and self.cls._buf_elem(ref) == self.module("rawU16"):
-            self.members.append(write("wide", memory="@externRangeStart(self.own_memory)"))
+            self.members.append(write("wide", memory=self.part("ownStart")))
         elif self.cls._has_rule("text", ref, "inp"):
             self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
             self.members.append(write("text"))

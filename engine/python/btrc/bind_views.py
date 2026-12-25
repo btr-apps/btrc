@@ -28,7 +28,7 @@ class ViewWriter:
         """The property of a field, or "" if btrc has no type for it."""
         ref, (kind, count) = self.cls._resolve_alias(each.type), self.said[each.name]
         value = self.structs._field(each)
-        at = {"c_type": self.entry["c-type"], "field": each.name, "btrc": btrc}
+        at = dict(c_type=self.entry["c-type"], field=each.name, btrc=btrc)
         write = lambda part, **more: self.part(part).format(**at, **more)
         if count:
             counted = next(field for field in self.fields if field.name == count)
@@ -44,7 +44,8 @@ class ViewWriter:
             made = value["type"] + "".join(f"[{n}]" for n in ref.dims)
             return write("number", type=made, set="" if self.entry["read-only"] else write("set", type=made))
         if kind == "text" and self.cls._buf_elem(ref) == self.cls._mp("rawU16"):
-            return self.cls.surf.part("struct_class", "wide").format(**at, memory="self.own_start")
+            of_class = partial(self.cls.surf.part, "struct_class")
+            return of_class("wide").format(**at, memory=of_class("lentStart"))
         if self.cls._has_rule("text", ref, "inp"):
             return write("text")
         if kind == "bytes" and ref.pointers == 1:

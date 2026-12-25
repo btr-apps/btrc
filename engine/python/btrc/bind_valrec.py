@@ -1,4 +1,4 @@
-"""C structs that btrc has as values: their declarations, and the parameters and results that are one or point to one."""
+"""C structs that btrc has as values: their declarations, and the parameters and results of their types."""
 
 from __future__ import annotations
 
