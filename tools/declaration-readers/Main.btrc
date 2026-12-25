@@ -16,7 +16,7 @@ MemoryRange<u8> declarations(Vector<MemoryRange<u8>> parts) {
 			classes.add(string.fromSystemBytes(parts[i]), parts[i + 1]);
 		}
 		classes.read();
-	} else if (wanted.reader == "webidl") {
+	} else if (wanted.reader == "idl") {
 		for (i64 i = 1; i < parts.length; i += 2) {
 			WebIDL(wanted, found, fileName(string.fromSystemBytes(parts[i])), parts[i + 1]).read();
 		}

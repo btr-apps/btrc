@@ -47,7 +47,7 @@ class TestFunctions(Case):
         self.prints(["0"], 'Console.print(f"{@tests().length}");', before="", corpus="Gallery")
 
     def test_a_test_takes_and_gives_nothing(self):
-        wrong = "error E0122: '@test' is for a function or a method that takes nothing and returns nothing"
+        wrong = "error E0122: '@test' is for a function or a member function that takes nothing and returns nothing"
         self.refuses(f"1: {wrong}", "@test void takes(i64 value) {}")
         self.refuses(f"1: {wrong}", "@test i64 gives() { return 1; }")
         self.refuses(f"1: {wrong}", "@test void any<T>() {}")
