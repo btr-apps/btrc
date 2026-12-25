@@ -174,15 +174,16 @@ fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { na
 [[native.libraries]]
 os = ["linux", "android", "windows"]
 modules = ["Library.GPU.RawVulkan"]
-system = "vulkan"
+load = ["libvulkan.so.1", "libvulkan.so"]
 
 [native.libraries.on.windows]
-system = "vulkan-1"
+load = ["vulkan-1.dll"]
 
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"
 os = ["linux", "android", "windows"]
 sdk-header = ["vulkan/vulkan_core.h"]
+declarations = ["vulkan.toml"]
 symbols = [
 	"vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices", "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceMemoryProperties", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceQueue", "vkQueueSubmit", "vkDeviceWaitIdle",
 	"vkAllocateMemory", "vkFreeMemory", "vkMapMemory", "vkCreateBuffer", "vkDestroyBuffer", "vkGetBufferMemoryRequirements", "vkBindBufferMemory", "vkCreateImage", "vkDestroyImage", "vkGetImageMemoryRequirements2", "vkBindImageMemory",
@@ -238,6 +239,11 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
+# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
+vkFreeMemory = { realtime = true }
+vkDestroyDevice = { realtime = true }
+vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
@@ -973,12 +979,16 @@ fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRe
 [[native.libraries]]
 os = ["linux", "windows"]
 modules = ["Library.GPU.RawCuda"]
-system = "cuda"
+load = ["libcuda.so.1"]
+
+[native.libraries.on.windows]
+load = ["nvcuda.dll"]
 
 [[native.bindings]]
 module = "Library.GPU.RawCuda"
 os = ["linux", "windows"]
 sdk-header = ["cuda.h"]
+declarations = ["cuda.toml"]
 symbols = [
 	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
 	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",

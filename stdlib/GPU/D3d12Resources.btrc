@@ -2,7 +2,6 @@
 //! memory, and the queue that lets go of them after the last submission that used them.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Pipelines;
@@ -130,12 +129,6 @@ class D3d12BufferEntry {
 		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
 		return view.asRange(owner).sliceTo(self.byteLength);
-	}
-
-	/// For what waits until no range is open: a reference to what they hold, or null if there is none.
-	WeakRef<OpenRanges>? openRanges() {
-		OpenRanges? open = self.ranges;
-		return open == null ? null : WeakRef<OpenRanges>(open);
 	}
 
 	/// Prepares the buffer for a use in state `want`. In CPU memory it has one state, which `chooseD3d12Heap` made sure
@@ -446,19 +439,10 @@ struct D3d12Retired {
 	D3d12Placed? placed;
 	ID3D12PipelineState? pipeline;
 	ID3D12DescriptorHeap? heap;
-	WeakRef<OpenRanges>? ranges;
-
-	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<OpenRanges>? ranges = null) {
-		self.serial = serial;
-		self.placed = placed;
-		self.pipeline = pipeline;
-		self.heap = heap;
-		self.ranges = ranges;
-	}
+	@weak OpenRanges? ranges;
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.
 	bool isMapped() {
-		WeakRef<OpenRanges>? open = self.ranges;
-		return open != null && open.isAlive;
+		return self.ranges != null;
 	}
 }
