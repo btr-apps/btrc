@@ -4,6 +4,7 @@
 import Library.Commands.{Commands, MCPServer};
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Data.{JSON, JSONRPC};
+import Library.Core.Time.Duration;
 import Library.Net.UnixSocket;
 import Library.System.Env;
 import Library.Testing.Goals;
