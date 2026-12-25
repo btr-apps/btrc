@@ -807,6 +807,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Memory.BufferPool;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
+import Library.Core.Data.{JSON, TOML};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
 import Library.Core.Text.{Glob, Regex, UTF8};
