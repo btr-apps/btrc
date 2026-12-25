@@ -170,7 +170,7 @@ UiSession buildSampleSession(f64 refreshHz) {
 }
 
 void main() {
-	// 1. ResizeSweep + Playback at live 144Hz, then PCG32 UiMonkey determinism on identical fresh sessions
+	// 1. ResizeSweep + Playback at live 144Hz, then UiMonkey determinism on identical fresh sessions
 	UiSession bench = buildSampleSession(144.0);
 	try {
 		UiTelemetry tb = UiTelemetry(144.0);

@@ -44,7 +44,7 @@ public class Wanted {
 
 	/// The words that the convention has for a role, such as `java_nullable`.
 	public Set<string> words(string role) {
-		return self.syntax.getOr(role, Set<string>());
+		return self.syntax[role] || Set<string>();
 	}
 }
 

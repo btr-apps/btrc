@@ -1,5 +1,7 @@
 //! JpegBits: the markers and sizes of the JPEG format.
 
+import Library.Core.Bytes.Bytes;
+
 const i64 JPEG_BLOCK_DIM = 8;
 const i64 JPEG_BLOCK_SIZE = 64;
 /// The most pixels that an image has on a side.
@@ -9,8 +11,20 @@ const i64 JPEG_MAX_HUFF_BITS = 16;
 const u8 JPEG_MARKER_PREFIX = 0xFF;
 const u8 JPEG_STUFF_ZERO = 0x00;
 const u8 JPEG_TEM = 0x01;
+// The headers of a frame: baseline, extended, progressive and lossless ones, hierarchical ones, and those with arithmetic coding.
 const u8 JPEG_SOF0 = 0xC0;
+const u8 JPEG_SOF1 = 0xC1;
 const u8 JPEG_SOF2 = 0xC2;
+const u8 JPEG_SOF3 = 0xC3;
+const u8 JPEG_SOF5 = 0xC5;
+const u8 JPEG_SOF6 = 0xC6;
+const u8 JPEG_SOF7 = 0xC7;
+const u8 JPEG_SOF9 = 0xC9;
+const u8 JPEG_SOF10 = 0xCA;
+const u8 JPEG_SOF11 = 0xCB;
+const u8 JPEG_SOF13 = 0xCD;
+const u8 JPEG_SOF14 = 0xCE;
+const u8 JPEG_SOF15 = 0xCF;
 const u8 JPEG_DHT = 0xC4;
 const u8 JPEG_RST0 = 0xD0;
 const u8 JPEG_RST7 = 0xD7;
@@ -29,7 +43,12 @@ const u8 JPEG_AC_ZRL = 0xF0;
 const i64 JPEG_ZRL_RUN = 16;
 const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
-/// Whether `bytes` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
+/// Whether an EXIF block begins with the name that it has in a JPEG: `Exif` and two zeros.
 @inline bool jpegHasExifPrefix(MemoryRange<u8> bytes) {
-	return bytes.length >= JPEG_EXIF_HEADER_LEN && bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' && bytes[4] == 0 && bytes[5] == 0;
+	return Bytes.tryReadU32BE(bytes, 0) == 0x45786966 && Bytes.tryReadU16BE(bytes, 4) == 0;
+}
+
+/// An EXIF block without that name, whether it has it or not.
+MemoryRange<u8> jpegExifWithoutPrefix(MemoryRange<u8> bytes) {
+	return jpegHasExifPrefix(bytes) ? bytes.sliceFrom(JPEG_EXIF_HEADER_LEN) : bytes;
 }

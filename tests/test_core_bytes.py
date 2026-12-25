@@ -293,7 +293,7 @@ import Library.Core.Bytes.{Bytes, CRC32};
 import Library.Core.Math.Random;
 
 void main() {
-	PCG32 random = PCG32(11);
+	Random random = Random(11);
 	MemoryRange<u8> data = MemoryRange.allocate<u8>(5000);
 	for (i64 i = 0; i < data.length; i += 1) { data[i] = u8(random.nextU32() & 0xFF); }
 	i64 wrong = 0;
@@ -319,7 +319,8 @@ void main() {
 		}
 	}
 	Console.print(f"{count} compared, {wrong} wrong");
-	Console.print(f"{CRC32.computeString("123456789") == 0xCBF43926} {CRC32.computeCString("123456789") == 0xE3069283}");
+	MemoryRange<u8> digits = "123456789".toBytes();
+	Console.print(f"{CRC32.compute(digits) == 0xCBF43926} {CRC32.compute(digits, castagnoli = true) == 0xE3069283}");
 	Bytes.writeU32x4LE(data, 3, u32x4(1, 2, 3, 0x04050607));
 	u32x4 read = Bytes.readU32x4LE(data, 3);
 	Console.print(f"{data[3]} {data[15]} {data[18]} {read.w == 0x04050607}");
@@ -383,20 +384,20 @@ void main() {{
 	for (i64 start = 0; start < 17; start += 1) {{
 		for (i64 length = 0; length < 70; length += 1) {{
 			MemoryRange<u8> piece = data.slice(start, length);
-			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.computeC(piece));
+			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.compute(piece, castagnoli = true));
 		}}
 	}}
 	Console.print(short);
 	bool isRight = true;
 	for (i64 cut = 0; cut < 40; cut += 1) {{
 		MemoryRange<u8> whole = data.slice(0, cut + 1005);
-		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.computeC(whole);
+		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.compute(whole, castagnoli = true);
 	}}
 	Console.print(isRight);
 	Console.print(CRC32.compute(data));
-	Console.print(CRC32.computeC(data));
+	Console.print(CRC32.compute(data, castagnoli = true));
 	string text = "{text}";
-	Console.print(CRC32.computeString(text));
-	Console.print(CRC32.computeCString(text));
+	Console.print(CRC32.compute(text.toBytes()));
+	Console.print(CRC32.compute(text.toBytes(), castagnoli = true));
 }}
 """)

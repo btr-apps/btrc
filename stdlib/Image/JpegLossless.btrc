@@ -2,8 +2,6 @@
 
 import Library.Image.{JpegReader, JpegScan};
 
-const u8 JPEG_SOF3 = 0xC3;
-
 /// The samples of a lossless JPEG of 2 to 16 bits, as the raw files of cameras have them.
 public struct JpegSamples {
 	public const i64 width;
@@ -66,8 +64,8 @@ public struct JpegSamples {
 				reader.restart();
 				isFirst = true;
 			}
-			MemoryRange<u16> row = self.samples.slice(y * stride, stride);
-			MemoryRange<u16> before = isFirst ? row : self.samples.slice((y - 1) * stride, stride);
+			MemoryRange<u16> row = self.samples.subrange(y * stride, stride);
+			MemoryRange<u16> before = isFirst ? row : self.samples.subrange((y - 1) * stride, stride);
 			for (i64 x = 0; x < self.width; x += 1) {
 				for part in header.parts {
 					i64 at = x * self.components + part.component.index;

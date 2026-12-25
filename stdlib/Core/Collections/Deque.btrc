@@ -1,4 +1,4 @@
-//! Deque: O(1) amortized circular ring double-ended queue.
+//! Deque: a queue: values go in and come out at both ends, each in the same short time however many there are.
 
 import Library.Core.Error;
 import Library.Core.IIterable;
@@ -102,16 +102,16 @@ public class Deque<T> implements IIterable<T> {
 		return val;
 	}
 
-	/// Returns the front element without removing it, or `null` if empty.
-	public T? peekFront() {
+	/// The value at the front, which stays there, or `null` if there is none.
+	public T? first() {
 		if (self.length == 0) {
 			return null;
 		}
 		return Memory.read(self.slots.start, self.head);
 	}
 
-	/// Returns the back element without removing it, or `null` if empty.
-	public T? peekBack() {
+	/// The value at the back, which stays there, or `null` if there is none.
+	public T? last() {
 		if (self.length == 0) {
 			return null;
 		}

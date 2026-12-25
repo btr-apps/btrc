@@ -26,15 +26,15 @@ PipePair privatePipe() {
 /// Both ends of a pipe on which this program waits. The child's end is closed here once the child has it.
 class PlatformChildPipe {
 	private const bool isInput;
-	private const PipePair ends = privatePipe();
-	private const QuietPipeWriter writer = QuietPipeWriter();
+	private const PipePair ends;
+	private const QuietPipeWriter? writer;
 
 	/// `isInput` is for a pipe that the child reads.
 	PlatformChildPipe(bool isInput) {
 		self.isInput = isInput;
-		if (isInput) {
-			self.writer.open(self.ends.writer.raw());
-		}
+		PipePair ends = privatePipe();
+		self.ends = ends;
+		self.writer = isInput ? QuietPipeWriter(ends.writer.raw()) : null;
 	}
 
 	~PlatformChildPipe() {
@@ -67,9 +67,13 @@ class PlatformChildPipe {
 	}
 
 	@send i64 write(MemoryRange<u8> data) {
+		QuietPipeWriter? writer = self.writer;
+		if (writer == null) {
+			throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported);
+		}
 		while (true) {
 			try {
-				return self.writer.write(oneTransfer(data));
+				return writer.write(oneTransfer(data));
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.Interrupted) {
 					throw e;

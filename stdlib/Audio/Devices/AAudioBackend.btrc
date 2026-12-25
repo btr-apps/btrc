@@ -186,13 +186,13 @@ struct AAudioKnownDevice {
 
 /// Native Android backend.
 class AAudioBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.AAudio;
 	Atomic<i64> losses = Atomic<i64>(0);
 	i64 changes = 0;
 	Vector<AAudioKnownDevice> known = [];
 
 	public AAudioBackend() {}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.AAudio; }
 	public string name { get => "AAudio"; }
 
 	/// Makes a device known that the app got from `AudioManager.getDevices`, with the number of its `AudioDeviceInfo`. Android
