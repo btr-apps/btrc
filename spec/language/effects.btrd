@@ -37,9 +37,9 @@ Effect noThrowEffect();
 
 /// Guarantees no throws, heap/arena allocations, or blocking operations are reachable, and that every loop ends.
 ///
-/// An object whose last reference realtime code drops doesn't end there: neither its destructor nor `free` runs. It ends
-/// when ordinary code of its thread makes its next object, or with the thread. If other threads could reach the object,
-/// its thread is the one that runs `main`, which also ends such objects after each call from C.
+/// Realtime code leaves destructors and `free` to ordinary code. An object only this thread can reach ends when
+/// realtime code returns to ordinary code. The thread that runs `main` ends objects that other threads could reach.
+/// It checks for them after a call from C or after running a destructor.
 @irreducible("@realtime") @forbids(throws, allocates, arena, blocks, unboundedLoop) @endsLater
 Effect realtimeEffect();
 

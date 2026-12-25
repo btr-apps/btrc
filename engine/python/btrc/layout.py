@@ -17,10 +17,11 @@ FIELD_KEYS = {"fieldIndex": "index", "fieldOffset": "offset", "fieldSize": "size
 
 
 def member_call_parts(node: Core) -> tuple[int | None, int | None]:
-    fi = next((i for i, p in enumerate(node.feature.parameters) if p.takes == "Function" and p.has("memberOf")), None)
-    if fi is None:
-        return None, None
-    return fi, node.feature.by_name.get(str(node.feature.parameters[fi].annotation("memberOf").values[0]))
+    """A method names its receiver with @memberOf. An overloaded operator takes its first operand as the receiver."""
+    for index, p in enumerate(node.feature.parameters):
+        if p.takes == "Function" and ((member := p.annotation("memberOf")) or p.has("overload")):
+            return index, node.feature.by_name.get(str(member.values[0])) if member else 0
+    return None, None
 
 
 def receiver(core: Core) -> int | None:
@@ -146,6 +147,11 @@ def aggregate_layout(types, fields: list, align: int = 0, packed: bool = False, 
     if by_name:
         next(iter(by_name.values()))["field_align"] = total_align
     return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": total_size - cur}
+
+
+def derived_operator(function: dict) -> bool:
+    """An operator a type gets from its fields. Its parameters take stack space only when the program calls it."""
+    return function.get("derived", False) and not function.get("accessor")
 
 
 def check_size(checker, word: Word, name: str, stored: bool,

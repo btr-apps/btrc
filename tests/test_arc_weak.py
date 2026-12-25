@@ -152,6 +152,16 @@ class Holder { public File? file = null; @weak public File? seen = null; public 
 
 
 class WeakObjects(WeakCase):
+    def test_boxing_a_local_gives_the_interface_an_object_of_its_own(self):
+        self.prints(["7"], "NumberValue n = NumberValue(7);", "IValue value = n;",
+                    "@weak IValue? seen = value;", "Console.print(seen?.read() || -1);", before="""
+interface IValue { i64 read(); }
+struct NumberValue implements IValue {
+	public i64 number;
+	public i64 read() { return self.number; }
+}
+""")
+
     def test_a_struct_behind_an_interface(self):
         self.prints(["4", "9"], "IShape shape = Square(2);", "Function<i64()> f = () => @weak(shape)?.area() || -1;",
                     "Console.print(f());", "Console.print(Square(3).inside());", before=INTERFACE)
