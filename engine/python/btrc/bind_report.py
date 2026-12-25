@@ -145,6 +145,14 @@ def c_base_type(ct: str, const_tok: str) -> str:
     return " ".join(t for t in C_IDENT_RE.findall(ct.split("*", 1)[0]) if t != const_tok)
 
 
+def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
+    """The template for a piece of a parameter or a result, by the most that is known about it: `textOptJvmPrep` goes
+    before `textJvmPrep`, that before `textOptPrep`, and `textPrep` is last. It's empty if there is none to add."""
+    names = (shape + "".join(flag for at, flag in enumerate(flags) if some >> at & 1) + name
+             for some in range((1 << len(flags)) - 1, -1, -1))
+    return next((surf.part("wrapper", each) for each in names if surf.has_part("wrapper", each)), "")
+
+
 def rt_zero_return(surf: Surface, ret_role: str, ret_type: str, ret_handle: str,
                    outs: list, float_types: frozenset[str],
                    valrec_types: frozenset[str] = frozenset()) -> str:
@@ -172,59 +180,6 @@ def rt_zero_return(surf: Surface, ret_role: str, ret_type: str, ret_handle: str,
     return wp("retStmt").format(expr=expr).lstrip()
 
 
-def emit_xplat_param(surf: Surface, fn, p, decls: list[str], preps: list[str], outs: list,
-                     arg_by_idx: dict[int, str], type_ranges: dict[str, tuple[int, int]] | None,
-                     rt_guards: list[str]) -> bool:
-    """Emits prep and ABI argument wiring for `in_array`, `view`, `callback_ctx`, and `inout_buffer`."""
-    wp, raw_i64 = lambda k: surf.part("wrapper", k), surf.part("module", "rawI64")
-    if p.role == "in_array":
-        preps.append(wp("inArrCheck").format(name=p.name, count=p.count, op=fn.name))
-        arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
-    elif p.role == "view":
-        arg_by_idx[p.orig_idx] = wp("viewArg").format(name=p.name)
-    elif p.role == "callback_fn":
-        k = "tokRawArg" if p.raw_type == surf.part("module", "rawPtr") else "tokFnArg"
-        arg_by_idx[p.orig_idx] = p.check or surf.part("cb", k).format(name=p.elem_type or p.name)
-    elif p.role == "callback_ctx":
-        decls.append(wp("handleDecl").format(raw_type=surf.part("module", "rawPtr"), name=p.name, zero=wp("zeroPtr")))
-        ck = ("optCbCtxValRt" if p.nullable else "cbCtxValRt") if fn.realtime else (
-            "optCbCtxVal" if p.nullable else "cbCtxVal")
-        preps.append(wp(ck).format(name=p.name))
-        if fn.realtime and not p.nullable:
-            rt_guards.append(wp("nullArg").format(name=p.name))
-        arg_by_idx[p.orig_idx] = wp("handleArg").format(name=p.name)
-    elif p.role == "inout_buffer":
-        decls.append(wp("outInit").format(raw_type=p.len_type, name=p.name, zero=wp("zeroInt")))
-        le = (wp("rangeLenCast").format(len_type=p.len_type, name=p.name) if p.len_type != raw_i64
-              else wp("rangeLen").format(name=p.name))
-        lr = type_ranges.get(p.len_type) if (type_ranges and p.len_type) else None
-        hi = lr[1] if (lr is not None and lr[1] < (1 << 63) - 1) else None
-        if p.nullable:
-            decls.append(wp("optBufDecl").format(elem=p.elem_type, name=p.name))
-            mc = wp("optInoutMaxChk").format(name=p.name, max_val=hi, op=fn.name) if hi is not None else ""
-            preps.append(wp("optInoutFill").format(name=p.name, max_chk=mc, len_expr=le))
-            arg_by_idx[p.orig_idx] = f"{p.name}_raw"
-        else:
-            if hi is not None:
-                preps.append(wp("lenMaxCheck").format(name=p.name, max_val=hi, op=fn.name))
-            preps.append(wp("inoutSet").format(name=p.name, len_expr=le))
-            arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
-        arg_by_idx[p.paired_idx] = wp("outArg").format(name=p.name)
-        outs.append(p)
-    elif p.role == "inout_scalar":
-        decls.append(wp("inoutScalarInit").format(raw_type=p.elem_type, name=p.name))
-        arg_by_idx[p.orig_idx] = wp("outArg").format(name=p.name)
-        outs.append(p)
-    elif p.role == "raw_buffer":
-        if p.nullable:
-            decls.append(wp("optBufDecl").format(elem=p.elem_type, name=p.name))
-            preps.append(wp("optBufFill").format(name=p.name))
-            arg_by_idx[p.orig_idx] = f"{p.name}_raw"
-        else:
-            arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
-    else:
-        return False
-    return True
 
 
 def dedup_link_flags(flag_lists) -> list[str]:

@@ -408,7 +408,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (CFData?, CFError?) copy_cert_err(", s_a)
         self.assertIn("public CFString? c_cf_null_out()", s_a)
         self.assertIn("public CFString? kWeakKey()", s_a)
-        # Out-handle MUST be wrapped into RC local BEFORE throwing `wrapText` allocates!
+        # Out-handle MUST be wrapped into RC local BEFORE throwing `textResultPre` allocates!
         fn_ftr = s_a[s_a.index("public (string, CFString?) fetch_text_and_ref"):]
         self.assertLess(fn_ftr.index("outValue_wrap = CFString(outValue_out);"),
                         fn_ftr.index("MemoryRange.allocate<u8>(str_out_len)"))
@@ -578,7 +578,7 @@ class BindingGeneratorTests(unittest.TestCase):
             tmp = Path(td)
             store = tmp / "store"
 
-            # 1. Windows SAL + @closes consumed unique handle + strPrep + nullable @closes + two @closes handles:
+            # 1. Windows SAL + @closes consumed unique handle + textPrep + nullable @closes + two @closes handles:
             #    must pass FULL btrc type-check AND closes.py (E0141) check via `build.build(check_only=True)`.
             pkg_win = make_package(tmp, "WinPkg", {
                 "win_api.h": (
@@ -814,7 +814,7 @@ class BindingGeneratorTests(unittest.TestCase):
             res_leak = build.build(pkg_leak, store, jobs=1, check_only=True)
             self.assertTrue(any("E0141" in d for d in res_leak.diagnostics), res_leak.diagnostics)
 
-            # 2. Runtime traps: @closes+strPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
+            # 2. Runtime traps: @closes+textPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
             pkg_ok = make_package(tmp, "SafeH", {
                 "fake.h": hdr, "fake.btrd": conv_btrd, "btrc.toml": toml,
                 "Main.btrc": (
