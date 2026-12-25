@@ -152,14 +152,14 @@ public class View {
 	/// The menu of an inner view goes first. `shown` is read each time before the menu opens, and an empty list opens none.
 	///
 	/// On a cell of `UI.items`, the item under the pointer is selected first, so the commands act on the selection. Where
-	/// several items are selected and it's one of them, all of them stay selected.
+	/// several items are selected and it's one of them, all of them stay selected. A menu of the whole list selects nothing.
 	///
 	/// ```btrc
-	/// import Library.Commands.Commands;
+	/// import Library.Commands.Command;
 	/// import Library.UI.View.{UI, View};
 	///
-	/// View photoCell(string name, Commands commands) {
-	/// 	return UI.label(name).menu([commands["photo.open"], commands["photo.trash"]]);
+	/// View photoCell(string name, Command open, Command trash) {
+	/// 	return UI.label(name).menu([open, trash]);
 	/// }
 	/// ```
 	public View menu(@lazy Function<Vector<Command>()> shown) {

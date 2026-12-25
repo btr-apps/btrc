@@ -513,9 +513,6 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		if (self.isClosed) {
 			return;
 		}
-		try {
-			self.commands.waitForRuns(CLOSING_NANOS);
-		} catch (IError ignored) {}
 		self.isClosed = true;
 		self.host.commands = null;
 		self.commands.askFirst = null;
@@ -534,7 +531,14 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		} catch (IError ignored) {}
 	}
 
+	/// Waits until the commands that work in the background are done, but not longer than five seconds, and closes the window.
+	/// A session that nobody closes ends without waiting.
 	@closes @noThrow public void close() {
+		if (!self.isClosed) {
+			try {
+				self.commands.waitForRuns(CLOSING_NANOS);
+			} catch (IError ignored) {}
+		}
 		self.closeInternal();
 	}
 
