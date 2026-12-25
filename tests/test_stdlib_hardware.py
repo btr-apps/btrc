@@ -190,7 +190,7 @@ void main() {
 	string mouseHex = "05010902A1010901A100050919012903150025019503750181029501750581010501093009311581257F750895028106C0C0";
 	MemoryRange<u8> mouseDesc = Hex.decode(mouseHex);
 	HIDParsedDescriptor mp = HIDReportDescriptorParser.parse(mouseDesc);
-	Console.print(mp.fields.length == 3 && mp.maxCollectionDepth == 2 && mp.totalBitsForKind(HIDReportKind.Input) == u64(24));
+	Console.print(mp.fields.length == 3 && mp.totalBitsForKind(HIDReportKind.Input) == u64(24));
 	Console.print(mp.fields[0].usagePage == 0x09 && mp.fields[0].isVariable && !mp.fields[0].isConstant);
 	Console.print(mp.fields[1].isConstant && mp.fields[1].totalBits == u64(5));
 	Console.print(mp.fields[2].logicalMin == -127 && mp.fields[2].logicalMax == 127 && mp.fields[2].isRelative);
@@ -201,7 +201,7 @@ void main() {
 	Console.print(gp.fields.length == 3 && gp.totalBitsForKind(HIDReportKind.Input) == u64(32) && gp.totalBitsForKind(HIDReportKind.Output) == u64(16));
 
 	// Overflow-free u64 totalBits on max u32 field
-	HIDReportField huge = HIDReportField(HIDReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0, 0);
+	HIDReportField huge = HIDReportField(HIDReportKind.Input, 0, 1, 0, 0, 0, 1, 4000000000, 3, 0);
 	Console.print(huge.totalBits == u64(12000000000));
 
 	// Rejections: truncated, unclosed, unmatched, reserved, depth, empty, and unpaired UsageMax/UsageMin
@@ -227,7 +227,7 @@ void main() {
 		MemoryRange<u8>? r1 = dev.readReport();
 		MemoryRange<u8>? r2 = dev.readReport();
 		Console.print(r1 != null && r1[0] == 1 && r2 != null && r2[0] == 2 && dev.readReport() == null);
-		Console.print(dev.writeReport(Hex.decode("02FF")) == 2 && dev.writtenReportCount == 1 && tr.sentReportCount == 1 && Hex.encode(tr.sentReportAt(0), true) == "02FF");
+		Console.print(dev.writeReport(Hex.decode("02FF")) == 2 && tr.sentReportCount == 1 && Hex.encode(tr.sentReportAt(0), true) == "02FF");
 		dev.sendFeatureReport(5, Hex.decode("CAFE"));
 		MemoryRange<u8>? feat1 = dev.getFeatureReport(5);
 		if (feat1 != null) {
@@ -235,9 +235,7 @@ void main() {
 		}
 		MemoryRange<u8>? feat2 = dev.getFeatureReport(5);
 		Console.print(feat2 != null && Hex.encode(feat2, true) == "CAFE");
-		MemoryRange<u8> frame = HIDDevice.encodeReportFrame(1, HIDReportKind.Input, Hex.decode("AABBCC"));
-		HIDReportHeader hdr = frame.read<HIDReportHeader>(0);
-		Console.print(hdr.reportId == 1 && hdr.reportType == 1 && hdr.payloadLength == 3 && frame.length == 7);
+		Console.print(dev.parsedDescriptor().fields.length == 3);
 	} finally {
 		dev.close();
 	}
@@ -300,12 +298,12 @@ void main() {
 	Console.print(iface0.endpoints[0].direction == USBDirection.In && iface0.endpoints[0].transferType == USBTransferType.Interrupt);
 	Console.print(iface0.endpoints[1].direction == USBDirection.Out && iface0.endpoints[1].transferType == USBTransferType.Bulk && iface0.endpoints[1].maxPacketSize == 512);
 
-	// USBDevice over VirtualUSBTransport: configurationCount/copyConfigurations, null on empty IN, babble error
+	// USBDevice over VirtualUSBTransport: its configurations, null on empty IN, babble error
 	Vector<USBConfigurationInfo> cfgs = [tree];
 	VirtualUSBTransport usbTr = VirtualUSBTransport();
 	USBDevice udev = USBDevice(devInfo, cfgs, usbTr);
 	try {
-		Console.print(!udev.isClosed && udev.configuration == 1 && udev.configurationCount == 1 && udev.copyConfigurations().length == 1);
+		Console.print(!udev.isClosed && udev.configuration == 1 && udev.configurations.length == 1 && udev.configurations[0].maxPowerMa == 500);
 		bool badCfg = false;
 		try { udev.setConfiguration(99); } catch (InvalidArgumentError e) { badCfg = true; }
 		udev.setConfiguration(0);
@@ -319,7 +317,7 @@ void main() {
 		bool babbleCaught = false;
 		try { udev.bulkTransferIn(0x81, 4); } catch (StateError e) { babbleCaught = true; }
 		MemoryRange<u8>? fullPkt = udev.bulkTransferIn(0x81, 16);
-		Console.print(badEnqueueOut && babbleCaught && fullPkt != null && string.fromBytes(fullPkt) == "TOOLONG" && udev.bulkTransferOut(0x02, "OK".toBytes()) == 2 && udev.writtenTransferCount == 1 && usbTr.sentOutCount == 1);
+		Console.print(badEnqueueOut && babbleCaught && fullPkt != null && string.fromBytes(fullPkt) == "TOOLONG" && udev.bulkTransferOut(0x02, "OK".toBytes()) == 2 && usbTr.sentOutCount == 1 && string.fromBytes(usbTr.sentOutAt(0)) == "OK");
 	} finally {
 		udev.close();
 	}
@@ -344,11 +342,7 @@ void main() {
 	BluetoothUUID hidUUID = BluetoothUUID.parse("1812");
 	BluetoothUUID hidUUID2 = BluetoothUUID.fromService(GATTService.HIDService);
 	BluetoothUUID midiUUID = BluetoothUUID.fromService(GATTService.MIDIOverBLE);
-	HIDReportHeader tryHdr = HIDReportHeader(1, 2, 16);
-	ByteWriter tryBuf = ByteWriter();
-	tryBuf.write(tryHdr);
-	HIDReportHeader? tryDec = tryBuf.toMemoryRange().tryRead<HIDReportHeader>(0);
-	Console.print(hidUUID == hidUUID2 && hidUUID.hashCode() == hidUUID2.hashCode() && hidUUID.shortId == 0x1812 && hidUUID.knownServiceName == "Human Interface Device" && midiUUID.shortId == 0 && midiUUID.knownServiceName == "MIDI over BLE" && tryDec != null && tryDec == tryHdr);
+	Console.print(hidUUID == hidUUID2 && hidUUID.hashCode() == hidUUID2.hashCode() && hidUUID.shortId == 0x1812 && hidUUID.knownServiceName == "Human Interface Device" && midiUUID.shortId == 0 && midiUUID.knownServiceName == "MIDI over BLE");
 
 	// BLE AD TLV decode, full PDU decode, and negative length rejection
 	Vector<BLEAdStructure> ads = [

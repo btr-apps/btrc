@@ -22,7 +22,6 @@ enum BindingStage { First, Pixel }
 struct GPUBufferFacts {
 	i64 byteLength;
 	u32 usage;
-	GPUResourceState state = GPUResourceState.Undefined;
 }
 
 struct GPUTextureFacts {
@@ -35,7 +34,6 @@ struct GPUTextureFacts {
 	u32 usage;
 	GPUTextureDimension dimension;
 	GPUFormat format;
-	GPUResourceState state = GPUResourceState.Undefined;
 	/// Whether a swapchain shows it. Such a texture can only be used between acquiring and presenting its frame.
 	bool presentable = false;
 	bool acquired = false;
@@ -288,16 +286,6 @@ public class GPUResourceTable {
 	@noThrow void removeComputePipeline(Handle<GPUComputePipeline> id) {
 		dropAt(self.computePipelines, self.computeIds.slotOf(id));
 		self.computeIds.release(id);
-	}
-
-	GPUResourceState? bufferState(Handle<GPUBuffer> id) {
-		i64 slot = self.bufferIds.slotOf(id);
-		return slot < 0 ? null : self.buffers[slot].state;
-	}
-
-	GPUResourceState? textureState(Handle<GPUTexture> id) {
-		i64 slot = self.textureIds.slotOf(id);
-		return slot < 0 ? null : self.textures[slot].state;
 	}
 
 	/// Notes what the device can do with the format of the new texture `id`.

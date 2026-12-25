@@ -74,7 +74,7 @@ class LibraryPackages(unittest.TestCase):
     def test_core_native_intrinsics_and_e0123_gate(self):
         # Inside a @native package (a copy of Core), all Core .btrd intrinsics compile, run, and work in defaulted fns.
         nat = self.tmp / "NatCore"
-        shutil.copytree(CORE, nat)
+        shutil.copytree(CORE, nat, ignore=shutil.ignore_patterns("build"))
         _write(nat, "Main.btrc", """import Library.Core.Memory.Memory;
 enum Color : u8 { Red = 1, Blue = 2 }
 interface IKey { u64 keyHash(); }

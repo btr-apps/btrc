@@ -47,8 +47,6 @@ public struct HIDReportField {
 	public u32 reportCount;
 	/// A set of `HIDMainFlag`s.
 	public u32 flags;
-	/// How many collections are open around the field.
-	public i32 collectionDepth;
 
 	/// Whether `HIDMainFlag.Constant` is set (padding field rather than mutable data).
 	@inline @realtime public bool isConstant { get => (self.flags & u32(HIDMainFlag.Constant)) != 0; }
@@ -67,8 +65,6 @@ public struct HIDReportField {
 public struct HIDParsedDescriptor {
 	public Vector<HIDReportItem> items;
 	public Vector<HIDReportField> fields;
-	/// The most collections that are open at once.
-	public i32 maxCollectionDepth;
 
 	/// Sum of bits across all fields of `kind` with overflow protection.
 	public u64 totalBitsForKind(HIDReportKind kind) {
@@ -239,7 +235,6 @@ public class HIDReportDescriptorParser {
 		u32? usageMin = null;
 		u32? usageMax = null;
 		i32 depth = 0;
-		i32 peakDepth = 0;
 
 		for item in items {
 			if (item.isLongItem) {
@@ -276,20 +271,17 @@ public class HIDReportDescriptorParser {
 								if (depth > maxDepth) {
 									throw FormatError("HID collection nesting depth exceeded");
 								}
-								if (depth > peakDepth) {
-									peakDepth = depth;
-								}
 							case HIDMainTag.EndCollection:
 								if (depth == 0) {
 									throw FormatError("unmatched HID EndCollection");
 								}
 								depth -= 1;
 							case HIDMainTag.Input:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Input, item, global, usages, usageMin, usageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Input, item, global, usages, usageMin, usageMax));
 							case HIDMainTag.Output:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Output, item, global, usages, usageMin, usageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Output, item, global, usages, usageMin, usageMax));
 							case HIDMainTag.Feature:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Feature, item, global, usages, usageMin, usageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Feature, item, global, usages, usageMin, usageMax));
 						}
 						usages.clear();
 						usageMin = null;
@@ -304,10 +296,10 @@ public class HIDReportDescriptorParser {
 		if (!globalStack.isEmpty) {
 			throw FormatError("unclosed HID Push on global stack");
 		}
-		return HIDParsedDescriptor(items, fields, peakDepth);
+		return HIDParsedDescriptor(items, fields);
 	}
 
-	private static HIDReportField buildField(HIDReportKind kind, HIDReportItem item, HIDGlobalState global, Vector<u32> usages, u32? usageMin, u32? usageMax, i32 depth) {
+	private static HIDReportField buildField(HIDReportKind kind, HIDReportItem item, HIDGlobalState global, Vector<u32> usages, u32? usageMin, u32? usageMax) {
 		if ((usageMin == null) != (usageMax == null)) {
 			throw FormatError("HID UsageMinimum and UsageMaximum must be paired");
 		}
@@ -323,7 +315,7 @@ public class HIDReportDescriptorParser {
 			uMin = usages[0];
 			uMax = usages[usages.length - 1];
 		}
-		return HIDReportField(kind, global.reportId, global.usagePage, uMin, uMax, global.logicalMin, global.logicalMax, global.reportSize, global.reportCount, item.unsignedValue, depth);
+		return HIDReportField(kind, global.reportId, global.usagePage, uMin, uMax, global.logicalMin, global.logicalMax, global.reportSize, global.reportCount, item.unsignedValue);
 	}
 }
 
@@ -396,15 +388,6 @@ public class HIDDevice {
 	/// Whether this device handle has been closed.
 	@realtime public bool isClosed { get; private set; } = false;
 
-	/// Total count of output reports written through this session.
-	@realtime public i64 writtenReportCount { get; private set; } = 0;
-
-	/// Returns a copy of the device's raw HID report descriptor bytes.
-	public MemoryRange<u8> descriptorBytes() {
-		self.requireOpen();
-		return self.transport.readDescriptor();
-	}
-
 	/// Parses the device's HID report descriptor into items and fields.
 	public HIDParsedDescriptor parsedDescriptor() {
 		self.requireOpen();
@@ -423,9 +406,7 @@ public class HIDDevice {
 		if (report.isEmpty) {
 			throw InvalidArgumentError("HID output report must not be empty");
 		}
-		i64 n = self.transport.writeReport(report);
-		self.writtenReportCount += 1;
-		return n;
+		return self.transport.writeReport(report);
 	}
 
 	/// Stores a feature report keyed by `reportId`.
@@ -438,17 +419,6 @@ public class HIDDevice {
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		self.requireOpen();
 		return self.transport.getFeatureReport(reportId);
-	}
-
-	/// Encodes a `HIDReportHeader` + `payload` frame.
-	public static MemoryRange<u8> encodeReportFrame(u8 reportId, HIDReportKind kind, const MemoryRange<u8> payload) {
-		if (payload.length > 65535) {
-			throw InvalidArgumentError("HID report payload exceeds u16 maximum");
-		}
-		ByteWriter buf = ByteWriter(Bytes.sizeOf<HIDReportHeader>() + payload.length);
-		buf.write(HIDReportHeader(reportId, u8(kind), u16(payload.length)));
-		buf.writeBytes(payload);
-		return buf.toMemoryRange();
 	}
 
 	/// Closes the device handle and tears down its underlying transport.

@@ -83,8 +83,6 @@ public struct ShaderSpecConstant {
 		return ShaderSpecConstant(id, ShaderSpecKind.Float32, Math.f32ToBits(value), name);
 	}
 
-	@inline @realtime public bool asBool { get => self.bits != 0; }
-	@inline @realtime public i32 asI32 { get => i32(self.bits); }
 	@inline @realtime public f32 asF32 { get => Math.f32FromBits(self.bits); }
 }
 

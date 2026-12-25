@@ -53,7 +53,7 @@ class PlanBus {
 
 	/// The gain of the fader alone, without mute and solo.
 	@dsp f32 faderGain() {
-		return sanitizeSample(f32(f64(dbToLinear(self.controls.gainDb)) * f64(self.controls.duckMultiplier)));
+		return sanitizeSample(f32(f64(dbToLinear(self.controls.gainDb)) * self.controls.duckedBy));
 	}
 
 	/// Whether a solo lets this bus's sum through.

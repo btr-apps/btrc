@@ -190,29 +190,6 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 		return y;
 	}
 
-	/// Processes `frames` 4-channel interleaved frames (`4 * frames` floats) in-place with `f32x4` SIMD (`@dsp`).
-	@mut @dsp public void processInterleaved4(MemoryRange<f32> samples, i64 frames) {
-		if (frames <= 0) {
-			return;
-		}
-		i64 maxFrames = samples.length / 4;
-		i64 n = frames < maxFrames ? frames : maxFrames;
-		for (i64 f = 0; f < n; f += 1) {
-			i64 i0 = f * 4;
-			i64 i1 = i0 + 1;
-			i64 i2 = i0 + 2;
-			i64 i3 = i0 + 3;
-			if (i0 >= 0 && i0 < samples.length && i1 >= 0 && i1 < samples.length && i2 >= 0 && i2 < samples.length && i3 >= 0 && i3 < samples.length) {
-				f32x4 inVec = f32x4(samples[i0], samples[i1], samples[i2], samples[i3]);
-				f32x4 outVec = self.processSIMD4(inVec);
-				samples[i0] = outVec.x;
-				samples[i1] = outVec.y;
-				samples[i2] = outVec.z;
-				samples[i3] = outVec.w;
-			}
-		}
-	}
-
 	/// Exact linear magnitude response `|H(e^{j*2*pi*freqHz/sampleRate})|` (`@dsp`).
 	@dsp public f64 magnitudeAt(f64 freqHz, f64 sampleRate) {
 		if (!Math.isFinite(freqHz) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {

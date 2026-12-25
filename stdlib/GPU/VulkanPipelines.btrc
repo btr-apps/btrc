@@ -70,16 +70,7 @@ VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
 	for (i64 i = 0; i < n; i += 1) {
 		ShaderSpecConstant sc = specs[i];
 		entries[i] = VkSpecializationMapEntry(constantID = sc.id, offset = u32(i * 4), size = 4);
-		switch (sc.kind) {
-			case ShaderSpecKind.Bool:
-				Bytes.writeU32LE(data, i * 4, sc.asBool ? 1 : 0);
-			case ShaderSpecKind.Int32:
-				Bytes.writeI32LE(data, i * 4, sc.asI32);
-			case ShaderSpecKind.Uint32:
-				Bytes.writeU32LE(data, i * 4, sc.bits);
-			case ShaderSpecKind.Float32:
-				Bytes.writeF32LE(data, i * 4, sc.asF32);
-		}
+		Bytes.writeU32LE(data, i * 4, sc.bits);
 	}
 	VkSpecializationInfo info = VkSpecializationInfo();
 	info.pMapEntries = entries;

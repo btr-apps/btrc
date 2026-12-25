@@ -10,11 +10,6 @@ public enum CFAPattern : u8 { RGGB = 0, BGGR = 1, GRBG = 2, GBRG = 3, XTrans6x6 
 const i64 XTRANS_GREEN = 0b100100 << 30 | 0b011011 << 24 | 0b011011 << 18 | 0b100100 << 12 | 0b011011 << 6 | 0b011011;
 const i64 XTRANS_RED = 0b001010 << 30 | 0b100000 << 24 | 0b000100 << 18 | 0b010001 << 12 | 0b000100 << 6 | 0b100000;
 
-/// How many photosites the pattern repeats after, in both directions: 2 for Bayer and 6 for X-Trans.
-@inline @realtime public i64 cfaTileWidth(CFAPattern cfa) {
-	return cfa == CFAPattern.XTrans6x6 ? 6 : 2;
-}
-
 /// Returns the sensor `CFAChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.
 @realtime public CFAChannel cfaChannelAt(CFAPattern cfa, i64 x, i64 y) {
 	switch (cfa) {

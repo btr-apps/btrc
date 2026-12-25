@@ -169,10 +169,6 @@ class MetalEncoder {
 					MTLBlitCommandEncoder_generateMipmapsForTexture(self.batch.blitEncoder(), entry.live());
 				}
 				self.counts.copies += 1;
-			case GPUCommand.TextureBarrier(_, _, _):
-				self.counts.barriers += 1;
-			case GPUCommand.BufferBarrier(_, _, _):
-				self.counts.barriers += 1;
 		}
 	}
 

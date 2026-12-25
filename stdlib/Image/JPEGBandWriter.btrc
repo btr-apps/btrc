@@ -1,0 +1,147 @@
+//! JPEGBandWriter: collects the rows of pixels of one row of MCUs (minimum coded units) of a baseline JPEG, and writes its blocks.
+
+import Library.Core.Bytes.BitStream;
+import Library.Image.{JPEGBlockWriter, JPEGMarkers};
+
+const f32 JPEG_LEVEL_SHIFT = 128.0;
+
+/// Takes rows of pixels one at a time. The samples are `f32` numbers around 0, in a plane for each component that has whole
+/// MCUs: beyond the image, its last row and column go on.
+class JPEGBandWriter {
+	private i64 width;
+	private bool isGray;
+	private bool isSubsampled;
+	/// How many rows and columns of pixels an MCU has.
+	private i64 mcuDim;
+	/// How many samples a row of a plane has.
+	private i64 stride;
+	private i64 rows = 0;
+	private MemoryRange<f32> light;
+	private MemoryRange<f32> blue;
+	private MemoryRange<f32> red;
+	/// The averages of 2 x 2 color samples, if the image is subsampled.
+	private MemoryRange<f32> smallBlue;
+	private MemoryRange<f32> smallRed;
+	private Vector<JPEGBlockWriter> components;
+
+	JPEGBandWriter(i64 width, bool isGray, bool isSubsampled, Vector<JPEGBlockWriter> components) {
+		i64 dim = isSubsampled && !isGray ? JPEG_BLOCK_DIM * 2 : JPEG_BLOCK_DIM;
+		i64 stride = (width + dim - 1) / dim * dim;
+		i64 colors = isGray ? 0 : stride * dim;
+		i64 averages = isGray || !isSubsampled ? 0 : stride / 2 * JPEG_BLOCK_DIM;
+		self.width = width;
+		self.isGray = isGray;
+		self.isSubsampled = isSubsampled && !isGray;
+		self.mcuDim = dim;
+		self.stride = stride;
+		self.light = MemoryRange.allocate<f32>(stride * dim);
+		self.blue = MemoryRange.allocate<f32>(colors);
+		self.red = MemoryRange.allocate<f32>(colors);
+		self.smallBlue = MemoryRange.allocate<f32>(averages);
+		self.smallRed = MemoryRange.allocate<f32>(averages);
+		self.components = components;
+	}
+
+	/// Takes the next row, whose pixels begin at `at` in `pixels`: a byte for each if the image is gray, or else `RGBA8`. Returns
+	/// whether the MCUs are complete.
+	bool add(const MemoryRange<u8> pixels, i64 at) {
+		i64 start = self.rows * self.stride;
+		if (self.isGray) {
+			JPEGBandWriter.shiftGray(pixels.subrange(at, self.width), self.light.subrange(start, self.stride));
+		} else {
+			JPEGBandWriter.splitColors(pixels.subrange(at, self.width * 4), self.light.subrange(start, self.stride), self.blue.subrange(start, self.stride), self.red.subrange(start, self.stride));
+		}
+		self.rows += 1;
+		return self.rows == self.mcuDim;
+	}
+
+	private static void shiftGray(const MemoryRange<u8> pixels, MemoryRange<f32> light) {
+		i64 width = pixels.length;
+		if (width < 1 || width > light.length) {
+			throw IndexError(width - 1, light.length);
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			light[x] = f32(pixels[x]) - JPEG_LEVEL_SHIFT;
+		}
+		light.sliceFrom(width).fill(light[width - 1]);
+	}
+
+	/// Turns RGB into the YCbCr of JFIF, which is that of BT.601 with the full range.
+	private static void splitColors(const MemoryRange<u8> pixels, MemoryRange<f32> light, MemoryRange<f32> blue, MemoryRange<f32> red) {
+		i64 width = pixels.length / 4;
+		if (width < 1 || width > JPEG_MAX_SIDE || width > light.length || width > blue.length || width > red.length) {
+			throw IndexError(width - 1, light.length);
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			f32 r = f32(pixels[x * 4]);
+			f32 g = f32(pixels[x * 4 + 1]);
+			f32 b = f32(pixels[x * 4 + 2]);
+			light[x] = r * 0.299 + g * 0.587 + b * 0.114 - JPEG_LEVEL_SHIFT;
+			blue[x] = b * 0.5 - r * 0.168736 - g * 0.331264;
+			red[x] = r * 0.5 - g * 0.418688 - b * 0.081312;
+		}
+		light.sliceFrom(width).fill(light[width - 1]);
+		blue.sliceFrom(width).fill(blue[width - 1]);
+		red.sliceFrom(width).fill(red[width - 1]);
+	}
+
+	/// Writes the collected rows as a row of MCUs, and begins the next one.
+	void write(BitWriter bits) {
+		if (self.rows == 0) {
+			return;
+		}
+		for (i64 y = self.rows; y < self.mcuDim; y += 1) {
+			self.repeatRow(self.light, y);
+			if (!self.isGray) {
+				self.repeatRow(self.blue, y);
+				self.repeatRow(self.red, y);
+			}
+		}
+		self.rows = 0;
+		if (self.isSubsampled) {
+			self.writeSubsampled(bits);
+			return;
+		}
+		JPEGBlockWriter lights = self.components[0];
+		for (i64 x = 0; x < self.stride; x += JPEG_BLOCK_DIM) {
+			lights.write(bits, self.light, x, self.stride);
+			if (!self.isGray) {
+				self.components[1].write(bits, self.blue, x, self.stride);
+				self.components[2].write(bits, self.red, x, self.stride);
+			}
+		}
+	}
+
+	private void repeatRow(MemoryRange<f32> plane, i64 row) {
+		plane.copyRange(row * self.stride, plane, (row - 1) * self.stride, self.stride);
+	}
+
+	/// Writes four blocks of luminance and the averages of the colors for each MCU.
+	private void writeSubsampled(BitWriter bits) {
+		i64 half = self.stride / 2;
+		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
+			i64 from = y * 2 * self.stride;
+			JPEGBandWriter.average(self.blue.subrange(from, self.stride * 2), self.smallBlue.subrange(y * half, half));
+			JPEGBandWriter.average(self.red.subrange(from, self.stride * 2), self.smallRed.subrange(y * half, half));
+		}
+		i64 below = self.stride * JPEG_BLOCK_DIM;
+		for (i64 x = 0; x < self.stride; x += JPEG_BLOCK_DIM * 2) {
+			for at in [x, x + JPEG_BLOCK_DIM, below + x, below + x + JPEG_BLOCK_DIM] {
+				self.components[0].write(bits, self.light, at, self.stride);
+			}
+			self.components[1].write(bits, self.smallBlue, x / 2, half);
+			self.components[2].write(bits, self.smallRed, x / 2, half);
+		}
+	}
+
+	/// Averages each 2 x 2 samples of the two rows in `rows`.
+	private static void average(const MemoryRange<f32> rows, MemoryRange<f32> out) {
+		i64 count = out.length;
+		if (count > JPEG_MAX_SIDE || rows.length < count * 4) {
+			throw IndexError(count * 4 - 1, rows.length);
+		}
+		for (i64 x = 0; x < count; x += 1) {
+			out[x] = (rows[x * 2] + rows[x * 2 + 1] + rows[count * 2 + x * 2] + rows[count * 2 + x * 2 + 1]) * 0.25;
+		}
+	}
+}

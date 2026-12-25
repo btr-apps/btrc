@@ -167,9 +167,9 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
     if function is None or core.feature.parameters[called[1]].annotation("without") or any(
             function.get(each) for each in ("abstract", "overrides", "constructor", "names")):
         return
-    chosen = function.get("virtual") and not function.get("exclusive")
-    if chosen and writer.reached is None:  # a method can be edited in a program that runs
+    if writer.reached is None:  # any function can be edited in a program that runs
         return
+    chosen = function.get("virtual") and not function.get("exclusive")
     for number, given in enumerate(core.values[called[1]]):
         source = releases.source(writer.types, given)
         if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
@@ -191,8 +191,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
 
     def filled(template: Template) -> str:
         # What follows the body is on the line of the function value again.
-        given = {"env": [env], "params": param_texts, "body": body_lines, **extra}
-        given["line"] = [writer.on_line(core, "\n")[:-1]]
+        given = {"env": [env], "params": param_texts, "body": body_lines, **extra,
+                 "line": [writer.on_line(core, "\n")[:-1]]}
         return template.fill(lambda slot: slot.joined([text for text in given[slot.name] if text])
                              if slot.name in given else writer.slot(core, slot)[0])
 

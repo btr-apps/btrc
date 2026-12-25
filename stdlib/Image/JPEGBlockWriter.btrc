@@ -1,26 +1,23 @@
 //! JPEGBlockWriter: writes the blocks of one component of a baseline JPEG.
 
-import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.{BitStream, Bits};
 import Library.Image.{JPEGCosines, JPEGMarkers, JPEGTables};
-
-const i32 JPEG_BASELINE_DC_MIN = -1024;
-const i32 JPEG_BASELINE_DC_MAX = 1023;
-const i32 JPEG_BASELINE_AC_MIN = -1023;
-const i32 JPEG_BASELINE_AC_MAX = 1023;
-const i32 JPEG_BASELINE_DC_DIFF_MIN = -2047;
-const i32 JPEG_BASELINE_DC_DIFF_MAX = 2047;
 
 /// Transforms, quantizes and writes blocks with the standard tables for luminance or for color differences.
 class JPEGBlockWriter {
-	JPEGCosineKernel dct = JPEGCosineKernel();
 	/// The quantization table in natural order.
 	MemoryRange<i32> quant;
-	JPEGHuffEncTable dcTable;
-	JPEGHuffEncTable acTable;
+	/// What the results of `JPEGForward` are multiplied by, in its order.
+	private MemoryRange<f32> factors = MemoryRange.allocate<f32>(JPEG_BLOCK_SIZE);
+	/// Where `JPEGForward` leaves each coefficient, in the order of the file.
+	private MemoryRange<u8> places = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
+	private JPEGHuffEncTable dcTable;
+	private JPEGHuffEncTable acTable;
 	/// The first coefficient of the last block, which the next one is written relative to.
-	i32 lastDC = 0;
-	MemoryRange<f64> work = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
-	MemoryRange<f64> frequencies = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+	private i32 lastDC = 0;
+	private MemoryRange<f32> block = MemoryRange.allocate<f32>(JPEG_BLOCK_SIZE);
+	private MemoryRange<f32> turned = MemoryRange.allocate<f32>(JPEG_BLOCK_SIZE);
+	private MemoryRange<i32> numbers = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 
 	JPEGBlockWriter(bool isLuma, i64 quality) {
 		var (dcBits, dcVals) = jpegStdHuffSpec(isLuma, false);
@@ -28,47 +25,80 @@ class JPEGBlockWriter {
 		self.quant = jpegScaleStdQuantTable(isLuma, quality);
 		self.dcTable = JPEGHuffEncTable(dcBits, dcVals);
 		self.acTable = JPEGHuffEncTable(acBits, acVals);
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			i64 natural = i64(JPEG_ZIGZAG[i]);
+			i64 down = natural / JPEG_BLOCK_DIM;
+			i64 across = natural % JPEG_BLOCK_DIM;
+			i64 place = across * JPEG_BLOCK_DIM + down;
+			self.places[i] = u8(place);
+			self.factors[place] = f32(1.0 / (f64(self.quant[natural]) * JPEGForward.scale(down, across)));
+		}
 	}
 
-	/// Writes the block of samples `block`, which are around 0.
-	void write(BitWriter bits, const MemoryRange<f64> block) {
-		self.dct.forward(block, self.work, self.frequencies);
-		// The quantized coefficients in zigzag order.
-		i32[64] quantized = [0; 64];
-		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
-			i64 place = i64(JPEG_ZIGZAG[i]);
-			i64 rounded = i64(Math.round(self.frequencies[place] / f64(self.quant[place])));
-			i32 least = i == 0 ? JPEG_BASELINE_DC_MIN : JPEG_BASELINE_AC_MIN;
-			i32 most = i == 0 ? JPEG_BASELINE_DC_MAX : JPEG_BASELINE_AC_MAX;
-			quantized[i] = i32(Math.clamp(rounded, i64(least), i64(most)));
-		}
-		i32 difference = Math.clamp(quantized[0] - self.lastDC, JPEG_BASELINE_DC_DIFF_MIN, JPEG_BASELINE_DC_DIFF_MAX);
-		self.lastDC = quantized[0];
-		JPEGBlockWriter.writeNumber(bits, self.dcTable, 0, difference);
+	/// Writes the block of samples that begins at `at` in `plane`, whose rows are `stride` apart. They are from -128 to 128.
+	void write(BitWriter bits, const MemoryRange<f32> plane, i64 at, i64 stride) {
+		self.take(plane, at, stride);
+		JPEGForward.transform(self.block, self.turned);
+		self.quantize();
+		self.writeNumbers(bits);
+	}
 
-		i32 run = 0;
-		for (i64 k = 1; k < JPEG_BLOCK_SIZE; k += 1) {
-			i32 number = quantized[k];
-			if (number == 0) {
-				run += 1;
-				continue;
-			}
-			while (run >= i32(JPEG_ZRL_RUN)) {
-				self.acTable.write(bits, i64(JPEG_AC_ZRL));
-				run -= i32(JPEG_ZRL_RUN);
-			}
-			JPEGBlockWriter.writeNumber(bits, self.acTable, run, number);
-			run = 0;
+	private void take(const MemoryRange<f32> plane, i64 at, i64 stride) {
+		MemoryRange<f32> block = self.block;
+		if (at < 0 || stride < 0 || stride > JPEG_MAX_SIDE * 2 || at > plane.length - (stride * 7 + JPEG_BLOCK_DIM) || block.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(at, plane.length);
 		}
-		if (run > 0) {
+		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
+			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
+				block[y * JPEG_BLOCK_DIM + x] = plane[at + y * stride + x];
+			}
+		}
+	}
+
+	/// Divides the coefficients by the quantization table and rounds them. No limit is needed: the first one is from -1024 to
+	/// 1016 with samples of 8 bits, and the others are from -1020 to 1020.
+	private void quantize() {
+		const MemoryRange<f32> turned = self.turned;
+		const MemoryRange<f32> factors = self.factors;
+		MemoryRange<i32> numbers = self.numbers;
+		if (turned.length < JPEG_BLOCK_SIZE || factors.length < JPEG_BLOCK_SIZE || numbers.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(JPEG_BLOCK_SIZE - 1, numbers.length);
+		}
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			u32 rounded = Math.f32ToBits(turned[i] * factors[i] + JPEG_ROUNDER);
+			numbers[i] = i32(rounded & JPEG_ROUNDED_BITS) - JPEG_ROUNDED_ZERO;
+		}
+	}
+
+	private void writeNumbers(BitWriter bits) {
+		const MemoryRange<i32> numbers = self.numbers;
+		const MemoryRange<u8> places = self.places;
+		if (numbers.length < JPEG_BLOCK_SIZE || places.length < JPEG_BLOCK_SIZE) {
+			throw IndexError(JPEG_BLOCK_SIZE - 1, numbers.length);
+		}
+		i32 first = numbers[0];
+		self.dcTable.writeNumber(bits, 0, first - self.lastDC);
+		self.lastDC = first;
+
+		// A bit for each coefficient after the first that isn't 0.
+		u64 left = 0;
+		for (i64 k = 1; k < JPEG_BLOCK_SIZE; k += 1) {
+			left |= u64(numbers[i64(places[k] & 63)] != 0 ? 1 : 0) << u64(k);
+		}
+		i64 last = 0;
+		while (left != 0) {
+			i64 k = Bits.ctz64(left);
+			left &= left - 1;
+			i64 run = k - last - 1;
+			while (run >= JPEG_ZRL_RUN) {
+				self.acTable.write(bits, i64(JPEG_AC_ZRL));
+				run -= JPEG_ZRL_RUN;
+			}
+			self.acTable.writeNumber(bits, i32(run), numbers[i64(places[k] & 63)]);
+			last = k;
+		}
+		if (last < JPEG_BLOCK_SIZE - 1) {
 			self.acTable.write(bits, i64(JPEG_AC_EOB));
 		}
-	}
-
-	/// Writes the symbol for `run` zeros and the size of `number`, then the number.
-	private static void writeNumber(BitWriter bits, JPEGHuffEncTable table, i32 run, i32 number) {
-		i32 size = jpegCategory(number);
-		table.write(bits, i64((run << 4) | size));
-		bits.writeBitsMSB(u64(number < 0 ? (number + (1 << size) - 1) : number), i64(size));
 	}
 }

@@ -41,7 +41,7 @@ void check(LateBackend late, Stage stage) {
 	Scene scene = Scene();
 	Handle<Entity> good = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	FrameStream stream = FrameStream(60, 3);
+	FrameStream stream = FrameStream(60.0);
 	Handle<Entity> bad = scene.spawn("no such pipeline");
 	scene.setRenderable(bad, Renderable(Handle<GPURenderPipeline>(987654), 6, sortKey = 1));
 	i64 failed = 0;
@@ -78,7 +78,7 @@ void check(Stage stage) {
 	Scene scene = Scene();
 	Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	FrameStream stream = FrameStream(60, 3);
+	FrameStream stream = FrameStream(60.0);
 	i64 refused = 0;
 	for (i64 i = 0; i < 300; i += 1) {
 		scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));

@@ -55,13 +55,6 @@ class Picture {
 	}
 }
 
-/// How many objects one reading of the clock makes.
-i64 clockAllocations() {
-	i64 before = Runtime.allocationCount();
-	Clock.monotonicNanos();
-	return Runtime.allocationCount() - before;
-}
-
 /// What the loops draw with, open for the whole run.
 class Rig {
 	GPUDevice dev;
@@ -155,13 +148,10 @@ class Rig {
 		for (i64 i = 0; i < counters; i += 1) {
 			before.push(counted(i));
 		}
-		// Vulkan reads the clock when it submits, and when it notes that the device finished. Each reading makes objects
-		// until the clock on the system branch, which returns a value, is merged.
-		i64 clock = 2 * clockAllocations();
 		i64 allocated = Runtime.allocationCount();
 		self.record(loop);
 		self.dev.queue.waitFor(self.dev.queue.submit(self.frame));
-		allocated = Runtime.allocationCount() - allocated - clock;
+		allocated = Runtime.allocationCount() - allocated;
 		StringBuilder out = StringBuilder();
 		out.append(f"{loop}\\t{allocated}");
 		for (i64 i = 0; i < counters; i += 1) {
@@ -255,7 +245,7 @@ COUNTERS = ["retain", "release", "sets written", "barriers"]
 BODIES = {
     r"static inline void \*btrc__retain__\(void \*retained__\)": "if (retained__ != NULL) { benchmark_count(0, 1); }",
     r"static inline void btrc__release__\(void \*released\)": "if (released != NULL) { benchmark_count(1, 1); }",
-    r"\w+ \**\w+__counted\((?:int64_t) number\)": "return benchmark_counted(number);",
+    r"\w+ \w+__counted\(int64_t (?P<number>\w+)\)": r"return benchmark_counted(\g<number>);",
 }
 COUNTING_C = """#include <stdint.h>
 static _Thread_local int64_t counts[1024];
@@ -263,6 +253,13 @@ void benchmark_count(int number, int64_t more) { counts[number] += more; }
 int64_t benchmark_counted(int64_t number) { return counts[number]; }
 """
 COUNTING_H = "#include <stdint.h>\nvoid benchmark_count(int number, int64_t more);\nint64_t benchmark_counted(int64_t number);\n"
+
+
+def counting_bodies(text: str) -> str:
+    """Generated C whose functions in `BODIES` also count."""
+    for head, line in BODIES.items():
+        text = re.sub(rf"^{head} \{{\n", rf"\g<0>\t{line}\n", text, flags=re.MULTILINE)
+    return text
 
 
 def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
@@ -297,9 +294,7 @@ def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
     for number, linked in enumerate(sorted((build / "objects").rglob("*.o"))):
         # An object is in objects/<target>/ or, for a module's generic instances, in objects/instances/<target>/.
         *kind, target = linked.parent.relative_to(build / "objects").parts
-        text = build.joinpath(target, *kind, f"{linked.stem}.c").read_text()
-        for head, line in BODIES.items():
-            text = re.sub(rf"^{head} \{{\n", lambda found, line=line: f"{found[0]}\t{line}\n", text, flags=re.MULTILINE)
+        text = counting_bodies(build.joinpath(target, *kind, f"{linked.stem}.c").read_text())
         text = re.sub(r"^[\w *]*\bLibrary__GPU__RawVulkan__raw_(?P<name>vk\w+)\([^;{}]*\) \{\n", vulkan, text, flags=re.MULTILINE)
         changed = folder / f"{number}.c"
         changed.write_text('#include "counting.h"\n' + text)
@@ -363,6 +358,8 @@ def main() -> None:
                 found = counts(tree, Path(directory) / str(number), options)
                 print(f"{tree.name} on {next(iter(found.pop('')[0]))}, {options.calls} calls a frame, counted for each call")
                 for loop, frames in found.items():
+                    if not any(frame["retain"] for frame in frames):
+                        sys.exit("the counting program counted nothing: the generated C has other names than `BODIES`")
                     for name, frame in (("first", frames[0]), ("second", frames[1]), ("third", frames[2])):
                         print(f"  {loop}, {name} frame: " + ", ".join(f"{value:.3g} {what}" for what, value in frame.items() if value >= 0.0005))
             return

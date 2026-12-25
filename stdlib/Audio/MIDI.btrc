@@ -163,11 +163,6 @@ public struct MIDITrack {
 	public const Vector<MIDIEvent> events = [];
 
 	public MIDITrack() {}
-
-	/// Sorts the events by their ticks. Those with the same tick keep their order.
-	public void sortByTick() {
-		self.events.sort();
-	}
 }
 
 /// From where on a tempo holds: its tick, its microseconds in a quarter note, and the seconds that passed until then.
@@ -175,9 +170,57 @@ public struct TempoEntry {
 	public const i64 tick;
 	public const i64 microsPerQuarter;
 	public const f64 secondsAtTick;
+}
 
-	@inline @dsp public bool operator <(TempoEntry other) {
-		return self.tick < other.tick;
+/// The tempos of a MIDI file, which say when each tick is.
+public struct MIDITempoMap {
+	/// By their ticks, and no tick twice. The first one is at tick 0.
+	public const MemoryRange<TempoEntry> entries;
+	const f64 ticksPerQuarter;
+
+	/// The seconds from the start of the file to `tick`, and 0 for a tick before it.
+	@realtime public f64 secondsAt(i64 tick) {
+		if (tick <= 0) {
+			return 0.0;
+		}
+		TempoEntry from = self.entryAt(f64(tick), false);
+		return from.secondsAtTick + (f64(tick - from.tick) / self.ticksPerQuarter) * (f64(from.microsPerQuarter) / 1000000.0);
+	}
+
+	/// The tick nearest to `seconds` after the start of the file, and 0 for a time before it and for what is no number.
+	@realtime public i64 tickAt(f64 seconds) {
+		if (!Math.isFinite(seconds) || seconds <= 0.0) {
+			return 0;
+		}
+		TempoEntry from = self.entryAt(seconds, true);
+		f64 after = (seconds - from.secondsAtTick) * 1000000.0 * self.ticksPerQuarter / f64(from.microsPerQuarter);
+		if (after >= MAX_SAFE_TICK_F64 - f64(from.tick)) {
+			return I64_MAX;
+		}
+		return from.tick + i64(Math.round(after));
+	}
+
+	/// The last tempo that starts at or before a place, which is a tick or, with `inSeconds`, a time.
+	@realtime private TempoEntry entryAt(f64 place, bool inSeconds) {
+		const MemoryRange<TempoEntry> all = self.entries;
+		TempoEntry found = TempoEntry(0, DEFAULT_TEMPO_MICROS, 0.0);
+		i64 low = 0;
+		i64 left = all.length;
+		while (left > 0) {
+			i64 middle = low + (left >> 1);
+			if (middle < 0 || middle >= all.length) {
+				break;
+			}
+			TempoEntry entry = all[middle];
+			if ((inSeconds ? entry.secondsAtTick : f64(entry.tick)) <= place) {
+				found = entry;
+				low = middle + 1;
+				left -= (left >> 1) + 1;
+			} else {
+				left = left >> 1;
+			}
+		}
+		return found;
 	}
 }
 
@@ -346,8 +389,9 @@ public struct MIDIFile {
 		return track;
 	}
 
-	/// Builds a sorted tempo map across all tracks (defaulting to 120 BPM at tick 0).
-	public Vector<TempoEntry> buildTempoMap() {
+	/// The tempos of all tracks, and 120 beats a minute until the first one. This looks at every event, so an app that asks when
+	/// each note plays makes the map once.
+	public MIDITempoMap tempoMap() {
 		Vector<MIDIEvent> tempoEvents = [];
 		for trk in self.tracks {
 			for ev in trk.events {
@@ -357,77 +401,19 @@ public struct MIDIFile {
 			}
 		}
 		tempoEvents.sort();
-		i64 curTick = 0;
-		i64 curMpq = DEFAULT_TEMPO_MICROS;
-		f64 curSec = 0.0;
-		f64 ppq = f64(self.division);
-		Vector<TempoEntry> map = [TempoEntry(0, curMpq, 0.0)];
-		for ev in tempoEvents {
-			if (ev.tick > curTick) {
-				curSec += (f64(ev.tick - curTick) / ppq) * (f64(curMpq) / 1000000.0);
-				curTick = ev.tick;
-			}
-			curMpq = ev.tempoMicros;
+		TempoEntry now = TempoEntry(0, DEFAULT_TEMPO_MICROS, 0.0);
+		Vector<TempoEntry> entries = [now];
+		for event in tempoEvents {
+			i64 tick = Math.max(event.tick, now.tick);
+			f64 seconds = now.secondsAtTick + (f64(tick - now.tick) / f64(self.division)) * (f64(now.microsPerQuarter) / 1000000.0);
 			// The last of several tempos at one tick counts.
-			if (map[map.length - 1].tick == curTick) {
-				map.pop();
+			if (tick == now.tick) {
+				entries.pop();
 			}
-			map.push(TempoEntry(curTick, curMpq, curSec));
+			now = TempoEntry(tick, event.tempoMicros, seconds);
+			entries.push(now);
 		}
-		return map;
-	}
-
-	/// Converts an absolute MIDI `tick` into wall-clock seconds using the file's tempo map.
-	public f64 tickToSeconds(i64 tick) {
-		if (tick <= 0) {
-			return 0.0;
-		}
-		Vector<TempoEntry> map = self.buildTempoMap();
-		TempoEntry seg = map[0];
-		for cand in map {
-			if (cand.tick <= tick) {
-				seg = cand;
-			} else {
-				break;
-			}
-		}
-		return seg.secondsAtTick + (f64(tick - seg.tick) / f64(self.division)) * (f64(seg.microsPerQuarter) / 1000000.0);
-	}
-
-	/// Converts wall-clock `seconds` into the nearest MIDI tick using the file's tempo map.
-	public i64 secondsToTick(f64 seconds) {
-		if (!Math.isFinite(seconds) || seconds <= 0.0) {
-			return 0;
-		}
-		Vector<TempoEntry> map = self.buildTempoMap();
-		TempoEntry seg = map[0];
-		for cand in map {
-			if (cand.secondsAtTick <= seconds) {
-				seg = cand;
-			} else {
-				break;
-			}
-		}
-		i64 mpq = seg.microsPerQuarter > 0 ? seg.microsPerQuarter : DEFAULT_TEMPO_MICROS;
-		f64 remSec = seconds - seg.secondsAtTick;
-		if (!Math.isFinite(remSec) || remSec <= 0.0) {
-			return seg.tick;
-		}
-		f64 ticks = remSec * 1000000.0 * f64(self.division) / f64(mpq);
-		if (!Math.isFinite(ticks) || ticks <= 0.0) {
-			return seg.tick;
-		}
-		if (ticks >= MAX_SAFE_TICK_F64) {
-			return I64_MAX;
-		}
-		i64 deltaTicks = i64(Math.round(ticks));
-		if (deltaTicks < 0) {
-			return seg.tick;
-		}
-		if (deltaTicks > I64_MAX - seg.tick) {
-			return I64_MAX;
-		}
-		return seg.tick + deltaTicks;
+		return MIDITempoMap(entries.memoryRange(), f64(self.division));
 	}
 }
 

@@ -66,8 +66,9 @@ public struct ColorAttachmentDesc {
 	public const Handle<GPUTexture> textureId;
 	public const GPULoadOp loadOp = GPULoadOp.Clear;
 	public const GPUStoreOp storeOp = GPUStoreOp.Store;
-	/// Red, green, blue and alpha.
-	public const f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0);
+	/// Red, green, blue and alpha. For an integer format they are whole numbers, and each is stored exactly. With several
+	/// samples, they have to be numbers that an `f32` holds.
+	public const f64x4 clearColor = f64x4(0.0, 0.0, 0.0, 1.0);
 	public const i32 mipLevel = 0;
 	public const i32 arrayLayer = 0;
 	public const Handle<GPUTexture> resolveTargetId = Handle<GPUTexture>();

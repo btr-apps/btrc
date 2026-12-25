@@ -222,9 +222,8 @@ public interface IUSBTransport {
 public class USBDevice {
 	/// Static device identification summary.
 	public const USBDeviceInfo info;
-	Vector<USBConfigurationInfo> configs;
-	IUSBTransport transport;
-	Set<u8> claimedInterfaces;
+	private const Vector<USBConfigurationInfo> configs;
+	private const IUSBTransport transport;
 
 	/// A session with the device behind `transport`, which it closes.
 	public USBDevice(USBDeviceInfo info, Vector<USBConfigurationInfo> configurations, IUSBTransport transport) {
@@ -232,7 +231,6 @@ public class USBDevice {
 		self.configs = configurations.clone();
 		self.transport = transport;
 		self.configuration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
-		self.claimedInterfaces = Set<u8>();
 	}
 
 	~USBDevice() {
@@ -251,21 +249,8 @@ public class USBDevice {
 	/// Currently active USB configuration value (`0` when unconfigured).
 	@realtime public u8 configuration { get; private set; } = 0;
 
-	/// Number of configurations advertised by this USB device.
-	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }
-
-	/// Total OUT bulk transfers written through this session.
-	@realtime public i64 writtenTransferCount { get; private set; } = 0;
-
-	/// Returns configuration metadata at `index`.
-	public USBConfigurationInfo configurationAt(i64 index) {
-		return self.configs[index];
-	}
-
-	/// Returns a defensive copy of all advertised USB configurations.
-	public Vector<USBConfigurationInfo> copyConfigurations() {
-		return self.configs.clone();
-	}
+	/// What the device can be set to, in a list of its own.
+	public Vector<USBConfigurationInfo> configurations { get => self.configs.clone(); }
 
 	/// Selects an active configuration value (`0` for unconfigured, or a value present in advertised configurations).
 	public void setConfiguration(u8 configValue) {
@@ -289,19 +274,12 @@ public class USBDevice {
 	public void claimInterface(u8 interfaceNumber) {
 		self.requireOpen();
 		self.transport.claimInterface(interfaceNumber);
-		self.claimedInterfaces.add(interfaceNumber);
 	}
 
 	/// Releases USB interface `interfaceNumber`.
 	public void releaseInterface(u8 interfaceNumber) {
 		self.requireOpen();
 		self.transport.releaseInterface(interfaceNumber);
-		self.claimedInterfaces.remove(interfaceNumber);
-	}
-
-	/// Whether `interfaceNumber` is currently claimed.
-	public bool isInterfaceClaimed(u8 interfaceNumber) {
-		return self.claimedInterfaces.has(interfaceNumber);
 	}
 
 	/// Reads up to `maxLength` bytes from an IN endpoint (`endpointAddress & 0x80 != 0`), returning `null` if none pending.
@@ -322,20 +300,14 @@ public class USBDevice {
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) != 0) {
 			throw InvalidArgumentError("bulkTransferOut requires an OUT endpoint address (bit 7 clear)");
 		}
-		i64 written = self.transport.bulkTransferOut(endpointAddress, payload);
-		self.writtenTransferCount += 1;
-		return written;
+		return self.transport.bulkTransferOut(endpointAddress, payload);
 	}
 
-	/// Closes the USB device, releasing all claimed interfaces, configuration snapshots, and underlying transport.
+	/// Closes the device and its transport, which gives back the claimed interfaces.
 	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
-			try {
-				self.configs.clear();
-				self.claimedInterfaces.clear();
-			} catch (IError ignored) {}
 		}
 	}
 }
