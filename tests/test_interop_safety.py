@@ -960,6 +960,16 @@ class WhatTheCompilerSees(Interop):
                               else "cannot classify parameter 'from' of 'take'")
                     self.assertRegex(said, re.escape(reason) + r"|box\.h:\d+:\d+: error: ")
 
+    def test_only_the_target_processor_is_defined_when_the_host_table_is_absent(self):
+        language = loader.load(ROOT / "spec")
+        posix = conventions.load_conventions(language)["posix"]
+        for target, processor in (("android", "__aarch64__"), ("web", "__wasm32__")):
+            targets = {name: language.targets[name] for name in ("c", target)}
+            flags = templates.load(language, target).flags_for("")
+            source = bind_pp.Source(posix.compiled_for(targets, target, flags), "")
+            self.assertEqual(source.error, "", target)
+            self.assertEqual(source.macros.keys() & posix.syntax_set("processors"), {processor}, target)
+
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
         posix = conventions.load_conventions(language)["posix"]

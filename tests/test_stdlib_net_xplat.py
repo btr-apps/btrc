@@ -223,7 +223,8 @@ void main() {
 
     def _check_against_real_headers(self, target: str, sdk: real_headers.System | None, bindings: tuple[str, ...]) -> None:
         """Read the same headers to bind the APIs and to compile every generated file as strict C11."""
-        flags = templates.load(loader.load(SPEC), target).flags_for("")
+        spec = templates.load(loader.load(SPEC), target)
+        flags = spec.flags_for("")
         self.assertIn("-std=c11", flags)
         self.assertIn("-pedantic-errors", flags)
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ):
@@ -235,7 +236,7 @@ void main() {
                     os.environ.update(native_sdks.emits_only(self, tmp, sdk))
             pkg = self._native_app(tmp)
             res = build_pkg(pkg, tmp / "store", jobs=4, language=SPEC, target=target,
-                            processor=sdk.processor if sdk else "")
+                            processor=sdk.processor if sdk and spec.processors else "")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertLessEqual(set(bindings), {Path(out).stem for out in res.outputs})
             if sdk:
