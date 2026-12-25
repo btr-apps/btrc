@@ -6,6 +6,7 @@ typedef also stands for the tag that the typedef names, and never for an ordinar
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from header_text import HeaderReader, with_macros
@@ -47,10 +48,13 @@ class Bindings(unittest.TestCase):
     def conventions(self) -> dict:
         return conventions.load_conventions(loader.load(ROOT / "spec"))
 
-    def read(self, convention: str, text: str):
+    def read(self, convention: str, text: str, *macros: str):
         ranges = {name: (t.lowest, t.highest) for name, t in loader.load(ROOT / "spec").types.items()
                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        reader = HeaderReader(self.conventions()[convention], type_ranges=ranges)
+        conv = self.conventions()[convention]
+        if macros:
+            conv = replace(conv, command=(*conv.command, *(f"-D{macro}" for macro in macros)))
+        reader = HeaderReader(conv, type_ranges=ranges)
         reader.read_text(text)
         return reader.unit
 
