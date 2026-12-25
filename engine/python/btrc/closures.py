@@ -13,7 +13,7 @@ from .symbol_table import CheckError, Word, shadows_callee
 
 def fit(checker, core: Core) -> Core:
     """Type-checks a `@callable(expression|statements)` node during overload fitting."""
-    feat = core.feature
+    feat, checker.has_lambdas = core.feature, True
     p_idx = next(i for i, p in enumerate(feat.parameters) if not p.has("body"))
     b_idx = next(i for i, p in enumerate(feat.parameters) if p.has("body"))
     raw_params, body_raw = core.values[p_idx], core.values[b_idx]

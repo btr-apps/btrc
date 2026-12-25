@@ -10,6 +10,7 @@ from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter
 from .symbol_table import CheckError, UserType, Word
+from .type_text import plural
 
 
 class Members(Inference):
@@ -67,8 +68,8 @@ class Members(Inference):
                 if p.takes == "value" and isinstance(core.values[i], Core) and core.values[i].type]
         expected = function["parameters"]
         if len(expected) != len(vals):
-            raise CheckError(word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
-                                            f"{'s' * (len(expected) != 1)}, not {len(vals)}")
+            takes = plural(len(expected), "argument")
+            raise CheckError(word, "E0103", f"'{function['name']}' takes {takes}, not {len(vals)}")
         for exp, arg in zip(expected, vals):
             known, exp_t = core.resolve(exp)
             if known and exp_t != arg.type and self.conversion(arg.type, exp_t, arg.word) is None:
@@ -369,9 +370,8 @@ class Members(Inference):
             if child[0] == MANY:
                 items = child[1]
                 if len(items) != len(bound_types):
-                    raise CheckError(core.word, "E0103",
-                                     f"expected {len(bound_types)} binding{'s' * (len(bound_types) != 1)}, "
-                                     f"found {len(items)}")
+                    raise CheckError(core.word, "E0103", f"expected {plural(len(bound_types), 'binding')}, "
+                                                         f"found {len(items)}")
                 made = []
                 for offset, (each, bound_type) in enumerate(zip(items, bound_types)):
                     self.binding = (bound_type, start + offset)
