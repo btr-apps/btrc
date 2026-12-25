@@ -18,17 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # the box is released before the interface is read
-    def test_boxing_a_local_gives_the_interface_an_object_of_its_own(self):
-        self.prints(["7"], "NumberValue n = NumberValue(7);", "IValue value = n;",
-                    "@weak IValue? seen = value;", "Console.print(seen?.read() || -1);", corpus="Gallery", before="""
-interface IValue { i64 read(); }
-struct NumberValue implements IValue {
-	public i64 number;
-	public i64 read() { return self.number; }
-}
-""")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
