@@ -1,9 +1,6 @@
-"""End-to-end tests for Step 14 declarative SDK binding generator across all 6 convention families,
-security/safety invariants, incremental caching, and live macOS SDK headers (`unistd.h`, `stdio.h`,
-`CoreFoundation/CFString.h`, `IOKit` §6.4, and live Objective-C `Foundation/NSString.h`)."""
+"""End-to-end checks of SDK binding conventions, generated wrappers and error reports."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile

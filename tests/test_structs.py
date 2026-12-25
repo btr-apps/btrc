@@ -17,7 +17,6 @@ from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import build  # noqa: E402
 from btrc.build import build as run_build  # noqa: E402
 from manifests import here  # noqa: E402
 
