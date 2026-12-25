@@ -1,7 +1,6 @@
 //! NativeDevice: a device of this system's own GPU backend, which is Metal, Vulkan or Direct3D 12.
 //!
-//! A program that imports this module needs that backend's headers to build and its library to run.
-//! One that uses only `GpuDevice.createSoftware()` needs neither.
+//! A program that imports this module starts on a computer without that backend too, and builds without its headers.
 
 import Library.GPU.Device;
 import Library.GPU.NativeBackend;
@@ -12,34 +11,40 @@ import Library.GPU.PipelineState;
 	return nativeKind();
 }
 
-/// Whether `createForBackend` can open `kind`: the software device, and this system's own backend.
-@inline @realtime public bool isBackendAvailable(GpuBackendKind kind) {
-	return kind == GpuBackendKind.Software || (hasNativeBackend() && kind == nativeKind());
+/// Whether this computer can open a device of `kind` with `createForBackend`. It opens the GPU to find out, so a program
+/// that wants a device asks for one and catches the error.
+public bool isBackendAvailable(GpuBackendKind kind) {
+	if (kind == GpuBackendKind.Software) {
+		return true;
+	}
+	if (kind != nativeKind()) {
+		return false;
+	}
+	try {
+		openNativeBackend().closeBackend();
+		return true;
+	} catch (IError none) {
+		return false;
+	}
 }
 
 /// Opens this system's own GPU.
 ///
-/// It throws a `StateError` when it finds no GPU that the backend can use, and on the web, where btrc has no
-/// backend yet. A call to the system that fails is a `PlatformError`: `vkCreateInstance` on a computer without
-/// any Vulkan driver is one. A program that catches `Error` can use `GpuDevice.createSoftware()` instead.
-///
-/// It can't catch a missing Vulkan library on Linux, because a program that imports this module is linked with
-/// `libvulkan.so.1`. Without Vulkan's headers its build ends with E0144, and on a computer without the library
-/// the program doesn't start: the system says that it can't open `libvulkan.so.1` before `main` runs.
+/// It throws a `StateError` that says why when the computer has no driver or no GPU that the backend can use, and on
+/// the web, where btrc has no backend yet. A program that catches it can use `GpuDevice.createSoftware()`.
 public GpuDevice openNativeDevice(GpuLimits? limits = null) {
 	return GpuDevice.create(openNativeBackend(), limits);
 }
 
 /// Opens the software device or this system's own GPU.
 ///
-/// Every other backend links a library that a program may not want, so a program that does want it
-/// imports it: `GpuDevice.create(CudaGpuBackend.open())`.
+/// A program that wants another backend imports it: `GpuDevice.create(CudaGpuBackend.open())`.
 public GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? limits = null) {
 	if (kind == GpuBackendKind.Software) {
 		return GpuDevice.createSoftware(limits);
 	}
 	if (kind != nativeKind()) {
-		throw StateError("createForBackend opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.create");
+		throw StateError("createForBackend opens the software device or this system's own GPU: for another backend, call GpuDevice.create with that backend's open()");
 	}
 	return openNativeDevice(limits);
 }
