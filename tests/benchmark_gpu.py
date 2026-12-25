@@ -121,7 +121,7 @@ class Rig {
 		}
 		bool moves = loop == "offset and draw";
 		bool changes = loop == "texture and draw";
-		enc.beginRenderPass(self.target.id);
+		enc.beginRenderPass(ColorAttachmentDesc(self.target.id));
 		enc.setRenderPipeline(self.pipe.id);
 		enc.bindBuffer(0, self.places.id);
 		enc.bindTexture(1, self.pictureIds[0]);

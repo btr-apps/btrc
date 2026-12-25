@@ -87,10 +87,8 @@ public struct ColorAttachmentDesc {
 	public const Handle<GpuTexture> textureId;
 	public const GpuLoadOp loadOp = GpuLoadOp.Clear;
 	public const GpuStoreOp storeOp = GpuStoreOp.Store;
-	public const f32 clearR = 0.0;
-	public const f32 clearG = 0.0;
-	public const f32 clearB = 0.0;
-	public const f32 clearA = 1.0;
+	/// Red, green, blue and alpha.
+	public const f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0);
 	public const i32 mipLevel = 0;
 	public const i32 arrayLayer = 0;
 	public const Handle<GpuTexture> resolveTargetId = Handle<GpuTexture>();

@@ -1,0 +1,189 @@
+//! Document: a text and the places in it. An editor counts lines from 0 and characters in UTF-16 units, the engine lines from 1
+//! and characters from 1, and the text itself is in bytes.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Net.URL;
+import Library.System.{File, Path};
+
+/// The URI of a file.
+string uriOf(string path) {
+	string slashed = path.replace("\\", "/");
+	return f"file://{slashed.startsWith("/") ? "" : "/"}{URL.percentEncode(slashed, encodeSlash = false)}";
+}
+
+/// The file that a URI names, or null if it names something else, such as a text that was never saved.
+string? pathOf(string uri) {
+	URL? parsed = URL.tryParse(uri);
+	if (parsed == null || parsed.scheme != "file") {
+		return null;
+	}
+	string path = URL.percentDecode(parsed.path);
+	// On Windows it's `/c:/notes/Main.btrc`.
+	bool hasDrive = path.length > 2 && path.byteAt(2) == ':';
+	return Path.normalize(hasDrive ? path.slice(1, path.length) : path);
+}
+
+/// The text of a file that is open in the editor, or that a place is looked up in.
+class Document {
+	const string uri;
+	const string path;
+	string text { get; private set; }
+	/// The number of the text, which grows with each change.
+	i64 version = 0;
+	private Vector<i64> starts = [];
+
+	Document(string uri, string path, string text) {
+		self.uri = uri;
+		self.path = path;
+		self.text = text;
+		self.findLines();
+	}
+
+	/// The text of a file on the disk.
+	static Document read(string path) {
+		return Document(uriOf(path), path, File.readText(path));
+	}
+
+	private void findLines() {
+		self.starts.clear();
+		self.starts.push(0);
+		i64 end = self.text.indexOf("\n");
+		while (end >= 0) {
+			self.starts.push(end + 1);
+			end = self.text.indexOf("\n", end + 1);
+		}
+	}
+
+	private i64 endOfLine(i64 line) {
+		return line + 1 < self.starts.length ? self.starts[line + 1] - 1 : self.text.length;
+	}
+
+	/// The place in the bytes that is `count` characters behind the start of a line from 0, or that many UTF-16 units. A place
+	/// behind the end of the line is its end.
+	private i64 along(i64 line, i64 count, bool inUnits) {
+		if (line < 0 || line >= self.starts.length) {
+			return line < 0 ? 0 : self.text.length;
+		}
+		i64 at = self.starts[line];
+		i64 end = self.endOfLine(line);
+		i64 left = count;
+		while (left > 0 && at < end) {
+			u8 first = self.text.byteAt(at);
+			left -= inUnits && first >= 0xF0 ? 2 : 1;
+			at += first < 0xC0 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
+		}
+		return Math.min(at, end);
+	}
+
+	/// The place in the bytes of a position from the editor.
+	i64 offsetAt(JSONNode position) {
+		return self.along(position["line"].integer, position["character"].integer, inUnits = true);
+	}
+
+	/// The place in the bytes of a line and a column from the engine.
+	i64 offsetOf(i64 line, i64 column) {
+		return self.along(line - 1, column - 1, inUnits = false);
+	}
+
+	/// The line, from 0, of a place in the bytes, and how many characters or UTF-16 units it is behind the line's start.
+	private (i64, i64) find(i64 offset, bool inUnits) {
+		i64 low = 0;
+		i64 high = self.starts.length;
+		while (high - low > 1) {
+			i64 middle = (low + high) / 2;
+			if (self.starts[middle] <= offset) {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		i64 count = 0;
+		for (i64 at = self.starts[low]; at < offset; at += 1) {
+			u8 byte = self.text.byteAt(at);
+			count += (byte & 0xC0) == 0x80 ? 0 : inUnits && byte >= 0xF0 ? 2 : 1;
+		}
+		return (low, count);
+	}
+
+	/// The line from 0 of a place in the bytes.
+	i64 lineOf(i64 offset) {
+		var (line, _) = self.find(offset, inUnits = true);
+		return line;
+	}
+
+	/// The line and the column of a place in the bytes, for the engine.
+	(i64, i64) placeOf(i64 offset) {
+		var (line, column) = self.find(offset, inUnits = false);
+		return (line + 1, column + 1);
+	}
+
+	private JSONValue position(i64 offset) {
+		var (line, units) = self.find(offset, inUnits = true);
+		return JSONValue.Object({"line": JSONValue.Int(line), "character": JSONValue.Int(units)});
+	}
+
+	/// What is between two places in the bytes, for the editor.
+	JSONValue range(i64 start, i64 end) {
+		return JSONValue.Object({"start": self.position(start), "end": self.position(end)});
+	}
+
+	private bool isInWord(i64 at) {
+		u8 byte = at < self.text.length ? self.text.byteAt(at) : 0;
+		return byte >= 0x80 || byte == '_' || ASCII.isAlphaNum(byte);
+	}
+
+	/// The word that starts at a place in the bytes, or the one sign there. At the end of a line it's the sign before.
+	JSONValue rangeOfWord(i64 offset) {
+		i64 end = offset;
+		while (self.isInWord(end)) {
+			end += 1;
+		}
+		i64 lineEnd = self.endOfLine(self.lineOf(offset));
+		if (end == offset && offset < lineEnd) {
+			end += 1;
+		}
+		return self.range(end == offset && offset > 0 && self.lineOf(offset - 1) == self.lineOf(offset) ? offset - 1 : offset, end);
+	}
+
+	/// Takes in one change from the editor: a new text, or one for a range. Returns the line from 0 where it is.
+	i64 change(JSONNode change) {
+		i64 line = 0;
+		if (change["range"].exists) {
+			i64 start = self.offsetAt(change["range"]["start"]);
+			i64 end = Math.max(start, self.offsetAt(change["range"]["end"]));
+			line = self.lineOf(start);
+			self.text = self.text.slice(0, start) + change["text"].text + self.text.slice(end, self.text.length);
+		} else {
+			self.text = change["text"].text;
+		}
+		self.findLines();
+		return line;
+	}
+
+	/// The one edit that makes `text` of this text: only the part that differs. There is none if they are the same.
+	JSONValue editTo(string text) {
+		if (text == self.text) {
+			return JSONValue.Array([]);
+		}
+		i64 shorter = Math.min(text.length, self.text.length);
+		i64 start = 0;
+		while (start < shorter && text.byteAt(start) == self.text.byteAt(start)) {
+			start += 1;
+		}
+		i64 same = 0;
+		while (same < shorter - start && text.byteAt(text.length - same - 1) == self.text.byteAt(self.text.length - same - 1)) {
+			same += 1;
+		}
+		// Neither end may be inside a character.
+		while (start > 0 && start < self.text.length && (self.text.byteAt(start) & 0xC0) == 0x80) {
+			start -= 1;
+		}
+		while (same > 0 && (self.text.byteAt(self.text.length - same) & 0xC0) == 0x80) {
+			same -= 1;
+		}
+		return JSONValue.Array([JSONValue.Object({
+			"range": self.range(start, self.text.length - same), "newText": JSONValue.Text(text.slice(start, text.length - same))
+		})]);
+	}
+}
