@@ -575,7 +575,7 @@ import Library.Core.Time.Clock;
 import Library.System.Path;
 import Library.System.Power;
 import Library.System.PowerTypes;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 class JobHolder {
 	public JobGroup group;

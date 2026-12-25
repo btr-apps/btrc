@@ -9,7 +9,7 @@ type AtomicCell<T : scalar>;
 
 /// The first value of a cell, before another thread can reach it (only with `native = true`).
 @native @irreducible("@cell(value)")
-AtomicCell<T> cell<T : scalar>(T value);
+AtomicCell<T> atomicCell<T : scalar>(T value);
 
 /// Background task producing a value of type `T`, supplied by the prelude.
 @prelude(Library.Core.Concurrency.Task.Task)

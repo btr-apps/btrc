@@ -2,23 +2,3 @@
 
 /// What a USB device or interface is for. A device whose interfaces each say it themselves has class 0.
 public enum UsbClassCode : u8 { Audio = 0x01, Cdc = 0x02, Hid = 0x03, MassStorage = 0x08, Video = 0x0E, VendorSpecific = 0xFF }
-
-/// The class with number `code`, or `null` for one that `UsbClassCode` doesn't have.
-@inline @realtime public UsbClassCode? usbClassFromCode(u8 code) {
-	switch (code) {
-		case 0x01:
-			return UsbClassCode.Audio;
-		case 0x02:
-			return UsbClassCode.Cdc;
-		case 0x03:
-			return UsbClassCode.Hid;
-		case 0x08:
-			return UsbClassCode.MassStorage;
-		case 0x0E:
-			return UsbClassCode.Video;
-		case 0xFF:
-			return UsbClassCode.VendorSpecific;
-		default:
-			return null;
-	}
-}

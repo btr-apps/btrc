@@ -569,6 +569,24 @@ class Threads(Programs):
             with self.subTest(code):
                 self.assertIn(text, self.reports_code("E0136", "", before=before + code))
 
+    def test_a_guard_protects_what_a_thread_keeps(self):
+        """A method without `@send` can change the list too, because it has the lock while it does."""
+        self.prints(["true"], "Names names = Names();", "spawn(() => names.count());", "names.add();", "Console.print(names.count() == 3);",
+                    before="""
+        import Library.Core.Concurrency.Mutex;
+        class Names {
+            Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+            public Names() {}
+            @send public i64 count() { return self.all.lock().value.length; }
+            public void add() {
+                self.all.lock().value.push("a");
+                MutexGuard<Vector<string>> guard = self.all.lock();
+                guard.value.push("b");
+                guard.value.push("c");
+            }
+        }
+        """)
+
     def test_the_program_says_what_a_dropped_task_did(self):
         result = self.program(("Shelf shelf = Shelf();", "shelf.late();", "shelf.before();", "shelf.heard();", "shelf.detached();",
                                "i64 started = Clock.monotonicNanos();", "shelf.slow();",
@@ -682,7 +700,7 @@ class Threads(Programs):
             "BlockingQueue<string> q = BlockingQueue<string>(4);", "i64 i = 3;", 'spawn(() => { q.push(f"{i}"); }).join();',
             "spawn(() => { q.push(text(i)); }).join();", 'spawn(() => { string s = "a" + f"b{i}"; q.push(s); }).join();',
             'while (q.length > 0) { Console.print(q.pop() || "none"); }'), """
-        import Library.System.Sync;
+        import Library.Core.Concurrency.BlockingQueue;
         string text(i64 i) { return f"{i + 1}"; }
         """, "Gallery", {})
         workspace.write("btrc.toml", manifest("Gallery", folders={

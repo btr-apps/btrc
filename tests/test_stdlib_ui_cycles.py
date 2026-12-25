@@ -48,14 +48,17 @@ class TestStdlibUiCycles(unittest.TestCase):
     def test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps(self):
         """Verifies all 6 widgets collect without unmount, ~ViewTree closes subs, scrolled rows of a tree open, and grid caps."""
         lines = self._run_prog("""import Library.Commands.Commands;
+import Library.Commands.Parameter;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Core.Math.Curve;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
 import Library.UI.Backends.GpuSdfBackend;
 import Library.UI.ControlCatalog;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.ThemeCatalog;
@@ -63,8 +66,6 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
 import Library.UI.View.View;
-import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.Knob;
 
 class BoxI64 {
 	public i64 count = 0;
@@ -119,15 +120,17 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	Handle<View> found = host.tree.nextSiblingOf(host.tree.firstChildOf(host.tree.firstChildOf(palette)));
 	i64 matches = shownCells(host, found);
 
-	CurveEditor ce = CurveEditor(host, root, "ce");
-	ce.addPoint(host, 0.5, 0.7);
-	host.dispatchClick(ce.resetButtonHandle);
+	State<Curve> tones = State<Curve>(Curve.through([(0.0, 0.0), (1.0, 1.0)]));
+	Handle<View> curve = UI.curveEditor(tones).size(200.0, 200.0).mount(host, root);
+	host.syncFrame(640.0, 1600.0);
+	Rect plot = host.layout.frame.rectOf(host.tree, curve) || Rect();
+	host.dispatchDrag(curve, Drag(DragPhase.End, plot.center, Point(plot.centerX, plot.y + 60.0)));
+	i64 pointsMade = tones.value.length;
+	host.dispatchDoubleClick(curve);
 
-	Knob kb = Knob(host, root, "kb", "Gain", 0.0, 10.0, 5.0);
-	host.dispatchSlider(kb.dialHandle, 0.8, true);
-
-	LabeledSlider ls = LabeledSlider(host, root, "ls", "Vol", 0.0, 100.0, 25.0, "%");
-	host.dispatchSlider(ls.sliderHandle, 60.0, true);
+	Parameter gain = cmds.number("drop.gain", "Gain", 5.0, 0.0, 10.0);
+	Handle<View> slider = UI.slider(gain).mount(host, root);
+	host.dispatchSlider(slider, 0.8, true);
 
 	StateRing<string> lines = StateRing<string>(32);
 	State<string> wanted = State<string>("");
@@ -145,9 +148,9 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	host.syncFrame(640.0, 1600.0);
 	host.dispatchClick(openerOf(host, rows, "Folder"));
 	host.syncFrame(640.0, 1600.0);
-	bool callbacksWorked = matches == 1 && ce.pointCount == 2 && kb.value > 7.5 && entries.length == 1 && outline.length == 2;
+	bool callbacksWorked = matches == 1 && pointsMade == 3 && tones.value.length == 2 && gain.value > 7.5 && entries.length == 1 && outline.length == 2;
 	if (!callbacksWorked) {
-		throw StateError(f"widget callbacks did not execute while mounted: {matches} {ce.pointCount} {kb.value} {entries.length} {outline.length}");
+		throw StateError(f"widget callbacks did not execute while mounted: {matches} {pointsMade} {tones.value.length} {gain.value} {entries.length} {outline.length}");
 	}
 	return weakHost;
 }

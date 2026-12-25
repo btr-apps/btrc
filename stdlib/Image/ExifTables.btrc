@@ -187,13 +187,6 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	}
 }
 
-const ExifFieldType[12] EXIF_FIELD_TYPES = [ExifFieldType.Byte, ExifFieldType.ASCII, ExifFieldType.Short, ExifFieldType.Long, ExifFieldType.Rational, ExifFieldType.SByte, ExifFieldType.Undefined, ExifFieldType.SShort, ExifFieldType.SLong, ExifFieldType.SRational, ExifFieldType.Float, ExifFieldType.Double];
-
-/// The type with the number `typeCode`, or `null` for one that btrc doesn't know.
-@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {
-	return typeCode >= 1 && typeCode <= 12 ? EXIF_FIELD_TYPES[i64(typeCode) - 1] : null;
-}
-
 /// The bytes that one number of each type has, in the order of the types. A RATIONAL is two of 4 bytes.
 const i64[13] EXIF_TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
 

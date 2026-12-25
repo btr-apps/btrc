@@ -376,6 +376,7 @@ class SymbolTable:
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+        self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
 
     def asked(self) -> dict:
         """The values of constants that the proofs of this declaration have read, for the result of its check."""
@@ -392,9 +393,9 @@ class SymbolTable:
             raise CheckError(word, "E0123", f"only compiler-generated bindings can use '{feature.label}'")
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
-        """The error for a use of something that this declaration can't use: what is private is for
-        the members of its type, and what isn't exported is for its package, and for the bodies of the language."""
-        if access == "private" and split(type)[0] != split(self.owner or "")[0]:
+        """The error for a use of something that this declaration can't use: what is private is for its type and
+        that type's members, and what isn't exported is for its package, and for the bodies of the language."""
+        if access == "private" and split(type)[0] != split(self.owner or f"{self.module}.{self.own['name']}")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
         if not access and package != self.own["package"] and not (
                 word and word.expansion and word.expansion.feature):
@@ -418,6 +419,8 @@ class SymbolTable:
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
+            if accessor and word.text in each.fields:  # it answers for a property, and is read itself
+                break
             found = ((each.fields.get(word.text) or each.static_fields.get(word.text)) if field
                      else each.functions.get(word.text))
             if not field and found is not None:

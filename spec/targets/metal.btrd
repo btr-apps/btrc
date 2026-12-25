@@ -62,6 +62,11 @@ irreducible arrayFill;
 @when(T, array) @emit("", declarations = "constant {type} {name} = {value.init};") irreducible constant;
 @when(T, vector, matrix, struct) @emit("", declarations = "#define {name} ({value})") irreducible constant;
 @emit("", declarations = "#define {name} (({type})({value}))") irreducible constant;
+// A constant that a pipeline can set. Without a value from there, it has its own.
+@emit("", declarations = "constant {type} {name}_qgiven [[function_constant({id})]];\nconstant {type} {name} = is_function_constant_defined({name}_qgiven) ? {name}_qgiven : ({type}){value};") irreducible specializedNumber;
+@emit("", declarations = "constant {type} {name}_qgiven [[function_constant({id})]];\nconstant {type} {name} = is_function_constant_defined({name}_qgiven) ? {name}_qgiven : ({type})-{value};") irreducible specializedNegative;
+@emit("", declarations = "constant {type} {name}_qgiven [[function_constant({id})]];\nconstant {type} {name} = is_function_constant_defined({name}_qgiven) ? {name}_qgiven : ({type})true;") irreducible specializedTrue;
+@emit("", declarations = "constant {type} {name}_qgiven [[function_constant({id})]];\nconstant {type} {name} = is_function_constant_defined({name}_qgiven) ? {name}_qgiven : ({type})false;") irreducible specializedFalse;
 @when(T, array) @emit("", staticDecls = "constant {type} {enclosing}_q{name} = {value.init};") irreducible staticConstant;
 @when(T, vector, matrix, struct) @emit("", staticDecls = "#define {enclosing}_q{name} ({value})")
 irreducible staticConstant;
@@ -274,6 +279,10 @@ irreducible atomicTrySet;
 @emit("texture2d<{T}>") type Texture2D;
 @emit("texture2d_array<{T}>") type Texture2DArray;
 @emit("texture3d<{T}>") type Texture3D;
+@emit("float") type rgba8unorm;
+@emit("float") type rgba16float;
+@emit("float") type rgba32float;
+@emit("texture2d<{F}, access::write>") type WriteTexture2D;
 @emit("sampler") type Sampler;
 @emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
 irreducible gpuTexture2DParam;
@@ -281,11 +290,14 @@ irreducible gpuTexture2DParam;
 irreducible gpuTexture2DArrayParam;
 @emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
 irreducible gpuTexture3DParam;
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[texture({n})]]")
+irreducible gpuWriteTexture2DParam;
 @emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "{type} {name}", gpuParam = "{type} {name} [[sampler({n})]]")
 irreducible gpuSamplerParam;
 @emit("{texture}.read({at}, {level})") irreducible load2D;
 @emit("{texture}.read({at}, {layer}, {level})") irreducible load2DArray;
 @emit("{texture}.read({at}, {level})") irreducible load3D;
+@emit("{texture}.write({color}, {at})") irreducible store2D;
 @emit("{texture}.sample({sampler}, {at})") irreducible sample2D;
 @emit("{texture}.sample({sampler}, {at}, {layer})") irreducible sample2DArray;
 @emit("{texture}.sample({sampler}, {at})") irreducible sample3D;
@@ -301,4 +313,5 @@ irreducible gpuSamplerParam;
 @emit("{helper.size}({texture}, {level})") irreducible size2D;
 @emit("{helper.size}({texture}, {level})") irreducible size2DArray;
 @emit("{helper.size3}({texture}, {level})") irreducible size3D;
+@emit("{helper.size}({texture}, 0u)") irreducible sizeWrite2D;
 @emit("{texture}.get_array_size()") irreducible layers2DArray;

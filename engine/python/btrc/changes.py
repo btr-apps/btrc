@@ -51,6 +51,7 @@ again after an edit that these rules rest on.
 from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
+from .releases import field
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
 
@@ -77,13 +78,6 @@ def owner(types: Types, fn: dict) -> UserType | None:
     """The type that a function is a member of."""
     name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
     return types.generic.get(name) or types.get(name)
-
-
-def field(node: Core) -> tuple[Core | None, str]:
-    """The object that a node reads a field of, and the field's name."""
-    parameters = node.feature.parameters
-    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
-    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
 def runs_other_code(types: Types, node: Core) -> bool:

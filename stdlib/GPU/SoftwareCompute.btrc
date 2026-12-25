@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
@@ -365,6 +365,10 @@ class SoftwareResourceTable implements ICpuTextures {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		i32 mip = nearestIndex(level);
 		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
+	}
+
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.storeTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), color);
 	}
 
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.

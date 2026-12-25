@@ -1,6 +1,5 @@
 //! Poly1305: RFC 8439 constant-time one-time authenticator using overflow-free 26-bit limbs.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -19,7 +18,6 @@ public class Poly1305 {
 	private u64[2] part = [0; 2];
 	private i64 partLength = 0;
 	private bool finished = false;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a Poly1305 authenticator from a 32-byte one-time key (`r || s`).
 	public Poly1305(MemoryRange<u8> key) {
@@ -30,13 +28,12 @@ public class Poly1305 {
 		self.wipe();
 	}
 
-	/// Wipes all Poly1305 key, accumulator, and block state with a sequentially consistent memory fence.
+	/// Wipes the key, the sum and the part of a block.
 	@noThrow public void wipe() {
-		self.r = [0; 5];
-		self.pad = [0; 4];
-		self.h = [0; 5];
-		self.part = [0; 2];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.r);
+		@wipe(self.pad);
+		@wipe(self.h);
+		@wipe(self.part);
 	}
 
 	/// The sum after one more block, given as two little-endian words. `top` is the bit that follows the block's 128, or 0 for a last block

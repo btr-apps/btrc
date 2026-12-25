@@ -1,4 +1,4 @@
-//! ThemeCatalog: the colors, type sizes, spacing and corner radii of a theme, and the contrast that its text has.
+//! ThemeCatalog: the colors, type sizes, distances and corner radii of a theme, and the contrast that its text has.
 
 import Library.Core.Bytes.ASCII;
 import Library.Image.Color;
@@ -14,8 +14,9 @@ public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, T
 /// Dynamic Type typography scale levels.
 public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
 
-/// Spacing scale design tokens.
-public enum SpacingToken : u8 { Xs = 0, Sm = 1, Md = 2, Lg = 3, Xl = 4 }
+/// The room between views, and around the content of a panel or a dialog, where the app gives no number.
+public const f64 STANDARD_GAP = 8.0;
+public const f64 STANDARD_PADDING = 12.0;
 
 /// Corner-radius design tokens.
 public enum Corner : u8 { Small = 0, Medium = 1, Large = 2, Full = 3 }
@@ -149,22 +150,6 @@ struct ThemedColor {
 			return 20.0;
 		case Font.LargeTitle:
 			return 28.0;
-	}
-}
-
-/// Pixel value for spacing `token`.
-@inline @realtime public f64 spacingPx(SpacingToken token) {
-	switch (token) {
-		case SpacingToken.Xs:
-			return 4.0;
-		case SpacingToken.Sm:
-			return 8.0;
-		case SpacingToken.Md:
-			return 12.0;
-		case SpacingToken.Lg:
-			return 16.0;
-		case SpacingToken.Xl:
-			return 24.0;
 	}
 }
 
