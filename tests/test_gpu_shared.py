@@ -590,6 +590,9 @@ class OnDevices(GpuCase):
     """Every function on the GPUs of this machine, compared with the CPU. A device that isn't here is skipped by name."""
     maxDiff = None
     NAMES = ("histogram", "blockSums", "operations", "mixed", "handed", "told", "bytes", "halves", "smallFloats", "doubles")
+    # A gap of Wine and not of ours: its compiler of shaders has no 64-bit numbers in shared memory and says E_NOTIMPL. To a
+    # shader that is wrong it says E_FAIL, which fails here too. Windows 11 has to run every function.
+    WINE_LACKS = {"doubles": r"^0 of \d+ words are wrong$|: system error \(code -2147467263\)$"}
 
     def main(self, kind: str) -> str:
         if kind == "CUDA":  # no system's own kind of device
@@ -678,8 +681,7 @@ class OnDevices(GpuCase):
             tmp = Path(folder)
             self.program(tmp, "D3D12")
             ran = run_windows_program(build_d3d12_program(tmp, "SharedLive", self.main("D3D12")), tmp)
-        # Wine's compiler of shaders says E_NOTIMPL to 64-bit numbers in shared memory.
-        self.check(ran, {} if REAL_WINDOWS else {"doubles": r"^0 of \d+ words are wrong$|system error \(code -2147467263\)$"})
+        self.check(ran, {} if REAL_WINDOWS else self.WINE_LACKS)
 
 
 if __name__ == "__main__":
