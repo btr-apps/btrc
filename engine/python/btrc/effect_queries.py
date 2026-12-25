@@ -39,9 +39,10 @@ class EffectQueries:
             not each["diagnostics"]) and (types or each.get("effects"))]
         failed = [[*place, each["diagnostics"][0]] for place, each in made if each and len(place) > 2
                   and any(found[1] != "E0143" for found in each["diagnostics"])]
+        whole = {"forbids", "inner", "under", "needs"}  # what only the whole program can answer for
         return {"module": module, "asks": sorted({text for _, each in made if each for text in each.get("asks", ())}),
                 "failed": failed,
-                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
+                "has_forbids": any(whole & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """What is wrong only in the whole program: a call that reaches what the caller forbids (`E0136`), and an

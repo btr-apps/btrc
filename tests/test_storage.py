@@ -322,7 +322,8 @@ class Containers(Case):
                                r"if \(!\w+__holdsReferences__1__u8__0\(\1\)\) \{\s+return;\s+\}")
         self.assertRegex(code, r"holdsReferences__1__u8__0\(uint8_t \* (\w+)\) \{\s+"
                                r"return !btrc__copy__\(\1, \1, \(size_t\)0 \* sizeof\(uint8_t\)\);")
-        self.assertRegex(code, r"bool btrc__copy__\([^)]+\) \{\s+memmove\([^)]+\);\s+return true;\s+\}")
+        self.assertRegex(code, r"bool btrc__copy__\([^)]+\) \{\s+if \(bytes__ > 0U\) \{\s+"
+                               r"memmove\([^)]+\);\s+\}\s+return true;\s+\}")
 
     def prints_in_core(self, expected: list[str], code: str):
         """What this code prints as a function of Core, which alone can use a `TextWriter` by its name."""

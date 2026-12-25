@@ -123,6 +123,11 @@ class Run:
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
             diagnostics, executable, value = [f"error {code}: {error}"], None, {}
+            if not self.check_only and code == "E0900":  # a compiler can be faster than the check of the whole program
+                inputs = Inputs(self.package, self.inputs.language, self.target_name, self.profile, True,
+                                self.inputs.processor)
+                check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
+                diagnostics = check.run(started).diagnostics or diagnostics
         self.store.save()
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, value.get("outputs", ()),
