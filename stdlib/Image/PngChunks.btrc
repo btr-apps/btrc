@@ -8,7 +8,7 @@ import Library.Image.{ColorProfile, ColorSpace, Image, ImageHeaders, PixelFormat
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
 
 /// PNG IHDR color type codes.
-public enum PngColorType : u8 { Gray = 0, RGB = 2, Indexed = 3, GrayAlpha = 4, RGBA = 6 }
+enum PngColorType : u8 { Gray = 0, RGB = 2, Indexed = 3, GrayAlpha = 4, RGBA = 6 }
 
 /// Package-private PNG wire scanline filter byte codes (`0..4`).
 enum PngWireFilter : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4 }
@@ -55,7 +55,7 @@ class PngColor {
 	ColorProfile? embedded = null;
 	bool isSrgb = false;
 	f64[8]? chromaticities = null;
-	f64 gamma = 0.0;
+	f64? gamma = null;
 
 	PngColor() {}
 
@@ -66,7 +66,7 @@ class PngColor {
 			}
 			ColorProfile? known = ColorProfile.fromCodePoints(content[0], content[1]);
 			bool plainRgb = content[2] == 0 && content[3] == 1;
-			self.codes = known != null && plainRgb ? known : ColorProfile.unusable(f"cICP names primaries {content[0]}, transfer {content[1]}, matrix {content[2]} and range {content[3]}, which btrc doesn't have", "", MemoryRange.allocate<u8>(0));
+			self.codes = known != null && plainRgb ? known : ColorProfile.unusable(f"cICP names primaries {content[0]}, transfer {content[1]}, matrix {content[2]} and range {content[3]}, which btrc doesn't have");
 		} else if (type == u32(PngChunkType.ICCP)) {
 			self.embedded = PngColor.readProfile(content);
 		} else if (type == u32(PngChunkType.SRGB)) {
@@ -98,12 +98,12 @@ class PngColor {
 			end += 1;
 		}
 		if (end + 2 > content.length || content[end + 1] != 0) {
-			return ColorProfile.unusable("the profile can't be read: the iCCP chunk is damaged", "", MemoryRange.allocate<u8>(0));
+			return ColorProfile.unusable("the profile can't be read: the iCCP chunk is damaged");
 		}
 		try {
 			return ColorProfile.fromIcc(Zlib.decompress(content.sliceFrom(end + 2), PNG_MAX_PROFILE_BYTES));
 		} catch (CompressionError e) {
-			return ColorProfile.unusable(f"the profile can't be read: {e.message()}", "", MemoryRange.allocate<u8>(0));
+			return ColorProfile.unusable(f"the profile can't be read: {e.message()}");
 		}
 	}
 
@@ -117,10 +117,11 @@ class PngColor {
 		if (embedded != null && (embedded.problem == null || !self.isSrgb)) {
 			return embedded;
 		}
-		if (self.isSrgb || (self.chromaticities == null && self.gamma == 0.0)) {
+		if (self.isSrgb || (self.chromaticities == null && self.gamma == null)) {
 			return null;
 		}
-		TransferFunction curve = self.gamma > 0.0 ? TransferFunction.power(1.0 / self.gamma) : TransferFunction.SRGB;
+		f64? gamma = self.gamma;
+		TransferFunction curve = gamma == null ? TransferFunction.SRGB : TransferFunction.power(1.0 / gamma);
 		return ColorProfile.fromChromaticities("PNG gamma and chromaticities", self.chromaticities || SRGB_CHROMATICITIES, ToneCurve(curve));
 	}
 

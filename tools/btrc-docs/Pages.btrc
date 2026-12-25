@@ -8,7 +8,7 @@ import Library.System.{Directory, File, Path};
 public void writePages(Vector<DocFile> files, string folder, string language) {
 	Map<string, i64> titles = {};
 	for file in files {
-		titles[file.title] = titles.getOr(file.title, 0) + 1;
+		titles[file.title] = (titles[file.title] || 0) + 1;
 	}
 	Set<string> used = Set<string>();
 	StringBuilder index = StringBuilder();
@@ -16,7 +16,7 @@ public void writePages(Vector<DocFile> files, string folder, string language) {
 	Directory.createAll(folder);
 	for file in files {
 		string parent = Path.fileName(Path.parent(file.path));
-		string stem = titles.getOr(file.title, 0) > 1 && !parent.isEmpty ? f"{parent}_{file.title}" : file.title;
+		string stem = (titles[file.title] || 0) > 1 && !parent.isEmpty ? f"{parent}_{file.title}" : file.title;
 		string name = stem;
 		i64 number = 2;
 		while (!used.add(name)) {

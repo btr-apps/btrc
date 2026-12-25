@@ -1,4 +1,4 @@
-//! FlatIntMap: preallocated open-addressing linear-probing `i64 -> i64` map with `@realtime` lookup and backward-shift deletion.
+//! FlatIntMap: a map from `i64` to `i64` that realtime code can read and remove from. For everything else use `Map`.
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
@@ -61,8 +61,8 @@ public class FlatIntMap {
 		return -1;
 	}
 
-	/// Returns the value mapped to `key`, or `null` if absent (`@realtime`, zero allocation).
-	@inline @realtime public i64? get(i64 key) {
+	/// The value of `key`, or `null` if it has none: `map[key]`, or `map[key] || 0` with another value for that.
+	@inline @realtime public i64? operator [](i64 key) {
 		i64 idx = self.probeIndex(key);
 		if (idx < 0) {
 			return null;
@@ -70,27 +70,13 @@ public class FlatIntMap {
 		return Memory.read(self.vals.start, idx);
 	}
 
-	/// Returns the value mapped to `key`, or `fallback` if absent (`@realtime`, zero allocation).
-	@inline @realtime public i64 getOr(i64 key, i64 fallback) {
-		i64 idx = self.probeIndex(key);
-		if (idx < 0) {
-			return fallback;
-		}
-		return Memory.read(self.vals.start, idx);
-	}
-
-	/// Index lookup syntax (`@realtime`, zero allocation): `map[key]`.
-	@inline @realtime public i64? operator [](i64 key) {
-		return self.get(key);
-	}
-
 	/// Returns whether `key` is currently present in the map (`@realtime`, zero allocation).
 	@inline @realtime public bool has(i64 key) {
 		return self.probeIndex(key) >= 0;
 	}
 
-	/// Inserts or updates `key -> value`, auto-growing when load factor exceeds 70%.
-	public void put(i64 key, i64 value) {
+	/// Gives `key` a value: `map[key] = value`. The table grows when seven tenths of it are full.
+	public void operator []=(i64 key, i64 value) {
 		i64 existing = self.probeIndex(key);
 		if (existing >= 0) {
 			Memory.write(self.vals.start, existing, value);
@@ -108,11 +94,6 @@ public class FlatIntMap {
 		Memory.write(self.vals.start, idx, value);
 		Memory.write(self.states.start, idx, u8(1));
 		self.length += 1;
-	}
-
-	/// Index assignment syntax: `map[key] = value`.
-	public void operator []=(i64 key, i64 value) {
-		self.put(key, value);
 	}
 
 	/// Removes `key` using tombstone-free backward-shift deletion (`@realtime`, zero allocation).
