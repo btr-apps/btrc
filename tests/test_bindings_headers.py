@@ -27,14 +27,17 @@ class Headers(Bindings):
         self.assertEqual([unit.functions[f].result.nullable for f in ("one", "two")], [None, False])
         self.assertIs(unit.types["Make"].target.fn_ptr.result.nullable, False)
 
-    def test_a_record_that_a_transparent_union_takes(self):
-        self.assert_prints("7", "UnionArg", (
-            "#include <stdint.h>\nstruct addr { int32_t port; };\nstruct addr6 { int32_t port; int32_t zone; };\n"
+    def test_a_struct_that_stands_for_another_one(self):
+        self.assert_prints("7:9", "UnionArg", (
+            "#include <stdint.h>\nstruct addr { int32_t port; char more[4]; };\nstruct addr6 { int32_t port; int32_t zone; };\n"
             "typedef union { const struct addr *a; const struct addr6 *b; } ADDR_ARG\n"
             "    __attribute__ ((__transparent_union__));\n"
-            "static inline int32_t port_of(ADDR_ARG to) { return to.a->port; }\n"), binding(
-            "UnionArg.Raw", ["port_of"], "posix", '[native.bindings.overrides]\nport_of.parameters = { to = "handle:addr6" }\n'),
-            "void main() {\n\taddr6 a = addr6();\n\ta.port = 7;\n\tConsole.print(port_of(a));\n}\n")
+            "static inline int32_t port_of(ADDR_ARG to) { return to.a->port; }\n"
+            "static inline int32_t zone_of(const struct addr *to) { return ((const struct addr6 *)to)->zone; }\n"), binding(
+            "UnionArg.Raw", ["port_of", "zone_of"], "posix", (
+                '[native.bindings.overrides]\nport_of.parameters = { to = "handle:addr6" }\n'
+                'zone_of.parameters = { to = "handle:addr6" }\n')),
+            "void main() {\n\taddr6 a = addr6();\n\ta.port = 7;\n\ta.zone = 9;\n\tConsole.print(f\"{port_of(a)}:{zone_of(a)}\");\n}\n")
 
     def test_a_mistake_in_the_conventions_is_the_error(self):
         def errors(name: str, convention: str, extra: str = "") -> list[str]:

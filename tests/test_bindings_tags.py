@@ -96,7 +96,7 @@ class Tags(Bindings):
             "#include <stdint.h>\n#define BODY { int32_t a; int32_t b; }\ntypedef union word_ WORD_T;\n"
             "union word_ BODY;\nstatic inline int32_t first(union word_ w) { return w.a; }\n"), binding(
             "TagUnion.Raw", ["first"], extra='[native.bindings.fields]\nWORD_T = "as:a"\n'),
-            'void main() {\n\tConsole.print(f"{first(6)}");\n}\n')
+            'void main() {\n\tConsole.print(f"{first(WORD_T(6))}");\n}\n')
 
     def test_mingw_signed_int64(self):
         res, _ = self.bind("MwInt", (

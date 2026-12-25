@@ -1,4 +1,4 @@
-"""Soundness tests for `by-value = true` foreign record pointer parameters (`const T *` and `T *`)."""
+"""What a binding makes of a pointer to a C struct that is a value (`const T *` and `T *`)."""
 
 import tempfile
 import unittest
@@ -24,16 +24,10 @@ class ValRecPointerTests(unittest.TestCase):
                 + "static inline double pt_nullable_in(const Pt * _Nullable p) { return p ? p->x : 0.0; }\n"
                 + "static inline void pt_nullable_out(Pt * _Nullable out) { (void)out; }\n"
             )
-            rec_block = (
-                '[[native.bindings.records]]\nname = "Pt"\nc-type = "Pt"\nby-value = true\n'
-                'fields = [{ name = "x", type = "f64", c-type = "double" }, '
-                '{ name = "y", type = "f64", c-type = "double" }]\n'
-            )
-
             # Valid: `const Pt *` followed by non-length `int flags` binds and runs cleanly.
             ok_toml = (
                 '[[native.bindings]]\nmodule = "ValOk.Geo"\nconventions = "c"\nheader = ["pt.h"]\n'
-                'symbols = ["pt_with_flag"]\n' + rec_block
+                'symbols = ["pt_with_flag"]\n'
             )
             res, out = _build_and_run(tmp, "ValOk", {
                 "pt.h": ok_hdr,
@@ -49,7 +43,7 @@ class ValRecPointerTests(unittest.TestCase):
                 with self.subTest(bad_valrec_ptr=sym):
                     bad_toml = (
                         f'[[native.bindings]]\nmodule = "Bad_{sym}.Geo"\nconventions = "c"\nheader = ["pt.h"]\n'
-                        f'symbols = ["{sym}"]\n' + rec_block
+                        f'symbols = ["{sym}"]\n'
                     )
                     _check_error(tmp, f"Bad_{sym}", {
                         "pt.h": bad_hdr,
