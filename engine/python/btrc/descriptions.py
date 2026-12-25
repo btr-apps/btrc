@@ -8,6 +8,8 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     """Builds a qualified type shape dictionary for `stages.shape`."""
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
+    seen = {each.get("backing") for found in type_raw["functions"].values() for each in found
+            if each["access"] != "private"}
     if not own:  # who can't see a private field
         consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"]
                   if name in consts and access != "private"}
@@ -26,7 +28,7 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
             "generics": {generic[name]: category for name, category in type_raw["generics"]},
             "fields": {name: [full_fn(visible, written, generic), access, uninitialized, weak]
                        for name, written, access, uninitialized, weak in type_raw["fields"]
-                       if own or access != "private"},
+                       if own or access != "private" or name in seen},
             "functions": {name: vis for name, signatures in type_raw["functions"].items()
                           if (vis := [qual_fn(module, visible, each, named) for each in signatures
                                       if own or each["access"] != "private"])}}

@@ -58,7 +58,7 @@ void main() {
 	}
 	Console.print(f"{wrongKinds(ErrorPlatform.HERE)} wrong");
 }
-""".replace("HERE", HERE.title()))
+""".replace("HERE", "Apple" if HERE == "darwin" else "Linux"))
         self.assertEqual(last, "0 wrong")
         numbers = {"posix": {}, "linux": {}, "darwin": {}}
         for platform, symbol, code in map(str.split, rows):

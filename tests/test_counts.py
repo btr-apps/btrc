@@ -72,8 +72,55 @@ i64 other(Box box, Box same) { Item was = box.item; same.item = Item(502); retur
 i64 again(Box given) { Box box = given; Item was = box.fixed; box = Box(600); return was.n; }
 i64 order(Item one, i64 n, Item two) { return one.n * 1000 + n + two.n; }
 i64 change(Box box) { box.item = Item(801); return 5; }
+i64 pagesAfter(Sheet sheet, Cover cover) { cover.turn(Sheet(704)); return sheet.pages; }
+string turned(Cover cover) {
+	Sheet front = cover.front;
+	Sheet? back = cover.back;
+	string title = cover.title;
+	Vector<i64> sizes = cover.sizes;
+	cover.turn(Sheet(701));
+	return f"{front.pages} {back.pages || 0} {title} {sizes.length} {pagesAfter(cover.front, cover)} {cover.title}";
+}
+i64 pagesIn(Shelf shelf) { i64 sum = 0; for sheet in shelf { sum += sheet.pages; } return sum; }
 """
-HOLDS = """	Box box = Box(10);
+# A property of another module, which only its own class sets, and which no class replaces.
+COVER = """//! A cover of a book.
+
+public class Sheet {
+	public i64 pages;
+	public Sheet(i64 pages) { self.pages = pages; }
+	~Sheet() { self.pages = -1; }
+	public i64 counted() { return self.pages; }
+}
+
+public class Cover {
+	public Sheet front { get; private set; }
+	public Sheet? back { get; private set; }
+	public string title { get; private set; }
+	public Vector<i64> sizes { get; private set; }
+	public MemoryRange<u8> bytes { get; private set; }
+	public Cover(i64 pages) {
+		self.front = Sheet(pages);
+		self.back = Sheet(pages + 1);
+		self.title = f"cover {pages}";
+		self.sizes = [1, 2, 3];
+		self.bytes = MemoryRange.allocate(8);
+	}
+	public void turn(Sheet other) { self.front = other; self.back = other; self.title = f"turned {other.pages}"; self.sizes = [4]; }
+	public i64 added() { i64 sum = 0; for (i64 i = 0; i < self.bytes.length; i += 1) { sum += i64(self.bytes[i]); } return sum; }
+	public i64 inside(Sheet other) { Sheet was = self.front; self.front = other; return was.pages; }
+}
+
+/// What a loop reads through the interface, with the length of this class.
+public class Shelf implements IIterable<Sheet> {
+	Sheet sheet = Sheet(31);
+	public i64 length { get; private set; } = 2;
+	public Sheet get(i64 index) { return self.sheet; }
+}
+"""
+HOLDS = """	Cover cover = Cover(700);
+	Console.print(f"cover {turned(cover)} {cover.inside(Sheet(702))} {cover.front.pages} {pagesIn(Shelf())}");
+	Box box = Box(10);
 	Console.print(f"assigned {box.assigned(Item(20))}");
 	Console.print(f"called {box.called(Item(21))}");
 	box.hook = () => { box.item = Item(22); };
@@ -139,11 +186,14 @@ class Library {
 	public Track current = Track();
 	public Track other = Track();
 	public Function<i64(i64)> twice = (i64 v) => v * 2;
+	public Cover cover = Cover(5);
+	public Sheet spare = Sheet(6);
 	public i64 count = 0;
 	public Track playing() { return self.current; }
 	public void swap() { Track before = self.current; self.current = self.other; self.other = before; }
 }
 
+i64 pagesOf(Sheet sheet) { return sheet.pages; }
 i64 lengthOf(Track track) { return track.length; }
 i64 through(Track track) { return lengthOf(track) + lengthOf(track); }
 Track made() { return Track(); }
@@ -201,6 +251,17 @@ CASES: dict[str, tuple[str, tuple[int, int]]] = {
     "an interface's method": ("sum += shapes[0].area();", (1, 1)),
     "a structure with two objects": ("Pair pair = pairs[0]; sum += pair.first.length;", (2, 2)),
     "a function value in a field": ("sum += library.twice(round);", (1, 1)),
+    "a property's object": ("sum += library.cover.front.pages + library.cover.front.counted();", (0, 0)),
+    "a property's object as an argument": ("sum += pagesOf(library.cover.front);", (0, 0)),
+    "a variable for a property's object": ("Sheet now = library.cover.front; sum += now.pages;", (0, 0)),
+    "a property that can be null": ("Sheet? now = library.cover.back; if (now != null) { sum += now.pages; }", (0, 0)),
+    "a property's text": ("sum += library.cover.title.length;", (0, 0)),
+    "a property's list by its index": ("for (i64 i = 0; i < 3; i += 1) { sum += library.cover.sizes[i]; }", (0, 0)),
+    "a loop over a property's bytes": ("sum += library.cover.added();", (0, 0)),
+    "a loop over another object's bytes": (
+        "for (i64 i = 0; i < library.cover.bytes.length; i += 1) { sum += i64(library.cover.bytes[i]); }", (0, 0)),
+    "a property that changes while a variable has its object": (
+        "sum += library.cover.inside(library.spare);", (2, 2)),
 }
 
 
@@ -213,13 +274,15 @@ def program() -> str:
 class Counts(Case):
     def test_a_variable_has_its_object_for_as_long_as_it_can_be_read(self):
         workspace = self.workspace("Gallery")
-        workspace.write("Program.btrc", f"{HELD}void main() {{\n{HOLDS}}}\n")
+        workspace.write("Cover.btrc", COVER)
+        workspace.write("Program.btrc", f"import Gallery.Cover;\n\n{HELD}void main() {{\n{HOLDS}}}\n")
         result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual([line for line in workspace.output(result) if not line.startswith(("ends", "box ends"))], [
-            "assigned 10", "called 20", "hooked 21", "before 23", "paired 12", "pairOf 24", "pairAll 25", "element 14",
-            "arrayOf 28", "property 16", "branch 99", "loop 63", "given 32 11", "deep2 40", "no", "inside 80", "inside2 82",
-            "through 1071 1070", "local 401", "leaves 301 400", "param 500", "other 510", "again 511", "order 32016", "end"])
+            "cover 700 701 cover 700 3 701 turned 704 704 702 62", "assigned 10", "called 20", "hooked 21", "before 23",
+            "paired 12", "pairOf 24", "pairAll 25", "element 14", "arrayOf 28", "property 16", "branch 99", "loop 63",
+            "given 32 11", "deep2 40", "no", "inside 80", "inside2 82", "through 1071 1070", "local 401", "leaves 301 400",
+            "param 500", "other 510", "again 511", "order 32016", "end"])
 
     def test_what_a_round_counts(self):
         workspace = self.workspace("Gallery")
@@ -227,7 +290,8 @@ class Counts(Case):
         checked.write_text(WRAPPER)
         checked.with_name("counting-cc.h").write_text(COUNT)
         checked.chmod(0o755)
-        workspace.write("Program.btrc", program())
+        workspace.write("Cover.btrc", COVER)
+        workspace.write("Program.btrc", "import Gallery.Cover;\n" + program())
         with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
             workspace.store = workspace.root / "store"
             result = workspace.build(jobs=4)
