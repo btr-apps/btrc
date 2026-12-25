@@ -155,24 +155,6 @@ class IdeTests(unittest.TestCase):
         server.close("Program.btrc")
         self.assertEqual(server.diagnostics("Program.btrc"), [])
 
-    def test_incremental_fact_cache_skips_unchanged_declarations(self):
-        ws = Workspace(self)
-        ws.write("Two.btrc", (
-            "public i64 first(i64 x) { return x + 1; }\n"
-            "public i64 second(i64 y) { return y + 2; }\n"
-        ))
-        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
-        self.addCleanup(server.shutdown)
-        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
-        cached_before = len(server.facts_cache)
-        # Editing `second` must hit the cached facts for `first`.
-        server.set_buffer("Two.btrc", (
-            "public i64 first(i64 x) { return x + 1; }\n"
-            "public i64 second(i64 y) { return y + 99; }\n"
-        ))
-        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
-        self.assertEqual(len(server.facts_cache), cached_before)
-
     def test_stdio_server(self):
         ws = Workspace(self)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
@@ -251,6 +233,14 @@ class IdeTests(unittest.TestCase):
         h6 = server.hover("Two.btrc", 6, 34)
         self.assertEqual(h6["symbol"], "x")
         self.assertEqual(h6["range"], [6, 34, 6, 35])
+        self.assertEqual(len(server.facts_cache), cached)
+        # An edit of `second` leaves the facts of `first` in the cache.
+        server.set_buffer("Two.btrc", (
+            "\n\n\n\n\n"
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 99; }\n"
+        ))
+        self.assertEqual(server.hover("Two.btrc", 6, 34)["type"], "i64")
         self.assertEqual(len(server.facts_cache), cached)
         # Edit `first` return type from i64 to bool: hover must reflect the new type.
         server.set_buffer("Two.btrc", "public bool first(bool x) { return x; }\n")

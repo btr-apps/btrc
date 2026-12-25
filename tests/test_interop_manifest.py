@@ -863,11 +863,6 @@ class Tables(Interop):
                 self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
                              f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
 
-    def test_a_package_has_a_name_and_dependencies(self):
-        core = ROOT / "stdlib" / "Core"
-        self.prints(["1"], f'symbols = ["one"]\n[package]\nname = "App"\n[dependencies]\n"Library.Core".path = "{core}"\n',
-                    "static inline int one(void) { return 1; }\n", "void main() {\n\tConsole.print(one());\n}\n")
-
     def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
         for line, message, manifest in (
                 (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),

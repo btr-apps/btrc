@@ -190,15 +190,19 @@ class Jobs(Programs):
             held.finish();""")
 
     def test_a_moved_job_belongs_to_the_lanes_generation_of_now(self):
-        self.prints(["true", "1", "2"], """
+        # A job that comes with a generation that is over is refused, and counts as dropped like job 1.
+        self.prints(["true", "true", "1", "2", "2"], """
             Held held = Held(2);
             held.jobs.add(1, JobPriority.Background, 0, 1);
             Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
+            i64 old = held.group.generation(1);
             held.group.startGeneration(1);
             Console.print(held.jobs.move(renewed, JobPriority.Visible));
+            Console.print(held.jobs.add(3, JobPriority.Critical, 0, 1, old).isNone);
             held.finish();
             Console.print(held.ran.lock().value.length);
-            Console.print(held.ran.lock().value[0]);""")
+            Console.print(held.ran.lock().value[0]);
+            Console.print(held.group.droppedCount);""")
 
     def test_jobs_and_ranges_allocate_nothing(self):
         self.prints(["0", "0"], """

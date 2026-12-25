@@ -481,13 +481,6 @@ class LanguageFiles(Case):
                     "Console.print(counted m);", language='\n@irreducible("counted a", precedence = 14)\nbool counted<T>(T a);\n',
                     target=counted, before=COUNTERS, corpus="Objects")
 
-    def test_a_template_can_put_a_helper_function_in_the_file_once(self):
-        helper = "static inline int32_t atLeastZero(int32_t a) {{\\n\\treturn a < 0 ? 0 : a;\\n}}"
-        workspace = self.prints(["0", "4"], "i32 low = -3;", "Console.print(floor low);", "Console.print(floor 4);",
-                                language='\n@irreducible("floor a", precedence = 14)\ni32 floor(i32 a);\n',
-                                target=f'\n@emit("atLeastZero({{a}})", helpers = "{helper}")\nirreducible floor;\n')
-        self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t atLeastZero(int32_t a) {\n"), 1)
-
     def test_a_helper_is_code_that_templates_share(self):
         # Both features use the helper, and one of them through a helper that uses it. A file that
         # uses any of them has the helper's lines once, before the lines of the helper that uses it.
