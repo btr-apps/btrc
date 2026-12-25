@@ -268,7 +268,7 @@ class MetalPassTargets {
 		if (desc.loadOp == GpuLoadOp.Clear) {
 			GpuFormat format = entry.desc.format;
 			f32x4 clear = desc.clearColor;
-			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(clear.x, format), sanitizeMetalClearChannel(clear.y, format), sanitizeMetalClearChannel(clear.z, format), sanitizeMetalClearChannel(clear.w, format)));
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MTLClearColor(sanitizeMetalClearChannel(clear.x, format), sanitizeMetalClearChannel(clear.y, format), sanitizeMetalClearChannel(clear.z, format), sanitizeMetalClearChannel(clear.w, format)));
 		}
 	}
 

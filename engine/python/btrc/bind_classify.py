@@ -64,6 +64,9 @@ class Classifier:
         return any((inc or not rule.get("catchAll", "").startswith("t")) and self._handle_hit(rx, rule, raw, c_tag)
                    for rx, rule in self._rx_handles)
 
+    def has_handle(self, ref: RawTypeRef) -> bool:
+        return self._has_handle(ref.raw, c_tag=ref.c_tag)
+
     def _resolve_alias(self, ref: RawTypeRef) -> RawTypeRef:
         return br.resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct),
                                 self.type_ranges, self._mp("rawBool"))
