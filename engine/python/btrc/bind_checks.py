@@ -56,7 +56,8 @@ def in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str
             length="".join(f"[{length}]" for length in each.type.dims) if each.bits is None else f" : {each.bits}")
             for each in known.fields]
         blocks[name] = part("recordCopyTag" if ref.c_tag else "recordCopy").format(
-            c_type=name, guard=name.replace(" ", "_"), fields=check_lit("".join(fields), "abi"))
+            c_type=name, guard=name.replace(" ", "_"), fields=check_lit("".join(fields), "abi"),
+            limit=f", {known.pack}" if known.pack else "")
     return name
 
 

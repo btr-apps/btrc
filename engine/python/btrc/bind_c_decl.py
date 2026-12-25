@@ -240,9 +240,13 @@ class Grammar:
                 self.know(self.unit.types, name, made)  # `typedef enum E : T E;` came before
         said.update({key: inner[key] for key in ("first",) if key in inner})
 
+    def packing(self) -> int:
+        """What `#pragma pack` says here, or 0."""
+        return next(limit for at, limit in reversed(self.packs) if at <= self.pos)
+
     def _struct(self, name: str, is_union: bool, before: dict, said: dict) -> RawType:
         """The body of a struct or union. What the words after it say of the declaration goes into `said`."""
-        limit, after = next(limit for at, limit in reversed(self.packs) if at <= self.pos), {}
+        limit, after = self.packing(), {}
         fields = self._fields()
         self.says(after)
         limit = after.pop("pack", before.get("pack", limit))

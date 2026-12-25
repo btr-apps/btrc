@@ -72,7 +72,7 @@ class CReader(Grammar):
         return True
 
     def _statement(self) -> None:
-        start, kept, said, self.stated = self.pos, self.unit.statements, {}, []
+        start, limit, kept, said, self.stated = self.pos, self.packing(), self.unit.statements, {}, []
         self.dropped.clear()
         try:
             self.says(said)
@@ -86,6 +86,8 @@ class CReader(Grammar):
         if kept is None:
             return
         words = self.toks[start:self.pos - (self.toks[self.pos - 1] == ";")]
+        if limit and "{" in words:
+            words = [f'_Pragma("pack(push, {limit})")', *words]
         for name in self.stated:
             kept.pop(name, None)  # a struct has its place where it says its fields
             kept[name] = words

@@ -54,6 +54,10 @@ BAND_API void band_listen(Band band, BandListener listener, void *user);
 BAND_API void band_close(Band band);
 BAND_API int band_say(Band band, const char *format, ...);
 BAND_API Unused *band_unused(void);
+#pragma pack(push, 2)
+typedef struct Note { char pitch; double length; } Note;
+#pragma pack(pop)
+typedef struct Chord { char root; double length; } Chord;
 BAND_API BandMask band_mask(BandStyle style);
 BAND_API int link(int index);
 static inline int band_twice(int value) { return 2 * value; }
@@ -65,7 +69,7 @@ conventions = "c"
 header = ["band.h"]
 declarations = ["band.toml"]
 symbols = ["band_open", "band_close", "band_say", "band_mask", "tuning", "BandStyle", "BAND_VERSION", "BAND_LIMIT",
-	"BAND_BUSY", "BAND_ALL", "Album"]
+	"BAND_BUSY", "BAND_ALL", "Album", "Note", "Chord"]
 
 [[native.bindings.callbacks]]
 name = "OnBand"
@@ -102,6 +106,9 @@ class Declarations(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(rows, {
             "BandFlags": "typedef uint32_t BandFlags;",
+            "Note": '_Pragma("pack(push, 2)") typedef struct Note { char pitch; double length; } Note; '
+                    '_Pragma("pack(pop)")',
+            "Chord": "typedef struct Chord { char root; double length; } Chord;",
             "struct band": "struct band;",
             "Band": "typedef struct band *Band;",
             "Song": "typedef struct Song Song;",
@@ -131,7 +138,8 @@ class Declarations(unittest.TestCase):
         facts = ["sizeof(Album)", "offsetof(Album, songs)", "sizeof(struct Song)", "offsetof(struct Song, title)",
                  "offsetof(struct Song, next)", "sizeof(struct tuning)", "offsetof(struct tuning, by)",
                  "sizeof(BandResult)", "(BandResult)-1 < 0", "sizeof(BandStyle)", "(BandStyle)-1 < 0",
-                 "sizeof(BandMask)", "(BandMask)-1 < 0", "sizeof(Band)", "sizeof(BAND_VERSION)", "BAND_LIMIT",
+                 "sizeof(BandMask)", "(BandMask)-1 < 0", "sizeof(Band)", "sizeof(Note)", "offsetof(Note, length)",
+                 "offsetof(Chord, length)", "sizeof(BAND_VERSION)", "BAND_LIMIT",
                  "BAND_BUSY", "BAND_ALL",
                  "_Generic(&band_open, BandResult (*)(const char *, uint32_t, struct band **): 1)",
                  "_Generic(&tuning, int (*)(const struct tuning *, size_t): 1)"]
