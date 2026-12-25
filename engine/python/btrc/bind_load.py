@@ -1,8 +1,6 @@
 """Modules whose C functions come from a library that the program opens when it runs, and classes whose methods are
 functions that the library finds for one object."""
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 

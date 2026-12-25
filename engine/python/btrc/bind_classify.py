@@ -4,8 +4,6 @@ Unclassifiable pointers, fixed-size arrays, raw callbacks, variadic functions, u
 counts, global releasing handles, mismatched/unused overrides, and invalid enums fail with `E0144`.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 

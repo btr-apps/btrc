@@ -1,7 +1,5 @@
 """What the C compiler has to agree with in a binding: the functions, numbers and constants as the binder read them."""
 
-from __future__ import annotations
-
 from functools import partial
 
 from .bind_const import c_number

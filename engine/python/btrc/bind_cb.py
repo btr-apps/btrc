@@ -4,8 +4,6 @@ All generated safe `.btrc` source is rendered exclusively from `@surface` templa
 `spec/language/bindings.btrd`, and named in the module's decision report.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import replace
 from functools import partial

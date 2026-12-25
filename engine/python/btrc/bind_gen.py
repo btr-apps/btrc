@@ -4,8 +4,6 @@ Parses `btrc.toml` (`[[native.bindings]]`), resolves headers/jars/idls and
 recursive `#include`s, and runs readers + classifier + `bind_emit.emit_module` in parallel workers.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import re
