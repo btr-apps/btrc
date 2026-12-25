@@ -94,9 +94,9 @@ Vector<string> sysfsEntries(string path) {
 	}
 	DirectoryStream directory = opened;
 	try {
-		KernelDirent? entry = readdir(directory);
+		direntView? entry = readdir(directory);
 		while (entry != null) {
-			string name = entry.name();
+			string name = entry.d_name;
 			if (!name.startsWith(".")) {
 				names.push(name);
 			}

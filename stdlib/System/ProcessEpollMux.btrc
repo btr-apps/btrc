@@ -23,8 +23,8 @@ const i64 CHILD_POLL_NANOS = 10000000;
 /// the signal is held back from this thread during the write and then taken away. What the program itself does about it stays as is.
 class QuietPipeWriter {
 	private const i32 fd;
-	private const SignalSet brokenPipe = SignalSet();
-	private const SignalSet found = SignalSet();
+	private const sigset_t brokenPipe = sigset_t();
+	private const sigset_t found = sigset_t();
 
 	/// `fd` is the end of the pipe to write to.
 	QuietPipeWriter(i32 fd) {
@@ -69,8 +69,8 @@ class QuietPipeWriter {
 /// Waits for several pipes and for the end of one child at once.
 class ProcessMux {
 	private FileDescriptor epFd;
-	private EpollEvent change = EpollEvent();
-	private EpollEvent event = EpollEvent();
+	private const epoll_event change = epoll_event();
+	private const epoll_event event = epoll_event();
 	private FileDescriptor? child = null;
 	/// The child that has to be asked for, because the kernel has no descriptor for a process.
 	private i32? askedChild = null;
@@ -80,8 +80,8 @@ class ProcessMux {
 	}
 
 	private void add(i32 fd, u32 events) {
-		self.change.setEvents(events);
-		self.change.setFd(fd);
+		self.change.events = events;
+		self.change.data.fd = fd;
 		epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_ADD()), fd, self.change);
 	}
 
@@ -111,14 +111,14 @@ class ProcessMux {
 	}
 
 	private static bool hasEnded(i32 child) {
-		SignalInfo info = SignalInfo();
+		siginfo_t info = siginfo_t();
 		try {
 			waitid(i32(P_PID()), u32(child), info, i32(WEXITED() | WNOWAIT() | WNOHANG()));
 		} catch (PlatformError e) {
 			// This program ignores the end of its children, so the system has forgotten it already.
 			return e.code != i32(EINTR());
 		}
-		return info.signalNumber() != 0;
+		return info.si_signo != 0;
 	}
 
 	/// Waits up to `nanos`, or without end if that's `null`, for one of them to need attention.
@@ -143,13 +143,13 @@ class ProcessMux {
 			}
 			throw e;
 		}
-		i32 fd = self.event.fd();
+		i32 fd = self.event.data.fd;
 		FileDescriptor? child = self.child;
 		if (child != null && fd == child.raw()) {
 			self.remove(fd);
 			return ProcessEvent.ChildEnded;
 		}
-		return ProcessEvent.PipeReady(fd, (self.event.events() & u32(EPOLLERR())) != 0);
+		return ProcessEvent.PipeReady(fd, (self.event.events & u32(EPOLLERR())) != 0);
 	}
 
 	@noThrow private void closeInternal() {

@@ -68,11 +68,11 @@ struct WasapiPeriods {
 
 /// Makes the COM objects that streams and the device list start from, on whichever thread asks.
 class WasapiFactory {
-	WinGUID enumeratorClass = comGUID(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
-	WinGUID enumeratorId = comGUID(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
-	WinGUID clientId = comGUID(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
-	WinGUID client2Id = comGUID(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
-	WinGUID client3Id = comGUID(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
+	GUID enumeratorClass = comGUID(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
+	GUID enumeratorId = comGUID(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
+	GUID clientId = comGUID(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
+	GUID client2Id = comGUID(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
+	GUID client3Id = comGUID(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
 
 	public WasapiFactory() {}
 
@@ -139,21 +139,12 @@ class WasapiDevices {
 
 	/// The name Windows shows for an endpoint in its sound settings, `PKEY_Device_FriendlyName`.
 	private static string nameOf(IMMDevice device) {
-		WinGUID group = comGUID(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0);
-		PropertyKey key = PropertyKey();
-		key.setData1(group.data1());
-		key.setData2(group.data2());
-		key.setData3(group.data3());
-		key.setData4(group.data4());
-		key.setPid(14);
-		PropVariant value = PropVariant();
+		PROPERTYKEY key = PROPERTYKEY(comGUID(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0), 14);
+		PROPVARIANT value = PROPVARIANT();
 		IPropertyStore_GetValue(IMMDevice_OpenPropertyStore(device, u32(STGM_READ())), key, value);
 		try {
-			ForeignWriteView text = value.text();
-			if (i64(value.kind()) != VT_LPWSTR() || text.isNull()) {
-				return "";
-			}
-			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
+			MemoryRange<u16>? text = i64(value.vt) == VT_LPWSTR() ? value.pwszVal : null;
+			return text == null ? "" : UTF8.decodeUTF16UnitsNullTerminated(text);
 		} finally {
 			PropVariantClear(value);
 		}
@@ -161,12 +152,16 @@ class WasapiDevices {
 
 	public static WasapiMixFormat mixFormat(IAudioClient client) {
 		WasapiMixFormat mix = WasapiMixFormat();
-		WaveFormatExtensibleView format = IAudioClient_GetMixFormat(client);
+		WAVEFORMATEXTENSIBLEView? format = IAudioClient_GetMixFormat(client);
+		if (format == null) {
+			throw StateError("Windows returned no mix format");
+		}
 		try {
-			mix.sampleRate = f64(format.sampleRate());
-			mix.channels = i64(format.channels());
-			if (i64(format.tag()) == WAVE_FORMAT_EXTENSIBLE()) {
-				mix.speakers = format.speakers();
+			WAVEFORMATEX usual = format.Format;
+			mix.sampleRate = f64(usual.nSamplesPerSec);
+			mix.channels = i64(usual.nChannels);
+			if (i64(usual.wFormatTag) == WAVE_FORMAT_EXTENSIBLE()) {
+				mix.speakers = format.dwChannelMask;
 			}
 		} finally {
 			freeFormat(format);
