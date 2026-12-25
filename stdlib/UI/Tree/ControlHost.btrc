@@ -2,7 +2,7 @@
 //! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UIInspectNode` snapshots.
 
-import Library.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
@@ -39,6 +39,13 @@ public interface IUIBackend {
 
 	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
 	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
+
+	/// Gives `handle`'s peer a menu, which the system opens for a right click there, or takes it away if `shown` is null.
+	/// `shown` gives the commands each time, right before the menu opens. Without any, or after an error, no menu opens.
+	///
+	/// The backend keeps `shown` as long as the node has the menu, and the host keeps the backend. So `shown` holds the host
+	/// with `@weak(host)`, or neither ever ends.
+	void setMenu(Handle<View> handle, Function<Vector<Command>()>? shown, Commands commands);
 
 	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
 	void beginBatchArrange();
@@ -444,6 +451,17 @@ public class ControlHost {
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(Handle<View> handle, Function<void(Handle<View>, f64, f64)> handler) {
 		self.handlersFor(handle).scroll = handler;
+	}
+
+	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. `shown` gives the
+	/// commands each time, right before the menu opens, and holds this host with `@weak(host)`. While there are no `commands`,
+	/// this does nothing.
+	public void setMenu(Handle<View> handle, Function<Vector<Command>()>? shown) {
+		self.requireValidHandle(handle);
+		Commands? commands = self.commands;
+		if (commands != null) {
+			self.backend.setMenu(handle, shown, commands);
+		}
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
