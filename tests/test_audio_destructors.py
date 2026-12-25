@@ -24,18 +24,23 @@ from manifests import manifest  # noqa: E402
 
 PLACES = """
 /// Which change comes, and in which call of the program's code.
+class Place {
+	public i64 left = 0;
+	public i64 changed = 0;
+	public i64 wrong = 0;
+	public Function<void()>? change = null;
+	public Place() {}
+}
 class Places {
-	public static i64 left = 0;
-	public static i64 changed = 0;
-	public static i64 wrong = 0;
-	public static Function<void()>? change = null;
+	public static const Place now = Place();
 	/// What the program's code does each time that an edit calls it.
 	public static void pass() {
-		if (Places.left == 0) { return; }
-		Places.left -= 1;
-		Function<void()>? change = Places.change;
-		if (Places.left > 0 || change == null) { return; }
-		Places.changed += 1;
+		Place now = Places.now;
+		if (now.left == 0) { return; }
+		now.left -= 1;
+		Function<void()>? change = now.change;
+		if (now.left > 0 || change == null) { return; }
+		now.changed += 1;
 		try {
 			change();
 		} catch (IError error) {}
@@ -60,27 +65,27 @@ i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Funct
 	i64 places = 0;
 	while (places < 500) {
 		var (call, change, isRight) = make();
-		Places.changed = 0;
-		Places.change = change;
-		Places.left = places + 1;
+		Places.now.changed = 0;
+		Places.now.change = change;
+		Places.now.left = places + 1;
 		string error = "";
 		try {
 			call();
 		} catch (IError thrown) {
 			error = thrown.message();
 		}
-		Places.left = 0;
-		Places.change = null;
-		if (Places.changed == 0) { break; }
+		Places.now.left = 0;
+		Places.now.change = null;
+		if (Places.now.changed == 0) { break; }
 		places += 1;
 		if (!isRight()) {
-			Places.wrong += 1;
+			Places.now.wrong += 1;
 			Console.print(f"{name}, call {places} of the program: wrong {error}");
 		}
 	}
 	return places;
 }
-void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}"); }
+void tell(i64 places) { Console.print(f"wrong {Places.now.wrong} inside {places > 0}"); }
 """
 
 IMPORTS = """import Library.Audio.DSP.AudioBusMixer;
@@ -147,12 +152,16 @@ void main() {
     def test_an_edit_of_a_bus_mixer(self):
         self.none_wrong("""
 class Buses {
-	public const AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	public const AudioBusMixer mixer;
 	public const AudioBusMixerPlayer player;
 	public Vector<Handle<AudioBus>> all = [];
 	/// The buses with a processor, each once for each that it has.
 	public Vector<Handle<AudioBus>> hooked = [];
-	public Buses() { self.player = self.mixer.takePlayer(); }
+	public Buses() {
+		AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+		self.mixer = mixer;
+		self.player = mixer.takePlayer();
+	}
 	/// Plays 20 blocks and gives the last sample.
 	public i64 play() {
 		return heard(self.player, () => {
@@ -257,11 +266,15 @@ class AddsState implements IAudioProcessorState {
 	}
 }
 class Stages {
-	public const EffectChain chain = EffectChain();
+	public const EffectChain chain;
 	public const EffectChainPlayer player;
 	public Vector<Handle<IAudioProcessor>> all = [];
 	public Vector<Adds> made = [];
-	public Stages() { self.player = self.chain.takePlayer(); }
+	public Stages() {
+		EffectChain chain = EffectChain();
+		self.chain = chain;
+		self.player = chain.takePlayer();
+	}
 	/// What the player makes of a silent block.
 	public i64 play() {
 		MemoryRange<f32> left = level(0.0);
@@ -323,15 +336,17 @@ void main() {
     def test_an_edit_of_a_signal_graph(self):
         self.none_wrong("""
 class Nodes {
-	public const SignalGraph graph = SignalGraph(48000.0);
+	public const SignalGraph graph;
 	public const SignalGraphPlayer player;
 	public Vector<Handle<SignalNode>> all = [];
 	public Vector<Handle<SignalNode>> hooks = [];
 	public Handle<SignalNode> output = Handle<SignalNode>();
 	public Nodes() {
-		self.player = self.graph.takePlayer();
-		self.graph.prepare(64);
-		self.output = self.graph.addOutput();
+		SignalGraph graph = SignalGraph(48000.0);
+		graph.prepare(64);
+		self.graph = graph;
+		self.player = graph.takePlayer();
+		self.output = graph.addOutput();
 	}
 	/// An input that is as loud as its number, and a mixer after it.
 	public Handle<SignalNode> add() {
