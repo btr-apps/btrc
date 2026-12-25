@@ -74,7 +74,7 @@ def names(language, feature: Feature, owner, said, value, split) -> set[str]:
         ("word of the pattern", value in part_literals(feature.parts) and value.isidentifier())) if is_so}
     for index, each in enumerate(feature.parameters):
         if each.name == value and each is not owner and [*said.named.values()].count(value) < 2:
-            found |= {f"{what}{dots}" for what in ("parameter", each.takes) for dots in ("", "...")
+            found |= {f"{what}{dots}" for what in ("another parameter", each.takes) for dots in ("", "...")
                       if not dots or index in feature.repeats}
             if owner is not feature and owner.of in split(each.kind)[1]:
                 found.add("parameter of its length")

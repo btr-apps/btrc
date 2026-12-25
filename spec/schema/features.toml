@@ -157,16 +157,16 @@ features = [
 #     word of the pattern              a word that the feature's pattern has
 #     type, category                   the name of a type of the language, or of a category
 #     type parameter                   one of the feature's type parameters
-#     parameter, Node                  another parameter of the feature, or one for this node: `code`, a `value`, or a built-in one
-#     parameter..., Node...            one that repeats in the pattern
+#     another parameter, Node          another parameter of the feature, or one for this node: `code`, a `value`, or a built-in one
+#     another parameter..., Node...    one that repeats in the pattern
 #     parameter of its length          for a parameter that is `Number<N>`: one whose type has N in it, as `FixedArray<T, N>`
 
 values = [
     ["@coercion or @synthesized or @accessor or @logic or @exits or @exhaustive or @effect or @forbids or @contract or @callable or @bounds or @proven or effect or forbids", "word or nothing",
      "@{name} takes a word"],
-    ["memberOf.1", "parameter or type parameter",
+    ["memberOf.1", "another parameter or type parameter",
      "@memberOf names another of its parameters or a type parameter"],
-    ["whenTrue or whenFalse", "parameter",
+    ["whenTrue or whenFalse", "another parameter",
      "@{name} names another of its parameters"],
     ["inside", "Module",
      "@inside names another of its parameters, a `Module`"],
@@ -178,7 +178,7 @@ values = [
      "@subtype names a declared type"],
     ["extends", "nothing",
      "@extends on a `Type` parameter takes no values"],
-    ["count", "parameter... or String or parameter of its length",
+    ["count", "another parameter... or String or parameter of its length",
      "@count names another parameter that repeats or is a `String`"],
     ["variant.category", "word or nothing",
      "@variant `category` is a category name"],
@@ -188,13 +188,13 @@ values = [
      "@contextual names identifier literals from the feature's pattern"],
     ["@referenceCounted", "code or nothing",
      "@referenceCounted on a feature names its code parameters"],
-    ["@terminates or @narrows", "parameter or nothing",
+    ["@terminates or @narrows", "another parameter or nothing",
      "@{name} names its parameters, and '{value}' isn't one"],
     ["@terminates.all", "code... or nothing",
      "@terminates(all = ...) names a repeating code parameter"],
     ["@handles", "word",
      "@handles names an effect and distinct `guarded`, `handlers`, `cleanup`"],
-    ["@handles.guarded or @handles.handlers or @handles.cleanup", "parameter",
+    ["@handles.guarded or @handles.handlers or @handles.cleanup", "another parameter",
      "@handles names an effect and distinct `guarded`, `handlers`, `cleanup`"],
     ["@handles.guarded", "code",
      "@handles `guarded`, `handlers`, `cleanup` are code parameters (with `handlers` and `cleanup` repeating)"],
@@ -202,7 +202,7 @@ values = [
      "@handles `guarded`, `handlers`, `cleanup` are code parameters (with `handlers` and `cleanup` repeating)"],
     ["@weak", "category or nothing",
      "@weak names a declared category"],
-    ["@arity.1", "parameter...",
+    ["@arity.1", "another parameter...",
      "@arity names a repeating parameter and a positive count on @irreducible"],
     ["@arity.2", "whole number",
      "@arity names a repeating parameter and a positive count on @irreducible"],
