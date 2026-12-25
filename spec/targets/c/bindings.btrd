@@ -742,6 +742,22 @@ irreducible externHandleArraySet;
 @emit("_Static_assert(sizeof({cType}) == sizeof({elemType}), \"btrc enum buffer element width mismatch\");")
 irreducible externEnumElemCheck;
 
+@emit("(*({T} *)memcpy((&({T}){{ 0 }}), (const void *)(uintptr_t)&(({cType} *)(uintptr_t)({at}))->{field}, sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1])))")
+@include("stdint.h", "string.h")
+irreducible externFieldGet;
+
+@emit("memcpy((void *)(uintptr_t)&(({cType} *)(uintptr_t)({at}))->{field}, (({T}[1]){{ ({value}) }}), sizeof(char[sizeof({T}) == sizeof((({cType} *)0)->{field}) ? (int)sizeof({T}) : -1]));")
+@include("stdint.h", "string.h")
+irreducible externFieldSet;
+
+@emit("((int64_t)offsetof({cType}, {field}))")
+@include("stddef.h", "stdint.h")
+irreducible externFieldOffset;
+
+@emit("((int64_t)sizeof((({cType} *)0)->{field}))")
+@include("stdint.h")
+irreducible externFieldSize;
+
 @when(T, address)
 @emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})(uintptr_t)({value});")
 @include("stdint.h")
@@ -781,6 +797,6 @@ irreducible externRecordMap;
 
 @emit("",
 	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",
-	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\ttypedef {cType} c__;\n\ttypedef {structType} btrc__;\n\t_Static_assert(sizeof(c__) == sizeof(btrc__), \"btrc gives {cType} another size than C\");\n\t{fields.same:\n}\n\t{cType} out__ = {{ 0 }};\n\t{fields.toC:\n}\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__ = {{ 0 }};\n\t{fields.fromC:\n}\n\treturn out__;\n}}")
-@include("stddef.h")
+	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\ttypedef {cType} c__;\n\ttypedef {structType} btrc__;\n\t_Static_assert(sizeof(c__) == sizeof(btrc__), \"btrc gives {cType} another size than C\");\n\t{fields.same:\n}\n\t{cType} out__;\n\tmemcpy(&out__, &v__, sizeof(out__));\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__;\n\tmemcpy(&out__, &v__, sizeof(out__));\n\treturn out__;\n}}")
+@include("stddef.h", "string.h")
 irreducible externStruct;

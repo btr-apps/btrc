@@ -23,7 +23,7 @@ from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, Raw
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "fields",
           "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
@@ -269,15 +269,20 @@ def run_bind_job(job: dict) -> bytes:
         extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        facts = bind_structs.Facts(extras_cfg.get("fields", {}))
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
             valid_views = bind_cb.collect_views(extras_cfg, surf)
             clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
-                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
-            if more or conv.reader != "c" or not (more := bind_structs.plain(clf, symbols)):
+                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts)
+            if more or conv.reader != "c":
+                break
+            more, symbols = bind_structs.read(clf, list(symbols))
+            if not more:
                 break
         type_fields(clf, extras_cfg["records"])
+        structs = bind_structs.write(clf, facts, extras_cfg["records"], float_types)
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
@@ -287,6 +292,8 @@ def run_bind_job(job: dict) -> bytes:
         extra_blocks, cb_rep = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types, valid_views)
+        extra_blocks += structs
+        facts.check()
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)

@@ -320,6 +320,9 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
     for key in ("callbacks", "handle-arrays", "records", "delegates", "com-sinks"):
         items = order_records(list(entry.get(key, ()))) if key == "records" else entry.get(key, ())
         for it in items:
+            if key == "records" and it.get("whole") and not it.get("by-value"):
+                rep["records"].append({"name": it["name"], "c_type": it["c-type"]})  # bind_structs writes its class
+                continue
             if key == "records":
                 extras_n = ([f"{it['name']}View"] if it.get("view") and not it.get("by-value") else []) + (
                     [f"{it['name']}Array", f"{it['name']}ArrayBacking"]
