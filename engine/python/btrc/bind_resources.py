@@ -7,7 +7,7 @@ from .bind_handles import spec_ok
 from .bind_rec import is_id
 from .bind_report import check_bind
 from .bind_valrec import rec_tag_aliases
-from .conventions import Convention, RawTypeRef, RawUnit, Surface
+from .conventions import BoundFunc, Convention, RawTypeRef, RawUnit, Surface
 
 RECORD_KINDS = frozenset({"aggregate", "union_agg", "ptr_union"})
 OWNERSHIP = {"unique": "unique", "counted": "rc", "borrowed": "borrowed"}
@@ -19,9 +19,10 @@ def _said(spec: dict) -> str:
         "borrowed" if spec.get("ownership") == "borrowed" else "")
 
 
-def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tuple[str, str]], str]:
+def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = True) -> tuple[list[tuple[str, str]], str]:
     """How C writes an object of the type `written`, each with its `struct` or `union`, and the type of a number that
-    is one. The name of a record, a class or `void` stands for a pointer to one."""
+    is one. The name of a record, a class or `void` stands for a pointer to one. Of a type that no header declares there
+    is nothing, if it isn't `needed`."""
     words, stars = written.replace("*", " ").split(), written.count("*")
     check_bind(not words, f"'{written}' isn't a type of C")
     name, keywords = " ".join(words), conv.syntax_union("struct_kw", "union_kw")
@@ -36,9 +37,31 @@ def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tupl
         return [(f"{each} *", "") for each in names] + ([(f"{tag[1]} *", tag[0])] if tag else []), ""
     if ref.array_len is None and not ref.c_tag and (number := conv.type_maps.get(ref.raw)):
         return [(name, "")], number["to"]
-    check_bind(name not in unit.classes and name not in unit.tags,
+    known = name in unit.classes or name in unit.tags
+    check_bind(needed and not known,
                f"no header of the binding declares '{written}' as an object, a pointer or a number")
-    return [(f"{name} *", conv.first_token("struct_kw") if name in unit.tags else "")], ""
+    return [(f"{name} *", conv.first_token("struct_kw") if name in unit.tags else "")] * known, ""
+
+
+def name_errors(surf: Surface, functions: list[BoundFunc], names: list[str]) -> None:
+    """Finds the text of each error whose number is the library's own. It's the first of the functions `names` that the
+    failed call has arguments for: the number, and an object that it had itself."""
+    known = {fn.sym_key: fn for fn in functions}
+    for name in names:
+        check_bind(known[name].ret_role != "text", f"'{name}' in 'error-text' gives no text")
+    for fn in functions:
+        if "own" not in fn.status:
+            continue
+        had = {p.handle: p.name for p in reversed(fn.params) if p.role == "handle" and p.ownership != "consumed"
+               and not p.nullable}
+        said = surf.part("wrapper", "ownError")
+        for text in (known[name] for name in reversed(names) if name != fn.sym_key):
+            given = [had.get(p.handle, "") if p.role == "handle" else surf.part("cb", "castExpr").format(
+                type=p.btrc_type, expr="raw_res") * (p.role == "scalar") for p in text.params]
+            if all(given):
+                call = f"{text.safe_name}({', '.join(given)})"
+                said = surf.part("wrapper", "ownErrorOf").format(call=call, other=said)
+        fn.status = {**fn.status, "text": said}
 
 
 def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) -> list[dict[str, str]]:
@@ -59,7 +82,10 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                    f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has "
                    "'retain' and 'release', and a \"borrowed\" one has neither")
         prefixes = spec.get("prefixes", [])
-        found = [_spellings(each, conv, unit) for each in spec.get("types", [] if prefixes else [name])]
+        found = [each for each in (_spellings(each, conv, unit, not spec.get("module")) for each in spec.get(
+            "types", [] if prefixes else [name])) if each[0]]
+        if not found and not prefixes:
+            continue  # another binding has the class, and the headers of this one have none of its objects
         spelled, numbers = [each for part, _ in found for each in part], {number for _, number in found}
         check_bind(len(numbers) > 1, f"resource '{name}' has pointers and numbers, or numbers of several types")
         samples = [*spelled, *((f"{each}X{end}", "") for each in prefixes for end in ends)]
@@ -68,7 +94,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 "release": spec.get("release", "")} if _said(spec) else base
         check_bind(not said, f"resource '{name}' needs 'release', the function that ends one, or "
                              "ownership = 'borrowed' if something else ends it")
-        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""),
+        rule = {"name": name, "unify": yes[True], "module": spec.get("module", ""), "memory": spec.get("memory", ""),
                 "nullable": base.get("nullable", ""),
                 "rawType": base.get("rawType") or "".join(numbers) or surf.part("module", "rawPtr"),
                 "cType": base.get("cType") or (

@@ -918,7 +918,8 @@ class WhatTheCompilerSees(Interop):
                     self.assertIn(line, module)
 
     def test_typedefs_that_name_each_other(self):
-        """C can't have such a circle, since a typedef only names what is known by then. A broken header can."""
+        """C can't have such a circle, since a typedef only names what is known by then. A header with one is refused, by
+        the binder or by the C compiler, which names the header."""
         self.prints(["5"], 'symbols = ["half"]\n', (
             "typedef int whole;\ntypedef whole number;\ntypedef number whole;\ntypedef whole whole;\n"
             "static inline whole half(number of) { return of / 2; }\n"), "void main() {\n\tConsole.print(half(10));\n}\n")
@@ -927,8 +928,9 @@ class WhatTheCompilerSees(Interop):
                        "typedef int one;\ntypedef one *two;\ntypedef two one;\n"):
             for taken in ("one", "one *"):
                 with self.subTest(circle=circle, taken=taken):
-                    self.refuses("cannot classify parameter 'from' of 'take'", 'symbols = ["take"]\n',
-                                 f"{circle}int take({taken}from);\n".replace("onefrom", "one from"))
+                    header = f"{circle}int take({taken}from);\n".replace("onefrom", "one from")
+                    said = "\n".join(self.package('symbols = ["take"]\n', header, "void main() {}\n").diagnostics)
+                    self.assertRegex(said, r"cannot classify parameter 'from' of 'take'|box\.h:\d+:\d+: error: ")
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
