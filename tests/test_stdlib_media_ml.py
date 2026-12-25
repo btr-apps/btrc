@@ -292,7 +292,7 @@ void main() {
 	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
 	MemoryRange<u8> bigPNG = PNGCodec.encode(Image.allocate(64, 64), PNGFilterMode.None);
 	bool caughtBomb = false;
-	try { PNGCodec.decode(bigPNG, 1024); } catch (FormatError e) { caughtBomb = true; }
+	try { PNGCodec.decode(bigPNG, 1024); } catch (OutOfMemory e) { caughtBomb = true; }
 	MemoryRange<u8> badAdler = MemoryRange.allocate<u8>(adaptivePNG.length);
 	badAdler.copyFrom(adaptivePNG);
 	i64 idatCrcOff = badAdler.length - 16;
@@ -303,7 +303,7 @@ void main() {
 	bool toldAdler = unsure.problem != null && unsure.completeRows == 0;
 	Console.print(caughtCrc && toldTrunc && caughtBomb && toldAdler);
 
-	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw FormatError
+	// Indexed 16x16 PNG raw=272B <= 512B cap, decoded RGBA8=1024B > 512B cap MUST throw OutOfMemory
 	ByteWriter idxPNG = ByteWriter();
 	idxPNG.write(PNGSignature());
 	MemoryRange<u8> idxHeader = MemoryRange.allocate<u8>(13); idxHeader.write(0, PNGHeader(16, 16, 8, 3));
@@ -315,7 +315,7 @@ void main() {
 	appendChunk(idxPNG, CHUNK_IDAT, Zlib.compress(idxRaw));
 	appendChunk(idxPNG, CHUNK_IEND, MemoryRange.allocate<u8>(0));
 	bool caughtIdxCap = false;
-	try { PNGCodec.decode(idxPNG.toMemoryRange(), 512); } catch (FormatError e) { caughtIdxCap = true; }
+	try { PNGCodec.decode(idxPNG.toMemoryRange(), 512); } catch (OutOfMemory e) { caughtIdxCap = true; }
 
 	// Duplicate IHDR, non-contiguous IDAT, post-IDAT PLTE, invalid sRGB intent
 	MemoryRange<u8> onePxIdat = Zlib.compress(MemoryRange.allocate<u8>(5));
