@@ -261,8 +261,8 @@ Statement externPtrListFree(Address<Address<u8>> list);
 @extern @irreducible("@addressOf(target)")
 Address<T> addressOf<T>(@lvalue T target);
 
-/// A binding may lend this handle to the caller, but the library has given no guarantee that threads can share it.
-@extern @irreducible("@externLocalHandle(value)") @effect(sharedMut)
+/// Lends write access to a foreign resource. A worker must own it unless the binding allows sharing.
+@extern @irreducible("@externLocalHandle(value)") @effect(writes)
 T externLocalHandle<T>(T value);
 
 /// A typed null address for nullable foreign pointers.

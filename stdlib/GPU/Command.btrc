@@ -164,6 +164,8 @@ class CommandList {
 	GPUCounts counts = GPUCounts();
 	// The memory that others have given to these commands for one submission.
 	Vector<TransientPart> parts = [];
+	// A tile can ask for room for two parts before it knows whether it will get a slot.
+	i64 partsRequested = 0;
 	// Whether such memory was given back, so that these commands can't run again.
 	bool isSpent = false;
 
@@ -180,15 +182,27 @@ class CommandList {
 		self.passCount = 0;
 		self.pushUsed = 0;
 		self.pushes.clear();
+		self.partsRequested = 0;
 		self.counts = GPUCounts();
+	}
+
+	/// The encoder gets this list back when it gives `recorded` away. Make room now to record the same frame again.
+	void reserveLike(CommandList recorded) {
+		self.commands.reserve(recorded.commands.length);
+		self.pushes.reserve(recorded.pushes.length);
+		self.parts.reserve(Math.max(recorded.parts.length, recorded.partsRequested));
+		self.reservePasses(recorded.passCount);
+		// Replace the bytes last. If any allocation fails, the old commands must still work.
+		if (self.pushBytes.length < recorded.pushUsed) {
+			self.pushBytes = MemoryRange.allocate<u8>(recorded.pushBytes.length);
+		}
 	}
 
 	/// Makes sure that `usePart` allocates nothing `count` times.
 	void reserveParts(i64 count) {
 		i64 need = self.parts.length + count;
-		if (need > self.parts.capacity) {
-			self.parts.reserve(Math.max(need, self.parts.capacity * 2));
-		}
+		self.parts.reserve(need);
+		self.partsRequested = Math.max(self.partsRequested, need);
 	}
 
 	/// Notes that the commands use `part` of the memory of `owner`, and returns the index of that note.
@@ -219,12 +233,20 @@ class CommandList {
 		} catch (IError ignored) {}
 	}
 
+	/// Each pass has room for every color, so reusing the list never needs a walk over the passes.
+	private void reservePasses(i64 count) {
+		if (count > self.passes.length) {
+			self.passes.reserve(count);
+			while (self.passes.length < count) {
+				self.passes.push(RenderPassDesc(Vector<ColorAttachmentDesc>(i64(MAX_COLOR_ATTACHMENTS))));
+			}
+		}
+	}
+
 	/// Adds a render pass with this depth attachment, and returns its list of colors, which is empty.
 	Vector<ColorAttachmentDesc> addPass(DepthStencilAttachmentDesc? depth) {
 		i64 at = self.passCount;
-		if (at == self.passes.length) {
-			self.passes.push(RenderPassDesc(Vector<ColorAttachmentDesc>()));
-		}
+		self.reservePasses(at + 1);
 		Vector<ColorAttachmentDesc> colors = self.passes[at].colorAttachments;
 		colors.clear();
 		self.passes[at] = RenderPassDesc(colors, depth);
