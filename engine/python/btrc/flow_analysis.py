@@ -336,7 +336,7 @@ class Flow(Members):
             if each.feature.named_argument:
                 raise CheckError(each.word, "E0103", "named arguments are only for function calls")
             if parameter.has("lvalue"):
-                self.assignable(core.feature, place)
+                self.layout.check_assignable(self, core.feature, place)
             self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
                         parameter.has("lvalue"), retry)
 

@@ -16,8 +16,6 @@ from .type_text import plural
 class Members(Inference):
     """The part of the type checker that resolves member accesses, names, arguments, operators and setters."""
 
-    assignable = layout.check_assignable
-
     def name(self, core: Core, parameter: Parameter, value: Word, deferred: list) -> None:
         """Checks a type, the name of a type, a field, a category or a number that the program wrote
         for a parameter. Where the parameter has several, each is checked the same way."""

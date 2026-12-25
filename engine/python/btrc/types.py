@@ -28,7 +28,7 @@ from .type_text import plural
 
 
 class Checker(Flow):
-    closures, lowering = closures, lowering
+    closures, layout, lowering = closures, layout, lowering
 
     def __init__(self, language: Language, table: SymbolTable, target=None):
         self.language, self.table, self.types, self.target = language, table, table.types, target
