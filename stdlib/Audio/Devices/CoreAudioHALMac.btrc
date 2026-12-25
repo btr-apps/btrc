@@ -180,7 +180,7 @@ class CoreAudioPlatformDevices {
 			}
 		}
 		HALDeviceUse made = HALDeviceUse(id, name);
-		self.uses = self.uses.filter((use) => use.isNeeded);
+		self.uses.removeWhere((use) => !use.isNeeded);
 		self.uses.push(made);
 		return made;
 	}
