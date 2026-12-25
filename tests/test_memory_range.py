@@ -338,28 +338,44 @@ class Ranges(Case):
                                  [each.split("error ")[1][:5] for each in result.diagnostics])
 
     def test_tasks_read_parts_of_one_list(self):
-        self.prints(["41878200", "5", "1001"], "Vector<i64> list = [];",
-                    "for (i64 i = 0; i < 1000; i += 1) { list.push(i); }", """
-        {
-            MemoryRange<i64> all = list.memoryRange();
+        before = """
+        @send i64 total(const MemoryRange<i64> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
+        i64 suffixes(const MemoryRange<i64> part) {
+            i64 sum = 0;
+            for (i64 n = 0; n < 100; n += 1) { sum += total(part.sliceFrom(n)); }
+            return sum;
+        }
+        MemoryRange<i64> five() { MemoryRange<i64> own = MemoryRange.allocate<i64>(3); own.fill(5); return own; }
+        """
+        start = ("Vector<i64> list = [];", "for (i64 i = 0; i < 1000; i += 1) { list.push(i); }",
+                 "{", "MemoryRange<i64> all = list.memoryRange();")
+        self.prints(["41878200", "5", "1001"], *start, """
+            const MemoryRange<i64> first = all.subrange(0, 250);
+            const MemoryRange<i64> second = all.subrange(250, 250);
+            const MemoryRange<i64> third = all.subrange(500, 250);
+            const MemoryRange<i64> fourth = all.subrange(750, 250);
+            Task<i64> a = spawn(() => suffixes(first));
+            Task<i64> b = spawn(() => suffixes(second));
+            Task<i64> c = spawn(() => suffixes(third));
+            Task<i64> d = spawn(() => suffixes(fourth));
+            Console.print(a.join() + b.join() + c.join() + d.join());
+        }
+        """, "Task<MemoryRange<i64>> made = spawn(() => five());", "Console.print(made.join()[2]);", "list.push(1);",
+                    "Console.print(list.length);", before=before)
+
+        # Joining the items of a vector doesn't prove that every reader of the list has ended.
+        found = self.program((*start, """
             Vector<Task<i64>> tasks = [];
             for (i64 i = 0; i < 4; i += 1) {
                 const MemoryRange<i64> part = all.subrange(i * 250, 250);
-                tasks.push(spawn(() => {
-                    i64 sum = 0;
-                    for (i64 n = 0; n < 100; n += 1) { sum += total(part.sliceFrom(n)); }
-                    return sum;
-                }));
+                tasks.push(spawn(() => suffixes(part)));
             }
-            i64 sum = 0;
-            for each in tasks { sum += each.join(); }
-            Console.print(sum);
+            for each in tasks { each.join(); }
         }
-        """, "Task<MemoryRange<i64>> made = spawn(() => five());", "Console.print(made.join()[2]);", "list.push(1);",
-                    "Console.print(list.length);", before="""
-        @send i64 total(const MemoryRange<i64> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
-        MemoryRange<i64> five() { MemoryRange<i64> own = MemoryRange.allocate<i64>(3); own.fill(5); return own; }
-        """)
+        """, "list.push(1);"), before, "Gallery", {}).build().diagnostics
+        self.assertEqual(1, len(found), found)
+        self.assertIn("error E0136: 'main' reaches a write to an object via main > Vector.push: "
+                      "another thread uses 'list', and no variable has its task", found[0])
 
     def test_a_task_can_change_its_own_object_while_reading_a_shared_range(self):
         before = """
