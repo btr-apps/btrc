@@ -5,7 +5,6 @@ import Library.GPU.Device;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -38,7 +37,7 @@ void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures featu
 		throw InvalidArgumentError("a texture needs a usage of TEXTURE_USAGE_ flags");
 	}
 	requireDimension(desc);
-	if (isSrgbFormat(desc.format) && (desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
+	if (isSrgb(desc.format) && (desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 		throw InvalidArgumentError("a shader can't store in an sRGB format: leave out TEXTURE_USAGE_STORAGE");
 	}
 	if (desc.sampleCount > 1) {

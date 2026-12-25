@@ -96,7 +96,7 @@ public class MemoryTransport extends ByteStream implements ITransport {
 		if (buffer.length == 0) {
 			return 0;
 		}
-		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.slice(0, self.maxChunkSize) : buffer;
+		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.sliceTo(self.maxChunkSize) : buffer;
 		return self.rx.moveTo(dst);
 	}
 
