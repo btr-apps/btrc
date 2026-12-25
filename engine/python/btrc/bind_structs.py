@@ -211,7 +211,7 @@ class Structs:
 
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
-            if self._leaf(declared).array_len is None:
+            if self._leaf(declared).array_len is None or not said.get(name):
                 self.reach(declared, said.get(name, ""))
 
     def entries(self) -> list[dict]:

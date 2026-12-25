@@ -138,15 +138,13 @@ class ConstElements(Interop):
     def test_the_compiler_agrees_on_each_type(self):
         self.prints(["4.5 2.5 3 2 5"], (
             'symbols = ["last", "clear", "far", "names", "pairs", "four"]\n'
-            '[[native.bindings.records]]\nname = "Point"\nc-type = "point_t"\nby-value = true\n'
-            'fields = [{ name = "x", type = "f32" }, { name = "y", type = "f32" }]\n'
             '[native.bindings.overrides]\nlast = { parameters = { of = "in_array" } }\n'
             'clear = { parameters = { all = "out_array" } }\n'
             'names = { parameters = { list = "null", own = "null", other = "null" } }\n'
             'pairs = { parameters = { all = "null", each = "null" } }\nfour = { parameters = { all = "null" } }\n'),
             self.HEADER, (
-                "void main() {\n\tMemoryRange<Point> points = MemoryRange.allocate<Point>(2);\n"
-                "\tpoints[1] = Point(x = 2.5, y = 0.0);\n\tMemoryRange<f32> of = MemoryRange.allocate<f32>(4);\n"
+                "void main() {\n\tMemoryRange<point_t> points = MemoryRange.allocate<point_t>(2);\n"
+                "\tpoints[1] = point_t(x = 2.5, y = 0.0);\n\tMemoryRange<f32> of = MemoryRange.allocate<f32>(4);\n"
                 '\tof[3] = 4.5;\n\tConsole.print(f"{last(of)} {far(points)} {names()} {pairs()} {four(4)}");\n}\n'))
 
 
@@ -312,9 +310,7 @@ class Methods(Interop):
             '[native.bindings.overrides]\nmachine_make = { result = "handle:Machine" }\n'
             'openUnit = { of = "Machine_Open", parameters = { made = "out_handle:Unit" } }\n'
             'openMachine = { of = "Machine_Open", parameters = { made = "out_handle:Machine" } }\n'
-            'Machine_All = { variadic = ["int", "int"] }\nsumOf = { of = "sum_of", parameters = { unit = "handle:%s" } }\n'
-            '[[native.bindings.records]]\nname = "Pair"\nc-type = "Pair"\nby-value = true\n'
-            'fields = [{ name = "x" }, { name = "y" }]\n')
+            'Machine_All = { variadic = ["int", "int"] }\nsumOf = { of = "sum_of", parameters = { unit = "handle:%s" } }\n')
         self.prints(
             ["0 30 30", "32 2.5", "41"], entry % "Machine", self.MACHINE,
             "void main() {\n\tMachine machine = machine_make();\n"
@@ -327,7 +323,7 @@ class Methods(Interop):
 
 
 class FieldTypes(Interop):
-    """A field of a record has the type that the header says, and the manifest needs only its name."""
+    """A field of a struct has the type that the header says."""
 
     HEADER = (
         "#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\ntypedef uint16_t port;\n"
@@ -336,39 +332,27 @@ class FieldTypes(Interop):
         "static inline void change(state_t *state) {\n    state->at++;\n    state->now = LOW;\n    state->size *= 2;\n"
         "    state->on = !state->on;\n}\n"
         "static inline pair_t turned(pair_t pair) { pair_t made = {(float)pair.y, pair.x}; return made; }\n")
-    STATE = '[[native.bindings.records]]\nname = "State"\nc-type = "state_t"\nfields = [%s]\n'
 
     def test_a_field_has_the_type_of_the_header(self):
         self.prints(
-            ["1 65535 false", "2 0 -1 6 true", "2.5 1.5"], 'symbols = ["change", "turned"]\n'
-            + self.STATE % '{ name = "at" }, { name = "now" }, { name = "size" }, { name = "on" }'
-            + '[[native.bindings.records]]\nname = "Pair"\nc-type = "pair_t"\nby-value = true\n'
-            'fields = [{ name = "x" }, { name = "y" }]\n', self.HEADER,
-            "void main() {\n\tState state = State();\n\tu16 port = u16(65535);\n\tstate.setAt(port);\n\tstate.setNow(1);\n"
-            '\tstate.setSize(3);\n\tConsole.print(f"{state.now} {state.at} {state.on}");\n\tchange(state);\n'
+            ["1 65535 false", "2 0 -1 6 true", "2.5 1.5"], 'symbols = ["change", "turned"]\n', self.HEADER,
+            "void main() {\n\tstate_t state = state_t();\n\tstate.at = u16(65535);\n\tstate.now = 1;\n"
+            '\tstate.size = 3;\n\tConsole.print(f"{state.now} {state.at} {state.on}");\n\tchange(state);\n'
             '\tConsole.print(f"2 {state.at} {state.now} {state.size} {state.on}");\n'
-            "\tPair pair = turned(Pair(f32(1.5), 2.5));\n"
+            "\tpair pair = turned(pair(f32(1.5), 2.5));\n"
             '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
 
-    def test_a_field_that_is_no_number_needs_more_than_its_name(self):
-        for name in ("list", "more", "missing"):
-            with self.subTest(name=name):
-                self.refuses(f"on record 'State.{name}'", 'symbols = []\n' + self.STATE % f'{{ name = "{name}" }}', self.HEADER)
+    def test_a_fact_about_a_field_that_the_struct_has_not(self):
+        self.refuses("missing", 'symbols = ["change"]\n[native.bindings.fields]\n"state_t.missing" = "any"\n', self.HEADER)
 
 
-class RecordsOfObjectiveC(Interop):
+class StructsOfObjectiveC(Interop):
     """No C file can include the headers of Metal, so the binding's C declares their structures itself."""
 
     @live_macos
     def test_a_method_takes_and_gives_a_structure(self):
         row = "MTLRenderPassColorAttachmentDescriptor"
         flat = "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:"
-        records = "".join(f'[[native.bindings.records]]\nname = "{name}"\nc-type = "{c_type}"\nby-value = true\nfields = [{fields}]\n'
-                          for name, c_type, fields in (
-            ("Color", "MTLClearColor", '{ name = "red" }, { name = "green" }, { name = "blue" }, { name = "alpha" }'),
-            ("Origin", "MTLOrigin", '{ name = "x" }, { name = "y" }, { name = "z" }'),
-            ("Size", "MTLSize", '{ name = "width" }, { name = "height" }, { name = "depth" }'),
-            ("Region", "MTLRegion", '{ name = "origin", type = "Origin" }, { name = "size", type = "Size" }')))
         manifest = (
             'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\nconventions = "apple"\n'
             'sdk-header = ["objc/runtime.h", "Metal/MTLRenderPass.h", "Metal/MTLTexture.h"]\n'
@@ -377,10 +361,10 @@ class RecordsOfObjectiveC(Interop):
             '"MTLTextureDescriptor.pixelFormat", "MTLPixelFormatRGBA8Unorm", '
             '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\n[native.bindings.overrides.'
             '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\nparameters = { pixelBytes = "raw_buffer" }\n')
-        self.prints(["0.25 0.5 0.75 1", "70"], manifest + records, "", (
+        self.prints(["0.25 0.5 0.75 1", "70"], manifest, "", (
             "import App.Metal;\n\nvoid main() {\n\tMTLRenderPassDescriptor pass = MTLRenderPassDescriptor_renderPassDescriptor();\n"
             f"\t{row} first = {row}Array_objectAtIndexedSubscript(MTLRenderPassDescriptor_colorAttachments(pass), 0);\n"
-            f"\t{row}_setClearColor(first, Color(0.25, 0.5, 0.75, 1.0));\n\tColor color = {row}_clearColor(first);\n"
+            f"\t{row}_setClearColor(first, MTLClearColor(0.25, 0.5, 0.75, 1.0));\n\tMTLClearColor color = {row}_clearColor(first);\n"
             '\tConsole.print(f"{color.red} {color.green} {color.blue} {color.alpha}");\n'
             f"\tMTLTextureDescriptor flat = {flat.replace('.', '_').replace(':', '_')[:-1]}(MTLPixelFormatRGBA8Unorm(), 4, 4, false);\n"
             "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
@@ -819,32 +803,22 @@ class Threads(Interop):
             "\t\ti32 got = fire(2);\n\t} finally {\n\t\ttick.close();\n\t}\n\tConsole.print(counter.count);\n}\n"))
 
 
-class CallbacksInRecords(Interop):
-    def test_a_callback_in_a_record_inside_a_record_is_called(self):
-        self.prints(["3"], """symbols = ["add"]
+class CallbacksInStructs(Interop):
+    def test_a_callback_in_a_struct_inside_a_struct_is_called(self):
+        self.prints(["3"], """symbols = []
 [[native.bindings.callbacks]]
 name = "Added"
 sig-type = "added_fn"
 thread = "caller"
-[[native.bindings.records]]
-name = "Outer"
-c-type = "struct outer"
-[[native.bindings.records.fields]]
-name = "ops.added"
-kind = "callback"
-callback = "Added"
-fn-c-type = "added_fn"
-ctx-field = "ops.data"
+calls = [{ symbol = "add", fn = "outer.ops.added", ctx = "outer.ops.data" }]
 """, """#include <stdint.h>
 typedef void (*added_fn)(void *ctx, int32_t n);
 struct outer { struct { added_fn added; void *data; } ops; };
-static inline void add(struct outer *outer, int32_t n) { outer->ops.added(outer->ops.data, n); }
+static inline void add(const struct outer *outer, int32_t n) { outer->ops.added(outer->ops.data, n); }
 """, """void main() {
-	Outer outer = Outer();
 	Added added = Added((i32 n) => { Console.print(n); });
 	try {
-		outer.added(added);
-		add(outer, 3);
+		add(added, 3);
 	} finally {
 		added.close();
 	}
@@ -876,14 +850,11 @@ class Tables(Interop):
                 (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
                 (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
                 (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
-                (7, "'native.bindings.records' has no 'c-type'",
-                 'symbols = []\n[[native.bindings.records]]\nname = "Point"\n'),
-                (9, "'a point' in 'native.bindings.records.name' isn't a name",
-                 'symbols = []\n[[native.bindings.records]]\nc-type = "Point"\nname = "a point"\n'),
-                (8, "'native.bindings.records.by-value' has to be true or false",
-                 'symbols = []\n[[native.bindings.records]]\nby-value = 1\nname = "Point"\nc-type = "Point"\n'),
-                (8, "'native.bindings.records.fields.max-len' has to be a whole number",
-                 'symbols = []\n[[native.bindings.records]]\nfields = [{ name = "a", max-len = -1 }]\nname = "B"\nc-type = "B"\n'),
+                (7, "'native.bindings.callbacks' has no 'name'", 'symbols = []\n[[native.bindings.callbacks]]\nmode = "c"\n'),
+                (8, "'a point' in 'native.bindings.callbacks.name' isn't a name",
+                 'symbols = []\n[[native.bindings.callbacks]]\nname = "a point"\n'),
+                (8, "'native.bindings.callbacks.realtime' has to be true or false",
+                 'symbols = []\n[[native.bindings.callbacks]]\nrealtime = 1\nname = "Point"\n'),
                 (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
                  'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
             with self.subTest(message=message):
