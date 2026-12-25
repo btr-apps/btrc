@@ -134,10 +134,9 @@ public class FlacCodec {
 		}
 	}
 
-	private static bool isConstantSlice(MemoryRange<i32> ch, i64 start, i64 count) {
-		i32 first = ch[start];
-		for (i64 i = 1; i < count; i += 1) {
-			if (ch[start + i] != first) {
+	private static bool isConstant(MemoryRange<i32> samples) {
+		for (i64 i = 1; i < samples.length; i += 1) {
+			if (samples[i] != samples[0]) {
 				return false;
 			}
 		}
@@ -182,20 +181,21 @@ public class FlacCodec {
 			FlacCodec.writeUtf8Number(header, frameIdx);
 			header.writeU16BE(u16(count - 1));
 			MemoryRange<u8> headerBytes = header.toMemoryRange();
-			header.writeU8(checksums.ofHeader(headerBytes, 0, headerBytes.length));
+			header.writeU8(checksums.ofHeader(headerBytes));
 
 			BitWriter body = BitWriter(16 + count * audio.channels * bpsBytes);
 			body.writeAlignedBytes(header.toMemoryRange());
 			for src in channels {
-				bool constant = FlacCodec.isConstantSlice(src, offset, count);
+				MemoryRange<i32> samples = src.slice(offset, count);
+				bool constant = FlacCodec.isConstant(samples);
 				body.writeBitsMSB(u64(u8(constant ? FlacSubframeType.Constant : FlacSubframeType.Verbatim)) << 1, 8);
 				for (i64 i = 0; i < (constant ? 1 : count); i += 1) {
-					body.writeBitsMSB(u64(i64(src[offset + i])), sampleBits);
+					body.writeBitsMSB(u64(i64(samples[i])), sampleBits);
 				}
 			}
 			MemoryRange<u8> frame = body.finishMSB();
 			out.writeBytes(frame);
-			out.writeU16BE(checksums.ofFrame(frame, 0, frame.length));
+			out.writeU16BE(checksums.ofFrame(frame));
 			offset += count;
 			frameIdx += 1;
 		}

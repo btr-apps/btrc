@@ -4,13 +4,8 @@ import Library.Geometry.Point;
 
 /// How wide and high something is.
 public struct Size implements IFormattable {
-	public f64 width;
-	public f64 height;
-
-	@realtime public Size(f64 width = 0.0, f64 height = 0.0) {
-		self.width = width;
-		self.height = height;
-	}
+	public f64 width = 0.0;
+	public f64 height = 0.0;
 
 	@inline @realtime public f64 area { get => self.width * self.height; }
 
@@ -34,17 +29,10 @@ public struct Size implements IFormattable {
 
 /// How much room is left at each edge of a rectangle.
 public struct Insets implements IFormattable {
-	public f64 left;
-	public f64 top;
-	public f64 right;
-	public f64 bottom;
-
-	@realtime public Insets(f64 left = 0.0, f64 top = 0.0, f64 right = 0.0, f64 bottom = 0.0) {
-		self.left = left;
-		self.top = top;
-		self.right = right;
-		self.bottom = bottom;
-	}
+	public f64 left = 0.0;
+	public f64 top = 0.0;
+	public f64 right = 0.0;
+	public f64 bottom = 0.0;
 
 	/// The same room at all four edges.
 	@inline @realtime public static Insets uniform(f64 value) {
@@ -78,17 +66,10 @@ public struct Insets implements IFormattable {
 /// }
 /// ```
 public struct Rect implements IFormattable {
-	public f64 x;
-	public f64 y;
-	public f64 width;
-	public f64 height;
-
-	@realtime public Rect(f64 x = 0.0, f64 y = 0.0, f64 width = 0.0, f64 height = 0.0) {
-		self.x = x;
-		self.y = y;
-		self.width = width;
-		self.height = height;
-	}
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+	public f64 width = 0.0;
+	public f64 height = 0.0;
 
 	/// The smallest rectangle that both points are in, whichever comes first.
 	@inline @realtime public static Rect between(Point a, Point b) {

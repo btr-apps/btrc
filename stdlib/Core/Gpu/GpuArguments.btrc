@@ -71,10 +71,6 @@ public class GpuArguments {
 		return @gpuStage(call) == 1;
 	}
 
-	@inline @noThrow public static bool isPixel(GpuCall call) {
-		return @gpuStage(call) == 2;
-	}
-
 	/// The size of a group of a compute function, in columns, rows and layers. It's 1 by 1 by 1 for any other.
 	@inline @noThrow public static u32x3 workgroup(GpuCall call) {
 		return !GpuArguments.isCompute(call) ? u32x3(1) : u32x3(@gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
