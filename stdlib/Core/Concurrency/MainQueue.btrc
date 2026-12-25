@@ -130,7 +130,7 @@ public class MainThread {
 
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all
 	/// values that come until the next `takeAll`. A backend whose window sleeps there gives its function here.
-	public static void wakeWith(@send Function<void()>? wake) {
+	public static void wakeWith(@ui @send Function<void()>? wake) {
 		Pool.ofProgram().posts.wakeWith(wake);
 	}
 }

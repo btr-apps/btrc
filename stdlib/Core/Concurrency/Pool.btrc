@@ -19,6 +19,9 @@ const i64 LOOP_LEVELS = 4;
 /// A loop is cut into about this many pieces for each thread, so that threads that end early find more to do.
 const i64 PIECES_PER_THREAD = 8;
 
+/// Which of the cells at `OWN_TASKS` counts the work that waits for the pool's first thread.
+const i64 UNSTARTED = 16;
+
 /// What the pool is, in the cell beside it.
 const i32 NO_POOL = 0;
 const i32 STARTING_POOL = 1;
@@ -382,6 +385,7 @@ class Pool {
 		if (number >= self.helperCount) {
 			return false;
 		}
+		Memory.atomicStore(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), UNSTARTED), i64(0), i32(MemoryOrder.Relaxed));
 		try {
 			if (!startThread(self, number)) {
 				return false;
@@ -465,6 +469,21 @@ class Pool {
 			IJobSource source = Memory.take(self.sources.start, place);
 			source.end();
 			users.set(place, 0, MemoryOrder.Release);
+		}
+	}
+
+	/// Counts work of a `Background` until the pool has its first thread. If it never gets one, the program says at its end how
+	/// much never ran. Where nothing runs beside the first thread, `main` can return long before the program ends.
+	@noThrow @realtime @send void countUnstarted(i64 more) {
+		LineCells shared = LineCells(self.shared.start);
+		if (!Thread.runBeside() || shared.get(STARTED, MemoryOrder.SequentiallyConsistent) != 0) {
+			return;
+		}
+		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
+		Memory.atomicFetchAdd(Memory.read(cells, UNSTARTED), more, i32(MemoryOrder.SequentiallyConsistent));
+		if (shared.get(STARTED, MemoryOrder.SequentiallyConsistent) != 0) {
+			// Another thread started one meanwhile, and it may have set this to 0 before.
+			Memory.atomicStore(Memory.read(cells, UNSTARTED), i64(0), i32(MemoryOrder.Relaxed));
 		}
 	}
 

@@ -2,14 +2,14 @@
 
 import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex};
 
-/// How the main thread is woken while it sleeps in the event loop of the system.
+/// A sender wakes the event loop while it holds the lock. The callback must return without waiting.
 class MainWake {
-	@send Function<void()>? wake = null;
+	@ui @send Function<void()>? wake = null;
 
 	MainWake() {}
 
 	void ring() {
-		@send Function<void()>? wake = self.wake;
+		@ui @send Function<void()>? wake = self.wake;
 		if (wake != null) {
 			wake();
 		}
@@ -35,7 +35,7 @@ class MainPosts {
 		}
 	}
 
-	@send void wakeWith(@send Function<void()>? wake) {
+	@send void wakeWith(@ui @send Function<void()>? wake) {
 		self.wake.lock().value.wake = wake;
 	}
 
