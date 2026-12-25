@@ -256,10 +256,10 @@ class JpegThreads(_ImageTestCase):
                     store(f"{name}cut", lambda file: file[:end])
                     store(f"{name}swapped", lambda file: file.replace(b"\xff\xd3", b"\xff\xd5", 1))
         lines = self.run_media("""
-/// The rows that don't touch those which the smaller image lacks, and what is wrong with them.
+/// The first 384 of the rows, all from blocks that are whole in both files, and what is wrong with them.
 string decode(string name, i64 least) {
 	Image image = JPEGCodec.decodeScaled(File.readBytes(f"DIR/{name}.jpg"), least, 1);
-	i64 rows = image.width * 5 / 2;
+	i64 rows = image.width * 12 / 5;
 	u64 sum = 0;
 	for (i64 at = 0; at < rows * image.width * 4; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
 	string? problem = image.problem;
