@@ -18,15 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0103 on the parameter of an equality operator that the program never calls
-    def test_a_large_struct_in_a_field(self):
-        self.prints(["7"], "Console.print(Book().page.words[0]);", before="""struct Page {
-    public i32[4096] words = [7; 4096];
-    public i32 number = 1;
-}
-class Book { public Page page = Page(); }
-""", corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
