@@ -343,6 +343,9 @@ public class ClassFile {
 	}
 
 	Annotation annotationIn(ByteReader bytes, i64 depth) {
+		if (depth > DEEPEST) {
+			throw self.wrong("the values of an annotation are too deep in each other");
+		}
 		string type = self.textAt(i64(bytes.readU16BE()));
 		string name = type.slice(0, Math.max(type.length - 1, 0));
 		Annotation made = Annotation(name.sliceFrom(Math.max(0, Math.max(name.lastIndexOf("/"), name.lastIndexOf("$"))) + 1));

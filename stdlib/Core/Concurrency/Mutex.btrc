@@ -205,11 +205,11 @@ public class CondVar {
 	@blocking(threadWait) @send public i64 wait<T>(MutexGuard<T> guard, i64 nanos = I64_MAX) {
 		guard.check();
 		Mutex<T> mutex = guard.mutex;
-		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));
-		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.Relaxed));
+		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.SequentiallyConsistent));
+		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.SequentiallyConsistent));
 		mutex.release();
 		i64 left = mutex.acquire(Thread.wait(self.wakes, seen, nanos));
-		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.Relaxed));
+		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.SequentiallyConsistent));
 		if (left < 0) {
 			throw StateError("CondVar.wait is unsupported here: the system has no other thread that could end it");
 		}
@@ -228,8 +228,8 @@ public class CondVar {
 
 	/// Whoever waits counted itself while it held the mutex. So a thread that has changed the value since sees the count.
 	@realtime @send private void wake(bool all) {
-		if (Memory.atomicLoad(self.waiting, i32(MemoryOrder.Relaxed)) > 0) {
-			Memory.atomicFetchAdd(self.wakes, 1, i32(MemoryOrder.Relaxed));
+		if (Memory.atomicLoad(self.waiting, i32(MemoryOrder.SequentiallyConsistent)) > 0) {
+			Memory.atomicFetchAdd(self.wakes, 1, i32(MemoryOrder.SequentiallyConsistent));
 			Thread.wake(self.wakes, all);
 		}
 	}

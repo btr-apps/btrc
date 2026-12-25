@@ -88,6 +88,9 @@ public class Parallel {
 	/// draws frames makes it once and keeps it in a field.
 	@blocking(spawn, threadWait) public static void forRange(i64 first, i64 end, @send Function<void(i64)> body) {
 		if (end > first) {
+			if (first < 0 && end > I64_MAX + first) {
+				throw InvalidArgumentError("Parallel.forRange span exceeds i64 range");
+			}
 			LoopWork work = LoopWork();
 			work.body = body;
 			work.first = first;

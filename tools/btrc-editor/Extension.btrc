@@ -48,14 +48,34 @@ void updateGrammar(string folder) {
 	File.writeText(path, f"{JSON.stringify(grammar, indent = 2)}\n");
 }
 
+/// Escapes XML metacharacters for safe embedding into `.vsixmanifest`.
+string xmlEscape(string text) {
+	return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;");
+}
+
+/// Rejects path traversal or control characters in extension identifiers used in filenames.
+void checkFileToken(string field, string value) {
+	if (value.isEmpty || value == "." || value.contains("..")) {
+		throw Error(f"invalid extension {field}: '{value}'");
+	}
+	for (i64 i = 0; i < value.length; i += 1) {
+		u8 ch = value.byteAt(i);
+		if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\' || ch == ':') {
+			throw Error(f"invalid extension {field}: '{value}'");
+		}
+	}
+}
+
 /// Packs the files of the extension in `folder` into a `.vsix` file in it, and returns the path of that.
 string packExtension(string folder) {
 	JSONNode package = JSON.read(File.readText(Path.join(folder, "package.json")));
 	string name = package["name"].text;
 	string version = package["version"].text;
+	checkFileToken("name", name);
+	checkFileToken("version", version);
 	ZipWriter archive = ZipWriter();
 	archive.addText("[Content_Types].xml", CONTENT_TYPES);
-	archive.addText("extension.vsixmanifest", f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">\n<Metadata><Identity Language=\"en-US\" Id=\"{name}\" Version=\"{version}\" Publisher=\"{package["publisher"].text}\"/><DisplayName>{package["displayName"].text}</DisplayName><Description xml:space=\"preserve\">{package["description"].text}</Description><Categories>Programming Languages</Categories><Icon>extension/{package["icon"].text}</Icon><Properties><Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"{package["engines"]["vscode"].text}\"/></Properties></Metadata>\n<Installation><InstallationTarget Id=\"Microsoft.VisualStudio.Code\"/></Installation>\n<Dependencies/>\n<Assets><Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/><Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/></Assets>\n</PackageManifest>\n");
+	archive.addText("extension.vsixmanifest", f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">\n<Metadata><Identity Language=\"en-US\" Id=\"{xmlEscape(name)}\" Version=\"{xmlEscape(version)}\" Publisher=\"{xmlEscape(package["publisher"].text)}\"/><DisplayName>{xmlEscape(package["displayName"].text)}</DisplayName><Description xml:space=\"preserve\">{xmlEscape(package["description"].text)}</Description><Categories>Programming Languages</Categories><Icon>extension/{xmlEscape(package["icon"].text)}</Icon><Properties><Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"{xmlEscape(package["engines"]["vscode"].text)}\"/></Properties></Metadata>\n<Installation><InstallationTarget Id=\"Microsoft.VisualStudio.Code\"/></Installation>\n<Dependencies/>\n<Assets><Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/><Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/></Assets>\n</PackageManifest>\n");
 	for entry in Directory.list(folder) {
 		if (entry.isFile && !entry.name.startsWith(".") && !entry.name.endsWith(".vsix")) {
 			archive.addEntry(f"extension/{entry.name}", File.readBytes(entry.path));

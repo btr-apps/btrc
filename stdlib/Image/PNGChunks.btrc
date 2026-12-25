@@ -68,6 +68,9 @@ class PNGColor {
 			bool plainRGB = content[2] == 0 && content[3] == 1;
 			self.codes = known != null && plainRGB ? known : ColorProfile.unusable(f"cICP names primaries {content[0]}, transfer {content[1]}, matrix {content[2]} and range {content[3]}, which btrc doesn't have");
 		} else if (type == u32(PNGChunkType.ICCP)) {
+			if (self.embedded != null) {
+				throw FormatError("PNG: duplicate iCCP chunk");
+			}
 			self.embedded = PNGColor.readProfile(content);
 		} else if (type == u32(PNGChunkType.SRGB)) {
 			if (content.length != 1 || content[0] > 3) {

@@ -377,11 +377,18 @@ public class Path {
 	}
 
 	/// Whether `path` stays inside the folder it is joined to on every system, as the names in a downloaded archive must: it is
-	/// relative and not empty, and `..` never leads out of it. It has no NUL, `\` or `:` (a drive or a second stream of a file), no
-	/// name that is a device on Windows, and none that ends with a dot or a space, which Windows drops.
+	/// relative and not empty, and `..` never leads out of it. It has no NUL, control characters, `\`, `:` or Windows-illegal
+	/// characters (`<`, `>`, `"`, `|`, `?`, `*`), no name that is a device on Windows, and none that ends with a dot or a space,
+	/// which Windows drops.
 	public static bool isSafeRelative(string path) {
-		if (path.isEmpty || path.startsWith("/") || path.contains("\0") || path.contains("\\") || path.contains(":")) {
+		if (path.isEmpty || path.startsWith("/")) {
 			return false;
+		}
+		for (i64 i = 0; i < path.length; i += 1) {
+			u8 ch = path.byteAt(i);
+			if (ch < 0x20 || ch == 0x7F || ch == '\\' || ch == ':' || ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*') {
+				return false;
+			}
 		}
 		i64 depth = 0;
 		for name in Path.split(path, PathStyle.Posix) {
