@@ -177,19 +177,17 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
 
 
 def cmd_bind(pkg: str, vals: dict) -> int:
-    from . import declarations
+    from . import declarations, tools
     workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
     try:
-        files = declarations.bind(workspace)
+        for line in declarations.bind(workspace):
+            print(line)
+    except tools.Refused as error:  # it names what the headers don't have
+        print(*error.args, sep="\n", file=sys.stderr)
+        return 1
     finally:
         workspace.shutdown()
-    inside = [(name, path) for path, (_, rows) in files.items() for name, text in rows.items() if not text]
-    for name, path in inside:
-        print(f"{path}: the headers have no '{name}' that a library could have", file=sys.stderr)
-    for path, (comment, rows) in files.items() if not inside else ():
-        Path(path).write_text(declarations.written(comment, rows))
-        print(f"{path}: {len(rows)} declarations")
-    return int(bool(inside))
+    return 0
 
 
 def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
