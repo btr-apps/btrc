@@ -70,7 +70,8 @@ public class Bindings {
 	i64 freeRead = -1;
 	/// The first reader of each state that has one.
 	Map<i64, i64> readers = Map<i64, i64>();
-	Heap<Binding> marked = Heap<Binding>((a, b) => a.number - b.number);
+	/// Those that have to run, the oldest first, as `Heap` orders them.
+	Vector<Binding> marked = [];
 	i64 made = 0;
 	/// How many are open, and how many `marked` has room for: all of them, so that marking needs no memory.
 	i64 open = 0;
@@ -132,7 +133,7 @@ public class Bindings {
 		i64 ran = 0;
 		IError? failed = null;
 		try {
-			Binding? binding = self.marked.pop();
+			Binding? binding = Heap.takeFirst<Binding>(self.marked, (a, b) => a.number - b.number);
 			while (binding != null) {
 				binding.isMarked = false;
 				ran += binding.isClosed ? 0 : 1;
@@ -142,7 +143,7 @@ public class Bindings {
 					failed = failed || error;
 					self.failed.push(binding);
 				}
-				binding = self.marked.pop();
+				binding = Heap.takeFirst<Binding>(self.marked, (a, b) => a.number - b.number);
 			}
 		} finally {
 			self.isRunning = false;
@@ -230,7 +231,7 @@ public class Bindings {
 
 	private void mark(Binding binding) {
 		if (!binding.isMarked) {
-			self.marked.push(binding);
+			Heap.add<Binding>(self.marked, binding, (a, b) => a.number - b.number);
 			binding.isMarked = true;
 		}
 	}
