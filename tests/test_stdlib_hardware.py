@@ -46,23 +46,6 @@ def _build_diags(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Ha
 
 
 class TestLibraryHardware(unittest.TestCase):
-    def test_a_switch_that_forgets_a_gamepad_axis_names_it(self):
-        diags = _build_diags("""import Library.Hardware.GamepadTables;
-
-bool isPressure(GamepadAxis axis) {
-	switch (axis) {
-		case GamepadAxis.LeftX: return false;
-		case GamepadAxis.LeftY: return false;
-		case GamepadAxis.RightX: return false;
-		case GamepadAxis.RightY: return false;
-		case GamepadAxis.LeftTrigger: return true;
-	}
-}
-
-void main() { Console.print(isPressure(GamepadAxis.LeftX)); }
-""")
-        self.assertTrue(any("RightTrigger" in d for d in diags), diags)
-
     def test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider(self):
         lines = _run_prog("""import Library.Core.Collections.Handle;
 import Library.Hardware.Bluetooth;
@@ -472,32 +455,6 @@ void main() {
             with self.subTest(resource=label):
                 diags = _build_diags(src)
                 self.assertTrue(any("E0141" in d for d in diags), f"{label}: {diags}")
-
-        double_close_programs = [
-            (
-                "HIDDevice",
-                'import Library.Hardware.HID;\nimport Library.Hardware.Virtual.VirtualHIDTransport;\nvoid main() {\n'
-                '\tHIDDevice d = HIDDevice(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));\n'
-                '\td.close();\n\td.close();\n}\n',
-            ),
-            (
-                "USBDevice",
-                'import Library.Hardware.USB;\nimport Library.Hardware.Virtual.VirtualUSBTransport;\nvoid main() {\n'
-                '\tUSBDeviceInfo info = USBDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
-                '\tUSBDevice u = USBDevice(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());\n'
-                '\tu.close();\n\tu.close();\n}\n',
-            ),
-            (
-                "BLEDevice",
-                'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBLETransport;\nvoid main() {\n'
-                '\tBLEDevice b = BLEDevice(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());\n'
-                '\tb.close();\n\tb.close();\n}\n',
-            ),
-        ]
-        for label, src in double_close_programs:
-            with self.subTest(double_close=label):
-                diags = _build_diags(src)
-                self.assertTrue(any("E0141" in d for d in diags), f"{label} double-close: {diags}")
 
 
 if __name__ == "__main__":

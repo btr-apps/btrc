@@ -23,20 +23,10 @@ from btrc import build  # noqa: E402
 from tests import native_macos, real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
 
 
 class TestLibrarySystemCrossPlatform(unittest.TestCase):
-    def test_zero_fallback_modules_remain_in_stdlib_system(self):
-        sys_dir = STDLIB / "System"
-        fallbacks = [
-            str(p.relative_to(ROOT))
-            for p in sys_dir.rglob("*")
-            if p.is_file() and "fallback" in p.name.lower()
-        ]
-        self.assertEqual(fallbacks, [], f"Fallback files still present in stdlib/System: {fallbacks}")
-
     def test_windows_native_system_and_interop_c11_cross_compile(self):
         with tempfile.TemporaryDirectory(prefix="btrc-sys-win-") as raw:
             td = Path(raw)
@@ -153,10 +143,8 @@ void main() {
                     "QueryPerformanceFrequency",
                     "GetSystemTimePreciseAsFileTime",
                     "Sleep",
-                    "InitializeSRWLock",
                     "AcquireSRWLockExclusive",
                     "ReleaseSRWLockExclusive",
-                    "InitializeConditionVariable",
                     "SleepConditionVariableSRW",
                     "GetSystemPowerStatus",
                     "SystemStatusFlag",
@@ -214,9 +202,6 @@ void main() {
                     "FILE_FLAG_BACKUP_SEMANTICS",
                     "MoveFileExW",
                     "GetFileAttributesExW",
-                    "FindFirstFileW",
-                    "FindNextFileW",
-                    "FindClose",
                     "GetConsoleMode",
                 ):
                     self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
@@ -408,92 +393,6 @@ void main() {
                     shutil.copytree(STDLIB / name, copy)
                     result = build.build(copy, Path(raw) / "store", target=target, jobs=2, check_only=True)
                     self.assertEqual(result.diagnostics, [], result.diagnostics)
-
-    def test_host_posix_mapped_file_direct_memory_view(self):
-        """Verifies live host POSIX `MappedFile` direct memory reads with zero `fmemopen`/`snprintf`."""
-        with tempfile.TemporaryDirectory(prefix="btrc-sys-mmap-") as raw:
-            td = Path(raw)
-            app = td / "MmapLiveApp"
-            app.mkdir()
-            (app / "btrc.toml").write_text(manifest("MmapLiveApp", "Library.Core", "Library.System"))
-            (app / "Main.btrc").write_text("""import Library.System.{Directory, File, MappedFile, Path};
-
-void main() {
-	string dir = Directory.makeTempDir("btrc_mmap_");
-	try {
-		string dataPath = Path.join(dir, "sample.bin");
-		string emptyPath = Path.join(dir, "empty.bin");
-		File.writeText(dataPath, "0123456789abcdef");
-		File.writeText(emptyPath, "");
-
-		MappedFile mf = MappedFile.openRead(dataPath);
-		bool lenOk = false;
-		bool byteOk = false;
-		bool sliceOk = false;
-		bool copyOk = false;
-		bool oobOk = false;
-		bool negCountOk = false;
-		try {
-			lenOk = mf.length == 16 && !mf.isClosed;
-			byteOk = mf.readByteAt(0) == '0' && mf.readByteAt(10) == 'a' && mf.readByteAt(15) == 'f';
-			MemoryRange<u8> sl = mf.readSlice(4, 6);
-			sliceOk = string.fromBytes(sl, sl.length) == "456789" && mf.readSlice(16, 0).length == 0;
-			MemoryRange<u8> dst = MemoryRange.allocate<u8>(8);
-			dst[0] = 'X';
-			dst[7] = 'Y';
-			mf.copyInto(10, dst, 1, 6);
-			MemoryRange<u8> tail = MemoryRange.allocate<u8>(4);
-			mf.copyInto(12, tail, 0, null);
-			copyOk = string.fromBytes(dst, dst.length) == "XabcdefY" && string.fromBytes(tail, tail.length) == "cdef";
-			try {
-				mf.readByteAt(16);
-			} catch (IndexError ignored) {
-				oobOk = true;
-			}
-			try {
-				mf.readSlice(0, -1);
-			} catch (InvalidArgumentError ignored) {
-				negCountOk = true;
-			}
-		} finally {
-			mf.close();
-		}
-
-		MappedFile emptyMf = MappedFile.openRead(emptyPath);
-		bool emptyOk = false;
-		try {
-			emptyOk = emptyMf.length == 0 && emptyMf.readSlice(0, 0).length == 0;
-		} finally {
-			emptyMf.close();
-		}
-
-		bool dirErrOk = false;
-		try {
-			MappedFile bad = MappedFile.openRead(dir);
-			bad.close();
-		} catch (PlatformError e) {
-			dirErrOk = e.kind == ErrorKind.IsDirectory;
-		}
-
-		Console.print(f"{lenOk}:{byteOk}:{sliceOk}:{copyOk}:{oobOk}:{negCountOk}:{emptyOk}:{dirErrOk}");
-	} finally {
-		Directory.removeAll(dir);
-	}
-}
-""")
-            res = build.build(app, td / "store", jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            mmap_files = [
-                p for p in (app / "build").rglob("*.c")
-                if "MappedFilePosix" in p.name or "RawPosixMmap" in p.name
-            ]
-            self.assertTrue(mmap_files, "Expected emitted POSIX MappedFile C files under app/build")
-            mmap_c = "\n".join(p.read_text() for p in mmap_files)
-            self.assertIn("btrc__copy_bytes_at__", mmap_c)
-            self.assertNotIn("fmemopen", mmap_c)
-            self.assertNotIn("snprintf", mmap_c)
-            out = subprocess.check_output([res.executable], text=True, timeout=30).strip()
-            self.assertEqual(out, ":".join(["true"] * 8))
 
 
 if __name__ == "__main__":

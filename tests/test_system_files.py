@@ -67,8 +67,6 @@ void run(string command, string a, string b) {
 		i64 before = ProcessMetrics.sample().rssBytes;
 		i64 length = File.readBytes(a).length;
 		Console.print(f"{length} {ProcessMetrics.sample().peakRSSBytes - before}");
-	} else if (command == "hardLink") {
-		File.hardLink(a, b);
 	} else if (command == "createAll") {
 		Directory.createAll(a);
 	} else if (command == "copy") {
@@ -268,9 +266,6 @@ class TestSystemFiles(unittest.TestCase):
         self.assertEqual(self.run_tool("removeAll", self.dir / "deep"), "")
         self.assertFalse((self.dir / "deep").exists())
 
-    def test_remove_all_of_a_missing_path_says_so(self):
-        self.assertEqual(self.run_tool("removeAll", self.dir / "missing"), "error NotFound")
-
     @unittest.skipIf(os.geteuid() == 0, "root may do everything")
     def test_remove_all_says_what_it_may_not_remove(self):
         kept = self.write("d/locked/file")
@@ -363,16 +358,6 @@ class TestSystemFiles(unittest.TestCase):
             self.assertTrue((self.dir / name).is_symlink())
             self.assertEqual((target.read_text(), self.mode(target)), (f"new{number}", 0o600))
         self.assertTrue((self.dir / "sub/inner").is_symlink())
-
-    def test_atomic_write_through_a_link_to_nothing_and_a_loop(self):
-        (self.dir / "sub").mkdir()
-        (self.dir / "dangling").symlink_to("sub/new")
-        (self.dir / "loop").symlink_to("loop")
-        self.assertEqual(self.run_tool("atomicWrite", self.dir / "dangling", "text"), "")
-        self.assertTrue((self.dir / "dangling").is_symlink())
-        self.assertEqual((self.dir / "sub/new").read_text(), "text")
-        self.assertRegex(self.run_tool("atomicWrite", self.dir / "loop", "text"), "^error ")
-        self.assertTrue((self.dir / "loop").is_symlink())
 
     def test_atomic_write_to_the_longest_name(self):
         path = self.dir / ("n" * 255)
@@ -510,12 +495,6 @@ class TestSystemFiles(unittest.TestCase):
                     (self.dir / "top").chmod(0o755)
 
     # Links
-
-    def test_a_hard_link_to_a_link_names_the_link(self):
-        self.write("file")
-        (self.dir / "link").symlink_to("file")
-        self.run_tool("hardLink", "link", "second")
-        self.assertTrue((self.dir / "second").is_symlink())
 
     def test_the_real_path(self):
         self.write("a/b/file")

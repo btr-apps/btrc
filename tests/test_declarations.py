@@ -65,11 +65,7 @@ conventions = "c"
 header = ["band.h"]
 declarations = ["band.toml"]
 symbols = ["band_open", "band_close", "band_say", "band_mask", "tuning", "BandStyle", "BAND_VERSION", "BAND_LIMIT",
-	"BAND_BUSY", "BAND_ALL"]
-
-[[native.bindings.records]]
-name = "Album"
-c-type = "Album"
+	"BAND_BUSY", "BAND_ALL", "Album"]
 
 [[native.bindings.callbacks]]
 name = "OnBand"

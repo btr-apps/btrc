@@ -416,13 +416,13 @@ class JobSlots<T> implements IJobSource {
 				self.setWord(slot, HEAP_ORDER, self.cellOf(slot, ORDER));
 				self.setWord(slot, LEFT, NO_SLOT);
 				self.setWord(slot, RIGHT, NO_SLOT);
-				self.putOnTop(self.merged(self.first.held, slot));
+				self.putOnTop(self.merged(self.first.stored[0], slot));
 			}
 		}
 	}
 
 	@inline @noThrow @realtime @send private void putOnTop(i64 slot) {
-		self.first.held = slot;
+		self.first.stored[0] = slot;
 		if (slot != NO_SLOT) {
 			self.setWord(slot, PLACE, ON_TOP);
 		}
@@ -490,10 +490,10 @@ class JobSlots<T> implements IJobSource {
 
 	/// The slot of the most urgent job that still waits, or `NO_SLOT`. Those of cancelled jobs go on the way there.
 	@noThrow @realtime @send private i64 firstWaiting() {
-		i64 slot = self.first.held;
+		i64 slot = self.first.stored[0];
 		for (i64 seen = 0; slot != NO_SLOT && seen < self.capacity && (self.cellOf(slot, STATE) & WAITS) == 0; seen += 1) {
 			self.takeOut(slot);
-			slot = self.first.held;
+			slot = self.first.stored[0];
 		}
 		return slot;
 	}
