@@ -750,7 +750,7 @@ D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
 CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
 WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
-DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
+DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable", pTimingInfo = "handle:DWM_TIMING_INFO" } }
 # In a method, arg0 is the object.
 ID3D12Device_CreateCommandQueue = { parameters = { arg3 = "out_handle:ID3D12CommandQueue" } }
 ID3D12Device_CreateCommandAllocator = { parameters = { arg1 = "as:u32", arg3 = "out_handle:ID3D12CommandAllocator" } }
