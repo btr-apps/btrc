@@ -108,6 +108,8 @@ class Stages(GpuCase):
         self.assertEqual([(each.name, each.kind, each.lanes) for each in given],
                          [("SV_Position", 3, 15), ("VARYING", 3, 3), ("VARYING", 1, 1), ("VARYING", 3, 15)])
         self.assertEqual((found["paint"]["inputs"], found["plain"]["outputs"]), (given, given[:1]))
+        divided = [operands for block, code, operands in found["paint"]["records"] if (block, code) == (12, 2) and operands[2] == 4]
+        self.assertEqual(len(divided), 1, "the position's w is one divided by the one that Direct3D gives")
 
     def test_direct3d_has_a_register_for_each_of_sixteen_fields(self):
         fields = " ".join(f"public f32x{2 + n % 3} n{n};" for n in range(15))
