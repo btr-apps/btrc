@@ -31,7 +31,7 @@ class TiffDecoder {
 	i64 bits = 1;
 	bool isFloat = false;
 	i64 samples = 1;
-	i64 photometric = 0;
+	TiffColors photometric = TiffColors.BlackIsZero;
 	/// How many of the samples are colors, and whether the one after them is alpha.
 	i64 colors = 1;
 	bool hasAlpha = false;
@@ -96,63 +96,68 @@ class TiffDecoder {
 		return out;
 	}
 
-	private i64 number(TiffTag tag, i64 otherwise) {
-		Vector<i64> all = self.numbers(tag);
-		return all.isEmpty ? otherwise : all[0];
+	/// The first number of a tag.
+	private i64? number(TiffTag tag) {
+		return self.numbers(tag).first();
 	}
 
 	/// The one number that a tag has for every sample.
-	private i64 commonNumber(TiffTag tag, i64 otherwise) {
+	private i64? commonNumber(TiffTag tag) {
 		Vector<i64> all = self.numbers(tag);
 		for v in all {
 			if (v != all[0]) {
 				throw FormatError("TIFF: samples of different kinds in one pixel aren't supported");
 			}
 		}
-		return all.isEmpty ? otherwise : all[0];
+		return all.first();
 	}
 
 	private void readLayout() {
-		self.width = self.number(TiffTag.ImageWidth, 0);
-		self.height = self.number(TiffTag.ImageLength, 0);
+		self.width = self.number(TiffTag.ImageWidth) || 0;
+		self.height = self.number(TiffTag.ImageLength) || 0;
 		if (self.width <= 0 || self.height <= 0 || self.width > IMAGE_MAX_DIM || self.height > IMAGE_MAX_DIM) {
 			throw FormatError("TIFF: missing or invalid image size");
 		}
-		self.samples = self.number(TiffTag.SamplesPerPixel, 1);
-		self.bits = self.commonNumber(TiffTag.BitsPerSample, 1);
-		self.photometric = self.number(TiffTag.Photometric, -1);
-		if (self.photometric < TIFF_WHITE_IS_ZERO || self.photometric > TIFF_PALETTE) {
-			throw FormatError(f"TIFF: only gray, RGB and palette images are supported, not color type {self.photometric}");
+		self.samples = self.number(TiffTag.SamplesPerPixel) || 1;
+		self.bits = self.commonNumber(TiffTag.BitsPerSample) || 1;
+		i64? photometric = self.number(TiffTag.Photometric);
+		if (photometric == null) {
+			throw FormatError("TIFF: the file doesn't say what its samples mean");
 		}
-		self.colors = self.photometric == TIFF_RGB ? 3 : 1;
-		i64 kind = self.commonNumber(TiffTag.SampleFormat, TIFF_UNSIGNED);
+		TiffColors? meaning = TiffColors.of(photometric);
+		if (meaning == null) {
+			throw FormatError(f"TIFF: only gray, RGB and palette images are supported, not color type {photometric}");
+		}
+		self.photometric = meaning;
+		self.colors = self.photometric == TiffColors.RGB ? 3 : 1;
+		i64 kind = self.commonNumber(TiffTag.SampleFormat) || TIFF_UNSIGNED;
 		self.isFloat = kind == TIFF_FLOAT;
 		bool packed = (self.bits == 1 || self.bits == 2 || self.bits == 4) && self.samples == 1;
 		bool whole = kind == TIFF_UNSIGNED && (packed || self.bits == 8 || self.bits == 16);
-		bool real = self.isFloat && (self.bits == 16 || self.bits == 32) && self.photometric != TIFF_PALETTE && self.photometric != TIFF_WHITE_IS_ZERO;
+		bool real = self.isFloat && (self.bits == 16 || self.bits == 32) && self.photometric != TiffColors.Palette && self.photometric != TiffColors.WhiteIsZero;
 		if (!whole && !real) {
 			throw FormatError(f"TIFF: samples of {self.bits} bits in format {kind} aren't supported");
 		}
-		if (self.samples < self.colors || self.samples > 65535 || (self.photometric == TIFF_PALETTE && self.bits > 8)) {
+		if (self.samples < self.colors || self.samples > 65535 || (self.photometric == TiffColors.Palette && self.bits > 8)) {
 			throw FormatError("TIFF: invalid number or size of samples");
 		}
-		if (self.photometric == TIFF_PALETTE) {
+		if (self.photometric == TiffColors.Palette) {
 			self.palette = self.numbers(TiffTag.ColorMap);
 			if (self.palette.length != 3 << self.bits) {
 				throw FormatError("TIFF: missing or invalid color map");
 			}
 		}
-		i64 extra = self.number(TiffTag.ExtraSamples, 0);
+		i64 extra = self.number(TiffTag.ExtraSamples) || 0;
 		self.isPremultiplied = extra == TIFF_PREMULTIPLIED_ALPHA;
 		self.hasAlpha = self.samples > self.colors && (self.isPremultiplied || extra == TIFF_ALPHA);
-		self.isPlanar = self.samples > 1 && self.number(TiffTag.PlanarConfiguration, 1) == 2;
-		if (self.number(TiffTag.FillOrder, 1) != 1) {
+		self.isPlanar = self.samples > 1 && (self.number(TiffTag.PlanarConfiguration) || 1) == 2;
+		if ((self.number(TiffTag.FillOrder) || 1) != 1) {
 			throw FormatError("TIFF: reversed bit order isn't supported");
 		}
 	}
 
 	private i64 orientation { get {
-		i64 stated = self.number(TiffTag.Orientation, 1);
+		i64 stated = self.number(TiffTag.Orientation) || 1;
 		return stated >= 1 && stated <= 8 ? stated : 1;
 	} }
 
@@ -169,18 +174,18 @@ class TiffDecoder {
 		if (self.hasAlpha) {
 			return PixelFormat.RGBA8;
 		}
-		return self.photometric == TIFF_RGB || self.photometric == TIFF_PALETTE ? PixelFormat.RGB8 : PixelFormat.Gray8;
+		return self.photometric == TiffColors.RGB || self.photometric == TiffColors.Palette ? PixelFormat.RGB8 : PixelFormat.Gray8;
 	} }
 
 	/// Whether a row of the image has the same bytes as an unpacked one.
 	private bool isStoredAsShown { get {
-		bool isPlain = self.photometric == TIFF_RGB || self.photometric == TIFF_BLACK_IS_ZERO;
+		bool isPlain = self.photometric == TiffColors.RGB || self.photometric == TiffColors.BlackIsZero;
 		return isPlain && self.bits == 8 && !self.isPlanar && self.samples == self.colors + (self.hasAlpha ? 1 : 0) && self.samples == self.format.channels;
 	} }
 
 	private ColorProfile? profile() {
 		TiffField? field = self.fields[u16(TiffTag.IccProfile)];
-		return field == null ? null : ColorProfile.fromIcc(self.file.bytes.slice(field.offset, field.count));
+		return field == null ? null : ColorProfile.fromIcc(self.file.bytes.subrange(field.offset, field.count));
 	}
 
 	/// The color space of an image without a profile. Only EXIF can say it: TIFF itself has no rule for such an image.
@@ -215,8 +220,8 @@ class TiffDecoder {
 		}
 		image.oriented(self.orientation);
 		bool isTiled = self.fields.has(u16(TiffTag.TileWidth));
-		i64 blockW = isTiled ? self.number(TiffTag.TileWidth, 0) : self.width;
-		i64 blockH = isTiled ? self.number(TiffTag.TileLength, 0) : Math.min(self.number(TiffTag.RowsPerStrip, self.height), self.height);
+		i64 blockW = isTiled ? (self.number(TiffTag.TileWidth) || 0) : self.width;
+		i64 blockH = isTiled ? (self.number(TiffTag.TileLength) || 0) : Math.min(self.number(TiffTag.RowsPerStrip) || self.height, self.height);
 		i64 perPixel = self.isPlanar ? 1 : self.samples;
 		if (blockW <= 0 || blockH <= 0) {
 			throw FormatError("TIFF: invalid strip or tile size");
@@ -224,8 +229,8 @@ class TiffDecoder {
 		i64 rowBytes = (blockW * perPixel * self.bits + 7) / 8;
 		// There is no room for rows below the image.
 		i64 mostRows = Math.min(blockH, self.height);
-		i64 predictor = self.number(TiffTag.Predictor, TIFF_NO_PREDICTOR);
-		limit.take(Math.satMul(rowBytes, mostRows + (predictor == TIFF_FLOAT_DIFFERENCE ? 1 : 0)));
+		i64 predictor = self.number(TiffTag.Predictor) || i64(TiffPredictor.None);
+		limit.take(Math.satMul(rowBytes, mostRows + (predictor == i64(TiffPredictor.FloatDifference) ? 1 : 0)));
 		i64 across = (self.width + blockW - 1) / blockW;
 		i64 down = (self.height + blockH - 1) / blockH;
 		i64 planes = self.isPlanar ? self.colors + (self.hasAlpha ? 1 : 0) : 1;
@@ -235,11 +240,11 @@ class TiffDecoder {
 		}
 		Vector<i64> offsets = self.numbers(isTiled ? TiffTag.TileOffsets : TiffTag.StripOffsets);
 		Vector<i64> counts = self.numbers(isTiled ? TiffTag.TileByteCounts : TiffTag.StripByteCounts);
-		i64 compression = self.number(TiffTag.Compression, TIFF_NONE);
+		i64 compression = self.number(TiffTag.Compression) || i64(TiffPacking.None);
 		DecodedRows known = DecodedRows(self.height);
 		i64 spare = mostUnpacked - rowBytes * self.height * across * planes;
 		TiffUnpacker unpacker = TiffUnpacker(known, spare, compression, predictor, self.bits, self.isFloat, perPixel, rowBytes, self.file.isBigEndian);
-		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != TIFF_NONE)) {
+		if (offsets.length < across * down * planes || (counts.length < across * down * planes && compression != i64(TiffPacking.None))) {
 			throw FormatError("TIFF: strips or tiles are missing");
 		}
 		MemoryRange<u8> block = MemoryRange.allocate<u8>(rowBytes * mostRows);
@@ -259,7 +264,7 @@ class TiffDecoder {
 				i64 size = index < counts.length ? counts[index] : (rowBytes * rows);
 				i64 offset = Math.min(offsets[index], self.file.bytes.length);
 				i64 there = Math.min(size, self.file.bytes.length - offset);
-				i64 got = unpacker.unpack(self.file.bytes.slice(offset, there), block.slice(0, rowBytes * rows), below, there < size);
+				i64 got = unpacker.unpack(self.file.bytes.subrange(offset, there), block.sliceTo(rowBytes * rows), below, there < size);
 				least = Math.min(least, got);
 				most = Math.max(most, got);
 				check = unpacker.check == RowCheck.Unchecked ? check : (check == RowCheck.Unconfirmed ? check : unpacker.check);
@@ -270,7 +275,7 @@ class TiffDecoder {
 						image.bytes.copyRange(to * self.samples, block, row * rowBytes, columns * self.samples);
 						continue;
 					}
-					MemoryRange<u8> line = block.slice(row * rowBytes, rowBytes);
+					MemoryRange<u8> line = block.subrange(row * rowBytes, rowBytes);
 					if (self.isPlanar) {
 						self.putSamples(line, 0, 1, plane, columns, unpacker.isHighFirst, image, to);
 					} else {
@@ -326,7 +331,7 @@ class TiffDecoder {
 			for (i64 i = 0; i < columns; i += 1) {
 				i64 at = (first + i * step) * 2;
 				u16 v = highFirst ? Bytes.readU16BE(line, at) : Bytes.readU16LE(line, at);
-				if (self.photometric == TIFF_WHITE_IS_ZERO && !isAlpha) {
+				if (self.photometric == TiffColors.WhiteIsZero && !isAlpha) {
 					v = 65535 - v;
 				}
 				for (i64 c = 0; c < copies; c += 1) {
@@ -345,7 +350,7 @@ class TiffDecoder {
 				i32 shown = v * (255 / largest);
 				if (isMapped) {
 					shown = i32((self.palette[(c << self.bits) + i64(v)] * 255 + 32767) / 65535);
-				} else if (self.photometric == TIFF_WHITE_IS_ZERO && !isAlpha) {
+				} else if (self.photometric == TiffColors.WhiteIsZero && !isAlpha) {
 					shown = 255 - shown;
 				}
 				image.bytes[(to + i) * channels + channel + c] = u8(shown);
