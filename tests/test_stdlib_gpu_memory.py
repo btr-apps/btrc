@@ -10,114 +10,8 @@ import os
 import sys
 import unittest
 
+from gpu_memory_cases import SLOW_GPU_SRC, TILE_SRC
 from test_stdlib_gpu_xplat import run_gpu_app
-
-# A device that has finished nothing until the test says so, and on which waiting is an error.
-SLOW_GPU_SRC = """import Library.Core.Concurrency.{Atomic, BlockingQueue};
-import Library.Core.Math.Random;
-import Library.Core.Memory.Runtime;
-import Library.Core.Time.Clock;
-import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, Settings, SoftwareBackend};
-import Library.GPU.{ReadbackRing, Tile, TilePyramid, TileStore, UploadRing};
-
-class SlowGPU extends SoftwareBackend {
-	public i64 done = 0;
-	public i64 submitAllocations = 0;
-	public bool refuses = false;
-
-	public SlowGPU() { super(); }
-	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame) {
-		if (self.refuses) { throw StateError("the GPU refuses it"); }
-		super.submitCommandBuffer(cmd, ticket, frame);
-	}
-	public override i64 pollCompletedFence() { return self.done; }
-	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
-
-	/// Makes the GPU `behind` submissions late, but never undoes what it has finished.
-	void follow(GPUDevice dev, i64 behind) {
-		self.done = Math.max(self.done, dev.queue.fence.submittedValue - behind);
-		dev.queue.poll();
-	}
-
-	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. The queue allocates for that, which is
-	/// counted here.
-	i64 submit(GPUDevice dev, GPUCommandEncoder enc, GPUCommandBuffer cmd) {
-		enc.finishInto(cmd);
-		i64 before = Runtime.allocationCount();
-		i64 ticket = 0;
-		try { ticket = dev.queue.submit(cmd); } catch (IError refused) {}
-		self.submitAllocations += Runtime.allocationCount() - before;
-		return ticket;
-	}
-
-	GPUDevice open() {
-		return GPUDevice.create(self, GPULimits());
-	}
-}
-
-MemoryRange<u8> filled(i64 length, u8 value) {
-	MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
-	out.fill(value);
-	return out;
-}
-"""
-
-TILE_SRC = """
-/// The colour of the picture at a point, from which each stage of each tile is made.
-@send u8 colourAt(i64 x, i64 y) {
-	return u8(((x >> 3) * 7 + (y >> 3) * 13 + ((x >> 9) ^ (y >> 9)) * 31) & 255);
-}
-
-/// Texels of 16 x 16 tiles: each has the colour of the picture at the middle of the area that it stands for.
-@send void paint(TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) {
-	i32 mip = tileMipLevel(stage);
-	i64 side = i64(16) >> mip;
-	i64 step = i64(1) << (tile.level + mip);
-	for (i64 y = 0; y < side; y += 1) {
-		for (i64 x = 0; x < side; x += 1) {
-			into[y * rowPitch + x] = colourAt((i64(tile.x) * side + x) * step + step / 2, (i64(tile.y) * side + y) * step + step / 2);
-		}
-	}
-}
-
-/// One frame of a picture on `w` x `h` screen pixels.
-void frame(GPUDevice dev, TileStore store, TilePyramid pic, f64 x, f64 y, f64 w, f64 h, f64 scale) {
-	GPUCommandEncoder enc = dev.createCommandEncoder("picture");
-	pic.show(enc, x, y, w, h, scale);
-	dev.queue.submit(enc.finish());
-	Clock.sleepMillis(1);
-}
-
-/// How many parts show wrong texels, or leave a gap, for a view of `w` x `h` screen pixels.
-i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64 scale, f64 pictureSide) {
-	i64 wrong = 0;
-	f64 area = 0.0;
-	Vector<f64> points = [0.09, 0.53, 0.91];
-	for (i64 i = 0; i < pic.drawCount; i += 1) {
-		TileDraw part = pic.drawAt(i);
-		area += Math.max(Math.min(f64(part.x + part.width), w) - Math.max(f64(part.x), 0.0), 0.0) * Math.max(Math.min(f64(part.y + part.height), h) - Math.max(f64(part.y), 0.0), 0.0);
-		MemoryRange<u8> texels = store.texture.readMipBytes(part.mipLevel, part.layer);
-		i64 side = i64(16) >> part.mipLevel;
-		i64 pitch = texels.length / side;
-		for along in points {
-			// A point of the part that isn't on the edge of a texel, in the texture and in the picture.
-			i64 tx = i64((f64(part.u0) + f64(part.u1 - part.u0) * along) * f64(side));
-			i64 ty = i64((f64(part.v0) + f64(part.v1 - part.v0) * along) * f64(side));
-			// The picture's pixels in a texel, and the middle of this one.
-			f64 step = f64(part.width) / scale / (f64(part.u1 - part.u0) * f64(side));
-			f64 px = x + (f64(part.x) + f64(part.width) * along) / scale;
-			f64 py = y + (f64(part.y) + f64(part.height) * along) / scale;
-			i64 unit = Math.max(i64(step + 0.5), 1);
-			i64 mx = i64(px) / unit * unit + unit / 2;
-			i64 my = i64(py) / unit * unit + unit / 2;
-			wrong += texels[ty * pitch + tx] == colourAt(mx, my) ? 0 : 1;
-		}
-	}
-	f64 seenW = Math.max(Math.min(x + w / scale, pictureSide) - Math.max(x, 0.0), 0.0) * scale;
-	f64 seenH = Math.max(Math.min(y + h / scale, pictureSide) - Math.max(y, 0.0), 0.0) * scale;
-	return pic.drawCount == 0 ? 0 : wrong + (Math.abs(area - seenW * seenH) > 0.01 * w * h ? 1 : 0);
-}
-"""
 
 UPLOAD_MODEL_SRC = SLOW_GPU_SRC + """
 void main() {
@@ -822,6 +716,46 @@ void quiet(JobGroup jobs) {
 	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
 }
 
+/// The left tile is closer to the centre. It finishes while the preview and the right tile are still being made.
+void preview(JobGroup jobs, bool fails) {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 4, 4096, jobs); try {
+	BlockingQueue<i64> held = BlockingQueue<i64>();
+	BlockingQueue<i64> coarse = BlockingQueue<i64>();
+	BlockingQueue<i64> right = BlockingQueue<i64>();
+	TilePyramid pic = TilePyramid(store, 32, 16, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
+		if (tile.level > 0) {
+			held.push(1);
+			coarse.pop();
+			if (fails) { throw StateError("no preview"); }
+		} else if (tile.x == 1) {
+			held.push(1);
+			right.pop();
+		}
+		paint(tile, stage, into, rowPitch);
+	}); try {
+		frame(dev, store, pic, 0.0, 0.0, 24.0, 16.0, 1.0);
+		held.pop();
+		held.pop();
+		frame(dev, store, pic, 0.0, 0.0, 24.0, 16.0, 1.0);
+		i64 early = pic.drawCount;
+		i64 missing = pic.missingCount;
+		coarse.push(1);
+		for (i64 f = 0; f < 3000 && pic.drawCount == 0; f += 1) {
+			frame(dev, store, pic, 0.0, 0.0, 24.0, 16.0, 1.0);
+		}
+		i64 shown = pic.drawCount;
+		// If the preview failed, only the 16 pixels on the left are available until the right tile arrives.
+		i64 wrong = wrongParts(pic, store, 0.0, 0.0, fails ? 16.0 : 24.0, 16.0, 1.0, 32.0);
+		right.push(1);
+		for (i64 f = 0; f < 3000 && !pic.isComplete; f += 1) {
+			frame(dev, store, pic, 0.0, 0.0, 24.0, 16.0, 1.0);
+		}
+		wrong += wrongParts(pic, store, 0.0, 0.0, 24.0, 16.0, 1.0, 32.0);
+		Console.print(f"{early} drawn with {missing} missing, then {shown}, then {pic.drawCount}, complete {pic.isComplete}, {wrong} wrong, {store.failedCount} failed");
+	} finally { pic.close(); } } finally { store.close(); } } finally { dev.close(); }
+}
+
 /// A random walk over a picture whose every texel is known, on a GPU that is behind, with frames that are lost.
 void walk(JobGroup jobs) {
 	SlowGPU gpu = SlowGPU();
@@ -945,6 +879,8 @@ void main() {
 	JobGroup jobs = JobGroup(3, 4);
 	Console.print(f"as much memory: {costs(jobs, 4096) == costs(jobs, 100000)}");
 	quiet(jobs);
+	preview(JobGroup(2, 1), false);
+	preview(JobGroup(2, 1), true);
 	walk(jobs);
 }
 """
@@ -984,6 +920,8 @@ class GpuMemoryTests(unittest.TestCase):
             "as much memory: true",
             "28 drawn, 1 missing after 1 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
             "28 drawn, 0 missing after 2 tries, 0 looked for and 0 allocations standing still, 0 moving, 1 unreadable, the last is 4 x 12 to 0.25 0.75",
+            "0 drawn with 1 missing, then 2, then 2, complete true, 0 wrong, 0 failed",
+            "0 drawn with 1 missing, then 1, then 2, complete true, 0 wrong, 1 failed",
             "0 drawn outside, 0 wrong, complete true, 0 failed, true",
         ])
 

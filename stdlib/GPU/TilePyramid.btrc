@@ -185,7 +185,8 @@ public class TilePyramid {
 	/// of `screenWidth` by `screenHeight` pixels. The picture's point `x`, `y` is in its upper left corner, and `pixelScale`
 	/// is how many pixels of the screen a pixel of the picture has. Returns `drawCount`.
 	///
-	/// If the view stands still and nothing has arrived, this does nothing.
+	/// Until the whole view is covered, returns 0 so the caller can keep its placeholder. If the last level
+	/// couldn't be made, shows whatever detail is available. A still view with no arrivals needs no work.
 	public i64 show(GPUCommandEncoder enc, f64 x, f64 y, f64 screenWidth, f64 screenHeight, f64 pixelScale) {
 		if (!(pixelScale > 0.0) || !(screenWidth > 0.0) || !(screenHeight > 0.0) || !(Math.abs(x) + Math.abs(y) + (screenWidth + screenHeight) / pixelScale < 1.0e15)) {
 			throw InvalidArgumentError(f"a TilePyramid can't be shown on {screenWidth}x{screenHeight} pixels from {x}, {y} at a scale of {pixelScale}");
@@ -225,6 +226,11 @@ public class TilePyramid {
 		}
 		if (self.missingCount == 0) {
 			self.sharpLevel = self.range.level;
+		}
+		// A worker can finish a detail tile first, or the frame that uploaded the preview can be lost.
+		// Keep the detail in its slot, but publish the draws together so the picture has no holes.
+		if (self.drawCount < self.range.count && !self.store.failed.has(TileKey(self.lastLevel, 0, 0).packedKey)) {
+			self.drawCount = 0;
 		}
 		return self.drawCount;
 	}
