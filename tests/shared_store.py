@@ -13,9 +13,12 @@ import os
 import shutil
 import sys
 import tempfile
+import time
+import unittest
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import native_sdks
 from manifests import CORE
 
 from btrc.build import build
@@ -26,22 +29,39 @@ ALL = ["Core", "Core:debug", "GPU", "UI", "Net", "Game", "Scripting", "Audio", "
 BESIDE = 5  # how many packages are built at once
 
 
-def made(store: Path, each: str, jobs: int) -> str:
-    """Builds a package of stdlib/ or tests/corpus/ in a copy, because a build writes beside the files."""
+def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
+    """Builds a package of stdlib/ or tests/corpus/ in a copy, because a build writes beside the files. Returns what it
+    did, and its errors."""
     name, profile, target = (*each.split(":"), "", "")[:3]
     with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:
         for one in (CORE.parents[1] / "tests" / "corpus", CORE.parent):  # a package finds those that it uses beside it
             shutil.copytree(one, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
-        result = build(Path(folder, name), store, jobs=jobs, profile=profile, target=target)
-    return "\n  ".join((f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", *result.diagnostics[:2]))
+        before = dict(os.environ)
+        try:
+            if target == "windows":  # GPU's bindings read its headers
+                sdk = native_sdks.windows(unittest.TestCase())
+                os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(Path(folder, "cc"), sdk.compiler))
+            result = build(Path(folder, name), store, jobs=jobs, profile=profile, target=target)
+        except unittest.SkipTest as missing:
+            return f"{each}: {missing}", [str(missing)]
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+    return f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
 
 
 def fill(store: Path, packages: list[str], jobs: int) -> None:
-    """Builds the first package alone, since the others use what it makes, and then several at once."""
-    print(made(store, packages[0], jobs), flush=True)
+    """Builds the first package alone, since the others use what it makes, and then several at once. The last line says
+    what the store hasn't got."""
+    started, wrong = time.perf_counter(), []
     with ProcessPoolExecutor(BESIDE) as pool:
-        for said in [pool.submit(made, store, each, max(2, jobs // 3)) for each in packages[1:]]:
-            print(said.result(), flush=True)
+        first = made(store, packages[0], jobs)
+        others = [pool.submit(made, store, each, max(2, jobs // 3)) for each in packages[1:]]
+        for each, (said, errors) in zip(packages, (first, *(other.result() for other in others))):
+            print(said, *errors[:2], sep="\n  ", flush=True)
+            wrong += [each] * bool(errors)
+    print(f"{len(packages)} packages in {time.perf_counter() - started:.0f} s" + (
+        f", NOT COMPLETE: {', '.join(wrong)}" if wrong else ""))
 
 
 if __name__ == "__main__":
