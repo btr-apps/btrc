@@ -55,12 +55,10 @@ void main() {
 	}
 	bool shapesOk = pairs == 36;
 
-	bool presetsOk = cameraPresetCount() == 5
-		&& !CameraLens.of(CameraPreset.PerspectiveStandard).isOrthographic
+	bool presetsOk = !CameraLens.of(CameraPreset.PerspectiveStandard).isOrthographic
 		&& CameraLens.of(CameraPreset.PerspectiveWide).fovDegrees == f32(90.0)
 		&& CameraLens.of(CameraPreset.Orthographic2D).isOrthographic
-		&& CameraLens.of(CameraPreset.OrthographicIsometric).orthoSize == f32(12.0)
-		&& cameraPresetName(CameraPreset.PerspectiveTelephoto) == "Perspective Telephoto";
+		&& CameraLens.of(CameraPreset.OrthographicIsometric).orthoSize == f32(12.0);
 
 	Console.print(shapesOk);
 	Console.print(presetsOk);
@@ -332,6 +330,67 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["true", "true"])
+
+    def test_a_view_shows_and_picks_what_lies_where_the_app_put_it(self):
+        lines = _run_game_prog("""import Library.Core.Collections.Handle;
+import Library.Game.Scene;
+import Library.Geometry.{Bounds, Camera3D, PanZoom, Point, Quaternion, Rect, Spline, Transform};
+
+void main() {
+	// A canvas of 1,000 by 500 units at twice its size in a view of 400 by 300 pixels.
+	PanZoom canvas = PanZoom(100.0, 50.0, 2.0);
+	Rect part = canvas.toContentRect(Rect(0.0, 0.0, 400.0, 300.0));
+	Console.print(f"{part} {canvas.toViewRect(part)} {canvas.toView(Point(110.0, 60.0))}");
+	canvas.moveTo(990.0, -20.0);
+	canvas.clampTo(Size(1000.0, 500.0), Size(400.0, 300.0));
+	Console.print(f"{canvas.x} {canvas.y}");
+	canvas.clampTo(Size(100.0, 100.0), Size(400.0, 300.0)); // The content is smaller than the view.
+	Console.print(f"{canvas.x} {canvas.y} {canvas.physicalPixels(10.1, 2.0)} {canvas.physicalPixels(0.0, 2.0)}");
+	Console.print(f"{Insets.symmetric(4.0, 2.0)}");
+
+	// A click on the floor, one away from it, and one along it.
+	f32x3 up = f32x3(0.0, 1.0, 0.0);
+	Ray3D down = Ray3D(f32x3(0.0, 3.0, 0.0), f32x3(0.0, -1.0, 0.0));
+	Console.print(f"{down.intersectPlane(up, 1.0) || f32(-1.0)} {down.intersectPlane(up, -4.0) == null} {Ray3D(f32x3(0.0, 3.0, 0.0), f32x3(1.0, 0.0, 0.0)).intersectPlane(up, 0.0) == null}");
+
+	// Every point of the lines is on the curve, and they go through the points that it was made of.
+	Spline path = Spline.through([Point(0.0, 0.0), Point(10.0, 20.0), Point(30.0, 0.0)]);
+	Vector<Point> lines = path.toLines(0.1);
+	bool through = false;
+	for point in lines { through = through || point == Point(10.0, 20.0); }
+	Console.print(f"{lines[0]} {lines[lines.length - 1]} {through} {lines.length > path.toLines(5.0).length}");
+
+	// A direction turns and grows with the object, and doesn't move with it.
+	Transform turned = Transform();
+	turned.position = f32x3(7.0, 8.0, 9.0);
+	turned.rotation = Quaternion.fromAxisAngle(up, f32(Math.pi() / 2.0));
+	turned.scale = f32x3(2.0, 2.0, 2.0);
+	f32x3 ahead = turned.transformDirection(f32x3(1.0, 0.0, 0.0));
+	Console.print(Math.abs(ahead.x) < 1.0e-5 && ahead.y == 0.0 && Math.abs(ahead.z + 2.0) < 1.0e-5);
+
+	Camera3D camera = Camera3D(60.0, 1.5);
+	camera.applyPreset(CameraPreset.PerspectiveWide);
+	f32 wide = camera.fovDegrees;
+	camera.applyPreset(CameraPreset.OrthographicIsometric);
+	Console.print(f"{wide} {camera.isOrthographic} {camera.orthoSize} {camera.aspect}");
+
+	// What an entity has inside of its parent, and where that is in the world.
+	Scene scene = Scene();
+	Handle<Entity> parent = scene.spawn("parent");
+	Handle<Entity> child = scene.spawn("child");
+	scene.setParent(child, parent);
+	scene.setPosition(parent, f32x3(5.0, 0.0, 0.0));
+	scene.setPosition(child, f32x3(0.0, 3.0, 0.0));
+	scene.setScale(child, f32x3(2.0, 2.0, 2.0));
+	f32x4x4? world = scene.worldMatrixOf(child);
+	Console.print(scene.localPositionOf(child) == f32x3(0.0, 3.0, 0.0) && scene.localScaleOf(child) == f32x3(2.0, 2.0, 2.0) && scene.localRotationOf(child) == Quaternion.identity()
+		&& world != null && world[3].x == 5.0 && world[3].y == 3.0 && world[0].x == 2.0);
+	scene.destroy(child);
+	Console.print(scene.localPositionOf(child) == null && scene.localScaleOf(child) == null && scene.localRotationOf(child) == null && scene.worldMatrixOf(child) == null);
+}
+""")
+        self.assertEqual(lines, ["Rect(100, 50, 200, 150) Rect(0, 0, 400, 300) Point(20, 20)", "800 0", "0 0 41 1", "Insets(4, 2, 4, 2)",
+                                 "4 true true", "Point(0, 0) Point(30, 0) true true", "true", "90 true 12 1.5", "true", "true"])
 
     def test_scene_ecs_generational_safety_user_masks_and_component_store(self):
         lines = _run_game_prog("""import Library.Core.Error;

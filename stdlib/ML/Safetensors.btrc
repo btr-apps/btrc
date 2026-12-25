@@ -34,9 +34,6 @@ public struct SafetensorsEntry {
 	/// Byte start offset within the data section.
 	public i64 dataStart { get => self.file.directory.places[self.index].offset; }
 
-	/// Byte end offset within the data section.
-	public i64 dataEnd { get => self.dataStart + self.byteSize; }
-
 	/// How many bytes the tensor has.
 	public i64 byteSize { get => self.file.directory.places[self.index].size; }
 }
