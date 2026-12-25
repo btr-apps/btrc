@@ -37,6 +37,10 @@ void main() {
 	Console.print(moved(map, box, f32x2(-10000.0, 0.0)));
 	Console.print(moved(map, box, f32x2(0.0, 10000.0)));
 	Console.print(moved(map, box, f32x2(0.0, -10000.0)));
+	Bounds2D below = Bounds2D(f32x2(0.25, -1.75), f32x2(0.75, -1.25));
+	var (fall, _, landed) = map.sweepAABB(box, f32x2(0.0, -10000.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+	var (rise, _, blocked) = map.sweepAABB(below, f32x2(0.0, 4000.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+	Console.print(f"{fall.y} {landed} {rise.y} {blocked}");
 	Console.print(moved(map, box, f32x2(4000.0, 100000000.0)));
 	Tilemap posts = Tilemap(1.0, 1.0);
 	posts.setTile(5000, 8000, 1, TILE_MASK_SOLID);
@@ -46,7 +50,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["4999.25 0 true false", "-4999.25 0 true false", "0 4999.25 false true", "0 -4999.25 false true",
-                                 "4000 1e+08 false false", "4999 0 true false", "0 -4999 false true"])
+                                 "-0.25 true 4000 false", "4000 1e+08 false false", "4999 0 true false", "0 -4999 false true"])
 
     def test_a_move_ends_where_a_search_of_every_tile_ends_it(self):
         """The same moves as a search that looks at every tile between the box and its goal, on 40 small maps."""
