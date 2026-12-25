@@ -20,30 +20,34 @@ from btrc.build import build
 from manifests import manifest
 
 SHARED = "libDsp.dylib" if sys.platform == "darwin" else "libDsp.so"
-GAIN = """public @noThrow f64 gain(f64 level, f32 factor) {
+GAIN = """alias Level = f64;
+
+@exported("dsp_gain") public @noThrow Level gain(Level level, f32 factor) {
 	return scaled(level, factor);
 }
 
-public @noThrow bool loud(f64 level) {
+@exported("dsp_loud") public @noThrow bool loud(f64 level) {
 	return level > 1.0;
 }
 
-public @noThrow void nothing() {
+@exported("dsp_nothing") public @noThrow void nothing() {
 }
 
-public i64 half(i64 value) {
-	if (value % 2 != 0) {
+@exported("dsp_half") public i64 half(i64 number) {
+	if (number % 2 != 0) {
 		throw Error("odd");
 	}
-	return value / 2;
+	return number / 2;
+}
+
+@exported("dsp_reset") public void reset(bool fails) {
+	if (fails) {
+		throw Error("no reset");
+	}
 }
 
 public string named(i64 value) {
 	return f"{value}";
-}
-
-public T same<T>(T value) {
-	return value;
 }
 """
 SCALED = """@noThrow f64 scaled(f64 value, f32 factor) {
@@ -53,12 +57,23 @@ SCALED = """@noThrow f64 scaled(f64 value, f32 factor) {
 USES = """#include <stdio.h>
 #include "Dsp.h"
 int main(void) {
-	Dsp__Gain__nothing();
-	printf("%.1f %d %d\\n", Dsp__Gain__gain(3.0, 0.5f), Dsp__Gain__loud(2.0), Dsp__Gain__loud(0.5));
+	int64_t half = 7;
+	dsp_nothing();
+	printf("%.1f %d %d\\n", dsp_gain(3.0, 0.5f), dsp_loud(2.0), dsp_loud(0.5));
+	int32_t status = dsp_half(8, &half);
+	printf("%d %d [%s]\\n", (int)status, (int)half, Dsp_error());
+	status = dsp_half(3, &half);
+	printf("%d %d [%s]\\n", (int)status, (int)half, Dsp_error());
+	status = dsp_reset(true);
+	printf("%d [%s]\\n", (int)status, Dsp_error());
+	status = dsp_reset(false);
+	printf("%d\\n", (int)status);
 	return 0;
 }
 """
-
+# The result of a call that fails isn't written, and an error is in no output of the program.
+SAID = "1.5 1 0\n0 4 []\n1 4 [odd]\n1 [no reset]\n0\n"
+VALUE = "public i64 f(i64 value) {\n\treturn value;\n}\n"
 
 OPENS = """[[native.libraries]]
 load = ["libDsp.dylib", "libDsp.so"]
@@ -67,21 +82,16 @@ modules = ["Uses.RawDsp"]
 [[native.bindings]]
 module = "Uses.RawDsp"
 conventions = "c"
-header = ["names.h"]
+header = ["Dsp.h"]
 include-dirs = ["."]
 declarations = ["dsp.toml"]
-symbols = ["gain", "loud"]
-"""
-# No name in btrc has two underscores in it, so a header gives the functions other names.
-NAMES = """#include "Dsp.h"
-#define gain Dsp__Gain__gain
-#define loud Dsp__Gain__loud
+symbols = ["dsp_gain", "dsp_loud"]
 """
 PROGRAM = """import Uses.RawDsp;
 
 void main() {
 	if (RawDspLibrary.isLoaded()) {
-		Console.print(f"{gain(3.0, 0.5)} {loud(2.0)}");
+		Console.print(f"{dsp_gain(3.0, 0.5)} {dsp_loud(2.0)}");
 	} else {
 		Console.print("no library");
 	}
@@ -119,7 +129,7 @@ class LibraryOutput(unittest.TestCase):
         subprocess.run([shutil.which("cc"), "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", f"-I{made}",
                         str(source), *flags, "-o", str(program)], check=True)
         done = subprocess.run([str(program)], capture_output=True, text=True, timeout=30, cwd="/")
-        self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", "1.5 1 0\n"))
+        self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", SAID))
 
     def test_a_static_library(self):
         made = self.library("static")
@@ -152,12 +162,21 @@ class LibraryOutput(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in made.iterdir()), ["Dsp.h", SHARED])
         self.runs(made, f"-L{made}", "-lDsp", f"-Wl,-rpath,{made}")
 
+    @unittest.skipUnless(shutil.which("nm"), "needs nm")
+    def test_a_shared_library_hides_what_it_does_not_export(self):
+        dynamic = [] if sys.platform == "darwin" else ["-D", "--defined-only"]
+        listed = subprocess.run(["nm", "-g", *dynamic, str(self.library("shared") / SHARED)], capture_output=True,
+                                text=True, check=True).stdout
+        names = {line.split()[-1].removeprefix("_") for line in listed.splitlines() if line.split()[-2:-1] != ["U"]}
+        self.assertEqual({name for name in names if "dsp" in name.lower() or "btrc" in name},
+                         {"dsp_gain", "dsp_loud", "dsp_nothing", "dsp_half", "dsp_reset", "Dsp_error"})
+
     def test_a_btrc_program_opens_a_library_that_btrc_built(self):
         made, uses = self.library("shared"), self.root / "Uses"
         uses.mkdir()
         shutil.copy(made / "Dsp.h", uses)
         for name, text in (("btrc.toml", OPENS + "\n" + manifest("Uses", "Library.Core")),
-                           ("Program.btrc", PROGRAM), ("names.h", NAMES)):
+                           ("Program.btrc", PROGRAM)):
             (uses / name).write_text(text)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["bind", str(uses), "--store", str(self.root / "store")]), 0)
@@ -169,16 +188,55 @@ class LibraryOutput(unittest.TestCase):
                                   env={**os.environ, place: str(folder)})
             self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", line))
 
-    def test_the_header_says_what_it_leaves_out_and_why(self):
+    def test_the_header_has_the_functions_that_are_marked(self):
         header = (self.library("static") / "Dsp.h").read_text()
         body = header[header.index('extern "C" {\n#endif\n\n') + 21:header.index("\n\n#ifdef __cplusplus\n}")]
         self.assertEqual(body.strip().splitlines(), [
-            "double Dsp__Gain__gain(double level, float factor);",
-            "bool Dsp__Gain__loud(double level);",
-            "void Dsp__Gain__nothing(void);",
-            "/* Dsp.Gain.half isn't here: it isn't @noThrow */",
-            "/* Dsp.Gain.named isn't here: C doesn't have its types */",
-            "/* Dsp.Gain.same isn't here: it's generic */"])
+            "double dsp_gain(double level, float factor);",
+            "bool dsp_loud(double level);",
+            "void dsp_nothing(void);",
+            "int32_t dsp_half(int64_t number, int64_t *result);  /* 0, or 1 for an error */",
+            "int32_t dsp_reset(bool fails);  /* 0, or 1 for an error */",
+            "",
+            "/* The text of the last error in this thread, until it calls the library again. */",
+            "const char *Dsp_error(void);"])
+
+    def test_a_library_without_a_marked_function_is_an_error(self):
+        (self.package / "Gain.btrc").write_text(VALUE)
+        self.assertEqual(self.build("--as", "shared"), (
+            1, "error E0113: a library has functions for C, marked with '@exported', and this one has none\n"))
+
+    def test_two_functions_with_one_name_are_an_error(self):
+        (self.package / "Gain.btrc").write_text('@exported("f") ' + VALUE)
+        (self.package / "Scaled.btrc").write_text('@exported("f") ' + VALUE.replace("f(", "g("))
+        self.assertEqual(self.build("--as", "static"), (
+            1, "error E0111: two functions have the name 'f' for C: Dsp.Gain.f and Dsp.Scaled.g\n"))
+        (self.package / "Gain.btrc").write_text('@exported("Dsp_error") ' + VALUE)
+        self.assertEqual(self.build("--as", "static"), (
+            1, "error E0111: two functions have the name 'Dsp_error' for C: the one that gives the text of an "
+               "error and Dsp.Gain.f\n"))
+
+    def test_what_can_not_be_marked(self):
+        kind = "'@exported' is for a function that other packages can use, without type parameters and not inline"
+        types = "bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64"
+        for mark, declaration, message in (
+                ("f", VALUE.removeprefix("public "), kind),
+                ("f", "public T f<T>(T value) {\n\treturn value;\n}\n", kind),
+                ("f", "public class F {\n}\n", kind),
+                ("f", "@inline " + VALUE, kind),
+                ("f", 'public string f() {\n\treturn "";\n}\n',
+                 f"C can't have the type 'string' in a function of a library, only {types}"),
+                ("f", VALUE.replace("value", "result"),
+                 "this function can throw, so C gets its result through a parameter with the name 'result'"),
+                ("int", VALUE, "'int' can't be the name of a function for C"),
+                ("a__b", VALUE, "'a__b' can't be the name of a function for C"),
+                ("a-b", VALUE, "'a-b' can't be the name of a function for C")):
+            with self.subTest(mark=mark, declaration=declaration):
+                (self.package / "Gain.btrc").write_text(f'@exported("{mark}") {declaration}')
+                status, said = self.build("--as", "static")
+                self.assertEqual(status, 1)
+                self.assertRegex(said, r"^Gain\.btrc:1:\d+: error E0122: ")
+                self.assertIn(message, said)
 
     def test_a_program_is_no_library(self):
         (self.package / "Program.btrc").write_text('void main() {\n\tConsole.print("hello");\n}\n')
