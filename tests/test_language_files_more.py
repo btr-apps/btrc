@@ -327,7 +327,7 @@ class LanguageFilesMore(Case):
             '@emit("{digits}")\nirreducible numLit;\n'
             '@emit("{name}")\nirreducible readVar;\n'
             '@emit("{a}")\nirreducible group;\n'
-            '@emit("{a} + {b}")\nirreducible add;\n'
+            '@emit("{a} + {b}", protos = "intrinsic add({T}, {T}) -> {T}")\nirreducible add;\n'
             '@emit("{a} * {b}")\nirreducible mul;\n'
             '@emit("(let {name} = {value}; {result})")\nirreducible hold;\n'
         )
@@ -340,7 +340,9 @@ class LanguageFilesMore(Case):
         target = jobs.target_of(base)
         self.assertEqual(target.extension, "ir")
         sections = {section: [entry] for section, entry in checked["forward"]["sections"].items()}
+        sections["protos"].extend(checked["needs"]["protos"])
         text = target.module("Demo.Math", [], sections, [checked["definition"]])
+        self.assertEqual(text.count("intrinsic add(int32, int32) -> int32"), 1)
         self.assertIn("declare Demo_Math_scale(x: int32, y: int32) -> int32", text)
         self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n"
                       "\tret ((let a = x + 1; a + a) + y) * 3\n}", text)

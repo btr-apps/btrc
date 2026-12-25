@@ -51,10 +51,11 @@ class Strings(Case):
 
     def test_a_character_by_its_number(self):
         self.prints(
-            ["A", "2", "a\u00e9b", "\U0001f600", "4", "x\u20acy 7", "27", "\\u{41}"],
+            ["A", "2", "a\u00e9b", "\U0001f600", "4", "x\u20acy 7", "27", "\\u{41}", "\"'\\{}\t.", "'{7}"],
             'Console.print("\\u{41}");', 'Console.print("\\u{e9}".length);', 'Console.print("a\\u{00E9}b");',
             'Console.print("\\u{1F600}");', 'Console.print("\\u{10FFFF}".length);', "i64 seven = 7;",
             'Console.print(f"x\\u{20ac}y {seven}");', "Console.print('\\u{1b}');", 'Console.print("\\\\u\\{41\\}");',
+            r'''Console.print("\"\'\\\{\}\t.");''', r'''Console.print(f"\'\{{seven}\}");''',
             before="", corpus="Gallery")
         by_number = "a backslash is written '\\\\', and a character by its number '\\u{41}'"
         for text, column, why in (
@@ -63,7 +64,9 @@ class Strings(Case):
                 ('f"\\u{}"', 17, f"'\\u' isn't an escape: {by_number}"),
                 ('"\\u41"', 16, f"'\\u' isn't an escape: {by_number}"),
                 ('"\\u{0000041}"', 16, f"'\\u' isn't an escape: {by_number}"),
-                ('"\\q"', 16, f"'\\q' isn't an escape: {by_number}"),
+                ('"a\\d"', 17, f"'\\d' isn't an escape: {by_number}"),
+                ('f"a\\d{1}"', 18, f"'\\d' isn't an escape: {by_number}"),
+                ("'\\d'", 16, f"'\\d' isn't an escape: {by_number}"),
                 ("'\\u{e9}'", 16, "a character in single quotes is one byte, up to '\\u{7f}'")):
             with self.subTest(text=text):
                 self.reports(f"Program.btrc:2:{column + 1}: error E0001: {why}", f"Console.print({text});", before="",
