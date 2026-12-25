@@ -565,16 +565,16 @@ void main() {
 class SoundFileTest(unittest.TestCase):
     def _decode_flac(self, files: list[bytes]) -> list[str]:
         calls = "".join(f'\tshow("{raw.hex()}");\n' for raw in files)
-        return _run("""import Library.Audio.FlacCodec;
+        return _run("""import Library.Audio.FLACCodec;
 import Library.Core.Bytes.Hex;
 
 void show(string hex) {
 	try {
-		FlacAudio audio = FlacCodec.decode(Hex.decode(hex));
+		FLACAudio audio = FLACCodec.decode(Hex.decode(hex));
 		i64 sum = 7;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
 			for (i64 c = 0; c < audio.channels; c += 1) {
-				sum = (sum * 31 + i64(audio.channelPcm[c][f])) & 0xFFFFFFFF;
+				sum = (sum * 31 + i64(audio.channelPCM[c][f])) & 0xFFFFFFFF;
 			}
 		}
 		Console.print(f"{audio.sampleRate} {audio.bitsPerSample} {audio.channels} {audio.frameCount} {sum}");
@@ -610,14 +610,14 @@ void main() {
     def test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises(self):
         info = struct.pack(">HHHIHQ", 16, 65535, 0, 0, 0, 0)[:10] + struct.pack(">Q", 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535) + bytes(16)
         head = b"fLaC" + struct.pack(">I", 0x80000000 | len(info)) + info
-        lines = _run("""import Library.Audio.FlacCodec;
+        lines = _run("""import Library.Audio.FLACCodec;
 import Library.Core.Bytes.Hex;
 
 void main() {
 	MemoryRange<u8> file = MemoryRange.allocate<u8>(100000);
 	file.copyRange(0, Hex.decode("HEAD"), 0, SIZE);
 	try {
-		FlacCodec.decode(file);
+		FLACCodec.decode(file);
 	} catch (FormatError e) {
 		Console.print("refused");
 	} catch (IError e) {
@@ -631,12 +631,12 @@ void main() {
         unknown = struct.pack("<I", 0xFFFFFFFF)
         whole = _wav(1, 16, 16, struct.pack("<4h", 0, 1, 2, 16384), channels=2)
         piped = whole[:4] + unknown + whole[8:-12] + unknown + whole[-8:]
-        lines = _run("""import Library.Audio.WavCodec;
+        lines = _run("""import Library.Audio.WAVCodec;
 import Library.Core.Bytes.Hex;
 
 void show(string hex) {
 	try {
-		WavAudio audio = WavCodec.decode(Hex.decode(hex));
+		WAVAudio audio = WAVCodec.decode(Hex.decode(hex));
 		Console.print(f"{audio.channels} {audio.frameCount} {audio.channelData[1][1]}");
 	} catch (FormatError e) {
 		Console.print(e.message());
@@ -658,15 +658,15 @@ void main() {
                  _wav(2, 16, 16, struct.pack("<3h", 0, 0, 0))]
         calls = "".join(f'\tshow("{raw.hex()}");\n' for raw in files)
         lines = _run("""import Library.Audio.SampleFormat;
-import Library.Audio.WavCodec;
+import Library.Audio.WAVCodec;
 import Library.Core.Bytes.Hex;
 
 void show(string hex) {
 	try {
-		WavAudio audio = WavCodec.decode(Hex.decode(hex));
+		WAVAudio audio = WAVCodec.decode(Hex.decode(hex));
 		i64 last = audio.frameCount - 1;
 		i64 lastChannel = audio.channels - 1;
-		WavAudio again = WavCodec.decode(WavCodec.encode(audio));
+		WAVAudio again = WAVCodec.decode(WAVCodec.encode(audio));
 		string ends = f"{audio.channelData[0][0]} {audio.channelData[lastChannel][last]} {again.channelData[lastChannel][last]}";
 		Console.print(f"{sampleFormatName(audio.format)} {audio.channels} {audio.frameCount} {ends}");
 	} catch (IError e) {

@@ -316,68 +316,68 @@ irreducible main;
 // A struct or an array of more than 16 bytes, which C would copy to the stack for each call, goes by its address.
 @when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
-	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
+	payloadAssign = "arm__->item__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
 	payloadVisit = "{next}")
 irreducible parameter;
 @when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
 	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
 	either = "({check} ? &{name} : ({type}[1]){{ {ret} }})", variable = "const {type} *{name} = {expr};",
-	payloadAssign = "arm__->p__{n} = *{name};")
+	payloadAssign = "arm__->item__{n} = *{name};")
 irreducible parameter;
 // `{lent}` is 1 if the function only calls what it is given here. Then a caller can have its lambda in its own frame.
 @when(T, closure)
 @emit("{type} {name}", defaultDeclarations = "#define {lent} {calls}",
-	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
-	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
-	payloadRelease = "{T.drop}(arm__->p__{n});",
-	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
+	payloadAssign = "arm__->item__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->item__{n} = {T.keep}(arm__->item__{n});",
+	payloadRelease = "{T.drop}(arm__->item__{n});",
+	payloadVisit = "{T.visit}(arm__->item__{n}, cb__, ctx__);")
 irreducible parameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",
-	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
-	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
-	payloadRelease = "{T.drop}(arm__->p__{n});",
-	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
+	payloadAssign = "arm__->item__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->item__{n} = {T.keep}(arm__->item__{n});",
+	payloadRelease = "{T.drop}(arm__->item__{n});",
+	payloadVisit = "{T.visit}(arm__->item__{n}, cb__, ctx__);")
 irreducible parameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ", plain = "{type} {name}", given = "{name}",
-	payloadField = "{type} p__{n};",
-	payloadAssign = "arm__->p__{n} = {name};",
+	payloadField = "{type} item__{n};",
+	payloadAssign = "arm__->item__{n} = {name};",
 	payloadRetain = "",
 	payloadRelease = "",
 	payloadVisit = "",
-	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
+	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->item__{n}, h_id__));")
 irreducible parameter;
 
 @when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
-	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
+	payloadAssign = "arm__->item__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
 	payloadVisit = "{next}")
 irreducible defaultParameter;
 @when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
-	payloadAssign = "arm__->p__{n} = *{name};")
+	payloadAssign = "arm__->item__{n} = *{name};")
 irreducible defaultParameter;
 @when(T, referenceCounted)
 @emit("{type} {name}",
-	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
-	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
-	payloadRelease = "{T.drop}(arm__->p__{n});",
-	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
+	payloadAssign = "arm__->item__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->item__{n} = {T.keep}(arm__->item__{n});",
+	payloadRelease = "{T.drop}(arm__->item__{n});",
+	payloadVisit = "{T.visit}(arm__->item__{n}, cb__, ctx__);")
 irreducible defaultParameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ", plain = "{type} {name}", given = "{name}",
 	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
 	cleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
 	defaultDeclarations = "{type} {owner}__default__{index}(void);",
-	payloadField = "{type} p__{n};",
-	payloadAssign = "arm__->p__{n} = {name};",
+	payloadField = "{type} item__{n};",
+	payloadAssign = "arm__->item__{n} = {name};",
 	payloadRetain = "",
 	payloadRelease = "",
 	payloadVisit = "",
-	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
+	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->item__{n}, h_id__));")
 irreducible defaultParameter;
 
 @emit("{owner}__default__{index}()")
@@ -452,14 +452,12 @@ irreducible declareInferred;
 irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 irreducible tupleLiteral;
-@emit("", declare = "", assign = "", bind = "")
+@emit("", declare = "", assign = "")
 irreducible discard;
 @when(T, referenceCounted)
-@emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});",
-	bind = "{T} {name} = {T.keep}(value__.p__{index});")
+@emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});")
 irreducible bindVariable;
-@emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};",
-	bind = "{T} {name} = value__.p__{index};", payloadExpr = "value__.p__{index}")
+@emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};")
 irreducible bindVariable;
 @emit("{first.declare}\n{second.declare}\n{rest.declare:\n}\n{{\n\t{Tuple<A,B,R>} value__ = {value};\n\t(void)value__;\n\t{first.assign}\n\t{second.assign}\n\t{rest.assign:\n}\n}}")
 irreducible destructure;
@@ -491,8 +489,11 @@ irreducible switchValue;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
 	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchValue;
-@emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-irreducible casePayload;
+// The variables of a branch for several values get theirs in a chain of tests that ends with the first of these.
+@emit("case {tag}:", declare = "{bindings.declare:\n}",
+	assign = "{{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.assign:\n}\n}}",
+	other = "if (switch__.tag__ == {tag}) {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.assign:\n}\n}} else")
+irreducible labelPayload;
 @when(O, discrete)
 @emit("case {O}__{variant}:")
 irreducible labelVariant;
@@ -504,7 +505,7 @@ irreducible labelVariant;
 irreducible labelValue;
 @emit("case {value}:")
 irreducible labelValue;
-@emit("{first.number}\n{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}",
+@emit("{first.number}\n{first}\n{rest:\n}\n{{\n\t{first.declare}\n\t{rest.other:\n}\n\t{first.assign}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}",
 	choose = "if (!({first.differs}{rest.differs+: && })) {{\n\tcase__ = {n};\n}} else")
 irreducible caseLabels;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")

@@ -9,9 +9,9 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math.Random;
 import Library.Image.{Color, Image};
 import Library.System.ProcessMetrics;
-import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
@@ -89,7 +89,7 @@ void main() {
 		for (i64 i = 0; i < 16; i += 1) {
 			i64 width = random.nextRange(i == 0 ? 1 : 40, 73);
 			i64 height = random.nextRange(i == 0 ? 1 : 30, 57);
-			GpuSdfBackend painter = GpuSdfBackend(width, height, random.nextBool() ? ThemeMode.Dark : ThemeMode.Light, scales[i % scales.length]);
+			DrawnUIBackend painter = DrawnUIBackend(width, height, random.nextBool() ? ThemeMode.Dark : ThemeMode.Light, scales[i % scales.length]);
 			ControlHost host = ControlHost(painter, 64);
 			host.backingScale = 8.0;
 			Handle<View> root = host.createNode(ControlKind.Window, "");
@@ -119,7 +119,7 @@ void main() {
     # as long now.
     def test_the_inside_of_a_shape_costs_no_distances(self):
         [ratio] = self.lines(PAINTER + """
-i64 fewest(GpuSdfBackend painter) {
+i64 fewest(DrawnUIBackend painter) {
 	FrameBuffer into = FrameBuffer();
 	i64 fewest = I64_MAX;
 	for (i64 i = 0; i < 5; i += 1) {
@@ -131,7 +131,7 @@ i64 fewest(GpuSdfBackend painter) {
 }
 
 i64 painting(i64 shapes, f64 width) {
-	GpuSdfBackend painter = GpuSdfBackend(256, 256, ThemeMode.Dark);
+	DrawnUIBackend painter = DrawnUIBackend(256, 256, ThemeMode.Dark);
 	ControlHost host = ControlHost(painter, 1024);
 	Handle<View> root = host.createNode(ControlKind.Viewport, "");
 	host.root = root;

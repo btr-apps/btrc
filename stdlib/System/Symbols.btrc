@@ -80,7 +80,7 @@ const u8 COFF_CLASS_EXTERNAL = 2;
 const i64 MAX_SYMBOL_SHARING = 4;
 
 /// The kind of file that holds a program or a library.
-public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
+public enum BinaryFormat : i32 { Unknown = 0, ELF64 = 1, MachO64 = 2, PeCoff = 3 }
 
 /// One symbol of a program or a library. Only ELF files say how large each is, so `size` is 0 in the others.
 public struct SymbolEntry {
@@ -101,7 +101,7 @@ public struct SymbolEntry {
 	const u16 flags;
 }
 
-@layout(little) struct PeSection {
+@layout(little) struct PESection {
 	const u64 name;
 	const u32 virtualSize;
 	const u32 virtualAddress;
@@ -218,7 +218,7 @@ public class BinarySymbols {
 	/// The kind of file that `bytes` starts like.
 	public static BinaryFormat detectFormat(MemoryRange<u8> bytes) {
 		if (bytes.length >= ELF_DETECT_BYTES && bytes[0] == ELF_MAGIC_0 && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == ELF_CLASS_64) {
-			return BinaryFormat.Elf64;
+			return BinaryFormat.ELF64;
 		}
 		if (BinarySymbols.isMachImage(bytes) || (bytes.length >= MACHO_FAT_LEAST_BYTES && Bytes.readU32BE(bytes, 0) == MACHO_FAT_MAGIC)) {
 			return BinaryFormat.MachO64;
@@ -235,8 +235,8 @@ public class BinarySymbols {
 	/// All symbols of a file of any of the three kinds, and none of a file of another kind.
 	public static Vector<SymbolEntry> parse(MemoryRange<u8> bytes) {
 		switch (BinarySymbols.detectFormat(bytes)) {
-			case BinaryFormat.Elf64:
-				return BinarySymbols.parseElf64(bytes);
+			case BinaryFormat.ELF64:
+				return BinarySymbols.parseELF64(bytes);
 			case BinaryFormat.MachO64:
 				return BinarySymbols.parseMachO64(bytes);
 			case BinaryFormat.PeCoff:
@@ -247,7 +247,7 @@ public class BinarySymbols {
 	}
 
 	/// The symbols of the sections `.symtab` and `.dynsym`.
-	private static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
+	private static Vector<SymbolEntry> parseELF64(MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> found = [];
 		if (bytes.length < ELF64_HEADER_BYTES) {
 			return found;
@@ -266,7 +266,7 @@ public class BinarySymbols {
 				BinaryPart? symbols = BinarySymbols.elfSection(file, sections, at);
 				BinaryPart? texts = BinarySymbols.elfSection(file, sections, names);
 				if (symbols != null && texts != null) {
-					BinarySymbols.addElfSymbols(symbols, Math.max(sections.u64At(at + ELF64_SECTION_ENTRY_BYTES_AT), ELF64_SYMBOL_BYTES), texts, limit, found);
+					BinarySymbols.addELFSymbols(symbols, Math.max(sections.u64At(at + ELF64_SECTION_ENTRY_BYTES_AT), ELF64_SYMBOL_BYTES), texts, limit, found);
 				}
 			}
 		}
@@ -278,7 +278,7 @@ public class BinarySymbols {
 		return file.part(sections.u64At(at + ELF64_SECTION_OFFSET_AT), sections.u64At(at + ELF64_SECTION_SIZE_AT));
 	}
 
-	private static void addElfSymbols(BinaryPart symbols, u64 symbolBytes, BinaryPart names, SymbolLimit limit, Vector<SymbolEntry> found) {
+	private static void addELFSymbols(BinaryPart symbols, u64 symbolBytes, BinaryPart names, SymbolLimit limit, Vector<SymbolEntry> found) {
 		if (symbolBytes > u64(symbols.length)) {
 			return;
 		}
@@ -382,12 +382,12 @@ public class BinarySymbols {
 			return found;
 		}
 		SymbolLimit limit = SymbolLimit(bytes);
-		Vector<PeSection> sections = [];
-		i64 step = Bytes.sizeOf<PeSection>();
+		Vector<PESection> sections = [];
+		i64 step = Bytes.sizeOf<PESection>();
 		BinaryPart? table = file.table(optionalAt + u64(header.optionalBytes), u64(header.sectionCount), step);
 		if (table != null) {
 			for (i64 at = 0; at < table.length; at += step) {
-				sections.push(table.bytes.read<PeSection>(at));
+				sections.push(table.bytes.read<PESection>(at));
 			}
 		}
 		BinarySymbols.addPeExports(file, optional, sections, limit, found);
@@ -397,7 +397,7 @@ public class BinarySymbols {
 
 	/// Where the file has the byte that is at `address` once it's loaded. That's `null` for an address in no section, or in a part of
 	/// one that isn't in the file.
-	private static u64? peOffset(BinaryPart file, Vector<PeSection> sections, u32 address) {
+	private static u64? peOffset(BinaryPart file, Vector<PESection> sections, u32 address) {
 		for section in sections {
 			if (address >= section.virtualAddress && address - section.virtualAddress < section.rawSize && file.part(u64(section.rawOffset), u64(section.rawSize)) != null) {
 				return u64(section.rawOffset) + u64(address - section.virtualAddress);
@@ -407,12 +407,12 @@ public class BinarySymbols {
 	}
 
 	/// The `count` entries that are at `address` once the file is loaded.
-	private static BinaryPart? peTable(BinaryPart file, Vector<PeSection> sections, u32 address, u32 count, i64 entryBytes) {
+	private static BinaryPart? peTable(BinaryPart file, Vector<PESection> sections, u32 address, u32 count, i64 entryBytes) {
 		u64? offset = BinarySymbols.peOffset(file, sections, address);
 		return offset == null ? null : file.table(offset, u64(count), entryBytes);
 	}
 
-	private static void addPeExports(BinaryPart file, BinaryPart optional, Vector<PeSection> sections, SymbolLimit limit, Vector<SymbolEntry> found) {
+	private static void addPeExports(BinaryPart file, BinaryPart optional, Vector<PESection> sections, SymbolLimit limit, Vector<SymbolEntry> found) {
 		u16 magic = optional.length < 2 ? 0 : optional.u16At(0);
 		if (magic != PE_OPTIONAL_MAGIC_32 && magic != PE_OPTIONAL_MAGIC_64) {
 			return;

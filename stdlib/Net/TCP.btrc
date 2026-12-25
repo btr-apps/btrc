@@ -4,7 +4,7 @@ import Library.Core.Bytes.ByteStream;
 import Library.Net.ConnectRace;
 import Library.Net.DNS;
 import Library.Net.NetSocketBackend;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.Core.Time.Clock;

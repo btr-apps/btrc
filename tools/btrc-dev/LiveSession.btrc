@@ -3,7 +3,7 @@
 import EngineClient.EngineClient;
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
-import Library.System.{Directory, File, Path, Process, SignalTable};
+import Library.System.{Directory, File, Path, Process, Signal};
 
 const i64 STOP_MILLISECONDS = 5000;
 const i64 POLL_MILLISECONDS = 5;

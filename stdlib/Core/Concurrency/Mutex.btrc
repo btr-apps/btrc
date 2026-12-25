@@ -53,13 +53,15 @@ const i32 AWAITED = 2;
 /// asks for it. A guard that is needed for more than one statement gets a name: `MutexGuard<i64> guard = total.lock();`.
 public class Mutex<T> {
 	private AtomicCell<i32> state = @cell(FREE);
-	T[1] stored;  // an array, for its address
+	T[1] stored; // an array, for its address
 
 	public Mutex(@exclusive T value) {
 		self.stored = [value];
 	}
 
-	@inline @realtime T held { get => self.stored[0]; set { self.stored[0] = value; } }
+	@inline @realtime T held { get => self.stored[0]; set {
+		self.stored[0] = value;
+	} }
 
 	/// Waits until no other guard holds the mutex, and returns one that does.
 	@noThrow @blocking(threadWait) @allocates @send public MutexGuard<T> lock() {

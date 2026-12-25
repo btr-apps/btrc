@@ -4,15 +4,16 @@ import Library.Geometry.{Point, Rect};
 
 /// How a picture fills its view.
 public enum ImageFit : u8 {
-/// All of the picture is seen, as large as it can be. Room stays free on two sides.
-Fit = 0,
-/// The whole view is filled, and what is too much of the picture is cut off on two sides.
-Fill = 1,
-/// The picture gets the view's width and height, whatever its own shape is.
-Stretch = 2,
-/// Each pixel of the picture is a square of whole pixels of the display, for the screen of a game or an old computer. A
-/// view that is too small for that shows the picture as `Fit` does.
-Pixels = 3 }
+	/// All of the picture is seen, as large as it can be. Room stays free on two sides.
+	Fit = 0,
+	/// The whole view is filled, and what is too much of the picture is cut off on two sides.
+	Fill = 1,
+	/// The picture gets the view's width and height, whatever its own shape is.
+	Stretch = 2,
+	/// Each pixel of the picture is a square of whole pixels of the display, for the screen of a game or an old computer. A
+	/// view that is too small for that shows the picture as `Fit` does.
+	Pixels = 3,
+}
 
 /// The place of a picture of `picture` pixels in a view of size `view`, on a display with `backingScale` pixels for each
 /// point. With `Fill` it is larger than the view. An empty picture or view gives an empty place.

@@ -71,7 +71,7 @@ EXPECTED = (
 )
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{ByteWriter, Hex};
-import Library.Crypto.{ConstantTime, Errors, SHA256, X25519};
+import Library.Crypto.{ConstantTime, Digest, Errors, SHA256, X25519};
 import Library.Net.{TLSKeySchedule, TLSWireTable, TLSWireTypes};
 
 void show(string what, MemoryRange<u8> value) {

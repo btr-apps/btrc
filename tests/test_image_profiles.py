@@ -106,7 +106,7 @@ class InkColors(_ImageTestCase):
         lines = self.run_media("""
 void main() {
 	for name in [NAMES] {
-		Image image = JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"));
+		Image image = JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg"));
 		string line = space(image);
 		for (i64 at = 0; at < 12; at += 1) { line = f"{line},{pixel(image, at * 8 + 4)}"; }
 		Console.print(line);
@@ -132,7 +132,7 @@ void main() {
 	Vector<i64> limits = [8192, 600000, 1000000];
 	for most in limits {
 		try {
-			Image image = JpegCodec.decode(file, needed > 0 ? needed : most);
+			Image image = JPEGCodec.decode(file, needed > 0 ? needed : most);
 			Console.print(f"{needed} {image.problem || "whole"}");
 			return;
 		} catch (OutOfMemory error) {
@@ -157,7 +157,7 @@ class ConnectedColors(_ImageTestCase):
         lines = self.run_media("""
 void main() {
 	for name in [NAMES] {
-		Image image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
+		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
 		try {
 			Image shown = image.toColorSpace(ColorSpace.SRGB);
 			string line = pixel(shown);
@@ -287,11 +287,11 @@ void main() {
 	for name in ["whole", "missing", "repeated", "beyond", "counts"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
 		try {
-			Image image = JpegCodec.decode(file);
+			Image image = JPEGCodec.decode(file);
 			string? problem = image.problem;
 			string converted = "";
 			try { converted = pixel(image.toColorSpace(ColorSpace.SRGB)); } catch (FormatError error) { converted = error.message(); }
-			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {spaceOf(JpegCodec.readInfo(file))}");
+			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {spaceOf(JPEGCodec.readInfo(file))}");
 		} catch (FormatError error) {
 			Console.print(f"{name}: {error.message()}");
 		}
@@ -317,8 +317,8 @@ void main() {
 void main() {
 	for name in ["table", "plain", "cut"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
-		Image image = JpegCodec.decode(file);
-		ImageInfo info = JpegCodec.readInfo(file);
+		Image image = JPEGCodec.decode(file);
+		ImageInfo info = JPEGCodec.readInfo(file);
 		string? problem = image.problem;
 		Console.print(f"{name}: {space(image)}, {spaceOf(info)}, {info.profile == null && image.profile == null}, {problem == null ? "whole" : problem}");
 	}

@@ -1,7 +1,6 @@
 //! Safe Android NDK logging, process ID, and CSPRNG wrappers.
 
-import Library.Interop.Android.AndroidTypes;
-import Library.Interop.Android.RawNdk;
+import Library.Interop.Android.RawNDK;
 
 /// Writes a log entry to Android logcat via `__android_log_write`.
 public void logWrite(LogPriority level, string tag, string message) {
@@ -42,3 +41,6 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 		}
 	}
 }
+
+/// Android logcat priority levels.
+public enum LogPriority : i32 { Debug = 3, Info = 4, Warn = 5, Error = 6 }

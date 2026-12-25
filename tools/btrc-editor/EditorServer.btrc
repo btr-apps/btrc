@@ -117,7 +117,7 @@ class EditorServer {
 		} else if (method == "initialize") {
 			self.canWatch = parameters["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"].booleanOr(false);
 			self.send(JSONRPC.result(id, JSONValue.Object({
-				"capabilities": JSON.parse(CAPABILITIES), "serverInfo": JSONValue.Object({"name": JSONValue.Text("btrc")})
+				"capabilities": JSON.parse(CAPABILITIES), "serverInfo": JSONValue.Object({"name": JSONValue.Text("btrc")}),
 			})));
 		} else if (method == "shutdown") {
 			self.isStopping = true;
@@ -518,9 +518,9 @@ class EditorServer {
 		return JSONValue.Object({
 			"contents": JSONValue.Object({
 				"kind": JSONValue.Text("markdown"),
-				"value": JSONValue.Text(f"```btrc\n{found["detail"].text}\n```{comment.isEmpty ? "" : "\n\n"}{comment}")
+				"value": JSONValue.Text(f"```btrc\n{found["detail"].text}\n```{comment.isEmpty ? "" : "\n\n"}{comment}"),
 			}),
-			"range": document.range(document.offsetOf(at[0].integer, at[1].integer), document.offsetOf(at[2].integer, at[3].integer))
+			"range": document.range(document.offsetOf(at[0].integer, at[1].integer), document.offsetOf(at[2].integer, at[3].integer)),
 		});
 	}
 
@@ -528,7 +528,7 @@ class EditorServer {
 		string path = Path.normalize(Path.join(file.package, found["path"].text));
 		Document document = self.files[path].document || Document.read(path);
 		return JSONValue.Object({
-			"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(found["line"].integer, found["column"].integer))
+			"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(found["line"].integer, found["column"].integer)),
 		});
 	}
 
@@ -539,7 +539,7 @@ class EditorServer {
 			string order = f"{made.length}";
 			made.push(JSONValue.Object({
 				"label": each["label"].value, "detail": each["detail"].value, "kind": JSONValue.Int(completionKind(each["kind"].text)),
-				"sortText": JSONValue.Text("0".repeat(Math.max(0, 6 - order.length)) + order)
+				"sortText": JSONValue.Text("0".repeat(Math.max(0, 6 - order.length)) + order),
 			}));
 		}
 		return JSONValue.Array(made);

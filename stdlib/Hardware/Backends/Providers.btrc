@@ -1,0 +1,112 @@
+//! Portable cross-platform Hardware I/O provider contracts (`IHIDProvider`, `IUSBProvider`)
+//! unifying macOS IOKit, Linux hidraw/usbfs, Windows WinHID/WinUSB and Android usbfs. A system that gives an app no such
+//! devices has a provider whose every operation throws `HardwareUnsupportedError`.
+
+import Library.Hardware.HID;
+import Library.Hardware.USB;
+
+/// Longest a bulk transfer waits for the device before a read reports nothing pending and a write fails.
+const u32 USB_TRANSFER_TIMEOUT_MS = 1000;
+
+/// Thrown when the current OS or App Sandbox blocks a raw hardware I/O operation.
+public class HardwareUnsupportedError extends StateError {
+	public HardwareUnsupportedError(string text = "hardware operation not supported on this platform") {
+		super(text);
+	}
+}
+
+/// Thrown when a requested HID or USB hardware device is no longer attached or cannot be matched.
+public class HardwareNotFoundError extends StateError {
+	public HardwareNotFoundError(string text = "hardware device not found") {
+		super(text);
+	}
+}
+
+/// Native OS or virtual hardware backend family.
+public enum HardwareBackendKind : u8 { IOKit = 0, LinuxNative = 1, Win32Native = 2, AndroidNDK = 3, AppleMobile = 4, WebAPI = 5, Virtual = 6 }
+
+/// Cross-platform OS HID device enumerator and `IHIDTransport` factory.
+public interface IHIDProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached HID devices visible to the current OS / sandbox.
+	Vector<HIDDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IHIDTransport` for `info`.
+	IHIDTransport openTransport(HIDDeviceInfo info);
+
+	/// Opens an owned `@closes` `HIDDevice` session for `info`.
+	HIDDevice openDevice(HIDDeviceInfo info);
+}
+
+/// Cross-platform OS USB device enumerator and `IUSBTransport` factory.
+public interface IUSBProvider {
+	@realtime HardwareBackendKind kind { get; }
+	string name { get; }
+
+	/// Enumerates currently attached USB devices visible to the current OS / sandbox.
+	Vector<USBDeviceInfo> enumerateDevices();
+
+	/// Opens a low-level `IUSBTransport` for `info`.
+	IUSBTransport openTransport(USBDeviceInfo info);
+
+	/// Opens an owned `@closes` `USBDevice` session for `info`.
+	USBDevice openDevice(USBDeviceInfo info);
+}
+
+/// HID provider of a system that gives an app no HID devices: every operation throws `HardwareUnsupportedError`.
+public class UnsupportedHIDProvider implements IHIDProvider {
+	public const HardwareBackendKind kind;
+	const string reason;
+
+	public UnsupportedHIDProvider(HardwareBackendKind system, string reason) {
+		self.kind = system;
+		self.reason = reason;
+	}
+
+	public string name { get => "HID (not supported)"; }
+
+	/// Always throws `HardwareUnsupportedError`.
+	public Vector<HIDDeviceInfo> enumerateDevices() {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public IHIDTransport openTransport(HIDDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public HIDDevice openDevice(HIDDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+}
+
+/// USB provider of a system that gives an app no USB devices: every operation throws `HardwareUnsupportedError`.
+public class UnsupportedUSBProvider implements IUSBProvider {
+	public const HardwareBackendKind kind;
+	const string reason;
+
+	public UnsupportedUSBProvider(HardwareBackendKind system, string reason) {
+		self.kind = system;
+		self.reason = reason;
+	}
+
+	public string name { get => "USB (not supported)"; }
+
+	/// Always throws `HardwareUnsupportedError`.
+	public Vector<USBDeviceInfo> enumerateDevices() {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public IUSBTransport openTransport(USBDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public USBDevice openDevice(USBDeviceInfo info) {
+		throw HardwareUnsupportedError(self.reason);
+	}
+}

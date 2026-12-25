@@ -128,8 +128,9 @@ public class Menu {
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
 	public Menu(string title, Vector<Command> shown, Commands commands) {
 		self.commands = commands;
-		self.peer = PlatformMenuPeer(title, (name) => { commands.press(name); },
-			(name) => (commands.isEnabled(name), commands.isOn(name) == true));
+		self.peer = PlatformMenuPeer(title, (name) => {
+			commands.press(name);
+		}, (name) => (commands.isEnabled(name), commands.isOn(name) == true));
 		self.setCommands(shown);
 	}
 
@@ -237,7 +238,9 @@ public class MenuBar {
 	public MenuBar(Commands commands) {
 		self.commands = commands;
 		self.root = Menu("MainMenu", [], commands);
-		self.root.peer.onUpdate = () => { @weak(self)?.update(); };
+		self.root.peer.onUpdate = () => {
+			@weak(self)?.update();
+		};
 		self.update();
 	}
 

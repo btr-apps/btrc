@@ -3,8 +3,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 
 /// All bits of a stencil value.
 public const u8 STENCIL_MASK_ALL = 0xFF;
@@ -63,27 +63,27 @@ const i64 MAX_PUSH_CONSTANT_BYTES = 4096;
 /// A color attachment of a render pass, and what happens to it at the start and at the end. An attachment with several
 /// samples can be resolved into the texture `resolveTargetId`, which has one.
 public struct ColorAttachmentDesc {
-	public const Handle<GpuTexture> textureId;
-	public const GpuLoadOp loadOp = GpuLoadOp.Clear;
-	public const GpuStoreOp storeOp = GpuStoreOp.Store;
+	public const Handle<GPUTexture> textureId;
+	public const GPULoadOp loadOp = GPULoadOp.Clear;
+	public const GPUStoreOp storeOp = GPUStoreOp.Store;
 	/// Red, green, blue and alpha.
 	public const f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0);
 	public const i32 mipLevel = 0;
 	public const i32 arrayLayer = 0;
-	public const Handle<GpuTexture> resolveTargetId = Handle<GpuTexture>();
+	public const Handle<GPUTexture> resolveTargetId = Handle<GPUTexture>();
 	public const i32 resolveMipLevel = 0;
 	public const i32 resolveArrayLayer = 0;
 }
 
 /// The attachment of a render pass for depth, and for stencil if its format has one.
 public struct DepthStencilAttachmentDesc {
-	public const Handle<GpuTexture> textureId;
-	public const GpuLoadOp depthLoadOp = GpuLoadOp.Clear;
-	public const GpuStoreOp depthStoreOp = GpuStoreOp.Store;
+	public const Handle<GPUTexture> textureId;
+	public const GPULoadOp depthLoadOp = GPULoadOp.Clear;
+	public const GPUStoreOp depthStoreOp = GPUStoreOp.Store;
 	/// From 0 to 1.
 	public const f32 clearDepth = 1.0;
-	public const GpuLoadOp stencilLoadOp = GpuLoadOp.DontCare;
-	public const GpuStoreOp stencilStoreOp = GpuStoreOp.DontCare;
+	public const GPULoadOp stencilLoadOp = GPULoadOp.DontCare;
+	public const GPUStoreOp stencilStoreOp = GPUStoreOp.DontCare;
 	public const u8 clearStencil = 0;
 	public const i32 mipLevel = 0;
 	public const i32 arrayLayer = 0;
@@ -99,14 +99,14 @@ public struct RenderPassDesc {
 /// How a pipeline writes a color target. With `blendEnabled`, a pixel's color times its `src` factor and the target's
 /// color times its `dst` factor go into the operation; the defaults put it over the target by its alpha.
 public struct ColorTargetState {
-	public const GpuFormat format = GpuFormat.RGBA8Unorm;
+	public const GPUFormat format = GPUFormat.RGBA8Unorm;
 	public const bool blendEnabled = false;
-	public const GpuBlendFactor srcColorBlend = GpuBlendFactor.SrcAlpha;
-	public const GpuBlendFactor dstColorBlend = GpuBlendFactor.OneMinusSrcAlpha;
-	public const GpuBlendOp colorBlendOp = GpuBlendOp.Add;
-	public const GpuBlendFactor srcAlphaBlend = GpuBlendFactor.One;
-	public const GpuBlendFactor dstAlphaBlend = GpuBlendFactor.OneMinusSrcAlpha;
-	public const GpuBlendOp alphaBlendOp = GpuBlendOp.Add;
+	public const GPUBlendFactor srcColorBlend = GPUBlendFactor.SrcAlpha;
+	public const GPUBlendFactor dstColorBlend = GPUBlendFactor.OneMinusSrcAlpha;
+	public const GPUBlendOp colorBlendOp = GPUBlendOp.Add;
+	public const GPUBlendFactor srcAlphaBlend = GPUBlendFactor.One;
+	public const GPUBlendFactor dstAlphaBlend = GPUBlendFactor.OneMinusSrcAlpha;
+	public const GPUBlendOp alphaBlendOp = GPUBlendOp.Add;
 	/// The channels to write, as `COLOR_WRITE_` flags.
 	public const u8 writeMask = COLOR_WRITE_ALL;
 
@@ -122,10 +122,10 @@ public struct ColorTargetState {
 
 /// The stencil test of the front or the back faces, and what it does with the stored value.
 public struct StencilFaceState {
-	public const GpuCompareOp compareOp = GpuCompareOp.Always;
-	public const GpuStencilOp failOp = GpuStencilOp.Keep;
-	public const GpuStencilOp depthFailOp = GpuStencilOp.Keep;
-	public const GpuStencilOp passOp = GpuStencilOp.Keep;
+	public const GPUCompareOp compareOp = GPUCompareOp.Always;
+	public const GPUStencilOp failOp = GPUStencilOp.Keep;
+	public const GPUStencilOp depthFailOp = GPUStencilOp.Keep;
+	public const GPUStencilOp passOp = GPUStencilOp.Keep;
 }
 
 /// What is added to the depth of a triangle's pixels, so that one on another surface doesn't flicker. `amount` counts in
@@ -142,8 +142,8 @@ public struct DepthBias {
 
 /// The depth and stencil test of a pipeline. Only triangles can have a depth bias.
 public struct DepthStencilState {
-	public const GpuFormat format;
-	public const GpuCompareOp depthCompare = GpuCompareOp.Less;
+	public const GPUFormat format;
+	public const GPUCompareOp depthCompare = GPUCompareOp.Less;
 	public const bool depthWrite = false;
 	/// Without `stencilBack`, `stencilFront` is for both sides. Without either there is no stencil test.
 	public const StencilFaceState? stencilFront = null;
@@ -160,12 +160,12 @@ public struct DepthStencilState {
 }
 
 /// What a texture is made from. `usage` has the `TEXTURE_USAGE_` flags for all that is done with it.
-public struct GpuTextureDesc {
+public struct GPUTextureDesc {
 	public const i32 width;
 	public const i32 height;
-	public const GpuFormat format;
+	public const GPUFormat format;
 	public const u32 usage;
-	public const GpuTextureDimension dimension = GpuTextureDimension.D2;
+	public const GPUTextureDimension dimension = GPUTextureDimension.D2;
 	public const i32 mipLevels = 1;
 	/// The depth of a D3 texture, the layers of a D2Array, 6 for a cube, and else 1.
 	public const i32 depthOrArrayLayers = 1;

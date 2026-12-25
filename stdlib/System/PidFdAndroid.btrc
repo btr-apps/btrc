@@ -1,6 +1,6 @@
 //! A descriptor for a process, which never means another one, unlike its number.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.System.RawAndroidLevel;
 import Library.System.RawPidFd;
 

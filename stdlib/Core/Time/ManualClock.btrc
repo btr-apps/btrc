@@ -1,0 +1,35 @@
+//! ManualClock: a clock that a test sets by hand.
+
+import Library.Core.Time.Duration;
+import Library.Core.Error;
+
+/// A clock that stands still until it is advanced, for tests and simulations. The timers take one in place of the system's.
+public class ManualClock {
+	private i64 currentNanos;
+
+	/// Creates a manual clock starting at `initialNanos`.
+	public ManualClock(i64 initialNanos = 0) {
+		self.currentNanos = initialNanos;
+	}
+
+	/// Current monotonic timestamp in nanoseconds.
+	@inline @realtime public i64 nowNanos() {
+		return self.currentNanos;
+	}
+
+	/// Advances the clock forward by `delta` (throws `InvalidArgumentError` if negative).
+	public void advance(Duration delta) {
+		if (delta.totalNanos < 0) {
+			throw InvalidArgumentError("monotonic clock cannot move backwards");
+		}
+		self.currentNanos += delta.totalNanos;
+	}
+
+	/// Advances the clock forward by `nanos` nanoseconds.
+	public void advanceNanos(i64 nanos) {
+		if (nanos < 0) {
+			throw InvalidArgumentError("monotonic clock cannot move backwards");
+		}
+		self.currentNanos += nanos;
+	}
+}

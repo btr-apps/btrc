@@ -27,7 +27,7 @@
 }
 
 /// Mask generation function `id-mgf1` (`1.2.840.113549.1.1.8`).
-@inline string oidMgf1() {
+@inline string oidMGF1() {
 	return "1.2.840.113549.1.1.8";
 }
 
@@ -122,17 +122,17 @@
 }
 
 /// EKU `anyExtendedKeyUsage` (`2.5.29.37.0`).
-@inline string oidEkuAny() {
+@inline string oidEKUAny() {
 	return "2.5.29.37.0";
 }
 
 /// EKU `id-kp-serverAuth` (`1.3.6.1.5.5.7.3.1`).
-@inline public string oidEkuServerAuth() {
+@inline public string oidEKUServerAuth() {
 	return "1.3.6.1.5.5.7.3.1";
 }
 
 /// EKU `id-kp-clientAuth` (`1.3.6.1.5.5.7.3.2`).
-@inline public string oidEkuClientAuth() {
+@inline public string oidEKUClientAuth() {
 	return "1.3.6.1.5.5.7.3.2";
 }
 
@@ -172,7 +172,7 @@
 }
 
 /// Policy qualifier `id-qt-cps` (`1.3.6.1.5.5.7.2.1`).
-@inline string oidPolicyQualifierCps() {
+@inline string oidPolicyQualifierCPS() {
 	return "1.3.6.1.5.5.7.2.1";
 }
 
