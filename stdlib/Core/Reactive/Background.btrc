@@ -1,0 +1,215 @@
+//! Background: a value that work on another thread gives, followed like a `State`.
+//! ```btrc
+//! import Library.Core.Concurrency.MainQueue;
+//! import Library.Core.Reactive.Background;
+//!
+//! void main() {
+//! 	Background<i64> total = Background(0);
+//! 	Run counting = total.run(() => {
+//! 		i64 sum = 0;
+//! 		for i in 0..1001 { sum += i; }
+//! 		return sum;
+//! 	});
+//! 	Console.print(total.isRunning); // => true
+//! 	while (!counting.isDone) { MainThread.waitForValues(1000000000); }
+//! 	Console.print(total.value); // => 500500
+//! }
+//! ```
+//!
+//! What draws a window or answers a click can't wait for a file or another computer. It calls `run`, which returns at once,
+//! and a view that reads `value`, `isRunning` or `error` changes when the work is done. The work can't write a state itself,
+//! and doesn't know who shows its result.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{JobQueue, MainQueue};
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Memory.WeakRef;
+import Library.Core.Reactive.State;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// The work that waits, and the work that a newer one replaces before it has started.
+const i64 BACKGROUND_ROOM = 2;
+
+const string REPLACED = "newer work has replaced this";
+const string ENDED = "nobody needs the result any more";
+
+/// One piece of work in the background, for those who wait for its end, such as a command.
+public class Run {
+	public bool isDone { get; private set; } = false;
+	/// Why the work failed, or "" if it didn't, or if it still runs. Work that newer work has replaced has failed.
+	public string error { get; private set; } = "";
+	private Vector<Function<void(Run)>> waiting = [];
+
+	/// Work that has just begun. Who makes one also ends it.
+	public Run() {}
+
+	/// Calls `then` when the work has ended, or at once if it has.
+	public void whenDone(Function<void(Run)> then) {
+		if (self.isDone) {
+			then(self);
+		} else {
+			self.waiting.push(then);
+		}
+	}
+
+	/// Says that the work has ended, with an error unless `error` is "". Only the first call counts.
+	public void end(string error = "") {
+		if (self.isDone) {
+			return;
+		}
+		self.isDone = true;
+		self.error = error;
+		Vector<Function<void(Run)>> waiting = self.waiting;
+		self.waiting = [];
+		IError? failed = null;
+		for then in waiting {
+			try {
+				then(self);
+			} catch (IError thrown) {
+				failed = failed || thrown;
+			}
+		}
+		if (failed != null) {
+			throw failed;
+		}
+	}
+}
+
+struct BackgroundWork<T> {
+	@send Function<T()> make;
+}
+
+/// What came of the work: a value, or an error.
+struct BackgroundResult<T> {
+	i64 generation;
+	Kept<T>? made;
+	string error;
+}
+
+/// The last value that work in the background gave, and whether there is work that isn't done.
+///
+/// The threads of the program's `JobQueue`s do the work. A second `run` replaces the first: work that hasn't started is
+/// dropped, and the result of work that runs goes nowhere, so a slow answer never replaces a newer one. The old value stays
+/// until the new one is there, and also after an error. When this ends, its work goes nowhere either.
+public class Background<T> {
+	private State<T> result;
+	private State<bool> running = State(false);
+	private State<string> problem = State("");
+	private JobPriority priority;
+	private JobGroup group;
+	private JobQueue<BackgroundWork<T>> jobs;
+	private MainQueue<BackgroundResult<T>> results;
+	private Handle<BackgroundWork<T>> job = Handle();
+	private Run? current = null;
+	private Function<void(T)>? done = null;
+
+	/// Has the value `initial` until the first work is done. Work with a higher `priority` begins before other work that waits.
+	public Background(T initial, JobPriority priority = JobPriority.Critical) {
+		self.result = State(initial);
+		self.priority = priority;
+		// Leads a result back here, and keeps nothing.
+		WeakRef<Background<T>> link = WeakRef<Background<T>>();
+		MainQueue<BackgroundResult<T>> results = MainQueue<BackgroundResult<T>>((result) => {
+			link.value?.take(result);
+		});
+		MainSender<BackgroundResult<T>> sender = results.sender;
+		JobGroup group = JobGroup();
+		self.group = group;
+		self.jobs = JobQueue<BackgroundWork<T>>(group, BACKGROUND_ROOM, (BackgroundWork<T> work, RunningJob job) => {
+			Kept<T>? made = null;
+			string error = "";
+			try {
+				made = Kept<T>(work.make());
+			} catch (IError failed) {
+				error = failed.message();
+				error = error == "" ? "the work failed" : error;
+			}
+			if (!job.isStale) {
+				sender.send(BackgroundResult<T>(job.generation, made, error));
+			}
+		});
+		self.results = results;
+		link.set(self);
+	}
+
+	/// What the last work gave that is done, or the value at the start.
+	public T value { get => self.result.value; }
+
+	/// Whether the newest work isn't done yet.
+	public bool isRunning { get => self.running.value; }
+
+	/// Why the newest work failed, or "".
+	public string error { get => self.problem.value; }
+
+	/// The value, without following it.
+	public T peek() {
+		return self.result.peek();
+	}
+
+	/// Does `work` on another thread, and returns at once. What `work` returns is then the `value`, and `done` is called with
+	/// it on the main thread, unless newer work has replaced this. `work` can't use what another thread can change, so give
+	/// it a copy of what it needs, such as a text.
+	public Run run(@send Function<T()> work, Function<void(T)>? done = null) {
+		Run? before = self.current;
+		Run run = Run();
+		self.jobs.cancel(self.job);
+		i64 generation = self.group.startGeneration(0);
+		self.current = run;
+		self.done = done;
+		self.running.value = true;
+		self.problem.value = "";
+		self.job = self.jobs.add(BackgroundWork<T>(work), self.priority, 0, 0, generation);
+		if (self.job.isNone) {
+			self.take(BackgroundResult<T>(generation, null, "there is no room for more work in the background"));
+		}
+		before?.end(REPLACED);
+		return run;
+	}
+
+	/// Ends the work that isn't done, as a newer one would. The value stays.
+	public void cancel() {
+		Run? run = self.current;
+		if (run != null) {
+			self.jobs.cancel(self.job);
+			self.group.startGeneration(0);
+			self.current = null;
+			self.done = null;
+			self.running.value = false;
+			run.end("canceled");
+		}
+	}
+
+	/// Takes the result of a job. The run ends also if `done` fails, and with its error then.
+	private void take(BackgroundResult<T> result) {
+		Run? run = self.current;
+		if (run == null || result.generation != self.group.generation(0)) {
+			return;
+		}
+		Function<void(T)>? done = self.done;
+		self.current = null;
+		self.done = null;
+		self.running.value = false;
+		string error = result.error;
+		Kept<T>? made = result.made;
+		if (made != null) {
+			self.result.value = made.value;
+			try {
+				if (done != null) {
+					done(made.value);
+				}
+			} catch (IError failed) {
+				error = failed.message();
+			}
+		}
+		self.problem.value = error;
+		run.end(error);
+	}
+
+	public ~Background() {
+		try {
+			self.current?.end(ENDED);
+		} catch (IError ignored) {}
+	}
+}

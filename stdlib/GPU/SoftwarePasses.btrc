@@ -1,6 +1,7 @@
 //! SoftwarePasses: attaches and clears a render pass's textures, resolves them at its end, and copies between
 //! buffers and textures, for `SoftwareGpuBackend`. `GpuCommandCheck` has checked what comes here.
 
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
@@ -9,13 +10,13 @@ import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareTexOps;
 
 /// Copies a rectangle between a buffer and one mip level and layer of a texture.
-void copySoftwareTexRegion(bool bufToTex, SoftwareBufferData buf, i64 bufOff, i64 bufRowPitch, SoftwareTextureData td, TextureRegion at, i32 width, i32 height) {
+void copySoftwareRows(bool bufToTex, SoftwareBufferData buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
 	i64 bpp = bytesPerPixel(td.format);
-	i64 rowBytes = i64(width) * bpp;
+	i64 rowBytes = i64(at.width) * bpp;
 	i64 pitch = td.mips[i64(at.mipLevel)].rowPitch;
-	i64 first = td.sliceBaseOffset(at.mipLevel, at.slice) + i64(at.y) * pitch + i64(at.x) * bpp;
-	for (i64 row = 0; row < i64(height); row += 1) {
-		i64 bOff = bufOff + row * bufRowPitch;
+	i64 first = td.sliceBaseOffset(at.mipLevel, at.layer) + i64(at.y) * pitch + i64(at.x) * bpp;
+	for (i64 row = 0; row < i64(at.height); row += 1) {
+		i64 bOff = rows.offset + row * rows.rowPitch;
 		i64 tOff = first + row * pitch;
 		if (bufToTex) {
 			td.bytes.copyRange(tOff, buf.bytes, bOff, rowBytes);
@@ -27,43 +28,39 @@ void copySoftwareTexRegion(bool bufToTex, SoftwareBufferData buf, i64 bufOff, i6
 
 /// Copies a rectangle between two textures whose texels have the same bytes. If only the first one has several samples
 /// for each texel, the second one gets their averages.
-void copySoftwareTextureToTexture(SoftwareTextureData src, TextureRegion from, SoftwareTextureData dst, TextureRegion to, i32 width, i32 height) {
+void copySoftwareTexture(SoftwareTextureData src, TextureRegion from, SoftwareTextureData dst, TextureRegion to) {
 	if (src.sampleCount > dst.sampleCount) {
-		resolveSoftwareSamples(src, from, dst, to, width, height);
+		resolveSoftwareSamples(src, from, dst, to);
 		return;
 	}
 	i64 bpp = bytesPerPixel(src.format);
 	i64 srcPitch = src.mips[i64(from.mipLevel)].rowPitch;
 	i64 dstPitch = dst.mips[i64(to.mipLevel)].rowPitch;
-	i64 srcFirst = src.sliceBaseOffset(from.mipLevel, from.slice) + i64(from.y) * srcPitch + i64(from.x) * bpp;
-	i64 dstFirst = dst.sliceBaseOffset(to.mipLevel, to.slice) + i64(to.y) * dstPitch + i64(to.x) * bpp;
+	i64 srcFirst = src.sliceBaseOffset(from.mipLevel, from.layer) + i64(from.y) * srcPitch + i64(from.x) * bpp;
+	i64 dstFirst = dst.sliceBaseOffset(to.mipLevel, to.layer) + i64(to.y) * dstPitch + i64(to.x) * bpp;
 	for (i64 s = 0; s < i64(src.sampleCount); s += 1) {
-		for (i64 row = 0; row < i64(height); row += 1) {
-			dst.bytes.copyRange(dstFirst + s * dst.sampleStrideBytes + row * dstPitch, src.bytes, srcFirst + s * src.sampleStrideBytes + row * srcPitch, i64(width) * bpp);
+		for (i64 row = 0; row < i64(from.height); row += 1) {
+			dst.bytes.copyRange(dstFirst + s * dst.sampleStrideBytes + row * dstPitch, src.bytes, srcFirst + s * src.sampleStrideBytes + row * srcPitch, i64(from.width) * bpp);
 		}
 	}
 }
 
 /// Attaches `tex` as color target `index`, and clears it if the pass asks for that.
-void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp loadOp, f32 r, f32 g, f32 b, f32 a) {
-	i32 width = textureMipExtent(tex.width, mip);
-	i32 height = textureMipExtent(tex.height, mip);
+void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, i32 index, SoftwareTextureData tex, ColorAttachmentDesc desc) {
 	if (index == 0) {
-		rasterizer.resetPassState(width, height);
+		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
-	rasterizer.setColorTarget(index, tex, mip, layer);
-	if (loadOp == GpuLoadOp.Clear) {
-		clearSoftwareColor(tex, mip, layer, f32x4(r, g, b, a), scratch);
+	rasterizer.setColorTarget(index, tex, desc.mipLevel, desc.arrayLayer);
+	if (desc.loadOp == GpuLoadOp.Clear) {
+		clearSoftwareColor(tex, desc.mipLevel, desc.arrayLayer, desc.clearColor, scratch);
 	}
 }
 
 /// Attaches `tex` as depth and stencil target, and clears what the pass asks for.
-void attachSoftwareDepth(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch, SoftwareTextureData tex, i32 mip, i32 layer, GpuLoadOp depthLoad, f32 depth, GpuLoadOp stencilLoad, u8 stencil) {
-	i32 width = textureMipExtent(tex.width, mip);
-	i32 height = textureMipExtent(tex.height, mip);
+void attachSoftwareDepth(SoftwareRasterizer rasterizer, SoftwareTextureData tex, DepthStencilAttachmentDesc desc) {
 	if (rasterizer.activeColorCount == 0) {
-		rasterizer.resetPassState(width, height);
+		rasterizer.resetPassState(textureMipExtent(tex.width, desc.mipLevel), textureMipExtent(tex.height, desc.mipLevel));
 	}
-	rasterizer.setDepthTarget(tex, mip, layer);
-	clearSoftwareDepthStencil(tex, mip, layer, depthLoad == GpuLoadOp.Clear ? depth : null, stencilLoad == GpuLoadOp.Clear ? stencil : null);
+	rasterizer.setDepthTarget(tex, desc.mipLevel, desc.arrayLayer);
+	clearSoftwareDepthStencil(tex, desc.mipLevel, desc.arrayLayer, desc.depthLoadOp == GpuLoadOp.Clear ? desc.clearDepth : null, desc.stencilLoadOp == GpuLoadOp.Clear ? desc.clearStencil : null);
 }

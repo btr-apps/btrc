@@ -17,6 +17,8 @@ instructions, definitions and records there are comes from the target's `.btrd` 
   the place that the argument names, and not a variable of its own.
 - `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
 - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
+- `(global %type kind)`: a variable outside the function, whose rows the macro `kind` declares. `(address place)` is a
+  pointer to a place.
 - `(noted name value)`: the value, whose instructions the form `(name n)` says something about, by their numbers.
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 

@@ -1,6 +1,5 @@
 //! Edwards25519: points of the curve of Ed25519 (RFC 8032), with arithmetic that takes the same time for every secret.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Field25519;
 import Library.Crypto.Limbs;
@@ -98,7 +97,6 @@ class EdMultiple {
 	/// 0 to 15 times the point.
 	private EdPoint[LIMB_CHOICES] multiples = [EdPoint(); LIMB_CHOICES];
 	private EdPoint sum = EdPoint();
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
 	EdMultiple(MemoryRange<u8> scalar, EdPoint p) {
@@ -141,10 +139,7 @@ class EdMultiple {
 	}
 
 	@realtime void wipe() {
-		self.sum = EdPoint();
-		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			self.multiples[i] = EdPoint();
-		}
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.sum);
+		@wipe(self.multiples);
 	}
 }

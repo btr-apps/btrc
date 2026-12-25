@@ -1,7 +1,7 @@
 //! VulkanResources: live Vulkan buffer, image, sampler and pipeline entries, how their memory is
 //! chosen and bound, and the queue that destroys them after the last submission that used them.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Memory.WeakRef;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
@@ -399,28 +399,28 @@ struct VkComputePipelineEntry {
 	}
 }
 
-/// The Vulkan objects of the open resources, by the slot of their IDs.
+/// The Vulkan objects of the open resources, by their handles.
 class VkObjects {
-	SlotList<GpuBuffer, VkBufferEntry> buffers;
-	SlotList<GpuTexture, VkTextureEntry> textures;
-	SlotList<GpuSampler, VkSampler> samplers;
-	SlotList<GpuRenderPipeline, VkRenderPipelineEntry> renderPipelines;
-	SlotList<GpuComputePipeline, VkComputePipelineEntry> computePipelines;
+	HandleMap<GpuBuffer, VkBufferEntry> buffers;
+	HandleMap<GpuTexture, VkTextureEntry> textures;
+	HandleMap<GpuSampler, VkSampler> samplers;
+	HandleMap<GpuRenderPipeline, VkRenderPipelineEntry> renderPipelines;
+	HandleMap<GpuComputePipeline, VkComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	SlotList<GpuTexture, VulkanSwapchainState> swapchains;
+	HandleMap<GpuTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
 
 	VkObjects() {
-		self.buffers = SlotList<GpuBuffer, VkBufferEntry>();
-		self.textures = SlotList<GpuTexture, VkTextureEntry>();
-		self.samplers = SlotList<GpuSampler, VkSampler>();
-		self.renderPipelines = SlotList<GpuRenderPipeline, VkRenderPipelineEntry>();
-		self.computePipelines = SlotList<GpuComputePipeline, VkComputePipelineEntry>();
-		self.swapchains = SlotList<GpuTexture, VulkanSwapchainState>();
+		self.buffers = HandleMap<GpuBuffer, VkBufferEntry>();
+		self.textures = HandleMap<GpuTexture, VkTextureEntry>();
+		self.samplers = HandleMap<GpuSampler, VkSampler>();
+		self.renderPipelines = HandleMap<GpuRenderPipeline, VkRenderPipelineEntry>();
+		self.computePipelines = HandleMap<GpuComputePipeline, VkComputePipelineEntry>();
+		self.swapchains = HandleMap<GpuTexture, VulkanSwapchainState>();
 	}
 
 	VkBufferEntry buffer(Handle<GpuBuffer> id) {
-		VkBufferEntry? entry = self.buffers.at(id);
+		VkBufferEntry? entry = self.buffers[id];
 		if (entry == null) {
 			throw StateError("the buffer is closed");
 		}
@@ -428,7 +428,7 @@ class VkObjects {
 	}
 
 	VkTextureEntry texture(Handle<GpuTexture> id) {
-		VkTextureEntry? entry = self.textures.at(id);
+		VkTextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
 		}
@@ -438,27 +438,32 @@ class VkObjects {
 	/// Destroys everything. The device must be idle.
 	void destroyAll(VkMemory memory) {
 		VkDevice dev = memory.device;
-		for p in self.renderPipelines.items {
+		for (i64 slot = 0; slot < self.renderPipelines.slotCount; slot += 1) {
+			VkRenderPipelineEntry? p = self.renderPipelines.valueAt(slot);
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline, null);
 			}
 		}
-		for p in self.computePipelines.items {
+		for (i64 slot = 0; slot < self.computePipelines.slotCount; slot += 1) {
+			VkComputePipelineEntry? p = self.computePipelines.valueAt(slot);
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline, null);
 			}
 		}
-		for s in self.samplers.items {
+		for (i64 slot = 0; slot < self.samplers.slotCount; slot += 1) {
+			VkSampler? s = self.samplers.valueAt(slot);
 			if (s != null) {
 				vkDestroySampler(dev, s, null);
 			}
 		}
-		for t in self.textures.items {
+		for (i64 slot = 0; slot < self.textures.slotCount; slot += 1) {
+			VkTextureEntry? t = self.textures.valueAt(slot);
 			if (t != null) {
 				VkRetired.ofTexture(0, t).destroy(memory);
 			}
 		}
-		for b in self.buffers.items {
+		for (i64 slot = 0; slot < self.buffers.slotCount; slot += 1) {
+			VkBufferEntry? b = self.buffers.valueAt(slot);
 			if (b != null) {
 				VkRetired.ofBuffer(0, b).destroy(memory);
 			}

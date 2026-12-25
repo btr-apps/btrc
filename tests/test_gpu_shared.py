@@ -170,6 +170,7 @@ class NoTextures implements ICpuTextures {
 	NoTextures() {}
 	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) { return u32x4(0, 0, 0, 0); }
 	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) { return f32x4(0.0, 0.0, 0.0, 0.0); }
+	@send public f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer) { return f32x4(0.0, 0.0, 0.0, 0.0); }
 	@send public u32x3 size(i32 slot, u32 level) { return u32x3(0, 0, 0); }
 }
 

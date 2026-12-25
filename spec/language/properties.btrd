@@ -1,7 +1,8 @@
 //! Properties on classes and interfaces: computed (`get => expr;`, `get { ... }`, `set { ... }`),
 //! auto-properties (`{ get; set; }`, `{ get; set; } = value;`, `{ get; private set; }`),
 //! `override`, `abstract`, and interface properties. Every property form lowers to regular fields
-//! and `@accessor` methods or interface signatures.
+//! and `@accessor` methods or interface signatures. The accessors of an auto-property are `@inline`, so it costs what a
+//! field does, unless the program has an `override` of a property with that name.
 
 /// Marks a member function as a property getter.
 @irreducible("@get member") @accessor(get)
@@ -154,6 +155,23 @@ Signature interfaceProperty<T>(Type<T> type, Name name) {
 Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 	@get type name();
 	@set void name(type value);
+}
+
+/// The getter that a public field gives the type, for an interface that wants a property of that name:
+///
+///     interface INamed { string name { get; } }
+///     class Track implements INamed { public const string name; ... }
+///
+/// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter.
+@reducible("@fieldGetter(type, name)") @fieldAccessor(get)
+Member fieldGetter<T>(Type<T> type, Name name) {
+	@get public type name() { return self.name; }
+}
+
+/// The setter of a public field of a class that isn't `const`, for a property with `set`.
+@reducible("@fieldSetter(type, name)") @fieldAccessor(set)
+Member fieldSetter<T>(Type<T> type, Name name) {
+	@set public void name(type value) { self.name = value; }
 }
 
 /// Reads a property of an object or value struct: `items.length` or `track.plays`.

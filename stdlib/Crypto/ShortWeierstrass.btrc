@@ -3,7 +3,6 @@
 //! They use the complete projective formulas of Renes, Costello and Batina (2015), which hold for any two points. Coordinates and scalars
 //! decide no branch and no memory address.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Limbs;
@@ -117,7 +116,6 @@ class CurveMultiple<N : Number> {
 	/// 0 to 15 times `p`.
 	private CurvePoint<N>[LIMB_CHOICES] multiples = [CurvePoint<N>(); LIMB_CHOICES];
 	private CurvePoint<N> sum;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Null leaves out either product: `a`, or `b` and `p`.
 	CurveMultiple(ShortWeierstrass<N> curve, MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint<N>? p) {
@@ -166,10 +164,7 @@ class CurveMultiple<N : Number> {
 	@realtime CurvePoint<N> point { get => self.sum; }
 
 	@realtime void wipe() {
-		self.sum = CurvePoint<N>();
-		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			self.multiples[i] = CurvePoint<N>();
-		}
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.sum);
+		@wipe(self.multiples);
 	}
 }
