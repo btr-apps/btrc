@@ -16,8 +16,8 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering, parts
-from .flow_analysis import Flow, variable
+from . import arguments, closures, layout, lengths, lowering, parts, promises
+from .flow_analysis import Flow, returns, variable
 from .inference import Core, Wider
 from .lexer import unescape
 from .loader import VALUE, Language, split
@@ -169,8 +169,7 @@ class Checker(Flow):
             if takes == "code" or param.has("body") or (after_code and takes == "value") or (
                     feature.contract and takes == "value"):
                 found.append((child, expansion))
-                if not param.has("binds"):
-                    after_code = True
+                after_code |= not param.has("binds")
             elif feature.condition is not None and feature.parameters[index].guard is not None:
                 # It runs only where the condition is true, or only where it is false.
                 facts = self.facts(found[feature.condition], feature.parameters[index].guard)
@@ -393,12 +392,10 @@ class Checker(Flow):
             return lowering.expand(self, core)
         if feature.unwritten:
             self.bind_self(core)
-        constructor, ends_ann = feature.annotation("constructor") is not None, feature.annotation("terminates")
-        returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
-                   and not (self.language.error_effect and self.language.error_effect in feature.effects))
-        if returns and self.inferred_returns is not None:
+        constructor, leaves = feature.annotation("constructor") is not None, returns(core)
+        if leaves and self.inferred_returns is not None:
             closures.record_return(self, core)
-        elif returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
+        elif leaves and self.result is not None and not any(each.has("result") for each in feature.parameters):
             want = self.language.spell(self.result)
             msg = f"'{feature.label}' needs a value here: '{self.declared.text}' returns {want}"
             raise CheckError(core.word, "E0109", msg)
@@ -436,7 +433,7 @@ class Checker(Flow):
                         self.commit_matches(core, index, value)
                     elif isinstance(value, tuple):  # code, or an expression that follows code
                         if self.contracts and (parameter.has("body") or (constructor and index in feature.defaulted)):
-                            effects.check_contracts(self, value if parameter.has("body") else None)
+                            promises.check_contracts(self, value if parameter.has("body") else None)
                         self.commit_code(core, index, parameter, value, sides)
         finally:
             if feature.scoped:

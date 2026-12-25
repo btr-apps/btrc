@@ -354,11 +354,11 @@ class Inheritance(Case):
         # In the class that extends it, the fields aren't set yet when the constructor of the base class runs.
         self.reports("Program.btrc:20:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
                      "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
-                     "let 'Base.Base' use a private method", "Console.print(Kid().n);", before=base + kid.format("start"))
+                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base + kid.format("start"))
         # So it is if a private method calls it for the constructor. What a closure calls that the object keeps is right.
         self.reports("Program.btrc:24:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
                      "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
-                     "let 'Base.Base' use a private method", "Console.print(Kid().n);", before=base.replace(
+                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base.replace(
                          "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
                          1) + kid.format("start"))
         for mark in ("", "@ui "):

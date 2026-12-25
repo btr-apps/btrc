@@ -364,6 +364,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                     found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
                         f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
                         f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let "
-                        f"'{maker[1]}' use a private method")))
+                        f"'{maker[1]}' use a private member function")))
             todo += [each for each in used((method[0], method[1].removesuffix("#"), *method[2:])) if each not in todo]
     return list(found.values())

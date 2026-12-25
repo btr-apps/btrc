@@ -14,7 +14,8 @@ import time
 import unittest
 from pathlib import Path
 
-from test_testing_tools import UI, WINDOW, Player, Programs
+from test_testing_journeys import Player
+from test_testing_tools import UI, WINDOW, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
