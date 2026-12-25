@@ -443,6 +443,12 @@ irreducible vec4Sub;
 @emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
 	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1], a__.lane[2] - b__.lane[2], a__.lane[3] - b__.lane[3] }} }};\n}}")
 irreducible vec4Sub;
+@when(T, u32, i32) @emit("btrc__xor4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__xor4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ a__.lane ^ b__.lane }};\n}}")
+irreducible vec4Xor;
+@emit("btrc__xor4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__xor4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(a__.lane[0] ^ b__.lane[0]), ({T})(a__.lane[1] ^ b__.lane[1]), ({T})(a__.lane[2] ^ b__.lane[2]), ({T})(a__.lane[3] ^ b__.lane[3]) }} }};\n}}")
+irreducible vec4Xor;
 
 @when(T, f16)
 @emit("btrc__mul2__{Vec2<T>}__({a}, {b})",
@@ -889,3 +895,65 @@ irreducible countTrailingU32;
 @emit("btrc__reverse_u32__({x})",
 	helpers = "static inline uint32_t btrc__reverse_u32__(uint32_t x__) {{\n\tx__ = ((x__ >> 1) & 0x55555555U) | ((x__ & 0x55555555U) << 1);\n\tx__ = ((x__ >> 2) & 0x33333333U) | ((x__ & 0x33333333U) << 2);\n\tx__ = ((x__ >> 4) & 0x0F0F0F0FU) | ((x__ & 0x0F0F0F0FU) << 4);\n\treturn __builtin_bswap32(x__);\n}}")
 irreducible reverseU32;
+
+// The processor's own instructions. The attribute for a function that uses them is on its forward declaration, and the C compiler takes
+// it over to the definition.
+@emit("btrc__processor__()",
+	helpers = "#if defined(__x86_64__)\n#include <cpuid.h>\n#elif defined(__aarch64__) && defined(__linux__)\n#include <sys/auxv.h>\n#elif defined(__aarch64__) && defined(_WIN32)\n#include <windows.h>\n#endif\nstatic inline uint32_t btrc__processor__(void) {{\n\tstatic _Atomic uint32_t known__ = 0U;\n\tuint32_t has__ = atomic_load_explicit(&known__, memory_order_relaxed);\n\tif (has__ == 0U) {{\n\t\thas__ = 8U;\n#if defined(__x86_64__)\n\t\tunsigned int a__ = 0U;\n\t\tunsigned int b__ = 0U;\n\t\tunsigned int c__ = 0U;\n\t\tunsigned int d__ = 0U;\n\t\tif (__get_cpuid(1U, &a__, &b__, &c__, &d__) != 0 && (c__ & 0x00080000U) != 0U) {{\n\t\t\thas__ |= ((c__ >> 25) & 1U) | (c__ & 2U);\n\t\t\tif (__get_cpuid_count(7U, 0U, &a__, &b__, &c__, &d__) != 0) {{\n\t\t\t\thas__ |= (b__ >> 27) & 4U;\n\t\t\t}}\n\t\t}}\n#elif defined(__aarch64__) && defined(__APPLE__)\n\t\thas__ |= 7U;\n#elif defined(__aarch64__) && defined(__linux__)\n\t\tunsigned long bits__ = getauxval(AT_HWCAP);\n\t\thas__ |= (uint32_t)((bits__ >> 3) & 3UL) | (uint32_t)((bits__ >> 4) & 4UL);\n#elif defined(__aarch64__) && defined(_WIN32)\n\t\thas__ |= IsProcessorFeaturePresent(30) ? 7U : 0U;\n#endif\n\t\tatomic_store_explicit(&known__, has__, memory_order_relaxed);\n\t}}\n\treturn has__;\n}}")
+@include("stdatomic.h", "stdint.h")
+helper processor;
+@emit("btrc__with_aes__",
+	types = "#if defined(__x86_64__)\n#define btrc__with_aes__ __attribute__((target(\"aes,sse4.1\")))\n#elif defined(__aarch64__) && !defined(__ARM_FEATURE_AES)\n#define btrc__with_aes__ __attribute__((target(\"+crypto\")))\n#else\n#define btrc__with_aes__\n#endif")
+helper withAES;
+@emit("{declaration}", declarations = "{helper.withAES} {declaration.declarations}")
+irreducible compiledForAES;
+@emit("{member}", declarations = "{helper.withAES} {member.declarations}")
+irreducible memberCompiledForAES;
+@emit("(({helper.processor} & 1U) != 0U)") irreducible hasAES;
+@emit("btrc__with_carryless__",
+	types = "#if defined(__x86_64__)\n#define btrc__with_carryless__ __attribute__((target(\"pclmul,sse4.1\")))\n#elif defined(__aarch64__) && !defined(__ARM_FEATURE_AES)\n#define btrc__with_carryless__ __attribute__((target(\"+crypto\")))\n#else\n#define btrc__with_carryless__\n#endif")
+helper withCarryless;
+@emit("{declaration}", declarations = "{helper.withCarryless} {declaration.declarations}")
+irreducible compiledForCarryless;
+@emit("{member}", declarations = "{helper.withCarryless} {member.declarations}")
+irreducible memberCompiledForCarryless;
+@emit("(({helper.processor} & 2U) != 0U)") irreducible hasCarryless;
+@emit("btrc__with_sha256__",
+	types = "#if defined(__x86_64__)\n#define btrc__with_sha256__ __attribute__((target(\"sha,sse4.1\")))\n#elif defined(__aarch64__) && !defined(__ARM_FEATURE_SHA2)\n#define btrc__with_sha256__ __attribute__((target(\"+crypto\")))\n#else\n#define btrc__with_sha256__\n#endif")
+helper withSHA256;
+@emit("{declaration}", declarations = "{helper.withSHA256} {declaration.declarations}")
+irreducible compiledForSHA256;
+@emit("{member}", declarations = "{helper.withSHA256} {member.declarations}")
+irreducible memberCompiledForSHA256;
+@emit("(({helper.processor} & 4U) != 0U)") irreducible hasSHA256;
+@emit("btrc__aes_round__({state}, {key})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withAES} static inline {Vec4<u32>} btrc__aes_round__({Vec4<u32>} state__, {Vec4<u32>} key__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_aesenc_si128((__m128i)state__.lane, (__m128i)key__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vaesmcq_u8(vaeseq_u8((uint8x16_t)state__.lane, vdupq_n_u8(0))) ^ (uint8x16_t)key__.lane) }};\n#else\n\t(void)state__;\n\t(void)key__;\n\t{helper.contract}(\"this processor has no AES instructions\");\n#endif\n}}")
+irreducible aesRound;
+@emit("btrc__aes_last__({state}, {key})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withAES} static inline {Vec4<u32>} btrc__aes_last__({Vec4<u32>} state__, {Vec4<u32>} key__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_aesenclast_si128((__m128i)state__.lane, (__m128i)key__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vaeseq_u8((uint8x16_t)state__.lane, vdupq_n_u8(0)) ^ (uint8x16_t)key__.lane) }};\n#else\n\t(void)state__;\n\t(void)key__;\n\t{helper.contract}(\"this processor has no AES instructions\");\n#endif\n}}")
+irreducible aesLastRound;
+@emit("btrc__aes_inverse__({state}, {key})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withAES} static inline {Vec4<u32>} btrc__aes_inverse__({Vec4<u32>} state__, {Vec4<u32>} key__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_aesdec_si128((__m128i)state__.lane, (__m128i)key__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vaesimcq_u8(vaesdq_u8((uint8x16_t)state__.lane, vdupq_n_u8(0))) ^ (uint8x16_t)key__.lane) }};\n#else\n\t(void)state__;\n\t(void)key__;\n\t{helper.contract}(\"this processor has no AES instructions\");\n#endif\n}}")
+irreducible aesInverseRound;
+@emit("btrc__aes_inverse_last__({state}, {key})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withAES} static inline {Vec4<u32>} btrc__aes_inverse_last__({Vec4<u32>} state__, {Vec4<u32>} key__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_aesdeclast_si128((__m128i)state__.lane, (__m128i)key__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vaesdq_u8((uint8x16_t)state__.lane, vdupq_n_u8(0)) ^ (uint8x16_t)key__.lane) }};\n#else\n\t(void)state__;\n\t(void)key__;\n\t{helper.contract}(\"this processor has no AES instructions\");\n#endif\n}}")
+irreducible aesInverseLastRound;
+@emit("btrc__aes_inverse_mix__({key})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withAES} static inline {Vec4<u32>} btrc__aes_inverse_mix__({Vec4<u32>} key__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_aesimc_si128((__m128i)key__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vaesimcq_u8((uint8x16_t)key__.lane)) }};\n#else\n\t(void)key__;\n\t{helper.contract}(\"this processor has no AES instructions\");\n#endif\n}}")
+irreducible aesInverseMix;
+@emit("btrc__carryless__({a}, {b})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withCarryless} static inline {Vec4<u32>} btrc__carryless__({Vec4<u32>} a__, {Vec4<u32>} b__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_clmulepi64_si128((__m128i)a__.lane, (__m128i)b__.lane, 0x00)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vmull_p64((poly64_t)((uint64x2_t)a__.lane)[0], (poly64_t)((uint64x2_t)b__.lane)[0])) }};\n#else\n\t(void)a__;\n\t(void)b__;\n\t{helper.contract}(\"this processor has no carry-less multiplication\");\n#endif\n}}")
+irreducible carrylessMultiply;
+@emit("btrc__carryless_high__({a}, {b})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withCarryless} static inline {Vec4<u32>} btrc__carryless_high__({Vec4<u32>} a__, {Vec4<u32>} b__) {{\n#if defined(__x86_64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_clmulepi64_si128((__m128i)a__.lane, (__m128i)b__.lane, 0x11)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vmull_high_p64((poly64x2_t)a__.lane, (poly64x2_t)b__.lane)) }};\n#else\n\t(void)a__;\n\t(void)b__;\n\t{helper.contract}(\"this processor has no carry-less multiplication\");\n#endif\n}}")
+irreducible carrylessMultiplyHigh;
+// The instructions of x86 keep the variables as f, e, b, a and h, g, d, c.
+@emit("btrc__sha256_abcd__({abcd}, {efgh}, {words})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withSHA256} static inline {Vec4<u32>} btrc__sha256_abcd__({Vec4<u32>} abcd__, {Vec4<u32>} efgh__, {Vec4<u32>} words__) {{\n#if defined(__x86_64__)\n\t{Vec4<u32>}__lanes__ first__ = __builtin_shufflevector(abcd__.lane, efgh__.lane, 5, 4, 1, 0);\n\t{Vec4<u32>}__lanes__ second__ = __builtin_shufflevector(abcd__.lane, efgh__.lane, 7, 6, 3, 2);\n\t__m128i words2__ = _mm_shuffle_epi32((__m128i)words__.lane, 0x0E);\n\t{Vec4<u32>}__lanes__ cdgh__ = ({Vec4<u32>}__lanes__)_mm_sha256rnds2_epu32((__m128i)second__, (__m128i)first__, (__m128i)words__.lane);\n\t{Vec4<u32>}__lanes__ abef__ = ({Vec4<u32>}__lanes__)_mm_sha256rnds2_epu32((__m128i)first__, (__m128i)cdgh__, words2__);\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(__builtin_shufflevector(abef__, cdgh__, 3, 2, 7, 6)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vsha256hq_u32((uint32x4_t)abcd__.lane, (uint32x4_t)efgh__.lane, (uint32x4_t)words__.lane)) }};\n#else\n\t(void)abcd__;\n\t(void)efgh__;\n\t(void)words__;\n\t{helper.contract}(\"this processor has no SHA-256 instructions\");\n#endif\n}}")
+irreducible sha256RoundsABCD;
+@emit("btrc__sha256_efgh__({abcd}, {efgh}, {words})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withSHA256} static inline {Vec4<u32>} btrc__sha256_efgh__({Vec4<u32>} abcd__, {Vec4<u32>} efgh__, {Vec4<u32>} words__) {{\n#if defined(__x86_64__)\n\t{Vec4<u32>}__lanes__ first__ = __builtin_shufflevector(abcd__.lane, efgh__.lane, 5, 4, 1, 0);\n\t{Vec4<u32>}__lanes__ second__ = __builtin_shufflevector(abcd__.lane, efgh__.lane, 7, 6, 3, 2);\n\t__m128i words2__ = _mm_shuffle_epi32((__m128i)words__.lane, 0x0E);\n\t{Vec4<u32>}__lanes__ cdgh__ = ({Vec4<u32>}__lanes__)_mm_sha256rnds2_epu32((__m128i)second__, (__m128i)first__, (__m128i)words__.lane);\n\t{Vec4<u32>}__lanes__ abef__ = ({Vec4<u32>}__lanes__)_mm_sha256rnds2_epu32((__m128i)first__, (__m128i)cdgh__, words2__);\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(__builtin_shufflevector(abef__, cdgh__, 1, 0, 5, 4)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vsha256h2q_u32((uint32x4_t)efgh__.lane, (uint32x4_t)abcd__.lane, (uint32x4_t)words__.lane)) }};\n#else\n\t(void)abcd__;\n\t(void)efgh__;\n\t(void)words__;\n\t{helper.contract}(\"this processor has no SHA-256 instructions\");\n#endif\n}}")
+irreducible sha256RoundsEFGH;
+@emit("btrc__sha256_schedule__({a}, {b}, {c}, {d})",
+	helpers = "#if defined(__x86_64__)\n#include <immintrin.h>\n#elif defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n{helper.withSHA256} static inline {Vec4<u32>} btrc__sha256_schedule__({Vec4<u32>} a__, {Vec4<u32>} b__, {Vec4<u32>} c__, {Vec4<u32>} d__) {{\n#if defined(__x86_64__)\n\t__m128i sum__ = _mm_add_epi32(_mm_sha256msg1_epu32((__m128i)a__.lane, (__m128i)b__.lane), _mm_alignr_epi8((__m128i)d__.lane, (__m128i)c__.lane, 4));\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(_mm_sha256msg2_epu32(sum__, (__m128i)d__.lane)) }};\n#elif defined(__aarch64__)\n\treturn ({Vec4<u32>}){{ ({Vec4<u32>}__lanes__)(vsha256su1q_u32(vsha256su0q_u32((uint32x4_t)a__.lane, (uint32x4_t)b__.lane), (uint32x4_t)c__.lane, (uint32x4_t)d__.lane)) }};\n#else\n\t(void)a__;\n\t(void)b__;\n\t(void)c__;\n\t(void)d__;\n\t{helper.contract}(\"this processor has no SHA-256 instructions\");\n#endif\n}}")
+irreducible sha256Schedule;

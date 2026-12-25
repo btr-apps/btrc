@@ -222,6 +222,9 @@ Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 @irreducible("a - b", precedence = 12) Vec3<T> vec3Sub<T : number>(Vec3<T> a, Vec3<T> b);
 @irreducible("a - b", precedence = 12) Vec4<T> vec4Sub<T : number>(Vec4<T> a, Vec4<T> b);
 
+/// The bits that differ, lane by lane.
+@irreducible("a ^ b", precedence = 9) Vec4<T> vec4Xor<T : integer>(Vec4<T> a, Vec4<T> b);
+
 @irreducible("a * b", precedence = 13) Vec2<T> vec2Mul<T : number>(Vec2<T> a, Vec2<T> b);
 @irreducible("a * b", precedence = 13) Vec3<T> vec3Mul<T : number>(Vec3<T> a, Vec3<T> b);
 @irreducible("a * b", precedence = 13) Vec4<T> vec4Mul<T : number>(Vec4<T> a, Vec4<T> b);
@@ -406,6 +409,25 @@ Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<V
 @irreducible("@flat [[exported]] type name;")
 Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Field<T> name);
 
+/// A number of 32 bits, or a bool, that a pipeline can give another value. `id` names it there, from 0 to 255:
+///
+///     @specialize(0) const u32 TAPS = 9;
+///     @specialize(1) const bool SHADOWS = true;
+///
+/// The GPU's compiler knows the value, so a loop of that length is unrolled, and a branch that isn't taken is gone.
+/// Nothing in the program relies on it: no length of an array is one, and no proof uses it. Host code reads what is
+/// written here, and so does a pipeline that gives no value.
+@irreducible("@specialize(id) [[exported]] const type name = value;")
+Declaration specializedNumber<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+	Number<T> value);
+@irreducible("@specialize(id) [[exported]] const type name = -value;")
+Declaration specializedNegative<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+	@negative Number<T> value);
+@irreducible("@specialize(id) [[exported]] const type name = true;")
+Declaration specializedTrue(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+@irreducible("@specialize(id) [[exported]] const type name = false;")
+Declaration specializedFalse(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
 ///
 /// A GPU runs it in groups, whose size is `workgroup`, in columns, rows and layers: `@gpu(compute, workgroup = [8, 8, 1])`.
@@ -552,3 +574,114 @@ T atomicXor<T : integer>(GpuAtomic<T> place, @memberOf(place, xor) Field<T> name
 /// Discards the current pixel inside a `@gpu(pixel)` shader.
 @irreducible("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)
 void discardPixel();
+
+// The processor's own instructions for ciphers and checksums. They work on the sixteen bytes of a `u32x4`, whose first lane has the
+// first four, the lowest first. None of them takes longer for some values than for others.
+
+/// Says that a function uses the AES instructions. It is checked where the function starts that the processor has them, and the program
+/// ends if it doesn't. So the caller asks first, and has other code for a processor without them:
+///
+///     if (keys.hasOwnRounds) { self.xorBlocks(keys, text); } else { self.xorBits(keys, text); }
+///
+/// Without this annotation the instructions still work, but each is a call of its own, and on a processor that doesn't have them the
+/// program crashes.
+@reducible("@instructions(aes) declaration") @contextual("aes")
+Declaration withAES(Declaration declaration) { @requires(@hasInstructions(aes)) @compiledFor(aes) declaration }
+
+/// The same for a member of a type.
+@reducible("@instructions(aes) member") @contextual("aes")
+Member memberWithAES(Member member) { @requires(@hasInstructions(aes)) @compiledFor(aes) member }
+
+/// Lets the C compiler use the AES instructions in a function, and checks nothing: `@instructions(aes)` is this with the check.
+@irreducible("@compiledFor(aes) declaration") @contextual("aes")
+Declaration compiledForAES(Declaration declaration);
+
+/// The same for a member of a type.
+@irreducible("@compiledFor(aes) member") @contextual("aes")
+Member memberCompiledForAES(Member member);
+
+/// The same for `@carrylessMultiply` and `@carrylessMultiplyHigh`.
+@reducible("@instructions(carryless) declaration") @contextual("carryless")
+Declaration withCarryless(Declaration declaration) { @requires(@hasInstructions(carryless)) @compiledFor(carryless) declaration }
+
+/// The same for a member of a type.
+@reducible("@instructions(carryless) member") @contextual("carryless")
+Member memberWithCarryless(Member member) { @requires(@hasInstructions(carryless)) @compiledFor(carryless) member }
+
+/// Lets the C compiler use them in a function, and checks nothing.
+@irreducible("@compiledFor(carryless) declaration") @contextual("carryless")
+Declaration compiledForCarryless(Declaration declaration);
+
+/// The same for a member of a type.
+@irreducible("@compiledFor(carryless) member") @contextual("carryless")
+Member memberCompiledForCarryless(Member member);
+
+/// The same for the instructions of SHA-256.
+@reducible("@instructions(sha256) declaration") @contextual("sha256")
+Declaration withSHA256(Declaration declaration) { @requires(@hasInstructions(sha256)) @compiledFor(sha256) declaration }
+
+/// The same for a member of a type.
+@reducible("@instructions(sha256) member") @contextual("sha256")
+Member memberWithSHA256(Member member) { @requires(@hasInstructions(sha256)) @compiledFor(sha256) member }
+
+/// Lets the C compiler use them in a function, and checks nothing.
+@irreducible("@compiledFor(sha256) declaration") @contextual("sha256")
+Declaration compiledForSHA256(Declaration declaration);
+
+/// The same for a member of a type.
+@irreducible("@compiledFor(sha256) member") @contextual("sha256")
+Member memberCompiledForSHA256(Member member);
+
+/// Whether the processor that the program runs on has the AES instructions. It is asked once.
+@irreducible("@hasInstructions(aes)") @contextual("aes")
+bool hasAES();
+
+/// Whether it has carry-less multiplication.
+@irreducible("@hasInstructions(carryless)") @contextual("carryless")
+bool hasCarryless();
+
+/// Whether it has the instructions of SHA-256.
+@irreducible("@hasInstructions(sha256)") @contextual("sha256")
+bool hasSHA256();
+
+/// One round of AES (FIPS 197): SubBytes, ShiftRows, MixColumns, and then AddRoundKey with `key`.
+@irreducible("@aesRound(state, key)")
+Vec4<u32> aesRound(Vec4<u32> state, Vec4<u32> key);
+
+/// The last round, which has no MixColumns. With a key of zeros and the same word in all four lanes, each lane is SubWord of that word.
+@irreducible("@aesLastRound(state, key)")
+Vec4<u32> aesLastRound(Vec4<u32> state, Vec4<u32> key);
+
+/// One round of the way back: InvShiftRows, InvSubBytes, InvMixColumns, and then AddRoundKey. The key is one that went through
+/// `@aesInverseMix`.
+@irreducible("@aesInverseRound(state, key)")
+Vec4<u32> aesInverseRound(Vec4<u32> state, Vec4<u32> key);
+
+/// The last round of the way back, which has no InvMixColumns.
+@irreducible("@aesInverseLastRound(state, key)")
+Vec4<u32> aesInverseLastRound(Vec4<u32> state, Vec4<u32> key);
+
+/// InvMixColumns alone, for a round key of the way back.
+@irreducible("@aesInverseMix(key)")
+Vec4<u32> aesInverseMix(Vec4<u32> key);
+
+/// Multiplies the 64 bits in the first two lanes of each without carries, as polynomials whose coefficients are bits.
+@irreducible("@carrylessMultiply(a, b)")
+Vec4<u32> carrylessMultiply(Vec4<u32> a, Vec4<u32> b);
+
+/// The same with the 64 bits in the last two lanes of each.
+@irreducible("@carrylessMultiplyHigh(a, b)")
+Vec4<u32> carrylessMultiplyHigh(Vec4<u32> a, Vec4<u32> b);
+
+/// What the variables `a, b, c, d` of SHA-256 (FIPS 180-4) are after four rounds. `words` has a word of the schedule and the round's
+/// constant, added, for each.
+@irreducible("@sha256RoundsABCD(abcd, efgh, words)")
+Vec4<u32> sha256RoundsABCD(Vec4<u32> abcd, Vec4<u32> efgh, Vec4<u32> words);
+
+/// What `e, f, g, h` are after the same rounds. Both take the variables from before them.
+@irreducible("@sha256RoundsEFGH(abcd, efgh, words)")
+Vec4<u32> sha256RoundsEFGH(Vec4<u32> abcd, Vec4<u32> efgh, Vec4<u32> words);
+
+/// The next four words of the schedule of SHA-256, after the sixteen in `a, b, c, d`.
+@irreducible("@sha256Schedule(a, b, c, d)")
+Vec4<u32> sha256Schedule(Vec4<u32> a, Vec4<u32> b, Vec4<u32> c, Vec4<u32> d);

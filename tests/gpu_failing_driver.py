@@ -200,9 +200,9 @@ string showFrame(Rig rig, IGpuSwapchain chain, bool apart = false) {
 i64 submitFrame(Rig rig, IGpuSwapchain chain, SwapchainFrame frame, bool apart) {
 	try {
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.2, 0.4, 0.6, 1.0);
+		enc.beginRenderPass(ColorAttachmentDesc(frame.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
 		enc.endRenderPass();
-		enc.copyTextureToBuffer(frame.textureId, 0, 0, 0, N, N, rig.pixels.id, 0, 256);
+		enc.copyTextureToBuffer(TextureRegion(frame.textureId, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256));
 		if (!apart) {
 			return rig.dev.queue.submitAndPresent(enc.finish(), chain, frame);
 		}
@@ -234,13 +234,13 @@ void submitAll(Rig rig) {
 	enc.dispatch(4);
 	enc.endComputePass();
 	enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 512, 64);
-	enc.copyBufferToTexture(rig.words.id, 0, 256, rig.mips.id, 0, 0, 0, N, N);
-	enc.copyTextureToTexture(rig.mips.id, 0, 0, 0, 0, rig.twin.id, 0, 0, 0, 0, N, N);
+	enc.copyBufferToTexture(BufferRows(rig.words.id, 0, 256), TextureRegion(rig.mips.id, 0, 0, N, N));
+	enc.copyTextureToTexture(TextureRegion(rig.mips.id, 0, 0, N, N), TextureRegion(rig.twin.id, 0, 0, N, N));
 	enc.generateMipmaps(rig.mips.id);
-	enc.copyTextureToBuffer(rig.mips.id, 1, 0, 0, N / 2, N / 2, rig.pixels.id, 2048, 256);
+	enc.copyTextureToBuffer(TextureRegion(rig.mips.id, 0, 0, N / 2, N / 2, 1), BufferRows(rig.pixels.id, 2048, 256));
 	enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rig.smooth.id, resolveTargetId = rig.canvas.color.id)]));
 	enc.endRenderPass();
-	enc.beginRenderPass(rig.canvas.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(rig.canvas.color.id));
 	drawColumns(enc, rig);
 	rig.dev.queue.submit(enc.finish());
 	// The submission may still read what this writes.
@@ -436,7 +436,7 @@ void drawUnasked(IStage stage) {
 					continue;
 				}
 				enc.reset();
-				enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+				enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 				enc.endRenderPass();
 				queue.submitAndPresent(enc.finish(), chain, frame);
 				drawn += 1;
