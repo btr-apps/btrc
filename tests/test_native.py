@@ -45,15 +45,16 @@ class Native(Case):
         # parameters, or the type for one of its type parameters.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn self->storage->start[index];\n", vector)
-        storage = workspace.c("Library.Core.Storage", instances=True)
+        storage = workspace.c("Library.Core.Memory.Storage", instances=True)
         self.assertIn("\tbtrc__copy__(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
         # A template can put a helper function in the file, and name the headers it needs.
-        self.assertIn("#include <stdlib.h>\n", storage)
-        made = "Library__Core__Storage__Storage__1__i64__0__with_room__("
-        self.assertIn(f"static inline Library__Core__Storage__Storage__1__i64__0 * {made}int64_t slots__, ", storage)
+        self.assertIn("#include <stddef.h>\n", storage)
+        self.assertIn("#include <stdint.h>\n", storage)
+        made = "Library__Core__Memory__Storage__Storage__1__i64__0__with_room__("
+        self.assertIn(f"static inline Library__Core__Memory__Storage__Storage__1__i64__0 * {made}int64_t slots__, ", storage)
         self.assertIn(f"{made}capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
         # The function has no code of its own, and no declaration.
-        self.assertNotIn("allocateObject", storage + vector + workspace.c("Library.Core.Memory"))
+        self.assertNotIn("allocateObject", storage + vector + workspace.c("Library.Core.Memory.Memory"))
 
     def test_a_template_for_some_types_keeps_the_references_of_objects(self):
         workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
@@ -65,20 +66,22 @@ class Native(Case):
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)
         self.assertIn("\treturn Gallery__Program__Note__retain__(self->storage->start[index]);\n", vector)
-        # Memory.write takes the old object out, puts the new one in with a reference of its own, and releases the old one.
-        # It fills the slot at once, so it asks for no zero there: C wouldn't leave that store out by itself.
-        self.assertIn("\tGallery__Program__Note * old__1 = btrc__move_out__Gallery__Program__Note__release__(start, index, false);\n"
-                      "\tstart[index] = Gallery__Program__Note__retain__(value__1);\n"
-                      "\tGallery__Program__Note__release__(old__1);\n}", vector)
+        # Replacement keeps the incoming value for its owner and lets the store release the previous one.
+        self.assertIn("Gallery__Program__Note__store__(&self->storage->start[index], "
+                      "Gallery__Program__Note__retain__(btrc__into__(btrc__memory_owner__(self->storage), value__1)));", vector)
+        memory = workspace.c("Library.Core.Memory.Memory", instances=True)
         # The helper that takes an object out is written once for each type too. It retains and releases nothing.
         move_out = "btrc__move_out__Gallery__Program__Note__release__(Gallery__Program__Note * *start__, int64_t index__, bool zero__)"
-        self.assertEqual(vector.count(f"static inline Gallery__Program__Note * {move_out} {{\n"
+        self.assertEqual(memory.count(f"static inline Gallery__Program__Note * {move_out} {{\n"
                                       "\tGallery__Program__Note * value__ = start__[index__];\n"
                                       "\tif (zero__) {\n\t\tmemset(&start__[index__], 0, sizeof(value__));\n\t}\n"
                                       "\treturn value__;\n}\n"), 1)
-        # The helper that releases every object is written once for each type.
-        storage = workspace.c("Library.Core.Storage", instances=True)
-        self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release__("), 1)
+        # Storage shortens by calling the one instance of Memory.destroy for this element type.
+        storage = workspace.c("Library.Core.Memory.Storage", instances=True)
+        destroy = "Library__Core__Memory__Memory__Memory__destroy__1__Gallery__Program__Note__0"
+        self.assertRegex(storage, rf"{destroy}\(self->start \+ length(?:__\d+)?, ending\);")
+        self.assertEqual(sum(line.startswith(f"void {destroy}(") and line.endswith(" {")
+                             for line in memory.splitlines()), 1)
 
     def test_a_target_with_no_code_for_a_function_refuses_the_program_that_calls_it(self):
         later = "i64 later<T>(T n) {\n\treturn ticks();\n}\n\n"
@@ -119,9 +122,9 @@ class Native(Case):
         # The runtime package keeps its own to itself: what it doesn't export, no other package can call.
         self.reports("Program.btrc:2:16: error E0101: unknown name 'Memory'", "Console.print(Memory.read(1, 2));",
                      before="", corpus="Gallery")
-        # `@native` is one symbol, so it is no name that a program can't use, and no start of another word.
-        self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(true);",
-                     before="@natives i64 ticks();\n\n", corpus="Gallery")
+        # An annotation can start with the letters of a keyword. The whole name has to be declared.
+        self.reports("Program.btrc:1:2: error E0101: unknown annotation '@natives'", "Console.print(true);",
+                     before="@natives i64 ticks() { return 3; }\n\n", corpus="Gallery")
         self.prints(["3"], "i64 native = 3;", "Console.print(native);", before="", corpus="Gallery")
 
     def test_a_cell_is_used_where_it_is(self):
