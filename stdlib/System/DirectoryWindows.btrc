@@ -9,7 +9,6 @@ import Library.System.FolderBackend;
 import Library.System.Path;
 import Library.System.RawWinFs;
 
-
 /// The entries of `path`, in the order of the file system. Without `followLink` a link to a folder isn't one.
 Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 	Vector<DirEntry> entries = [];
@@ -68,4 +67,3 @@ i64 platformFreeBytes(string path) {
 		throw e.at(path);
 	}
 }
-
