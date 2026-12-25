@@ -37,11 +37,12 @@ def has_shared(types, node: Core, shares) -> bool:
 
 
 def stores(types, name: str) -> bool:
-    """Whether code that is given a value of a type can store an object in what the value leads to. A range of numbers has
-    one object, which keeps its memory, and only a native package can name the type of that."""
+    """Whether code that is given a value of a type can store an object in what the value leads to. A range of numbers
+    has one object, which keeps its memory, and only a native package can name the type of that."""
     return any(releases.counted(types, each) for each in releases.arguments(types[name])) or any(
-        not isinstance(types[each], UserType) or not types[each].shape.get("native") or not types[each].shape["abstract"]
-        or types[each].shape["access"] == "public" for each in releases.objects(types, name))
+        not isinstance(types[each], UserType) or not types[each].shape.get("native")
+        or not types[each].shape["abstract"] or types[each].shape["access"] == "public"
+        for each in releases.objects(types, name))
 
 
 def joins(types, node: Core, given: list[str]) -> bool:

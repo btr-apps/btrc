@@ -105,7 +105,7 @@ void check(Stage stage) {
 	Scene scene = Scene();
 	Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	IGpuSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64, 60));
+	IGpuSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64));
 	try {
 		for (i64 i = 0; i < 300; i += 1) {
 			scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));

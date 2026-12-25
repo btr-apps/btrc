@@ -7,6 +7,7 @@
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Concurrency.JobQueue;
 import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
@@ -16,6 +17,7 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Tile;
 import Library.GPU.TileRequests;
 import Library.GPU.TileSlots;
+import Library.GPU.TransientMemory;
 import Library.GPU.UploadPool;
 import Library.GPU.UploadRing;
 
@@ -41,8 +43,10 @@ enum TileCommit : u8 { Done = 0, Refused = 1, Later = 2 }
 ///     }
 ///     // Then record the uploads of those that have arrived, draw, and submit:
 ///     photos.upload(encoder);
-///     photos.endFrame(queue.submit(encoder.finish()));
-public class TileStore {
+///     queue.submit(encoder.finish());
+///
+/// If the commands are dropped or the queue refuses them, their tiles aren't in the store.
+public class TileStore extends TransientMemory {
 	/// The array texture to bind for drawing, with one layer for each slot of a stage.
 	public const GpuTexture texture;
 	/// The number of tiles that fit in each stage.
@@ -52,13 +56,12 @@ public class TileStore {
 	TileQueue requests;
 	// The tiles that couldn't be made.
 	FlatIntMap failed;
-	// What a frame can upload, and what the open one has so far.
+	// What a frame can upload, and the bytes of the uploads that weren't submitted yet.
 	const i64 frameBudget;
-	i64 frameBytes = 0;
-	// The encoder that the open frame records into.
-	GpuCommandEncoder? encoder = null;
-	// Counts the frames that had uploads. The open frame has this number, or the next one will.
-	i64 frame = 1;
+	i64 openBytes = 0;
+	// The last of these uploads, by its number in `slots`, and the note of it in the list of its commands.
+	i64 lastUpload = -1;
+	i64 note = -1;
 	// How many frames a tile takes to arrive on average.
 	f64 framesToArrive = 6.0;
 	// Counts what a view has to look at again though it stands still: tiles that were lost, or may be asked for again.
@@ -83,6 +86,7 @@ public class TileStore {
 	/// be `framesInFlight` frames behind. Up to `maxRequests` tiles are asked for at a time, in `lane` of `group`, which
 	/// says how many are made at once.
 	public TileStore(GpuDevice device, i32 tileWidth, i32 tileHeight, GpuFormat format, i32 slotCount, i64 frameUploadBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 32, i64 framesInFlight = 3) {
+		super();
 		if (tileWidth <= 0 || tileHeight <= 0 || (tileWidth & 3) != 0 || (tileHeight & 3) != 0) {
 			throw InvalidArgumentError("TileStore needs a tile width and height that are multiples of 4");
 		}
@@ -173,16 +177,21 @@ public class TileStore {
 		return tileLodRank(self.lodOf(key)) >= tileLodRank(lod) || self.requests.stillWanted(key, lod, score) || self.requests.ask(key, lod, fill, score);
 	}
 
+	/// Throws if uploads wait in other commands than those that `enc` records. Their tiles are in slots, but have no pixels
+	/// before these commands are submitted.
+	void requireSameCommands(GpuCommandEncoder enc) {
+		if (self.openBytes > 0 && !enc.openList("showing tiles").hasPart(self.note, self, self.lastUpload)) {
+			throw StateError("other commands have uploads for this TileStore, and weren't submitted: submit them first, or drop them with GpuCommandBuffer.clear or GpuCommandEncoder.reset");
+		}
+	}
+
 	/// Whether a tile in this stage can go into a slot now.
 	private TileCommit canPlace(GpuCommandEncoder enc, TileKey key, TileLodState lod) {
-		GpuCommandEncoder? open = self.encoder;
-		if (open != null && open !== enc) {
-			throw StateError("TileStore: call endFrame with the ticket of the last submission before uploading into another encoder");
-		}
+		self.requireSameCommands(enc);
 		if (tileLodRank(self.lodOf(key)) >= tileLodRank(lod)) {
 			return TileCommit.Refused;
 		}
-		return self.shape.uploadBytes(tileMipLevel(lod)) <= self.frameBudget - self.frameBytes ? TileCommit.Done : TileCommit.Later;
+		return self.shape.uploadBytes(tileMipLevel(lod)) <= self.frameBudget - self.openBytes ? TileCommit.Done : TileCommit.Later;
 	}
 
 	/// Records in `enc` that the GPU copies a tile out of upload memory into a slot.
@@ -191,7 +200,10 @@ public class TileStore {
 		if (can != TileCommit.Done) {
 			return can;
 		}
-		i64 place = self.slots.claim(key.packedKey, lod, self.frame);
+		CommandList commands = enc.openList("the upload of a tile");
+		// One for the slot, and one for the upload memory.
+		commands.reserveParts(2);
+		i64 place = self.slots.claim(key.packedKey, lod);
 		if (place < 0) {
 			return TileCommit.Later;
 		}
@@ -206,8 +218,9 @@ public class TileStore {
 				self.slots.release(place);
 			}
 		}
-		self.encoder = enc;
-		self.frameBytes += self.shape.uploadBytes(mip);
+		self.lastUpload = self.slots.uploadAt(place);
+		self.note = commands.usePart(self, self.lastUpload);
+		self.openBytes += self.shape.uploadBytes(mip);
 		return TileCommit.Done;
 	}
 
@@ -290,30 +303,12 @@ public class TileStore {
 		self.changes += 1;
 	}
 
-	/// Says that the frame's uploads were submitted with `ticket`. A frame without uploads needs no call, but one does no
-	/// harm.
-	public void endFrame(i64 ticket) {
-		if (self.encoder != null) {
-			self.requests.uploads.endFrame(ticket);
-			self.closeFrame();
-		}
-	}
-
-	/// Forgets the tiles that this frame uploaded, because its encoder was dropped, or because submitting it failed: their
-	/// slots don't have the pixels. Call it in place of `endFrame`.
-	public void cancelFrame() {
-		if (self.encoder != null) {
-			self.slots.releaseUploadedIn(self.frame);
-			self.requests.uploads.cancelFrame();
-			self.closeFrame();
+	override void releaseAfter(i64 upload, i64 ticket) {
+		self.openBytes -= self.shape.uploadBytes(tileMipLevel(self.slots.stageAt(self.slots.placeOf(upload))));
+		// Without a ticket, the pixels never come to the slot.
+		if (ticket == 0 && self.slots.releaseUpload(upload)) {
 			self.changes += 1;
 		}
-	}
-
-	private void closeFrame() {
-		self.encoder = null;
-		self.frameBytes = 0;
-		self.frame += 1;
 	}
 
 	/// Drops all requests and tiles, for another picture.

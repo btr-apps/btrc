@@ -75,7 +75,7 @@ class OffscreenStage implements IStage {
 	}
 
 	public void withChain(Function<void(IGpuSwapchain)> use) {
-		IGpuSwapchain chain = self.dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+		IGpuSwapchain chain = self.dev.createSwapchain(SwapchainDesc(N, N)); try {
 			use(chain);
 		} finally { chain.close(); }
 	}

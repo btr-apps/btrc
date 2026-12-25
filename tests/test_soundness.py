@@ -278,8 +278,7 @@ class Soundness(Programs):
     # What a release runs
 
     def test_a_restriction_covers_the_destructor_that_a_release_runs(self):
-        for effect, type, made in (("@realtime", "Loud", "Loud()"), ("@realtime", "Task<i64>", "spawn(slow)"),
-                                   ("@ui", "Task<i64>", "spawn(slow)")):
+        for effect, type, made in (("@ui", "Loud", "Loud()"), ("@ui", "Task<i64>", "spawn(slow)")):
             holder = (f"class Holder {{ public {type}? item = null;\n"
                       f"{effect} public void drop() {{ self.item = null; }} }}")
             found = self.reports_code("E0136", "Holder h = Holder();", f"h.item = {made};", "h.drop();",
@@ -287,6 +286,21 @@ class Soundness(Programs):
             self.assertIn("forbids 'blocks'", found)
             self.assertIn(f"via Holder.drop > {type.partition('<')[0]}", found)
             self.assertIn(f"this can drop the last reference to a '{type.partition('<')[0]}'", found)
+
+    def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
+        slot = LOUD + """
+        class Slot { public Loud? loud = null; }
+        @realtime void drop(Slot slot) { slot.loud = null; }
+        void run(@realtime Function<void()> work) { work(); Console.print("ran"); }
+        """
+        self.prints(["drop", "1", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
+                    "Console.print(1);", "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
+        for code in ("@ui void f(Slot slot) { drop(slot); }",
+                     "@ui void f(@realtime Function<void()> work) { work(); }\n"
+                     "void g(Slot slot) { f(() => { slot.loud = null; }); }"):
+            self.assertIn("this can drop the last reference to a 'Loud'",
+                          self.reports_code("E0136", before=f"{slot}\n{code}"))
+        self.reports_code("E0103", before=slot + "@ui void f(@ui Function<void(Slot)> work) {}\nvoid g() { f(drop); }")
 
     def test_a_restriction_covers_what_each_kind_of_release_ends(self):
         def refused(function: str, via: str) -> None:

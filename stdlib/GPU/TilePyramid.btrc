@@ -72,7 +72,7 @@ struct TileWish {
 ///     // In each frame, before the render pass:
 ///     i64 count = picture.show(encoder, x, y, screenWidth, screenHeight, scale);
 ///     // In the render pass: draw picture.drawAt(0) to picture.drawAt(count - 1). Then:
-///     store.endFrame(queue.submit(encoder.finish()));
+///     queue.submit(encoder.finish());
 public class TilePyramid {
 	/// The number of levels. The last one is a single tile.
 	public const i32 levelCount;
@@ -196,6 +196,7 @@ public class TilePyramid {
 		if (self.isClosed) {
 			throw StateError("the TilePyramid is closed");
 		}
+		self.store.requireSameCommands(enc);
 		TileQueue requests = self.store.requests;
 		TileSlots slots = self.store.slots;
 		requests.frame += 1;

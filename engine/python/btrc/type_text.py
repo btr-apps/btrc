@@ -37,8 +37,13 @@ def no_length(text: str, spelled: str) -> str:
     return f"a length is a whole number, or a constant of a module that is one{f", not '{spelled}'" * bool(text)}"
 
 
+def plural(count: int | str, word: str) -> str:
+    """A number of things, for an error message: `1 argument`, `2 arguments`."""
+    return f"{count} {word}{'s' * (str(count) != '1')}"
+
+
 def given(count: str, needed: str) -> str:
-    return f"{count} element{'s' * (count != '1')} given, {needed} needed"
+    return f"{plural(count, 'element')} given, {needed} needed"
 
 
 def steps_spelled(text: str, features: list) -> str:

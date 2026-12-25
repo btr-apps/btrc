@@ -141,15 +141,17 @@ class RawTypeRef:
     c_tag: str = ""
     top_const: bool = False
     mid_const: bool = False
+    dims: tuple[int, ...] = ()  # the length of each dimension of an array, and 0 for one that the reader doesn't know
 
 
 @dataclass
 class RawParam:
-    """One foreign function or method parameter."""
+    """One foreign function or method parameter, or a field of a record."""
 
     name: str
     type: RawTypeRef
     optional: bool = False
+    bits: int | None = None  # the width of a bit field, which has no address
 
 
 @dataclass
@@ -250,7 +252,7 @@ class RawUnit:
             if fn is None or kind and fn.is_static != (kind == "+"):
                 continue
             if not kind and f"+{key}" in self.functions:
-                raise BindingError("E0144", f"the class and its objects both have a method '{name}': "
+                raise BindingError("E0144", f"'{owner}' itself and its objects both have '{selector}': "
                                             f"bind '+{name}' or '-{name}'")
             own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
             return replace(fn, owner=owner, result=own)

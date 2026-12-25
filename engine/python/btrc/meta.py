@@ -7,9 +7,9 @@ import os
 import re
 from pathlib import Path
 
-from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, Reader, read
+from .reader import LENGTH, Annotation, Bare, Declaration, LanguageError, Reader, read
 
-META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
+META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"  # the folder spec/schema/ has more of it
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
 TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
@@ -17,12 +17,17 @@ FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "li
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
+def schema() -> list:
+    """The declarations of schema.btrd and of the files in the folder beside it."""
+    return [each for path in (META, *sorted(META.with_suffix("").glob("*.btrd"))) for each in read(path, path.name)]
+
+
 class Meta:
     """What schema.btrd declares: where each annotation may be written, the values it takes, and the
     built-in kinds of parameter."""
 
     def __init__(self, parsed: list | None = None) -> None:
-        declared = [each for each in (read(META, META.name) if parsed is None else parsed)
+        declared = [each for each in (schema() if parsed is None else parsed)
                     if isinstance(each, Declaration)]
         self.kinds = {declaration.name for declaration in declared if declaration.keyword == "node"}
         # annotation -> (where it may be written, least, most, the names of its named values, its words)
@@ -165,7 +170,9 @@ def defaults(said: dict[str, str | None]) -> list[str]:
 
 
 def files_of(directory: Path) -> list[Path]:
-    return [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
+    """A language's files, without the schema, which is beside them."""
+    return [p for p in sorted(directory.rglob("*.btrd"))
+            if p.relative_to(directory).parts[0] not in (META.name, META.stem)]
 
 
 def default_of(target: Declaration) -> str | None:
@@ -224,7 +231,7 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
 
 
 def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
+    """How a target writes each byte value in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
@@ -357,23 +364,6 @@ def read_type_meta(declaration: Declaration, made, where: str) -> None:
         if not made.generics:
             raise LanguageError(f"{where}: @derives on a type goes on a generic type")
         made.derives = parse_derives(der, where)
-
-
-def read_feature_meta(feature: Feature, where: str) -> None:
-    """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
-    wraps = any(p.kind == feature.kind for p in feature.parameters)
-    if der := [a for a in feature.annotations if a.name == "derives"]:
-        if not {"TypeName", "Field"} & set(feature.declares) and not wraps:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type or a field, or wraps one")
-        feature.derives = parse_derives(der, where)
-    if feature.annotation("align") is not None:
-        if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
-            raise LanguageError(f"{where}: @align wraps a declaration with one `Number` parameter")
-        feature.align_wrap = True
-    if feature.annotation("mutating") is not None:
-        if not wraps:
-            raise LanguageError(f"{where}: @mutating goes on a feature that wraps a member")
-        feature.mutating_wrap = True
 
 
 def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:

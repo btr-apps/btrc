@@ -54,7 +54,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
     exact, wide, ends = [], [], ("Ref", " *")
     yes = {True: surf.part("wrapper", "trueBool"), False: surf.part("wrapper", "zeroBool")}
     for name, spec in entry.get("resources", {}).items():
-        check_bind(not is_id(name), f"resource '{name}' isn't the name of a class")
+        check_bind(not is_id(name), f"resource '{name}' can't be the name of a type in btrc")
         check_bind(spec.get("retain") and not spec.get("release") or spec.get("ownership", _said(spec)) != _said(spec),
                    f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has "
                    "'retain' and 'release', and a \"borrowed\" one has neither")
@@ -68,7 +68,8 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 "release": spec.get("release", "")} if _said(spec) else base
         check_bind(not said, f"resource '{name}' needs 'release', the function that ends one, or "
                              "ownership = 'borrowed' if something else ends it")
-        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""), "nullable": base.get("nullable", ""),
+        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""),
+                "nullable": base.get("nullable", ""),
                 "rawType": base.get("rawType") or "".join(numbers) or surf.part("module", "rawPtr"),
                 "cType": base.get("cType") or (
                     br.format_c_abi(*spelled[0], conv.first_token("const_tok")) if len(found) == 1 or any(numbers)

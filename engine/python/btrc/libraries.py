@@ -154,7 +154,7 @@ def header(run):
         functions="\n".join(each["sections"]["inlinePrototype"] for each in given),
         flags=" ".join([*more["flags"], *(each for each in run.target.flags_of("link") if each[:2] == "-l"), *flags])
     ).encode())
-    return [made]
+    return made
 
 
 def runtime(run):

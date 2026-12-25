@@ -67,7 +67,7 @@ public class StdioStream implements IByteStream {
 		self.check();
 		i64 done = 0;
 		while (done < data.length) {
-			done += platformStdioWrite(done == 0 ? data : data.sliceFrom(done));
+			done += platformStdioWrite(data.sliceFrom(done));
 		}
 	}
 
