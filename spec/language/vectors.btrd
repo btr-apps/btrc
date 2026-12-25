@@ -400,7 +400,9 @@ GpuParameter gpuInstanceInput<T : gpuElement>(Type<T> type, @declares @given(Rea
 /// `w`. In the pixel function it's the position of the pixel, as `Gpu.pixelPosition()` gives it. The other fields are at
 /// most 15 numbers of 32 bits or vectors of them, which are interpolated between the three vertices of a triangle.
 ///
-///     struct Vertex { @position f32x4 position; f32x2 uv; u32 layer; @flat f32x4 tint; }
+/// ```btrc
+/// struct Vertex { @position f32x4 position; f32x2 uv; u32 layer; @flat f32x4 tint; }
+/// ```
 @irreducible("@position [[exported]] type name;")
 @derives(gpuVarying, grant = gpuVertexOutput, maxFields = 16, fields = "numbers of 32 bits and vectors of them")
 Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<Vec4<f32>> name);
