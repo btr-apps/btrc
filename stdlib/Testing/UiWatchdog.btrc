@@ -176,7 +176,7 @@ class WatchdogShared {
 
 	/// The heartbeat that the fields hold, as number `sequence`. It is as late as the one that was skipped at `skipped`.
 	@inline @realtime @send private Heartbeat beatNumbered(i64 sequence, i64 skipped) {
-		QaPhase phase = qaPhaseFromId(self.beatPhase.get(MemoryOrder.Acquire)) || QaPhase.Present;
+		QaPhase phase = QaPhase.of(self.beatPhase.get(MemoryOrder.Acquire)) || QaPhase.Present;
 		i64 atNanos = Math.max(self.beatNanos.get(MemoryOrder.Acquire), skipped);
 		return Heartbeat(sequence, atNanos, self.beatIsClockTime.get(MemoryOrder.Acquire), self.beatFrame.get(MemoryOrder.Acquire), phase, self.beatAddress.get(MemoryOrder.Acquire));
 	}

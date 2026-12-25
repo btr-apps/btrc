@@ -248,40 +248,6 @@ StoredType? ggufStoredType(u32 code) {
 	}
 }
 
-/// Maps a wire GGUF metadata type code to `GgufValueType`, or `null` if unknown.
-@inline @realtime public GgufValueType? ggufValueTypeFromCode(u32 code) {
-	switch (code) {
-		case 0:
-			return GgufValueType.UInt8;
-		case 1:
-			return GgufValueType.Int8;
-		case 2:
-			return GgufValueType.UInt16;
-		case 3:
-			return GgufValueType.Int16;
-		case 4:
-			return GgufValueType.UInt32;
-		case 5:
-			return GgufValueType.Int32;
-		case 6:
-			return GgufValueType.Float32;
-		case 7:
-			return GgufValueType.Bool;
-		case 8:
-			return GgufValueType.String;
-		case 9:
-			return GgufValueType.Array;
-		case 10:
-			return GgufValueType.UInt64;
-		case 11:
-			return GgufValueType.Int64;
-		case 12:
-			return GgufValueType.Float64;
-		default:
-			return null;
-	}
-}
-
 /// How many bytes a number of this type takes in a GGUF header, or 0 for a text or an array.
 @inline @realtime i64 ggufValueTypeBytes(GgufValueType type) {
 	switch (type) {

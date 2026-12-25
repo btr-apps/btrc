@@ -89,9 +89,9 @@ class TestMediaCodes(unittest.TestCase):
         self.assertEqual((len(tags), len(types)), (42, 12))
         checks = [(v, f"exifTagFromCode(u16(ExifTag.{v})) == ExifTag.{v}") for v in tags]
         checks += [(f"{v} name", f'exifTagNameFromCode(u16(ExifTag.{v})) == "{v}"') for v in tags]
-        checks += [(v, f"exifFieldTypeFromCode(u16(u8(ExifFieldType.{v}))) == ExifFieldType.{v}") for v in types]
+        checks += [(v, f"ExifFieldType.of(u16(u8(ExifFieldType.{v}))) == ExifFieldType.{v}") for v in types]
         checks += [("no tag", 'exifTagFromCode(0) == null && exifTagNameFromCode(0) == "Unknown"'),
-                   ("no type", "exifFieldTypeFromCode(0) == null && exifFieldTypeFromCode(13) == null")]
+                   ("no type", "ExifFieldType.of(0) == null && ExifFieldType.of(13) == null")]
         body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
         lines = self._run(f"import Library.Image.ExifTables;\n\nvoid main() {{\n{body}}}\n")
         self.assertEqual(lines, [f"{what} true" for what, _ in checks])
