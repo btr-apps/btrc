@@ -59,7 +59,7 @@ public void unsetEnv(string name) {
 
 /// Spawns a child process at an explicit executable `path` and returns its PID.
 public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
-	return posix_spawn(path, null, null, argv, envp || Vector<string>());
+	return posix_spawn(path, argv, envp || Vector<string>());
 }
 
 /// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
@@ -94,7 +94,7 @@ public void sleepNanos(i64 nanos) {
 	i64 left = nanos;
 	while (left > 0) {
 		try {
-			nanosleep(Timespec(left / NANOS_PER_SECOND, left % NANOS_PER_SECOND));
+			nanosleep(timespec(left / NANOS_PER_SECOND, left % NANOS_PER_SECOND));
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				throw e;

@@ -113,14 +113,14 @@ class ProcessMux {
 	}
 
 	private bool hasAskedChildEnded() {
-		SignalInfo info = SignalInfo();
+		siginfo_t info = siginfo_t();
 		try {
 			waitid(i32(P_PID()), u32(self.askedChild), info, i32(WEXITED() | WNOWAIT() | WNOHANG()));
 		} catch (PlatformError e) {
 			// This program ignores the end of its children, so the system has forgotten it already.
 			return e.code != i32(EINTR());
 		}
-		return info.signalNumber() != 0;
+		return info.si_signo != 0;
 	}
 
 	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.

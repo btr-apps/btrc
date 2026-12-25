@@ -4,16 +4,22 @@ import Library.Interop.Posix.Fd;
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;
+import Library.Interop.Posix.StatFields;
 import Library.System.File;
 import Library.System.FileSync;
 import Library.System.FolderBackend;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
 
-@inline FileInfo posixInfo(FileStat info) {
-	u32 mode = info.mode;
+@inline FileInfo posixInfo(stat info) {
+	u32 mode = u32(info.st_mode);
 	u32 kind = mode & u32(S_IFMT());
-	return FileInfo(info.size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec, info.uid, info.modifiedNsec);
+	timespec time = modified(info);
+	return FileInfo(info.st_size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, time.tv_sec, info.st_uid, u32(time.tv_nsec));
+}
+
+@inline FileId posixId(stat info) {
+	return FileId(u64(info.st_dev), info.st_ino);
 }
 
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
@@ -159,7 +165,7 @@ class PlatformFileHandle {
 		}
 	}
 
-	private FileStat stat() {
+	private stat info() {
 		try {
 			return fstat(self.fd.raw());
 		} catch (PlatformError e) {
@@ -168,12 +174,11 @@ class PlatformFileHandle {
 	}
 
 	FileInfo fileInfo() {
-		return posixInfo(self.stat());
+		return posixInfo(self.info());
 	}
 
 	FileId fileId() {
-		FileStat info = self.stat();
-		return FileId(info.device, info.file);
+		return posixId(self.info());
 	}
 
 	/// The descriptor, for as long as this is open.
@@ -195,9 +200,9 @@ void platformCopyMark(string from, PlatformFileHandle to) {
 	}
 }
 
-FileStat posixStat(string path) {
+stat posixStat(string path) {
 	try {
-		return stat(path);
+		return statPath(path);
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
@@ -217,8 +222,7 @@ FileInfo platformFileInfo(string path) {
 }
 
 FileId platformFileId(string path) {
-	FileStat info = posixStat(path);
-	return FileId(info.device, info.file);
+	return posixId(posixStat(path));
 }
 
 FileInfo platformFileLinkInfo(string path) {
@@ -234,7 +238,7 @@ void platformFileRemove(string path) {
 		unlink(path);
 	} catch (PlatformError e) {
 		// A folder is "is a directory" on Linux and "not permitted" on other systems.
-		FileStat info = FileStat();
+		stat info = stat();
 		try {
 			info = lstat(path);
 		} catch (PlatformError ignored) {}

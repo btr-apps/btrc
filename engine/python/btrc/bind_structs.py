@@ -105,8 +105,12 @@ class Structs:
         if (c_type := self.c_type(ref)) and c_type not in self.made:
             self.made[c_type] = None
             known = (self.unit.tags if ref.c_tag else self.unit.types)[ref.base]
-            name, fields = c_type.rpartition(" ")[2], [self._field(each) for each in known.fields]
-            if known.kind == "aggregate" and all(fields) and name not in self.objects:
+            name, kept = c_type.rpartition(" ")[2], known.fields
+            if known.kind == "union_agg":  # a value only if the manifest says which member is all of it
+                member = self.cls.facts.of("", name, [each.name for each in kept if each.name])[1]
+                kept = [each for each in kept if each.name == member] or [None]
+            fields = [each and self._field(each) for each in kept]
+            if all(fields) and name not in self.objects:
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": safe_ident(name, self.cls.reserved), "c-type": c_type,
                                      "by-value": True, "whole": True, "fields": fields}

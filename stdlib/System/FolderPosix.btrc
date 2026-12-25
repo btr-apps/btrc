@@ -64,7 +64,7 @@ struct PosixFolder {
 	}
 
 	/// What `name` is, without following it when it is a link, or `null` when there is no such name.
-	FileStat? stat(string name) {
+	stat? find(string name) {
 		try {
 			return fstatat(self.fd.raw(), name, i32(AT_SYMLINK_NOFOLLOW()));
 		} catch (PlatformError e) {
@@ -77,8 +77,7 @@ struct PosixFolder {
 
 	/// The folder's identity, which its name doesn't change.
 	FileId id() {
-		FileStat info = fstat(self.fd.raw());
-		return FileId(info.device, info.file);
+		return posixId(fstat(self.fd.raw()));
 	}
 
 	/// The names in the folder, without `.` and `..`.
@@ -173,8 +172,8 @@ Vector<FolderItem> posixListFolder(string path, bool followLink = true) {
 	}
 }
 
-@inline bool isKind(FileStat info, i64 kind) {
-	return (info.mode & u32(S_IFMT())) == u32(kind);
+@inline bool isKind(stat info, i64 kind) {
+	return (u32(info.st_mode) & u32(S_IFMT())) == u32(kind);
 }
 
 /// Whether this program may not do what it asked for.
@@ -204,7 +203,7 @@ void platformRemoveTree(string path) {
 			FolderLevel level = levels[levels.length - 1];
 			string? name = level.left.pop();
 			if (name != null) {
-				FileStat? info = here.stat(name);
+				stat? info = here.find(name);
 				if (info == null) {
 					if (levels.length == 1) {
 						throw PlatformError("Directory.removeAll", i32(ENOENT()), path);
@@ -286,7 +285,7 @@ class PosixTempFile {
 		if (namesFolder) {
 			throw PlatformError("open", i32(EISDIR()));
 		}
-		FileStat? info = folder.stat(name);
+		stat? info = folder.find(name);
 		if (info == null || !isKind(info, S_IFLNK())) {
 			return (folder, name);
 		}
@@ -300,15 +299,15 @@ class PosixTempFile {
 
 /// Gives a new file the owner, group and permission bits of the file it replaces. Without the right to keep the group, the
 /// group gets what everyone else has, because the bits were meant for other people.
-void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
-	u32 bits = old.mode & PERMISSION_BITS;
-	FileStat own = fstat(fd);
-	if (own.uid != old.uid || own.gid != old.gid) {
+void keepOwnerAndMode(i32 fd, stat old, u32? mode) {
+	u32 bits = u32(old.st_mode) & PERMISSION_BITS;
+	stat own = fstat(fd);
+	if (own.st_uid != old.st_uid || own.st_gid != old.st_gid) {
 		try {
-			fchown(fd, old.uid, old.gid);
+			fchown(fd, old.st_uid, old.st_gid);
 		} catch (PlatformError noOwner) {
 			try {
-				fchown(fd, KEEP_OWNER, old.gid);
+				fchown(fd, KEEP_OWNER, old.st_gid);
 			} catch (PlatformError noGroup) {
 				bits = (bits & ~GROUP_BITS) | ((bits & OTHER_BITS) << 3);
 			}
@@ -321,10 +320,10 @@ void keepOwnerAndMode(i32 fd, FileStat old, u32? mode) {
 struct PosixReplacement {
 	const PosixFolder folder;
 	const string name;
-	const FileStat? old;
+	const stat? old;
 	const PosixTempFile temp;
 
-	PosixReplacement(PosixFolder folder, string name, FileStat? old, @closes PosixTempFile temp) {
+	PosixReplacement(PosixFolder folder, string name, stat? old, @closes PosixTempFile temp) {
 		self.folder = folder;
 		self.name = name;
 		self.old = old;
@@ -335,7 +334,7 @@ struct PosixReplacement {
 	static PosixReplacement? begin(string path, u32 newMode, u32? mode) {
 		try {
 			var (folder, name) = posixFollowLinks(path);
-			FileStat? old = folder.stat(name);
+			stat? old = folder.find(name);
 			if (old != null && isKind(old, S_IFDIR())) {
 				throw PlatformError("File.replace", i32(EISDIR()), path);
 			}
@@ -381,7 +380,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 				chunk = next();
 			}
 			i32 fd = temp.file.raw();
-			FileStat? old = started.old;
+			stat? old = started.old;
 			if (old != null) {
 				keepOwnerAndMode(fd, old, mode);
 			} else if (mode != null) {
