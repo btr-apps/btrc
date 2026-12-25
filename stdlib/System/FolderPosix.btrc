@@ -172,6 +172,10 @@ Vector<FolderItem> posixListFolder(string path, bool followLink = true) {
 	}
 }
 
+@inline FileId posixId(stat info) {
+	return FileId(u64(info.st_dev), info.st_ino);
+}
+
 @inline bool isKind(stat info, i64 kind) {
 	return (u32(info.st_mode) & u32(S_IFMT())) == u32(kind);
 }

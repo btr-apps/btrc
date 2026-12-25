@@ -18,10 +18,6 @@ import Library.System.RawPosix;
 	return FileInfo(info.st_size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, time.tv_sec, info.st_uid, u32(time.tv_nsec));
 }
 
-@inline FileId posixId(stat info) {
-	return FileId(u64(info.st_dev), info.st_ino);
-}
-
 /// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
 class PlatformFileHandle {
 	private FileDescriptor fd;
