@@ -182,9 +182,10 @@ def c_source(run, root: str, name: str, flags: str):
     flags = [*run.target.flags_of("source", run.profile), *json.loads(flags), f"-ffile-prefix-map={root}=."]
     job = {"cc": run.inputs.cc, "path": path, "name": name, "flags": flags, "digests": dict(zip(reads, digests))}
     run.settle()
-    output = yield Job("compile", name, compile_source, job, key("c source", run.identity, run.target_name, compiler,
-                                                                 name, [flag.replace(root, ".") for flag in flags],
-                                                                 digests), process=True,
+    named = {os.path.relpath(each, root): made for each, made in job["digests"].items()}
+    output = yield Job("compile", name, compile_source, job,
+                       key("c source", run.code("libraries.py", "toolchain.py"), run.target_name, compiler, name,
+                           [flag.replace(root, ".") for flag in flags], named), process=True,
                        reads={each: run.stamps.get(each) for each in reads})
     made = os.path.join(run.scoped_dir("native", root), f"{name}{run.profile and '.'}{run.profile}.o")
     run.write(made, output)

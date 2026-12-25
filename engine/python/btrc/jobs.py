@@ -11,11 +11,11 @@ from pathlib import Path
 
 from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
                loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
-from .build import kept, packed
+from .build import packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
-from .store import key
+from .store import digest, places, saved
 from .types import Checker
 
 _languages: dict[tuple[str, str, str], loader.Language] = {}
@@ -43,19 +43,19 @@ def language(job: dict) -> loader.Language:
         loaded = _languages[known]
         if store_dir is not None and loaded._tables and loaded._cache_target:
             cache = store_dir / f"{raw_id}-{loaded._cache_target}"
-            if not cache.exists():
+            if not any(map(os.path.exists, places(job["store"], "lang", cache.name))):
                 _write_cache(cache, loaded._tables)
         return loaded
     directory = Path(job["language"])
     chosen, selected = req, None
     cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
-    tables = kept(cache)[0] if cache is not None else None
+    tables = saved(job["store"], "lang", cache.name) if cache is not None else None
     if tables is None:
         picked = meta.select_btrd_files(directory, req)
         if picked is not None:
             chosen, selected = picked
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
-            tables = kept(cache)[0] if cache is not None else None
+            tables = saved(job["store"], "lang", cache.name) if cache is not None else None
     if there := tables is not None:
         meta_raw, files_raw = tables
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
@@ -306,7 +306,7 @@ class Declarations:
                     added.update({"implicit": True, "end": added["first"]} if end else {})
         for each in self.declarations:  # each tree as one string, now that it is whole
             each["tree"] = written(each["tree"])
-            each["hash"] = key(each["tree"])
+            each["hash"] = digest(each["tree"].encode())
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
                 "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
                                    {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
