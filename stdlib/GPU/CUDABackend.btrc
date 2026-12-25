@@ -479,12 +479,16 @@ public class CUDABackend implements IGPUBackend {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			try {
+				cuCtxSetCurrent(self.ctx);
+				self.timeline.waitForAll();
+			} catch (IError ignored) {
+				// The end of the context ends its work as well.
+			}
+			try {
 				self.slots = [CUDAArgument(); CUDA_MAX_ARGUMENTS];
 				self.buffers.clear();
 				self.kernels.clear();
 				self.retired.clear();
-				cuCtxSetCurrent(self.ctx);
-				self.timeline.waitForAll();
 			} catch (IError ignored) {}
 			destroyCUDAContext(self.ctx);
 		}

@@ -67,6 +67,10 @@ class VulkanStage implements IStage {
 """
 
 
+# Whether the last wait for all work failed, so that the device can still be at it. What ends then stays on the count.
+MAY_WORK = "static int may_work;"
+
+
 def vulkan_changes() -> Changed:
     lines = {}
     for number, name in enumerate(VULKAN_FAILURES):
@@ -74,13 +78,17 @@ def vulkan_changes() -> Changed:
         if name.startswith("vkCreate") or name == "vkAllocateMemory":
             lines[f"raw_{name}"] += " gpu_test_live(1);"
     # Nothing runs on a device that's gone, so the real one gets its work done first.
-    for name in ("vkDeviceWaitIdle", "vkWaitForFences", "vkGetFenceStatus"):
+    for name in ("vkWaitForFences", "vkGetFenceStatus"):
         lines[f"raw_{name}"] = f"if (gpu_test_fails({VULKAN_FAILURES.index(name)})) {{ if (gpu_test_is_lost()) {{ vkDeviceWaitIdle((VkDevice)device); return -4; }} return -2; }}"
+    wait = VULKAN_FAILURES.index("vkDeviceWaitIdle")
+    lines["raw_vkDeviceWaitIdle"] = f"if (gpu_test_fails({wait})) {{ if (gpu_test_is_lost()) {{ vkDeviceWaitIdle((VkDevice)device); return -4; }} may_work = 1; return -2; }} may_work = 0;"
     present = VULKAN_FAILURES.index("vkQueuePresentKHR")
     lines["raw_vkQueuePresentKHR"] = f"if (gpu_test_fails({present})) {{ vkQueuePresentKHR((VkQueue)queue, (const VkPresentInfoKHR *)pPresentInfo); return -1000000000; }}"
     for name in VULKAN_ENDS:
         lines[f"raw_{name}"] = "if (LAST_BUT_ONE != NULL) { gpu_test_live(-1); }"
-    return Changed("Library.GPU.RawVulkan", lines)
+    for name in ("vkDestroyDevice", "vkDestroySwapchainKHR"):
+        lines[f"raw_{name}"] = "if (LAST_BUT_ONE != NULL && !may_work) { gpu_test_live(-1); }"
+    return Changed("Library.GPU.RawVulkan", lines, MAY_WORK)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with lavapipe")
@@ -146,10 +154,6 @@ D3D12_FAILURES = [
     "ID3D12Device_CreateDescriptorHeap", "ID3D12Device_CreateRootSignature", "ID3D12Device_CreateCommittedResource", "ID3D12Device_CreateFence",
     "ID3D12CommandQueue_Signal", "ID3D12CommandQueue_GetTimestampFrequency", "ID3D12CommandAllocator_Reset", "ID3D12GraphicsCommandList_Close", "ID3D12GraphicsCommandList_Reset", "ID3D12Resource_Map", "ID3D12Fence_SetEventOnCompletion",
 ]
-D3D12_HANDLES = [
-    "ID3D12CommandAllocator", "ID3D12CommandQueue", "ID3D12DescriptorHeap", "ID3D12Device", "ID3D12Fence", "ID3D12GraphicsCommandList", "ID3D12PipelineState",
-    "ID3D12QueryHeap", "ID3D12Resource", "ID3D12RootSignature", "ID3DBlob", "IDXGIAdapter1", "IDXGIFactory4", "IDXGIFactory5", "WinHandle",
-]
 
 
 def d3d12_changes() -> Changed:
@@ -159,12 +163,12 @@ def d3d12_changes() -> Changed:
         f"static int real; if (!real && gpu_test_fails({close})) {{ real = 1; Library__GPU__RawD3D12__raw_ID3D12GraphicsCommandList_Close(This); real = 0; "
         "return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x80070057u); }"
     )
+    wait = D3D12_FAILURES.index("ID3D12Fence_SetEventOnCompletion")
+    lines["raw_ID3D12Fence_SetEventOnCompletion"] = f"if (gpu_test_fails({wait})) {{ may_work = !gpu_test_is_lost(); return (int32_t)(gpu_test_is_lost() ? 0x887A0005u : 0x8007000Eu); }} may_work = 0;"
+    lines["ID3D12CommandQueue__destroy__"] = "if (!may_work) { gpu_test_live(-1); }"
     lines["raw_ID3D12Fence_GetCompletedValue"] = "if (gpu_test_is_lost()) { return UINT64_MAX; }"
     lines["raw_ID3D12Device_GetDeviceRemovedReason"] = "if (gpu_test_is_lost()) { return (int32_t)0x887A0005u; }"
-    for handle in D3D12_HANDLES:
-        lines[f"{handle}__start__"] = "gpu_test_live(1);"
-        lines[f"{handle}__destroy__"] = "gpu_test_live(-1);"
-    return Changed("Library.GPU.RawD3D12", lines)
+    return Changed("Library.GPU.RawD3D12", lines, MAY_WORK, counts_objects=True)
 
 
 # The operations that open a device and close it.

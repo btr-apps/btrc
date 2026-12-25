@@ -101,8 +101,6 @@ int64_t gpu_test_bytes(void) {
 }
 """
 METAL_DECLARED = "extern uint8_t *gpu_test_device; uint8_t *gpu_test_error(void); void gpu_test_take(uint8_t *); void gpu_test_give_up(uint8_t *); int gpu_test_gave_up(uint8_t *);"
-# The program's objects that each hold one of Metal's.
-METAL_HANDLES = ["MTLObject", "MTLTextureDescriptor", "NSError", "NSInvocation", "NSMethodSignature", "NSString"]
 
 # What a program is told, by operation and by the function that failed.
 METAL_ERRORS = {
@@ -125,10 +123,7 @@ def metal_changes() -> Changed:
     lines["raw_MTLCommandBuffer_commit"] = "gpu_test_take(recv_obj); " + lines["raw_MTLCommandBuffer_commit"]
     lines["raw_MTLCommandBuffer_status"] = "if (gpu_test_gave_up(recv_obj)) { return 5; }"
     lines["raw_MTLCommandBuffer_error"] = "if (gpu_test_gave_up(recv_obj)) { return gpu_test_is_silent() ? NULL : gpu_test_error(); }"
-    for handle in METAL_HANDLES:
-        lines[f"{handle}__start__"] = "gpu_test_live(1);"
-        lines[f"{handle}__destroy__"] = "gpu_test_live(-1);"
-    return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED)
+    return Changed("Library.GPU.RawMetal", lines, METAL_DECLARED, counts_objects=True)
 
 
 METAL_CC = [build.executable_on_path("cc") or "cc", "-D_DARWIN_C_SOURCE"]

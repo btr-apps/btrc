@@ -340,12 +340,8 @@ class D3D12SwapchainState {
 	}
 
 	private void releaseChain(D3D12Objects d3d, DXGIChain chain) {
-		try {
-			// The program closes its window next, so this waits until nothing uses it.
-			d3d.submits.waitForSerial(d3d.submits.mark());
-		} catch (IError lost) {
-			// A removed device has no work left that uses the buffers, and they still have to go.
-		}
+		// The program closes its window next, so this waits until nothing uses it.
+		d3d.submits.waitForEnd(presents = true);
 		chain.buffers.clear();
 		d3d.encoder.forget();
 		for v in chain.views {

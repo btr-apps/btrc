@@ -614,11 +614,8 @@ class VulkanSwapchainState {
 
 	/// The program destroys its surface next, so this waits until nothing uses a swapchain on it.
 	private void destroyChains() {
-		try {
-			self.submits.waitIdle();
-			vkDeviceWaitIdle(self.gpu.device);
-		} catch (IError lost) {
-			// A lost device has no work left that uses the images, and they have to go before the device.
+		if (!self.submits.waitForEnd()) {
+			return;
 		}
 		VkSwapchainImages? last = self.chain;
 		if (last != null) {

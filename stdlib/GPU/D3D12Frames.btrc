@@ -437,6 +437,23 @@ class D3D12SubmitQueue {
 		self.waitForSerial(self.nextSerial);
 	}
 
+	/// Blocks until the device has finished every submission, and every present as well if `presents` is set. A removed device
+	/// has no work left. A wait that fails for lack of memory says nothing about the work, so it's tried again for a second.
+	@noThrow void waitForEnd(bool presents) {
+		for (i32 attempt = 0; attempt < CLOSING_ATTEMPTS; attempt += 1) {
+			try {
+				if (ID3D12Fence_GetCompletedValue(self.fence) == D3D12_FENCE_REMOVED) {
+					return;
+				}
+				if (attempt > 0) {
+					Clock.sleepMillis(1);
+				}
+				self.waitForSerial(presents ? self.mark() : self.nextSerial);
+				return;
+			} catch (IError again) {}
+		}
+	}
+
 	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished and none of the `ranges`
 	/// over it is open.
 	void retire(i64 serial, D3D12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, OpenRanges? ranges = null) {

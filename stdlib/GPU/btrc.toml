@@ -225,7 +225,7 @@ VkPipelineCache = { ownership = "borrowed", nullable = true }
 VkSwapchainKHR = { ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
-vkDeviceWaitIdle.blocking = "gpuWait"
+vkDeviceWaitIdle = { blocking = "gpuWait", status = "none" }
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
 vkDestroySwapchainKHR.blocking = "gpuWait"
