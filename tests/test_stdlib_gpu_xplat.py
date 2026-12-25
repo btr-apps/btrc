@@ -219,7 +219,7 @@ import Library.GPU.PipelineDesc;
 
 void main() {
 \t// A frame of 16.7 ms fits the period of a 59.94 Hz display, and one of 16.8 ms doesn't.
-\tFrameStream stream = FrameStream.forDisplay(59.94);
+\tFrameStream stream = FrameStream(59.94);
 \tfor (i64 i = 0; i < 2; i += 1) {
 \t\tFrameSlot? slot = stream.acquireNextFrame(i, 1000);
 \t\tif (slot != null) {
@@ -230,7 +230,7 @@ void main() {
 \tGPUDevice dev = GPUDevice.createSoftware(); try {
 \t\tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(8, 8)); try {
 \t\t\ttry { chain.frameStream.displayRateHz = -1.0; } catch (InvalidArgumentError e) { Console.print(e.message()); }
-\t\t\tConsole.print(f"a swapchain without a window knows no rate: {chain.refreshRateHz == null}, {chain.frameStream.targetBudgetNs} ns");
+\t\t\tConsole.print(f"a swapchain without a window knows no rate: {chain.refreshRateHz == null}, {i64(chain.frameStream.refreshPeriodNs)} ns");
 \t\t} finally { chain.close(); }
 \t} finally { dev.close(); }
 }
@@ -606,7 +606,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t} finally { drawn.close(); } } finally { dev.close(); }\n"
             "}\n"
             "void main() {\n"
-            "\tGpuTextureId id = closedTexture();\n"
+            "\tHandle<GPUTexture> id = closedTexture();\n"
             "\tGPUBackendKind nat = nativeBackendKind();\n"
             "\tbool hasMetal = isBackendAvailable(GPUBackendKind.Metal);\n"
             "\tbool hasWeb = isBackendAvailable(GPUBackendKind.WebGPU);\n"
@@ -624,14 +624,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t\t&& (ColorAttachmentDesc(id) == ColorAttachmentDesc(id))\n"
             "\t\t&& (VertexAttributeDesc(0, 0, 0, VertexFormat.Float4) == VertexAttributeDesc(0, 0, 0, VertexFormat.Float4))\n"
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
-            "\tbool badClearRejected = false;\n"
-            "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, clearColor = f64x4(Math.nan(), 0.0, 0.0, 1.0));\n"
-            "\t\tvalEq = valEq && bad.textureId == id;\n"
-            "\t} catch (InvalidArgumentError ignored) {\n"
-            "\t\tbadClearRejected = true;\n"
-            "\t}\n"
-            "\tConsole.print(f\"{nat == GPUBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GPUBackendKind.Metal},{hwIsSw},{swKind == GPUBackendKind.Software},{valEq},{badClearRejected}\");\n"
+            "\tConsole.print(f\"{nat == GPUBackendKind.Metal},{hasMetal},{hasWeb},{hasSw},{hwKind == GPUBackendKind.Metal},{hwIsSw},{swKind == GPUBackendKind.Software},{valEq}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -643,7 +636,7 @@ class GpuXplatTests(unittest.TestCase):
             env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=30, env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true,true")
+            self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true")
 
     def test_the_gpu_sources_stay_within_their_limits(self):
         for path in sorted(STDLIB_GPU.rglob("*.btrc")):

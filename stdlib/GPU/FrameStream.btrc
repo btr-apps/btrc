@@ -94,18 +94,17 @@ public class FrameStream {
 	i64 lastDurNs = 0;
 	i32 numBuffers;
 	i32 cursor = 0;
-	f64? rateHz;
+	f64? rateHz = null;
 	i64 nextFrameIndex = 0;
 	i64 inFlight = 0;
 	i64 presented = 0;
 	i64 dropped = 0;
 	i64 missedDeadlines = 0;
 
-	/// Creates a ring of `bufferCount` slots (`2..8`) for a display with a whole number of refreshes a second.
-	/// `forDisplay` takes the exact rate. `historyFrames` is how many frame timings the stream keeps.
-	public FrameStream(i64 refreshRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED) {
-		f64 rate = f64(refreshRateHz);
-		requireRefreshRate(rate);
+	/// Creates a ring of `bufferCount` slots, 2 to 8, for a display that refreshes `displayRateHz` times a second, such as
+	/// 59.94 or 120, or null if that isn't known. `historyFrames` is how many frame timings the stream keeps. `gpuClock`
+	/// tells when the device finished a frame.
+	public FrameStream(f64? displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IFrameClock? gpuClock = null) {
 		if (bufferCount < 2 || bufferCount > 8) {
 			throw InvalidArgumentError("FrameStream bufferCount must be in 2..8");
 		}
@@ -119,26 +118,8 @@ public class FrameStream {
 		self.slots = ring;
 		self.history = RingWindow<FrameTiming>(historyFrames);
 		self.numBuffers = bufferCount;
-		self.rateHz = rate;
-		self.refreshPeriodNs = f64(NANOS_PER_SECOND) / rate;
-	}
-
-	/// Creates a ring for a display that refreshes `displayRateHz` times a second, such as 59.94 or 120, or null if that
-	/// isn't known. `gpuClock` tells when the device finished a frame.
-	public static FrameStream forDisplay(f64? displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IFrameClock? gpuClock = null) {
-		FrameStream made = FrameStream(1, bufferCount, historyFrames);
-		made.displayRateHz = displayRateHz;
-		made.gpuClock = gpuClock;
-		return made;
-	}
-
-	/// One refresh period in whole nanoseconds, rounded down, or 0 if `refreshRateHz` isn't positive.
-	@inline @realtime @range(min = 0) public static i64 frameBudgetNs(f64 refreshRateHz) {
-		if (!(refreshRateHz > 0.0)) {
-			return 0;
-		}
-		i64 ns = i64(f64(NANOS_PER_SECOND) / refreshRateHz);
-		return ns > 0 ? ns : 0;
+		self.displayRateHz = displayRateHz;
+		self.gpuClock = gpuClock;
 	}
 
 	/// Tells when the device finished a frame. A swapchain sets it; an app that keeps its own stream sets
@@ -165,25 +146,13 @@ public class FrameStream {
 	}
 
 	/// The display's refresh period in nanoseconds, or 0 while its rate isn't known.
-	@realtime public f64 refreshPeriodNs { get; private set; }
+	@realtime public f64 refreshPeriodNs { get; private set; } = 0.0;
 
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
 	@inline @realtime @range(min = 1) public i32 bufferCount { get {
 		i32 v = self.numBuffers;
 		return v >= 1 ? v : 1;
 	} }
-
-	/// `displayRateHz` as the nearest whole number, or 0 while it isn't known. Frames are timed by the exact rate.
-	@get @inline @realtime public i64 refreshRateHz() {
-		return i64((self.rateHz || 0.0) + 0.5);
-	}
-
-	@set public void refreshRateHz(i64 refreshRateHz) {
-		self.displayRateHz = f64(refreshRateHz);
-	}
-
-	/// `refreshPeriodNs` in whole nanoseconds, rounded down.
-	@inline @realtime public i64 targetBudgetNs { get => i64(self.refreshPeriodNs); }
 
 	/// Current count of slots recording or submitted without mutating queue state (`@inline @realtime`).
 	@inline @realtime @range(min = 0) public i64 inFlightCount { get {
@@ -418,6 +387,6 @@ public class FrameStream {
 		self.lastDurNs = duration;
 		self.lastFrameOverBudget = over;
 		slot.timingSerial = self.history.totalPushed;
-		self.history.push(FrameTiming(slot.frameIndex, slot.acquireNs, ts, null, duration, self.refreshPeriodNs > 0.0 ? self.targetBudgetNs : null, over));
+		self.history.push(FrameTiming(slot.frameIndex, slot.acquireNs, ts, null, duration, self.refreshPeriodNs > 0.0 ? i64(self.refreshPeriodNs) : null, over));
 	}
 }
