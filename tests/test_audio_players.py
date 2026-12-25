@@ -144,6 +144,8 @@ void main() {
 
     def test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there(self):
         lines = _run("""
+import Library.Core.Concurrency.{AtomicSlot, Task};
+
 f32 play(@exclusive SignalGraphPlayer player, MemoryRange<f32> left) {
 	player.processBlock(left, MemoryRange.allocate<f32>(64), 64);
 	return left[0];
@@ -167,7 +169,14 @@ void main() {
 	AudioBusMixerPlayer buses = mixer.takePlayer();
 	try { mixer.takePlayer(); } catch (StateError e) { Console.print("a mixer too"); }
 	stages.reset();
-	buses.clearBusInputs();
+	AtomicSlot<AudioBusMixerPlayer> slot = AtomicSlot<AudioBusMixerPlayer>();
+	slot.tryPut(buses);
+	spawn(() => {
+		AudioBusMixerPlayer? player = slot.tryTake();
+		if (player == null) { throw StateError("missing player"); }
+		player.clearBusInputs();
+	}).join();
+	mixer.takePlayer().clearBusInputs();
 }
 """)
         self.assertEqual(lines, ["one thread at a time plays this, and it has the reader already", "true", "a chain too",

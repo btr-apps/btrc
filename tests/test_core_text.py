@@ -323,7 +323,9 @@ i32 main(Vector<string> args) {
 	string open = "[" + "[:".repeat(1000000);
 	for pattern in [open, open + "a]"] {
 		try {
-			Console.print(Regex.compile(pattern).find("x[")!.start);
+			var match = Regex.compile(pattern).find("x[");
+			if (match == null) { return 1; }
+			Console.print(match.start);
 		} catch (FormatError error) {
 			Console.print(error.message().startsWith("this '[' is never closed"));
 		}
