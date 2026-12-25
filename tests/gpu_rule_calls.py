@@ -326,12 +326,13 @@ i32 drawFrames(GpuDevice dev, IGpuSwapchain chain, i32 count, i32 failing) {
 	i32 begun = 0;
 	for (i32 n = 0; n < 1000 && shown < count; n += 1) {
 		try {
-			i64? ticket = dev.queue.drawFrame(chain, (SwapchainFrame frame) => {
+			i64? ticket = dev.queue.drawFrame(chain, (GpuCommandEncoder enc, SwapchainFrame frame) => {
 				begun += 1;
+				enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 				if (begun <= failing) {
 					throw StateError("the drawing failed");
 				}
-				return clearFrame(dev, frame);
+				enc.endRenderPass();
 			});
 			if (ticket == null) {
 				dev.queue.waitIdle();
@@ -386,8 +387,8 @@ void framesAfterReading(GpuDevice dev, IGpuSwapchain chain) {
 }
 
 void wrongFrames(GpuDevice dev, GpuDevice other) {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
-	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N, 60.0)); try {
+	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(N, N)); try {
+	IGpuSwapchain foreign = other.createSwapchain(SwapchainDesc(N, N)); try {
 		framesBeside(dev, chain, other, foreign);
 		dev.queue.waitIdle();
 		framesAfterReading(dev, chain);

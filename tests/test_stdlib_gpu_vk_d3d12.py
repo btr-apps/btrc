@@ -71,7 +71,7 @@ void main() {
 \t\t);
 \t\trp = dev.createRenderPipeline(rpd);
 \t\tcp = dev.createComputePipeline(cs, "vk-cs");
-\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120));
+\t\tsc = dev.createSwapchain(SwapchainDesc(64, 64));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaa.id, resolveTargetId = color.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -162,7 +162,7 @@ void main() {
 \t\t);
 \t\trp = d3d.createRenderPipeline(rpd);
 \t\tcp = d3d.createComputePipeline(cs, "d3d-cs");
-\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120));
+\t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
 \t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt0.id), ColorAttachmentDesc(rt1.id)], DepthStencilAttachmentDesc(depth.id)));
@@ -485,7 +485,8 @@ void runQueue(GpuDevice dev, ShaderModule spin) {
 void runFrames(GpuDevice dev, ShaderModule spin) {
 \tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
 \tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 59.94)); try {
+\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
+\t\tchain.frameStream.displayRateHz = 59.94;
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
 \t\tfor (i32 i = 0; i < 3; i += 1) {
 \t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.poll());
