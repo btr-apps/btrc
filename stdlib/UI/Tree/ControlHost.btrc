@@ -2,7 +2,7 @@
 //! the bindings that show states in its nodes,
 //! focus traversal, pointer capture, slider gestures, and full `UIInspectNode` snapshots.
 
-import Library.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
@@ -15,6 +15,7 @@ import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeColors;
 import Library.UI.Tree.NodeHandlers;
+import Library.UI.Tree.NodeMenu;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.SizeHandlers;
 import Library.UI.Tree.ViewTree;
@@ -39,6 +40,13 @@ public interface IUIBackend {
 
 	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
 	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
+
+	/// Gives `handle`'s peer a menu, which the system opens for a right click there, or takes it away if `shown` is null.
+	/// `shown` gives the commands each time, right before the menu opens. Without any, or after an error, no menu opens.
+	///
+	/// The backend keeps `shown` as long as the node has the menu, and the host keeps the backend. So `shown` holds the host
+	/// with `@weak(host)`, or neither ever ends.
+	void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands);
 
 	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
 	void beginBatchArrange();
@@ -444,6 +452,32 @@ public class ControlHost {
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(Handle<View> handle, @ui Function<void(Handle<View>, f64, f64)> handler) {
 		self.handlersFor(handle).scroll = handler;
+	}
+
+	/// Calls `select` before a menu opens on `handle` or in it. `select` selects the item that `handle` shows, so that the
+	/// commands of the menu act on it, and returns whether that has changed the selection.
+	public void onMenuOpened(Handle<View> handle, @ui Function<bool()> select) {
+		self.handlersFor(handle).selectItem = select;
+	}
+
+	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. `shown` gives the
+	/// commands each time, right before the menu opens. A `shown` that needs this host holds it with `@weak(host)`. While there
+	/// are no `commands`, this does nothing.
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown) {
+		self.requireValidHandle(handle);
+		Commands? commands = self.commands;
+		if (commands == null) {
+			return;
+		}
+		if (shown == null) {
+			self.backend.setMenu(handle, null, commands);
+			return;
+		}
+		@ui Function<Vector<Command>()> asked = shown;
+		self.backend.setMenu(handle, () => {
+			ControlHost? host = @weak(self);
+			return host != null ? NodeMenu.commandsAt(host, handle, asked) : Vector<Command>();
+		}, commands);
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).

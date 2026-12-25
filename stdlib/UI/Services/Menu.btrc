@@ -106,11 +106,11 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
-/// A menu in a menu, which closes it when it no longer shows it.
-struct Submenu {
+/// A menu that something else shows, such as another menu or a view. Whoever keeps it closes it.
+struct KeptMenu {
 	const Menu menu;
 
-	@noThrow Submenu(@closes Menu menu) {
+	@noThrow KeptMenu(@closes Menu menu) {
 		self.menu = menu;
 	}
 }
@@ -120,17 +120,24 @@ public class Menu {
 	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
 	PlatformMenuPeer peer;
 	private const Commands commands;
-	private Vector<Submenu> submenus = [];
+	private const @ui Function<Vector<Command>()>? refresh;
+	private Vector<KeptMenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
 	public bool isClosed { get; private set; } = false;
 
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
-	public Menu(string title, Vector<Command> shown, Commands commands) {
+	///
+	/// `refresh` gives the commands anew each time, right before the menu opens. A menu without any doesn't open.
+	public Menu(string title, Vector<Command> shown, Commands commands, @ui Function<Vector<Command>()>? refresh = null) {
 		self.commands = commands;
+		self.refresh = refresh;
 		self.peer = PlatformMenuPeer(title, (name) => {
 			commands.press(name);
 		}, (name) => (commands.isEnabled(name), commands.isOn(name) == true));
+		if (refresh != null) {
+			self.peer.onUpdate = () => { @weak(self)?.update(); };
+		}
 		self.setCommands(shown);
 	}
 
@@ -155,12 +162,28 @@ public class Menu {
 		self.setRows(rowsOf(shown));
 	}
 
+	/// Gets the commands from `refresh`. When that fails, the menu shows none, since the old ones can be about something else.
+	private void update() {
+		@ui Function<Vector<Command>()>? refresh = self.refresh;
+		if (refresh == null || self.isClosed) {
+			return;
+		}
+		Vector<Command> shown = [];
+		try {
+			shown = refresh();
+		} finally {
+			if (!self.isClosed) {
+				self.setCommands(shown);
+			}
+		}
+	}
+
 	void setRows(Vector<MenuRow> rows) {
 		self.ensureOpen();
 		self.changes += 1;
 		i64 change = self.changes;
 		var made = self.peer.newItems();
-		Vector<Submenu> subs = [];
+		Vector<KeptMenu> subs = [];
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
@@ -170,7 +193,7 @@ public class Menu {
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
 				PlatformMenuPeer subPeer = sub.peer;
-				Submenu kept = Submenu(sub);
+				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
 				kept.menu.setRows(row.rows);
 				made.addItem("", row.title, "", subPeer);
@@ -180,7 +203,7 @@ public class Menu {
 		if (self.isClosed || self.changes != change) {
 			return;
 		}
-		Vector<Submenu> oldSubs = self.submenus;
+		Vector<KeptMenu> oldSubs = self.submenus;
 		self.submenus = subs;
 		self.peer.show(made);
 		for old in oldSubs {
@@ -188,10 +211,11 @@ public class Menu {
 		}
 	}
 
-	/// Clicks the row of the command called `name`, here or in a menu in this one. False if there is none, or if the command
-	/// can't run now.
+	/// Opens the menu as far as the program can see, and clicks the row of the command called `name`, here or in a menu in this
+	/// one. False if there is none, or if the command can't run now.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
+		self.update();
 		return self.commands.isEnabled(name) && self.click(name);
 	}
 
@@ -199,8 +223,8 @@ public class Menu {
 		if (self.peer.triggerNativeItem(name)) {
 			return true;
 		}
-		for submenu in self.submenus {
-			if (submenu.menu.click(name)) {
+		for kept in self.submenus {
+			if (kept.menu.click(name)) {
 				return true;
 			}
 		}
@@ -212,8 +236,8 @@ public class Menu {
 			return;
 		}
 		self.isClosed = true;
-		for submenu in self.submenus {
-			submenu.menu.close();
+		for kept in self.submenus {
+			kept.menu.close();
 		}
 		self.peer.close();
 	}

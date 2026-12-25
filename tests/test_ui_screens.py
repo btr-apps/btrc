@@ -220,11 +220,11 @@ void main() {
 		shown.value = linear;
 		session.sync();
 		showPicture(session, photo);
-		while (session.tree.imageOf(photo.handle)?.width == 8) {
+		while (session.tree.imageOf(photo.handle).width == 8) {
 			MainThread.waitForValues(1000000000);
 		}
 		showPicture(session, photo);
-		Console.print(f"{session.tree.imageOf(photo.handle)?.format == PixelFormat.RGBA8} {session.tree.imageOf(photo.handle)?.colorAt(3, 3)}");
+		Console.print(f"{session.tree.imageOf(photo.handle).format == PixelFormat.RGBA8} {session.tree.imageOf(photo.handle)?.colorAt(3, 3)}");
 		shapes("at first", session.tree.drawingOf(over.handle));
 		line.value = 1.0;
 		session.dispatchEvent(UISyntheticEvent.Resize(200.0, 100.0));

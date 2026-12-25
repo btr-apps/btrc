@@ -357,10 +357,9 @@ class PNGDecoder {
 		if (self.isCut) {
 			self.known.noteAround("PNG: the file ends without an end chunk (IEND)");
 		}
-		self.known.finish(image);
 		ColorProfile? colors = self.color.colors();
-		image.oriented(ExifReader.orientationOf(self.exifPayload));
-		return colors == null ? image : image.tagged(colors);
+		Image whole = self.known.finish(image).oriented(ExifReader.orientationOf(self.exifPayload));
+		return colors == null ? whole : whole.tagged(colors);
 	}
 
 	private i64 passCount { get => self.isInterlaced ? 7 : 1; }

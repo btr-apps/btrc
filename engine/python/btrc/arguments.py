@@ -7,6 +7,7 @@ from .loader import split
 from .parser import LEAF, MANY, NODE
 from .reader import Parameter, qualifiers
 from .symbol_table import CheckError, Expansion, Word
+from .type_names import unknown
 from .type_text import plural
 
 
@@ -110,3 +111,11 @@ def place_of(checker, core: Core, parameter: Parameter) -> Word:
     text = {"line": f"\x00N{origin(core.word)}\x00", "module": checker.table.module}.get(
         str(parameter.annotation("place").values[0]), checker.table.own["name"])
     return Word(text, core.word.token, core.word.expansion)
+
+
+def ambiguous(given: list, where: Word, label: str) -> CheckError:
+    """The error where more than one declaration fits some expressions. One of them may have no type yet, so that every
+    declaration fits it."""
+    return next((unknown(each) for value in given for each in (value if isinstance(value, list) else [value])
+                 if isinstance(each, Core) and each.pending is not None and each.category is None),
+                CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches"))
