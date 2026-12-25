@@ -48,26 +48,22 @@ def prepare(language: Language) -> None:
             raise LanguageError(f"{where}: in its body, {error}") from None
         body_kind = language.lowers.get(feature.kind, feature.kind)
         parser = Parser(tokens, language.grammar, parameters)
-        if body_kind in language.structural:
-            trees = []
-            try:
+        try:
+            if body_kind in language.structural:
+                feature.trees = []
                 while tokens.kinds[parser.position] != END:
-                    trees.append(parser.node(body_kind))
-            except ParseError:
-                raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
-            if not trees:
-                raise LanguageError(f"{where}: its body can't be empty")
-            feature.trees = trees
-            feature.literal_fields = frozenset(declared_fields(language, trees))
-        else:
-            try:
+                    feature.trees.append(parser.node(body_kind))
+                if not feature.trees:
+                    raise LanguageError(f"{where}: its body can't be empty")
+                feature.literal_fields = frozenset(declared_fields(language, feature.trees))
+            else:
                 feature.tree = parser.node(body_kind)
-                if parser.tokens.kinds[parser.position] != END:
+                if tokens.kinds[parser.position] != END:
                     parser.fail("the end of the body")
-            except ParseError:
-                if not (body_kind == VALUE and language.temporary and language.sequence and language.statement_kind):
-                    raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
-                feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
+        except ParseError:
+            if not (body_kind == VALUE and language.temporary and language.sequence and language.statement_kind):
+                raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
+            feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
         check_uses(language, feature, where)
     for feature in shorthands:
         feature.loops = loops(language, feature, set())
