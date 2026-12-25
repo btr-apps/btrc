@@ -676,8 +676,8 @@ void show(string hex) {
 
 void main() {
 """ + calls + "}\n")
-        self.assertEqual(lines, ["i24 1 3 0 -1 -1", "i32 1 3 0 -1 -1", "u8 1 3 0 -1 -1", "f32 1 3 0 -1 -1", "f64 1 3 0 -1 -1",
-                                 "i16 3 1 0 -1 -1", "WAV format 2 is not PCM or floating point"])
+        self.assertEqual(lines, ["SampleFormat.I24 1 3 0 -1 -1", "SampleFormat.I32 1 3 0 -1 -1", "SampleFormat.U8 1 3 0 -1 -1", "SampleFormat.F32 1 3 0 -1 -1", "SampleFormat.F64 1 3 0 -1 -1",
+                                 "SampleFormat.I16 3 1 0 -1 -1", "WAV format 2 is not PCM or floating point"])
 
 
 DEVICE_IMPORTS = """import Library.Audio.Devices.AudioBlock;

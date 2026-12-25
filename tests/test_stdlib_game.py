@@ -370,7 +370,7 @@ void main() {
 
 	Camera3D camera = Camera3D(60.0, 1.5);
 	camera.applyPreset(CameraPreset.PerspectiveWide);
-	f32 wide = camera.fovDegrees;
+	i64 wide = i64(Math.round(f64(camera.fovYRadians) * 180.0 / Math.pi()));
 	camera.applyPreset(CameraPreset.OrthographicIsometric);
 	Console.print(f"{wide} {camera.isOrthographic} {camera.orthoSize} {camera.aspect}");
 
