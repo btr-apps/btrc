@@ -10,26 +10,12 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
-from test_gpu_math import GpuCase
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
         "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
-
-class VertexInputs(GpuCase):
-    @unittest.expectedFailure  # E0900: the CPU shader lacks declarations for the two buffer element types
-    def test_a_vertex_call_can_read_large_vertex_and_instance_inputs(self):
-        source = """public struct Point { public f32x4 place; public f32 size; }
-public struct Sprite { public f32x4 move; public f32 scale; }
-@gpu(vertex) public f32x4 moved(@vertexInput Point point, @vertexInput(instance) Sprite sprite) {
-	return point.place * (point.size * sprite.scale) + sprite.move;
-}
-void main() {}
-"""
-        self.built(self.package("Shaders", {"Main.btrc": source}))
-
 
 class KnownBugs(Case):
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
