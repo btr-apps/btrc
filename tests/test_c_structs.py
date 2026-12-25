@@ -129,7 +129,7 @@ struct Node { int32_t number; };
 static struct Node only = { 5 };
 struct base { uint16_t family; char room[14]; };
 struct address { int16_t family; uint16_t port; union { uint8_t hidden[4]; uint32_t whole; } where; uint16_t name[3]; };
-struct holder { void *owner; void *made; int32_t __used, memory, each, raw; };
+struct holder { void *owner; void *made; int32_t _used, memory, each, raw; };
 static inline Node *node_open(void) { return &only; }
 static inline int32_t address_read(const struct base *at) {
 	const struct address *a = (const struct address *)at;
