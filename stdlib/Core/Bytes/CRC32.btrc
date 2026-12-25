@@ -96,10 +96,16 @@ public struct CRC32 {
 		u64 low = u64(sum.x) | (u64(sum.y) << 32);
 		u64 high = u64(sum.z) | (u64(sum.w) << 32);
 		Address<u8> rest = Memory.offset(start, at);
-		if (!castagnoli) { return CRC32.afterIEEE(CRC32.sixteen(low, high), rest, length - at); }
+		if (!castagnoli) {
+			return CRC32.afterIEEE(CRC32.sixteen(low, high), rest, length - at);
+		}
 		u32 last = 0;
-		for (u64 bit = 0; bit < 64; bit += 8) { last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(low >> bit & 0xFF)) & 0xFF]; }
-		for (u64 bit = 0; bit < 64; bit += 8) { last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(high >> bit & 0xFF)) & 0xFF]; }
+		for (u64 bit = 0; bit < 64; bit += 8) {
+			last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(low >> bit & 0xFF)) & 0xFF];
+		}
+		for (u64 bit = 0; bit < 64; bit += 8) {
+			last = (last >> 8) ^ CASTAGNOLI[(last ^ u32(high >> bit & 0xFF)) & 0xFF];
+		}
 		return CRC32.afterCastagnoli(last, rest, length - at);
 	}
 

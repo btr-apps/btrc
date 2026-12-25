@@ -18,7 +18,7 @@ const CodeRange[24] INSERT_LENGTHS = [
 	CodeRange(5, 0), CodeRange(6, 1), CodeRange(8, 1), CodeRange(10, 2), CodeRange(14, 2),
 	CodeRange(18, 3), CodeRange(26, 3), CodeRange(34, 4), CodeRange(50, 4), CodeRange(66, 5),
 	CodeRange(98, 5), CodeRange(130, 6), CodeRange(194, 7), CodeRange(322, 8), CodeRange(578, 9),
-	CodeRange(1090, 10), CodeRange(2114, 12), CodeRange(6210, 14), CodeRange(22594, 24)
+	CodeRange(1090, 10), CodeRange(2114, 12), CodeRange(6210, 14), CodeRange(22594, 24),
 ];
 
 /// How many bytes each copy code copies (RFC 7932, section 5).
@@ -27,7 +27,7 @@ const CodeRange[24] COPY_LENGTHS = [
 	CodeRange(7, 0), CodeRange(8, 0), CodeRange(9, 0), CodeRange(10, 1), CodeRange(12, 1),
 	CodeRange(14, 2), CodeRange(18, 2), CodeRange(22, 3), CodeRange(30, 3), CodeRange(38, 4),
 	CodeRange(54, 4), CodeRange(70, 5), CodeRange(102, 5), CodeRange(134, 6), CodeRange(198, 7),
-	CodeRange(326, 8), CodeRange(582, 9), CodeRange(1094, 10), CodeRange(2118, 24)
+	CodeRange(326, 8), CodeRange(582, 9), CodeRange(1094, 10), CodeRange(2118, 24),
 ];
 
 /// The first insert code and the first copy code of 64 commands.
@@ -40,7 +40,7 @@ struct CommandCodes {
 const CommandCodes[11] COMMANDS = [
 	CommandCodes(0, 0), CommandCodes(0, 8), CommandCodes(0, 0), CommandCodes(0, 8),
 	CommandCodes(8, 0), CommandCodes(8, 8), CommandCodes(0, 16), CommandCodes(16, 0),
-	CommandCodes(8, 16), CommandCodes(16, 8), CommandCodes(16, 16)
+	CommandCodes(8, 16), CommandCodes(16, 8), CommandCodes(16, 16),
 ];
 
 /// The order in which a prefix code gives the lengths of its code-length codes (RFC 7932, section 3.5).
