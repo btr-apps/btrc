@@ -220,7 +220,7 @@ void main() {
 	HIDDeviceInfo info = HIDDeviceInfo("/dev/hidraw0", 0x054C, 0x0CE6, 0x01, 0x05, "Sony", "DualSense");
 	Console.print(info.usagePageKind == HIDUsagePage.GenericDesktop && info.vendorId == 0x054C);
 	VirtualHIDTransport tr = VirtualHIDTransport(mouseDesc);
-	HIDDevice dev = HIDDevice.open(info, tr);
+	HIDDevice dev = HIDDevice(info, tr);
 	try {
 		Console.print(!dev.isClosed);
 		tr.injectInputReport(Hex.decode("0105FB"));
@@ -254,7 +254,7 @@ void main() {
 
 	// Throwing path still closes cleanly via try/finally
 	bool caughtEmptyWrite = false;
-	HIDDevice dev2 = HIDDevice.open(info, VirtualHIDTransport(mouseDesc));
+	HIDDevice dev2 = HIDDevice(info, VirtualHIDTransport(mouseDesc));
 	try {
 		try {
 			dev2.writeReport(MemoryRange.allocate<u8>(0));
@@ -304,7 +304,7 @@ void main() {
 	// USBDevice over VirtualUSBTransport: configurationCount/copyConfigurations, null on empty IN, babble error
 	Vector<USBConfigurationInfo> cfgs = [tree];
 	VirtualUSBTransport usbTr = VirtualUSBTransport();
-	USBDevice udev = USBDevice.open(devInfo, cfgs, usbTr);
+	USBDevice udev = USBDevice(devInfo, cfgs, usbTr);
 	try {
 		Console.print(!udev.isClosed && udev.configuration == 1 && udev.configurationCount == 1 && udev.copyConfigurations().length == 1);
 		bool badCfg = false;
@@ -388,7 +388,7 @@ void main() {
 	notifyCh.notifying = true;
 	bool notifyPropOk = notifyRej && !ch.notifying && notifyCh.notifying;
 	bleTr.registerCharacteristic(ch);
-	BLEDevice bdev = BLEDevice.connect(mac1, "BtrPad", bleTr, -48);
+	BLEDevice bdev = BLEDevice(mac1, "BtrPad", bleTr, -48);
 	try {
 		Console.print(notifyPropOk && bdev.isConnected && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
 		bdev.writeCharacteristic(battUUID, Hex.decode("50"));
@@ -404,7 +404,7 @@ void main() {
 
 	// Throwing-path cleanup on USBDevice and BLEDevice
 	bool caughtUSBThrow = false;
-	USBDevice udev2 = USBDevice.open(devInfo, cfgs, VirtualUSBTransport());
+	USBDevice udev2 = USBDevice(devInfo, cfgs, VirtualUSBTransport());
 	try {
 		try {
 			udev2.setConfiguration(77);
@@ -415,7 +415,7 @@ void main() {
 		caughtUSBThrow = true;
 	}
 	bool caughtBLEThrow = false;
-	BLEDevice bdev2 = BLEDevice.connect(mac1, "BtrPad", VirtualBLETransport(), -50);
+	BLEDevice bdev2 = BLEDevice(mac1, "BtrPad", VirtualBLETransport(), -50);
 	try {
 		try {
 			bdev2.readCharacteristic(BluetoothUUID.fromShort16(0x2A99));
@@ -435,20 +435,20 @@ void main() {
             (
                 "HIDDevice",
                 'import Library.Hardware.HID;\nimport Library.Hardware.Virtual.VirtualHIDTransport;\nvoid main() {\n'
-                '\tHIDDevice d = HIDDevice.open(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));\n'
+                '\tHIDDevice d = HIDDevice(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\tConsole.print(d.isClosed);\n}\n',
             ),
             (
                 "USBDevice",
                 'import Library.Hardware.USB;\nimport Library.Hardware.Virtual.VirtualUSBTransport;\nvoid main() {\n'
                 '\tUSBDeviceInfo info = USBDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
-                '\tUSBDevice u = USBDevice.open(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());\n'
+                '\tUSBDevice u = USBDevice(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());\n'
                 '\tConsole.print(u.isClosed);\n}\n',
             ),
             (
                 "BLEDevice",
                 'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBLETransport;\nvoid main() {\n'
-                '\tBLEDevice b = BLEDevice.connect(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());\n'
+                '\tBLEDevice b = BLEDevice(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());\n'
                 '\tConsole.print(b.isClosed);\n}\n',
             ),
         ]
@@ -461,20 +461,20 @@ void main() {
             (
                 "HIDDevice",
                 'import Library.Hardware.HID;\nimport Library.Hardware.Virtual.VirtualHIDTransport;\nvoid main() {\n'
-                '\tHIDDevice d = HIDDevice.open(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));\n'
+                '\tHIDDevice d = HIDDevice(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));\n'
                 '\td.close();\n\td.close();\n}\n',
             ),
             (
                 "USBDevice",
                 'import Library.Hardware.USB;\nimport Library.Hardware.Virtual.VirtualUSBTransport;\nvoid main() {\n'
                 '\tUSBDeviceInfo info = USBDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);\n'
-                '\tUSBDevice u = USBDevice.open(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());\n'
+                '\tUSBDevice u = USBDevice(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());\n'
                 '\tu.close();\n\tu.close();\n}\n',
             ),
             (
                 "BLEDevice",
                 'import Library.Hardware.Bluetooth;\nimport Library.Hardware.Virtual.VirtualBLETransport;\nvoid main() {\n'
-                '\tBLEDevice b = BLEDevice.connect(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());\n'
+                '\tBLEDevice b = BLEDevice(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());\n'
                 '\tb.close();\n\tb.close();\n}\n',
             ),
         ]
