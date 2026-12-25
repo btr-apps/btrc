@@ -12,10 +12,6 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.RawD3d12;
 
-D3D12_BOX d3d12Box(i32 x, i32 y, i32 z, i32 width, i32 height) {
-	return D3D12_BOX(u32(x), u32(y), u32(z), u32(x + width), u32(y + height), u32(z + 1));
-}
-
 /// Records copies into the command list being built, reusing one set of records.
 class D3d12CopyEncoder {
 	ID3D12Device device;
@@ -26,6 +22,7 @@ class D3d12CopyEncoder {
 	D3D12_TEXTURE_COPY_LOCATION texelsInBuffer;
 	D3D12_TEXTURE_COPY_LOCATION srcTexture;
 	D3D12_TEXTURE_COPY_LOCATION dstTexture;
+	const MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
 
 	D3d12CopyEncoder(ID3D12Device device, D3d12SubmitQueue submits) {
 		self.device = device;
@@ -82,6 +79,12 @@ class D3d12CopyEncoder {
 		self.sync.flush(cl);
 	}
 
+	/// The part of a slice that is copied, in the one box that the encoder has.
+	private MemoryRange<D3D12_BOX> boxOf(i32 x, i32 y, i32 z, i32 width, i32 height) {
+		self.box[0] = D3D12_BOX(u32(x), u32(y), u32(z), u32(x + width), u32(y + height), u32(z + 1));
+		return self.box;
+	}
+
 	/// Prepares a buffer and a mip level and slice for a copy between them.
 	private void prepareRows(ID3D12GraphicsCommandList cl, bool toTexture, D3d12BufferEntry buf, D3d12TextureEntry tex, TextureRegion at) {
 		buf.prepare(self.sync, cl, toTexture ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST);
@@ -114,9 +117,9 @@ class D3d12CopyEncoder {
 			i64 pitch = aligned ? rows.rowPitch : d3d12AlignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT);
 			inBuffer.PlacedFootprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT(u64(placed), D3D12_SUBRESOURCE_FOOTPRINT(format, u32(skipped + at.width), u32(rowsAtOnce), 1, u32(pitch)));
 			if (toTexture) {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : d3d12Box(skipped, 0, 0, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxOf(skipped, 0, 0, at.width, rowsAtOnce));
 			} else {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : d3d12Box(at.x, at.y + y, z, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : self.boxOf(at.x, at.y + y, z, at.width, rowsAtOnce));
 			}
 		}
 	}
@@ -182,7 +185,7 @@ class D3d12CopyEncoder {
 		self.sync.flush(cl);
 		self.srcTexture.pResource = src.live();
 		self.dstTexture.pResource = dst.live();
-		D3D12_BOX? box = isDepth(src.format) || src.sampleCount > 1 ? null : d3d12Box(from.x, from.y, src.depthOf(from.layer), from.width, from.height);
+		MemoryRange<D3D12_BOX>? box = isDepth(src.format) || src.sampleCount > 1 ? null : self.boxOf(from.x, from.y, src.depthOf(from.layer), from.width, from.height);
 		for (i64 plane = 0; plane < src.planes; plane += 1) {
 			self.srcTexture.SubresourceIndex = u32(src.subresource(from.mipLevel, from.layer) + plane * src.planeStride);
 			self.dstTexture.SubresourceIndex = u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride);

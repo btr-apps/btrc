@@ -352,7 +352,6 @@ ID3D12Device_CreateCommandList = { parameters = { arg2 = "as:u32", arg4 = "null"
 ID3D12Device_CreateDescriptorHeap = { parameters = { arg3 = "out_handle:ID3D12DescriptorHeap" } }
 ID3D12Device_GetDescriptorHandleIncrementSize = { parameters = { arg1 = "as:u32" } }
 ID3D12Device_CreateRootSignature = { parameters = { arg2 = "view:ForeignReadView", arg5 = "out_handle:ID3D12RootSignature" } }
-ID3D12Device_CreateConstantBufferView = { parameters = { arg1 = "nullable" } }
 ID3D12Device_CreateShaderResourceView = { parameters = { arg1 = "nullable" } }
 ID3D12Device_CreateUnorderedAccessView = { parameters = { arg1 = "nullable", arg2 = "null", arg3 = "nullable" } }
 ID3D12Device_CreateRenderTargetView = { parameters = { arg2 = "nullable" } }
@@ -364,7 +363,7 @@ ID3D12Device_CreatePlacedResource = { parameters = { arg4 = "as:u32", arg5 = "nu
 ID3D12Device_CreateFence = { parameters = { arg2 = "as:u32", arg4 = "out_handle:ID3D12Fence" } }
 ID3D12CommandQueue_GetTimestampFrequency = { parameters = { arg1 = "out" } }
 ID3D12GraphicsCommandList_Reset = { parameters = { arg2 = "null" } }
-ID3D12GraphicsCommandList_CopyTextureRegion = { parameters = { arg6 = "nullable" } }
+ID3D12GraphicsCommandList_CopyTextureRegion = { parameters = { arg6 = "nullable_raw_buffer" } }
 ID3D12GraphicsCommandList_ResolveSubresource = { parameters = { arg5 = "as:u32" } }
 ID3D12GraphicsCommandList_IASetPrimitiveTopology = { parameters = { arg1 = "as:u32" } }
 ID3D12GraphicsCommandList_OMSetBlendFactor = { parameters = { arg1 = "in_array" } }
