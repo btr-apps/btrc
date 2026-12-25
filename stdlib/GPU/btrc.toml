@@ -206,12 +206,13 @@ pCode = "bytes:codeSize"
 "vkCmdPipelineBarrier.pBufferMemoryBarriers" = "null"
 
 [native.bindings.resources]
-VkInstance = { ownership = "borrowed" }
+# VkLeftMemory releases the closed device, its blocks and its instance on the last mapped range’s thread.
+VkInstance = { ownership = "borrowed", send = true }
 VkPhysicalDevice = { ownership = "borrowed" }
-VkDevice = { ownership = "borrowed" }
+VkDevice = { ownership = "borrowed", send = true }
 VkQueue = { ownership = "borrowed" }
 VkCommandBuffer = { ownership = "borrowed" }
-VkDeviceMemory = { ownership = "borrowed" }
+VkDeviceMemory = { ownership = "borrowed", send = true }
 VkBuffer = { ownership = "borrowed" }
 VkImage = { ownership = "borrowed" }
 VkImageView = { ownership = "borrowed" }
