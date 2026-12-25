@@ -163,7 +163,7 @@ void main() {
 	failing(() => { Expect.equal(Take("intro"), Take("intro", 8)); });
 	failing(() => { Expect.notEqual("kick", "kick"); });
 	failing(() => { Expect.lessThan(i64(7), 5); });
-	failing(() => { Expect.lessOrEqual(2.5, 1.5); });
+	failing(() => { Expect.lessOrEqual(f64(2.5), 1.5); });
 	failing(() => { Expect.greaterThan(i64(4), 4); });
 	failing(() => { Expect.greaterOrEqual(i64(3), 4); });
 	failing(() => { Expect.containsItem(takes, 3); });

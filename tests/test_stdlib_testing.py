@@ -137,7 +137,7 @@ void main() {
 	Expect.isFalse(i64(1) > 2);
 	Expect.equal(i64(42), 42);
 	Expect.equal("btrc", "btrc");
-	Expect.equal(2.5, 2.5);
+	Expect.equal(f64(2.5), 2.5);
 	Expect.notEqual(i64(1), 2);
 	Expect.near(3.14159, 3.1416, 1e-3);
 	Expect.lessThan(i64(3), 5);
