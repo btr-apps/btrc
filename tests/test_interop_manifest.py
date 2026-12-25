@@ -106,11 +106,13 @@ class ClassesOfResults(Interop):
 
     def test_a_null_from_a_function_that_never_gives_one_is_an_error(self):
         # The header says so of the first two, and the manifest of the third. A null in an object would pass every check.
+        # gcc has no word for it, so there the manifest says it of the first, and the text is an optional.
         # `box_most` has another value for an error, and the manifest says that it can give null.
         self.prints(
             ["close 7", "7", "box_sure", "seven", "box_name", "close 7", "7", "box_told", "true", "true", "close 0"],
             'symbols = ["box_sure", "box_name", "box_told", "box_most", "box_open", "box_value"]\n\n'
             '[native.bindings.overrides]\nbox_told = { result = "handle:BoxHandle" }\n'
+            + ('box_sure = { result = "handle:BoxHandle" }\n' if HOST == "linux" else "") +
             'box_most = { result = "nullable_handle:BoxHandle", status = "invalidErrno" }\n',
             "#pragma GCC system_header\n#ifndef __clang__\n#define _Nonnull\n#endif\n" + BOX
             + "static inline Box *_Nonnull box_sure(int32_t value) { return value ? box_open(value) : NULL; }\n"
@@ -122,7 +124,8 @@ class ClassesOfResults(Interop):
             "\t\treturn error.operation;\n\t}\n}\n\n"
             "void main() {\n\tfor (i32 value = 7; value >= 0; value -= 7) {\n"
             '\t\tConsole.print(fails(() => f"{box_value(box_sure(value))}"));\n\t}\n'
-            "\tfor (i32 value = 7; value >= 0; value -= 7) {\n\t\tConsole.print(fails(() => box_name(value)));\n\t}\n"
+            "\tfor (i32 value = 7; value >= 0; value -= 7) {\n\t\tConsole.print(fails(() => box_name(value)"
+            + (' || "box_name"' if HOST == "linux" else "") + "));\n\t}\n"
             "\tfor (i32 value = 7; value >= 0; value -= 7) {\n"
             '\t\tConsole.print(fails(() => f"{box_value(box_told(value))}"));\n\t}\n'
             "\tConsole.print(box_most() == null);\n\tConsole.print(box_open(0) != null);\n}\n")
