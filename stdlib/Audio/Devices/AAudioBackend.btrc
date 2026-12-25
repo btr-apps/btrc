@@ -121,7 +121,7 @@ class AAudioDeviceStream extends DeviceStream {
 	}
 
 	~AAudioDeviceStream() {
-		self.dispose();
+		self.close();
 	}
 
 	override bool deviceIsLost() {
@@ -156,7 +156,7 @@ class AAudioDeviceStream extends DeviceStream {
 	}
 
 	/// Closes the stream before its callbacks. After `stop` nothing else has it.
-	@noThrow private void dispose() {
+	@closes @noThrow public override void close() {
 		self.stop();
 		self.stream = null;
 		AAudioDataCallback? blocks = self.blocks;
@@ -169,10 +169,6 @@ class AAudioDeviceStream extends DeviceStream {
 		if (errors != null) {
 			errors.close();
 		}
-	}
-
-	@closes @noThrow public override void close() {
-		self.dispose();
 	}
 }
 

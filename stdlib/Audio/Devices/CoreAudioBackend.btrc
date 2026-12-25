@@ -172,7 +172,7 @@ class CoreAudioStream extends DeviceStream {
 	}
 
 	~CoreAudioStream() {
-		self.dispose();
+		self.close();
 	}
 
 	override bool deviceIsLost() {
@@ -233,7 +233,7 @@ class CoreAudioStream extends DeviceStream {
 
 	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls. After `stop` nothing
 	/// else has the unit.
-	@noThrow private void dispose() {
+	@closes @noThrow public override void close() {
 		if (self.unit == null) {
 			return;
 		}
@@ -246,10 +246,6 @@ class CoreAudioStream extends DeviceStream {
 			callback.close();
 		}
 		self.endpoint.hold.release();
-	}
-
-	@closes @noThrow public override void close() {
-		self.dispose();
 	}
 }
 

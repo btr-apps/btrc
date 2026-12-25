@@ -191,6 +191,19 @@ class Ranges(Case):
         Console.print(f"{words[0]} {words[1]} {words[3]} {words[4]}");
         """, before=ENDING)
 
+    def test_a_property_and_an_element_of_a_list_are_no_place_to_wipe(self):
+        result = self.program([], """
+        class Key {
+            public u64 half { get; private set; } = 7;
+            public Vector<u64> parts = [1, 2];
+            public Key() {}
+            public void both() { @wipe(self.half); }
+            public void part() { @wipe(self.parts[0]); }
+        }
+        """, "Gallery", {}).build()
+        why = "error E0108: '@wipe' needs a variable or a field, not a call"
+        self.assertEqual([why in each for each in result.diagnostics], [True, True], result.diagnostics)
+
     def test_the_error_of_a_fill_names_its_start_and_its_count(self):
         self.prints(["start 3 with count 2 is out of range for length 4",
                      "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
