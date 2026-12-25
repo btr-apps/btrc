@@ -17,6 +17,7 @@
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
 import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
+import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Memory.Runtime;
@@ -72,10 +73,16 @@ class MainReceiver<T> implements IMainReceiver {
 
 /// What the main thread does with the values of all queues. Only the main thread uses this, but for `wakeWith`.
 public class MainThread {
+	/// Whether a function of a queue runs now. No other one runs inside it.
+	private static bool isTaking = false;
+
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
-	/// first one is thrown at the end.
+	/// first one is thrown at the end. A function that calls this gets 0, and the values wait until it has returned.
 	public static i64 takeAll() {
+		if (MainThread.isTaking) {
+			return 0;
+		}
 		MainPosts posts = Pool.ofProgram().posts;
 		i64 waiting = posts.look();
 		i64 taken = 0;
@@ -86,11 +93,13 @@ public class MainThread {
 				break;
 			}
 			taken += 1;
+			MainThread.isTaking = true;
 			try {
 				MainReceivers.takeOne(number);
 			} catch (IError error) {
 				failed = failed || error;
 			}
+			MainThread.isTaking = false;
 		}
 		if (failed != null) {
 			throw failed;
@@ -101,6 +110,9 @@ public class MainThread {
 	/// Sleeps until a value comes, but not longer than `nanos`, and then does what `takeAll` does. A program without a window
 	/// waits for its jobs with this. On a system without threads it does one of the jobs that wait.
 	public static i64 waitForValues(i64 nanos) {
+		if (MainThread.isTaking) {
+			throw StateError("a function that takes a value can't wait for the next one");
+		}
 		if (Runtime.hasThreads()) {
 			Pool.ofProgram().posts.wait(nanos);
 		} else {

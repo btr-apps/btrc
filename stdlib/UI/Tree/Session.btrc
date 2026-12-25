@@ -26,6 +26,8 @@ import Library.UI.Virtual.ViewportMode;
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
 const f64 NANOS_PER_SECOND = 1.0e9;
+/// How long a window that closes waits for the commands that still work in the background.
+const i64 CLOSING_NANOS = 5000000000;
 /// Each frame takes one part in so many off the length that a job is expected to have.
 const i64 JOB_LENGTH_FADE = 8;
 
@@ -85,6 +87,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.ask(command, run);
 		};
+		self.commands.showError = (command, error) => {
+			@weak(self)?.tell(command, error);
+		};
 	}
 
 	/// Creates a deterministic headless `GpuSdfBackend` session with explicit hardware/test `displayRefreshHz`.
@@ -116,14 +121,30 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.question = askBefore(self.host, command, run);
 	}
 
-	/// Does one frame, and returns how many nodes were arranged: moves the animations by `dtSeconds`, shows what has changed,
-	/// and calls `draw`, which draws the window and gives it to the display. Call it when the display begins a new refresh.
+	/// Tells in a dialog why `command` failed, in place of a question or another error that is still there.
+	private void tell(Command command, string error) {
+		if (self.host.tree.isValid(self.question)) {
+			self.host.destroySubtree(self.question);
+		}
+		self.question = tellFailure(self.host, command, error);
+	}
+
+	/// Does one frame, and returns how many nodes were arranged: takes what other threads have for the main thread, such as the
+	/// results of a `Background`, moves the animations by `dtSeconds`, shows what has changed, and calls `draw`, which draws the
+	/// window and gives it to the display. Call it when the display begins a new refresh. An error in a function that takes a
+	/// result is thrown at the end of the frame.
 	///
 	/// On a system without threads, such as the web, the time that is left until the next refresh goes to the jobs that wait
 	/// in the program's queues. Elsewhere its threads do them.
 	public i64 frame(f64 dtSeconds, Function<void()> draw) {
 		self.ensureOpen();
 		i64 begin = Clock.monotonicNanos();
+		IError? failed = null;
+		try {
+			MainThread.takeAll();
+		} catch (IError error) {
+			failed = error;
+		}
 		self.animator.tick(dtSeconds);
 		i64 arranged = self.sync();
 		draw();
@@ -132,6 +153,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			i64 period = i64(NANOS_PER_SECOND / self.displayRefreshHz);
 			i64 missed = period > 0 ? (Clock.monotonicNanos() - begin) / period : 0;
 			self.runJobs(begin + (missed + 1) * period);
+		}
+		if (failed != null) {
+			throw failed;
 		}
 		return arranged;
 	}
@@ -148,17 +172,11 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Takes what other threads have handed to the main thread, then reconciles dirty properties and runs 6-pass layout at the
-	/// session's logical viewport dimensions.
+	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions. It doesn't take the
+	/// results of other threads: `frame` does.
 	public i64 sync() {
 		self.ensureOpen();
-		i64 arranged = 0;
-		try {
-			MainThread.takeAll();
-		} finally {
-			arranged = self.host.syncFrame(self.viewportW, self.viewportH);
-		}
-		return arranged;
+		return self.host.syncFrame(self.viewportW, self.viewportH);
 	}
 
 	public Vector<UiInspectNode> inspectTree() {
@@ -495,9 +513,13 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		if (self.isClosed) {
 			return;
 		}
+		try {
+			self.commands.waitForRuns(CLOSING_NANOS);
+		} catch (IError ignored) {}
 		self.isClosed = true;
 		self.host.commands = null;
 		self.commands.askFirst = null;
+		self.commands.showError = null;
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
