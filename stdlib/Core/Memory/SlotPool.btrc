@@ -7,7 +7,7 @@ import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
 
 /// Residency lifecycle stage stored in each slot header.
-public enum SlotResidency : u8 { Empty = 0, Loading = 1, Ready = 2, Stale = 3 }
+public enum SlotResidency : u8 { Empty = 0, Loading = 1, Ready = 2 }
 
 /// Fixed-capacity pool of recycled slots with residency states, generation tokens, and pinned-window eviction.
 ///
@@ -75,7 +75,7 @@ public class SlotPool<T> {
 	}
 
 	/// Returns the generation token of `slot` (`0` if out of range).
-	@inline @realtime public u32 generationOf(i64 slot) {
+	@inline @realtime private u32 generationOf(i64 slot) {
 		if (slot < 0 || slot >= self.capacity) {
 			return 0;
 		}
@@ -125,7 +125,8 @@ public class SlotPool<T> {
 		return (victim, gen);
 	}
 
-	/// Marks `slot` as `Loading` and returns a fresh generation token for background refinement.
+	/// Marks `slot` as `Loading`, which keeps its payload until a better one comes, and returns a fresh generation token for
+	/// background refinement.
 	public u32 beginLoad(i64 slot) {
 		if (slot < 0 || slot >= self.capacity || Memory.read(self.states.start, slot) == SlotResidency.Empty) {
 			return 0;
@@ -150,13 +151,6 @@ public class SlotPool<T> {
 		Memory.write(self.states.start, slot, SlotResidency.Ready);
 		Memory.replace(self.payloads, self.payloads.start, slot, payload);
 		return true;
-	}
-
-	/// Marks a resident slot `Stale` (keeps its old payload available as a placeholder until refined).
-	@inline @realtime public void markStale(i64 slot) {
-		if (slot >= 0 && slot < self.capacity && Memory.read(self.states.start, slot) != SlotResidency.Empty) {
-			Memory.write(self.states.start, slot, SlotResidency.Stale);
-		}
 	}
 
 	/// Releases `slot` back to `Empty`, bumping its generation so in-flight work is dropped.
@@ -215,15 +209,7 @@ public class SlotPool<T> {
 				return idx;
 			}
 		}
-		// Pass 2: stale & invisible slot.
-		for (i64 i = 0; i < self.capacity; i += 1) {
-			i64 idx = (self.clockHand + i) % self.capacity;
-			if (Memory.read(self.states.start, idx) == SlotResidency.Stale && !self.isVisible(Memory.read(self.keys.start, idx))) {
-				self.clockHand = (idx + 1) % self.capacity;
-				return idx;
-			}
-		}
-		// Pass 3: clock-sweep any invisible slot (giving touched slots a second chance).
+		// Pass 2: clock-sweep any invisible slot (giving touched slots a second chance).
 		for (i64 pass = 0; pass < 2; pass += 1) {
 			for (i64 i = 0; i < self.capacity; i += 1) {
 				i64 idx = (self.clockHand + i) % self.capacity;
