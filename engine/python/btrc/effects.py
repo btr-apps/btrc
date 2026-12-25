@@ -140,8 +140,9 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
 
 
 def sets(checker, node: Core) -> set[str] | None:
-    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
-    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
+    """The fields that a node itself assigns or gives the address of, as `path` names them, with "&" before the name
+    too for an address. None if it runs code that its function's summary has no call for: C, a function value, or a
+    function of the target that is given one."""
     types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
     makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
     declares = {"Function", "TypeName"} & {*feature.declares}
@@ -162,7 +163,10 @@ def sets(checker, node: Core) -> set[str] | None:
         if isinstance(value, Core) and not declares and (
                 parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
             root = layout.root(types, value)
-            names |= path(types, value, False) if root is None or root.by_ref else set()
+            found = path(types, value, False) if root is None or root.by_ref else set()
+            names |= found
+            if node.type and types[node.type].native:  # what has the address can write there at any time
+                names.update(f"&{name}" for name in found)
     return names
 
 

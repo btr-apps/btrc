@@ -12,6 +12,40 @@ from test_build import ROOT
 from test_fixed_arrays import Programs
 
 
+# Each of the five reads what it was given after `change` has run: an array, a struct, the object of a method, a
+# variable that was set to the field, and a loop over the field.
+CHANGED = """import Library.Core.MemoryRange;
+struct Camera {
+	public i32[16] at = [1; 16];
+	public i32 after(Scene scene) { scene.change(); return self.at[1]; }
+	@mut public void turn() { self.at[1] = 9; }
+}
+class Scene {
+	public i32[16] marks = [1; 16];
+	public Camera camera = Camera();
+	void deeper() { self.marks[1] = 9; self.camera.turn(); }
+	void run(Function<void()> way) { way(); }
+	public void change() { WAY }
+	i32 array(i32[16] marks) { self.change(); return marks[1]; }
+	i32 whole(Camera camera) { self.change(); return camera.at[1]; }
+	public i32 one() { return self.array(self.marks); }
+	public i32 two() { return self.whole(self.camera); }
+	public i32 three() { return self.camera.after(self); }
+	public i32 four() { Camera was = self.camera; self.change(); return was.at[1]; }
+	public i32 five() { i32 sum = 0; for each in self.marks { self.change(); sum += each; } return sum; }
+	public i32 now() { return self.marks[1] + self.camera.at[1] * 10; }
+}
+MORE
+void main() {
+	Scene scene = Scene();
+	Console.print(f"{Scene().one()} {Scene().two()} {Scene().three()} {Scene().four()} {Scene().five()}");
+	scene.change();
+	Console.print(f"{scene.now()}");
+	LAST
+}
+"""
+
+
 class Records(Programs):
     def test_a_record_is_read_and_written_with_nothing_between_its_fields(self):
         self.prints("""import Library.Core.Bytes.Bytes;
@@ -417,6 +451,52 @@ void main() {
 }
 """, [
             "true 1 false true 71", 'true Person(name = "Ann", age = 30, height = 170, city = "Bern") 120 60 Ann3', "Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1"])
+
+
+class Meanwhile(Programs):
+    """A large field goes to a function by its address, which keeps what it was given whatever changes the field during
+    the call: one test for each way to change it."""
+
+    def reads(self, way: str, more: str = "", last: str = "", expected: tuple[str, ...] = (), now: str = "99") -> str:
+        program = CHANGED.replace("WAY", way).replace("MORE", more).replace("LAST", last)
+        return self.prints(program, ["1 1 1 1 16", now, *expected])
+
+    def test_nothing_changes_the_field(self):
+        code = self.code(self.reads("", now="11"))
+        self.assertIn("1 ? &self->marks", code)
+        self.assertIn("1 ? &self->camera", code)
+
+    def test_the_field_is_replaced_whole(self):
+        self.reads("self.marks = [9; 16]; self.camera = Camera([9; 16]);")
+
+    def test_one_element_is_changed(self):
+        self.reads("self.marks[1] = 9; self.camera.at[1] = 9;")
+
+    def test_a_method_that_the_called_one_calls_changes_it(self):
+        self.reads("self.deeper();")
+
+    def test_another_variable_has_the_same_object(self):
+        self.reads("Scene same = self; same.marks[1] = 9; same.camera.at[1] = 9;", """
+i32 both(i32[16] marks, Camera camera, Scene other) {
+	other.marks[1] = 9; other.camera.at[1] = 9; return marks[1] + camera.at[1] * 10;
+}""", "Scene first = Scene(); Scene same = first; Console.print(f\"{both(first.marks, first.camera, same)} {first.now()}\");",
+                   ("11 99",))
+
+    def test_a_lambda_changes_it(self):
+        self.reads("self.run(() => { self.marks[1] = 9; self.camera.at[1] = 9; });", """
+i32 both(i32[16] marks, Camera camera, Function<void()> way) { way(); return marks[1] + camera.at[1] * 10; }""", """
+	Scene first = Scene(); Function<void()> way = () => { first.marks[1] = 9; first.camera.turn(); };
+	Console.print(f"{both(first.marks, first.camera, way)} {first.now()}");""", ("11 99",))
+
+    def test_a_range_over_it_changes_it(self):
+        """The range is made before the call, so nothing in the call names the field."""
+        self.reads("self.marks[1] = 9; self.camera.turn();", """
+i32 through(i32[16] marks, MemoryRange<i32> open) { open[1] = 9; return marks[1]; }
+i32 sum(Scene scene, MemoryRange<i32> open) { i32 all = 0; for each in scene.marks { open[1] = 9; all += each; } return all; }""", """
+	Scene first = Scene(); MemoryRange<i32> open = @memoryRange(first.marks);
+	Console.print(f"{through(first.marks, open)} {first.marks[1]}");
+	Scene other = Scene();
+	Console.print(f"{sum(other, @memoryRange(other.marks))} {other.marks[1]}");""", ("1 9", "16 9"))
 
 
 if __name__ == "__main__":
