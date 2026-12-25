@@ -51,6 +51,11 @@ class Writer(Control):
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak, self.current_word, self.struct_info = None, None, None
+        self.only_called: frozenset[Local] = frozenset()  # the parameters that it only calls
+        self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
+        self.reached: dict[Core, set[tuple]] | None = None  # what each node calls, if that can't change while it runs
+        self.asks: set[str] = set()
+        self.lasting: dict[Core, str] = {}  # the value of a temporary, and what says whether it needs no reference
         # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
         self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
@@ -93,6 +98,7 @@ class Writer(Control):
                        self.own)
         inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
         inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
+        inner.reached, inner.asks = self.reached, self.asks
         inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
         return inner
 
@@ -199,6 +205,8 @@ class Writer(Control):
         if (first := ownership.first(self, core)) is not None:
             return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)
+        if called:
+            closure_emit.lend(self, core, called)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
             # signature. A call of one is written as a node of its own: the function's template.
@@ -210,7 +218,8 @@ class Writer(Control):
             return lit, 0, ""
         if core.feature.otherwise and not core.checked:
             raise AssertionError(f"nothing checked the index of '{core.feature.name}'")
-        emit = self.target.emit(core, self.types)
+        emit = self.target.emits[core.feature.name][-1] if not self.lasting.keys().isdisjoint(
+            each for each in core.values if isinstance(each, Core)) else self.target.emit(core, self.types)
         template = closure_emit.chosen(self, core, emit)
         throws, function = self.throws(core), called_function(core)
         if flags := throws and "failing" in emit.named and function.get("inline") and not (
@@ -285,6 +294,10 @@ class Writer(Control):
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:
                 return lv, 0, ""
+            if slot.name in ("lent", "calls"):
+                [local] = flow_analysis.declared(core)
+                return (closure_emit.lent(self, self.enclosing, local.text) if slot.name == "lent"
+                        else str(int(local in self.only_called))), 0, ""
             if slot.name in ("owner", "inside"):
                 return ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
@@ -418,7 +431,7 @@ class Writer(Control):
                 parameter.has("retains") or parameter.has("result"))
             hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
-            new = False if (hoisted or static_fn) else (
+            new = False if (hoisted or static_fn or source in self.lent) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
             boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))
@@ -426,11 +439,14 @@ class Writer(Control):
                 source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values)
                 and loop_reads.loses(self, core, source))))
-            if stored:  # what takes nothing, like `null`, has no reference
+            if value in self.lasting:
+                text, precedence, operator = self.hold_temp(type.name, text, True, self.lasting[value]), 1, ""
+            elif stored:  # what takes nothing, like `null`, has no reference
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
                     text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif new or from_field:
-                text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
+                text, precedence, operator = self.hold_temp(
+                    type.name, text, from_field, self.stays(core, source) if from_field else ""), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)
