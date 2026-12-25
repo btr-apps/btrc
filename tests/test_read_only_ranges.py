@@ -65,7 +65,8 @@ class ReadOnlyRanges(Case):
 
     def test_a_list_literal_has_the_element_type_that_is_expected(self):
         self.prints(["8", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
-                    "Vector<IShape> some = [Square(), Triangle()];", "Console.print(count(some));",
+                    "IShape triangle = Triangle();", "Vector<IShape> some = [triangle, Square()];",
+                    "Console.print(count(some));",
                     "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
 
     def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
@@ -120,18 +121,18 @@ MemoryRange<f32>? nothing() { return null; }
             ("void f() { Function<void(const MemoryRange<f32>)> g = takes; }", given))
         for function, code in functions:
             with self.subTest(function):
-                result = self.program(("Console.print(1);",), BEFORE + function + "\n", "Gallery", {}).build()
+                result = self.program(('Console.print("1");',), BEFORE + function + "\n", "Gallery", {}).build()
                 self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], [code])
 
     def test_a_method_that_writes_says_so(self):
         for body in ("self.bytes.fill(0);", "self.clear();"):
             with self.subTest(body):
                 before = BEFORE.replace("    public u8 at(", f"    public void other() {{ {body} }}\n    public u8 at(")
-                result = self.program(("Console.print(1);",), before, "Gallery", {}).build()
+                result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
 
     def test_const_goes_on_types_that_have_a_method_that_writes(self):
-        result = self.program(("Console.print(1);",), "void f(const i64 n) { }\n", "Gallery", {}).build()
+        result = self.program(('Console.print("1");',), "void f(const i64 n) { }\n", "Gallery", {}).build()
         self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0102"], result.diagnostics)
 
 

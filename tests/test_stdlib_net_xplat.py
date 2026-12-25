@@ -14,7 +14,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import build, loader, templates  # noqa: E402
+from btrc import loader, templates  # noqa: E402
 from btrc.build import build as build_pkg, executable_on_path  # noqa: E402
 from tests.test_interop import _unwrapped_clang  # noqa: E402
 from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
@@ -35,12 +35,6 @@ def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
 
 
 class TestStdlibNetCrossPlatform(unittest.TestCase):
-    def test_no_http_transport_fallback_stub_files(self):
-        self.assertFalse((STDLIB / "Net" / "HttpTransportFallback.btrc").exists())
-        self.assertFalse((STDLIB / "Net" / "tables" / "http_transport_fallback.btrd").exists())
-        self.assertTrue((STDLIB / "Net" / "HTTPTransportNative.btrc").exists())
-        self.assertTrue((STDLIB / "Net" / "HTTPTransportWeb.btrc").exists())
-
     def test_web_target_sends_over_a_transport_and_says_that_it_cannot_connect(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)

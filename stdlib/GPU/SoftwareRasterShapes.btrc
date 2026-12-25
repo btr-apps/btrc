@@ -39,14 +39,15 @@ const i64 SW_SUBPIXELS = 256;
 const i64 SW_HALF_PIXEL = 128;
 const f64 SW_GUARD_PIXELS = 1048576.0;
 const f64 SW_SMALLEST_W = 1e-30;
-/// Near, far, w above 0, and the four sides at the guard distance.
-const i32 SW_CLIP_PLANES = 7;
 const i64 SW_MAX_CORNERS = 12;
-/// What clipping carries for a corner: x, y and z before the division by w, w, and the shares of the second and the
-/// third vertex.
-const i64 SW_CORNER_VALUES = 6;
 /// The most shapes that one triangle can become.
 const i64 SW_MAX_PARTS = 10;
+const i32 SW_MAX_EDGES = 4;
+
+/// What a shape is cut at: where w is above 0, the near and the far plane, and the four sides at the guard distance.
+enum SoftwareClipPlane : u8 { SmallestW = 0, Near = 1, Far = 2, Left = 3, Right = 4, Up = 5, Down = 6 }
+
+const SoftwareClipPlane[7] SW_CLIP_PLANES = [SoftwareClipPlane.SmallestW, SoftwareClipPlane.Near, SoftwareClipPlane.Far, SoftwareClipPlane.Left, SoftwareClipPlane.Right, SoftwareClipPlane.Up, SoftwareClipPlane.Down];
 
 /// A value that is linear on the screen: at the center of the pixel in column x and row y, it's `at + x * dx + y * dy`.
 struct SoftwarePlane {
@@ -78,16 +79,66 @@ struct SoftwareShape {
 	i32 first = 0;
 	i32 second = 0;
 	i32 third = 0;
-	SoftwareEdge edge0 = SoftwareEdge();
-	SoftwareEdge edge1 = SoftwareEdge();
-	SoftwareEdge edge2 = SoftwareEdge();
-	SoftwareEdge edge3 = SoftwareEdge();
+	SoftwareEdge[SW_MAX_EDGES] edges = [SoftwareEdge(); SW_MAX_EDGES];
 	SoftwarePlane depth = SoftwarePlane();
 	/// 1/w, and the shares of the second and the third vertex divided by w.
 	SoftwarePlane overW = SoftwarePlane();
 	SoftwarePlane secondOverW = SoftwarePlane();
 	SoftwarePlane thirdOverW = SoftwarePlane();
+}
 
+/// A corner of a shape while it's cut: x, y and z before the division by w, w, and the shares of the second and the
+/// third vertex.
+struct SoftwareCorner {
+	f64 x = 0.0;
+	f64 y = 0.0;
+	f64 z = 0.0;
+	f64 w = 0.0;
+	f64 second = 0.0;
+	f64 third = 0.0;
+
+	/// How far inside a plane the corner is, or a negative number.
+	@inline @realtime f64 distance(SoftwareClipPlane plane) {
+		switch (plane) {
+			case SoftwareClipPlane.SmallestW:
+				return self.w - SW_SMALLEST_W;
+			case SoftwareClipPlane.Near:
+				return self.z;
+			case SoftwareClipPlane.Far:
+				return self.w - self.z;
+			case SoftwareClipPlane.Left:
+				return self.w * SW_GUARD_PIXELS + self.x;
+			case SoftwareClipPlane.Right:
+				return self.w * SW_GUARD_PIXELS - self.x;
+			case SoftwareClipPlane.Up:
+				return self.w * SW_GUARD_PIXELS + self.y;
+			case SoftwareClipPlane.Down:
+				return self.w * SW_GUARD_PIXELS - self.y;
+		}
+	}
+
+	/// The planes that the corner is outside of, a bit for each.
+	@inline @realtime u32 planesOutside() {
+		u32 bits = 0;
+		for (i64 i = 0; i < SW_CLIP_PLANES.length; i += 1) {
+			if (self.distance(SW_CLIP_PLANES[i]) < 0.0) {
+				bits |= u32(1) << u32(i);
+			}
+		}
+		return bits;
+	}
+
+	/// The corner at `share` of the way to another one.
+	@inline @realtime SoftwareCorner towards(SoftwareCorner other, f64 share) {
+		return SoftwareCorner(
+			x = self.x + (other.x - self.x) * share,
+			y = self.y + (other.y - self.y) * share,
+			z = self.z + (other.z - self.z) * share,
+			w = self.w + (other.w - self.w) * share,
+			second = self.second + (other.second - self.second) * share,
+			third = self.third + (other.third - self.third) * share,
+		);
+	}
 }
 
 /// The columns from `left` to `right`, without `right`, whose sample at (`subX`, `y`) is on the right side of an edge.
@@ -111,21 +162,10 @@ struct SoftwareShape {
 	i64 down = y * SW_SUBPIXELS + subY;
 	i64 left = i64(shape.left);
 	i64 right = i64(shape.right);
-	if (shape.edgeCount > 0) {
-		var (l0, r0) = cutSpan(shape.edge0, subX, down, left, right);
-		var (l1, r1) = cutSpan(shape.edge1, subX, down, l0, r0);
-		left = l1;
-		right = r1;
-	}
-	if (shape.edgeCount > 2) {
-		var (l2, r2) = cutSpan(shape.edge2, subX, down, left, right);
-		left = l2;
-		right = r2;
-	}
-	if (shape.edgeCount > 3) {
-		var (l3, r3) = cutSpan(shape.edge3, subX, down, left, right);
-		left = l3;
-		right = r3;
+	for (i32 e = 0; e < shape.edgeCount; e += 1) {
+		var (from, to) = cutSpan(shape.edges[e], subX, down, left, right);
+		left = from;
+		right = to;
 	}
 	return (left, right);
 }
@@ -194,8 +234,8 @@ class SoftwareShapes {
 	/// About how many samples the shapes cover: the sum of their boxes.
 	i64 area = 0;
 	/// The corners of a shape while it's cut, twice, and their positions and values once they are on the screen.
-	MemoryRange<f64> corners = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
-	MemoryRange<f64> cut = MemoryRange.allocate<f64>(SW_MAX_CORNERS * SW_CORNER_VALUES);
+	MemoryRange<SoftwareCorner> corners = MemoryRange.allocate<SoftwareCorner>(SW_MAX_CORNERS);
+	MemoryRange<SoftwareCorner> cut = MemoryRange.allocate<SoftwareCorner>(SW_MAX_CORNERS);
 	MemoryRange<i64> xs = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
 	MemoryRange<i64> ys = MemoryRange.allocate<i64>(SW_MAX_CORNERS);
 	MemoryRange<f64> depths = MemoryRange.allocate<f64>(SW_MAX_CORNERS);
@@ -271,7 +311,7 @@ class SoftwareShapes {
 	/// points have no bias, as in Direct3D 12.
 	void setBias(GPUFormat? format, DepthBias bias) {
 		self.biased = bias.amount != 0.0 || bias.slopeScale != 0.0;
-		self.floatDepth = format != null && format != GPUFormat.D24PlusStencil8;
+		self.floatDepth = format != null && isFloat(format);
 		self.bias = f64(bias.amount);
 		self.biasSlope = f64(bias.slopeScale);
 		self.biasClamp = f64(bias.clamp);
@@ -304,75 +344,39 @@ class SoftwareShapes {
 		if (!Math.isFinite(x + y + z + w + across + down)) {
 			return false;
 		}
-		i64 at = corner * SW_CORNER_VALUES;
-		self.corners[at] = across;
-		self.corners[at + 1] = down;
-		self.corners[at + 2] = z;
-		self.corners[at + 3] = w;
-		self.corners[at + 4] = second;
-		self.corners[at + 5] = third;
+		self.corners[corner] = SoftwareCorner(across, down, z, w, second, third);
 		return true;
 	}
 
-	/// How far inside a plane a corner is, or a negative number.
-	@inline private f64 distance(MemoryRange<f64> from, i64 corner, i32 plane) {
-		i64 at = corner * SW_CORNER_VALUES;
-		f64 w = from[at + 3];
-		if (plane == 0) {
-			return w - SW_SMALLEST_W;
-		}
-		if (plane <= 2) {
-			return plane == 1 ? from[at + 2] : w - from[at + 2];
-		}
-		// Left and right are 3 and 4, and the two others 5 and 6.
-		f64 along = from[at + (plane <= 4 ? 0 : 1)];
-		return w * SW_GUARD_PIXELS + ((plane & 1) != 0 ? along : -along);
-	}
-
-	/// The planes that a corner is outside of, as bits.
-	private i32 outside(i64 corner) {
-		i32 bits = 0;
-		for (i32 plane = 0; plane < SW_CLIP_PLANES; plane += 1) {
-			if (self.distance(self.corners, corner, plane) < 0.0) {
-				bits |= 1 << plane;
-			}
-		}
-		return bits;
-	}
-
-	/// Cuts the polygon at the planes of `planes`, and returns how many corners are left.
+	/// Cuts the polygon at the planes whose bits are in `planes`, and returns how many corners are left.
 	///
 	/// A corner on an edge is always computed from the inside to the outside, so that two triangles which share the
 	/// edge, and go along it in opposite directions, get the same corner.
-	private i64 clip(i64 corners, i32 planes) {
+	private i64 clip(i64 corners, u32 planes) {
 		i64 count = corners;
-		for (i32 plane = 0; plane < SW_CLIP_PLANES && count > 0; plane += 1) {
-			if ((planes & (1 << plane)) == 0) {
+		for (i64 i = 0; i < SW_CLIP_PLANES.length && count > 0; i += 1) {
+			if ((planes & (u32(1) << u32(i))) == 0) {
 				continue;
 			}
-			MemoryRange<f64> from = self.corners;
-			MemoryRange<f64> to = self.cut;
+			SoftwareClipPlane plane = SW_CLIP_PLANES[i];
+			MemoryRange<SoftwareCorner> from = self.corners;
+			MemoryRange<SoftwareCorner> to = self.cut;
 			i64 made = 0;
-			i64 before = count - 1;
-			f64 beforeIn = self.distance(from, before, plane);
+			SoftwareCorner before = from[count - 1];
+			f64 beforeIn = before.distance(plane);
 			for (i64 at = 0; at < count; at += 1) {
-				f64 atIn = self.distance(from, at, plane);
-				if ((beforeIn >= 0.0) != (atIn >= 0.0) && made < SW_MAX_CORNERS) {
-					bool leaves = beforeIn >= 0.0;
-					i64 inside = (leaves ? before : at) * SW_CORNER_VALUES;
-					i64 beyond = (leaves ? at : before) * SW_CORNER_VALUES;
-					f64 share = leaves ? beforeIn / (beforeIn - atIn) : atIn / (atIn - beforeIn);
-					for (i64 k = 0; k < SW_CORNER_VALUES; k += 1) {
-						to[made * SW_CORNER_VALUES + k] = from[inside + k] + (from[beyond + k] - from[inside + k]) * share;
-					}
+				SoftwareCorner corner = from[at];
+				f64 cornerIn = corner.distance(plane);
+				if ((beforeIn >= 0.0) != (cornerIn >= 0.0) && made < SW_MAX_CORNERS) {
+					to[made] = beforeIn >= 0.0 ? before.towards(corner, beforeIn / (beforeIn - cornerIn)) : corner.towards(before, cornerIn / (cornerIn - beforeIn));
 					made += 1;
 				}
-				if (atIn >= 0.0 && made < SW_MAX_CORNERS) {
-					to.copyRange(made * SW_CORNER_VALUES, from, at * SW_CORNER_VALUES, SW_CORNER_VALUES);
+				if (cornerIn >= 0.0 && made < SW_MAX_CORNERS) {
+					to[made] = corner;
 					made += 1;
 				}
-				before = at;
-				beforeIn = atIn;
+				before = corner;
+				beforeIn = cornerIn;
 			}
 			self.corners = to;
 			self.cut = from;
@@ -384,11 +388,11 @@ class SoftwareShapes {
 	/// Divides the corners by w, and rounds them to 1/256 pixel.
 	private void project(i64 count) {
 		for (i64 corner = 0; corner < count; corner += 1) {
-			i64 at = corner * SW_CORNER_VALUES;
-			f64 overW = 1.0 / self.corners[at + 3];
-			self.xs[corner] = roundToSubpixel(self.corners[at] * overW);
-			self.ys[corner] = roundToSubpixel(self.corners[at + 1] * overW);
-			self.depths[corner] = self.nearZ + self.corners[at + 2] * overW * self.scaleZ;
+			SoftwareCorner at = self.corners[corner];
+			f64 overW = 1.0 / at.w;
+			self.xs[corner] = roundToSubpixel(at.x * overW);
+			self.ys[corner] = roundToSubpixel(at.y * overW);
+			self.depths[corner] = self.nearZ + at.z * overW * self.scaleZ;
 			self.overWs[corner] = overW;
 		}
 	}
@@ -420,13 +424,13 @@ class SoftwareShapes {
 	}
 
 	/// Adds the triangle of three vertices.
-	void addTriangle(MemoryRange<f32x4> positions, i32 first, i32 second, i32 third) {
+	void addTriangle(const MemoryRange<f32x4> positions, i32 first, i32 second, i32 third) {
 		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0) || !self.load(2, positions[i64(third)], 0.0, 1.0)) {
 			return;
 		}
-		i32 out0 = self.outside(0);
-		i32 out1 = self.outside(1);
-		i32 out2 = self.outside(2);
+		u32 out0 = self.corners[0].planesOutside();
+		u32 out1 = self.corners[1].planesOutside();
+		u32 out2 = self.corners[2].planesOutside();
 		if ((out0 & out1 & out2) != 0) {
 			return;
 		}
@@ -469,20 +473,24 @@ class SoftwareShapes {
 		shape.second = second;
 		shape.third = third;
 		shape.edgeCount = 3;
-		shape.edge0 = edgeBetween(ax, ay, bx, by);
-		shape.edge1 = edgeBetween(bx, by, cx, cy);
-		shape.edge2 = edgeBetween(cx, cy, ax, ay);
+		shape.edges[0] = edgeBetween(ax, ay, bx, by);
+		shape.edges[1] = edgeBetween(bx, by, cx, cy);
+		shape.edges[2] = edgeBetween(cx, cy, ax, ay);
 		SoftwarePlane depth = self.planeOver(a, b, c, self.depths[a], self.depths[b], self.depths[c]);
 		depth.at += self.biasOf(Math.max(Math.absFloat(self.depths[a]), Math.max(Math.absFloat(self.depths[b]), Math.absFloat(self.depths[c]))), Math.max(Math.absFloat(depth.dx), Math.absFloat(depth.dy)));
 		shape.depth = depth;
 		shape.overW = self.planeOver(a, b, c, self.overWs[a], self.overWs[b], self.overWs[c]);
-		shape.secondOverW = self.planeOver(a, b, c, self.shareOverW(a, 4), self.shareOverW(b, 4), self.shareOverW(c, 4));
-		shape.thirdOverW = self.planeOver(a, b, c, self.shareOverW(a, 5), self.shareOverW(b, 5), self.shareOverW(c, 5));
+		shape.secondOverW = self.planeOver(a, b, c, self.secondOverW(a), self.secondOverW(b), self.secondOverW(c));
+		shape.thirdOverW = self.planeOver(a, b, c, self.thirdOverW(a), self.thirdOverW(b), self.thirdOverW(c));
 		self.push(shape);
 	}
 
-	@inline private f64 shareOverW(i64 corner, i64 value) {
-		return self.corners[corner * SW_CORNER_VALUES + value] * self.overWs[corner];
+	@inline private f64 secondOverW(i64 corner) {
+		return self.corners[corner].second * self.overWs[corner];
+	}
+
+	@inline private f64 thirdOverW(i64 corner) {
+		return self.corners[corner].third * self.overWs[corner];
 	}
 
 	/// The plane through one value at each of three corners. A value that all three share is the same everywhere.
@@ -506,12 +514,12 @@ class SoftwareShapes {
 	}
 
 	/// Adds the line from one vertex to another.
-	void addLine(MemoryRange<f32x4> positions, i32 first, i32 second) {
+	void addLine(const MemoryRange<f32x4> positions, i32 first, i32 second) {
 		if (!self.load(0, positions[i64(first)], 0.0, 0.0) || !self.load(1, positions[i64(second)], 1.0, 0.0)) {
 			return;
 		}
-		i32 out0 = self.outside(0);
-		i32 out1 = self.outside(1);
+		u32 out0 = self.corners[0].planesOutside();
+		u32 out1 = self.corners[1].planesOutside();
 		if ((out0 & out1) != 0 || !self.clipLine(out0 | out1)) {
 			return;
 		}
@@ -533,28 +541,27 @@ class SoftwareShapes {
 		shape.third = first;
 		shape.depth = self.planeAlong(self.depths[0], self.depths[1]);
 		shape.overW = self.planeAlong(self.overWs[0], self.overWs[1]);
-		shape.secondOverW = self.planeAlong(self.shareOverW(0, 4), self.shareOverW(1, 4));
+		shape.secondOverW = self.planeAlong(self.secondOverW(0), self.secondOverW(1));
 		self.push(shape);
 	}
 
 	/// Moves the ends of a line that are outside of a plane onto it. False if nothing is left.
-	private bool clipLine(i32 planes) {
-		for (i32 plane = 0; plane < SW_CLIP_PLANES; plane += 1) {
-			if ((planes & (1 << plane)) == 0) {
+	private bool clipLine(u32 planes) {
+		for (i64 i = 0; i < SW_CLIP_PLANES.length; i += 1) {
+			if ((planes & (u32(1) << u32(i))) == 0) {
 				continue;
 			}
-			f64 in0 = self.distance(self.corners, 0, plane);
-			f64 in1 = self.distance(self.corners, 1, plane);
-			if (in0 < 0.0 && in1 < 0.0) {
+			SoftwareCorner start = self.corners[0];
+			SoftwareCorner end = self.corners[1];
+			f64 startIn = start.distance(SW_CLIP_PLANES[i]);
+			f64 endIn = end.distance(SW_CLIP_PLANES[i]);
+			if (startIn < 0.0 && endIn < 0.0) {
 				return false;
 			}
-			if (in0 < 0.0 || in1 < 0.0) {
-				i64 inside = in0 < 0.0 ? SW_CORNER_VALUES : 0;
-				i64 beyond = SW_CORNER_VALUES - inside;
-				f64 share = in0 < 0.0 ? in1 / (in1 - in0) : in0 / (in0 - in1);
-				for (i64 k = 0; k < SW_CORNER_VALUES; k += 1) {
-					self.corners[beyond + k] = self.corners[inside + k] + (self.corners[beyond + k] - self.corners[inside + k]) * share;
-				}
+			if (startIn < 0.0) {
+				self.corners[0] = end.towards(start, endIn / (endIn - startIn));
+			} else if (endIn < 0.0) {
+				self.corners[1] = start.towards(end, startIn / (startIn - endIn));
 			}
 		}
 		return true;
@@ -586,8 +593,8 @@ class SoftwareShapes {
 			return null;
 		}
 		SoftwareShape shape = SoftwareShape(i32(left), i32(top), i32(right), i32(bottom));
-		shape.edge0 = SoftwareEdge(a, b, c + half);
-		shape.edge1 = SoftwareEdge(-a, -b, half - 1 - c);
+		shape.edges[0] = SoftwareEdge(a, b, c + half);
+		shape.edges[1] = SoftwareEdge(-a, -b, half - 1 - c);
 		shape.edgeCount = 2;
 		return shape;
 	}
@@ -605,18 +612,18 @@ class SoftwareShapes {
 		}
 		SoftwareShape shape = box;
 		// Clockwise: along the side that is left of the way, and back along the other.
-		shape.edge0 = edgeBetween(x0 - sideX, y0 - sideY, x1 - sideX, y1 - sideY);
-		shape.edge1 = edgeBetween(x1 - sideX, y1 - sideY, x1 + sideX, y1 + sideY);
-		shape.edge2 = edgeBetween(x1 + sideX, y1 + sideY, x0 + sideX, y0 + sideY);
-		shape.edge3 = edgeBetween(x0 + sideX, y0 + sideY, x0 - sideX, y0 - sideY);
+		shape.edges[0] = edgeBetween(x0 - sideX, y0 - sideY, x1 - sideX, y1 - sideY);
+		shape.edges[1] = edgeBetween(x1 - sideX, y1 - sideY, x1 + sideX, y1 + sideY);
+		shape.edges[2] = edgeBetween(x1 + sideX, y1 + sideY, x0 + sideX, y0 + sideY);
+		shape.edges[3] = edgeBetween(x0 + sideX, y0 + sideY, x0 - sideX, y0 - sideY);
 		shape.edgeCount = 4;
 		return shape;
 	}
 
 	/// Adds the point of a vertex.
-	void addPoint(MemoryRange<f32x4> positions, i32 vertex) {
+	void addPoint(const MemoryRange<f32x4> positions, i32 vertex) {
 		f32x4 p = positions[i64(vertex)];
-		if (!self.load(0, p, 0.0, 0.0) || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w || self.outside(0) != 0) {
+		if (!self.load(0, p, 0.0, 0.0) || p.x < -p.w || p.x > p.w || p.y < -p.w || p.y > p.w || self.corners[0].planesOutside() != 0) {
 			return;
 		}
 		self.project(1);
@@ -627,10 +634,10 @@ class SoftwareShapes {
 			return;
 		}
 		SoftwareShape shape = box;
-		shape.edge0 = SoftwareEdge(1, 0, -left);
-		shape.edge1 = SoftwareEdge(-1, 0, left + SW_SUBPIXELS - 1);
-		shape.edge2 = SoftwareEdge(0, 1, -top);
-		shape.edge3 = SoftwareEdge(0, -1, top + SW_SUBPIXELS - 1);
+		shape.edges[0] = SoftwareEdge(1, 0, -left);
+		shape.edges[1] = SoftwareEdge(-1, 0, left + SW_SUBPIXELS - 1);
+		shape.edges[2] = SoftwareEdge(0, 1, -top);
+		shape.edges[3] = SoftwareEdge(0, -1, top + SW_SUBPIXELS - 1);
 		shape.edgeCount = 4;
 		shape.first = vertex;
 		shape.second = vertex;

@@ -970,23 +970,23 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 MSG_NOSIGNAL()", src)
         self.assertIn("public i64 SC_CLK_TCK()", src)
 
-    def test_by_value_record_classification_and_emit(self):
-        from btrc import bind_cb
+    def test_structs_of_a_header_that_are_values(self):
+        from btrc import bind_cb, bind_structs
         r = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
-        cfg = {"records": [
-            {"name": "Pt", "c-type": "Pt", "by-value": True, "fields": [{"name": "x", "type": "f64"}, {"name": "y", "type": "f64"}]},
-            {"name": "Sz", "c-type": "struct Sz", "by-value": True, "fields": [{"name": "w", "type": "i32"}, {"name": "h", "type": "i32"}]},
-        ]}
-        aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf)
-        int_t = frozenset(self.type_ranges)
-        clf = bind_classify.Classifier("M.V", aug, self.surf, r.unit, self.reserved, {}, self.byte_types, int_t, self.signed_types, self.type_ranges)
-        mod = clf.classify_all(["move_pt"], [("v.h", False)])
+        int_t, facts = frozenset(self.type_ranges), bind_structs.Facts({})
+        classifier = lambda conv: bind_classify.Classifier(
+            "M.V", conv, self.surf, r.unit, self.reserved, {}, self.byte_types, int_t, self.signed_types,
+            self.type_ranges, facts=facts)
+        structs, symbols = bind_structs.read(classifier(self.convs["c"]), ["move_pt"])
+        cfg = {"structs": structs}
+        aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)
+        mod = classifier(aug).classify_all(list(symbols), [("v.h", False)])
         ex, _ = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit, self.reserved, int_t | self.float_types | {"bool", "void"}, self.type_ranges, self.signed_types, int_t)
         src = bind_gen.emit_module(self.surf, aug, mod, r.unit, self.float_types, self.type_ranges, frozenset(skip), ex)
         self.assertIn('public struct Pt', src)
-        self.assertIn('@externRecordMap("struct Sz", Sz)', src)
+        self.assertIn('@externStruct("struct Sz", Sz) {', src)
         self.assertIn('@externFn("move_pt", "Pt") Pt raw_move_pt(@abi("Pt") Pt a, @abi("struct Sz") Sz s);', src)
 
 

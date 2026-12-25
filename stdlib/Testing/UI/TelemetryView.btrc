@@ -44,7 +44,7 @@ Ink inkOf(i64? count, Ink bad) {
 /// frame allocated, and the memory of the process. What wasn't measured is `--`.
 ///
 /// The app writes a new summary into a state now and then: `telemetryView(stats.value, memory.value)`.
-public View telemetryView(@lazy Function<TelemetryStats?()> stats, @lazy Function<ProcessSnapshot?()> memory = () => null) {
+public View telemetryView(@lazy @ui Function<TelemetryStats?()> stats, @lazy @ui Function<ProcessSnapshot?()> memory = () => null) {
 	return UI.surface(UI.column([
 		UI.label("Telemetry").font(Font.Caption), UI.label(meanText(stats())).font(Font.Caption).id("telemetry.mean"),
 		UI.label(slowestText(stats())).font(Font.Caption).id("telemetry.slowest"),

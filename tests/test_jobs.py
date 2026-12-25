@@ -242,7 +242,8 @@ class Jobs(Programs):
             JobGroup group = JobGroup(1);
             Mutex<Vector<JobQueue<i64>>> queues = Mutex<Vector<JobQueue<i64>>>([]);
             JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
-                for mine in queues.lock().value { mine.close(); }
+                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
+                for mine in guard.value { mine.close(); }
             });
             {
                 // The first job waits for the list until both are there.

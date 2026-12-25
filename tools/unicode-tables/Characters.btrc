@@ -244,7 +244,7 @@ public class Characters {
 		}
 	}
 
-	private void addLongCase(Record record, Vector<i32> mapped, MemoryRange<i32> simple, Vector<LongCase> long) {
+	private void addLongCase(Record record, Vector<i32> mapped, const MemoryRange<i32> simple, Vector<LongCase> long) {
 		i32 cp = record.first;
 		if (mapped.length > 3 || mapped.length == 0 || mapped.length == 1 && mapped[0] != cp + simple[cp]) {
 			throw record.wrong(f"the case of {hex(cp)} should be up to three characters, or the one in UnicodeData.txt");
