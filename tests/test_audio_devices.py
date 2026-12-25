@@ -25,7 +25,7 @@ from manifests import manifest  # noqa: E402
 IMPORTS = """import Library.Audio.DSP.Resampler;
 import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioCallbacks;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
@@ -90,13 +90,13 @@ f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
 
 
 class Program(unittest.TestCase):
-    def run_lines(self, body: str) -> list[str]:
-        """Builds and runs a program with the devices' modules, and returns the lines it prints."""
+    def run_lines(self, body: str, *packages: str) -> list[str]:
+        """Builds and runs a program with the devices' modules and `packages`, and returns the lines it prints."""
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
             pkg = Path(raw) / "App"
             pkg.mkdir()
             (pkg / "btrc.toml").write_text(
-                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System"))
+                manifest("App", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.System", *packages))
             (pkg / "Main.btrc").write_text(IMPORTS + body)
             res = build(pkg, Path(raw) / "store", jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -183,9 +183,12 @@ void main() {
         lines = self.run_lines(THROUGH + NOISE + """
 class Hears implements IAudioCallback {
 	public Vector<f32> samples = [];
-	public AudioRing ring = AudioRing(1, 131072);
+	const AudioRingWriter into;
+	public Hears(AudioRingWriter into) {
+		self.into = into;
+	}
 	@dsp public void process(AudioBlock block) {
-		self.ring.put(block.inputs, block.frames);
+		self.into.put(block.inputs, block.frames);
 	}
 }
 
@@ -201,7 +204,9 @@ void main() {
 		output.close();
 	}
 
-	Hears hears = Hears();
+	AudioRing ring = AudioRing(1, 131072);
+	AudioRingReader heard = ring.takeReader();
+	Hears hears = Hears(ring.takeWriter());
 	AudioStream input = host.open(AudioStreamConfig(input = AudioEndpoint(), sampleRate = 44100.0), hears);
 	try {
 		Console.print(f"{input.sampleRate} {input.bufferFrames}");
@@ -209,7 +214,7 @@ void main() {
 		input.start();
 		backend.run(2.0);
 		Vector<MemoryRange<f32>> all = [MemoryRange.allocate<f32>(131072)];
-		i64 count = hears.ring.take(all, 131072);
+		i64 count = heard.take(all, 131072);
 		Vector<f32> samples = [];
 		for (i64 i = 0; i < count; i += 1) { samples.push(all[0][i]); }
 		Console.print(f"{count} {noise(samples, 1000, 80000, Math.tau() * 1000.0 / 44100.0)} {input.xrunCount}");
@@ -775,7 +780,7 @@ class GapTests(unittest.TestCase):
         }
         calls = []
         for name, times in cycles.items():
-            calls.append(f'	begin = 0;\n	count = 0;\n	gaps.restart();')
+            calls.append(f'	begin = 0;\n	count = 0;\n	gaps = GapFinder();')
             for woke, ended, skipped in times:
                 calls.append(f"	begin += {5333 * (skipped + 1)};\n	count += gaps.startsGap(begin * 1000, 5333000, (begin + {woke}) * 1000, "
                              f"(begin + {ended}) * 1000, {str(skipped > 0).lower()}) ? 1 : 0;")

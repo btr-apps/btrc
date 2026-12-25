@@ -16,7 +16,7 @@ type MemoryRange<T>;
 @native @is(foreignFn)
 type ForeignFn;
 
-/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, `@externWasm`, or `@externComCall` declaration.
+/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, or `@externWasm` declaration.
 node ExternParam;
 
 /// One foreign-to-btrc parameter of an `@externCbTrampoline` declaration.
@@ -468,10 +468,16 @@ Declaration externComVtbl(ExternComIid iids, @count(iids) Number iidCount,
 @extern @irreducible("@externComRelease(ptr);")
 Statement externComRelease(Address<u8> ptr);
 
-/// Declares a pure-C11 COM vtable method call dispatching slot `slotIndex` on `selfObj->lpVtbl`.
-@extern @forbids(throws) @irreducible("@externComCall(slotIndex, cResult) result name(selfObj[[, parameters, ...]]);")
-Declaration externComCall<R>(Number<i64> slotIndex, String cResult, Type<R> result, @declares Function<R> name,
-	ExternParam selfObj, ExternParam parameters);
+/// Declares a private bridge to a function that an object leads to: `table` goes from the object, of the C type `object`,
+/// to a record of the C type `functions`, whose field `method` it is. C gets what `first` finds from the object, or the
+/// object itself, and then the parameters.
+@extern @forbids(throws) @irreducible("@externMethodFn(object, table, functions, method, first, cResult) result name(self[[, parameters, ...]]);")
+Declaration externMethodFn<R>(String object, String table, String functions, String method, String first, String cResult,
+	Type<R> result, @declares Function<R> name, ExternParam self, ExternParam parameters);
+
+/// Whether the object `of` has the function behind such a bridge.
+@extern @irreducible("@externMethodFound(object, table, functions, method, of)")
+bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
 
 /// Allocates a zero-initialized C record of type `cType`.
 @extern @effect(allocates) @irreducible("@externRecordAlloc(cType)")
@@ -556,7 +562,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	objcRuntime = "@externObjcRuntime;",
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	comBridge = "@externComCall({sig}, \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	methodBridge = "@externMethodFn(\"{object}\", \"{table}\", \"{functions}\", \"{method}\", \"{first}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
@@ -733,7 +739,10 @@ surface handle;
 	attrRealtime = "@realtime @noThrow ",
 	handleValRt = "\t{name}_raw = {name}.rawHandleRt();",
 	optHandleValRt = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandleRt();\n\t}}",
-	rtNullGuard = "\tif (@externIsNull({name}_raw)) {{\n\t\t{ret_zero}\n\t}}",
+	rtGuard = "\tif ({missing}) {{\n\t\t{ret_zero}\n\t}}",
+	mustHave = "\tif ({missing}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	nullArg = "@externIsNull({name}_raw)",
+	noMethod = "!@externMethodFound(\"{object}\", \"{table}\", \"{functions}\", \"{method}\", {of})",
 	retVoid = "return;",
 	viewArg = "{name}.rawHandleRt()",
 	cbCtxVal = "\t{name}_raw = {name}.slotRaw();",

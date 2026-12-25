@@ -661,27 +661,33 @@ irreducible externComVtbl;
 irreducible externComRelease;
 
 @when(R, void)
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t((void (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, });\n\t{parameters.post:\n}\n}}",
-	declarations = "{result} {name}({selfObj}{parameters+:, });")
-@include("stddef.h", "stdint.h")
-irreducible externComCall;
+@emit("{result} {name}({self}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t(void)((const {functions} *)(({object})(void *)({self.name})){table})->{method}((({object})(void *)({self.name})){first}{parameters.arg+:, });\n\t{parameters.post:\n}\n}}",
+	declarations = "{result} {name}({self}{parameters+:, });")
+@include("stdint.h")
+irreducible externMethodFn;
 
 @when(R, address)
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
-	declarations = "{result} {name}({selfObj}{parameters+:, });")
-@include("stddef.h", "stdint.h")
-irreducible externComCall;
+@emit("{result} {name}({self}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)(((const {functions} *)(({object})(void *)({self.name})){table})->{method}((({object})(void *)({self.name})){first}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({self}{parameters+:, });")
+@include("stdint.h")
+irreducible externMethodFn;
 
+// In C++ on Windows a method gives any structure back by its address, which it gets after the object. A header for C can
+// declare that it returns the structure, as for a function, and C would then look for it in another place.
 @when(R, struct)
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = btrc__from_c__{result}__((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
-	declarations = "{result} {name}({selfObj}{parameters+:, });")
-@include("stddef.h", "stdint.h")
-irreducible externComCall;
+@emit("{result} {name}({self}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{cResult} btrc__c__;\n#if defined(_WIN32)\n\t(({cResult} *(*)({object}, {cResult} *{parameters.abi+:, }))((const {functions} *)(({object})(void *)({self.name})){table})->{method})((({object})(void *)({self.name})), &btrc__c__{parameters.arg+:, });\n#else\n\tbtrc__c__ = ((const {functions} *)(({object})(void *)({self.name})){table})->{method}((({object})(void *)({self.name})){first}{parameters.arg+:, });\n#endif\n\t{parameters.post:\n}\n\treturn btrc__from_c__{result}__(btrc__c__);\n}}",
+	declarations = "{result} {name}({self}{parameters+:, });")
+@include("stdint.h")
+irreducible externMethodFn;
 
-@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})((({cResult} (*)({selfObj.abi}{parameters.abi+:, })){helper.comIface}((const void *)(uintptr_t)({selfObj.name}), (size_t){slotIndex}))({selfObj.arg}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
-	declarations = "{result} {name}({selfObj}{parameters+:, });")
-@include("stddef.h", "stdint.h")
-irreducible externComCall;
+@emit("{result} {name}({self}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(((const {functions} *)(({object})(void *)({self.name})){table})->{method}((({object})(void *)({self.name})){first}{parameters.arg+:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+	declarations = "{result} {name}({self}{parameters+:, });")
+@include("stdint.h")
+irreducible externMethodFn;
+
+@emit("(((const {functions} *)(({object})(void *)({of})){table}) != NULL && ((const {functions} *)(({object})(void *)({of})){table})->{method} != NULL)")
+@include("stddef.h")
+irreducible externMethodFound;
 
 @emit("((uint8_t *)btrc__rec_alloc__(sizeof({cType})))",
 	helpers = "static inline void *btrc__rec_alloc__(size_t sz__) {{\n\tvoid *p__ = calloc(1, sz__ > 0 ? sz__ : 1);\n\tif (p__ == NULL) {{\n\t\tabort();\n\t}}\n\t{helper.allocations} += 1;\n\treturn p__;\n}}")

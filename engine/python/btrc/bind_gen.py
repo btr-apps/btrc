@@ -25,8 +25,7 @@ from .scheduler import Again, Job
 from .store import digest, key
 
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
-          "com-calls", "tables")
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "tables")
 
 
 def bind_dir(run, root: str) -> str:

@@ -52,7 +52,7 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
     them, and the module's functions the types that C has for theirs."""
     for bound in mod.functions:
         fn = unit.functions.get(bound.sym_key) or unit.functions.get(bound.name)
-        if bound.kind != "c_fn" or not unit.not_in_c(fn.header_path):
+        if bound.kind != "c_fn" or bound.method or not unit.not_in_c(fn.header_path):
             continue
         result, *types = [conv.syntax["any_pointer"][0] if each.array_len is not None else  # an array is given by address
                           in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
@@ -90,7 +90,7 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     called |= {each.get(key, "") for each in records for key in ("release", "destroy")}
     for fn in mod.functions:
         if fn.kind == "c_fn":
-            called.add(fn.name)
+            called |= set() if fn.method else {fn.name}
             c_types |= {c_type for _, item, c_type, _, _ in _abi_order(fn, unit)
                         if isinstance(item, str) or item.role != "text"}
             c_types |= {fn.c_result} if fn.ret_role != "text" else set()
