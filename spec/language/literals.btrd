@@ -78,13 +78,10 @@ Vector<string> allArgs() {
 	Runtime.args()
 }
 
-/// Where the program starts with command-line arguments and an exit status code.
+/// Where the program starts with command-line arguments: `void main(Vector<string> args)`, or `i32` for an exit status code.
 @reducible("result main(type param) { body ... }")
-Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @body Statement body) {
+Declaration mainArgs<T>(Type<T> result, Type<Vector<string>> type, Name param, @body Statement body) {
 	result main() {
-		{
-			result r = 0;
-		}
 		type param = @args;
 		body
 	}
@@ -92,7 +89,7 @@ Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @b
 
 /// Rejects a `main` with any other result.
 @reducible("result main() { body ... }")
-@compileError("a program starts with one of `void main()`, `i32 main()` and `i32 main(Vector<string> args)`")
+@compileError("a program starts with `void main()` or `i32 main()`, which can take `Vector<string> args`")
 Declaration mainOther<T>(Type<T> result, @body Statement body);
 
 /// A string literal: `"hello"`. It is one object in static storage, so using it allocates nothing. A backslash starts

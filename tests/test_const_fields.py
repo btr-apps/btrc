@@ -161,6 +161,17 @@ class ConstFields(Case):
         [found] = workspace.build().diagnostics
         self.assertTrue(found.endswith(error), found)
 
+    def test_a_word_before_a_declaration_or_a_type_is_there_once(self):
+        for member, message in (
+                ("public const const i64 n = 3;", "expected a type, found 'const'"),
+                ("public const const MemoryRange<i64>? all = null;", "expected a type, found 'const'"),
+                ("public public i64 n = 3;", "expected a member, found 'public'"),
+                ("@inline @inline public i64 count() { return 3; }", "expected a member, found '@inline'")):
+            with self.subTest(member):
+                workspace = self.workspace("Gallery")
+                workspace.write("Program.btrc", f"class Track {{ {member} }}\n\nvoid main() {{}}\n")
+                self.assertRegex(workspace.build().diagnostics[0], rf"Program\.btrc:1:\d+: error E0001: {message}\Z")
+
     def test_a_constructor_sets_them_and_other_code_reads_them(self):
         self.shows(["a 3 9", "4 5 2", "5 x"], 'Track first = Track("a");', 'Track second = Track("b", 9);',
                     'Console.print(f"{first.name} {first.plays} {second.plays}");',

@@ -232,7 +232,7 @@ class Inference(TypeCode):
         if value.others:
             self.measure(core, wanted, value)
         known, type = core.resolve(wanted)
-        if core.feature.callable == "apply":  # the parameters that a closure writes say what it takes, not the arguments
+        if core.feature.callable == "apply":  # the parameters that a closure writes say what it takes
             self.closures.resolve_eager(self, value)
         # A literal whose items didn't agree needs a fresh fit with the expected type.
         if value.pending is not None and not (known and type and value.miss):
