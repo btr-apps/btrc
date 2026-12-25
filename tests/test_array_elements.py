@@ -111,6 +111,33 @@ void main() {
 }
 """, ["1 11 1 2 7 1", "3 6 2", "4 8 6", "index 2 out of range for length 2", "index -1 out of range for length 2"])
 
+    def test_what_was_checked_for_null_is_still_checked(self):
+        self.prints(BODY + """
+class World {
+	Vector<Body>? bodies = [Body(1), Body(2)];
+	public const Vector<Body> all = [Body(1), Body(2)];
+	public void first(i32? at, f32? by) {
+		if (at != null && by != null) {
+			self.all[at].x = by;
+			self.all[at].scale(by);
+			self.all[at].at[at] += by;
+		}
+		if (at == null) { return; }
+		self.all[at].hits += 1;
+		const Vector<Body>? bodies = self.bodies;
+		if (bodies != null) { bodies[at].hits = at + 6; Console.print(bodies[at].hits); }
+	}
+}
+
+void main() {
+	var world = World();
+	world.first(1, 3);
+	world.first(null, 5);
+	world.first(1, null);
+	Console.print(f"{world.all[1].x} {world.all[1].at[1]} {world.all[1].hits} {world.all[0].x}");
+}
+""", ["7", "7", "9 3 2 1"])
+
     def test_what_the_change_needs_is_evaluated_before_the_element_is_read(self):
         self.prints(BODY + """
 f32 grow(Vector<Body> bodies) { bodies[0].hits += 5; bodies.push(Body(2)); return 7; }

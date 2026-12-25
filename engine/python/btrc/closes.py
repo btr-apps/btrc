@@ -110,8 +110,9 @@ class ClosesFlow:
         if body_node is None:
             return
         own, type, env = self.checker.table.own, self.checker.table.owner, dict.fromkeys(self.closes_params, OPEN)
-        destroys = not body_node.feature.declares
+        destroys = self.checker.object is not None and not body_node.feature.declares  # not a program's start
         self.ends = destroys or bool(own.get("closes"))
+        env.update({self.checker.object: STORED} if destroys else {})
         for name, loc in self.fields.items():
             field = own.get("constructor") and self.checker.types[type].fields.get(name)
             empty = field and (field[2] or self.info(loc.type)[1])
@@ -356,7 +357,8 @@ class ClosesFlow:
             self.expr(v, env, "close" if v in closed else "recv_close" if ends and p is feat.parameters[0] else False)
         if ends:
             loc, own = self.root_local(recv, env), self.checker.table.own
-            if loc is not self.checker.object or not (own.get("closes") or own.get("constructor") and self.own):
+            if loc is not self.checker.object or not (
+                    loc in env or own.get("closes") or own.get("constructor") and self.own):
                 self.check_given(loc, node.word)
             else:
                 parents = any(p.has("super") for p in feat.parameters)
