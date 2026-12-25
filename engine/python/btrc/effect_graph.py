@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from functools import cache
 
 from . import sharing
-from .effects import OWN, SELF, WRITE, matching_forbid, plain
+from .effects import OWN, SELF, STATIC, WRITE, matching_forbid, plain
 from .reader import covers
 
 
@@ -53,6 +53,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
     makers: dict[tuple, tuple] = {}  # each constructor, with the type that it makes an object of
     places: dict[tuple, tuple] = {}  # where a type replaces a method, or says which one it extends
+    statics: list[tuple] = []  # each static field whose object some code can change, and the call that does it
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
     for path, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
@@ -62,6 +63,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 rows += [(key, row) for row in one.get("calls", ())]
             pairs += info.get("under", ())
             facts += info.get("fields", ())
+            statics += [((*row[:2], 0), lbl, row[2:]) for row in info.get("statics", ())]
             asked = [(what, row) for what, *row in info.get("when", ())]
             if len({*lbl.split(".")}) == 1:
                 makers[mod, lbl, n, *ctypes] = (mod, f"{lbl.partition('.')[0]}#", 0, *ctypes)
@@ -120,23 +122,28 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         one = (to[0], to[1][:-1], *to[2:])
         return state if forbid in (nodes.get(one) or nodes.get(one[:3], {})).get("forbids", ()) else GIVEN
 
-    def broken(key: tuple, state: int, forbid: str) -> list[tuple[str, list[str]]]:
-        """The ways in which a node by itself breaks a restriction, each with the call that does it."""
+    def broken(key: tuple, state: int, forbid: str, changed: bool = False) -> list[tuple[str, list[str]]]:
+        """The ways in which a node by itself breaks a restriction, each with the call that does it. With `changed`, so
+        does a static field whose object the program changes."""
+        if changed and key in changes:
+            return [(f"'{key[1]}', which '{changes[key]}' changes", [])]
         if state is not OWNED and "'" in key[1]:
             return []
         info = nodes.get(key, {})
         return [("a write to an object" if effect == WRITE else f"'{plain(effect)}'", []) for effect, _ in info.get(
             "direct", ()) if matching_forbid((forbid,), effect) or state is GIVEN and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
-            if not (covers(forbids, (forbid,)) or caught and forbid == err_eff
+            if not (covers(forbids, (forbid,)) or caught and forbid == err_eff or forbid == STATIC
                     or forbid in shared and (state is OWNED or name.endswith("#")))]
 
+    changes: dict[tuple, str] = {}  # each static field whose object the program changes, and what does so
+
     @cache
-    def search(forbid: str) -> dict[tuple, tuple | None]:
+    def search(forbid: str, changed: bool = False) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, with what is known there, and the next
         one on its way there."""
-        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (PLAIN,)
-        todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid)]
+        states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED if forbid == STATIC else PLAIN,)
+        todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid, changed)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
             for key, caught, made in back.get(at[0], ()) if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
@@ -151,6 +158,10 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         """Whether a function can change an object that it's given."""
         return any((key, after(GIVEN, key, False, forbid)) in search(forbid) for forbid in shared)
 
+    for field, who, call in statics:
+        if field not in changes and (not call or writes(known(call[0])[0])):
+            changes[field] = who
+
     unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
         *map(plainly, objects)]) for type, name, kind, objects in facts], plain_pairs, writes))
 
@@ -158,13 +169,14 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
         the closure in one of its fields, or a function changes what it's given."""
         keys = [(plainly(key), field) for key, *field in what]
-        return all(unsafe()(key, *field) if ends(key) else writes(key) for key, field in keys)
+        return all((key if key in nodes else key[:3], OWNED) in search(STATIC, True) if field == [STATIC] else
+                   unsafe()(key, *field) if ends(key) else writes(key) for key, field in keys)
 
     for place, what, token, code, text in later:
         if holds(what):
             found.setdefault((*place, token, code), (*place, token, code, text))
     for forbid in dict.fromkeys(forbid for _, forbid, *_ in starts):
-        ahead = search(forbid)
+        ahead = search(forbid, forbid in shared and bool(changes))
         far = {at: place for place, at in enumerate(ahead)}
         for what, own, given, (path, lbl, n), who, calls in starts:
             if own != forbid or not holds(what):
@@ -183,7 +195,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 if ends(key) and last[1] is not GIVEN:
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
-            what, call = broken(*last, forbid)[0]
+            what, call = broken(*last, forbid, forbid in shared)[0]
             text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
             if forbid[0] == WRITE and forbid not in shared:
                 text = f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}"
@@ -200,8 +212,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         return todo[1:]
 
     def used(key: tuple) -> list[tuple]:
-        """The methods that some code calls on its own object, by itself or on another thread. What another closure calls
-        is left out: the object keeps it for later, as it does with what a button calls."""
+        """The methods that some code calls on its own object, by itself or on another thread. What another closure
+        calls is left out: the object keeps it for later, as it does with what a button calls."""
         info = nodes.get(key) or nodes.get(key[:3], {})
         return [plainly(row, 1) for calls in (info.get("calls", ()), *(inner[1] for inner in info.get("inner", ())))
                 for row in calls if row[3] & SELF]
@@ -215,7 +227,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                 if (one[0], f"{own}#", *one[2:]) in kinds:
                     found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
                         f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
-                        f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let '{maker[1]}' "
-                        f"use a private method")))
+                        f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let "
+                        f"'{maker[1]}' use a private method")))
             todo += [each for each in used((method[0], method[1].removesuffix("#"), *method[2:])) if each not in todo]
     return list(found.values())

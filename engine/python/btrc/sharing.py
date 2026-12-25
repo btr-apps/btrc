@@ -5,7 +5,7 @@ function's summary, and effect_graph.py asks `unsafe` about the types of a whole
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 
-from . import releases
+from . import exclusive, releases
 from .flow_analysis import declared, every, in_order, marked, variable
 from .inference import Core
 from .loader import VALUE, split
@@ -35,10 +35,46 @@ def alone(checker, declaration: Core) -> Local | None:
     return checker.object if checker.table.own.get("constructor") or body and not body.feature.declares else None
 
 
+def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) -> bool:
+    """Whether code that is given a value of a type can reach something with it that other threads
+    could change: an object, but for text and one that all it can do with is @send, or a closure
+    that isn't. `inside` asks for a type argument, and what such a function takes or returns, too."""
+    types, wanted = checker.types, checker.language.box_effects
+    if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
+        return False
+    seen = (*seen, name)
+    given = [] if exclusive.hands_over(types[name]) else list(releases.arguments(types[name]))
+    if isinstance(types[name], TypeParameter):
+        return True
+    for each in releases.objects(types, name):
+        if each in checker.language.texts:
+            continue
+        if not isinstance(types[each], UserType):
+            if not wanted <= types[each].forbids:
+                return True
+            given += releases.arguments(types[each])
+            continue
+        for type in [types[each], *types.inherited(each)]:
+            members = [(field, info[1], None) for field, info in type.fields.items()]
+            members += [(function["name"], function["access"], function) for all in type.functions.values()
+                        for function in all if function["object"] and not function.get("constructor") or any(
+                            type.name in releases.objects(types, one)
+                            for one in function["parameters"] if one in types)]
+            for member, access, function in members:
+                if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name) or (
+                        function and function.get("abstract") and not types[each].shape["abstract"]):
+                    continue  # no one can use it, or the type has another function with the code for it
+                if function is None or not vouches(checker.language, function):
+                    return True
+                given += exclusive.passed(type, function)
+    return inside and any(shares(checker, each, seen) for each in given)
+
+
 def uncovers(node: Core, shares: Callable[[str], bool]) -> bool:
     """Whether a node is a cast that gives what other threads can change, from a value that any thread can use."""
     parameters = node.feature.parameters
-    return node.feature.owns_result and any(each.takes == "Type" for each in parameters) and shares(node.type) and not any(
+    cast = node.feature.owns_result and any(each.takes == "Type" for each in parameters)
+    return cast and shares(node.type) and not any(
         shares(value.type) for parameter, value in zip(parameters, node.values) if parameter.takes == "value")
 
 
@@ -60,8 +96,8 @@ class Fields:
     """The facts of one declaration, each as a tuple of the type that declares a field, the name of the field, one of
     the kinds above or the function that gets the object, and the types of the objects in the field."""
 
-    def __init__(self, checker, declaration: Core, release: Callable[[str], tuple], callee: Callable[[Core, dict], tuple],
-                 given: Callable[[Core], bool]):
+    def __init__(self, checker, declaration: Core, release: Callable[[str], tuple],
+                 callee: Callable[[Core, dict], tuple], given: Callable[[Core], bool]):
         self.checker, self.types, self.release, self.callee = checker, checker.types, release, callee
         self.given = given  # whether a value was made by other code than a constructor
         nodes, self.new = every(declaration), alone(checker, declaration)
@@ -70,10 +106,11 @@ class Fields:
         while self.learn(nodes):
             pass
         own = checker.table.own
-        self.note(declaration, checker.language.box_effects <= {*own.get("forbids", ())}, vouches(checker.language, own))
+        sent = checker.language.box_effects <= {*own.get("forbids", ())}
+        self.note(declaration, sent, vouches(checker.language, own))
 
     def field(self, node: Core) -> tuple | None:
-        """The type that declares the field of an object that a node is, its name, and the types of the objects in it."""
+        """The type that declares the field of an object that a node is, its name, and the types of what is in it."""
         if (found := field_of(self.types, node)) is None:
             return None
         return self.release(found[0].name), found[1], (*[GIVEN] * self.open(node.type), *(
@@ -86,10 +123,11 @@ class Fields:
         return isinstance(found, TypeParameter) or not found.heap and any(map(self.open, releases.inside(found)))
 
     def sent(self, type: str) -> bool:
-        return not isinstance(self.types[type], UserType) and self.checker.language.box_effects <= self.types[type].forbids
+        found = self.types[type]
+        return not isinstance(found, UserType) and self.checker.language.box_effects <= found.forbids
 
     def source(self, node) -> set[tuple]:
-        """The fields that a value's object can have come from, or belong to. One that a guard gives is under its lock."""
+        """The fields that a value's object can have come from, or belong to. What a guard gives is under its lock."""
         if isinstance(node, list):
             return set().union(*map(self.source, node))
         if isinstance(node, Local):
@@ -148,8 +186,8 @@ class Fields:
             self.add(OUT, *(each for each in has if sent or feature.callable != "apply" or each[2] != (SENT,)))
         elif function and not waits(self.checker.language, function):
             self.add(OUT, *(each for each in has if SENT in each[2]))
-        if feature.callable != "apply" and not vouched and function.get("module") and "names" not in function and "tag" not in function and (
-                feature.kind == VALUE and not vouches(self.checker.language, function)):
+        if feature.callable != "apply" and feature.kind == VALUE and not vouched and function.get("module") and not (
+                {"names", "tag"} & {*function} or vouches(self.checker.language, function)):
             self.add(self.callee(node, function), *has)
         for each in node.values:
             self.note(each, sent, vouched)
@@ -167,7 +205,7 @@ class Fields:
 def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tuple], bool]) -> Callable:
     """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
     with the name of one of its fields, whether anything gets the closure in that and can run it later. `pairs` are of a
-    type and one that extends or implements it, and `writes` is whether a function can change an object that it's given."""
+    type and one that extends or implements it, and `writes` is whether a function can change what it's given."""
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
     below: dict[tuple, set[tuple]] = {}
     above: dict[tuple, set[tuple]] = {}
@@ -199,8 +237,9 @@ def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tup
                     if any(kind == READ for kind, _ in uses):
                         if any(kind == CHANGED or kind not in (READ, OUT) and writes(kind) for kind, _ in uses):
                             return True
-                        todo += [one for kind, objects in uses if kind == OUT for has in objects
-                                 for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:])) if one not in todo]
+                        ahead = [one for kind, objects in uses if kind == OUT for has in objects
+                                 for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:]))]
+                        todo += [one for one in ahead if one not in todo]
         return any(each[1] and not each[0] for each in todo)  # a closure that isn't `@send`
 
     return cache(ask)

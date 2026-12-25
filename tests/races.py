@@ -816,4 +816,57 @@ class Board { @send Function<void()>? work = null; public void start(@send Funct
     ),
 }
 
-SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES}
+# A static field with a map of objects. It can change as long as no other thread reaches it, and no thread uses what it has.
+STATICS = {
+    "types": """
+interface IReceiver { bool takeOne(); }
+class Counter { public i64 n = 0; public void add() { self.n += 1; } }
+class Item implements IReceiver { public Counter c = Counter(); public bool takeOne() { self.c.add(); return true; } }
+class Receivers {
+	private static Map<i64, IReceiver> all = Map<i64, IReceiver>();
+	private static i64 made = 0;
+	public static i64 add(IReceiver receiver) { Receivers.made += 1; Receivers.all[Receivers.made] = receiver; return Receivers.made; }
+	public static IReceiver? find(i64 number) { return Receivers.all[number]; }
+	public static void remove(i64 number) { Receivers.all.remove(number); }
+	public static i64 count() { return Receivers.all.length; }
+}
+class Names { private static Vector<string> all = ["a", "b"]; public static i64 count() { return Names.all.length; } }
+class Holder { public Vector<Task<i64>> tasks = []; public Function<void()> click = () => {}; }
+i64 look(Item item) { return item.c.n; }
+""",
+    "begin": "Item mine = Item();\n", "end": "\nConsole.print(mine.c.n);",
+    "RACES": (
+        ("a task counts what main adds", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => Receivers.count()); i64 n = t.join();"),
+        ("main changes a given object through the field", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => look(mine)); try { Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("main adds the object while the task reads it", "",
+         "Task<i64> t = spawn(() => look(mine)); try { i64 at = Receivers.add(mine); Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("a parameter that the field can have", "void other(Item given) { Task<i64> t = spawn(() => look(given)); try { Receivers.find(1)?.takeOne(); } finally { i64 n = t.join(); } }",
+         "i64 at = Receivers.add(mine); other(mine);"),
+        ("a task that nothing joins", "",
+         "i64 at = Receivers.add(mine); Holder h = Holder(); h.tasks.push(spawn(() => look(mine))); Receivers.find(at)?.takeOne();"),
+        ("a closure does it", "",
+         "i64 at = Receivers.add(mine); Holder h = Holder(); Task<i64> t = spawn(() => look(mine)); try { h.click = () => { Receivers.find(at)?.takeOne(); }; h.click(); } finally { i64 n = t.join(); }"),
+        ("a task gets what the field has", "class Cells { private static Counter one = Counter(); public static void step() { Cells.one.n += 1; } public static i64 run() { Counter c = Cells.one; Task<i64> t = spawn(() => c.n); try { Cells.step(); } finally { return t.join(); } } }",
+         "Console.print(Cells.run());"),
+    ),
+    "RIGHT": (
+        ("no thread reaches the field", "",
+         "i64 at = Receivers.add(mine); Receivers.find(at)?.takeOne(); Receivers.remove(at); Task<i64> t = spawn(() => 3); i64 n = t.join();"),
+        ("threads read a field that nothing changes", "",
+         "Task<i64> t = spawn(() => Names.count()); Console.print(Names.count()); i64 n = t.join();"),
+        ("a new object while a task reads another one", "",
+         "Task<i64> t = spawn(() => look(mine)); try { i64 at = Receivers.add(Item()); Receivers.find(at)?.takeOne(); } finally { i64 n = t.join(); }"),
+        ("the object goes there when the task has ended", "",
+         "for (i64 i = 0; i < 3; i += 1) { Item one = Item(); Task<i64> t = spawn(() => look(one)); i64 n = t.join(); i64 at = Receivers.add(one); Receivers.find(at)?.takeOne(); }"),
+        ("a task reads what the field has, and nothing runs beside it", "",
+         "i64 at = Receivers.add(mine); Task<i64> t = spawn(() => look(mine)); i64 n = t.join(); Receivers.find(at)?.takeOne();"),
+    ),
+    "MISSED": (
+    ),
+    "TOO_STRICT": (
+    ),
+}
+
+SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES, "statics": STATICS}
