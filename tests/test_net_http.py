@@ -109,7 +109,7 @@ string over(HTTPMethod method, string answer, bool upgrades = false) {
 		MemoryRange<u8> rest = MemoryRange.allocate<u8>(16);
 		i64 left = transport.read(rest);
 		string line = string.fromBytes(transport.drainOutgoing()).split("\\r\\n")[0];
-		return f"{line}; {got.statusCode} {got.bodyText()}; {string.fromBytes(rest.slice(0, left))}";
+		return f"{line}; {got.statusCode} {got.bodyText()}; {string.fromBytes(rest.subrange(0, left))}";
 	} catch (FormatError e) {
 		return e.message();
 	} finally {
@@ -136,7 +136,7 @@ bool leaves(HTTPMethod method, string answer, i64 size) {
 		while (true) {
 			i64 got = transport.read(rest.sliceFrom(count));
 			if (got <= 0) {
-				return count == size && rest.slice(0, count) == after;
+				return count == size && rest.subrange(0, count) == after;
 			}
 			count += got;
 		}

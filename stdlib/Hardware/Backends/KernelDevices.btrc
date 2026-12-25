@@ -42,7 +42,7 @@ class KernelNode {
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(KERNEL_FILE_CHUNK_BYTES);
 		i64 got = read(fd, chunk);
 		while (got > 0) {
-			content.writeBytes(chunk.slice(0, got));
+			content.writeBytes(chunk.subrange(0, got));
 			got = read(fd, chunk);
 		}
 		return content.toMemoryRange();

@@ -49,18 +49,8 @@ class PlatformChildProcess {
 		self.pid = pid;
 	}
 
-	@noThrow private void reapInternal() {
-		if (!self.isClosed) {
-			try {
-				self.wait();
-			} catch (IError ignored) {
-				self.isClosed = true;
-			}
-		}
-	}
-
 	~PlatformChildProcess() {
-		self.reapInternal();
+		self.close();
 	}
 
 	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
@@ -100,7 +90,13 @@ class PlatformChildProcess {
 	}
 
 	@closes @noThrow void close() {
-		self.reapInternal();
+		if (!self.isClosed) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.isClosed = true;
+			}
+		}
 	}
 }
 

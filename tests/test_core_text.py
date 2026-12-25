@@ -785,7 +785,7 @@ void main() {
 	show(() => { text.slice(I64_MAX, I64_MAX); });
 	MemoryRange<u16> numbers = MemoryRange.allocate<u16>(4);
 	show(() => { numbers.subrange(1, 4); });
-	show(() => { numbers.slice(I64_MAX, 1); });
+	show(() => { numbers.subrange(I64_MAX, 1); });
 	Array<i64> four = Array<i64>(4, 0);
 	Array<i64> two = Array<i64>(2, 0);
 	show(() => { four.copyRange(1, two, 0, 3); });
