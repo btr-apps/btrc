@@ -281,7 +281,6 @@ class D3d12SubmitQueue {
 		ForeignWriteView? memory = buffer.mapped;
 		if (memory != null && buffer.heap == D3D12_HEAP_TYPE_UPLOAD) {
 			MemoryRange<u8> some = MemoryRange.allocate<u8>(Math.min(buffer.allocated, D3D12_PLACE_BYTES));
-			some.fill(0);
 			for (i64 at = 0; at < buffer.allocated; at += some.length) {
 				memory.writeBytesRangeAt(at, some, 0, Math.min(some.length, buffer.allocated - at));
 			}
