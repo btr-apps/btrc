@@ -250,7 +250,7 @@ class Libraries(unittest.TestCase):
         system = "macos" if MAC else "linux"
         for libraries, line, message in (
                 ('file = "native/libgone.a"\n', 8, "there's no file 'native/libgone.a'"),
-                ('file = "native/libscript.a"\n', 8, "'native/libscript.a' isn't a library"),
+                ('file = "native/libscript.a"\n', 8, f"'native/libscript.a' isn't a library for {system}"),
                 (f'file = "native/{SHARED}"\n', 8, f"'native/{SHARED}' doesn't have the name "
                  f"{'@rpath/' * MAC}{SHARED} in it, so a program wouldn't find it"),
                 ('file = "../libshapes.a"\n', 8,
