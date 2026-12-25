@@ -445,7 +445,9 @@ class TLSRecordEngine {
 					return (outerType, content);
 				}
 			} else if (outerType == u8(TLSContentType.Alert)) {
-				self.handleAlert(content);
+				if (!self.established && self.isServer && self.messages.length == 0 && content.length == 2 && content[0] == TLS_ALERT_LEVEL_FATAL && content[1] != u8(TLSAlertDescription.CloseNotify)) {
+					self.handleAlert(content);
+				}
 				throw TLSError("unexpected plaintext alert after encryption started", TLSAlertDescription.UnexpectedMessage);
 			} else if (outerType != u8(TLSContentType.ApplicationData)) {
 				throw TLSError("plaintext record after encryption started", TLSAlertDescription.UnexpectedMessage);
@@ -466,7 +468,7 @@ class TLSRecordEngine {
 
 	/// Whether a record that doesn't belong here is early data. This server never takes any, so it skips it (RFC 8446 section 4.2.10).
 	private bool skipsEarlyData(i64 length) {
-		if (length + TLS_RECORD_HEADER_BYTES > self.earlyDataLeft) {
+		if (self.messages.length > 0 || length + TLS_RECORD_HEADER_BYTES > self.earlyDataLeft) {
 			return false;
 		}
 		self.earlyDataLeft -= length + TLS_RECORD_HEADER_BYTES;
@@ -619,6 +621,22 @@ class TLSRecordEngine {
 			throw TLSError("zero-length post-handshake Handshake record", TLSAlertDescription.DecodeError);
 		}
 		self.keepHandshakeBytes(content);
+		if (self.messages.length >= TLS_HANDSHAKE_HEADER_BYTES) {
+			MemoryRange<u8> head = self.messages.waiting();
+			u8 headType = head[0];
+			i64 headLen = i64(Bytes.readU24BE(head, 1));
+			if (headType == u8(TLSHandshakeType.KeyUpdate)) {
+				if (headLen != 1) {
+					throw TLSError("KeyUpdate message must be exactly 1 byte", TLSAlertDescription.DecodeError);
+				}
+			} else if (headType == u8(TLSHandshakeType.NewSessionTicket)) {
+				if (self.isServer) {
+					throw TLSError("TLS 1.3 server rejected unexpected client NewSessionTicket", TLSAlertDescription.UnexpectedMessage);
+				}
+			} else {
+				throw TLSError(f"unexpected post-handshake message type {headType}", TLSAlertDescription.UnexpectedMessage);
+			}
+		}
 		while (true) {
 			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
 			if (popped == null) {
@@ -765,6 +783,7 @@ class TLSRecordEngine {
 	/// Reads records until one has data, or returns false if the peer ends its side first.
 	private bool readData(i64? deadlineNs) {
 		i64 emptyRecords = 0;
+		i64 nonDataRecords = 0;
 		while (true) {
 			u8 recordType = self.takeRecord(deadlineNs);
 			if (!self.data.isEmpty) {
@@ -772,6 +791,10 @@ class TLSRecordEngine {
 			}
 			if (self.peerClosed) {
 				return false;
+			}
+			nonDataRecords += 1;
+			if (nonDataRecords > TLS_MAX_IDLE_RECORDS * 2) {
+				throw TLSError("peer sent excessive consecutive non-data records", TLSAlertDescription.UnexpectedMessage);
 			}
 			if (recordType == u8(TLSContentType.ApplicationData)) {
 				emptyRecords += 1;

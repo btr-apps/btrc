@@ -132,8 +132,8 @@ class TLSWireCodec {
 		}
 		for (i64 i = 0; i < clean.length; i += 1) {
 			u8 ch = clean.byteAt(i);
-			if (ch <= ' ' || ch == 0x7F) {
-				throw TLSError("SNI server name contains invalid control or whitespace byte", TLSAlertDescription.IllegalParameter);
+			if (ch <= ' ' || ch >= 0x7F) {
+				throw TLSError("SNI server name contains invalid control, whitespace, or non-ASCII byte", TLSAlertDescription.IllegalParameter);
 			}
 		}
 		return clean;
@@ -474,7 +474,7 @@ class TLSWireCodec {
 				throw TLSError("duplicate named group in ClientHello key_share", TLSAlertDescription.IllegalParameter);
 			}
 			seen.push(number);
-			shares.push((number, reader.readBlock(2)));
+			shares.push((number, reader.readBlock(2, 1)));
 		}
 		return shares;
 	}
