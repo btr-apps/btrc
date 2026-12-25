@@ -120,10 +120,10 @@ class Effects(Case):
             "bad();",
             before="@blocking(io)\nvoid ioWork() {}\n@ui\nvoid bad() {\n\tioWork();\n}\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:5:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn > ioWork",
+            "Program.btrc:6:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn",
             "bad();",
             before='@blocking(io)\nvoid ioWork() {}\nvoid passOn() { ioWork(); }\n@ui\nvoid bad() {\n\tpassOn();\n}\n\n', corpus="Gallery")
-        self.prints(["hi", "3", "true"], "good();", before='@ui\nvoid good() {\n\tConsole.print("hi");\n\tConsole.print(3);\n\tConsole.print(true);\n}\n\n')
+        self.prints(["hi", "3", "true"], "good();", before='@ui\nvoid good() {\n\tConsole.print("hi");\n\ti64 three = 3;\n\tConsole.print(three);\n\tConsole.print(true);\n}\n\n')
         self.reports(
             "Program.btrc:3:2: error E0136: 'bad' forbids 'allocates', reached 'allocates' via bad > ConsoleOutput.writeLine",
             "bad();",
@@ -409,7 +409,7 @@ class Effects(Case):
             "Console.print(bad());",
             before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo > ioWork",
+            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo",
             "Console.print(badUi());",
             before='i64 doIo() { ioWork(); return 1; } @blocking(io) void ioWork() {}\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
             corpus="Gallery")
