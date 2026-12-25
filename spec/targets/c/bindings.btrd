@@ -443,6 +443,9 @@ irreducible externPtrListFree;
 @emit("(&({target}))")
 irreducible addressOf;
 
+@emit("{value}")
+irreducible externLocalHandle;
+
 @emit("NULL")
 @include("stddef.h")
 irreducible externNull;
