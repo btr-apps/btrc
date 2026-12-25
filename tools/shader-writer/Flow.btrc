@@ -4,27 +4,16 @@ import ShaderWriter.Form;
 import ShaderWriter.Literals;
 import ShaderWriter.Settings;
 
-/// An instruction: the symbol of what it makes, its number or its pattern, and symbols and numbers.
-class Instruction {
-	const string symbol;
+/// An instruction: its number or its pattern, symbols and numbers, and the symbol of what it makes.
+struct Instruction {
 	const string code;
 	const Vector<string> operands;
-
-	Instruction(string code, Vector<string> operands, string symbol = "") {
-		self.symbol = symbol;
-		self.code = code;
-		self.operands = operands;
-	}
+	const string symbol = "";
 }
 
-class Block {
+struct Block {
 	const string label;
-	const Vector<Instruction> code;
-
-	Block(string label, Vector<Instruction> code = []) {
-		self.label = label;
-		self.code = code;
-	}
+	const Vector<Instruction> code = [];
 }
 
 /// Where a loop goes on, and where it ends.
@@ -64,9 +53,7 @@ abstract class Flow {
 			return;
 		}
 		self.blocks[self.blocks.length - 1].code.push(Instruction(code, operands, symbol));
-		for each in self.settings.all("term") {
-			self.isEnded = self.isEnded || each == code;
-		}
+		self.isEnded = self.settings.all("term").contains(code);
 	}
 
 	void emitTemplate(string name, Vector<(string, string)> given = [], Vector<string> more = []) {
@@ -82,10 +69,11 @@ abstract class Flow {
 			Vector<string> operands = [];
 			for (i64 i = 2; i < form.items.length; i += 1) {
 				string word = form.word(i);
+				string? found = Flow.given(given, word);
 				if (word.startsWith("*")) {
 					operands.extend(more);
-				} else if (Flow.given(given, word) != null) {
-					operands.push(Flow.given(given, word) || "");
+				} else if (found != null) {
+					operands.push(found);
 				} else {
 					addOperands(operands, word);
 				}
@@ -117,20 +105,20 @@ abstract class Flow {
 
 	/// Writes a statement that decides what runs next, and says whether it was one.
 	bool control(Form form) {
-		string head = form.head;
-		if (head == "sel") {
-			self.select(form);
-		} else if (head == "rep") {
-			self.loop(form);
-		} else if (head == "rep_post") {
-			self.loopWithTestLast(form);
-		} else if (head == "exit_loop" || head == "next_loop") {
-			Loop? loop = self.loops.last();
-			if (loop != null) {
-				self.jump(head == "exit_loop" ? loop.after : loop.next);
-			}
-		} else {
-			return false;
+		switch (form.head) {
+			case "sel":
+				self.select(form);
+			case "rep":
+				self.loop(form);
+			case "rep_post":
+				self.loopWithTestLast(form);
+			case "exit_loop", "next_loop":
+				Loop? loop = self.loops.last();
+				if (loop != null) {
+					self.jump(form.head == "exit_loop" ? loop.after : loop.next);
+				}
+			default:
+				return false;
 		}
 		return true;
 	}

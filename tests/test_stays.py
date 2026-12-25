@@ -207,6 +207,8 @@ i64 kept(Function<i64(i64)> f, Holder holder) { holder.last = f; return f(3); }
 i64 inside(Function<i64(i64)> f) { Function<i64()> g = () => f(4); return g(); }
 i64 again(Function<i64(i64)> f) { Function<i64(i64)> g = f; return g(5); }
 i64 passed(Function<i64(i64)> f) { return twice(f); }
+i64 absent(Function<i64(i64)>? f) { return f == null ? 0 : f(2); }
+i64 defaulted(i64 a, Function<i64(i64)> f = (x) => x) { return f(a); }
 i64 failing(Function<i64(i64)> f) { i64 a = f(1); if (a > 0) { throw StateError("after the first"); } return f(2); }
 T first<T>(Function<T(i64)> make) { return make(0); }
 class Holder {
@@ -245,6 +247,7 @@ void main() {
 	Console.print(f"inside {inside((x) => x + item.n)}");
 	Console.print(f"again {again((x) => x + item.n)}");
 	Console.print(f"passed {passed((x) => x + item.n)}");
+	Console.print(f"absent {absent((x) => x + item.n)} {defaulted(1, (x) => x + item.n)} {defaulted(5)}");
 	Console.print(f"both {holder.both(item)}");
 	Console.print(f"every {every(item, 1)}");
 	try { Console.print(f"{failing((x) => x + item.n)}"); } catch (StateError error) { Console.print("caught"); }
@@ -341,6 +344,7 @@ class Stays(Case):
         """A public method that another class replaces, here `open`, can keep it."""
         code = self.runs(
             LAMBDAS, "twice 30", "pair 70", "text 9", "kept 30", "last 90", "inside 14", "again 15", "passed 23",
+            "absent 12 11 5",
             "both 77", "every 4231", "caught", "caught in it", "made 40 10", "nested 49", "some true -17",
             "open 30 alone 20", "later 80", "3 30 2 123", "loop 3", "loop 23", "ends 40", "ends 20", "ends 10")
         self.assertEqual(re.findall(r"\((\d) && \w+?__Runner__(open|alone)\w*?__lent__", code),
