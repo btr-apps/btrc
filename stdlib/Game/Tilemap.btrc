@@ -125,7 +125,7 @@ public class TileChunk {
 public struct AnimatedTileDef {
 	public const u16 baseTileId;
 	public const f64 frameDurationSec;
-	private const MemoryRange<u16> frames;
+	private MemoryRange<u16> frames;
 
 	/// An animation, or `InvalidArgumentError` without a frame or for a duration that isn't finite and above 0.
 	public AnimatedTileDef(u16 baseTileId, Vector<u16> frames, f64 frameDurationSec) {

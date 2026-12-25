@@ -315,7 +315,7 @@ void main() {
 				rejectedNotAcq = true;
 			}
 			MemoryRange<u8> checkDst = MemoryRange.allocate<u8>(16);
-			dstB.readInto(0, checkDst, 0, 16);
+			dstB.readInto(0, checkDst);
 			if (!rejectedBadTime || !rejectedNotAcq || checkDst[0] != 0) {
 				throw StateError(f"submitAndPresent executed GPU work before validation! dst0={checkDst[0]}");
 			}
@@ -600,7 +600,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GPUDevice dev, string msl, bool isMetal) 
 		out.push(cubeTex.readMipBytes(0, 1));
 		out.push(cubeTex.readMipBytes(0, 4));
 		MemoryRange<u8> d1Read = MemoryRange.allocate<u8>(32);
-		d1Out.readInto(0, d1Read, 0, 32);
+		d1Out.readInto(0, d1Read);
 		out.push(d1Read);
 
 		bool d1GenBad = false;
@@ -769,7 +769,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GPUDevice dev, string msl, bool isMetal) 
 		}}
 		out.push(ovrPx);
 		MemoryRange<u8> cRes = MemoryRange.allocate<u8>(16);
-		cOut.readInto(0, cRes, 0, 16);
+		cOut.readInto(0, cRes);
 		f32 c0 = Bytes.readF32LE(cRes, 0);
 		f32 c3 = Bytes.readF32LE(cRes, 12);
 		if (Math.absFloat(f64(c0 - 3.0)) > 0.01 || Math.absFloat(f64(c3 - 12.0)) > 0.01) {{
@@ -880,9 +880,9 @@ void main() {{
 			last[0] = 0x99;
 			rwBuf.writeBytes(63, last);
 			MemoryRange<u8> check = MemoryRange.allocate<u8>(64);
-			rwBuf.readInto(0, check, 0, 64);
+			rwBuf.readInto(0, check);
 			MemoryRange<u8> sub = MemoryRange.allocate<u8>(5);
-			rwBuf.readInto(17, sub, 0, 5);
+			rwBuf.readInto(17, sub);
 			if (mtl.executedCommandBuffers != cbsBefore) {{
 				throw StateError(f"offset write/read emitted extra Metal CBs: {{mtl.executedCommandBuffers - cbsBefore}}");
 			}}
@@ -959,7 +959,7 @@ void main() {{
 				mNotAcq = true;
 			}}
 			MemoryRange<u8> dCheck = MemoryRange.allocate<u8>(16);
-			dBuf.readInto(0, dCheck, 0, 16);
+			dBuf.readInto(0, dCheck);
 			if (!mNotAcq || mtl.executedCommandBuffers != cbs1 || dCheck[0] != 0) {{
 				throw StateError("Metal submitAndPresent executed GPU work on unacquired frame");
 			}}

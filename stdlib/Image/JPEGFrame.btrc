@@ -125,7 +125,7 @@ class JPEGBlocks {
 struct JPEGProgress {
 	const JPEGFrame frame;
 	/// For each coefficient of each component in zigzag order, how many of its low bits are missing.
-	const MemoryRange<u8> missing;
+	MemoryRange<u8> missing { get; private set; }
 
 	JPEGProgress(JPEGFrame frame) {
 		self.frame = frame;

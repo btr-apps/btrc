@@ -4,6 +4,7 @@
 //! what a command may do with a resource, so that `GPUCommandCheck` can refuse it before a backend sees it.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
@@ -16,8 +17,7 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
 /// Which stage's bindings a need is about. A compute shader has the first set for itself.
-const i32 STAGE_FIRST = 0;
-const i32 STAGE_PIXEL = 1;
+enum BindingStage { First, Pixel }
 
 struct GPUBufferFacts {
 	i64 byteLength;
@@ -60,9 +60,21 @@ struct GPUTextureFacts {
 	}
 }
 
+/// The binding number of `slot` among those for a `kind` of resource.
+@inline @realtime i64 bindingNumber(ShaderBindingKind kind, i32 slot) {
+	switch (slotKindOf(kind)) {
+		case SlotKind.Buffer:
+			return i64(slot);
+		case SlotKind.Texture:
+			return GPU_BIND_TEXTURES + i64(slot);
+		case SlotKind.Sampler:
+			return GPU_BIND_SAMPLERS + i64(slot);
+	}
+}
+
 /// A resource that a shader names, and what the shader does with it.
 struct GPUBindingNeed {
-	i32 stage;
+	BindingStage stage;
 	i32 slot;
 	ShaderBindingKind kind;
 	bool readOnly;
@@ -128,8 +140,8 @@ class GPUPipelineFacts {
 		for attribute in desc.vertexAttributes {
 			facts.addAttribute(attribute);
 		}
-		facts.addNeeds(desc.vertexShader.reflection, STAGE_FIRST);
-		facts.addNeeds(desc.pixelShader.reflection, STAGE_PIXEL);
+		facts.addNeeds(desc.vertexShader.reflection, BindingStage.First);
+		facts.addNeeds(desc.pixelShader.reflection, BindingStage.Pixel);
 		return facts;
 	}
 
@@ -145,20 +157,20 @@ class GPUPipelineFacts {
 	}
 
 	/// Adds the bindings that `shader` was declared with, once for each stage and slot.
-	void addNeeds(ShaderReflection? shader, i32 stage) {
+	void addNeeds(ShaderReflection? shader, BindingStage stage) {
 		if (shader == null) {
 			return;
 		}
 		for b in shader.bindings {
-			if (self.declared(stage, b.slot, bindingSpace(b.kind)) == null) {
+			if (self.declared(stage, b.slot, slotKindOf(b.kind)) == null) {
 				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture));
 			}
 		}
 	}
 
-	private GPUBindingNeed? declared(i32 stage, i32 slot, i32 space) {
+	private GPUBindingNeed? declared(BindingStage stage, i32 slot, SlotKind kind) {
 		for have in self.needs {
-			if (have.stage == stage && have.slot == slot && bindingSpace(have.kind) == space) {
+			if (have.stage == stage && have.slot == slot && slotKindOf(have.kind) == kind) {
 				return have;
 			}
 		}
@@ -171,7 +183,7 @@ class GPUPipelineFacts {
 	void compiled(Vector<GPUBindingNeed> found) {
 		for (i64 i = 0; i < found.length; i += 1) {
 			GPUBindingNeed need = found[i];
-			GPUBindingNeed? have = self.declared(need.stage, need.slot, bindingSpace(need.kind));
+			GPUBindingNeed? have = self.declared(need.stage, need.slot, slotKindOf(need.kind));
 			if (have != null) {
 				if (need.kind == ShaderBindingKind.Buffer || need.kind == ShaderBindingKind.Texture) {
 					need.kind = have.kind;
@@ -193,19 +205,17 @@ ShaderTextureShape? mergedShape(ShaderTextureShape? found, ShaderTextureShape? d
 	return ShaderTextureShape(found.dimension, found.numbers || declared.numbers, found.multisampled, found.format || declared.format);
 }
 
-const i32 SPACE_BUFFER = 0;
-const i32 SPACE_TEXTURE = 1;
-const i32 SPACE_SAMPLER = 2;
-
 /// Buffers, textures and samplers each have slots of their own: slot 0 can hold one of each.
-@inline @realtime i32 bindingSpace(ShaderBindingKind kind) {
+enum SlotKind { Buffer, Texture, Sampler }
+
+@inline @realtime SlotKind slotKindOf(ShaderBindingKind kind) {
 	switch (kind) {
 		case ShaderBindingKind.UniformBuffer, ShaderBindingKind.StorageBuffer, ShaderBindingKind.Buffer:
-			return SPACE_BUFFER;
+			return SlotKind.Buffer;
 		case ShaderBindingKind.SampledTexture, ShaderBindingKind.StorageTexture, ShaderBindingKind.Texture:
-			return SPACE_TEXTURE;
+			return SlotKind.Texture;
 		case ShaderBindingKind.Sampler:
-			return SPACE_SAMPLER;
+			return SlotKind.Sampler;
 	}
 }
 
