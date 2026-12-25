@@ -97,6 +97,9 @@ class Memory {
 	/// is called once more, with the address 0, and writes the lines that it still has. After that they're written at once.
 	@allocates @noThrow @native static void takeLines(@send Function<void(Address<u8>, i64, bool)> take);
 
+	/// Gives the text of an error to the C program that called this library, if that is what waits for it.
+	@native static bool giveErrorText(Address<u8> start, i64 length);
+
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);
 

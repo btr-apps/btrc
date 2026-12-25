@@ -73,7 +73,8 @@ class Collections(Case):
         # Empty or untyped literals with no expected type report E0104.
         self.reports("Program.btrc:2:11: error E0104: can't infer which type this is",
                      "var xs = [];", before="", corpus="Gallery")
-        self.reports("Program.btrc:2:11: error E0104: can't infer which type this is",
+        self.reports("Program.btrc:2:11: error E0104: can't infer which type this is: write out its type, such as "
+                     "Vector<i64>, or a number's, such as i64(1)",
                      "var xs = [1, 2];", before="", corpus="Gallery")
         # Mixed incompatible element types report E0106 / E0103.
         self.reports("Program.btrc:2:11: error E0106: no '[' takes (string, a number)",
@@ -245,8 +246,14 @@ class Collections(Case):
     def test_map_literal_and_map_loop_errors_are_reported(self):
         self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
                      "var m = {};", before="", corpus="Gallery")
-        self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
-                     'var m = {"a": 1};', before="", corpus="Gallery")
+        for literal, all_of_it, number in (('{"a": 1}', "Map<string, i64>", "i64(1)"),
+                                           ('{"a": -0.5}', "Map<string, f64>", "f64(-0.5)"),
+                                           ('{"a": [1, 2]}', "Map<string, Vector<i64>>", "i64(1)")):
+            self.reports("Program.btrc:2:10: error E0104: can't infer which type this is: write out its type, such as "
+                         f"{all_of_it}, or a number's, such as {number}", f"var m = {literal};", before="",
+                         corpus="Gallery")
+        self.prints(["3", "3"], 'Map<string, i64> all = {"a": 3};', 'var one = {"a": i64(3)};',
+                    'Console.print(all["a"] || 0);', 'Console.print(one["a"] || 0);', before="", corpus="Gallery")
         self.reports("Program.btrc:2:10: error E0106: no '{' takes (string, string, i64, bool)",
                      'var m = {"a": i64(1), "b": true};', before="", corpus="Gallery")
         self.reports("Program.btrc:2:15: error E0001: expected ':', found '1'",

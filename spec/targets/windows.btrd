@@ -16,10 +16,11 @@
 	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",
 	"-ffp-contract=off", replace)
 @flags("-lkernel32", "-lws2_32", "-municode", stage = link)
+@flags("{name}", "4d5a", stage = library)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
 @flags("-O2", stage = source, replace)
-@flags("-O2", profile = static, replace)
-@flags("-O2", profile = shared, replace)
+@flags("-O2", "-DBTRC_EXPORT=", profile = static, replace)
+@flags("-O2", "-DBTRC_EXPORT=__declspec(dllexport)", profile = shared, replace)
 @flags("{name}.dll", stage = name, profile = shared, replace)
 @flags("-municode", stage = link, profile = live, replace)
 @predefined("_WIN32", "_WIN32_WINNT=0x0a00", "_WIN64", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608",

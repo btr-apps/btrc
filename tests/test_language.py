@@ -216,6 +216,12 @@ class Numbers(Case):
                     "Console.print(c);", "u8 d = 'a';", "Console.print(d);", "u8 e = '\\n';", "Console.print(e);",
                     "u8 f = '\\'';", "Console.print(f);", "f64 g = 1.5e3;", "Console.print(g);", "f64 h = 1e-3;",
                     "Console.print(h);", "u64 i = 0xFFFFFFFFFFFFFFFF;", "Console.print(i);")
+        self.prints(["2", "1000000", "65535", "15", "1000.25", "1000"],
+                    "Console.print(FLAGS);", "Console.print(i64(1_000_000));", "Console.print(i32(0xFF_FF));",
+                    "Console.print(i32(0o1_7));", "f64 a = 1_000.2_5;", "Console.print(a);", "f64 b = 1_000;",
+                    "Console.print(b);", before="const i64 FLAGS = 0b1_0;\n\n")
+        for wrong in ("1__0", "1_", "0x_F", "0b1_"):
+            self.reports(f"Program.btrc:2:10: error E0001: '{wrong}' isn't a number", f"i64 a = {wrong};", before="")
 
     def test_a_floating_point_number_prints_with_the_fewest_digits_that_read_back(self):
         self.prints(["0.1", "0.30000000000000004", "0.1", "0.3", "3", "1e+300", "inf", "-inf", "nan",
