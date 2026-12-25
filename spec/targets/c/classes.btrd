@@ -63,8 +63,11 @@ irreducible signature;
 @emit("{member}")
 irreducible publicMember;
 
-@emit("{member}")
+@emit("{field}")
 irreducible constMember;
+
+@emit("{field}")
+irreducible fieldMember;
 
 // A private method is never replaced, so its name is its code. No class replaces a test either.
 @emit("{member}", helpers = "{member.direct}")

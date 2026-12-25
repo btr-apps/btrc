@@ -525,6 +525,10 @@ irreducible upcastOptional;
 @emit("{value}")
 irreducible widenFunction;
 @emit("{value}")
+irreducible readOnlyValue;
+@emit("{value}")
+irreducible readOnlyOptional;
+@emit("{value}")
 irreducible widenFunctionOptional;
 @emit("({To}){helper.cast}({value}, {To.id})")
 irreducible tryCast;
