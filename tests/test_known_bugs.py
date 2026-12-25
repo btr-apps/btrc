@@ -18,51 +18,19 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a CUDA driver")
-    @unittest.expectedFailure  # The CUDA device allocates on every frame, even after its rings are full.
-    def test_binding_and_dispatching_on_cuda_allocate_nothing_after_warmup(self):
-        workspace = self.workspace()
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core", "Library.GPU"]\n')
-        workspace.write("Program.btrc", """import Library.Core.Memory.Runtime;
-import Library.GPU.{CommandEncoder, CUDABackend, Device, Queue, RenderPassDesc, Settings, ShaderCalls};
-
-@gpu(compute) public void fill(WriteBuffer<u32> out, u32 value) { out[GPU.globalId().x] = value; }
-
-void main() {
-    GPUDevice dev = GPUDevice.create(CUDABackend.open()); try {
-    GPUBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
-    GPUComputePipeline pipe = dev.createComputePipeline(ShaderCalls(dev).module(GPU.call(fill, b.argument(), 1))); try {
-        for (i32 extra = 0; extra < 4; extra += 1) {
-            GPUCommandEncoder enc = dev.createCommandEncoder();
-            enc.beginComputePass();
-            enc.setComputePipeline(pipe.id);
-            enc.bindBuffer(0, b.id);
-            enc.setPushConstants(1, SHADER_STAGE_COMPUTE, MemoryRange.allocate<u8>(4));
-            if (extra == 1) { enc.bindBuffer(0, b.id); }
-            if (extra == 2) { enc.setPushConstants(1, SHADER_STAGE_COMPUTE, MemoryRange.allocate<u8>(4)); }
-            enc.dispatch(1);
-            if (extra == 3) { enc.dispatch(1); }
-            enc.endComputePass();
-            GPUCommandBuffer commands = enc.finish();
-            dev.queue.waitFor(dev.queue.submit(commands));
-            i64 before = Runtime.allocationCount();
-            i64 mark = dev.queue.submit(commands);
-            i64 sent = Runtime.allocationCount();
-            dev.queue.waitFor(mark);
-            i64 done = Runtime.allocationCount();
-            Console.print(f"{sent - before} {done - sent}");
-        }
-    } finally { pipe.close(); } } finally { b.close(); } } finally { dev.close(); }
+    @unittest.expectedFailure  # The store takes its owner from the failing branch of the index check.
+    def test_a_valid_index_allocates_nothing_when_storing_a_reference(self):
+        self.prints(["0", "true"], "Slots slots = Slots();", "Item item = Item();",
+                    "i64 before = Runtime.allocationCount();", "slots.set(1, item);",
+                    "Console.print(Runtime.allocationCount() - before);", "Console.print(slots.all[1].item != null);",
+                    before="""import Library.Core.Memory.Runtime;
+class Item {}
+struct Slot { public Item? item = null; }
+class Slots {
+    public Slot[2] all = [Slot(); 2];
+    public void set(i64 index, Item item) { self.all[index].item = item; }
 }
-""")
-        result = workspace.build(jobs=4)
-        self.assertEqual(result.diagnostics, [])
-        ran = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
-                             env={"LD_LIBRARY_PATH": "/run/opengl-driver/lib:/usr/lib/x86_64-linux-gnu:/usr/lib64:/usr/lib"})
-        if "no CUDA" in ran.stderr or "CUDA found no GPU" in ran.stderr:
-            self.skipTest(ran.stderr)
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(ran.stdout.splitlines(), ["0 0"] * 4)
+""", corpus="Gallery")
 
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
