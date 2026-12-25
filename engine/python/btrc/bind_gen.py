@@ -19,12 +19,13 @@ from .bind_classify import Classifier
 from .bind_com import c_name, type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import dedup_link_flags, finalize_report
+from .bind_resources import name_errors
 from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
-          "tables")
+EXTRAS = ("resources", "errors", "error-text", "infallible", "records", "handle-arrays", "callbacks", "delegates",
+          "com-sinks", "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 
@@ -268,7 +269,8 @@ def run_bind_job(job: dict) -> bytes:
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
-        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
+                                 *extras_cfg.get("error-text", ())])
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
@@ -287,6 +289,7 @@ def run_bind_job(job: dict) -> bytes:
         extra_blocks, cb_rep = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types, valid_views)
+        name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)

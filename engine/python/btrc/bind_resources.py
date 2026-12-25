@@ -7,7 +7,7 @@ from .bind_handles import spec_ok
 from .bind_rec import is_id
 from .bind_report import check_bind
 from .bind_valrec import rec_tag_aliases
-from .conventions import Convention, RawTypeRef, RawUnit, Surface
+from .conventions import BoundFunc, Convention, RawTypeRef, RawUnit, Surface
 
 RECORD_KINDS = frozenset({"aggregate", "union_agg", "ptr_union"})
 OWNERSHIP = {"unique": "unique", "counted": "rc", "borrowed": "borrowed"}
@@ -41,6 +41,26 @@ def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = Tru
     check_bind(needed and not known,
                f"no header of the binding declares '{written}' as an object, a pointer or a number")
     return [(f"{name} *", conv.first_token("struct_kw") if name in unit.tags else "")] * known, ""
+
+
+def name_errors(surf: Surface, functions: list[BoundFunc], names: list[str]) -> None:
+    """Finds the text of each error whose number is the library's own. It's the first of the functions `names` that the
+    failed call has arguments for: the number, and an object that it had itself."""
+    known = {fn.sym_key: fn for fn in functions}
+    for name in names:
+        check_bind(known[name].ret_role != "text", f"'{name}' in 'error-text' gives no text")
+    for fn in functions:
+        if "own" not in fn.status:
+            continue
+        had = {p.handle: p.name for p in reversed(fn.params) if p.role == "handle" and p.ownership != "consumed"
+               and not p.nullable}
+        said = surf.part("wrapper", "ownError")
+        for text in (known[name] for name in reversed(names) if name != fn.sym_key):
+            given = [had.get(p.handle, "") if p.role == "handle" else surf.part("cb", "castExpr").format(
+                type=p.btrc_type, expr="raw_res") * (p.role == "scalar") for p in text.params]
+            if all(given):
+                said = surf.part("wrapper", "ownErrorOf").format(call=f"{text.safe_name}({', '.join(given)})", other=said)
+        fn.status = {**fn.status, "text": said}
 
 
 def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) -> list[dict[str, str]]:

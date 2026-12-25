@@ -99,7 +99,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                               "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
                               "unify": t_b, "_synthetic": t_b, "_sink": t_b})
     handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
-    rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    rules = [{"kind": "status", "types": each, **checked(check), "own": t_b}
+             for each, check in entry.get("errors", {}).items()]
     rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})

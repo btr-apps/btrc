@@ -198,8 +198,10 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     if fn.status and (chk := fn.status.get("check", "")) in st_kinds:
         failed = (wp("nullRes") if fn.raw_result == raw_ptr else wp("failRes").format(
             fail_val=fn.status.get("fail", "-1")))
-        st_blk = wp(f"status_{chk}").format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"),
-                                            op=fn.name, failed=failed)
+        own = f"status_{chk}Own" if "own" in fn.status and surf.has_part("wrapper", f"status_{chk}Own") else ""
+        st_blk = wp(own or f"status_{chk}").format(
+            fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name, failed=failed,
+            text=fn.status.get("text", ""))
         body_lines.append(wp("guardBlock").format(
             body="\n".join("\t" + ln for ln in st_blk.splitlines()),
             closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else st_blk)
@@ -311,7 +313,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
-        for sym in (h.retain, h.release):
+        for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):

@@ -457,7 +457,7 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
     preludes = {s.strip() for r in conv.rules_of("runtime_prelude")
                 for s in r.get("symbols", "").split(",") if s.strip()}
     for h in handles.values():
-        for sym in (h.retain, h.release):
+        for sym in (h.retain, "" if h.module else h.release):
             if not sym or sym in preludes:
                 continue
             if unit.not_in_c(sym in unit.functions and unit.functions[sym].header_path or None):

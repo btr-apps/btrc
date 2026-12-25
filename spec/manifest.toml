@@ -102,7 +102,11 @@ sdk-jar = ["{input}"]
 idl = ["{input}"]
 symbols = ["{text}"]
 infallible = ["{text}"]
+error-text = ["{text}"]
 
+# How a result of a C type says that the call failed. The number that `nonZero` and `negative` find is the library's own
+# here, and the error's text comes from the first function of `error-text` that the failed call has arguments for: the
+# number, or an object that the call had too. In `status` below, it's a number of the system.
 [native.bindings.errors]
 "*" = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 
