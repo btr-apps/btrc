@@ -16,7 +16,7 @@ from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived
-from .reader import LENGTH, Feature, covers, qualifiers
+from .reader import LENGTH, Feature, covers, ends_later, qualifiers
 
 
 class Expansion:
@@ -291,7 +291,9 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and covers(one.forbids, other.forbids)
+            return one.forbids != other.forbids and covers(one.forbids, other.forbids) and (
+                other.forbids <= self.language.box_effects or ends_later(self.language, other.forbids)
+                or not ends_later(self.language, one.forbids))
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
@@ -391,6 +393,15 @@ class SymbolTable:
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 
+    def promised(self, type: Type, function: dict, word: str, accessor: str) -> dict:
+        """A method with what the nearest override of a type says about it, which can be more than the first declaration
+        does and never less, and with the name of that override: a call for this type runs it, or what replaces it."""
+        used = self.types.used(type.name, word, len(function["parameters"]), accessor)
+        if used is None or not used[1].get("overrides"):
+            return function
+        return {**function, **{key: used[1].get(key, ()) for key in ("forbids", "promises", "effects")},
+                "nearest": (used[1]["module"], used[1]["name"], used[1]["n"], *used[0].arguments.values())}
+
     def member(self, type: Type, word: Word, field: bool, extended: bool, arity: int | None = None,
                accessor: str = "") -> tuple:
         """What a name refers to in a type, with the type that declares it: a field or a function
@@ -411,7 +422,7 @@ class SymbolTable:
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
                 if hidden is not None or (extended and found[0].get("abstract")):
                     raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
-                return each, found[0]
+                return each, found[0] if field or extended else self.promised(type, found[0], word.text, accessor)
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
