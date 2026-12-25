@@ -194,13 +194,7 @@ public class HidReportDescriptorParser {
 					next.logicalMax = item.signedValue;
 				}
 				return next;
-			case HidGlobalTag.PhysicalMinimum:
-				return next;
-			case HidGlobalTag.PhysicalMaximum:
-				return next;
-			case HidGlobalTag.UnitExponent:
-				return next;
-			case HidGlobalTag.Unit:
+			case HidGlobalTag.PhysicalMinimum, HidGlobalTag.PhysicalMaximum, HidGlobalTag.UnitExponent, HidGlobalTag.Unit:
 				return next;
 			case HidGlobalTag.ReportSize:
 				if (item.unsignedValue > 256) {
