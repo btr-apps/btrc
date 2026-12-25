@@ -1,8 +1,8 @@
-//! Client: runs the tools of an app over the socket of its `UiDriver`.
+//! Client: runs the tools of an app over the socket of its `UIDriver`.
 
 import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
-import Library.Testing.UI.{DriverTools, UiDriver};
+import Library.Testing.UI.{DriverTools, UIDriver};
 
 /// Default RPC request timeout in milliseconds (`5000ms`).
 public const i32 CLIENT_DEFAULT_TIMEOUT_MS = 5000;
@@ -10,7 +10,7 @@ public const i32 CLIENT_DEFAULT_TIMEOUT_MS = 5000;
 /// Maximum RPC request timeout in milliseconds (`600000ms`).
 public const i32 CLIENT_MAX_TIMEOUT_MS = 600000;
 
-/// A connection to an app's `UiDriver`.
+/// A connection to an app's `UIDriver`.
 public class DriverClient {
 	private UnixStream stream;
 	private i32 timeoutMsVal;
@@ -28,7 +28,7 @@ public class DriverClient {
 		self.closeInternal();
 	}
 
-	/// Connects to a `UiDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
+	/// Connects to a `UIDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
 	public static DriverClient connect(string sockPath, i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
 		if (timeoutMs <= 0 || timeoutMs > CLIENT_MAX_TIMEOUT_MS) {
 			throw InvalidArgumentError(f"DriverClient timeoutMs must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
@@ -137,7 +137,7 @@ public class DriverClient {
 		return JSON.parse(text);
 	}
 
-	/// Pings the connected `UiDriver` and returns its live status object.
+	/// Pings the connected `UIDriver` and returns its live status object.
 	public JSONValue ping() {
 		return self.call("ping");
 	}

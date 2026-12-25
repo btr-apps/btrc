@@ -333,7 +333,7 @@ void main() {
 """)
 
     def test_a_subtree_that_is_destroyed_without_memory(self):
-        self.prints(["failed 0, wrong 0"], "UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.GpuSdfBackend
+        self.prints(["failed 0, wrong 0"], "UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.DrawnUIBackend
                     UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 class Heard {
 	public i64 changes = 0;
@@ -350,7 +350,7 @@ bool hasChildren(ViewTree tree, Handle<View> parent, string name, i64 count) {
 	return child.isNone && tree.childCountOf(parent) == count;
 }
 class Views {
-	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	public ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 4);
 	public State<i64> state = State(0);
 	public Heard heard = Heard();
 	public Handle<View> top = Handle();
@@ -497,12 +497,12 @@ class Count { public i64 count = 0; }
 /// A store with an encoder for its uploads.
 class Tiles {
 	public TileStore store;
-	public GpuCommandEncoder encoder;
-	public Tiles(GpuDevice device, i64 slots, JobGroup jobs) {
-		self.store = TileStore(device, 4, 4, GpuFormat.R8Unorm, i32(slots), 1 << 20, jobs);
+	public GPUCommandEncoder encoder;
+	public Tiles(GPUDevice device, i64 slots, JobGroup jobs) {
+		self.store = TileStore(device, 4, 4, GPUFormat.R8Unorm, i32(slots), 1 << 20, jobs);
 		self.encoder = device.createCommandEncoder();
 	}
-	public bool put(i64 index, TileLodState lod, MemoryRange<u8> pixels) {
+	public bool put(i64 index, TileLODState lod, MemoryRange<u8> pixels) {
 		return self.store.put(self.encoder, TileKey(1, i32(index), 0), lod, pixels);
 	}
 	~Tiles() { self.store.close(); }
@@ -520,7 +520,7 @@ bool isWhole(TileStore store, i64 tiles) {
 	return found == store.residentCount;
 }
 /// One tile more for a store with `size` of them, or more detail of the last one that `isThere`.
-bool isFailing(GpuDevice device, JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+bool isFailing(GPUDevice device, JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
 	Tiles tiles = Tiles(device, slots, jobs);
 	TileStore store = tiles.store;
 	MemoryRange<u8> low = MemoryRange.allocate<u8>(1);
@@ -528,23 +528,23 @@ bool isFailing(GpuDevice device, JobGroup jobs, i64 slots, i64 size, bool isTher
 	MemoryRange<u8> full = MemoryRange.allocate<u8>(16);
 	for (i64 index = 0; index < size; index += 1) {
 		store.beginView();
-		tiles.put(index, TileLodState.LowRes, low);
+		tiles.put(index, TileLODState.LowRes, low);
 	}
 	i64 next = isThere ? size - 1 : size;
 	store.beginView();
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		tiles.put(next, TileLodState.MidRes, middle);
+		tiles.put(next, TileLODState.MidRes, middle);
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	bool isRight = isWhole(store, size + 1) && (store.lodOf(TileKey(1, i32(next), 0)) == TileLodState.MidRes) != hasFailed;
+	bool isRight = isWhole(store, size + 1) && (store.lodOf(TileKey(1, i32(next), 0)) == TileLODState.MidRes) != hasFailed;
 	for (i64 index = size; index < size + 4; index += 1) {
 		store.beginView();
-		tiles.put(index, TileLodState.FullRes, full);
-		isRight = isRight && isWhole(store, size + 4) && store.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
+		tiles.put(index, TileLODState.FullRes, full);
+		isRight = isRight && isWhole(store, size + 4) && store.lodOf(TileKey(1, i32(index), 0)) == TileLODState.FullRes;
 	}
 	wrong.count += isRight ? 0 : 1;
 	return hasFailed;
@@ -553,7 +553,7 @@ void main() {
 	Count wrong = Count();
 	i64 failures = 0;
 	JobGroup jobs = JobGroup(1, 1);
-	GpuDevice device = GpuDevice.createSoftware(); try {
+	GPUDevice device = GPUDevice.createSoftware(); try {
 	for (i64 slots = 1; slots < 20; slots += 1) {
 		for (i64 size = 0; size < 24; size += 1) {
 			for (i64 again = 0; again < 3; again += 1) {
@@ -789,7 +789,7 @@ void check(Count wrong, string name, string what) {
 }
 /// Makes a view, and leaves nothing behind when that fails.
 bool isFailingToMake(i64 kind, i64 at, i64 again, Count wrong) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 4);
 	Handle<View> root = host.createNode(ControlKind.Window, "root");
 	try {
 		Shown shown = makeView(host, root, kind, () => failAt(at, again), () => failAt(0));
@@ -803,7 +803,7 @@ bool isFailingToMake(i64 kind, i64 at, i64 again, Count wrong) {
 }
 /// Gives a view its first items, or others.
 bool isFailingToSet(i64 kind, bool isFirst, i64 at, i64 again, Count wrong) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 4);
+	ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 4);
 	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
 	if (!isFirst) { shown.set(40); }
 	Function<void()> call = shown.prepare(45);
@@ -844,7 +844,7 @@ void main() {
 class Count { public i64 count = 0; }
 /// Shows the items for the first time, or after a scroll, a change of what they show, or both.
 bool isFailing(i64 kind, i64 what, i64 at, i64 again, Count wrong) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 64);
 	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
 	// A log gets one more entry each time, so it needs some before it can be scrolled.
 	for (i64 i = 0; what > 0 && i < (kind == 4 ? 10 : 1); i += 1) { shown.set(60); }

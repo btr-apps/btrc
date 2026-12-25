@@ -8,9 +8,9 @@ import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
-import Library.Crypto.NistCurve;
+import Library.Crypto.NISTCurve;
 import Library.Crypto.X25519;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Crypto.X509Name;
@@ -207,11 +207,11 @@ public class ECDHEKeyExchange {
 	/// Negotiated TLS named group.
 	public const TLSNamedGroup group;
 	/// Null for X25519.
-	private NistCurve? curve;
+	private NISTCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
-	private ECDHEKeyExchange(TLSNamedGroup group, NistCurve? curve) {
+	private ECDHEKeyExchange(TLSNamedGroup group, NISTCurve? curve) {
 		self.group = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
@@ -234,9 +234,9 @@ public class ECDHEKeyExchange {
 			case TLSNamedGroup.X25519:
 				return ECDHEKeyExchange(group, null);
 			case TLSNamedGroup.Secp256r1:
-				return ECDHEKeyExchange(group, NistCurve.p256());
+				return ECDHEKeyExchange(group, NISTCurve.p256());
 			case TLSNamedGroup.Secp384r1:
-				return ECDHEKeyExchange(group, NistCurve.p384());
+				return ECDHEKeyExchange(group, NISTCurve.p384());
 		}
 	}
 
@@ -255,7 +255,7 @@ public class ECDHEKeyExchange {
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
 		try {
-			NistCurve? curve = self.curve;
+			NISTCurve? curve = self.curve;
 			return curve == null ? X25519.scalarMult(sk, peerShare) : curve.sharedSecret(sk, peerShare);
 		} catch (InvalidKeyError e) {
 			throw TLSError(f"invalid peer ECDHE key_share: {e.message()}", TLSAlertDescription.IllegalParameter);

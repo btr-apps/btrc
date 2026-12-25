@@ -49,7 +49,7 @@ u32? winConsoleMode(WinPseudoHandle h) {
 }
 
 /// Whether standard stream `fd` (`0/1/2`) is a console.
-bool platformTerminalIsTty(i32 fd) {
+bool platformTerminalIsTTY(i32 fd) {
 	WinPseudoHandle? h = winStdHandleForFd(fd);
 	return h != null && winConsoleMode(h) != null;
 }
@@ -165,14 +165,14 @@ void platformStdioWriteStderr(string text) {
 	if (got == 0 || units[0] == CTRL_Z) {
 		return 0;
 	}
-	MemoryRange<u8> typed = wideToUtf8(units.sliceTo(got)).toBytes();
+	MemoryRange<u8> typed = wideToUTF8(units.sliceTo(got)).toBytes();
 	buffer.copyFrom(typed);
 	return typed.length;
 }
 
 /// How many bytes a read needs room for to get `wanted` of them: a console gives whole characters.
 i64 platformStdinRoom(i64 wanted) {
-	return wanted < MAX_CHARACTER_BYTES && platformTerminalIsTty(WIN_STDIN_FD) ? MAX_CHARACTER_BYTES : wanted;
+	return wanted < MAX_CHARACTER_BYTES && platformTerminalIsTTY(WIN_STDIN_FD) ? MAX_CHARACTER_BYTES : wanted;
 }
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.

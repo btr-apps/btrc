@@ -1,0 +1,190 @@
+//! Optimizers: what changes a model's numbers after each step of its training.
+
+import Library.ML.Tensor;
+import Library.ML.Autograd;
+
+/// First-order parameter optimizer contract keyed by `Tensor` identity.
+public interface IOptimizer {
+	/// Updates each parameter tensor in `params` in-place using its accumulated `.grad`.
+	void step(Vector<VarNode> params);
+
+	/// Zeros the `.grad` buffers of all parameter nodes in `params`.
+	void zeroGrad(Vector<VarNode> params);
+}
+
+/// The AdamW optimizer. It knows a tensor again by the object, so the parameters can come in any order.
+public class AdamW implements IOptimizer {
+	public const f32 lr;
+	public const f32 beta1;
+	public const f32 beta2;
+	public const f32 eps;
+	public const f32 weightDecay;
+
+	/// How often `step` has run.
+	public i64 stepCount { get; private set; } = 0;
+	private Vector<AdamMoments> moments = [];
+
+	/// `lr` is how far a step goes, `beta1` and `beta2` how much the means keep of what they were, `eps` what is added to a
+	/// divisor, and `weightDecay` how much of itself a number loses in a step.
+	public AdamW(f32 lr = 0.001, f32 beta1 = 0.9, f32 beta2 = 0.999, f32 eps = 1e-8, f32 weightDecay = 0.01) {
+		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+			throw InvalidArgumentError("AdamW lr must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(beta1)) || beta1 < 0.0 || beta1 >= 1.0) {
+			throw InvalidArgumentError("AdamW beta1 must be in [0, 1)");
+		}
+		if (!Math.isFinite(f64(beta2)) || beta2 < 0.0 || beta2 >= 1.0) {
+			throw InvalidArgumentError("AdamW beta2 must be in [0, 1)");
+		}
+		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+			throw InvalidArgumentError("AdamW eps must be finite and positive");
+		}
+		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+			throw InvalidArgumentError("AdamW weightDecay must be finite and non-negative");
+		}
+		self.lr = lr;
+		self.beta1 = beta1;
+		self.beta2 = beta2;
+		self.eps = eps;
+		self.weightDecay = weightDecay;
+	}
+
+	/// The number of the moments of `param`, which it makes if there are none. `guess` is where they are if every step has the
+	/// parameters in the same order.
+	private i64 momentsOf(Tensor param, i64 guess) {
+		if (guess < self.moments.length && self.moments[guess].param === param) {
+			return guess;
+		}
+		for (i64 i = 0; i < self.moments.length; i += 1) {
+			if (self.moments[i].param === param) {
+				return i;
+			}
+		}
+		self.moments.push(AdamMoments(param, MemoryRange.allocate<f32>(param.elementCount), MemoryRange.allocate<f32>(param.elementCount), 0));
+		return self.moments.length - 1;
+	}
+
+	/// Sets the slopes of `params` to 0.
+	public void zeroGrad(Vector<VarNode> params) {
+		clearSlopes(params);
+	}
+
+	/// Changes the numbers of each of `params` by its slopes.
+	public void step(Vector<VarNode> params) {
+		self.stepCount += 1;
+		for (i64 i = 0; i < params.length; i += 1) {
+			VarNode node = params[i];
+			i64 slot = self.momentsOf(node.value, i);
+			AdamMoments moments = self.moments[slot];
+			moments.steps += 1;
+			self.moments[slot] = moments;
+			self.change(node.value.data, node.grad.data, moments);
+		}
+	}
+
+	private void change(MemoryRange<f32> numbers, MemoryRange<f32> slopes, AdamMoments moments) {
+		MemoryRange<f32> means = moments.means;
+		MemoryRange<f32> squares = moments.squares;
+		f64 b1 = f64(self.beta1);
+		f64 b2 = f64(self.beta2);
+		f64 rate = f64(self.lr);
+		f64 kept = 1.0 - rate * f64(self.weightDecay);
+		f64 added = f64(self.eps);
+		f64 meanPart = 1.0 - Math.pow(b1, f64(moments.steps));
+		f64 squarePart = 1.0 - Math.pow(b2, f64(moments.steps));
+		for (i64 i = 0; i < numbers.length && i < slopes.length && i < means.length && i < squares.length; i += 1) {
+			f64 slope = f64(slopes[i]);
+			f64 mean = b1 * f64(means[i]) + (1.0 - b1) * slope;
+			f64 square = b2 * f64(squares[i]) + (1.0 - b2) * slope * slope;
+			means[i] = f32(mean);
+			squares[i] = f32(square);
+			numbers[i] = f32(f64(numbers[i]) * kept - rate * (mean / meanPart / (Math.sqrt(square / squarePart) + added)));
+		}
+	}
+}
+
+/// Stochastic gradient descent with momentum. It knows a tensor again by the object, so the parameters can come in any order.
+public class SGD implements IOptimizer {
+	public const f32 lr;
+	public const f32 momentum;
+	public const f32 weightDecay;
+	private Vector<SGDVelocity> velocities = [];
+
+	/// `lr` is how far a step goes, `momentum` how much of the last step is in the next one, and `weightDecay` how much of a
+	/// number is added to its slope.
+	public SGD(f32 lr = 0.01, f32 momentum = 0.0, f32 weightDecay = 0.0) {
+		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+			throw InvalidArgumentError("SGD lr must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(momentum)) || momentum < 0.0) {
+			throw InvalidArgumentError("SGD momentum must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+			throw InvalidArgumentError("SGD weightDecay must be finite and non-negative");
+		}
+		self.lr = lr;
+		self.momentum = momentum;
+		self.weightDecay = weightDecay;
+	}
+
+	/// How fast the numbers of `param` move. `guess` is where that is if every step has the parameters in the same order.
+	private MemoryRange<f32> velocityOf(Tensor param, i64 guess) {
+		if (guess < self.velocities.length && self.velocities[guess].param === param) {
+			return self.velocities[guess].velocity;
+		}
+		for known in self.velocities {
+			if (known.param === param) {
+				return known.velocity;
+			}
+		}
+		MemoryRange<f32> velocity = MemoryRange.allocate<f32>(param.elementCount);
+		self.velocities.push(SGDVelocity(param, velocity));
+		return velocity;
+	}
+
+	/// Sets the slopes of `params` to 0.
+	public void zeroGrad(Vector<VarNode> params) {
+		clearSlopes(params);
+	}
+
+	/// Changes the numbers of each of `params` by its slopes. Without momentum nothing is kept between steps.
+	public void step(Vector<VarNode> params) {
+		for (i64 at = 0; at < params.length; at += 1) {
+			VarNode node = params[at];
+			MemoryRange<f32> numbers = node.value.data;
+			MemoryRange<f32> slopes = node.grad.data;
+			if (self.momentum == 0.0) {
+				for (i64 i = 0; i < numbers.length && i < slopes.length; i += 1) {
+					numbers[i] -= self.lr * (slopes[i] + self.weightDecay * numbers[i]);
+				}
+				continue;
+			}
+			MemoryRange<f32> velocity = self.velocityOf(node.value, at);
+			for (i64 i = 0; i < numbers.length && i < slopes.length && i < velocity.length; i += 1) {
+				f32 speed = self.momentum * velocity[i] + (slopes[i] + self.weightDecay * numbers[i]);
+				velocity[i] = speed;
+				numbers[i] -= self.lr * speed;
+			}
+		}
+	}
+}
+
+/// What `AdamW` keeps for one tensor: the running means of its slopes and of their squares, and how often it was changed.
+struct AdamMoments {
+	Tensor param;
+	MemoryRange<f32> means;
+	MemoryRange<f32> squares;
+	i64 steps;
+}
+
+/// What `SGD` keeps for one tensor: how fast each number moves.
+struct SGDVelocity {
+	Tensor param;
+	MemoryRange<f32> velocity;
+}
+
+void clearSlopes(Vector<VarNode> params) {
+	for node in params {
+		node.grad.data.fill(0.0);
+	}
+}

@@ -1,7 +1,6 @@
 //! OpTables: the operations that an `AutogradTape` records.
 
-/// Recorded operations on `AutogradTape`.
-public enum TapeOp : u8 { Add = 0, Sub = 1, Mul = 2, MatMul = 3, Relu = 4, Gelu = 5, Silu = 6, Softmax = 7, LayerNorm = 8, RmsNorm = 9, Sum = 10, Mean = 11, CrossEntropy = 12, Reshape = 13, Transpose = 14 }
+import Library.ML.Autograd;
 
 /// How an operation is recorded: how many tensors it takes, and whether a gradient flows back through it.
 struct TapeOpShape {
@@ -13,7 +12,7 @@ struct TapeOpShape {
 	switch (op) {
 		case TapeOp.Add, TapeOp.Sub, TapeOp.Mul, TapeOp.MatMul, TapeOp.CrossEntropy:
 			return TapeOpShape(2, true);
-		case TapeOp.Relu, TapeOp.Gelu, TapeOp.Silu, TapeOp.Softmax, TapeOp.LayerNorm, TapeOp.RmsNorm, TapeOp.Sum, TapeOp.Mean, TapeOp.Reshape, TapeOp.Transpose:
+		case TapeOp.ReLU, TapeOp.GELU, TapeOp.SiLU, TapeOp.Softmax, TapeOp.LayerNorm, TapeOp.RMSNorm, TapeOp.Sum, TapeOp.Mean, TapeOp.Reshape, TapeOp.Transpose:
 			return TapeOpShape(1, true);
 	}
 }

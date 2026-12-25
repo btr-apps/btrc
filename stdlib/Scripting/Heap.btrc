@@ -1,6 +1,6 @@
 //! Heap: the texts, lists, maps, functions and captured variables of one engine, in tables.
 
-import Library.Scripting.{EntryTable, Error, Layouts, Limits, Machine, Natives, Shared, Slot, Usage, Value};
+import Library.Scripting.{Canceller, EntryTable, Error, Layouts, Machine, Natives, Shared, Slot, Usage, Value};
 
 /// The first room of a list or map that has values, and of the array that has the values of all of them.
 const i64 HEAP_FIRST_LIST = 4;

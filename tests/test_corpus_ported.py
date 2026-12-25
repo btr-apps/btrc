@@ -320,8 +320,8 @@ void main() {
         ])
 
     def test_crypto_and_scripting_round1_hardening(self):
-        lines = _run(r"""import Library.Crypto.{Channel, Errors, Keys};
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, Value};
+        lines = _run(r"""import Library.Crypto.{Channel, Ed25519Keys, Errors};
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions, Value};
 
 void main() {
 	// 1. ChannelHandshake rejects replay via a second receive() of the initiator's messages.
@@ -459,7 +459,7 @@ import Library.Core.Memory.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
 import Library.Net.HTTP;
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions};
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions};
 
 void main() {
 	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.

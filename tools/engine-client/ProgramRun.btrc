@@ -1,7 +1,7 @@
 //! ProgramRun: runs a program that a tool of `btrc-build` has built.
 
 import Library.Core.Time.Clock;
-import Library.System.{Process, SignalTable};
+import Library.System.{Process, Signal};
 
 const i64 POLL_MILLISECONDS = 5;
 

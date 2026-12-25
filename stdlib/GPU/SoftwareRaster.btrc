@@ -14,9 +14,9 @@
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
 import Library.Core.Concurrency.Parallel;
-import Library.Core.Gpu.CpuShader;
+import Library.Core.GPU.CPUShader;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
@@ -68,12 +68,12 @@ public class SoftwareVertexInput {
 	public i32 vertexId = 0;
 	public i32 instanceId = 0;
 	/// Runs a `@gpu(vertex)` function, which leaves the position in `position`.
-	private CpuRun cpu;
+	private CPURun cpu;
 	private MemoryRange<f32x4> position = MemoryRange.allocate<f32x4>(1);
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
 		self.resources = resources;
-		self.cpu = CpuRun(resources);
+		self.cpu = CPURun(resources);
 	}
 
 	/// Gives a `@gpu(vertex)` function what is bound in its slots.
@@ -82,8 +82,8 @@ public class SoftwareVertexInput {
 	}
 
 	/// Runs a `@gpu(vertex)` function for this vertex.
-	@send void run(CpuShader shader, SoftwareVertexOutput out) {
-		self.cpu.vertices(shader, CpuVertices(self.position, out.floats, out.bits), i64(self.vertexId), i64(self.vertexId) + 1, u32(self.instanceId));
+	@send void run(CPUShader shader, SoftwareVertexOutput out) {
+		self.cpu.vertices(shader, CPUVertices(self.position, out.floats, out.bits), i64(self.vertexId), i64(self.vertexId) + 1, u32(self.instanceId));
 		out.position = self.position[0];
 		out.floatMask = shader.floats;
 		out.bitMask = shader.integers;
@@ -248,14 +248,14 @@ public class SoftwareFragmentInput {
 	public bool discarded = false;
 	SoftwarePixelTextures textures;
 	/// Runs a `@gpu(pixel)` function, which finds the pixel's position and the weights in `pixel`.
-	private CpuRun cpu;
+	private CPURun cpu;
 	private MemoryRange<f32x4> pixel;
 
 	SoftwareFragmentInput(SoftwareResourceTable resources) {
 		SoftwarePixelTextures textures = SoftwarePixelTextures(resources);
 		self.resources = resources;
 		self.textures = textures;
-		self.cpu = CpuRun(textures);
+		self.cpu = CPURun(textures);
 		self.pixel = MemoryRange.allocate<f32x4>(2);
 		self.base = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
 		self.toSecond = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
@@ -263,16 +263,16 @@ public class SoftwareFragmentInput {
 		self.baseBits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 		self.colors = MemoryRange.allocate<f32x4>(i64(MAX_COLOR_ATTACHMENTS));
 		self.bits = MemoryRange.allocate<u32x4>(i64(MAX_COLOR_ATTACHMENTS));
-		self.cpu.setPixel(CpuPixel(self.pixel, self.base, self.baseBits, self.toSecond, self.toThird, self.colors, self.bits));
+		self.cpu.setPixel(CPUPixel(self.pixel, self.base, self.baseBits, self.toSecond, self.toThird, self.colors, self.bits));
 	}
 
 	/// Runs a `@gpu(pixel)` function for this pixel.
-	@send void run(CpuShader shader) {
+	@send void run(CPUShader shader) {
 		self.pixel[0] = self.fragCoord;
 		self.pixel[1] = f32x4(self.second, self.third, 0.0, 0.0);
-		CpuColor color = self.cpu.pixel(shader);
-		self.discarded = color == CpuColor.Discarded;
-		if (color == CpuColor.Integers) {
+		CPUColor color = self.cpu.pixel(shader);
+		self.discarded = color == CPUColor.Discarded;
+		if (color == CPUColor.Integers) {
 			self.emitU32(self.bits[0]);
 		}
 	}
@@ -479,8 +479,8 @@ class SoftwareRenderPipelineData {
 	DepthStencilState? depthStencil;
 	Vector<VertexBufferLayoutDesc> vertexLayouts;
 	Vector<VertexAttributeDesc> vertexAttributes;
-	GpuTopology topology;
-	GpuCullMode cullMode;
+	GPUTopology topology;
+	GPUCullMode cullMode;
 	FrontFaceWinding frontFace;
 	u32 flatVaryings;
 	/// The names of the shaders, or null without one.
@@ -784,9 +784,9 @@ class SoftwareRasterizer {
 			throw missingSoftwareShader(pipe.pixelName);
 		}
 		self.beginDraw(pipe);
-		GpuTopology topology = pipe.topology;
-		bool strip = topology == GpuTopology.LineStrip || topology == GpuTopology.TriangleStrip;
-		i32 corners = topology == GpuTopology.PointList ? 1 : (topology == GpuTopology.LineList || topology == GpuTopology.LineStrip ? 2 : 3);
+		GPUTopology topology = pipe.topology;
+		bool strip = topology == GPUTopology.LineStrip || topology == GPUTopology.TriangleStrip;
+		i32 corners = topology == GPUTopology.PointList ? 1 : (topology == GPUTopology.LineList || topology == GPUTopology.LineStrip ? 2 : 3);
 		for (i32 inst = 0; inst < instanceCount; inst += 1) {
 			self.draw.vertices.instanceFirst = self.draw.vertices.count;
 			// The last two vertices, and how many there are since the last shape of a list, or in the strip.

@@ -125,7 +125,7 @@ public class FrameStream {
 
 	/// Creates a ring for a display that refreshes `displayRateHz` times a second, such as 59.94 or 120, or null if that
 	/// isn't known. `gpuClock` tells when the device finished a frame.
-	public static FrameStream forDisplay(f64? displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IGpuClock? gpuClock = null) {
+	public static FrameStream forDisplay(f64? displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IFrameClock? gpuClock = null) {
 		FrameStream made = FrameStream(1, bufferCount, historyFrames);
 		made.displayRateHz = displayRateHz;
 		made.gpuClock = gpuClock;
@@ -143,7 +143,7 @@ public class FrameStream {
 
 	/// Tells when the device finished a frame. A swapchain sets it; an app that keeps its own stream sets
 	/// it to its device's queue.
-	public IGpuClock? gpuClock { get; set; } = null;
+	public IFrameClock? gpuClock { get; set; } = null;
 
 	/// How often the display refreshes per second, or null if that isn't known. Set it when the window moves to another
 	/// display.

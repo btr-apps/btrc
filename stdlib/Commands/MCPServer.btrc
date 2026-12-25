@@ -101,7 +101,7 @@ public class MCPServer {
 				return JSONValue.Object({
 					"protocolVersion": JSONValue.Text(wanted == "2024-11-05" ? "2024-11-05" : "2025-06-18"),
 					"capabilities": JSONValue.Object({"tools": JSONValue.Object({"listChanged": JSONValue.Bool(false)})}),
-					"serverInfo": JSONValue.Object({"name": JSONValue.Text(self.name), "version": JSONValue.Text(self.version)})
+					"serverInfo": JSONValue.Object({"name": JSONValue.Text(self.name), "version": JSONValue.Text(self.version)}),
 				});
 			case "ping":
 				return JSONValue.Object(Map<string, JSONValue>());
@@ -152,7 +152,7 @@ public class MCPServer {
 			"description": JSONValue.Text(command.description.isEmpty ? command.label : command.description),
 			"inputSchema": schema,
 			"annotations": JSONValue.Object({"destructiveHint": JSONValue.Bool(command.destructive)}),
-			"_meta": JSONValue.Object({"shortcut": JSONValue.Text(command.shortcut), "menu": JSONValue.Text(command.menu), "needsConfirmation": JSONValue.Bool(command.needsConfirmation)})
+			"_meta": JSONValue.Object({"shortcut": JSONValue.Text(command.shortcut), "menu": JSONValue.Text(command.menu), "needsConfirmation": JSONValue.Bool(command.needsConfirmation)}),
 		});
 	}
 
@@ -243,7 +243,7 @@ public class MCPServer {
 			"content": JSONValue.Array([JSONValue.Object({"type": JSONValue.Text("text"), "text": JSONValue.Text(text)})]),
 			"structuredContent": structured,
 			"isError": JSONValue.Bool(isError),
-			"_meta": meta
+			"_meta": meta,
 		});
 	}
 }

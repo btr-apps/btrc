@@ -1,8 +1,8 @@
 //! ExifTables: the tags of TIFF, EXIF and GPS that btrc knows, and the types of their values.
 
-/// Which of a file's directories an entry comes from. The same tag number has other meanings in `Gps` and `Interop`, and
+/// Which of a file's directories an entry comes from. The same tag number has other meanings in `GPS` and `Interop`, and
 /// describes the small preview image in `Thumbnail`.
-public enum ExifDirectory : u8 { Main = 0, Thumbnail = 1, Exif = 2, Gps = 3, Interop = 4 }
+public enum ExifDirectory : u8 { Main = 0, Thumbnail = 1, Exif = 2, GPS = 3, Interop = 4 }
 
 /// Standard TIFF/EXIF/GPS tag identifiers.
 public enum ExifTag : u16 { GPSLatitudeRef = 0x0001, GPSLatitude = 0x0002, GPSLongitudeRef = 0x0003, GPSLongitude = 0x0004, GPSAltitudeRef = 0x0005, GPSAltitude = 0x0006, ImageWidth = 0x0100, ImageLength = 0x0101, BitsPerSample = 0x0102, Compression = 0x0103, PhotometricInterpretation = 0x0106, ImageDescription = 0x010E, Make = 0x010F, Model = 0x0110, Orientation = 0x0112, SamplesPerPixel = 0x0115, XResolution = 0x011A, YResolution = 0x011B, ResolutionUnit = 0x0128, Software = 0x0131, DateTime = 0x0132, Artist = 0x013B, Copyright = 0x8298, ExifIFDPointer = 0x8769, GPSInfoIFDPointer = 0x8825, ExposureTime = 0x829A, FNumber = 0x829D, ExposureProgram = 0x8822, ISOSpeedRatings = 0x8827, ExifVersion = 0x9000, DateTimeOriginal = 0x9003, DateTimeDigitized = 0x9004, ShutterSpeedValue = 0x9201, ApertureValue = 0x9202, ExposureBiasValue = 0x9204, FocalLength = 0x920A, ColorSpace = 0xA001, PixelXDimension = 0xA002, PixelYDimension = 0xA003, FocalLengthIn35mmFilm = 0xA405, LensMake = 0xA433, LensModel = 0xA434 }
@@ -19,12 +19,12 @@ struct ExifTagFacts {
 }
 
 const ExifTagFacts[42] EXIF_TAGS = [
-	ExifTagFacts(ExifTag.GPSLatitudeRef, ExifFieldType.ASCII, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSLatitude, ExifFieldType.Rational, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSLongitudeRef, ExifFieldType.ASCII, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSLongitude, ExifFieldType.Rational, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSAltitudeRef, ExifFieldType.Byte, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSAltitude, ExifFieldType.Rational, ExifDirectory.Gps),
+	ExifTagFacts(ExifTag.GPSLatitudeRef, ExifFieldType.ASCII, ExifDirectory.GPS),
+	ExifTagFacts(ExifTag.GPSLatitude, ExifFieldType.Rational, ExifDirectory.GPS),
+	ExifTagFacts(ExifTag.GPSLongitudeRef, ExifFieldType.ASCII, ExifDirectory.GPS),
+	ExifTagFacts(ExifTag.GPSLongitude, ExifFieldType.Rational, ExifDirectory.GPS),
+	ExifTagFacts(ExifTag.GPSAltitudeRef, ExifFieldType.Byte, ExifDirectory.GPS),
+	ExifTagFacts(ExifTag.GPSAltitude, ExifFieldType.Rational, ExifDirectory.GPS),
 	ExifTagFacts(ExifTag.ImageWidth, ExifFieldType.Long, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.ImageLength, ExifFieldType.Long, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.BitsPerSample, ExifFieldType.Short, ExifDirectory.Main),

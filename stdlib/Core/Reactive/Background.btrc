@@ -234,7 +234,9 @@ public class Background<T> {
 		if (made != null) {
 			self.result.value = made.value;
 			if (done != null) {
-				error = run.use(() => { done(made.value); });
+				error = run.use(() => {
+					done(made.value);
+				});
 			}
 		}
 		self.problem.value = error;

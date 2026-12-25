@@ -3,7 +3,7 @@
 import Library.System.ChildPipeBackend;
 import Library.System.Process;
 import Library.System.ProcessRun;
-import Library.System.SignalTable;
+import Library.System.Signal;
 
 /// Placeholder `@closes` child process handle on WebAssembly where OS subprocesses are unavailable.
 class PlatformChildProcess {

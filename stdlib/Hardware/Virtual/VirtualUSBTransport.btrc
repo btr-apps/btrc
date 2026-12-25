@@ -1,0 +1,88 @@
+//! VirtualUSBTransport: a USB device in memory, for tests: a program queues what its endpoints send and looks at what was sent to them.
+
+import Library.Core.Collections.Deque;
+import Library.Hardware.USB;
+
+/// A USB device in memory, for tests.
+public class VirtualUSBTransport implements IUSBTransport {
+	Map<u8, Deque<MemoryRange<u8>>> bulkInQueues;
+	Vector<MemoryRange<u8>> sentOutPayloads;
+	bool closed = false;
+
+	public VirtualUSBTransport() {
+		self.bulkInQueues = Map<u8, Deque<MemoryRange<u8>>>();
+		self.sentOutPayloads = Vector<MemoryRange<u8>>();
+	}
+
+	/// Number of OUT transfers captured by this virtual transport.
+	@inline @realtime @range(min = 0) public i64 sentOutCount { get => self.sentOutPayloads.length; }
+
+	/// Returns a defensive copy of captured OUT payload at `index`.
+	public MemoryRange<u8> sentOutAt(i64 index) {
+		return self.sentOutPayloads[index].clone();
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("VirtualUSBTransport is closed");
+		}
+	}
+
+	/// Queues synthetic IN endpoint bytes for deterministic virtual reads.
+	public void enqueueBulkIn(u8 endpointAddress, MemoryRange<u8> payload) {
+		self.requireOpen();
+		if ((endpointAddress & USB_ENDPOINT_DIR_IN) == 0) {
+			throw InvalidArgumentError("enqueueBulkIn requires an IN endpoint address (bit 7 set)");
+		}
+		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
+		if (q == null) {
+			q = Deque<MemoryRange<u8>>();
+			self.bulkInQueues[endpointAddress] = q;
+		}
+		q.pushBack(payload.clone());
+	}
+
+	public void setConfiguration(u8 configValue) {
+		self.requireOpen();
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.requireOpen();
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.requireOpen();
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		self.requireOpen();
+		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
+		if (q == null) {
+			return null;
+		}
+		MemoryRange<u8>? pkt = q.first();
+		if (pkt == null) {
+			return null;
+		}
+		if (pkt.length > maxLength) {
+			throw StateError("USB bulk IN babble: packet length exceeds requested maxLength");
+		}
+		return q.popFront();
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		self.requireOpen();
+		self.sentOutPayloads.push(payload.clone());
+		return payload.length;
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.bulkInQueues.clear();
+				self.sentOutPayloads.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}

@@ -1,13 +1,13 @@
 //! Features: what some devices can do and others can't.
 //!
-//! A program asks `GpuDevice.features` before it relies on one of these. The device refuses what it lacks with an
+//! A program asks `GPUDevice.features` before it relies on one of these. The device refuses what it lacks with an
 //! `InvalidArgumentError` when the pipeline, the texture or the command buffer is checked, before a driver sees it.
 
 /// What a device can do beyond what every device can.
-public struct GpuFeatures {
+public struct GPUFeatures {
 	/// Render passes, textures and samplers. A device without them only computes.
 	public bool graphics = true;
-	/// `GpuCommandEncoder.generateMipmaps`.
+	/// `GPUCommandEncoder.generateMipmaps`.
 	public bool mipmaps = true;
 	/// `setStencilReference` with another value for the back than for the front.
 	public bool stencilReferencePerFace = true;
@@ -29,5 +29,5 @@ public struct GpuFeatures {
 	/// How many instances can share one element of a vertex buffer: the largest `stepRate`.
 	public i32 maxStepRate = 0x7FFFFFFF;
 
-	@inline @noThrow GpuFeatures() {}
+	@inline @noThrow GPUFeatures() {}
 }

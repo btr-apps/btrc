@@ -34,7 +34,7 @@ f32 weight(u32 tap) {
 	if (DOUBLED) {
 		sum *= 2.0;
 	}
-	output[Gpu.globalId().x] = SIGNED ? sum : abs(sum);
+	output[GPU.globalId().x] = SIGNED ? sum : abs(sum);
 }
 """
 
@@ -43,13 +43,13 @@ MAIN = """
 import Library.Core.Bytes.Bytes;
 import Special.Kernels;
 
-void show(GpuDevice device, Vector<ShaderSpecConstant> constants) {
+void show(GPUDevice device, Vector<ShaderSpecConstant> constants) {
 	ShaderCalls shaders = ShaderCalls(device, constants);
-	GpuBuffer output = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+	GPUBuffer output = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	try {
-		GpuCommandEncoder encoder = device.createCommandEncoder();
+		GPUCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginComputePass();
-		shaders.dispatch(encoder, Gpu.call(sums, output.argument()), 4);
+		shaders.dispatch(encoder, GPU.call(sums, output.argument()), 4);
 		encoder.endComputePass();
 		device.queue.submit(encoder.finish());
 		device.queue.waitIdle();
@@ -62,7 +62,7 @@ void show(GpuDevice device, Vector<ShaderSpecConstant> constants) {
 
 void main() {
 	Console.print(f"{TAPS}");
-	GpuDevice device = @DEVICE@;
+	GPUDevice device = @DEVICE@;
 	try {
 		show(device, []);
 		show(device, [ShaderSpecConstant.fromU32(0, 5), ShaderSpecConstant.fromF32(1, 1.0), ShaderSpecConstant.fromI32(2, -50),
@@ -125,7 +125,7 @@ class Specialized(GpuCase):
         self.assertEqual({each.partition(" error ")[2] for each in found}, {"E0143: target 'ptx' doesn't support '@specialize'"}, found)
 
     def lines(self, native: bool) -> list[str]:
-        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GpuDevice.createSoftware()").replace(
+        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GPUDevice.createSoftware()").replace(
             "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "")
         package = make_gpu_app(self.package("Folder", {}).parent, "Special", main)
         (package / "Kernels.btrc").write_text(KERNELS)

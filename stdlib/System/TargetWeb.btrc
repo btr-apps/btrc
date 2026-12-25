@@ -1,6 +1,6 @@
 //! The system this build is for.
 
-import Library.System.PlatformTable;
+import Library.System.TargetOS;
 
 @inline @realtime TargetOS currentTargetOS() {
 	return TargetOS.Web;

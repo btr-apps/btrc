@@ -20,9 +20,10 @@
 import Library.Core.Bytes.{ByteWriter, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
+import Library.Crypto.Digest;
 import Library.Crypto.HKDF;
 import Library.Crypto.KeyPair;
-import Library.Crypto.Keys;
+import Library.Crypto.Ed25519Keys;
 import Library.Crypto.SHA256;
 import Library.Crypto.SecretStream;
 import Library.Crypto.X25519;

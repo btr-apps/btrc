@@ -10,7 +10,7 @@ import Library.Core.String;
 /// took back and for one about a text that has changed since. `Conflict` is our own: something changed since the client looked.
 public enum RPCError : i32 {
 	Conflict = -32001, InvalidRequest = -32600, UnknownMethod = -32601, InvalidArguments = -32602, Internal = -32603, Parse = -32700,
-	Cancelled = -32800, Outdated = -32801
+	Cancelled = -32800, Outdated = -32801,
 }
 
 /// Why a request gets no result.

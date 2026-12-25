@@ -50,12 +50,12 @@ fields = [{ name = "sched_priority", btrc = "level", type = "i32", c-type = "int
 
 [[native.libraries]]
 os = ["linux"]
-modules = ["Library.Audio.Devices.Linux.RawAlsa"]
+modules = ["Library.Audio.Devices.Linux.RawALSA"]
 load = ["libasound.so.2"]
 
 # `btrc-build bind` writes the declarations from the header.
 [[native.bindings]]
-module = "Library.Audio.Devices.Linux.RawAlsa"
+module = "Library.Audio.Devices.Linux.RawALSA"
 os = ["linux"]
 declarations = ["asoundlib.toml"]
 sdk-header = ["alsa/asoundlib.h"]
@@ -78,15 +78,15 @@ symbols = [
 
 [native.bindings.resources]
 # "All the functions that are often called during streaming are covered as thread-safe", but `snd_pcm_hw_params()`
-# is not (alsa-lib documentation, "PCM (digital audio) interface", section "Thread-safety"). `AlsaBackend` sets the
+# is not (alsa-lib documentation, "PCM (digital audio) interface", section "Thread-safety"). `ALSABackend` sets the
 # parameters before the worker starts. A PCM closes when nothing uses it any more, so it can't close under the worker.
-AlsaPcm = { types = ["snd_pcm_t"], release = "snd_pcm_close", send = true }
-AlsaHwParams = { types = ["snd_pcm_hw_params_t"], release = "snd_pcm_hw_params_free" }
-AlsaCtl = { types = ["snd_ctl_t"], release = "snd_ctl_close", closes = true }
-AlsaCardInfo = { types = ["snd_ctl_card_info_t"], release = "snd_ctl_card_info_free" }
-AlsaPcmInfo = { types = ["snd_pcm_info_t"], release = "snd_pcm_info_free" }
+ALSADevice = { types = ["snd_pcm_t"], release = "snd_pcm_close", send = true }
+ALSAHwParams = { types = ["snd_pcm_hw_params_t"], release = "snd_pcm_hw_params_free" }
+ALSACtl = { types = ["snd_ctl_t"], release = "snd_ctl_close", closes = true }
+ALSACardInfo = { types = ["snd_ctl_card_info_t"], release = "snd_ctl_card_info_free" }
+ALSADeviceInfo = { types = ["snd_pcm_info_t"], release = "snd_pcm_info_free" }
 # "The caller is requested to release the returned value via free()" (alsa-lib's pcm.c, `snd_pcm_get_chmap`).
-AlsaChannelMap = { types = ["snd_pcm_chmap_t"], release = "free", nullable = true }
+ALSAChannelMap = { types = ["snd_pcm_chmap_t"], release = "free", nullable = true }
 
 [native.bindings.overrides]
 snd_pcm_close.blocking = "threadWait"
