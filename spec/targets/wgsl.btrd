@@ -70,7 +70,12 @@ type FixedArray;
 
 @emit("", helpers = "{declaration.inlineHelpers}") irreducible inlineDeclaration;
 @emit("", helpers = "{member.inlineHelpers}") irreducible inlineMember;
-@emit("", declarations = "const {name}: {type} = {value.init};") irreducible constant;
+// A `const` is data, so one that is made of an `override` is an error of the build.
+@emit("const {name}: {type} = {value.init};") irreducible constant;
+@emit("", declarations = "@id({id}) override {name}: {type} = {value};") irreducible specializedNumber;
+@emit("", declarations = "@id({id}) override {name}: {type} = -{value};") irreducible specializedNegative;
+@emit("", declarations = "@id({id}) override {name}: {type} = true;") irreducible specializedTrue;
+@emit("", declarations = "@id({id}) override {name}: {type} = false;") irreducible specializedFalse;
 @emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value.init};") irreducible staticConstant;
 @when(T, gpuTexture) @emit("{enclosing}_qt_{name}: {type}", paramInit = "") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;") irreducible parameter;
