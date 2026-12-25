@@ -1,7 +1,7 @@
 """Declarative C/realtime/block callbacks, Objective-C delegates/subclasses, and COM sinks.
 
 All generated safe `.btrc` source is rendered exclusively from `@surface` templates in
-`spec/language/bindings.btrd`, and named in the module's decision report.
+`spec/language/bindings.btrd`.
 """
 
 import re
@@ -11,7 +11,7 @@ from functools import partial
 from . import bind_handles as bhand
 from .bind_com import method_rules
 from .bind_params import is_id, norm_c_abi, resolve_params, resolve_scalar_result
-from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
+from .bind_shared import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
 from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
 from .bind_values import emit_value, tag_aliases, register_values
@@ -32,25 +32,17 @@ def _compile_pat(pat: str, name: str) -> None:
     try:
         re.compile(pat)
     except re.error as err:
-        raise BindingError("E0144", f"invalid handle-pattern on '{name}': {err}") from None
+        raise BindingError(f"invalid handle-pattern on '{name}': {err}") from None
 
 
-def memory_views(surf: Surface) -> dict[str, str]:
-    """The structs that show memory of C's: one can only read it."""
-    return {surf.part("cb", "readViewName"): "ro", surf.part("cb", "writeViewName"): "rw"}
-
-
-def prepare_convention(conv: Convention, entry: dict, surf: Surface,
-                       unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
+def prepare_convention(conv: Convention, entry: dict, surf: Surface, unit: RawUnit) -> Convention:
     """Augments `conv` with synthetic handle rules for structs, arrays, delegates, and COM sinks, and with what the
     entry says of C types: its resources, which of their values are errors, and what never reports one."""
     extra_handles = []
-    skip = set()
     structs = entry.get("structs", ())
     ptr_t, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
     t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
     for name, ct, lent in [(each["name"], each["c-type"], "lent" in each) for each in structs if not each.get("value")]:
-        skip.add(name)
         keyword, tag = bhand.tag_of(conv, ct)
         base = {"name": name, "ownership": "borrowed" if lent else "allocated", "rawType": ptr_t, "noAggregate": f_b,
                 "cType": f"{ct} *", "unify": t_b, "_synthetic": t_b, **dict.fromkeys(("nullable", "_lent") * lent, t_b)}
@@ -58,9 +50,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
         for alt, tag_kw in [("|".join(map(re.escape, names)), keyword),
                             *([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])]:
             extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "keyword": tag_kw})
-    bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, skip, _compile_pat)
+    bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
-        skip.add(it["name"])
         pat = it.get("handle-pattern", "(?!)")  # without one it's no type's class, and an override can name it
         _compile_pat(pat, it["name"])
         extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "allocated", "rawType": ptr_t,
@@ -72,10 +63,8 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
-    if not extra_handles and handles is conv.handles and not structs and not skip and not rules:
-        return conv, skip
     return replace(conv, type_maps=register_values(conv, structs, unit), handles=[*extra_handles, *handles],
-                   rules=[*rules, *conv.rules]), skip
+                   rules=[*rules, *conv.rules])
 
 
 def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
@@ -100,15 +89,15 @@ def _norm_closed(val, is_void: bool, surf: Surface) -> str:
     return text
 
 
-def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, type_ranges: dict[str, tuple[int, int]],
-                   allow_ctx: bool, what: str) -> tuple[str, str, list[dict]]:
+def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, allow_ctx: bool,
+                   what: str) -> tuple[str, str, list[dict]]:
     """What a manifest can say of a function that a header has: its result in C and in btrc, and its parameters."""
     check_bind(fn.variadic or (not allow_ctx and fn.is_static),
                f"{what}: variadic or non-instance callable is not bindable")
     params, pointer = [], surf.part("cb", "cVoidPtr")
 
     def plain(ref: RawTypeRef) -> RawTypeRef:
-        return resolve_alias(ref, unit, conv, lambda *_: False, type_ranges, surf.part("module", "rawBool"))
+        return resolve_alias(ref, unit, conv, lambda *_: False, surf)
 
     def number(found: RawTypeRef, place: str) -> tuple[str, str]:
         if whole := enum_scalar(found, conv, unit):
@@ -135,28 +124,26 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
     return *number(plain(fn.result), f"result type '{fn.result.raw}'"), params
 
 
-def _called(surf: Surface, conv: Convention, unit: RawUnit, reserved: frozenset[str], scalar_types: frozenset[str],
-            type_ranges: dict[str, tuple[int, int]], valid_views: dict[str, str], used_views: set[str], mat_h,
-            what: str, said: dict, known: RawFunc | None, name: str, effects: str, holder: str, callee: str,
-            first: dict[str, str], decl: str = "trampDecl",
-            has_ctx: bool = False) -> tuple[str, list[str], dict[str, str], list[dict]]:
+def _called(surf: Surface, conv: Convention, unit: RawUnit, used_views: set[str], mat_h, what: str, said: dict,
+            known: RawFunc | None, name: str, effects: str, holder: str, callee: str, first: dict[str, str],
+            decl: str = "trampDecl", has_ctx: bool = False) -> tuple[str, list[str], str, list[dict]]:
     """The function that C calls, and the one that it calls to give a closure its arguments: the closure's type, both
-    functions, their result for the report, and the parameters. The types are those that the manifest has `said`, or
+    functions, their result, and the parameters. The types are those that the manifest has `said`, or
     those of `known` in the header. The closure is `callee`, in an object of the class `holder` if there are several.
     `first` has the names of what C gives before the parameters."""
     cp, raw_void = lambda k: surf.part("cb", k), surf.part("module", "rawVoid")
     c_result, result, params = said.get("c-result", ""), said.get("result", ""), said.get("params", ())
     if known is not None:
-        c_type, btrc_type, params = _from_raw_func(known, conv, surf, unit, type_ranges, has_ctx, what)
+        c_type, btrc_type, params = _from_raw_func(known, conv, surf, unit, has_ctx, what)
         c_result, result = c_result or c_type, result or btrc_type
-    c_result, result = resolve_scalar_result(c_result, result, conv, scalar_types, raw_void, f"{what} result")
+    c_result, result = resolve_scalar_result(c_result, result, conv, surf, f"{what} result")
     own = callee.partition(".")[0]
-    params = resolve_params(params, conv, surf, what if has_ctx else "", scalar_types, reserved, {own, *first.values()},
-                            valid_views, used_views, bool(said.get("realtime")), mat_h, type_ranges)
+    params = resolve_params(params, conv, surf, what if has_ctx else "", {own, *first.values()},
+                            used_views, bool(said.get("realtime")), mat_h)
     closed = _norm_closed(said.get("closed-value", ""), result == raw_void, surf)
-    zeros = {surf.part("wrapper", "zeroInt"): zero_literal(surf, result, frozenset())}
+    is_zero = closed == surf.part("wrapper", "zeroInt") and result not in surf.floats
     types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"],
-                                               zeros.get(closed, closed))
+                                               zero_literal(surf, result) if is_zero else closed)
     fn_type = cp("fnType").format(effects=effects, ret=result, params=", ".join(types))
     c_params = [cp(kind).format(name=each) for kind, each in first.items()] + [
         cp("cbCtx" if p["role"] == "context" else "cbParam").format(
@@ -167,10 +154,10 @@ def _called(surf: Surface, conv: Convention, unit: RawUnit, reserved: frozenset[
                             ret_pfx="" if result == raw_void else cp("dispRetPfx")),
         cp(decl).format(c_result=c_result, fallback=closed, dispatch=f"_disp_{name}", raw_result=result,
                         name=f"_tramp_{name}", params=", ".join(c_params)),
-    ], {"c_result": c_result, "result": result, "closed_value": closed}, params
+    ], result, params
 
 
-def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> tuple[list[str], dict]:
+def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> list[str]:
     name, mode, realtime = cb["name"], cb.get("mode", "c"), bool(cb.get("realtime"))
     what, no_ctx, is_block, known = f"callback '{name}'", bool(cb.get("contextless")), mode == "objcBlock", None
     check_bind(no_ctx and (mode != "c" or realtime),
@@ -180,20 +167,15 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> tuple[list
         known = function_named(said, unit)
         check_bind(known is None, f"{what} sig-type '{said}' not found as function pointer")
     effects, waits = _effects(surf, "callback", cb)
-    fn_type, blocks, result, params = called(
+    fn_type, blocks, *_ = called(
         what, cb, known, name, effects, "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
         else {}, "staticTrampDecl" if no_ctx else "trampDecl", takes_context(cb))
-    blocks.append(surf.part("cb", "blkClass" if is_block else "cbStaticClass" if no_ctx else "cbClass").format(
+    return [*blocks, surf.part("cb", "blkClass" if is_block else "cbStaticClass" if no_ctx else "cbClass").format(
         name=name, fn_type=fn_type, tramp=f"_tramp_{name}", waits=waits,
-        rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool")))
-    return blocks, {
-        "name": name, "mode": mode, **result, "realtime": realtime, "thread": cb.get("thread", ""),
-        **({"contextless": True} if no_ctx else {}),
-        "params": [{key: p[key] for key in ("name", "role", "c_type", "type")} for p in params]}
+        rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool"))]
 
 
-def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: frozenset[str],
-               called) -> tuple[list[str], dict]:
+def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, called) -> list[str]:
     """The class for objects of Objective-C or COM whose methods are closures of the program."""
     cp, name, is_objc = lambda k: surf.part("cb", k), spec["name"], kind == "delegate"
     (effects, waits), holder, factory = _effects(surf, kind, spec), f"_Hold_{name}", f"_mk_{name}"
@@ -201,11 +183,11 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
     check_bind(is_objc and not all(map(is_id, (parent, *protocols))),
                f"delegate '{name}' has invalid super/protocol identifier")
     first = {"cbObjcSelf": "self_obj", "cbObjcCmd": "cmd_sel"} if is_objc else {"cbComSelf": "self_obj"}
-    fields, blocks, methods, reports = {}, [], "", []
+    fields, blocks, methods = {}, [], ""
     for at, method in enumerate(spec.get("methods", ())):
         own, selector, known, code = method.get("name", f"m{at}"), method.get("selector", ""), None, ""
         what = f"{kind} '{name}.{own}'"
-        check_bind(not is_id(own) or own in reserved or own in fields or own == "cb_hold",
+        check_bind(not is_id(own) or own in surf.names or own in fields or own == "cb_hold",
                    f"{kind} '{name}' has invalid or duplicate entry '{own}'")
         check_bind(is_objc and not OBJC_SEL_RE.match(selector), f"{what} requires valid ObjC 'selector'")
         if is_objc and "params" not in method:
@@ -214,75 +196,56 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
         fields[own], made, result, params = called(what, method, known, f"{name}_{own}", effects, holder,
                                                    f"cb_hold.{own}", first)
         blocks += made
-        reports.append({"name": own, **result, "params": [
-            {key: p[key] for key in ("name", "c_type", "type")} for p in params]})
         if is_objc:
-            code = method.get("encoding", "") or _objc_encoding(surf, result["result"], params)
+            code = method.get("encoding", "") or _objc_encoding(surf, result, params)
             check_bind(not OBJC_ENC_RE.match(code), f"{what} has unsafe ObjC encoding '{code}'")
-            reports[-1] |= {"selector": selector, "encoding": code}
         methods += ", " + cp("objcMethod" if is_objc else "comMethod").format(
             selector=selector, encoding=code, tramp=f"_tramp_{name}_{own}")
     params = ", ".join(f"{fn_type} {own}" for own, fn_type in fields.items())
     blocks.insert(0, cp("holdClass").format(
         name=holder, params=params, assigns="\n".join(cp("holdAssign").format(name=own) for own in fields),
         fields="\n".join(cp("holdField").format(type=fn_type, name=own) for own, fn_type in fields.items())))
-    report = {"name": name, "handle_pattern": spec.get("handle-pattern", ""),
-              "handle_c_type": spec.get("handle-c-type", ""), "methods": reports}
     if is_objc:
         blocks.append(cp("objcDecl").format(cls_name=spec["objc-name"], super_name=parent, factory=factory,
                                             methods=methods, protos="".join(
                                                 f", {cp('objcProto').format(name=each)}" for each in protocols)))
-        report |= {"objc_name": spec["objc-name"], "super": parent, "protocols": protocols,
-                   "thread": spec.get("thread", "")}
     else:
-        iids = list(spec.get("iids", ()))
         blocks.append(cp("comDecl").format(factory=factory, methods=methods, iids=", ".join(
-            cp("comIid").format(bytes=parse_guid_bytes(each)) for each in iids)))
-        report["iids"] = iids
+            cp("comIid").format(bytes=parse_guid_bytes(each)) for each in spec.get("iids", ()))))
     blocks.append(cp("sinkClass").format(
         name=name, params=params, holder=holder, args=", ".join(fields), waits=waits, factory=factory,
         release=cp("objcRelease" if is_objc else "comRelease")))
-    return blocks, report
+    return blocks
 
 
-def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit,
-                reserved: frozenset[str], scalar_types: frozenset[str],
-                type_ranges: dict[str, tuple[int, int]], signed_types: frozenset[str] = frozenset(),
-                int_types: frozenset[str] = frozenset(),
-                float_types: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
-    """Emits safe btrc blocks and canonical report data for structs, callbacks, delegates, and COM."""
-    blocks, views = [], memory_views(surf)
-    handle_meta = bhand.build_handle_meta(entry, mod, surf, conv)
+def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit) -> list[str]:
+    """Emits safe btrc blocks for structs, callbacks, delegates, and COM."""
+    blocks, handle_meta = [], bhand.build_handle_meta(entry, mod, surf, conv)
     used_top = ({f.safe_name for f in mod.functions} | {c.name for c in mod.consts}
                 | {e[0] for e in mod.enums} | {h.name for h in mod.handles.values() if not h.is_synthetic})
-    mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
-    called = partial(_called, surf, conv, unit, reserved, scalar_types, type_ranges, views, mod.used_views, mat_h)
+    mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top)
+    called = partial(_called, surf, conv, unit, mod.used_views, mat_h)
     structs = entry.get("structs", ())
     values = {each["name"] for each in structs if each.get("value")}
-    rep = {"structs": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}
     for each in structs:
-        check_bind(each["name"] in reserved or each["name"] in used_top, f"'{each['name']}' is a structure of the "
+        check_bind(each["name"] in surf.names or each["name"] in used_top, f"'{each['name']}' is a structure of the "
                    "header, and another thing in the module: 'of' gives it a name of its own")
         used_top.add(each["name"])
-        rep["structs"].append({"name": each["name"], "c_type": each["c-type"]})
         if each.get("value"):  # bind_structs and bind_views write the others
-            rep["structs"][-1]["fields"] = each["fields"]
-            blocks += emit_value(surf, each, values, int_types)
+            blocks += emit_value(surf, each, values)
     for key in ("callbacks", "handle-arrays", "delegates", "com-sinks"):
         for it in entry.get(key, ()):
             if key == "handle-arrays":
-                bs, r = bhand.emit_handle_array(surf, it, mat_h, used_top, reserved, float_types)
+                blocks += bhand.emit_handle_array(surf, it, mat_h, used_top)
             else:
                 kind = key.removesuffix("s")
-                check_bind(it["name"] in reserved or it["name"] in used_top,
+                check_bind(it["name"] in surf.names or it["name"] in used_top,
                            f"{kind} '{it['name']}' collides with reserved or existing symbol")
                 used_top.add(it["name"])
-                bs, r = (_emit_callback(surf, it, unit, called) if key == "callbacks"
-                         else _emit_sink(surf, kind, it, unit, reserved, called))
-            blocks.extend(bs)
-            rep[key.replace("-", "_")].append(r)
+                blocks += (_emit_callback(surf, it, unit, called) if key == "callbacks"
+                           else _emit_sink(surf, kind, it, unit, called))
     rv, wv = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName")
     for vn in (rv, wv):
         check_bind(vn in used_top and bool(mod.used_views & {vn, wv}),
                    f"built-in view '{vn}' collides with existing symbol")
-    return blocks, {k: v for k, v in rep.items() if v}
+    return blocks

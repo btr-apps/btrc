@@ -199,20 +199,24 @@ class PNGDecoder {
 				self.palette = content.clone();
 			} else if (header.chunkType == u32(PNGChunkType.TRNS)) {
 				if (self.colorType == PNGColorType.GrayAlpha || self.colorType == PNGColorType.RGBA) {
-					throw FormatError("PNG: tRNS chunk in an image that has alpha");
+					self.known.noteAround("PNG: transparency (tRNS) in an image that has alpha isn't used");
+				} else {
+					if (!self.transparency.isEmpty || content.isEmpty) {
+						throw FormatError("PNG: duplicate or empty tRNS chunk");
+					}
+					i64 maxTrns = self.colorType == PNGColorType.Indexed ? 256 : self.channels * 2;
+					if (content.length > maxTrns || (self.colorType != PNGColorType.Indexed && content.length != maxTrns)) {
+						throw FormatError("PNG: invalid tRNS chunk length");
+					}
+					self.transparency = content.clone();
 				}
-				if (!self.transparency.isEmpty || content.isEmpty) {
-					throw FormatError("PNG: duplicate or empty tRNS chunk");
-				}
-				i64 maxTrns = self.colorType == PNGColorType.Indexed ? 256 : self.channels * 2;
-				if (content.length > maxTrns || (self.colorType != PNGColorType.Indexed && content.length != maxTrns)) {
-					throw FormatError("PNG: invalid tRNS chunk length");
-				}
-				self.transparency = content.clone();
 			} else if (header.chunkType == u32(PNGChunkType.EXIF)) {
 				self.exifPayload = content;
 			} else if (self.palette.isEmpty) {
-				self.color.readChunk(header.chunkType, content);
+				string? note = self.color.readChunk(header.chunkType, content);
+				if (note != null) {
+					self.known.noteAround(note);
+				}
 			}
 		}
 		throw FormatError("PNG: missing required IHDR, IDAT, or IEND chunk");

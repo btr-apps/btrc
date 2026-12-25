@@ -3,7 +3,7 @@
 import re
 
 from .bind_memory import lend_lengths
-from .bind_report import c_base_type, c_ptr_info, check_bind
+from .bind_shared import c_base_type, c_ptr_info, check_bind
 from .conventions import C_ABI_RE, Convention, RawUnit, Surface
 
 C_FIELD_RE = re.compile(
@@ -35,32 +35,31 @@ def check_c_helper(sym: str, owner: str, unit: RawUnit) -> None:
                f"{owner} helper '{sym}' is not declared in any C11-included header")
 
 
-def check_scalar_type(bt: str, scalar_types: frozenset[str], raw_void: str, allow_void: bool, what: str) -> str:
-    check_bind(not isinstance(bt, str) or bt not in scalar_types or (not allow_void and bt == raw_void),
+def check_scalar_type(surf: Surface, bt: str, what: str, *more: str) -> str:
+    check_bind(not isinstance(bt, str) or bt not in (*surf.scalars, surf.part("module", "rawBool"), *more),
                f"invalid btrc scalar type '{bt}' on {what}")
     return bt
 
 
-def resolve_scalar_result(c_raw: str, b_raw: str, conv: Convention, scalar_types: frozenset[str],
-                          raw_void: str, what: str) -> tuple[str, str]:
+def resolve_scalar_result(c_raw: str, b_raw: str, conv: Convention, surf: Surface, what: str) -> tuple[str, str]:
+    raw_void = surf.part("module", "rawVoid")
     c_res = norm_c_abi(c_raw or raw_void, what)
     check_bind("*" in c_res, f"pointer C type '{c_res}' not allowed for scalar {what}")
     res_t = b_raw or (raw_void if c_res == raw_void else conv.type_maps.get(c_res, {}).get("to", ""))
-    check_scalar_type(res_t, scalar_types, raw_void, True, what)
+    check_scalar_type(surf, res_t, what, raw_void)
     check_bind((c_res == raw_void) != (res_t == raw_void), f"type mismatch between '{c_res}' and '{res_t}' on {what}")
     return c_res, res_t
 
 
-def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context: str,
-                   scalar_types: frozenset[str], reserved: frozenset[str], seen_names: set[str],
-                   valid_views: dict[str, str], used_views: set[str], realtime: bool, mat_h, int_types) -> list[dict]:
+def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context: str, seen_names: set[str],
+                   used_views: set[str], realtime: bool, mat_h) -> list[dict]:
     """Normalizes callback parameters. A nonempty needs_context names the callback requiring one context."""
     out = []
     raw_void, raw_ptr = surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
     c_tok = conv.first_token("const_tok")
     for idx, p in enumerate(raw_ps):
         pname = p.get("name", f"arg{idx}")
-        check_bind(not is_id(pname) or pname in reserved or pname in seen_names,
+        check_bind(not is_id(pname) or pname in surf.names or pname in seen_names,
                    f"invalid or colliding parameter name '{pname}'")
         seen_names.add(pname)
         role = p.get("role", "value")
@@ -75,7 +74,7 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
         elif role == "view":
             vn = p.get("view", "")
             stars, is_c, _, _ = c_ptr_info(ct, c_tok)
-            check_bind(vn not in valid_views or stars != 1 or (valid_views[vn] == "rw" and is_c),
+            check_bind(vn not in surf.views or stars != 1 or (surf.views[vn] == "rw" and is_c),
                        f"callback param '{pname}' has invalid view '{vn}'")
             used_views.add(vn)
             param.update(type=vn, raw_type=raw_ptr)
@@ -100,8 +99,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
         else:
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")
             bt = p.get("type", "") or conv.type_maps.get(ct, {}).get("to", "")
-            param["type"] = check_scalar_type(bt, scalar_types, raw_void, False, f"parameter '{pname}'")
+            param["type"] = check_scalar_type(surf, bt, f"parameter '{pname}'")
         out.append(param)
-    lend_lengths(surf, conv, out, int_types)
+    lend_lengths(surf, conv, out)
     check_bind(bool(needs_context), f"{needs_context} requires one parameter with role = 'context'")
     return out

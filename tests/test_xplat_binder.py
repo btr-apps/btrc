@@ -837,12 +837,11 @@ void main() {
             gen_btrc = next(p for p in (pkg / "build").rglob("FfiApp.Raw.btrc"))
             self.assertIn('@abi("const float *")', gen_btrc.read_text())
 
-            # The report says `realtime = true`.
-            rep_path = next(p for p in (pkg / "build").rglob("FfiApp.Raw.report.json"))
-            before = rep_path.read_text()
+            # The module says `realtime = true`.
+            before = gen_btrc.read_text()
             tables(pkg, toml.replace("realtime = true\nparameters = { dst", "parameters = { dst"))
             _run_pkg(pkg, store)
-            self.assertNotEqual(rep_path.read_text(), before)
+            self.assertEqual(before.count("@realtime") - 1, gen_btrc.read_text().count("@realtime"))
 
             # Negative E0144 checks on callbacks & realtime overrides.
             (pkg / "Main.btrc").write_text("import FfiApp.Raw;\nvoid main() {}\n")

@@ -213,7 +213,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "\tRcDev? r1 = rca.at(0);\n"
             "\ti32 rrefs = r1 != null ? rc_refs(r1) : -1;\n"
             "\tUniqBuf? ub = uniq_mk(44);\n"
-            "\ti32 subSum = 0; i32 ut = -1; bool oob = false;\n"
+            "\ti32 subSum = 0; i32 ut = -1; i32 outside = 0; UniqBuf? kept = null;\n"
             "\t{\n"
             "\t\tUniqBufArray uba = UniqBufArray(1);\n"
             "\t\tuba.set(0, ub);\n"
@@ -222,10 +222,17 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "\t\tvk_submit_t sub = vk_submit_t();\n"
             "\t\tsub.pImages = imgs; sub.pBufs = uba;\n"
             "\t\tsubSum = sub.imageCount == in_w ? i32(check_submit(sub)) : -1;\n"
-            "\t\ttry { VkImage? bad = imgs.at(3); } catch (PlatformError e) { oob = true; }\n"
+            "\t\tfor index in [-1, imgs.length] {\n"
+            "\t\t\ttry { VkImage? bad = imgs.at(index); } catch (PlatformError e) { outside += 1; }\n\t\t}\n"
+            "\t\tfor index in [-1, uba.length] {\n"
+            "\t\t\ttry { UniqBuf? bad = uba.at(index); } catch (PlatformError e) { outside += 1; }\n"
+            "\t\t\ttry { uba.set(index, ub); } catch (PlatformError e) { outside += 1; }\n\t\t}\n"
+            "\t\tkept = uba.at(0);\n"
             "\t}\n"
             "\tub = null;\n"
-            '\tConsole.print(f"{gn2}:{gsum}:{in_w}:{im0 != null}:{im2 != null}:{fr}:{rrefs}:{ut}:{subSum}:{oob}:{uniq_freed()}");\n'
+            "\ti32 early = uniq_freed(); i32 alive = kept != null ? uniq_tag(kept) : -1;\n"
+            "\tkept = null;\n"
+            '\tConsole.print(f"{gn2}:{gsum}:{in_w}:{im0 != null}:{im2 != null}:{fr}:{rrefs}:{ut}:{subSum}:{outside}:{early}:{alive}:{uniq_freed()}");\n'
             "}\n"
         )
         with tempfile.TemporaryDirectory(prefix="btrc-harr-") as td:
@@ -233,16 +240,17 @@ class XplatBinderRound2Tests(unittest.TestCase):
             pkg = _make_pkg(tmp, "VkApp", {"vk.h": hdr, "vk.btrd": conv, "btrc.toml": toml, "Main.btrc": main_src})
             res, out = _run_pkg(pkg, store)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            # gsum=303, subSum=1000+1001+1002+44=3047, rrefs=2 (g_rc started 1 + retain on at()), uniq_freed=1 (no double free!)
-            self.assertEqual(out.strip(), "2:303:3:true:true:0:2:44:3047:true:1")
+            # gsum=303, subSum=1000+1001+1002+44=3047, rrefs=2 (g_rc started 1 + retain on at()). Six indexes are outside of
+            # an array. An element outlives its array, and C frees it once, when nothing has it any more.
+            self.assertEqual(out.strip(), "2:303:3:true:true:0:2:44:3047:6:0:44:1")
 
-            # The report names handle-arrays.
-            rep_p = next(p for p in (pkg / "build").rglob("VkApp.Raw.report.json"))
-            before = rep_p.read_text()
+            # The module has a class for each of the handle-arrays.
+            module = next(p for p in (pkg / "build").rglob("VkApp.Raw.btrc"))
+            self.assertIn("class VkImageArray", module.read_text())
             tables(pkg, toml.replace("VkImageArray", "VkImgArr2"))
             (pkg / "Main.btrc").write_text("import VkApp.Raw;\nvoid main() {}\n")
             _run_pkg(pkg, store)
-            self.assertNotEqual(rep_p.read_text(), before)
+            self.assertIn("class VkImgArr2", module.read_text())
 
             # Width mismatch (uint32_t for u64 VkImage) caught by C11 compile-time sizeof check!
             tables(pkg,

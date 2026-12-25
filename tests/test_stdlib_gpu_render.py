@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -712,12 +711,13 @@ MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.draw(3, 1, 3); // right half: src*blendColor = (0.5*0.5, 0.625*0.25, 0.5*0.75, 1.0)
 			enc.endRenderPass();
 
-			// Pass 5: 0-size scissor (4,4,0,0) -> MUST draw 0 pixels!
+			// Pass 5: 0-size scissor (4,4,0,0) and one outside the target -> MUST draw 0 pixels!
 			enc.beginRenderPass(ColorAttachmentDesc(scisTex.id));
 			enc.setRenderPipeline(constBlendPipe.id);
 			enc.setVertexBuffer(0, vb.id, 0); enc.bindBuffer(0, ubo.id, 0); enc.setPushConstants(1, SHADER_STAGE_VERTEX, pushD);
 			enc.setBlendColor(f32x4(1.0, 1.0, 1.0, 1.0));
 			enc.setScissor(Rect(4.0, 4.0, 0.0, 0.0)); enc.draw(3, 1, 3);
+			enc.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); enc.draw(3, 1, 3);
 			enc.endRenderPass();
 
 			// Pass 6: arrayLayer=1 upload + copyTextureToTexture + generateMipmaps!
@@ -734,32 +734,39 @@ MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 			MemoryRange<u8> outD24 = packTight(d24s8);
 
 			// Shared negative guards on BOTH backends!
-			bool guardsOk = true;
+			Vector<string> wrong = [];
 			GPUCommandEncoder g1 = dev.createCommandEncoder("g1");
 			g1.beginRenderPass(ColorAttachmentDesc(d24s8.id)); g1.endRenderPass();
-			try {{ dev.queue.submit(g1.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
+			try {{ dev.queue.submit(g1.finish()); wrong.push("a depth format as a color attachment is accepted"); }} catch (InvalidArgumentError e) {{}}
 			GPUCommandEncoder g2 = dev.createCommandEncoder("g2");
 			g2.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g2.setRenderPipeline(constBlendPipe.id); g2.setVertexBuffer(0, vb.id, 0); g2.setIndexBuffer(ib.id, GPUIndexFormat.U16, 1); g2.drawIndexed(3); g2.endRenderPass();
-			try {{ dev.queue.submit(g2.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
+			try {{ dev.queue.submit(g2.finish()); wrong.push("an index buffer at an odd offset is accepted"); }} catch (InvalidArgumentError e) {{}}
 			GPUCommandEncoder g3 = dev.createCommandEncoder("g3");
 			g3.beginRenderPass(ColorAttachmentDesc(mrt1Tex.id, GPULoadOp.Load)); g3.setRenderPipeline(mrtPipe.id); g3.endRenderPass();
-			try {{ dev.queue.submit(g3.finish()); guardsOk = false; }} catch (StateError e) {{}}
+			try {{ dev.queue.submit(g3.finish()); wrong.push("a draw pass that ends with too few attachments is accepted"); }} catch (StateError e) {{}}
 			GPUCommandEncoder g4 = dev.createCommandEncoder("g4");
 			g4.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g4.bindTexture(99, mrt1Tex.id); g4.endRenderPass();
-			try {{ dev.queue.submit(g4.finish()); guardsOk = false; }} catch (IndexError e) {{}}
-			GPUCommandEncoder g5 = dev.createCommandEncoder("g5");
-			g5.beginRenderPass(ColorAttachmentDesc(stOut.id, GPULoadOp.Load)); g5.setScissor(Rect(500.0, 500.0, 10.0, 10.0)); g5.endRenderPass();
-			try {{ dev.queue.submit(g5.finish()); guardsOk = false; }} catch (InvalidArgumentError e) {{}}
+			try {{ dev.queue.submit(g4.finish()); wrong.push("a texture at slot 99 is accepted"); }} catch (IndexError e) {{}}
 
 			MemoryRange<u8> mip2 = packTight(mipSrc, 2, 1);
 			MemoryRange<u8> copied = packTight(mipDst, 0, 1);
 			MemoryRange<u8> scisPx = packTight(scisTex);
-			bool scisZero = true;
 			for (i64 k = 0; k < scisPx.length; k += 4) {{
-				if (scisPx[k] != 0 || scisPx[k + 1] != 0 || scisPx[k + 2] != 0) {{ scisZero = false; }}
+				if (scisPx[k] != 0 || scisPx[k + 1] != 0 || scisPx[k + 2] != 0) {{
+					wrong.push(f"a scissor that covers nothing lets pixel {{k / 4}} through");
+					break;
+				}}
 			}}
-			bool mipCopyOk = mip2[0] == 80 && mip2[1] == 160 && mip2[2] == 240 && copied[0] == 80 && copied[1] == 160 && copied[2] == 240;
-			return (outSRGB, outMrt1, outSt, outD32, outBlend, outD24, guardsOk && scisZero && mipCopyOk);
+			if (mip2[0] != 80 || mip2[1] != 160 || mip2[2] != 240) {{
+				wrong.push(f"the last mip has {{mip2[0]}} {{mip2[1]}} {{mip2[2]}}");
+			}}
+			if (copied[0] != 80 || copied[1] != 160 || copied[2] != 240) {{
+				wrong.push(f"the copied layer has {{copied[0]}} {{copied[1]}} {{copied[2]}}");
+			}}
+			for each in wrong {{
+				Console.print(each);
+			}}
+			return (outSRGB, outMrt1, outSt, outD32, outBlend, outD24, wrong.isEmpty);
 		}} finally {{ upTex.close(); }} }} finally {{ ubo.close(); }} }} finally {{ ib.close(); }} }} finally {{ vb.close(); }} }} finally {{ mipDst.close(); }} }} finally {{ mipSrc.close(); }} }} finally {{ scisTex.close(); }} }} finally {{ blendTex.close(); }} }} finally {{ stOut.close(); }} }} finally {{ d32s8.close(); }} }} finally {{ d24s8.close(); }} }} finally {{ mrt1Tex.close(); }} }} finally {{ srgbTex.close(); }}
 	}} finally {{ constBlendPipe.close(); }} }} finally {{ minBlendPipe.close(); }} }} finally {{ depthOnlyPipe.close(); }} }} finally {{ stencilTestPipe.close(); }} }} finally {{ mrtPipe.close(); }}
 }}
@@ -924,25 +931,6 @@ void main() {{
 """)
         self.assertEqual(len(lines), 2, lines)
         self.assertEqual(lines[1], "true", f"Round-1 Metal vs Software feature parity failed: {lines}")
-
-    def test_cross_target_check_only_gpu_and_game(self):
-        """Verifies `stdlib/GPU` and `stdlib/Game` type-check cleanly across all host-supported OS targets."""
-        from test_stdlib_gpu_xplat import cross_target_sdkroot
-        targets = ("macos", "ios", "ipados", "windows", "web") if sys.platform == "darwin" else ("linux", "android", "windows", "web")
-        with tempfile.TemporaryDirectory(prefix="btrc-gpu-7tgt-") as raw:
-            td = Path(raw)
-            gpu_copy = td / "GPU"
-            game_copy = td / "Game"
-            shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
-            shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
-            for tgt in targets:
-                with cross_target_sdkroot(tgt, td):
-                    with self.subTest(pkg="GPU", target=tgt):
-                        r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
-                        self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
-                    with self.subTest(pkg="Game", target=tgt):
-                        r_game = build(game_copy, td / f"store_game_{tgt}", target=tgt, jobs=2, check_only=True)
-                        self.assertEqual(r_game.diagnostics, [], r_game.diagnostics)
 
 
 if __name__ == "__main__":

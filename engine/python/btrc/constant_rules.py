@@ -10,7 +10,7 @@ import functools
 
 from . import type_names
 from .inference import Core
-from .loader import HELPER, TYPE_NAME, Language
+from .loader import HELPER, TYPE_NAME
 from .symbol_table import CheckError, full, usable
 from .templates import Slot
 

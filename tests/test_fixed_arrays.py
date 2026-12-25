@@ -20,8 +20,8 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import jobs, templates  # noqa: E402
 from btrc.build import build  # noqa: E402
-from btrc.formatter import format_source  # noqa: E402
 from btrc.loader import load  # noqa: E402
+from formatted import format_source  # noqa: E402
 
 STRUCTS = """public struct Light { public f32x3 at; public f32 power = 1.0; }
 public struct Scene {

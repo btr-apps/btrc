@@ -2,8 +2,8 @@
 
 import re
 
-from . import bind_report as brep, bind_rules as br
-from .bind_report import check_bind
+from . import bind_shared as bshare, bind_rules as br
+from .bind_shared import check_bind
 from .bind_values import classify_memory_result
 from .conventions import BindingError, BoundConst, HandleSpec, RawConst, RawTypeRef, Surface
 
@@ -11,8 +11,7 @@ LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\x00-\x1f])*"\Z')
 
 
 def check_c_sym(val: str, what: str = "symbol") -> str:
-    if not (val.isascii() and val.isidentifier()):
-        raise BindingError("E0144", f"unsafe C {what} '{val}'")
+    check_bind(not (val.isascii() and val.isidentifier()), f"unsafe C {what} '{val}'")
     return val
 
 
@@ -34,28 +33,27 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
         c_tag=c.c_tag if cls.conv.reader == "c" else ""))
     if (ov := cls.overrides.get(sym_key)) == {"result": "str_array"}:
         cls._used_ov.add(sym_key)
-        base = brep.c_base_type(c.type_hint, cls.conv.first_token("const_tok"))
+        base = bshare.c_base_type(c.type_hint, cls.conv.first_token("const_tok"))
         lref = RawTypeRef(c.type_hint, base, c.type_hint.count("*"))
         return BoundConst(safe, c.name, "str_array", classify_memory_result(cls, ov["result"], lref, sym_key)[3])
     if c.type_hint == "<cstr>" or cls._has_rule("text", cref, "out") or cls._has_rule("text", cref, "inp"):
-        if inline_lit:
-            raise cls._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
+        check_bind(inline_lit, f"constant '{sym_key}' from non-C11 header cannot be inlined")
         is_null = not c.is_macro and cref.can_be_null
         return BoundConst(safe, c.name, "cstr", cls._opt(cls._mp("textType"), is_null),
                           nullable=is_null, value=c.value)
     if (h := cls._match_handle(cref.raw, cref.c_tag)) is not None:
-        if inline_lit or h.ownership == "allocated" or (cls.conv.reader == "c" and cref.pointers == 0
-                                                        and br.is_ptr_union_val(cref.base, cref.c_tag, cls.unit)):
-            raise cls._err(f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
-        if h.release and not (h.ownership == "rc" and h.retain):
-            raise cls._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
+        check_bind(inline_lit or h.ownership == "allocated" or (cls.conv.reader == "c" and cref.pointers == 0
+                   and br.is_ptr_union_val(cref.base, cref.c_tag, cls.unit)),
+                   f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
+        check_bind(h.release and not (h.ownership == "rc" and h.retain),
+                   f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
         is_null = not c.is_macro and (cref.nullable is True or h.raw_type == cls._mp("rawPtr") and cref.can_be_null)
         return BoundConst(safe, c.name, "handle", cls._opt(h.name, is_null), h.name, is_null, value=c.value)
     if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("value")
             and (bt := tm["to"]) != cls._mp("rawVoid")):
         value = br.scalar_literal(cls, c, sym_key, bt) if cls.conv.reader != "c" or inline_lit else ""
         return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=value)
-    raise cls._err(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
+    raise BindingError(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
 
 
 def emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
@@ -76,7 +74,7 @@ def emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str
     if c.kind == "handle" and c.handle in handles:
         h, vc = handles[c.handle], lambda k: surf.part("value_const", k)
         has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
-        retain = vc("constRetain").format(retain_fn=brep.hlp_name(h.retain)) if has_ret else ""
+        retain = vc("constRetain").format(retain_fn=bshare.hlp_name(h.retain)) if has_ret else ""
         return vc("optHandle" if c.nullable else "handle").format(
             type=h.name, name=c.name, symbol=check_c_sym(c.symbol), raw_type=h.raw_type,
             null_cond=vc("nullPtr" if is_ptr else "nullScalar"), retain=retain,

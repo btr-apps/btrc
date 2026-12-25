@@ -25,6 +25,10 @@ SHARED = "libshapes.dylib" if MAC else "libshapes.so.2"
 NAMED = f"-Wl,-install_name,@rpath/{SHARED}" if MAC else f"-Wl,-soname,{SHARED}"
 HEADER = "int shape_area(int side);\nint shape_count(void);\n"
 SOURCE = """#include <math.h>
+#ifdef SHAPES  /* a DLL that doesn't say what it exports has all in it, also what it got of the C runtime */
+SHAPES int shape_area(int side);
+SHAPES int shape_count(void);
+#endif
 #include "shapes.h"
 #include "inner/scale.h"
 static int count;
@@ -135,7 +139,7 @@ class Libraries(unittest.TestCase):
         for system, target, shared, flags in (
                 ("x86_64-linux-gnu", "linux", "libshapes.so.2", ["-Wl,-soname,libshapes.so.2"]),
                 ("x86_64-linux-musl", "linux", "libshapes.so.2", ["-Wl,-soname,libshapes.so.2"]),
-                ("x86_64-windows-gnu", "windows", "shapes.dll", [])):
+                ("x86_64-windows-gnu", "windows", "shapes.dll", ["-DSHAPES=__declspec(dllexport)"])):
             compiler = self.root / system
             compiler.write_text(f'#!/bin/sh\nexec {ZIG} cc -target {system} "$@"\n')
             compiler.chmod(0o755)

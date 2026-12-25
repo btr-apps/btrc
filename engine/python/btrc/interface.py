@@ -95,8 +95,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
              for each in nodes(child) if each[0] == NODE and not each[4]]
     said = next((name for name in ACCESS for each in (feature, *words) if each.annotation(name) is not None), "")
     if said and access and node[4]:
-        found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
-                                         f"again"])
+        found["errors"].append([
+            node[2], f"a declaration says once who can use it, and '{feature.label}' says it again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
     derives = feature.derives and "TypeName" not in feature.declares  # around the declaration of a type
     exported = feature.annotation("exported")
@@ -110,24 +110,24 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     closes, mut, parameters = feature.closes or closes, feature.mutating_wrap or mut, children(language, node)
     if derives:
         found["layout"] = feature.name
+    numbers = [number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF]
     if feature.align_wrap:
-        raw_a = next((number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF), None)
-        align = raw_a if isinstance(raw_a, int) and 1 <= raw_a <= 4096 and not (raw_a & (raw_a - 1)) else -1
-        if align < 0:
-            found["errors"].append([node[2], f"alignment must be a power of two from 1 to 4096, not {raw_a}"])
+        [align] = numbers
+        if not isinstance(align, int) or not 1 <= align <= 4096 or align & (align - 1):
+            found["errors"].append([node[2], f"alignment must be a power of two from 1 to 4096, not {align}"])
+            align = -1
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
-    eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
-                       for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
-                 if is_effect_wrap else "")
+    promised = [c for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE] * is_effect_wrap
+    eff_label = next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
+                      for c in promised), "")
     if is_effect_wrap:
-        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for p, c in parameters[:-1]
-                                                if p.kind in language.effect_kinds and c[0] == NODE)
+        found.setdefault("promises", []).extend(language.grammar.patterns[c[1]][0].name for c in promised)
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
     if feature.annotation("test") is not None:
-        found["test"] = [next((number(c[2]) for p, c in parameters if p.takes == "Number"), 0)]
+        found["test"] = numbers or [0]
     if exported is not None:
         found["exported"] = [next(c[2] for p, c in parameters if p.takes == "String")[1:-1], str(exported.values[0])]
     before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
@@ -149,9 +149,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             t_c, cat_c = (cons[0][1], cons[1][1]) if cons[0][0] == "TypeName" else (cons[1][1], cons[0][1])
             found.setdefault("constraints", []).append([t_c[2], cat_c[2], t_c[1]])
     if feature.bounds in ("min", "range"):
-        nums = [number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF]
-        if all(isinstance(v, int) for v in nums) and len(nums) == (1 if feature.bounds == "min" else 2):
-            rng = [nums[0], None if len(nums) == 1 else nums[1]]
+        if all(isinstance(v, int) for v in numbers) and len(numbers) == (1 if feature.bounds == "min" else 2):
+            rng = [numbers[0], None if len(numbers) == 1 else numbers[1]]
     if feature.proven:
         pnames = [c[2] for p, c in parameters if p.takes == "Name" and c[0] == LEAF]
         found.setdefault("proven", []).append([feature.proven, pnames[0] if len(pnames) == 2 else "", pnames[-1]])
@@ -186,11 +185,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 inlined = weak = closes = mut = False
                 rng, align = None, 0
                 for p in feature.parameters:
-                    if p.has("variant"):
-                        if "category" in p.annotation("variant").named:
-                            found["spare_category"] = str(p.annotation("variant").named["category"])
-                        if "zeroCategory" in p.annotation("variant").named:
-                            found["zero_category"] = str(p.annotation("variant").named["zeroCategory"])
+                    for word, key in (("category", "spare_category"), ("zeroCategory", "zero_category")):
+                        if p.has("variant") and word in p.annotation("variant").named:
+                            found[key] = str(p.annotation("variant").named[word])
             if parameter.kind == "Variable":
                 found["whole"] = value
         elif parameter.has("declares") and parameter.kind == "Field":
@@ -219,9 +216,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 if given[0] == NODE and any(p.has("place") for p in language.grammar.patterns[given[1]][0].parameters):
                     found.setdefault("placed", {})[str(found["defaults"][-1])] = given[1]
             found.get("names", []).append(child[2])
-        for k, fn in (("extends", "extends"), ("underlying", "underlying")):
-            if parameter.has(fn) and types[parameter.of]:
-                found[k] = types[parameter.of]
+        for inherits in ("extends", "underlying"):
+            if parameter.has(inherits) and types[parameter.of]:
+                found[inherits] = types[parameter.of]
         if parameter.has("implements") and types[parameter.of]:
             found.setdefault("implements", []).append(types[parameter.of])
         if parameter.kind in language.variant_kinds and not nodes(child):

@@ -1,8 +1,8 @@
 """Memory that C hands out: its length, the views and handles that read and write it, and copies of it."""
 
-from . import bind_report as brep
-from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, Surface
+from . import bind_shared as bshare
+from .bind_shared import check_bind
+from .conventions import BindingError, BoundFunc, BoundParam, Convention, HandleSpec, RawParam, Surface
 
 HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
                   "readWrite": ("memoryRead", "asReadView", "memoryWrite", "asWriteView")}
@@ -18,11 +18,11 @@ def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view:
     args = cp("viewLength").format(length=length)
     if view not in ("", cp("readViewName"), cp("writeViewName")):
         return args
-    tm = conv.type_maps.get(brep.c_base_type(c_type, c_tok), {})
+    tm = conv.type_maps.get(bshare.c_base_type(c_type, c_tok), {})
     raw_void = surf.part("module", "rawVoid")
     number = tm.get("to", raw_void) != raw_void and not tm.get("value")
-    if number or brep.c_ptr_info(c_type, c_tok)[0] > 1:
-        args += cp("viewSize").format(c_type=brep.strip_one_ptr(c_type))
+    if number or bshare.c_ptr_info(c_type, c_tok)[0] > 1:
+        args += cp("viewSize").format(c_type=bshare.strip_one_ptr(c_type))
     return args
 
 
@@ -32,7 +32,7 @@ def _memory_results(fn: BoundFunc, handles: dict[str, HandleSpec]) -> list[tuple
     is_memory = lambda role, name: role in ("view", "handle") and bool(view(role, name) or handles[name].memory)
     return [(fn.c_result, view(fn.ret_role, fn.ret_handle) if fn.ret_role != "copy" else "")
             for _ in range(fn.ret_role == "copy" or is_memory(fn.ret_role, fn.ret_handle))] + [
-        (brep.strip_one_ptr(p.c_type), view(p.role[4:], p.handle))
+        (bshare.strip_one_ptr(p.c_type), view(p.role[4:], p.handle))
         for p in fn.params if p.role.startswith("out_") and is_memory(p.role[4:], p.handle)]
 
 
@@ -40,8 +40,7 @@ def _asked(fn: BoundFunc) -> list[BoundParam]:
     return [p for p in fn.params if p.role not in ("out_scalar", "out_handle", "out_view", "out_array", "callback_fn")]
 
 
-def resolve_lengths(surf: Surface, conv: Convention, funcs: list[BoundFunc], handles: dict[str, HandleSpec],
-                    int_types) -> None:
+def resolve_lengths(surf: Surface, conv: Convention, funcs: list[BoundFunc], handles: dict[str, HandleSpec]) -> None:
     """Turns the `length` a manifest gives each function, a parameter or a function, into arguments or a value."""
     by_name = {n: f for f in funcs for n in (f.name, f.sym_key, f.safe_name)}
     for fn in funcs:
@@ -51,12 +50,12 @@ def resolve_lengths(surf: Surface, conv: Convention, funcs: list[BoundFunc], han
         what, memory = f"length '{fn.length}' of '{fn.name}'", _memory_results(fn, handles)
         check_bind(len(memory) != 1, f"{what} needs one result that is memory, and there are {len(memory)}")
         value = next((p.name + "_out" * p.role.endswith("out_scalar") for p in fn.params if p.name == fn.length
-                      and p.role in ("scalar", "out_scalar", "inout_scalar") and p.btrc_type in int_types), "")
+                      and p.role in ("scalar", "out_scalar", "inout_scalar") and p.btrc_type in surf.ranges), "")
         if not value:
             other, asked = by_name.get(fn.length), _asked(fn)
             check_bind(other is None or [p.btrc_type for p in _asked(other)] != [p.btrc_type for p in asked],
                        f"{what} is no integer parameter, and no bound function with the same parameters")
-            check_bind(other.emitted_result not in int_types or bool(other.status),
+            check_bind(other.emitted_result not in surf.ranges or bool(other.status),
                        f"{what} is a function whose result is checked or is no integer")
             check_bind(fn.realtime and not other.realtime, f"{what} needs 'realtime = true' too")
             value = surf.part("wrapper", "callExpr").format(name=other.safe_name, args=", ".join(p.name for p in asked))
@@ -70,7 +69,7 @@ def inout_len_type(cls, p: RawParam) -> str:
         return ""
     tm = cls.conv.type_maps.get(lref.base, {})
     bt = "" if tm.get("value") else tm.get("to", "")
-    return bt if bt in cls.int_types else ""
+    return bt if bt in cls.surf.ranges else ""
 
 
 def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
@@ -84,27 +83,26 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
         po = p_ov.get(okey, "")
         if not po.startswith(("buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:")):
             continue
-        if p.type.sal_count:
-            raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
+        check_bind(p.type.sal_count,
+                   f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
         mode, lname = po.split(":", 1)
-        if lname not in by_name:
-            raise cls._err(f"buffer override on '{p.name or pnames[i]}' names unknown length '{lname}' in '{sym_key}'")
+        check_bind(lname not in by_name,
+                   f"buffer override on '{p.name or pnames[i]}' names unknown length '{lname}' in '{sym_key}'")
         lidx = by_name[lname]
-        if lidx == i or lidx in skip:
-            raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
+        check_bind(lidx == i or lidx in skip, f"invalid paired length parameter '{lname}' in '{sym_key}'")
         if mode in ("buffer", "nullable_buffer", "text"):
-            if not cls._int_len_type(raw_params[lidx]):
-                raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
+            check_bind(not cls._int_len_type(raw_params[lidx]),
+                       f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
         elif not inout_len_type(cls, raw_params[lidx]):
-            raise cls._err(f"inout_buffer length '{lname}' must be non-const integer pointer in '{sym_key}'")
+            raise BindingError(f"inout_buffer length '{lname}' must be non-const integer pointer in '{sym_key}'")
         skip.add(lidx)
         pairs[i] = (mode, lidx)
     return pairs
 
 
-def lend_lengths(surf: Surface, conv: Convention, params: list[dict], int_types) -> None:
+def lend_lengths(surf: Surface, conv: Convention, params: list[dict]) -> None:
     """Turns the `length` of each parameter of a callback, the name of another one, into arguments."""
-    numbers = {p["name"] for p in params if p["role"] == "value" and p["type"] in int_types}
+    numbers = {p["name"] for p in params if p["role"] == "value" and p["type"] in surf.ranges}
     for p in params:
         if name := p["length"]:
             check_bind(name not in numbers or not (p["role"] in ("view", "texts") or p.get("memory")),
@@ -123,16 +121,16 @@ def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:
                                                  bytes=hp("memoryBytes")) for name, methods in views.items()]
 
 
-def emit_handle_class(surf: Surface, h: HandleSpec, hlp_fn, float_types: frozenset[str]) -> str:
+def emit_handle_class(surf: Surface, h: HandleSpec) -> str:
     """Emits the safe class of a handle, with the methods that read and write its memory if it has any."""
     is_ptr = h.raw_type == surf.part("module", "rawPtr")
-    body = (surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(release_fn=hlp_fn(h.release))
-            if h.release else "")
+    body = surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(
+        release_fn=bshare.hlp_name(h.release)) if h.release else ""
     send = surf.part("handle", "sendMark") if h.send else ""
     handle = surf.part("handle", "sharedHandle" if h.send else "localHandle")
     extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, handle=handle, name=h.name)
              + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type, handle=handle,
-                                                         zero=brep.zero_literal(surf, h.raw_type, float_types))
+                                                         zero=bshare.zero_literal(surf, h.raw_type))
              + (surf.part("handle", "rawAddrMethod").format(send=send) if is_ptr else "")
              + "".join(surf.part("handle", k) for k in HANDLE_METHODS.get(h.memory, ())))
     if h.ownership == "unique":

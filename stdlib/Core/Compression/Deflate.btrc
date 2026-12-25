@@ -1,15 +1,11 @@
-//! Deflate: pure-btrc RFC 1951 raw Deflate decompressor (stored, fixed & dynamic Huffman) and LZ77+fixed Huffman compressor.
+//! Deflate: compresses and decompresses raw RFC 1951 streams, as ZIP, Gzip, Zlib and PNG have them.
 
-import Library.Core.Bytes.BitStream;
-import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.ByteWriter;
-import Library.Core.Compression.CodeRange;
+import Library.Core.Compression.DeflateEncoder;
 import Library.Core.Compression.Inflater;
 import Library.Core.Error;
-import Library.Core.Math;
 import Library.Core.MemoryRange;
 
-/// Pure-btrc RFC 1951 raw Deflate compressor and decompressor.
+/// Raw Deflate streams (RFC 1951). `Zlib` and `Gzip` add a header and a checksum.
 public class Deflate {
 	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`null` means uncapped).
 	public static (MemoryRange<u8>, i64) decompressWithConsumed(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
@@ -27,155 +23,9 @@ public class Deflate {
 		return out;
 	}
 
-	/// Compresses `input` using RFC 1951 stored (uncompressed) Deflate blocks.
-	public static MemoryRange<u8> compressStored(const MemoryRange<u8> input) {
-		ByteWriter out = ByteWriter(input.length + 16);
-		i64 n = input.length;
-		if (n == 0) {
-			out.writeU8(0x01);
-			out.writeU16LE(0);
-			out.writeU16LE(0xFFFF);
-			return out.toMemoryRange();
-		}
-		i64 off = 0;
-		while (off < n) {
-			i64 chunk = n - off;
-			if (chunk > 65535) {
-				chunk = 65535;
-			}
-			bool last = (off + chunk) == n;
-			out.writeU8(last ? u8(0x01) : u8(0x00));
-			u16 ulen = u16(chunk);
-			out.writeU16LE(ulen);
-			out.writeU16LE(u16(~ulen));
-			out.writeBytes(input.subrange(off, chunk));
-			off += chunk;
-		}
-		return out.toMemoryRange();
-	}
-
-	private static void writeFixedLit(BitWriter bw, i64 sym) {
-		if (sym <= 143) {
-			u32 rev = Bits.bitReverseLow(u32(0x30 + sym), 8);
-			bw.writeBitsLSB(u64(rev), 8);
-		} else if (sym <= 255) {
-			u32 rev = Bits.bitReverseLow(u32(0x190 + (sym - 144)), 9);
-			bw.writeBitsLSB(u64(rev), 9);
-		} else if (sym <= 279) {
-			u32 rev = Bits.bitReverseLow(u32(sym - 256), 7);
-			bw.writeBitsLSB(u64(rev), 7);
-		} else {
-			u32 rev = Bits.bitReverseLow(u32(0xC0 + (sym - 280)), 8);
-			bw.writeBitsLSB(u64(rev), 8);
-		}
-	}
-
-	private static void writeLengthDistance(BitWriter bw, i64 length, i64 dist) {
-		i64 lenIdx = 28;
-		if (length < 258) {
-			for (i64 i = 0; i < 28; i += 1) {
-				i64 base = LENGTHS[i].base;
-				i64 nextBase = LENGTHS[i + 1].base;
-				if (length >= base && length < nextBase) {
-					lenIdx = i;
-					break;
-				}
-			}
-		}
-		Deflate.writeFixedLit(bw, 257 + lenIdx);
-		i64 lExtra = LENGTHS[lenIdx].extra;
-		if (lExtra > 0) {
-			bw.writeBitsLSB(u64(length - LENGTHS[lenIdx].base), lExtra);
-		}
-		i64 distIdx = 29;
-		for (i64 i = 0; i < 29; i += 1) {
-			if (dist >= DISTANCES[i].base && dist < DISTANCES[i + 1].base) {
-				distIdx = i;
-				break;
-			}
-		}
-		u32 revDist = Bits.bitReverseLow(u32(distIdx), 5);
-		bw.writeBitsLSB(u64(revDist), 5);
-		i64 dExtra = DISTANCES[distIdx].extra;
-		if (dExtra > 0) {
-			bw.writeBitsLSB(u64(dist - DISTANCES[distIdx].base), dExtra);
-		}
-	}
-
-	private static i64 hash3(const MemoryRange<u8> data, i64 pos) {
-		u32 h = (u32(data[pos]) << 10) ^ (u32(data[pos + 1]) << 5) ^ u32(data[pos + 2]);
-		return i64((h * 2654435761) >> 18) & 16383;
-	}
-
-	/// Compresses `input` into a raw RFC 1951 Deflate stream using LZ77 matching + fixed Huffman codes.
+	/// Compresses `input` into a raw RFC 1951 Deflate stream. Each block is stored, or has fixed codes or its own, whichever takes the
+	/// fewest bits.
 	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
-		i64 n = input.length;
-		if (n == 0) {
-			BitWriter bw = BitWriter(4);
-			bw.writeBitsLSB(1, 1);
-			bw.writeBitsLSB(1, 2);
-			Deflate.writeFixedLit(bw, 256);
-			return bw.finishLSB();
-		}
-		BitWriter bw = BitWriter(n + 16);
-		bw.writeBitsLSB(1, 1); // BFINAL = 1
-		bw.writeBitsLSB(1, 2); // BTYPE = 01 (fixed Huffman)
-		MemoryRange<i64> head = MemoryRange.allocate<i64>(16384);
-		head.fill(-1);
-		MemoryRange<i64> prev = MemoryRange.allocate<i64>(32768);
-		prev.fill(-1);
-		i64 pos = 0;
-		while (pos < n) {
-			i64 bestLen = 0;
-			i64 bestDist = 0;
-			if (pos + 3 <= n) {
-				i64 h = Deflate.hash3(input, pos);
-				i64 cand = head[h];
-				prev[pos & 32767] = cand;
-				head[h] = pos;
-				i64 steps = 0;
-				while (cand >= 0 && steps < 32) {
-					i64 dist = pos - cand;
-					if (dist <= 0 || dist > 32768) {
-						break;
-					}
-					i64 maxMatch = n - pos;
-					if (maxMatch > 258) {
-						maxMatch = 258;
-					}
-					if (input[cand] == input[pos] && input[cand + 1] == input[pos + 1] && input[cand + 2] == input[pos + 2]) {
-						i64 mlen = 3;
-						while (mlen < maxMatch && input[cand + mlen] == input[pos + mlen]) {
-							mlen += 1;
-						}
-						if (mlen > bestLen) {
-							bestLen = mlen;
-							bestDist = dist;
-							if (bestLen == maxMatch) {
-								break;
-							}
-						}
-					}
-					cand = prev[cand & 32767];
-					steps += 1;
-				}
-			}
-			if (bestLen >= 3) {
-				Deflate.writeLengthDistance(bw, bestLen, bestDist);
-				// Insert skipped positions into the hash chain for better compression ratio.
-				for (i64 k = 1; k < bestLen && pos + k + 3 <= n; k += 1) {
-					i64 p = pos + k;
-					i64 hk = Deflate.hash3(input, p);
-					prev[p & 32767] = head[hk];
-					head[hk] = p;
-				}
-				pos += bestLen;
-			} else {
-				Deflate.writeFixedLit(bw, i64(input[pos]));
-				pos += 1;
-			}
-		}
-		Deflate.writeFixedLit(bw, 256);
-		return bw.finishLSB();
+		return DeflateEncoder(input).encode();
 	}
 }

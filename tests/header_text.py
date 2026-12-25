@@ -61,6 +61,13 @@ OWN = {name: "__attribute__((__deprecated__))" for name in (
 DEFINED = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.MULTILINE)
 
 
+def eval_int(expr: str, known: dict, cast_types=frozenset(), cast_ranges=None, drop_quals=frozenset()) -> int | None:
+    """The value of a constant expression of C, without its type."""
+    found = bind_eval.eval_int_typed(expr, known, cast_types, cast_ranges, drop_quals)
+    return None if found is None else found[0]
+
+
+
 def with_macros(text: str) -> str:
     """The header with a line in front for each macro of a system, or of OWN, that it uses and doesn't define."""
     words = set(re.findall(r"@?\w+", text)).difference(DEFINED.findall(text))

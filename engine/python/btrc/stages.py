@@ -217,7 +217,7 @@ class Stages(Annotations, Constants, Run):
                                                       "closes", "closes_params", "exclusive", "exclusive_params",
                                                       "lazy", "placed", "constraints", "param_ranges",
                                                       "result_range", "proven", "mutating", "memberwise", "derived",
-                                                      "stored", "test")
+                                                      "stored", "backing", "test")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -332,6 +332,13 @@ class Stages(Annotations, Constants, Run):
                 shapes[each] = {**shapes[each], "private": sorted({*shapes[each].get("private", ()), name})}
         return any(hits)
 
+    def shapes_of(self, table: dict, types: list[str], own_type: str, named_arg: tuple):
+        """The shape of each of these types that a module of the build declares, with the private members of its own."""
+        places = [(each, each.rpartition(".")) for each in types if each.rpartition(".")[0] in table["names"]]
+        found = yield [("shape", table["names"][module], word, bool(named_arg), each == own_type)
+                       for each, (module, _, word) in places]
+        return {each: shape for (each, _), shape in zip(places, found) if shape}
+
     # Checking and code generation
 
     def check(self, path: str, label: str, n: int, *types: str):
@@ -375,22 +382,17 @@ class Stages(Annotations, Constants, Run):
         if "Prelude" in mentions:
             owner_index = table["owner"][path]
             preludes = {other for other in (owner_index, *table["uses"][owner_index]) if table["prelude"][other]}
-            prelude_asked = [each for each in mentions["Prelude"] if (other := table["names"].get(
-                each.rpartition(".")[0])) is not None and table["owner"][other] in preludes]
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
-                            bool(named_arg), each == own_type) for each in prelude_asked]
-            for each, shape in zip(prelude_asked, found):
-                other = table["names"][each.rpartition(".")[0]]
-                if shape and (shape["access"] == "public" or table["owner"][other] == owner_index):
-                    shapes[each], seen = shape, seen | {each}
-                    wanted |= members(shape) - seen
+            found = yield from self.shapes_of(table, mentions["Prelude"], own_type, named_arg)
+            shapes = {each: shape for each, shape in found.items() if (
+                other := table["owner"][table["names"][each.rpartition(".")[0]]]) in preludes and (
+                shape["access"] == "public" or other == owner_index)}
+            seen = {*shapes}
+            wanted = wanted.union(*map(members, shapes.values())) - seen
         while wanted:
             seen |= wanted
-            asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
-                            bool(named_arg), each == own_type) for each in asked]
-            shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
-            wanted = {each for shape in found if shape for each in members(shape)} - seen
+            found = yield from self.shapes_of(table, sorted(wanted), own_type, named_arg)
+            shapes |= found
+            wanted = set().union(*map(members, found.values())) - seen
         ancestors, cur = [own_type], shapes.get(own_type)
         while cur and (ext := cur.get("extends")) and (parent := split(ext)[0]) in shapes and parent not in ancestors:
             ancestors.append(parent)

@@ -198,6 +198,21 @@ def is_rc_passthrough(writer, core: Core, parameter) -> bool:
             or (tpl.passthrough and tpl.slots[0].name == parameter.name))
 
 
+def read_fields(checker, declaration: Core) -> None:
+    """Has code read the field of a property whose getter gives nothing else, where no class replaces the property. A
+    call gives a reference of its own, and what is known of a field here and in changes.py says who needs one."""
+    read = checker.language.member
+    for node in every(declaration):
+        function = releases.called(node)
+        if node.feature.accessor == "get" and function.get("backing") and function.get("inline") and (
+                not function.get("entry")):  # one that a loop calls for an interface: the object has that type here
+            name = Word(function["backing"], node.word.token, node.word.expansion)
+            made = Core(read, [node.values[0], name], node.word)
+            made.types = {read.parameters[0].kind: node.values[0].type, read.result: node.type}
+            made.type = node.type
+            node.become(made)
+
+
 def borrowed_locals(checker, declaration: Core, taken: set[Core] = frozenset()) -> frozenset[Local]:
     """The variables that need no reference of their own, since what they start with stays in its place until they end:
     another variable that nothing assigns, or a field that no code after the declaration can change."""
@@ -474,10 +489,8 @@ def chosen(writer, core: Core, emit: Emit, slot: Slot) -> str:
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
     """Fills a named template (`load`, `store`, `release`) on the language's `@weak` declaration."""
     feat = writer.target.language.weak_declare
-    if feat is None or feat.name not in writer.target.emits:
-        label = feat.label if feat is not None else "this feature"
-        raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{label}'")
-    emit = writer.target.emits[feat.name][-1]
+    emit = writer.target.first(writer.target.emits.get(feat.name, ())[-1:], bool, writer.current_word,
+                               lambda: f"'{feat.label}'")
     writer.includes.update(emit.includes)
     tpl, types = emit.named[named], dict.fromkeys(feat.generics, type_name)
     return writer.fill(tpl, types=types, **vals), tpl.precedence, tpl.operator
@@ -493,13 +506,12 @@ def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[s
 def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     """Emits an assignment whose target is a `@weak` local or field without strong retention."""
     place_idx, val_idx = core.feature.assigns[0]
-    left_core = core.values[place_idx]
-    val_param, val_core = core.feature.parameters[val_idx], core.values[val_idx]
+    left_core, val_param = core.values[place_idx], core.feature.parameters[val_idx]
     saved_skip, saved_weak = writer.skip_weak, writer.in_weak
     writer.skip_weak = left_core
     raw_left = writer.emit(left_core)[0]
     writer.skip_weak, writer.in_weak = saved_skip, True
-    val_text = writer.value(core, val_param, val_core, Slot(val_param.name, None, None, None, None))[0]
+    val_text = writer.value(core, val_param, core.values[val_idx], Slot(val_param.name))[0]
     writer.in_weak = saved_weak
     return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text,
                      owner=place_owner(writer, left_core) or beside(writer, "nobody"))
