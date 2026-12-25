@@ -178,6 +178,7 @@ class Soundness(Programs):
         self.refuses_index("Killer? held = k;", "if (i < v.length) { held = null; return v[i]; }")
         self.refuses_index("if (i < v.length) { { Killer mine = Killer(v); } return v[i]; }")
         self.refuses_index("if (i < v.length) { Killer(v); return v[i]; }")
+        self.refuses_index("if (i < v.length) { @weak Killer? seen = Killer(v); return v[i]; }")
         self.refuses_index("if (i < v.length) { i64 n = Killer(v).v.length; return v[i]; }")
         self.refuses_index("if (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
         self.refuses_index("while (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
@@ -216,7 +217,7 @@ class Soundness(Programs):
                             f"if (i < v.length) {{ {code} {use} }}\nreturn -1;\n}}\n")))
         # What only needs memory runs no other code.
         makes = ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
-                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;")
+                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;", "Plain p = q; @weak Plain? seen = p;")
         self.prints(["33"] * len(makes), *(f"Console.print(third{n}([11, 22, 33], Plain()));" for n in range(len(makes))),
                     before=last + "enum Kept { Nothing, One(Plain plain) }\n" + "".join(
                         f"@noThrow i64 third{n}(Vector<i64> v, Plain q) {{ i64 i = 2; if (i < v.length) {{ {code} return v[i]; }} "

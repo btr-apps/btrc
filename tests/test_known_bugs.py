@@ -18,17 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0136: making a weak reference loses the proof of the index
-    def test_a_weak_reference_to_a_parameter_keeps_what_is_proven(self):
-        self.prints(["1"], "Console.print(first([1], Plain()));", before="""
-        class Plain {}
-        @noThrow i64 first(Vector<i64> v, Plain q) {
-            i64 i = 0;
-            if (i < v.length) { @weak Plain? seen = q; return v[i]; }
-            return -1;
-        }
-        """, corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
