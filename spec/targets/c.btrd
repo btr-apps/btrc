@@ -165,6 +165,15 @@ helper visitField<T>;
 helper argParam<T>;
 @emit("a__{n}")
 helper argName<T>;
+// What a call writes before a value whose address the function gets.
+@when(T, struct, array) @when(T, 17) @emit("&")
+helper given<T>;
+@emit("")
+helper given<T>;
+@when(T, struct, array) @when(T, 17) @emit("&a__{n}")
+helper argGiven<T>;
+@emit("a__{n}")
+helper argGiven<T>;
 
 // Tuples. A tuple is a value struct with positional fields `item__0`, `item__1`, ... and gets
 // retain/release/store helpers only when at least one element type is reference counted.
@@ -234,10 +243,10 @@ helper abstract;
 	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
-	inlinePrototype = "void {enclosing}({parameters:, |void});",
-	inlineWrapper = "BTRC_EXPORT void {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n}}",
-	failingPrototype = "int32_t {enclosing}({parameters:, |void});  /* 0, or 1 for an error */",
-	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters:, |void}) {{\n\t{name}({parameters.name:, });\n\treturn {helper.status}();\n}}",
+	inlinePrototype = "void {enclosing}({parameters.plain:, |void});",
+	inlineWrapper = "BTRC_EXPORT void {enclosing}({parameters.plain:, |void}) {{\n\t{name}({parameters.given:, });\n}}",
+	failingPrototype = "int32_t {enclosing}({parameters.plain:, |void});  /* 0, or 1 for an error */",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters.plain:, |void}) {{\n\t{name}({parameters.given:, });\n\treturn {helper.status}();\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -248,10 +257,10 @@ irreducible function;
 	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
-	inlinePrototype = "{result} {enclosing}({parameters:, |void});",
-	inlineWrapper = "BTRC_EXPORT {result} {enclosing}({parameters:, |void}) {{\n\treturn {name}({parameters.name:, });\n}}",
+	inlinePrototype = "{result} {enclosing}({parameters.plain:, |void});",
+	inlineWrapper = "BTRC_EXPORT {result} {enclosing}({parameters.plain:, |void}) {{\n\treturn {name}({parameters.given:, });\n}}",
 	failingPrototype = "int32_t {enclosing}({parameters.leading}{result} *result);  /* 0, or 1 for an error */",
-	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters.leading}{result} *result) {{\n\t{result} made__ = {name}({parameters.name:, });\n\tint32_t status__ = {helper.status}();\n\tif (status__ == 0) {{\n\t\t*result = made__;\n\t}}\n\treturn status__;\n}}",
+	failingWrapper = "BTRC_EXPORT int32_t {enclosing}({parameters.leading}{result} *result) {{\n\t{result} made__ = {name}({parameters.given:, });\n\tint32_t status__ = {helper.status}();\n\tif (status__ == 0) {{\n\t\t*result = made__;\n\t}}\n\treturn status__;\n}}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}",
 	failingDeclarations = "static inline {result} {name}__try__(_Bool *failed__{parameters+:, });\nstatic inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -304,6 +313,17 @@ irreducible ensuresMember;
 @include("stddef.h", "stdio.h")
 irreducible main;
 
+// A struct or an array of more than 16 bytes, which C would copy to the stack for each call, goes by its address.
+@when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
+@emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
+	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
+	payloadVisit = "{next}")
+irreducible parameter;
+@when(T, struct, array) @when(T, 17)
+@emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
+	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
+	payloadAssign = "arm__->p__{n} = *{name};")
+irreducible parameter;
 // `{lent}` is 1 if the function only calls what it is given here. Then a caller can have its lambda in its own frame.
 @when(T, closure)
 @emit("{type} {name}", defaultDeclarations = "#define {lent} {calls}",
@@ -321,7 +341,7 @@ irreducible parameter;
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
 irreducible parameter;
 
-@emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ",
+@emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ", plain = "{type} {name}", given = "{name}",
 	payloadField = "{type} p__{n};",
 	payloadAssign = "arm__->p__{n} = {name};",
 	payloadRetain = "",
@@ -330,6 +350,15 @@ irreducible parameter;
 	payloadHash = "h__ = {helper.hashCombine}(h__, {T.hash}(arm__->p__{n}, h_id__));")
 irreducible parameter;
 
+@when(T, struct, array) @when(T, 17) @when(T, referenceCounted)
+@emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
+	payloadAssign = "arm__->p__{n} = {T.keep}(*{name});", payloadRetain = "{next}", payloadRelease = "{next}",
+	payloadVisit = "{next}")
+irreducible defaultParameter;
+@when(T, struct, array) @when(T, 17)
+@emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
+	payloadAssign = "arm__->p__{n} = *{name};")
+irreducible defaultParameter;
 @when(T, referenceCounted)
 @emit("{type} {name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
@@ -338,7 +367,7 @@ irreducible parameter;
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
 irreducible defaultParameter;
 
-@emit("{type} {name}", name = "{name}", type = "{type}",
+@emit("{type} {name}", name = "{name}", type = "{type}", leading = "{type} {name}, ", plain = "{type} {name}", given = "{name}",
 	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
 	cleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
 	defaultDeclarations = "{type} {owner}__default__{index}(void);",
@@ -698,30 +727,30 @@ irreducible blockLambda;
 irreducible blockLambda;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argName:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argGiven:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible functionValue;
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argName:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argGiven:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible functionValue;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argName:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{function}({P.argGiven:, });{after+:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible staticMethodValue;
 @emit("({Closure<R,P>})&{env}",
-	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argName:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
+	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;{before+:\n}\n\t{R} result__ = {function}({P.argGiven:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
 irreducible staticMethodValue;
 @when(O, referenceCounted) @when(R, void)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}(env__->receiver__{P.argName+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{method}({O.given}env__->receiver__{P.argGiven+:, });{after+:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @when(O, referenceCounted)
 @emit("{env}__new__({object})",
-	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}(env__->receiver__{P.argName+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
+	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;{before+:\n}\n\t{R} result__ = {method}({O.given}env__->receiver__{P.argGiven+:, });{after+:\n}\n\treturn result__;\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn {helper.here}(&env__->base__);\n}}")
 @include("stddef.h")
 irreducible boundMethodValue;
 @emit("{field}({object})", entry = "{field}__direct__({object})",

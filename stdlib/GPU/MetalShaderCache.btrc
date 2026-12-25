@@ -4,6 +4,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
 import Library.GPU.MetalFoundation;
+import Library.GPU.MetalResources;
 import Library.GPU.PipelineState;
 import Library.GPU.RawMetal;
 import Library.GPU.ShaderModule;
@@ -11,23 +12,28 @@ import Library.System.Directory;
 import Library.System.File;
 import Library.System.Path;
 
-const u64 MTL_DATA_TYPE_FLOAT = 3;
-const u64 MTL_DATA_TYPE_INT = 29;
-const u64 MTL_DATA_TYPE_UINT = 33;
-const u64 MTL_DATA_TYPE_BOOL = 53;
-const i64 MTL_SPEC_SCRATCH_BYTES = 8;
-
-/// Caches compiled `MTLLibrary` objects by source text or binary FNV-1a hash and builds specialized `MTLFunction`s.
-class MetalShaderCache {
-	Map<string, MtlObject> sourceLibs;
-	Map<u64, MtlObject> binaryLibs;
-	MemoryRange<u8> scalarScratch;
-
-	MetalShaderCache() {
-		self.sourceLibs = Map<string, MtlObject>();
-		self.binaryLibs = Map<u64, MtlObject>();
-		self.scalarScratch = MemoryRange.allocate<u8>(MTL_SPEC_SCRATCH_BYTES);
+/// The `MTLDataType` of a constant.
+u64 metalConstantType(ShaderSpecKind kind) {
+	switch (kind) {
+		case ShaderSpecKind.Bool:
+			return MTL_BOOL;
+		case ShaderSpecKind.Int32:
+			return MTL_INT;
+		case ShaderSpecKind.Uint32:
+			return MTL_UINT;
+		case ShaderSpecKind.Float32:
+			return MTL_FLOAT;
 	}
+}
+
+/// The compiled libraries by their source text, or by the hash of their bytes, and the functions with constants in them.
+class MetalShaderCache {
+	Map<string, MtlObject> sourceLibs = {};
+	Map<u64, MtlObject> binaryLibs = {};
+	/// The value of one constant.
+	MemoryRange<u8> constant = MemoryRange.allocate<u8>(4);
+
+	MetalShaderCache() {}
 
 	@noThrow void clear() {
 		try {
@@ -53,7 +59,7 @@ class MetalShaderCache {
 		return lib;
 	}
 
-	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory and caches by FNV-1a content hash.
+	/// Loads a precompiled `.metallib` binary archive via a private `0o700` temp directory, once for the same bytes.
 	MtlObject loadBinaryLibrary(MtlObject dev, MemoryRange<u8> binaryBytes) {
 		if (binaryBytes.isEmpty) {
 			throw InvalidArgumentError("Metal binary library payload must not be empty");
@@ -88,20 +94,9 @@ class MetalShaderCache {
 	private MtlObject buildFunctionConstants(Vector<ShaderSpecConstant> specs) {
 		MtlObject fcv = checkMade(MTLFunctionConstantValues_new(), "function constants");
 		for sc in specs {
-			switch (sc.kind) {
-				case ShaderSpecKind.Bool:
-					self.scalarScratch[0] = sc.asBool ? 1 : 0;
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 1), MTL_DATA_TYPE_BOOL, u64(sc.id));
-				case ShaderSpecKind.Int32:
-					Bytes.writeI32LE(self.scalarScratch, 0, sc.asI32);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_INT, u64(sc.id));
-				case ShaderSpecKind.Uint32:
-					Bytes.writeU32LE(self.scalarScratch, 0, sc.bits);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_UINT, u64(sc.id));
-				case ShaderSpecKind.Float32:
-					Bytes.writeF32LE(self.scalarScratch, 0, sc.asF32);
-					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_FLOAT, u64(sc.id));
-			}
+			// Metal reads the first byte of a bool.
+			Bytes.writeU32LE(self.constant, 0, sc.bits);
+			MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.constant, metalConstantType(sc.kind), u64(sc.id));
 		}
 		return fcv;
 	}

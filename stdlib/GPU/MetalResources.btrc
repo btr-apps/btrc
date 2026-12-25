@@ -33,6 +33,7 @@ const u64 MTL_INT = 29;
 const u64 MTL_UINT = 33;
 const u64 MTL_SHORT = 37;
 const u64 MTL_USHORT = 41;
+const u64 MTL_BOOL = 53;
 const u64 MTL_STORAGE_MODE_PRIVATE = 2;
 /// Vertex buffer slot `s` is Metal's buffer index `30 - s`, so the indexes below 23 are free for the shaders' buffers.
 const u64 MTL_VB_BASE_INDEX = 30;
@@ -178,7 +179,7 @@ class MetalTextureEntry {
 	/// form have the same bytes.
 	MtlObject liveLinear() {
 		MtlObject whole = self.live();
-		if (!isSrgbFormat(self.desc.format)) {
+		if (!isSrgb(self.desc.format)) {
 			return whole;
 		}
 		MtlObject? made = self.linearView || MTLTexture_newTextureViewWithPixelFormat(whole, u64(metalPixelFormat(linearFormat(self.desc.format))));
@@ -191,9 +192,6 @@ class MetalTextureEntry {
 
 	/// The layout of `mipLevel` in memory.
 	MipLevelLayout mipAt(i32 mipLevel) {
-		if (mipLevel < 0 || i64(mipLevel) >= self.mips.length) {
-			throw IndexError(i64(mipLevel), self.mips.length);
-		}
 		return self.mips[i64(mipLevel)];
 	}
 }
@@ -258,22 +256,16 @@ struct MetalComputePipelineEntry {
 
 /// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	HandleMap<GpuBuffer, MetalBufferEntry> buffers;
-	HandleMap<GpuTexture, MetalTextureEntry> textures;
-	HandleMap<GpuSampler, MtlObject> samplers;
-	HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines;
-	HandleMap<GpuComputePipeline, MetalComputePipelineEntry> computePipelines;
+	HandleMap<GpuBuffer, MetalBufferEntry> buffers = HandleMap<GpuBuffer, MetalBufferEntry>();
+	HandleMap<GpuTexture, MetalTextureEntry> textures = HandleMap<GpuTexture, MetalTextureEntry>();
+	HandleMap<GpuSampler, MtlObject> samplers = HandleMap<GpuSampler, MtlObject>();
+	HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry>();
+	HandleMap<GpuComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GpuComputePipeline, MetalComputePipelineEntry>();
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GpuTexture, MetalSwapchainState> swapchains;
+	HandleMap<GpuTexture, MetalSwapchainState> swapchains = HandleMap<GpuTexture, MetalSwapchainState>();
 
-	MetalObjects() {
-		self.buffers = HandleMap<GpuBuffer, MetalBufferEntry>();
-		self.textures = HandleMap<GpuTexture, MetalTextureEntry>();
-		self.samplers = HandleMap<GpuSampler, MtlObject>();
-		self.renderPipelines = HandleMap<GpuRenderPipeline, MetalRenderPipelineEntry>();
-		self.computePipelines = HandleMap<GpuComputePipeline, MetalComputePipelineEntry>();
-		self.swapchains = HandleMap<GpuTexture, MetalSwapchainState>();
-	}
+	MetalObjects() {}
+
 
 	MetalBufferEntry buffer(Handle<GpuBuffer> id) {
 		MetalBufferEntry? entry = self.buffers[id];
@@ -338,12 +330,10 @@ void addMetalNeeds(Vector<GpuBindingNeed> found, MtlObject? bindings, i32 stage,
 			// An array of textures takes a slot for each.
 			u64 end = index + Math.max(MTLTextureBinding_arrayLength(binding), 1);
 			for (u64 slot = index; slot < end; slot += 1) {
-				GpuBindingNeed need = GpuBindingNeed(stage, i32(slot), readOnly ? ShaderBindingKind.Texture : ShaderBindingKind.StorageTexture, readOnly, 0);
-				need.texture = shape;
-				found.push(need);
+				found.push(GpuBindingNeed(stage, i32(slot), readOnly ? ShaderBindingKind.Texture : ShaderBindingKind.StorageTexture, readOnly, texture = shape));
 			}
 		} else if (type == MTL_BINDING_SAMPLER) {
-			found.push(GpuBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true, 0));
+			found.push(GpuBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true));
 		} else {
 			throw InvalidArgumentError(f"argument {index} of the Metal function is neither a buffer, a texture nor a sampler, and nothing can be bound to it");
 		}
