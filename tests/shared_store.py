@@ -1,10 +1,11 @@
-"""Makes a store with what every test builds again otherwise: the results of the packages that come with btrc.
+"""Makes a store with what every test builds again otherwise: the results of Core, and of System, which many tests use.
 
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B tests/shared_store.py <store> [package[:profile] ...]
 
 A build whose BTRC_SHARED_STORE names it looks into it for what its own store doesn't have, and never writes it. So a
-test that begins with an empty store makes only what is its own. Without packages it's all of them. A test of the store
-itself runs without one: see `own_store` in shared_tools.py.
+test that begins with an empty store makes only what is its own. A test of the store
+itself runs without one: see `own_store` in shared_tools.py. For a few tests, `Gallery` is enough: a small program, with
+the third of Core that nearly every program uses.
 """
 
 import os
@@ -35,5 +36,4 @@ def fill(store: Path, packages: list[str], jobs: int) -> None:
 
 if __name__ == "__main__":
     os.environ.pop("BTRC_SHARED_STORE", None)
-    every = ["Core", "Core:debug", *sorted({each.parent.name for each in CORE.parent.glob("*/btrc.toml")} - {"Core"})]
-    fill(Path(sys.argv[1]), sys.argv[2:] or every, os.cpu_count() or 1)
+    fill(Path(sys.argv[1]), sys.argv[2:] or ["Core", "Core:debug", "System"], os.cpu_count() or 1)
