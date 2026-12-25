@@ -578,7 +578,7 @@ void main() {
         lines = _run("""
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Concurrency.Atomic;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	BlockingQueue<i64> started = BlockingQueue<i64>();
