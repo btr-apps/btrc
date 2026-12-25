@@ -27,7 +27,7 @@ class Printer {
     public Vector<Reusable<Page>> pages = Vector<Reusable<Page>>();
     public Printer() {}
 
-    public Page print(i64 number) {
+    public Page draw(i64 number) {
         for kept in self.pages {
             if (kept.isUnused) {
                 kept.value.number = number;
@@ -88,13 +88,13 @@ class ReusableObjects(Case):
         self.lines(
             ["1 page", "3 pages 100 101 102", "still 3, and 100 is kept"],
             "Printer printer = Printer();",
-            "for (i64 i = 0; i < 100; i += 1) { printer.print(i); }",
+            "for (i64 i = 0; i < 100; i += 1) { printer.draw(i); }",
             'Console.print(f"{printer.pages.length} page");',
             "Vector<Page> kept = Vector<Page>();",
-            "for (i64 i = 100; i < 103; i += 1) { kept.push(printer.print(i)); }",
+            "for (i64 i = 100; i < 103; i += 1) { kept.push(printer.draw(i)); }",
             'Console.print(f"{printer.pages.length} pages {kept[0].number} {kept[1].number} {kept[2].number}");',
             "kept.pop();",
-            "printer.print(200);",
+            "printer.draw(200);",
             'Console.print(f"still {printer.pages.length}, and {kept[0].number} is kept");',
         )
 
