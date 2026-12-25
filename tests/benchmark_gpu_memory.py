@@ -86,7 +86,7 @@ class Rig {
 		self.frame = encoder.finish();
 		self.encoder = encoder;
 		self.uploads = openUploads(dev, calls);
-		self.readbacks = ReadbackRing.forDevice(dev, calls, PLACE_BYTES);
+		self.readbacks = ReadbackRing(dev, calls, PLACE_BYTES);
 		Vector<i64> tickets = Vector<i64>(calls);
 		for (i64 i = 0; i < calls; i += 1) {
 			tickets.push(0);
@@ -132,12 +132,12 @@ class Rig {
 			self.uploads.endFrame(ticket);
 		}
 		if (reading) {
-			self.readbacks.submitted(ticket);
+			self.readbacks.endFrame(ticket);
 		}
 		self.dev.queue.waitFor(ticket);
 		if (reading) {
 			for (i64 i = 0; i < self.calls; i += 1) {
-				self.readbacks.pollReadback(self.tickets[i], ticket, self.place);
+				self.readbacks.pollReadback(self.tickets[i], self.place);
 			}
 			if (self.readbacks.activeCount != 0) {
 				throw StateError(f"{self.readbacks.activeCount} readbacks didn't arrive");
@@ -146,7 +146,6 @@ class Rig {
 	}
 
 	private void upload(GpuCommandEncoder enc) {
-		self.uploads.beginFrame();
 		for (i64 i = 0; i < self.calls; i += 1) {
 			UploadSlice? to = self.uploads.slice(PLACE_BYTES, PLACE_BYTES);
 			if (to == null) {
@@ -206,7 +205,7 @@ class Rig {
 }
 
 UploadRing openUploads(GpuDevice dev, i64 calls) {
-	return UploadRing.forDevice(dev, calls * PLACE_BYTES * 3, calls * PLACE_BYTES, 3);
+	return UploadRing(dev, calls * PLACE_BYTES * 3, calls * PLACE_BYTES);
 }
 
 GpuMemoryAllocator openMemory() {
