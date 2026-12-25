@@ -26,6 +26,13 @@ ScriptEngine engineOf(i64 items) {
 	return ScriptEngine(permissions);
 }
 
+void closeEmpty(ScriptEngine engine) {
+	engine.close();
+	if (engine.memoryItemsUsed != 0) {
+		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
 /// The names of a ring of maps from `first` on, until it comes back to it.
 string around(ScriptValue first) {
 	StringBuilder names = StringBuilder();
@@ -170,8 +177,8 @@ string outcome(i64 seed, i64 items) {{
 	StringBuilder all = StringBuilder();
 	for line in engine.output() {{ all.append(line); }}
 	string text = all.toString();
-	engine.close();
-	return engine.memoryItemsUsed == 0 ? f"{{said}} {{text.length}} {{text.hashCode()}}" : "something is left";
+	closeEmpty(engine);
+	return f"{{said}} {{text.length}} {{text.hashCode()}}";
 }}
 
 string source() {{ return "{script}"; }}
@@ -237,8 +244,8 @@ string outcome(i64 seed, i64 items, i64 numbers) {{
 	StringBuilder all = StringBuilder();
 	for line in engine.output() { all.append(line); }
 	string text = all.toString();
-	engine.close();
-	return engine.memoryItemsUsed == 0 ? f"{text.length} {text.hashCode()}" : "something is left";
+	closeEmpty(engine);
+	return f"{text.length} {text.hashCode()}";
 }
 
 void test() {
@@ -335,9 +342,23 @@ void test() {
 	Console.print(engine.memoryItemsUsed);
 	// An engine that nothing refers to closes itself.
 	Console.print(dropped().value != null);
+
+	// Only a global first defined by the script counts. Closing twice leaves the list the host still has.
+	ScriptEngine mixed = ScriptEngine();
+	mixed.setGlobal("given", ScriptValue.ofInt(7));
+	ScriptValue held = mixed.eval("[given]");
+	i64 listItems = mixed.memoryItemsUsed;
+	mixed.eval("let own = given;");
+	mixed.setGlobal("own", ScriptValue.ofInt(8));
+	Console.print(mixed.memoryItemsUsed == listItems + 1);
+	mixed.close();
+	Console.print(f"{mixed.getGlobal("given") == null} {mixed.getGlobal("own") == null} {mixed.memoryItemsUsed == listItems}");
+	mixed.close();
+	Console.print(f"{mixed.memoryItemsUsed == listItems} {held.asList()[0]}");
 }
 """)
-        self.assertEqual(lines, ["true a script is running 3", "false true 0123 0 true", "the script engine is closed", "0", "false"])
+        self.assertEqual(lines, ["true a script is running 3", "false true 0123 0 true", "the script engine is closed",
+                                 "0", "false", "true", "true true true", "true 7"])
 
     def test_a_limit_stops_the_search_and_leaves_everything_as_it_was(self):
         lines = self.program("""
