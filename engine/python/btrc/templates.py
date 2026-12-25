@@ -19,7 +19,7 @@ from collections.abc import Callable
 from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
+from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags, validate_line_template
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .symbol_table import CheckError, Word
 
@@ -112,9 +112,7 @@ class Emit:
     def __init__(self, target: Target, feature: Feature | Type, written: Declaration, earlier: list[Emit],
                  own: tuple = ()):
         self.name, self.param, self.partial = feature.name, None, bool(written.all("partial"))
-        self.mutating, self.when = bool(written.all("mutating")), {}
-        for each in written.all("when"):
-            self.when.setdefault(str(each.values[0]), []).append([str(v) for v in each.values[1:]])
+        self.mutating, (self.when, self.least) = bool(written.all("mutating")), conditions(written)
         language, allowed = target.language, set(target.language.types) | target.language.categories | {COUNTED}
         for generic, groups in self.when.items():
             if generic not in feature.generics or any(set(w) - allowed for w in groups):
@@ -408,7 +406,8 @@ class Target:
         if len(emits) == 1 and not emits[0].when and not emits[0].mutating and not emits[0].partial:
             return emits[0]
         return self.first(emits, lambda emit: (not emit.mutating or layout.is_mutating(core)) and all(
-            emit.takes(each, types.get(core.resolve(each)[1])) for each in emit.when),
+            emit.takes(each, types.get(core.resolve(each)[1])) for each in emit.when) and all(
+                int(core.values[core.feature.by_name[each]].text) >= least for each, least in emit.least.items()),
             core.word, lambda: f"'{core.feature.label}'" + " for these types" * bool(emits))
 
     def type_emit(self, type: Type, types: dict[str, Type], word: Word) -> Emit:
