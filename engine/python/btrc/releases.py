@@ -5,7 +5,7 @@ that nothing stores at the end of its statement. bounds.py forgets there what it
 objects, and code_generator.py leaves out what an object that owns nothing doesn't need.
 """
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from . import layout
 from .flow_analysis import every, variable
@@ -372,6 +372,40 @@ def flat(types: Iterable) -> Iterator[str]:
     """Each type of a list in which one that stands for a pack of them is a tuple."""
     for each in types:
         yield from each if isinstance(each, tuple) else (each,)
+
+
+def receivers(checker, declaration: Core) -> Callable[[Core | Local], list[tuple[Core, int]] | None]:
+    """For a closure that a function makes or gets: the calls that it's given to, each with the place among the
+    arguments, or None if anything else can keep it. Calling it keeps nothing."""
+    around: dict[Core | Local, list[tuple]] = {}
+    nodes = every(declaration)
+    for node in nodes:
+        for parameter, value in zip(node.feature.parameters, node.values):
+            for at, each in enumerate(value if isinstance(value, list) else [value]):
+                if isinstance(each, (Core, Local)) and not parameter.has("declares"):
+                    around.setdefault(each, []).append((node, parameter, at))
+
+    def find(closure: Core | Local) -> list[tuple[Core, int]] | None:
+        found = []
+        for node, parameter, at in around.get(closure, ()):
+            if node.feature.callable == "apply" and parameter.takes == "value" and (
+                    parameter.kind != node.feature.variadic):
+                continue
+            if checker.language.converts(node.feature) or variable(node, True) is closure:
+                more = find(node)
+            else:
+                more = [(node, at)] if parameter.takes == "Arguments" and called(node) else None
+            if more is None:
+                return None
+            found += more
+        for node in nodes if isinstance(closure, Local) else ():  # what has the variable's closure in it
+            if node.closure and closure in node.closure.get("captures", ()):
+                if (more := find(node)) is None:
+                    return None
+                found += more
+        return found
+
+    return find
 
 
 def arguments(type: Type) -> list[str]:
