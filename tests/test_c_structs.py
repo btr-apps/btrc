@@ -129,7 +129,7 @@ struct Node { int32_t number; };
 static struct Node only = { 5 };
 struct base { uint16_t family; char room[14]; };
 struct address { int16_t family; uint16_t port; union { uint8_t hidden[4]; uint32_t whole; } where; uint16_t name[3]; };
-struct holder { void *owner; void *made; };
+struct holder { void *owner; void *made; int32_t __used, memory, each, raw; };
 static inline Node *node_open(void) { return &only; }
 static inline int32_t address_read(const struct base *at) {
 	const struct address *a = (const struct address *)at;
@@ -243,7 +243,7 @@ class StructsOfAHeader(Interop):
         """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one
         struct can take another that begins the same way."""
         self.prints(
-            ["7042", "4 3 16", "1 true true"],
+            ["7042", "4 3 16", "1 true true 15"],
             'symbols = ["node_open", "address_read", "hold"]\n[native.bindings.resources]\n'
             'NodeHandle = { types = ["Node *"], ownership = "borrowed" }\n[native.bindings.fields]\n'
             '"address.where" = "memory"\n"address.name" = "memory"\n"holder.*" = "handle:NodeHandle"\n'
@@ -253,7 +253,9 @@ class StructsOfAHeader(Interop):
             '\tConsole.print(f"{address_read(at)}");\n'
             '\tConsole.print(f"{at.where.length} {at.name.length} {address.byteSize()}");\n'
             "\tholder held = holder();\n\theld.owner = node_open();\n\tbool before = held.made == null;\n"
-            '\ti32 given = hold(held);\n\tConsole.print(f"{given} {before} {held.made != null}");\n}\n')
+            "\theld.used = 1;\n\theld.memory = 2;\n\theld.each = 4;\n\theld.raw = 8;\n"
+            "\ti32 given = hold(held);\n\ti32 sum = held.used + held.memory + held.each + held.raw;\n"
+            '\tConsole.print(f"{given} {before} {held.made != null} {sum}");\n}\n')
 
     def test_a_manifest_names_the_struct_that_c_means(self):
         """A `Format **` that gives a longer struct, an array of pointers to structs, a struct that can be missing, and
