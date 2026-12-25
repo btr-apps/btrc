@@ -334,11 +334,9 @@ def replaces(checker: Checker, declaration: Core) -> None:
 
     def match(each, exact: bool = False):
         found = each.functions.get(word.text, [])
-        if acc:
-            same = next((fn for fn in found if fn.get("accessor") == acc), None)
-            return same or (found[0] if not exact and found else None)
-        same = next((fn for fn in found if not fn.get("accessor") and len(fn["parameters"]) == nargs), None)
-        return same or (found[0] if not exact and found and (not is_op or own.get("overrides")) else None)
+        same = next((fn for fn in found if fn.get("accessor", "") == acc and (acc or len(fn["parameters"]) == nargs)),
+                    None)
+        return same or (found[0] if not exact and found and (acc or not is_op or own.get("overrides")) else None)
 
     inherited = (next((e for e in extended if match(e, True) is not None), None) if (is_op or acc) else None) or next(
         (e for e in extended if word.text in e.fields or word.text in e.private_names or match(e) is not None), None)
