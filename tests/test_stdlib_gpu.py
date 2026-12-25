@@ -5,7 +5,7 @@ Covers 5-backend `Formats` & 4-backend `PipelineState` (including `GpuResourceSt
 codecs, `GpuCommandEncoder` pass state machine + NaN/Inf viewport guards, software reference
 `GpuDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
 propagation, limit/index-buffer enforcement, NaN clear safety), `E0141` `@closes` compile checks,
-`UploadRing` wrap-around/open-frame reset/monotonic fences, `ReadbackRing` tagged-union polling,
+`UploadRing` wrap-around/dropped commands/one submission, `ReadbackRing` tagged-union polling,
 `TileStore` slot/request sync under cancellation/eviction, `FrameStream` foreign-slot
 rejection + overflow-safe averaging, and cross-target GPU shader compilation across all 5 targets.
 
@@ -521,31 +521,30 @@ MemoryRange<u8> bytesOf(u8 first, i64 length) {
 }
 
 bool uploads(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
-	// Aligned slices, tickets that are checked, and a whole ring that fits again once the GPU has read the first frame.
+	// Aligned slices, commands that run once, and a whole ring that fits again once the GPU has read the first frame.
 	UploadRing ring = UploadRing(dev, 4096, 4096);
 	GpuCommandEncoder enc = dev.createCommandEncoder();
-	UploadSlice? o0 = ring.slice(100, 256);
-	UploadSlice? o1 = ring.slice(300, 256);
+	UploadSlice? o0 = ring.slice(enc, 100, 256);
+	UploadSlice? o1 = ring.slice(enc, 300, 256);
 	bool alignOk = false;
 	if (o0 != null && o1 != null) {
 		alignOk = o0.offset == 0 && o1.offset == 256;
 		o1.write(0, bytesOf(0xAB, 1));
-		o1.copyToBuffer(enc, dst, 1000);
+		o1.copyToBuffer(dst, 1000);
 	}
-	i64 first = dev.queue.submit(enc.finish());
-	ring.endFrame(first);
+	GpuCommandBuffer once = enc.finish();
+	i64 first = dev.queue.submit(once);
 	alignOk = alignOk && dst.readBytes(1000, 1)[0] == 0xAB;
-	// The ticket of an earlier submission must throw InvalidArgumentError.
-	bool monoErr = false;
+	// Commands that were submitted must not run again, because the ring gives their bytes to others.
+	bool onceOnly = false;
+	try { dev.queue.submit(once); } catch (StateError e) { onceOnly = true; }
 	GpuCommandEncoder second = dev.createCommandEncoder();
 	ring.uploadToBuffer(second, dst, 0, bytesOf(1, 4));
-	second.finish();
-	try { ring.endFrame(first); } catch (InvalidArgumentError e) { monoErr = true; }
-	ring.cancelFrame();
-	bool tooEarly = ring.slice(4096, 256) != null;
+	second.reset();
+	bool tooEarly = ring.slice(second, 4096, 256) != null;
 	gpu.done = first;
-	UploadSlice? all = ring.slice(4096, 256);
-	return alignOk && monoErr && !tooEarly && all != null && all.offset == 0 && ring.usedBytes == 4096;
+	UploadSlice? all = ring.slice(second, 4096, 256);
+	return alignOk && onceOnly && !tooEarly && all != null && all.offset == 0 && ring.usedBytes == 4096;
 }
 
 bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
@@ -556,9 +555,9 @@ bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 	for (i64 f = 0; f < 100; f += 1) {
 		gpu.done = dev.queue.fence.submittedValue - 1;
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		UploadSlice? a = ring.slice(512, 256);
-		UploadSlice? b = ring.slice(600, 256);
-		UploadSlice? over = ring.slice(500, 256);
+		UploadSlice? a = ring.slice(enc, 512, 256);
+		UploadSlice? b = ring.slice(enc, 600, 256);
+		UploadSlice? over = ring.slice(enc, 500, 256);
 		if (a == null || b == null || over != null || (a.offset & 255) != 0 || (b.offset & 255) != 0) {
 			return false;
 		}
@@ -567,16 +566,17 @@ bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 		u8 marker = u8((f + 17) & 255);
 		a.write(0, bytesOf(marker, 1));
 		b.write(599, bytesOf(marker, 1));
-		a.copyToBuffer(enc, dst, 0);
-		b.copyToBuffer(enc, dst, 512);
-		ring.endFrame(dev.queue.submit(enc.finish()));
+		a.copyToBuffer(dst, 0);
+		b.copyToBuffer(dst, 512);
+		dev.queue.submit(enc.finish());
 		if (dst.readBytes(0, 1)[0] != marker || dst.readBytes(1111, 1)[0] != marker) {
 			return false;
 		}
 	}
 	// Nothing leaks: with the GPU done, only the new slice is in use.
 	gpu.done = dev.queue.fence.submittedValue;
-	return ring.slice(256) != null && ring.usedBytes == 256 && wraps > 0;
+	GpuCommandEncoder last = dev.createCommandEncoder();
+	return ring.slice(last, 256) != null && ring.usedBytes == 256 && wraps > 0;
 }
 
 bool readbacks(LateGpu gpu, GpuDevice dev) {
@@ -593,7 +593,6 @@ bool readbacks(LateGpu gpu, GpuDevice dev) {
 			GpuCommandEncoder enc = dev.createCommandEncoder();
 			tickets.push(rb.requestCopy(enc, from, i == 1 ? 8 : 0, 8, 101 + i) || 0);
 			fences.push(dev.queue.submit(enc.finish()));
-			rb.endFrame(fences[i]);
 		}
 		bool fullReject = rb.requestCopy(dev.createCommandEncoder(), from, 0, 8, 104) == null;
 		gpu.done = fences[0] - 1;
@@ -634,7 +633,6 @@ bool buffers() {
 			GpuCommandEncoder enc = dev.createCommandEncoder();
 			i64? bt = rb.requestCopy(enc, gb, 4, 8, 777);
 			i64 fence = dev.queue.submit(enc.finish());
-			rb.endFrame(fence);
 			dev.queue.waitFor(fence);
 			if (bt != null) {
 				switch (rb.pollReadback(bt, out)) { case ReadbackPollResult.Ready(n): bufRbOk = directIntoOk && n == 8 && out[0] == 40 && out[7] == 47 && rb.activeCount == 0; default: bufRbOk = false; }
@@ -674,7 +672,7 @@ bool put(GpuDevice dev, TileStore store, TileKey key, TileLodState lod) {
 	store.beginView();
 	GpuCommandEncoder enc = dev.createCommandEncoder();
 	bool isThere = store.put(enc, key, lod, MemoryRange.allocate<u8>(store.tileBytes(tileMipLevel(lod))));
-	store.endFrame(dev.queue.submit(enc.finish()));
+	dev.queue.submit(enc.finish());
 	return isThere;
 }
 
@@ -687,7 +685,8 @@ void main() {
 	bool keyBoundsOk = true;
 	try { TileKey(32, 0, 0, 0); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
 	try { TileKey(0, 65536, 0, 0); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
-	try { TileKey(0, 0, 0, 256); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
+	try { TileKey(0, 0, 0, MAX_PICTURE + 1); keyBoundsOk = false; } catch (InvalidArgumentError e) {}
+	keyBoundsOk = keyBoundsOk && TileKey(31, 65535, 65535, MAX_PICTURE).packedKey > TileKey(31, 65535, 65535, MAX_PICTURE - 1).packedKey;
 	bool keyOk = keyBoundsOk && k0 == k0Dup && k0 != k1 && k0.hashCode() == k0Dup.hashCode() && k0.packedKey != k1.packedKey;
 
 	JobGroup jobs = JobGroup(1, 4);
@@ -701,7 +700,7 @@ void main() {
 			bool rLow = store.put(enc, k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
 			bool rMid = store.put(enc, k0, TileLodState.MidRes, MemoryRange.allocate<u8>(256));
 			bool rOverBudget = store.put(enc, k0, TileLodState.FullRes, MemoryRange.allocate<u8>(1024));
-			store.endFrame(dev.queue.submit(enc.finish()));
+			dev.queue.submit(enc.finish());
 			bool rFull = put(dev, store, k0, TileLodState.FullRes);
 			// A tile of the wrong size must fail cleanly without taking a slot.
 			bool oversizedSafe = false;
@@ -741,7 +740,7 @@ void main() {
 				store.upload(later);
 				Clock.sleepMillis(2);
 			}
-			store.endFrame(dev.queue.submit(later.finish()));
+			dev.queue.submit(later.finish());
 			TileEntry? fresh = store.tile(freshTile);
 			tileCancelSyncOk = emptyLodSkipped && fresh != null
 				&& store.texture.readMipBytes(fresh.mipLevel, fresh.layer)[0] == 14
