@@ -1,9 +1,8 @@
 """What a function promises beyond its type: its contract, the handlers of its effects, and what an override keeps of
 the restrictions and effects of the function that it stands in for."""
 
-from .effects import plain
 from .flow_analysis import every
-from .reader import covers
+from .restrictions import covers, plain
 from .symbol_table import CheckError, Word
 
 

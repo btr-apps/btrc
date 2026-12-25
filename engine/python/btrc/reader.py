@@ -122,6 +122,7 @@ class Feature:
         self.derives: tuple[tuple[tuple[str, ...], str, int, str], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
+        self.counted: int | None = None  # which parameter is @counted
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.endless = ""  # the effect of such a loop where nothing shows that it ends: see loop_ends.py
         self.condition: int | None = None  # pattern-order index of the expression @whenTrue and @whenFalse name
@@ -333,16 +334,6 @@ def qualify_type(forbids, base: str) -> str:
     """Attaches sorted `@tag` effect qualifiers to a base type string."""
     tags = sorted(set(forbids))
     return f"{''.join(f'@{t}' for t in tags)}!{base}" if tags else base
-
-
-def covers(forbids, others) -> bool:
-    """Whether some effects include all of some others: `blocks` is of every kind, so it includes `blocks:io`."""
-    return all(each in forbids or each.partition(":")[0] in forbids for each in others)
-
-
-def ends_later(language, forbids) -> bool:
-    """Whether no object ends in code with some restrictions: it ends in the code after it (@endsLater)."""
-    return any(each <= {*forbids} for each in language.ends_later)
 
 
 def a(word: str) -> str:

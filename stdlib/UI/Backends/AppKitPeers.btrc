@@ -1,0 +1,88 @@
+//! AppKitPeers: what `AppKitBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.AppKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.RawAppKit;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+
+/// What a scroll view has besides itself.
+class ScrollPeer {
+	const NSView document;
+	/// Each read of a scroll view's clip view wraps it anew, so a scroll takes the one kept here.
+	const NSView clip;
+	/// The nodes in it, which stay where they are in the window while it scrolls.
+	Vector<Handle<View>> children = [];
+	/// How large the content is. The document has a limit.
+	Size content = Size();
+
+	/// Gives `view` an empty document.
+	ScrollPeer(NSView view) {
+		NSView? document = makeFlippedView("BtrcUiFlippedView");
+		if (document == null) {
+			throw PlatformError("AppKit made no document view", -1);
+		}
+		NSScrollView_setDocumentView(view, document);
+		NSView? clip = NSScrollView_contentView(view);
+		if (clip == null) {
+			throw PlatformError("NSScrollView.contentView", -1);
+		}
+		self.document = document;
+		self.clip = clip;
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+struct NodePeer {
+	const ControlKind kind;
+	const NSView view;
+	/// What a control calls. Others have none.
+	const ActionTarget? target;
+	const ScrollPeer? scroll;
+	/// What a right click on it opens.
+	const KeptMenu? menu;
+
+	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, KeptMenu? menu = null) {
+		self.kind = kind;
+		self.view = view;
+		self.target = target;
+		self.scroll = scroll;
+		self.menu = menu;
+	}
+
+	/// The same peer with another menu, or with none.
+	@noThrow NodePeer withMenu(KeptMenu? menu) {
+		return NodePeer(self.kind, self.view, self.target, self.scroll, menu);
+	}
+
+	/// Takes the view out of its parent, and closes what it calls and its menu.
+	void end() {
+		self.menu.menu?.close();
+		ActionTarget? called = self.target;
+		if (called != null) {
+			try {
+				NSControl_setTarget(self.view, null);
+				NSControl_setAction(self.view, null);
+			} finally {
+				called.target.close();
+			}
+		}
+		if (self.kind != ControlKind.Window) {
+			NSView_removeFromSuperview(self.view);
+		}
+	}
+}
+
+/// Where a node is. Each arrange writes it, so it is apart from `NodePeer`, whose objects are counted with every copy.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+
+	@noThrow NodePlace(Handle<View> parent, Rect? rect) {
+		self.parent = parent;
+		self.rect = rect;
+	}
+}
