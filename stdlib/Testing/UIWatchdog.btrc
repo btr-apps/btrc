@@ -271,29 +271,35 @@ class WatchdogShared {
 	}
 
 	/// The recorded stalls, the oldest first, with the names that `symbols` has for their functions.
-	@send Vector<StallEvent> events(SymbolResolver? symbols) {
-		return self.stalls().map((stall) => {
+	@exclusive @send Vector<StallEvent> events(SymbolResolver? symbols) {
+		Vector<StallEvent> events = [];
+		for stall in self.stalls() {
 			Heartbeat last = stall.last;
 			u64? address = last.instructionAddress != 0 ? last.instructionAddress : null;
 			string symbol = address != null ? symbols?.resolve(address) || "" : "";
-			return StallEvent(stall.index, stall.atNanos, stall.nanos, last.frameIndex, last.phase, address, symbol);
-		});
+			events.push(StallEvent(stall.index, stall.atNanos, stall.nanos, last.frameIndex, last.phase, address, symbol));
+		}
+		return events;
 	}
 
 	/// The counters and the recorded stalls.
-	@send JSONValue report(SymbolResolver? symbols) {
+	@exclusive @send JSONValue report(SymbolResolver? symbols) {
 		bool isMeasuring = self.clockRuns.get(MemoryOrder.Acquire);
+		Vector<JSONValue> events = [];
+		for event in self.events(symbols) {
+			events.push(event.toJSONValue());
+		}
 		return JSONValue.Object({
 			"stall_count": Measure.json(isMeasuring ? self.stallCount.get(MemoryOrder.Acquire) : null),
 			"max_stall_ns": Measure.json(isMeasuring ? self.longestNanos() : null),
 			"threshold_ns": JSONValue.Int(self.thresholdNanos),
 			"dropped_events": JSONValue.Int(self.droppedCount.get(MemoryOrder.Acquire)),
-			"events": JSONValue.Array(self.events(symbols).map((event) => event.toJSONValue())),
+			"events": JSONValue.Array(events),
 		});
 	}
 
 	/// The recorded stalls, the oldest first.
-	@send private Vector<FoundStall> stalls() {
+	@exclusive @send private Vector<FoundStall> stalls() {
 		Vector<FoundStall> copies = Vector<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
 		MutexGuard<StallLog> log = self.log.lock();
 		log.value.takeEnded();

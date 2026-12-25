@@ -16,60 +16,10 @@
 //!
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
-import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, Pool};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, MainReceivers, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
-import Library.Core.Map;
-import Library.Core.Math;
 import Library.Core.Memory.Runtime;
-
-/// The end of a queue where the main thread is.
-interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
-	bool takeOne();
-}
-
-/// A queue, as long as it hasn't ended.
-struct ReceiverPlace {
-	@weak IMainReceiver? receiver;
-}
-
-/// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
-///
-/// A queue that ends doesn't come here. It ends where the last object that needs it does, and then the compiler would have to
-/// expect that on every thread. So its place stays until `add` needs room.
-class MainReceivers {
-	private static Map<i64, ReceiverPlace> all = Map<i64, ReceiverPlace>();
-	/// How many queues there were so far.
-	private static i64 made = 0;
-	/// With how many places `add` looks for those of queues that have ended.
-	private static i64 most = 64;
-
-	private static IMainReceiver? living(i64 number) {
-		ReceiverPlace? place = MainReceivers.all[number];
-		return place != null ? place.receiver : null;
-	}
-
-	/// Adds a queue, and returns its number.
-	static i64 add(IMainReceiver receiver) {
-		if (MainReceivers.all.length >= MainReceivers.most) {
-			for number in MainReceivers.all.keys() {
-				if (MainReceivers.living(number) == null) {
-					MainReceivers.all.remove(number);
-				}
-			}
-			MainReceivers.most = Math.max(64, MainReceivers.all.length * 2);
-		}
-		MainReceivers.made += 1;
-		MainReceivers.all[MainReceivers.made] = ReceiverPlace(receiver);
-		return MainReceivers.made;
-	}
-
-	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
-	static bool takeOne(i64 number) {
-		return MainReceivers.living(number)?.takeOne() == true;
-	}
-}
 
 /// The values that are on their way to a queue. A queue can end in the answer to a click, which waits for no other thread. So
 /// it only says that it has ended, and whoever uses the values last drops them: the queue, or a thread that sends one meanwhile.
@@ -150,7 +100,7 @@ public class MainThread {
 			taken += 1;
 			MainThread.isTaking = true;
 			try {
-				MainReceivers.takeOne(number);
+				pool.receivers.takeOne(number);
 			} catch (IError error) {
 				failed = failed || error;
 			}
@@ -217,8 +167,7 @@ public class MainQueue<T> {
 	public MainQueue(Function<void(T)> take) {
 		MainValues<T> values = MainValues<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
-		Pool.ofProgram(); // the threads that send find it there
-		i64 number = MainReceivers.add(receiver);
+		i64 number = Pool.ofProgram().receivers.add(receiver);
 		self.values = values;
 		self.receiver = receiver;
 		self.sender = MainSender<T>(values, number);

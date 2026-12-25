@@ -35,16 +35,18 @@ class DriverDesk {
 	private const i64 maxLineBytes;
 	/// Hands the answers over one after the other, in their order. The answer can come in a handler, which can't take the lock
 	/// of the client's queue.
-	private const JobGroup turns = JobGroup(1);
+	private const JobGroup turns;
 	private const JobQueue<DriverAnswer> ready;
 	/// How many messages it has taken.
 	i64 handled = 0;
 
 	DriverDesk(IUIDriverTarget target, DriverTools tools, i64 maxLineBytes) {
+		JobGroup turns = JobGroup(1);
 		self.tools = tools;
 		self.server = MCPServer([target.commands, tools.commands()], "btrc-driver");
 		self.maxLineBytes = maxLineBytes;
-		self.ready = JobQueue<DriverAnswer>(self.turns, ANSWER_ROOM, (DriverAnswer answer, RunningJob _job) => {
+		self.turns = turns;
+		self.ready = JobQueue<DriverAnswer>(turns, ANSWER_ROOM, (DriverAnswer answer, RunningJob _job) => {
 			answer.answers.add(answer.text);
 			answer.answers.settle();
 		});
