@@ -429,7 +429,7 @@ import Library.Core.Math.ParameterRange;
 import Library.Hardware.{Bluetooth, Gamepad, HID, PacketHeaders, USB};
 import Library.Image.{Exif, ExifTables, RawImage};
 import Library.Scripting.{Bytecode, Opcode};
-import Library.System.{Env, File, PowerState, PowerTypes, ProcessMetrics};
+import Library.System.{Env, File, PowerState, ProcessMetrics};
 
 u64 hashViaInterface(IHashable h) {
 	return h.hashCode();

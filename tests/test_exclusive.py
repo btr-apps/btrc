@@ -373,7 +373,7 @@ class Reader {
 		for (i64 round = 1; round <= 3; round += 1) {
 			buffer.fill(2);
 			MemoryRange<u8> part = MemoryRange.allocate<u8>(round);
-			part.copyFrom(buffer.slice(0, round));
+			part.copyFrom(buffer.subrange(0, round));
 			self.parts.push(part);
 			self.parts.push(copyOf(buffer));
 		}
@@ -381,7 +381,7 @@ class Reader {
 	}
 	void wrongPart() {
 		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
-		MemoryRange<u8> part = buffer.slice(0, 2);
+		MemoryRange<u8> part = buffer.subrange(0, 2);
 		part.copyFrom(buffer);
 		self.parts.push(part);
 		buffer.fill(1);
