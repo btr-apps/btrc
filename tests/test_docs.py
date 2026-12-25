@@ -1,5 +1,7 @@
 """Tests for Step 13.4: Markdown doc generator and doc-sample compile-and-run runner."""
 
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -9,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import docs  # noqa: E402
+from btrc import cli, docs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 
 
@@ -66,6 +68,12 @@ class DocsTests(unittest.TestCase):
             self.assertEqual(results[2]["mode"], "error")
             self.assertEqual(results[3]["mode"], "ignore")
             self.assertEqual(results[4]["output"], ["3"])
+
+    def test_the_samples_in_the_comments_of_the_language_run(self):
+        language = ROOT / "spec" / "language"
+        self.assertGreater(sum(len(each["samples"]) for each in docs.collect_docs([language])), 20)
+        with tempfile.TemporaryDirectory(prefix="btrc-docs-language-") as store, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual((cli.main(["docs-test", str(language), "--store", store]), said.getvalue()), (0, ""))
 
     def test_failing_expected_output_is_reported(self):
         with tempfile.TemporaryDirectory(prefix="btrc-docfail-") as tmp:

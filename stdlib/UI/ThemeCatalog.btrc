@@ -21,19 +21,7 @@ public const f64 STANDARD_PADDING = 12.0;
 /// Corner-radius design tokens.
 public enum Corner : u8 { Small = 0, Medium = 1, Large = 2, Full = 3 }
 
-/// Canonical name of `mode` (`"Light"`, `"Dark"`, or `"HighContrast"`).
-@noThrow public string themeModeName(ThemeMode mode) {
-	switch (mode) {
-		case ThemeMode.Light:
-			return "Light";
-		case ThemeMode.Dark:
-			return "Dark";
-		case ThemeMode.HighContrast:
-			return "HighContrast";
-	}
-}
-
-/// Wire/RPC snake_case name of `mode` (`"light"`, `"dark"`, or `"high_contrast"`).
+/// The name of `mode` that `parseThemeMode` reads, such as `high_contrast`.
 @noThrow public string themeModeWireName(ThemeMode mode) {
 	switch (mode) {
 		case ThemeMode.Light:
@@ -75,9 +63,7 @@ public ThemeMode? parseThemeMode(string name) {
 /// Minimum WCAG contrast ratio required for `mode` (`4.5` for Light/Dark AA, `7.0` for HighContrast AAA).
 @inline @realtime public f64 themeMinContrast(ThemeMode mode) {
 	switch (mode) {
-		case ThemeMode.Light:
-			return 4.5;
-		case ThemeMode.Dark:
+		case ThemeMode.Light, ThemeMode.Dark:
 			return 4.5;
 		case ThemeMode.HighContrast:
 			return 7.0;

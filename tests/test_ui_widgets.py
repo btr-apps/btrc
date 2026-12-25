@@ -221,7 +221,6 @@ void useSession(Vector<IWatched> all) {
 		Handle<View> root = host.createNode(ControlKind.Window, "root");
 		host.root = root;
 		commands.action("window.size", "Size", () => { host.tree.setPreferredSize(root, 100.0, 100.0); }, shortcut = "Mod+S");
-		session.keymap.bindShortcuts(commands);
 		State<f64> width = State<f64>(100.0);
 		host.bind(root, (shown) => shown.tree.setPreferredSize(root, width.value, 100.0));
 		animator.animateSpring(root, 0, 0.0, 1.0, Spring());

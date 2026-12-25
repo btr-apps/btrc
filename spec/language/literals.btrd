@@ -109,7 +109,7 @@ i64 sourceLine(@place(line) Number line);
 /// }
 ///
 /// void main() {
-/// 	check(1 > 2);
+/// 	check(i64(1) > 2);
 /// }
 /// ```
 @reducible("@sourceLocation()")

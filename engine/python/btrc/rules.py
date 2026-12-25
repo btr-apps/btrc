@@ -91,29 +91,47 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
             if any(value is object and not parameter.has("self")
                    for parameter, value in zip(node.feature.parameters, node.values)):
                 raise CheckError(node.word, "E0116", f"'{object.text}' can't be used {why}")
-    # Until every field with no initial value is set, a statement of the constructor may assign to
-    # a field of the object, and may not use the object for anything else.
-    own_type = checker.types[object.type]
-    unset = [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
-             if uninitialized and type in checker.types and not checker.types[type].void]
-    for statement in body if unset else []:
-        nodes = every(statement)
+    own_type, lacking = checker.types[object.type], {}
+    unset = unset_after(body, [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
+                               if uninitialized and type in checker.types and not checker.types[type].void],
+                        object, own_type, lacking)
+    if unset:
+        raise CheckError(lacking[unset[0]].word if unset[0] in lacking else checker.declared, "E0116",
+                         f"the constructor must set {field_label(unset[0], lacking)}")
+
+
+def unset_after(code: list, unset: list[str], object: Local, own_type, lacking: dict[str, Core]) -> list[str]:
+    """Those of an object's unset fields that some way through this code of its constructor leaves unset and goes on.
+    Until all are set, a statement may assign to a field of the object, and may not use the object for anything else.
+    The ways are the parameters that @terminates names, or the guarded code and the handlers of @handles, where a
+    handler can't tell what the guarded code has set. `lacking` gets the statement that sets a field on one way only."""
+    for statement in code:
+        if not unset:
+            break
+        values, last, ends_with = statement.values, [], statement.feature.annotation("terminates")
+        ways = [value for parameter, value in zip(statement.feature.parameters, values)
+                if ends_with is not None and parameter.name in ends_with.values]
+        nodes = every([each for each in values if not any(each is way for way in ways)] if ways else statement)
+        if statement.feature.handles is not None:
+            _, guarded, handlers, cleanup = statement.feature.handles
+            ways, last, nodes = [values[guarded], *values[handlers]], values[cleanup], []
         used = [each for each in nodes if object in each.values]
         direct = not any(p.takes == "code" for p in statement.feature.parameters)
         field = direct and len(used) == 1 and assigned_field(nodes, used[0], own_type)
-        if field:
-            unset = [each for each in unset if each != field]
-            if not unset:
-                break
-        elif used:
+        if used and not field:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
-                                                    f"'{field_label(unset[0])}'")
-        returned = outer_return(statement)
-        if returned is not None and unset:
+                                                    f"{field_label(unset[0], lacking)}")
+        if ways:
+            always, *left = [unset_after(way if isinstance(way, list) else [way], unset, object, own_type, lacking)
+                             for way in [last, *ways]]
+            left = [fields for way, fields in zip(ways, left) if not ends(way)]
+            unset = [each for each in always if any(each in fields for fields in left)]
+            lacking.update({each: statement for each in unset if not all(each in fields for fields in left)})
+        unset = [each for each in unset if each != field]
+        if unset and not ways and (returned := outer_return(statement)) is not None:
             raise CheckError(returned.word, "E0116",
-                             f"the constructor returns before it sets '{field_label(unset[0])}'")
-    if unset:
-        raise CheckError(checker.declared, "E0116", f"the constructor must set '{field_label(unset[0])}'")
+                             f"the constructor returns before it sets {field_label(unset[0], lacking)}")
+    return unset
 
 
 def outer_return(code: Core | list) -> Core | None:
@@ -129,9 +147,10 @@ def outer_return(code: Core | list) -> Core | None:
     return None
 
 
-def field_label(name: str) -> str:
-    """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
-    return name.split(".")[1] if "." in name else name
+def field_label(name: str, lacking: dict[str, Core]) -> str:
+    """The name of a field, or of the property that it is for (`Owner.prop.slot`), and on which ways it isn't set."""
+    ways = f" on each way through this '{lacking[name].feature.label}' that goes on" if name in lacking else ""
+    return f"'{name.split('.')[1] if '.' in name else name}'{ways}"
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
