@@ -7,6 +7,7 @@ from .loader import split
 from .parser import LEAF, MANY, NODE
 from .reader import Parameter, qualifiers
 from .symbol_table import CheckError, Expansion, Word
+from .type_text import plural
 
 
 def check(checker, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
@@ -27,10 +28,9 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
                                    if key in function}}
         expected = function["parameters"]
     labels, defaults, again = function.get("labels", []), set(function.get("defaults", [])), function.get("lazy", ())
-    named = any(each.feature.named_argument for each in value)
+    named, takes = any(each.feature.named_argument for each in value), plural(len(expected), "argument")
     if not defaults and not named and len(value) != len(expected):
-        raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
-                                             f"{'s' * (len(expected) != 1)}, not {len(value)}")
+        raise CheckError(core.word, "E0103", f"'{function['name']}' takes {takes}, not {len(value)}")
     ordered, seen_named, pos = [None] * len(expected), False, 0
     for each in value:
         if each.feature.named_argument:
@@ -44,8 +44,7 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
         elif seen_named:
             raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
         elif pos >= len(expected):
-            raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {len(expected)} "
-                                                 f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
+            raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {takes}, not {len(value)}")
         else:
             ordered[pos], pos = each, pos + 1
     for slot, (wanted, each) in enumerate(zip(expected, ordered)):
@@ -56,8 +55,8 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
         if ordered[slot] is not None:
             continue
         if slot not in defaults:
-            least = len(expected) - len(defaults)
-            msg = (f"'{function['name']}' takes at least {least} argument{'s' * (least != 1)}, not {len(value)}"
+            least = plural(len(expected) - len(defaults), "argument")
+            msg = (f"'{function['name']}' takes at least {least}, not {len(value)}"
                    if not named and defaults else f"'{function['name']}' needs an argument for '{labels[slot]}'")
             raise CheckError(core.word, "E0103", msg)
         if (placed := function.get("placed", {}).get(str(slot))) is not None:  # it stands at the call: see @place
@@ -106,7 +105,8 @@ def lazy(checker, core: Core, wanted: str, value: Core) -> Core:
 
 
 def place_of(checker, core: Core, parameter: Parameter) -> Word:
-    """What a @place parameter has. Lines are counted when the file is put together."""
-    text = {"line": f"\x00N{origin(core.word)}\x00", "module": checker.table.module,
-            "function": checker.table.own["name"]}[str(parameter.annotation("place").values[0])]
+    """What a @place parameter has: a line, which is counted when the file is put together, a module, or else the name
+    of the function."""
+    text = {"line": f"\x00N{origin(core.word)}\x00", "module": checker.table.module}.get(
+        str(parameter.annotation("place").values[0]), checker.table.own["name"])
     return Word(text, core.word.token, core.word.expansion)
