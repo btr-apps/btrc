@@ -238,7 +238,7 @@ void main() {
 \t\tinto.put(put, testFrames);
 \t\trstream.start();
 \t\tvback.run(1.5 * f64(testFrames) / testRate);
-\t\tringMatch = ringMatch && managed.underrunCount == 0 && ring.available == testFrames;
+\t\tringMatch = ringMatch && managed.underrunCount == 0 && out.availableRead == testFrames;
 \t\trstream.stop();
 \t} finally {
 \t\trstream.close();

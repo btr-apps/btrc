@@ -150,7 +150,10 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
             found += part
     counts = collections.Counter(use[0] for use in found)
     keeps = language.temporary is not None and feature.kind == VALUE and not any(
-        parameter.takes == "code" for parameter in feature.parameters)
+        parameter.takes == "code" and not parameter.has("parts") for parameter in feature.parameters)
+    if any(parameter.has("parts") for parameter in feature.parameters):  # the node of each part can read them
+        counts.update(2 * [n for n, parameter in enumerate(feature.parameters) if parameter.has("lvalue") or (
+            keeps and parameter.takes == "value")])
     feature.repeated = []
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
