@@ -40,7 +40,7 @@ public struct FileId {
 /// Reads a file chunk by chunk for `File.copy`.
 class FileCopier {
 	private const File source;
-	private const MemoryRange<u8> buffer = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+	private MemoryRange<u8> buffer = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
 	i64 total = 0;
 
 	FileCopier(File source) {

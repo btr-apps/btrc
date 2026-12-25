@@ -146,17 +146,17 @@ public class HTTPClient {
 	}
 
 	/// Performs an HTTP/HTTPS `POST` request with raw `body` bytes against `urlText`.
-	public HTTPResponse post(string urlText, const MemoryRange<u8> body, HTTPHeaders? headers = null) {
+	public HTTPResponse post(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
 		return self.send(HTTPMethod.Post, urlText, body, headers);
 	}
 
 	/// Performs an HTTP/HTTPS `PUT` request with raw `body` bytes against `urlText`.
-	public HTTPResponse put(string urlText, const MemoryRange<u8> body, HTTPHeaders? headers = null) {
+	public HTTPResponse put(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
 		return self.send(HTTPMethod.Put, urlText, body, headers);
 	}
 
 	/// Performs an HTTP/HTTPS `PATCH` request with raw `body` bytes against `urlText`.
-	public HTTPResponse patch(string urlText, const MemoryRange<u8> body, HTTPHeaders? headers = null) {
+	public HTTPResponse patch(string urlText, MemoryRange<u8> body, HTTPHeaders? headers = null) {
 		return self.send(HTTPMethod.Patch, urlText, body, headers);
 	}
 

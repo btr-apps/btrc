@@ -6,6 +6,7 @@ from .type_text import given
 from .inequalities import Env, number, only
 from .inference import Core
 from .lexer import unescape
+from .loader import split
 from .parser import MANY
 from .reader import LENGTH, Parameter
 from .symbol_table import CheckError, Word
@@ -33,9 +34,10 @@ def measure(checker, core: Core, wanted: str, value: Core) -> None:
     """Gives the type parameters of an array that is expected what a list has for them: the N of `sum` is 3 in
     `sum([1, 2, 3])`, and the T is the type of the elements, if they have one."""
     known, type = core.resolve(wanted)
+    head = split(value.type or value.pending or "")[0]  # what it is already has nothing to measure
     for feature, order, parts in () if known or type is None or type in core.generics else value.others:
         made = Core(feature, [], value.word)
-        if feature is not value.feature and checker.binds(made, feature.result, type, value.word):
+        if split(feature.result)[0] != head and checker.binds(made, feature.result, type, value.word):
             unknown = {own: each for own, each in made.types.items() if core.unbound(each)}
             made.types = {own: each for own, each in made.types.items() if own not in unknown}
             [found] = checker.fit(feature, order, parts, value.word, [], made.types)
