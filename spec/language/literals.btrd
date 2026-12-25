@@ -51,7 +51,7 @@ type Runtime;
 Address<u8> stringBytes(String text, @count(text) Number length);
 
 /// Where the program starts and returns a process exit status code.
-@irreducible("result main() { body ... }") @entry
+@irreducible("result main() { body ... }") @entry @forbids(gpuComputeOnly, gpuVertexOnly, gpuPixelOnly)
 Declaration mainExit(Type<i32> result, @body Statement body);
 
 /// Number of process arguments passed to the entry point.

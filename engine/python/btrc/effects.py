@@ -64,6 +64,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 eff not in self_eff or matching_forbid(self_forb, eff) is None):
             raise CheckError(decl_word, "E0136",
                              f"effect '{plain(eff)}' conflicts with restriction '{plain(forbid)}' on '{decl_name}'")
+    entry: list[str] = []  # the restrictions that hold from the start of the program
     nodes: list[list] = []
     ending: list[tuple] = []
     inners: list[list] = []
@@ -227,6 +228,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
             for forbid in enforced:
+                if node is declaration and forbid in entry:  # the program itself makes every closure it can call
+                    continue
                 if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
                         alone and forbid in box_effs):
                     raise CheckError(item.word, "E0136",
@@ -260,6 +263,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     ending.append(target(*item.use[:3], item.use[3:]))  # the code that ends an object of the type
                 return
             feat, params = item.feature, item.feature.parameters
+            if feat.forbids and feat.annotation("entry"):
+                entry.extend(feat.forbids)
             if feat.callable == "statements" and item.closure is not None:
                 record(cell_effs if item.closure["captures"] else (), item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
@@ -387,7 +392,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
                     call(item, (val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught))
-                elif open_:
+                elif open_ and not any(each in fn_forbids for each in feat.effects):
+                    # A feature allowed to name a function that forbids direct calls does not run its body here.
                     gives.append(callee(item, val, is_caught))
                     call(item, gives[-1])
             for param, val in zip(params, item.values):
@@ -446,7 +452,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
-        ("lends", lends), ("vouches", sharing.vouches(checker.language, own)),
+        ("entry", entry), ("lends", lends), ("vouches", sharing.vouches(checker.language, own)),
         ("late", any(ends_later(checker.language, checker.language.by_name[each].forbids)
                      for each in own.get("promises", ()))),
         ("statics", sorted(map(list, statics), key=str)),

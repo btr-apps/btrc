@@ -219,10 +219,28 @@ class Vectors(Case):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("matrix column index out of bounds", proc.stderr)
 
-    def test_gpu_entry_validation_buffer_restrictions_and_cpu_e0143(self):
-        # GPU-only intrinsics in CPU main() fail cleanly with E0143.
-        self.reports("Program.btrc:4:10: error E0143: target 'c' doesn't support 'GPU.globalId'",
-                     "u32 i = GPU.globalId().x;")
+    def test_main_cannot_read_a_compute_invocation_id(self):
+        self.reports("Program.btrc:2:10: error E0136: 'GPU.globalId' has effect 'gpuComputeOnly', "
+                     "forbidden here (gpuComputeOnly)", "u32 i = GPU.globalId().x;", before="")
+        self.reports("Program.btrc:4:2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', "
+                     "forbidden here (gpuPixelOnly)", "discardPixel();")
+        workspace = self.workspace()
+        workspace.write("Program.btrc", "i32 main() {\n\tu32 i = GPU.vertexIndex();\n\treturn 0;\n}\n")
+        result = workspace.build()
+        self.assertIsNone(result.executable)
+        self.assertEqual(result.diagnostics, ["Program.btrc:2:10: error E0136: 'GPU.vertexIndex' has effect "
+                                             "'gpuVertexOnly', forbidden here (gpuVertexOnly)"])
+
+    def test_a_shader_can_call_a_helper_that_main_cannot(self):
+        helper = "u32 place() { return GPU.globalId().x; }\n\n"
+        self.reports("Program.btrc:4:2: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
+                     "via main > place", "place();", before=helper)
+        # Building a call runs no shader code. The host can still call its own function values.
+        shader = "@gpu(compute) public void grid(u32 base) { u32 i = place() + base; }\n\n"
+        self.prints(["7"], "GPUCall work = GPU.call(grid, 3);", "Function<i64()> seven = () => 7;",
+                    "Console.print(seven());", before=helper + shader)
+
+    def test_gpu_entry_validation_and_buffer_restrictions(self):
         self.reports("Program.btrc:4:2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop "
                      "there, where every thread of a workgroup comes", "GPU.waitForWorkgroup();")
         # Buffer element types reject non-host-shareable types (`bool`, RC tuples).
