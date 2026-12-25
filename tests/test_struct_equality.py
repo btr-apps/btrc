@@ -160,7 +160,7 @@ class StructEquality(Case):
                    'Console.print(f"{sameShelf(a, b)} {sameShelf(a, c)} {sameTag(a.tag, c.tag)}");',
                    "Map<Shelf, i64> places = {a: 7};", "i64? found = places[b];",
                    "if (found != null) { Console.print(found); }",
-                   "i32[2][3] grid = [[1, 2], [3, 4], [5, 6]];", "i32[2][3] other = grid;", "other[2][1] = 9;",
+                   "i32[3][2] grid = [[1, 2], [3, 4], [5, 6]];", "i32[3][2] other = grid;", "other[2][1] = 9;",
                    'Console.print(f"{grid == grid} {grid == other}");', before=types)
 
     def test_a_struct_with_a_field_that_has_no_equality_has_none(self):
