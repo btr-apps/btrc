@@ -1,7 +1,7 @@
 """Which indexes and divisors the compiler proves, which it has to check when the program runs, and what a
 check costs.
 
-A program in `Proven` has no check left in its C. One in `Checked` looks like it, but something makes
+A program in `Proven` has no bounds or divisor check left in its C. One in `Checked` looks like it, but something makes
 the index wrong for the values it is called with, so it has to throw: a proof there would read memory
 that the range doesn't have.
 """
@@ -64,9 +64,8 @@ def functions(code: str) -> dict[str, str]:
 class Bounds(Case):
     first, check = CLASSES, CHECK
 
-    def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
-        """Builds functions, checks what these calls of them print, if there are any, and returns how
-        many checks the C of each one has."""
+    def bodies(self, expected: list[str], calls: list[str], code: str) -> dict[str, str]:
+        """Builds the functions, checks what their calls print and returns the C of each one."""
         lines = [f'try {{ Console.print({call}); }} catch (IError e) {{ Console.print("caught"); }}' for call in calls]
         workspace = self.prints(expected, *lines, before=self.first + code, corpus="Gallery")
         c = workspace.c("Gallery.Program")
@@ -74,7 +73,10 @@ class Bounds(Case):
             c = c.replace(f"if ({name})", f"if ({check})")
         bodies = {name: re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", c, re.S) for name in functions(code)}
         self.assertNotIn(None, bodies.values(), bodies)
-        return {name: len(self.check.findall(found[0])) for name, found in bodies.items()}
+        return {name: found[0] for name, found in bodies.items()}
+
+    def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
+        return {name: len(self.check.findall(body)) for name, body in self.bodies(expected, calls, code).items()}
 
     def proves(self, expected: list[str], calls: list[str], code: str) -> None:
         found = self.checks(expected, calls, code)
@@ -288,9 +290,9 @@ i32 counted(Block b, i64 at) {
 """)
 
     def test_a_branch_that_leaves_the_function(self):
-        self.proves(["6", "caught", "3", "0"],
-                    ["guarded(range(4), [0, 1, 2, 3])", "guarded(range(4), [1])", "until(Block(range(1)), [1, 2, -1, 4])",
-                     "until(Block(range(1)), [-1])"], """
+        calls = ["guarded(range(4), [0, 1, 2, 3])", "guarded(range(4), [1])",
+                 "until(Block(range(1)), [1, 2, -1, 4])", "until(Block(range(1)), [-1])"]
+        bodies = self.bodies(["6", "caught", "3", "0"], calls, """
 i32 guarded(MemoryRange<i32> a, Vector<i32> b) {
     if (b.length < a.length) { throw InvalidArgumentError(f"{b.length} values for {a.length}"); }
     i32 sum = 0;
@@ -308,6 +310,11 @@ i32 until(Block b, Vector<i32> items) {
     return sum;
 }
 """)
+        # Formatting the error and clearing the vector can throw. Count the reads directly.
+        # The only Vector operator here is [], whose name in C begins with 0x.
+        for name in ("guarded", "until"):
+            reads = re.findall(r"Vector__(getUnchecked|get|0x[0-9a-fx]+)__", bodies[name])
+            self.assertEqual(reads, ["getUnchecked"], name)
 
     def test_a_divisor(self):
         self.proves(["5", "3", "4"], ["positive(10, 2)", "parts(range(9), 3)", "moved(8, 1)"], """
