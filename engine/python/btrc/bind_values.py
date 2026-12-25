@@ -368,7 +368,7 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, s
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (
         (cls._mp("textType"), rp, "") if kind == "text" else
-        (cls._mp("rangeType").format(elem=u16), cls._mp("addrType").format(elem=u16), u16)
+        (cls._range(u16, ref), cls._mp("addrType").format(elem=u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
     return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, ref.raw,
                       "manifest" if po else "convention", is_null, elem_type=elem, orig_idx=idx)

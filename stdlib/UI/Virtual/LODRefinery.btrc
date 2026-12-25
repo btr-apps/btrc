@@ -324,14 +324,6 @@ public class LODRefinery<T> {
 
 	/// Cancels queued work on this lane, closes the completion queue, and releases all 4 stage pools.
 	@closes @noThrow public void close() {
-		self.release();
-	}
-
-	~LODRefinery() {
-		self.release();
-	}
-
-	@noThrow private void release() {
 		if (self.isClosed) {
 			return;
 		}
@@ -355,6 +347,10 @@ public class LODRefinery<T> {
 			self.viewportPool.evictInvisible();
 			self.fullPool.evictInvisible();
 		} catch (IError ignored) {}
+	}
+
+	~LODRefinery() {
+		self.close();
 	}
 }
 

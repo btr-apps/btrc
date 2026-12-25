@@ -31,8 +31,7 @@ public class Heap<T> {
 
 	/// Inserts `value` into the heap in O(log n) time.
 	public void push(T value) {
-		self.items.push(value);
-		self.siftUp(self.items.length - 1);
+		Heap.add<T>(self.items, value, self.compare);
 	}
 
 	/// Returns the highest-priority element without removing it, or `null` if empty.
@@ -45,17 +44,7 @@ public class Heap<T> {
 
 	/// Removes and returns the highest-priority element in O(log n) time, or `null` if empty.
 	public T? pop() {
-		i64 n = self.items.length;
-		if (n == 0) {
-			return null;
-		}
-		T top = self.items[0];
-		T? last = self.items.pop();
-		if (n > 1 && last != null) {
-			self.items[0] = last;
-			self.siftDown(0);
-		}
-		return top;
+		return Heap.takeFirst<T>(self.items, self.compare);
 	}
 
 	/// Makes room for `capacity` values in all, so that adding as many needs no memory.
@@ -68,44 +57,50 @@ public class Heap<T> {
 		self.items.clear();
 	}
 
-	private void siftUp(i64 idx) {
-		i64 i = idx;
-		while (i > 0) {
-			i64 parent = (i - 1) >> 1;
-			T cur = self.items[i];
-			T par = self.items[parent];
-			if (self.compare(cur, par) < 0) {
-				self.items[i] = par;
-				self.items[parent] = cur;
-				i = parent;
-			} else {
+	/// Adds `value` to `items`, a list that only this and `takeFirst` change, with the same `compare` each time. A list of its
+	/// own is for code that can't wait: the compiler sees what `compare` does where it's given, and can't see it in a heap's field.
+	static void add(Vector<T> items, T value, Function<i64(T, T)> compare) {
+		items.push(value);
+		i64 at = items.length - 1;
+		while (at > 0) {
+			i64 above = (at - 1) >> 1;
+			T moved = items[at];
+			T parent = items[above];
+			if (compare(moved, parent) >= 0) {
 				break;
 			}
+			items[at] = parent;
+			items[above] = moved;
+			at = above;
 		}
 	}
 
-	private void siftDown(i64 idx) {
-		i64 n = self.items.length;
-		i64 i = idx;
-		while (true) {
-			i64 left = i * 2 + 1;
-			if (left >= n) {
-				break;
-			}
-			i64 best = left;
-			i64 right = left + 1;
-			if (right < n && self.compare(self.items[right], self.items[left]) < 0) {
-				best = right;
-			}
-			T cur = self.items[i];
-			T child = self.items[best];
-			if (self.compare(child, cur) < 0) {
-				self.items[i] = child;
-				self.items[best] = cur;
-				i = best;
-			} else {
-				break;
-			}
+	/// Takes the first value in the order of `compare` out of a list that `add` has filled, or returns `null` if it's empty.
+	static T? takeFirst(Vector<T> items, Function<i64(T, T)> compare) {
+		if (items.isEmpty) {
+			return null;
 		}
+		T top = items[0];
+		T? last = items.pop();
+		if (items.isEmpty || last == null) {
+			return top;
+		}
+		items[0] = last;
+		i64 at = 0;
+		while (at * 2 + 1 < items.length) {
+			i64 best = at * 2 + 1;
+			if (best + 1 < items.length && compare(items[best + 1], items[best]) < 0) {
+				best += 1;
+			}
+			T moved = items[at];
+			T child = items[best];
+			if (compare(child, moved) >= 0) {
+				break;
+			}
+			items[at] = child;
+			items[best] = moved;
+			at = best;
+		}
+		return top;
 	}
 }

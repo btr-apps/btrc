@@ -139,7 +139,7 @@ class PlatformUnixListener {
 	}
 
 	~PlatformUnixListener() {
-		self.end();
+		self.close();
 	}
 
 	static PlatformUnixListener bind(string path, i32 backlog) {
@@ -205,16 +205,12 @@ class PlatformUnixListener {
 	}
 
 	/// Removes the file before it closes the socket, so that nobody else can have bound the path by then.
-	@noThrow @send private void end() {
+	@closes @noThrow @send void close() {
 		if (!self.fd.isClosed) {
 			try {
 				unlink(self.path);
 			} catch (IError ignored) {}
-			self.fd.close();
 		}
-	}
-
-	@closes @noThrow @send void close() {
-		self.end();
+		self.fd.close();
 	}
 }

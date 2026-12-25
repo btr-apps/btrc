@@ -116,7 +116,7 @@ struct SoftwareSRGBTable {
 }
 
 /// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
-@send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GPUFormat format) {
+@send u32x4 readIntegerPixel(const MemoryRange<u8> src, i64 off, GPUFormat format) {
 	if (format == GPUFormat.R16Uint) {
 		return u32x4(u32(Bytes.readU16LE(src, off)), 0, 0, 1);
 	}
@@ -130,7 +130,7 @@ struct SoftwareSRGBTable {
 	return u32x4(r, 0, 0, 1);
 }
 
-@inline @send u8 readStencilU8(MemoryRange<u8> src, i64 off, GPUFormat format) {
+@inline @send u8 readStencilU8(const MemoryRange<u8> src, i64 off, GPUFormat format) {
 	return src[off + (format == GPUFormat.D24PlusStencil8 ? 3 : 4)];
 }
 
@@ -144,7 +144,7 @@ struct SoftwareSRGBTable {
 	return format == GPUFormat.D24PlusStencil8 ? f32(floatToUnorm(depth, SW_D24_MAX)) : depth;
 }
 
-@inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GPUFormat format) {
+@inline @send f32 readStoredDepth(const MemoryRange<u8> src, i64 off, GPUFormat format) {
 	u32 bits = Bytes.readU32LE(src, off);
 	return format == GPUFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
 }

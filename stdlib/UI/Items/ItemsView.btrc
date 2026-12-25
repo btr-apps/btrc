@@ -29,12 +29,12 @@ class ItemSlot<T> {
 /// The slots of one items view. There are as many as can be seen at once, however many items there are. An item keeps its
 /// slot while it's seen, also when it moves, and a slot that a person types in or drags keeps its item while that lasts.
 class ItemsView<T> {
-	Function<IItems<T>()> items;
-	Function<View(Item<T>)> cell;
-	Function<ItemLayout()> layout;
+	@ui Function<IItems<T>()> items;
+	@ui Function<View(Item<T>)> cell;
+	@ui Function<ItemLayout()> layout;
 	Selection? selection;
 	f64 gap;
-	Function<bool()> followsEnd;
+	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
 	State<f64> scrolled = State(0.0);
@@ -46,7 +46,7 @@ class ItemsView<T> {
 	private FlatIntMap slotOf = FlatIntMap();
 	private Vector<i64> free = [];
 
-	ItemsView(Function<IItems<T>()> items, Function<View(Item<T>)> cell, Function<ItemLayout()> layout, Selection? selection, f64 gap, Function<bool()> followsEnd) {
+	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd) {
 		self.items = items;
 		self.cell = cell;
 		self.layout = layout;
