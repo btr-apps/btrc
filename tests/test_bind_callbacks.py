@@ -831,7 +831,7 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(out.strip(), "1:1")
 
     def test_step18_property_setters_record_handle_pattern_and_unify(self):
-        """Verifies ObjC @property setter synthesis, record handle-pattern, unify handles, and enum_scalar returns."""
+        """Verifies ObjC @property setter synthesis, record handle-pattern, unify handles, and enum returns."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
         surf = conventions.load_surface(lang)
@@ -861,7 +861,7 @@ class BindCallbackTests(unittest.TestCase):
             "int bind_unix(int fd, const struct sockaddr *addr, unsigned int len);\n"
         )
         reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
-        # 1. ObjC @property setters + readonly omission + enum_scalar return + unify = "true"
+        # 1. ObjC @property setters + readonly omission + enum return + unify = "true"
         apple_c = convs["apple"]
         unified = conventions.Convention(
             "ui_apple", apple_c.reader, apple_c.parent, apple_c.syntax, apple_c.type_maps,

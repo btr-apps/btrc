@@ -1,13 +1,13 @@
 """Round-1 security, soundness, and cross-backend unblocker tests for Cross-Platform Binder Primitives.
 
 Covers:
-1. Security & soundness rejections (A1-A10): `enum_scalar` injection & strict `unit.tags`, `array`+`closes`,
+1. Security & soundness rejections (A1-A10): `typeMap` injection & strict `unit.tags`, `array`+`closes`,
    duplicate record fields, `const` writable view rejection, SAL/buffer overlap, `_len_parts` non-int,
    `take` non-ptr/non-handle, `write-only` lock digest, `ForeignReadView` collision with `readWrite`.
 2. Realtime COM handle guards, by-value struct COM params/results, `rt_zero_return` valrec, and
    on-demand convention handle materialization (A4, A5, A10, B1, B7).
 3. C-FFI `inout` scalar, `out_view`, `[nullable_]raw_buffer`, unnamed `getsockopt`-style `inout_buffer` +
-   `@abiInout`, macro-aliased `enum_scalar` (`pw_direction -> spa_direction`) & enum buffer elements (A7, A10, B3, B5, B6).
+   `@abiInout`, macro-aliased enum (`pw_direction -> spa_direction`) & enum buffer elements (A7, A10, B3, B5, B6).
 4. Contextless C callbacks (`WNDPROC`), `emit_cb_call` unified GTK handle + nullable, callback `H?` null safety,
    and `ForeignReadView`/`ForeignWriteView` `copyBytesRangeAt`/`writeBytesRangeAt`/`readCStringAt` (A9, A10, B2, B8, B10).
 5. Android JNI `<init>` constructors, package-qualified + descriptor-disambiguated overloads, `jstring` / `jbyteArray`
@@ -142,31 +142,25 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 "sec.h": hdr, "bad_tag.h": bad_tag_hdr, "Main.btrc": "import SecApp.Raw;\nvoid main() {}\n",
             })
 
-            # 1. A1: code injection in `enum_scalar` `to` rejected by convention loader.
+            # 1. A1: code injection in the `to` of a `typeMap` rejected by convention loader.
             (pkg / "bad.btrd").write_text(
                 '@extends(c) @reader(c)\nconvention sconv;\n'
-                '@map(kind = "enum_scalar", foreign = "enum RealE", to = "i32; abort()")\nrule inj;\n'
+                '@map(foreign = "enum RealE", to = "i32; abort()")\ntypeMap inj;\n'
             )
             tables(pkg,
                 '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
                 'conventions-file = "bad.btrd"\nheader = ["sec.h"]\nsymbols = ["id_re"]\n'
             )
             r1, _ = _run_pkg(pkg, store)
-            self.assertTrue(_has_diag(r1, "E0144", "invalid `enum_scalar`"), r1.diagnostics)
+            self.assertTrue(_has_diag(r1, "E0144", "requires `foreign` and valid `to`"), r1.diagnostics)
 
-            # 2. A1: non-integer `enum_scalar` `to = "f32"` rejected; tagged enum does not fall back to unit.types.
-            (pkg / "bad.btrd").write_text(
-                '@extends(c) @reader(c)\nconvention sconv;\n'
-                '@map(kind = "enum_scalar", foreign = "enum RealE", to = "f32")\nrule bad_f;\n'
-                '@map(kind = "enum_scalar", foreign = "enum TypedefOnly", to = "i32")\nrule bad_tag;\n'
+            # 2. A1: tagged enum does not fall back to unit.types.
+            tables(pkg,
+                '[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "c"\n'
+                'header = ["bad_tag.h"]\nsymbols = ["id_bad_tag"]\n'
             )
-            for hname, sym in (("sec.h", "id_re"), ("bad_tag.h", "id_bad_tag")):
-                tables(pkg,
-                    f'[[native.bindings]]\nmodule = "SecApp.Raw"\nconventions = "sconv"\n'
-                    f'conventions-file = "bad.btrd"\nheader = ["{hname}"]\nsymbols = ["{sym}"]\n'
-                )
-                r_e, _ = _run_pkg(pkg, store)
-                self.assertTrue(_has_diag(r_e, "E0144", "cannot classify"), f"{sym}: {r_e.diagnostics}")
+            r_e, _ = _run_pkg(pkg, store)
+            self.assertTrue(_has_diag(r_e, "E0144", "cannot classify"), r_e.diagnostics)
 
             # 3. A2, A3, A6, A7, A8, A10 rejections on a clean convention.
             (pkg / "good.btrd").write_text(
@@ -469,7 +463,6 @@ class XplatBinderRound1Tests(unittest.TestCase):
         )
         conv = (
             "@extends(c) @reader(c)\nconvention xconv;\n"
-            '@map(kind = "enum_scalar", foreign = "enum spa_direction", to = "i32")\nrule spa_dir;\n'
         )
         toml = (
             '[[native.bindings]]\nmodule = "XffiApp.Raw"\nconventions = "xconv"\nconventions-file = "x.btrd"\n'

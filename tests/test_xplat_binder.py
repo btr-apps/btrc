@@ -837,8 +837,6 @@ class XplatBinderTests(unittest.TestCase):
         )
         conv = (
             "@extends(c) @reader(c)\nconvention fficonv;\n"
-            '@map(kind = "enum_scalar", foreign = "enum Color", to = "i32")\n'
-            "rule color_enum;\n"
             '@map(pattern = "^my_dev_t\\\\s*\\\\*$", name = "DevH", ownership = "borrowed")\n'
             "handle dev_h;\n"
         )

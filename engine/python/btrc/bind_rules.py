@@ -144,19 +144,12 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
-    """The integer that a convention gives a valid C `choice_set` (typedef or named tag), or else the one it is
-    declared with or that holds its values."""
-    ek = conv.first_token("enum_kw")
-    if ref.pointers != 0 or ref.c_tag not in ("", ek):
+    """The integer that a C `choice_set` (typedef or named tag) is declared with, or that holds its values."""
+    if ref.pointers != 0 or conv.reader != "c" or ref.c_tag not in ("", conv.first_token("enum_kw")):
         return ""
-    tagged = ref.c_tag == ek and ek
-    keys = {ref.raw, ref.base, f"{ek} {ref.base}" if tagged else ref.base}
-    hit = next((r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") in keys), "")
-    td = (unit.tags if tagged else unit.types).get(ref.base)
-    if td is None or td.kind != "choice_set" or td.eval_failed:
+    td = (unit.tags if ref.c_tag else unit.types).get(ref.base)
+    if td is None or td.kind != "choice_set" or td.eval_failed or not td.variants:
         return ""
-    if hit or not td.variants or conv.reader != "c":
-        return hit
     under = td.underlying or conv.syntax["enum_types"][enum_underlying_kind(td.variants)]
     under = resolve_alias(RawTypeRef(under, under), unit, conv, lambda _r, _t="": False).raw
     return conv.type_maps.get(under, {}).get("to", "")

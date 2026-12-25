@@ -464,8 +464,6 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 if rk == "status" and ((entry.get("check") or "errno") not in STATUS - {"none"} or any(
                         k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
-                if rk == "enum_scalar" and (not entry.get("foreign") or not BTRC_TYPE_RE.match(entry.get("to", ""))):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `enum_scalar`")
                 rules.append(entry)
     return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
