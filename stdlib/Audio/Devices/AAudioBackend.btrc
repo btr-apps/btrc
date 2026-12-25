@@ -20,7 +20,6 @@ class AAudioRun {
 	const AAudioStreamHandle stream;
 	const DeviceFormat format;
 	const DeviceCallback callback;
-	const LinuxAudioClock clock = LinuxAudioClock();
 	i32 seenMisses;
 
 	AAudioRun(AAudioStreamHandle stream, DeviceFormat format, DeviceCallback callback) {
@@ -37,7 +36,7 @@ class AAudioRun {
 			return;
 		}
 		DeviceCallback callback = self.callback;
-		i64 now = self.clock.nanoseconds();
+		i64 now = audioNanoseconds();
 		self.noteMisses(callback);
 		i64 time = self.timeOf(now);
 		bool isInput = self.format.inputChannels > 0;

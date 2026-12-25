@@ -15,7 +15,7 @@ from .bind_com import method_rules
 from .bind_rec import is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
-from .bind_rules import checked, format_c_abi, function_named, resolve_alias
+from .bind_rules import checked, enum_scalar, format_c_abi, function_named, resolve_alias
 from .bind_valrec import emit_value, rec_tag_aliases, register_values
 from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
                           Surface)
@@ -115,6 +115,8 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
 
     def number(ref: RawTypeRef, place: str) -> tuple[str, str]:
         found = plain(ref)
+        if whole := enum_scalar(found, conv, unit):
+            return format_c_abi(found.raw, found.c_tag, ""), whole
         known = conv.type_maps.get(found.raw)
         check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "valueRecord" in known,
                    f"{what}: unbindable {place}")
@@ -122,9 +124,11 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
 
     for at, p in enumerate(fn.params):
         name = p.name or f"arg{at}"
-        if allow_ctx and plain(p.type).raw == pointer and not any("role" in each for each in params):
+        ref = plain(p.type)
+        if allow_ctx and ref.raw == pointer and not ref.is_const and "context" not in [
+                each.get("role") for each in params]:
             params.append({"name": name, "c-type": pointer, "role": "context"})
-        elif (ref := plain(p.type)).pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
+        elif ref.pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
             view = next((h["name"] for h in conv.handles if "_lent" in h and re.match(h["pattern"], ref.raw)), "")
             memory = surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
             params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
