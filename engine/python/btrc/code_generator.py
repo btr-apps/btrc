@@ -70,6 +70,8 @@ class Writer(Control):
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
+        self.renamed: set[Local] = set()  # variables that are another name for a place
+        self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
         self.fn_entered, self.failing, self.copies, self.held, self.moved = False, False, {}, {}, None
 
@@ -345,6 +347,7 @@ class Writer(Control):
         for item_idx, each in enumerate(value):
             if is_stmt:
                 self.statements.append(([], []))
+                self.following[each] = value, item_idx + 1
             # One of a node's named templates, or one of a written type's.
             prev_num = self.item_number
             self.item_number = str(item_idx)
@@ -430,7 +433,7 @@ class Writer(Control):
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
-        kept = True if self.source(value) in self.hoisted or value in self.held else None  # in a variable already
+        kept, place = True if self.source(value) in self.hoisted or value in self.held else None, ""
         if type is not None and type.reference_counted and not ownership.is_rc_passthrough(self, core, parameter):
             borrow_decl = core.feature.kind != VALUE and not self.borrowed_locals.isdisjoint(
                 flow_analysis.declared(core))
@@ -451,10 +454,10 @@ class Writer(Control):
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
                     text, precedence, operator, kept = self.type(type.name, "retain", text), 1, "", False
             elif new or from_field:
-                kept = False
+                kept, place = False, text if from_field else ""
                 text, precedence, operator = self.hold_temp(
                     type.name, text, from_field, self.stays(core, source) if from_field else ""), 1, ""
-        if given := ownership.handed(self, core, value, text, kept):
+        if given := ownership.handed(self, core, value, text, kept, place):
             return given, 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify

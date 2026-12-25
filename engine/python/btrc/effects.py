@@ -49,13 +49,14 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
 
 def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
     """The fields that a place is read through, each with its type, and "[]" for an element of a list or an array, or
-    only those of the object that has the place. A number is left out, since what is asked about here is an object or
-    what has one in it."""
+    only those of the object that has the place. A single number is left out, since what is asked about here is an
+    object, what has one in it, or a value that is too large to copy."""
     names: set[str] = set()
     last = place
     while isinstance(place, Core) and place.values:
         value, name = releases.field(place)
-        if name and (place is not last or not place.type or not changes.number(types, place.type)):
+        if name and (place is not last or not place.type or releases.inside(types[place.type])
+                     or not changes.number(types, place.type)):
             owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
                           if name in each.fields), "")
             names.add(f"{split(owner)[0]}.{name}")
@@ -66,8 +67,9 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
 
 
 def sets(checker, node: Core) -> set[str] | None:
-    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
-    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
+    """The fields that a node itself assigns or gives the address of, as `path` names them, with "&" before the name
+    too for an address. None if it runs code that its function's summary has no call for: C, a function value, or a
+    function of the target that is given one."""
     types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
     makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
     declares = {"Function", "TypeName"} & {*feature.declares}
@@ -88,7 +90,10 @@ def sets(checker, node: Core) -> set[str] | None:
         if isinstance(value, Core) and not declares and (
                 parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
             root = layout.root(types, value)
-            names |= path(types, value, False) if root is None or root.by_ref else set()
+            found = path(types, value, False) if root is None or root.by_ref else set()
+            names |= found
+            if node.type and types[node.type].native:  # what has the address can write there at any time
+                names.update(f"&{name}" for name in found)
     return names
 
 

@@ -12,9 +12,4 @@ public struct HardwareHost {
 	public static HardwareHost system() {
 		return HardwareHost(createPlatformHIDProvider(), createPlatformUSBProvider());
 	}
-
-	/// Which system's providers `system` gives.
-	@inline @realtime public static HardwareBackendKind platformBackendKind() {
-		return platformHardwareBackendKind();
-	}
 }

@@ -1,4 +1,4 @@
-//! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and direct stdio helpers.
+//! The terminal: styles, colors and commands as text, and the standard streams.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
@@ -11,7 +11,7 @@ const i32 STDOUT_FD = 1;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
 const i64 MAX_CUT_BYTES = 3;
 
-/// Terminal styling, cursor/screen VT100 control sequences, and TTY detection.
+/// The texts that style what a terminal shows, move its cursor and clear it. Print them like any other text.
 public class Terminal {
 	/// ASCII ESC character (`0x1B`).
 	public static string esc() {
@@ -40,13 +40,14 @@ public class Terminal {
 
 	/// Wraps `text` in typed foreground and/or background `ANSIColor` attributes.
 	public static string color(string text, ANSIColor? fg = null, ANSIColor? bg = null) {
-		if (fg == null && bg == null) {
-			return text;
+		Vector<string> codes = [];
+		if (fg != null) {
+			codes.push(f"{i32(fg)}");
 		}
-		string fgCode = fg != null ? f"{i32(fg)}" : "";
-		string bgCode = bg != null ? f"{i32(bg) + ANSI_BACKGROUND}" : "";
-		string params = !fgCode.isEmpty && !bgCode.isEmpty ? f"{fgCode};{bgCode}" : (!fgCode.isEmpty ? fgCode : bgCode);
-		return f"{Terminal.csiPrefix()}{params}m{text}{Terminal.ansiReset()}";
+		if (bg != null) {
+			codes.push(f"{i32(bg) + ANSI_BACKGROUND}");
+		}
+		return codes.isEmpty ? text : f"{Terminal.csiPrefix()}{string.join(codes, ";")}m{text}{Terminal.ansiReset()}";
 	}
 
 	/// Builds a CSI sequence for a typed `CSICommand` with optional parameters.

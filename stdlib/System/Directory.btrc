@@ -1,4 +1,4 @@
-//! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
+//! Folders: what is in them, making and removing them, the current one, and temporary ones.
 
 import Library.Core.Time.Clock;
 import Library.System.DirectoryBackend;
@@ -8,7 +8,7 @@ import Library.System.Path;
 
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
-/// Single entry returned by `Directory.list` or `Directory.walk`.
+/// What a folder has in it, as `Directory.list`, `Directory.walk` and `DirectoryWalk` return it.
 public struct DirEntry {
 	public string name;
 	public string path;
@@ -96,7 +96,7 @@ public class DirectoryWalk {
 	}
 }
 
-/// Cross-platform directory operations over native OS filesystems.
+/// Work on folders by their paths.
 public class Directory {
 	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
 	public static Vector<DirEntry> list(string path) {
@@ -203,10 +203,10 @@ public class Directory {
 		i32 pid = platformDirCurrentPid();
 		i64 stamp = Clock.monotonicNanos();
 		for (i64 attempt = 0; attempt < TEMP_DIR_MAX_ATTEMPTS; attempt += 1) {
-			string cand = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
+			string path = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
 			try {
-				Directory.create(cand, 0o700);
-				return cand;
+				Directory.create(path, 0o700);
+				return path;
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.AlreadyExists) {
 					throw e;
