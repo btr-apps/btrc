@@ -8,11 +8,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from header_text import objc_compiler
+from native_sdks import _script
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
@@ -196,13 +199,16 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ),
                 "Main.btrc": "import MoveEdgeApp.Api;\nvoid main() {\n\tConsole.print(f\"{mv_fn()}\");\n}\n",
             })
-            rmv1 = build.build(pkg_mv, store, jobs=1)
-            self.assertEqual(rmv1.diagnostics, [], rmv1.diagnostics)
-            (pkg_mv / "d2" / "sub.h").write_text((pkg_mv / "d1" / "sub.h").read_text())
-            (pkg_mv / "d1" / "sub.h").unlink()
-            rmv2 = build.build(pkg_mv, store, jobs=1)
-            self.assertTrue(any("E0144" in d for d in rmv2.diagnostics), rmv2.diagnostics)
-            self.assertFalse(any("E0900" in d for d in rmv2.diagnostics), rmv2.diagnostics)
+            compiler = objc_compiler()
+            cc = compiler[0] if len(compiler) == 1 else _script(tmp / "objc-cc", list(compiler))
+            with patch.dict(os.environ, BTRC_CC=cc):
+                rmv1 = build.build(pkg_mv, store, jobs=1)
+                self.assertEqual(rmv1.diagnostics, [], rmv1.diagnostics)
+                (pkg_mv / "d2" / "sub.h").write_text((pkg_mv / "d1" / "sub.h").read_text())
+                (pkg_mv / "d1" / "sub.h").unlink()
+                rmv2 = build.build(pkg_mv, store, jobs=1)
+                self.assertTrue(any("E0144" in d for d in rmv2.diagnostics), rmv2.diagnostics)
+                self.assertFalse(any("E0900" in d for d in rmv2.diagnostics), rmv2.diagnostics)
 
             # 2e. `compile` cache key includes `edges` (moving identical transitive header breaks cc -> MUST NOT hit cache!).
             pkg_cmv = make_package(tmp, "CompileMoveApp", {
@@ -771,6 +777,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ):
                 r_tu = HeaderReader(convs_l["apple"], type_ranges=tr_l)
                 r_tu.read_text(tu_hdr)
+                self.assertEqual(r_tu.unit.types["dispatch_object_t"].kind, "union_agg", tu_hdr)
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
                 with self.assertRaises(conventions.BindingError, msg=tu_hdr):

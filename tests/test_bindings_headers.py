@@ -14,16 +14,17 @@ from btrc import conventions, loader, reader
 
 class Headers(Bindings):
     def test_parameters_that_are_never_null_say_nothing_about_the_result(self):
-        self.assert_prints("none", "ParamsNonNull", (
-            "#undef __nonnull\n#define __nonnull(params) __attribute__((__nonnull__ params))\n"
-            "extern char *getenv (const char *__name) __nonnull ((1));\n"),
+        nonnull = "#undef __nonnull\n#define __nonnull(params) __attribute__((__nonnull__ params))\n"
+        self.assert_prints("none", "ParamsNonNull",
+            nonnull + "extern char *getenv (const char *__name) __nonnull ((1));\n",
             binding("ParamsNonNull.Raw", ["getenv"], "posix",
                     '[native.bindings.overrides.getenv]\nresult = "text"\nstatus = "none"\n'),
             'void main() {\n\tstring? value = getenv("BTRC_A_NAME_THAT_IS_NOT_SET");\n'
             '\tif (value == null) {\n\t\tConsole.print("none");\n\t}\n}\n')
-        unit = self.read("apple", (
+        unit = self.read("apple", nonnull + (
             "char *one(char *a, char *b) __nonnull((1, 2));\nchar *two(char *a) __nonnull;\n"
             "typedef char *_Nonnull (^Make)(void);\n"))
+        self.assertEqual(unit.functions["one"].never_null, {0, 1})
         self.assertEqual([unit.functions[f].result.nullable for f in ("one", "two")], [None, False])
         self.assertIs(unit.types["Make"].target.fn_ptr.result.nullable, False)
 
@@ -83,7 +84,8 @@ class Headers(Bindings):
     def test_a_macro_call_with_no_semicolon(self):
         unit = self.read("posix", (
             "G_DECLARE_FINAL_TYPE (AdwStyleManager, adw_style_manager, ADW, STYLE_MANAGER, GObject)\n"
-            "ADW_AVAILABLE_IN_ALL\nint adw_style_manager_get_dark(void);\n"))
+            "ADW_AVAILABLE_IN_ALL\nint adw_style_manager_get_dark(void);\n"),
+            "G_DECLARE_FINAL_TYPE(...)=", "ADW_AVAILABLE_IN_ALL=")
         self.assertIn("adw_style_manager_get_dark", unit.functions)
 
     def test_a_library_name_with_a_dot(self):
@@ -166,11 +168,11 @@ class Headers(Bindings):
     def test_macro_calls_that_declare(self):
         unit = self.read("posix", (
             "#define EXPORT(type) extern type\nEXPORT(long) one(void);\n#define NOTHING(x)\nNOTHING(1)\n"
-            "int two(void);\nNOTHING(2);\nUNKNOWN(3)\ntypedef int number;\nint three(void);\n"))
+            "int two(void);\nNOTHING(2);\nUNKNOWN(3)\ntypedef int number;\nint three(void);\n"), "UNKNOWN=NOTHING")
         self.assertEqual({name: f.result.raw for name, f in unit.functions.items()},
                          {"one": "long", "two": "int", "three": "int"})
         self.assertEqual(unit.types["number"].target.raw, "int")
-        unit = self.read("windows", "DECLARE_HANDLE(HFIRST)\nint one(void);\nDECLARE_HANDLE(HSECOND);\n")
+        unit = self.read("windows", "DECLARE_HANDLE(HFIRST);\nint one(void);\nDECLARE_HANDLE(HSECOND);\n")
         self.assertEqual((sorted(unit.types), sorted(unit.functions)), (["HFIRST", "HSECOND"], ["one"]))
 
     def test_an_integer_parameter_takes_the_type_that_the_binding_names(self):
@@ -225,8 +227,9 @@ class Headers(Bindings):
         res, out = self.bind("SendHandle", header, toml, use, thing=send)
         self.assertEqual((res.diagnostics, out.strip()), ([], "7"))
         for thing, body in ((plain, use), (send, main.replace("CALL", "own.close(); return i32(0);"))):
-            res, _ = self.bind("SendHandle", header, toml, body, thing=thing)
-            self.assertTrue(res.diagnostics and all("error E0136: " in d for d in res.diagnostics), res.diagnostics)
+            with self.subTest(call="use without send" if thing == plain else "close with send"):
+                res, _ = self.bind("SendHandle", header, toml, body, thing=thing)
+                self.assertTrue(res.diagnostics and all("error E0136: " in d for d in res.diagnostics), res.diagnostics)
 
     def test_an_enum_constant_is_not_the_macro_with_parameters_that_has_its_name(self):
         for macro in ("#define FIRST(x) ((x) + 1)\n", "#define FIRST(x) SECOND(x)\n#define SECOND(x) FIRST(x)\n"):
