@@ -47,10 +47,6 @@ public DispatchQueue createDispatchQueue(string label) {
 public struct Semaphore {
 	const DispatchSemaphore inner;
 
-	Semaphore(DispatchSemaphore inner) {
-		self.inner = inner;
-	}
-
 	/// Creates a dispatch semaphore initialized to `initialCount` (must be >= 0).
 	public static Semaphore create(i64 initialCount) {
 		if (initialCount < 0) {

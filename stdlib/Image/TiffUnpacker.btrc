@@ -150,9 +150,9 @@ class TiffUnpacker {
 				// A row at a time, so that those before an error are known.
 				i64 at = stream.outputGiven;
 				if (at < out.length) {
-					stream.read(out, at, Math.min(self.rowBytes, out.length - at));
+					stream.read(out.slice(at, Math.min(self.rowBytes, out.length - at)));
 				} else {
-					stream.read(self.unused, 0, self.unused.length);
+					stream.read(self.unused);
 				}
 			}
 			self.isAtEnd = stream.isFinished;

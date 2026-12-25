@@ -224,12 +224,10 @@ D3d12Guid iidIDXGIFactory5() {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE1D;
-		case GpuTextureDimension.D2, GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array, GpuTextureDimension.Cube:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		case GpuTextureDimension.D3:
 			return D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-		case GpuTextureDimension.Cube:
-			return D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 	}
 }
 
