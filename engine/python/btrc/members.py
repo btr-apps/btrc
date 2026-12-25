@@ -16,10 +16,6 @@ from .type_text import plural
 class Members(Inference):
     """The part of the type checker that resolves member accesses, names, arguments, operators and setters."""
 
-    def assignable(self, feature: Feature, target: Core) -> None:
-        """What a feature assigns to must be an assignable `@lvalue` expression."""
-        layout.check_assignable(self, feature, target)
-
     def name(self, core: Core, parameter: Parameter, value: Word, deferred: list) -> None:
         """Checks a type, the name of a type, a field, a category or a number that the program wrote
         for a parameter. Where the parameter has several, each is checked the same way."""
@@ -355,14 +351,11 @@ class Members(Inference):
 
     def given_value(self, child: list, expansion, type_first: bool) -> tuple:
         """Checks a value child, falling back to a TypeName Word when an infix overload expects one."""
-        is_read = (type_first and child[0] == NODE and len(child[4]) == 1 and child[4][0][0] == LEAF
-                   and self.language.grammar.patterns[child[1]][0] is self.language.reads)
-        if not is_read:
-            return self.checked(child, expansion), None
         try:
             return self.checked(child, expansion), None
         except CheckError as error:
-            if error.named:
+            if error.named or not (type_first and child[0] == NODE and len(child[4]) == 1 and child[4][0][0] == LEAF
+                                   and self.language.grammar.patterns[child[1]][0] is self.language.reads):
                 raise
             return Word(child[4][0][2], child[4][0][1], expansion), error
 
