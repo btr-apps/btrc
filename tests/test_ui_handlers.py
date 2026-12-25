@@ -24,7 +24,7 @@ import Library.UI.View.{Canvas, UI, View, Window};
 
 # One line for each kind of handler, and what it does in the frame.
 WAITS = {
-    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_node) => { note.value = File.readText(path); }); })',
+    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_node) => { open(); }); })',
     "a value in a view": "UI.label(File.readText(path))",
     "a cell": 'UI.items(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24))',
     "a drawing": "UI.canvas((_canvas) => { note.value = File.readText(path); })",
@@ -33,8 +33,8 @@ WAITS = {
 
 COMMANDS = {
     "a command": 'commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path)));',
-    "whether a command can be used": 'commands.action("note.open", "Open", () => {}, isEnabled = () => File.exists(path));',
-    "an undo": 'commands.action("note.open", "Open", () => { commands.record(() => { File.delete(path); }, () => {}); });',
+    "whether a command is enabled": 'commands.action("note.open", "Open", () => {}, isEnabled = () => File.exists(path));',
+    "an undo": "commands.record(() => { File.delete(path); }, () => {});",
     "a value of a document": 'commands.text("note.text", "Text", read = () => File.readText(path));',
 }
 
@@ -67,7 +67,8 @@ public class Notes {
 void main() {
 	UISession session = UISession.headless(300, 200, 120.0);
 	Notes notes = Notes();
-	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = () => !notes.text.isRunning);
+	@ui Function<bool()> isIdle = () => !notes.text.isRunning;
+	Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = isIdle);
 	View button = UI.button(open);
 	View text = UI.label(notes.text.value);
 	View list = UI.items(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
@@ -105,6 +106,7 @@ class Handlers(test_stdlib_ui.UiProgram):
 	Commands commands = Commands();
 	Mutex<string> held = Mutex<string>("");
 	StateList<string> names = StateList<string>(["lakes.txt"]);
+	Function<void()> open = () => {{ note.value = File.readText(path); }};
 	{body}
 }}
 """, check_only=True)
