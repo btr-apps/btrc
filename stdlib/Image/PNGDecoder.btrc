@@ -112,29 +112,33 @@ class PNGDecoder {
 		self.known.noteAround(f"PNG: a chunk ({name.toString()}) with a wrong checksum isn't used");
 	}
 
-	private i64 channels { get {
-		switch (self.colorType) {
-			case PNGColorType.Gray, PNGColorType.Indexed:
-				return 1;
-			case PNGColorType.RGB:
-				return 3;
-			case PNGColorType.GrayAlpha:
-				return 2;
-			case PNGColorType.RGBA:
-				return 4;
+	private i64 channels {
+		get {
+			switch (self.colorType) {
+				case PNGColorType.Gray, PNGColorType.Indexed:
+					return 1;
+				case PNGColorType.RGB:
+					return 3;
+				case PNGColorType.GrayAlpha:
+					return 2;
+				case PNGColorType.RGBA:
+					return 4;
+			}
 		}
-	} }
+	}
 
 	/// The format of the decoded image. 16 bits stay 16 bits, and what has a clear pixel gets alpha.
-	private PixelFormat format { get {
-		if (self.depth == 16) {
-			return PixelFormat.RGBA16;
+	private PixelFormat format {
+		get {
+			if (self.depth == 16) {
+				return PixelFormat.RGBA16;
+			}
+			if (self.transparency.isEmpty && self.colorType == PNGColorType.Gray) {
+				return PixelFormat.Gray8;
+			}
+			return self.transparency.isEmpty && self.colorType == PNGColorType.RGB ? PixelFormat.RGB8 : PixelFormat.RGBA8;
 		}
-		if (self.transparency.isEmpty && self.colorType == PNGColorType.Gray) {
-			return PixelFormat.Gray8;
-		}
-		return self.transparency.isEmpty && self.colorType == PNGColorType.RGB ? PixelFormat.RGB8 : PixelFormat.RGBA8;
-	} }
+	}
 
 	private void parseIHDR(PNGChunkHeader header) {
 		if (header.chunkType != u32(PNGChunkType.IHDR) || i64(header.length) != Bytes.sizeOf<PNGHeader>()) {
@@ -425,9 +429,11 @@ class PNGDecoder {
 	}
 
 	/// Whether a row of the image has the same bytes as in the file.
-	private bool isStoredAsShown { get {
-		return !self.isInterlaced && self.depth == 8 && self.colorType != PNGColorType.Indexed && self.channels == self.format.bytesPerPixel;
-	} }
+	private bool isStoredAsShown {
+		get {
+			return !self.isInterlaced && self.depth == 8 && self.colorType != PNGColorType.Indexed && self.channels == self.format.bytesPerPixel;
+		}
+	}
 
 	/// Reads the row `row` of a pass into the image. `two` has room for it and the one above it, or none if `isStoredAsShown`.
 	private void readRow(PNGRows source, PNGPass pass, i64 row, MemoryRange<u8> two, Image image) {

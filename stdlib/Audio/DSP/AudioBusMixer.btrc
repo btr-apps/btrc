@@ -52,20 +52,29 @@ public class AudioBusControls {
 	}
 
 	/// The gain of the bus in decibels, from -180 to 60. Setting it to what isn't a number does nothing.
-	@dsp @send public f32 gainDb { get => self.gain.get(); set {
-		if (Math.isFinite(f64(value))) {
-			self.gain.set(Math.clamp(value, AUDIO_MIN_DB, AUDIO_MAX_DB));
+	@dsp @send public f32 gainDb {
+		get => self.gain.get();
+		set {
+			if (Math.isFinite(f64(value))) {
+				self.gain.set(Math.clamp(value, AUDIO_MIN_DB, AUDIO_MAX_DB));
+			}
 		}
-	} }
+	}
 
-	@dsp @send public bool isMuted { get => self.muted.get(); set {
-		self.muted.set(value);
-	} }
+	@dsp @send public bool isMuted {
+		get => self.muted.get();
+		set {
+			self.muted.set(value);
+		}
+	}
 
 	/// While any bus is soloed, one is silent unless itself, a bus above it or one below it is.
-	@dsp @send public bool isSolo { get => self.solo.get(); set {
-		self.solo.set(value);
-	} }
+	@dsp @send public bool isSolo {
+		get => self.solo.get();
+		set {
+			self.solo.set(value);
+		}
+	}
 
 	/// What the ducking rules multiply the bus by now, from 0 to 1.
 	@inline @dsp @send public f32 duckMultiplier { get => f32(self.ducked.get()); }

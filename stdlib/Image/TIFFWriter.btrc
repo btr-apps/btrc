@@ -59,11 +59,13 @@ public class TIFFWriter {
 	}
 
 	/// The first 8 bytes of the file. They are right once it is finished.
-	public MemoryRange<u8> header { get {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(Bytes.sizeOf<TIFFHeader>());
-		out.write(0, TIFFHeader(directory = u32(self.directoryAt)));
-		return out;
-	} }
+	public MemoryRange<u8> header {
+		get {
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(Bytes.sizeOf<TIFFHeader>());
+			out.write(0, TIFFHeader(directory = u32(self.directoryAt)));
+			return out;
+		}
+	}
 
 	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
 	public MemoryRange<u8> write(Image rows) {

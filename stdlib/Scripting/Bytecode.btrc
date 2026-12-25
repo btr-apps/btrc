@@ -119,10 +119,12 @@ public class CompiledFunction {
 	@inline @realtime @range(min = 0) public i64 arity { get => self.params.length; }
 
 	/// The line of the first instruction, or 0 if there is none.
-	i64 firstLine { get {
-		ScriptInstruction? first = self.chunk.code.first();
-		return first == null ? 0 : first.line;
-	} }
+	i64 firstLine {
+		get {
+			ScriptInstruction? first = self.chunk.code.first();
+			return first == null ? 0 : first.line;
+		}
+	}
 }
 
 /// Complete compiled bytecode artifact (`functions[0]` is the top-level entry body).

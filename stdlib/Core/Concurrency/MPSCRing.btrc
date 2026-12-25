@@ -116,10 +116,12 @@ public class MPSCReader<T : plain> {
 	}
 
 	/// How many places have an item, or were given to one that another thread is putting in.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
-		LineCells cells = LineCells(self.cells.start);
-		return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
-	} }
+	@inline @dsp @range(min = 0) public i64 availableRead {
+		get {
+			LineCells cells = LineCells(self.cells.start);
+			return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
+		}
+	}
 
 	/// Whether there is no item.
 	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }

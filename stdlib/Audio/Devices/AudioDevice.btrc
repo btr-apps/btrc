@@ -136,13 +136,15 @@ public struct AudioDeviceChannels {
 	public i64 count { get => self.names.length; }
 
 	/// The sample rates in one line, for a message.
-	string rateList { get {
-		Vector<string> texts = [];
-		for rate in self.sampleRates {
-			texts.push(f"{rate}");
+	string rateList {
+		get {
+			Vector<string> texts = [];
+			for rate in self.sampleRates {
+				texts.push(f"{rate}");
+			}
+			return string.join(texts, ", ");
 		}
-		return string.join(texts, ", ");
-	} }
+	}
 
 	/// Whether the device can run at `sampleRate` without a conversion.
 	public bool offers(f64 sampleRate) {

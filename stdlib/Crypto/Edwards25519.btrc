@@ -83,10 +83,12 @@ struct EdPoint {
 	}
 
 	/// Whether eight times this is the identity: its order is then 1, 2, 4 or 8, and it says nothing about a private key.
-	bool hasSmallOrder { get {
-		EdPoint times8 = self.doubled().doubled().doubled();
-		return times8.x.isZero && (times8.y - times8.z).isZero;
-	} }
+	bool hasSmallOrder {
+		get {
+			EdPoint times8 = self.doubled().doubled().doubled();
+			return times8.x.isZero && (times8.y - times8.z).isZero;
+		}
+	}
 }
 
 /// The base point `B`, whose `y` is 4/5.

@@ -95,10 +95,12 @@ class RecentMaximum {
 	}
 
 	/// The value, or `null` before the first one.
-	@dsp @send i64? known { get {
-		i64 shown = self.shown.get(MemoryOrder.Relaxed);
-		return shown < 0 ? null : shown;
-	} }
+	@dsp @send i64? known {
+		get {
+			i64 shown = self.shown.get(MemoryOrder.Relaxed);
+			return shown < 0 ? null : shown;
+		}
+	}
 
 	/// The value, or zero before the first one.
 	@inline @dsp @send i64 value { get => Math.max(self.shown.get(MemoryOrder.Relaxed), 0); }
@@ -178,22 +180,28 @@ public class StreamProgress {
 	@inline @dsp @send UsualBlock inputBlocks { get => self.usualInput; }
 
 	/// Blocks the callback has handled.
-	@inline @dsp @send @range(min = 0) public i64 blockCount { get {
-		i64 v = self.blocksDone.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @send @range(min = 0) public i64 blockCount {
+		get {
+			i64 v = self.blocksDone.get(MemoryOrder.Acquire);
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Frames the callback has handled, which is the number of the next block's first frame.
-	@inline @dsp @send @range(min = 0) public i64 frameCount { get {
-		i64 v = self.frames.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @send @range(min = 0) public i64 frameCount {
+		get {
+			i64 v = self.frames.get(MemoryOrder.Acquire);
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Times that sound came too late or was lost.
-	@inline @dsp @send @range(min = 0) public i64 missCount { get {
-		i64 v = self.misses.get(MemoryOrder.Acquire);
-		return v >= 0 ? v : 0;
-	} }
+	@inline @dsp @send @range(min = 0) public i64 missCount {
+		get {
+			i64 v = self.misses.get(MemoryOrder.Acquire);
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Counts one block of `count` frames.
 	@inline @dsp @send void finishBlock(i64 count) {

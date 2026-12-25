@@ -89,8 +89,10 @@ struct ItemPlaces {
 	}
 
 	/// How many items `seen` can return, wherever the view is scrolled to.
-	i64 mostSeen { get {
-		i64 lines = i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES;
-		return Math.min(self.count, lines * self.columns);
-	} }
+	i64 mostSeen {
+		get {
+			i64 lines = i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES;
+			return Math.min(self.count, lines * self.columns);
+		}
+	}
 }

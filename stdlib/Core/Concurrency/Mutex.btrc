@@ -139,19 +139,24 @@ public class MutexGuard<T> {
 
 	/// The value in the mutex. A struct is a copy, but `guard.value.x = 5` changes the one in the mutex. An object is the
 	/// mutex's own, for as long as nothing else is done with the guard: after a `wait`, get it from the guard again.
-	@inline @send @exclusive(self) public T value { get {
-		self.check();
-		return self.mutex.stored[0];
-	} set {
-		self.check();
-		self.mutex.stored[0] = value;
-	} }
+	@inline @send @exclusive(self) public T value {
+		get {
+			self.check();
+			return self.mutex.stored[0];
+		}
+		set {
+			self.check();
+			self.mutex.stored[0] = value;
+		}
+	}
 
 	/// Where the value is, for a change to a part of it.
-	@inline @send Address<T> place { get {
-		self.check();
-		return @arrayStart(self.mutex.stored);
-	} }
+	@inline @send Address<T> place {
+		get {
+			self.check();
+			return @arrayStart(self.mutex.stored);
+		}
+	}
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {

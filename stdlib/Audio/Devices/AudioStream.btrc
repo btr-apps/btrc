@@ -234,15 +234,17 @@ public class AudioStream {
 		self.close();
 	}
 
-	public AudioStreamState state { get {
-		if (self.isClosed) {
-			return AudioStreamState.Closed;
+	public AudioStreamState state {
+		get {
+			if (self.isClosed) {
+				return AudioStreamState.Closed;
+			}
+			if (self.isLost) {
+				return AudioStreamState.Failed;
+			}
+			return self.isStarted ? AudioStreamState.Running : AudioStreamState.Stopped;
 		}
-		if (self.isLost) {
-			return AudioStreamState.Failed;
-		}
-		return self.isStarted ? AudioStreamState.Running : AudioStreamState.Stopped;
-	} }
+	}
 
 	/// Why the stream is `Failed`, in words: its device is gone, or the one that it should move to can't do what was asked.
 	/// Empty in every other state.
@@ -256,16 +258,20 @@ public class AudioStream {
 	public i64 bufferFrames { get; private set; } = 0;
 
 	/// The device that plays, or `null`.
-	public AudioDevice? output { get {
-		StreamRoute? route = self.route;
-		return route == null ? null : route.output;
-	} }
+	public AudioDevice? output {
+		get {
+			StreamRoute? route = self.route;
+			return route == null ? null : route.output;
+		}
+	}
 
 	/// The device that records, or `null`.
-	public AudioDevice? input { get {
-		StreamRoute? route = self.route;
-		return route == null ? null : route.input;
-	} }
+	public AudioDevice? input {
+		get {
+			StreamRoute? route = self.route;
+			return route == null ? null : route.input;
+		}
+	}
 
 	/// What the system or the stream converts because a device can't give what was asked for, in words with both values.
 	/// Empty when the callback's samples go to and from the device as they are.
@@ -281,16 +287,20 @@ public class AudioStream {
 
 	/// Frames from the microphone to the callback. While the stream runs it follows what the device reports for each block,
 	/// since another program or stream can change the device's buffer; before that it's what the system expects.
-	public i64 inputLatency { get {
-		StreamRoute? route = self.route;
-		return route == null ? 0 : self.framesOf(self.progress.inputLatency) || route.inputLatency;
-	} }
+	public i64 inputLatency {
+		get {
+			StreamRoute? route = self.route;
+			return route == null ? 0 : self.framesOf(self.progress.inputLatency) || route.inputLatency;
+		}
+	}
 
 	/// Frames from the callback to the speaker, in the same way.
-	public i64 outputLatency { get {
-		DeviceStream? device = self.device;
-		return device == null ? 0 : self.framesOf(self.progress.outputLatency) || device.format.outputLatency;
-	} }
+	public i64 outputLatency {
+		get {
+			DeviceStream? device = self.device;
+			return device == null ? 0 : self.framesOf(self.progress.outputLatency) || device.format.outputLatency;
+		}
+	}
 
 	/// What an audio thread measured, or `null` before its first block.
 	private i64? framesOf(RecentMaximum latency) {
@@ -299,10 +309,12 @@ public class AudioStream {
 	}
 
 	/// Whether the system runs the callback before all other threads. Without that, a busy machine makes gaps.
-	public bool hasRealtimePriority { get {
-		DeviceStream? device = self.device;
-		return device != null && device.hasRealtimePriority;
-	} }
+	public bool hasRealtimePriority {
+		get {
+			DeviceStream? device = self.device;
+			return device != null && device.hasRealtimePriority;
+		}
+	}
 
 	/// A recent frame and when it passes the speaker, or the microphone of a stream without an output. With the sample rate
 	/// it gives the time of any frame, for example to keep a picture in step with the sound.
@@ -344,11 +356,13 @@ public class AudioStream {
 	}
 
 	/// Whether a device of the stream is gone.
-	bool isLost { get {
-		DeviceStream? device = self.device;
-		DeviceStream? feeder = self.feeder;
-		return !self.isClosed && (device == null || device.isLost || feeder != null && feeder.isLost);
-	} }
+	bool isLost {
+		get {
+			DeviceStream? device = self.device;
+			DeviceStream? feeder = self.feeder;
+			return !self.isClosed && (device == null || device.isLost || feeder != null && feeder.isLost);
+		}
+	}
 
 	/// Goes on with the devices the stream was opened for: the new default device, or its own that came back. The callback
 	/// stays, and the sound fades out and in. Returns whether the stream runs on other devices or in another way now.

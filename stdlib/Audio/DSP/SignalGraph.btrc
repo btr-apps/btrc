@@ -157,10 +157,12 @@ public class SignalGraph implements ISignalRouting {
 	@inline @range(min = 0) public i64 nodeCount { get => self.nodes.length; }
 
 	/// Number of directed edges in the graph.
-	@inline @range(min = 0) public i64 edgeCount { get {
-		i64 v = self.edgeTotal;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @range(min = 0) public i64 edgeCount {
+		get {
+			i64 v = self.edgeTotal;
+			return v >= 0 ? v : 0;
+		}
+	}
 
 	/// Returns whether `nodeHandle` refers to a currently live node.
 	public bool hasNode(Handle<SignalNode> nodeHandle) {

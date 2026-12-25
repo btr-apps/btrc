@@ -33,13 +33,15 @@ public struct CommandArguments {
 	/// The commands that the command belongs to. Its function records a step of undo or runs another command with these:
 	/// `args.commands.record(undo, redo)`. A function that captures the `Commands` it's registered in keeps them for ever, because
 	/// they keep the function.
-	public Commands commands { get {
-		Commands? commands = self.owner;
-		if (commands == null) {
-			throw StateError("these arguments aren't those of a command that runs");
+	public Commands commands {
+		get {
+			Commands? commands = self.owner;
+			if (commands == null) {
+				throw StateError("these arguments aren't those of a command that runs");
+			}
+			return commands;
 		}
-		return commands;
-	} }
+	}
 
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
 	/// counts as not given.

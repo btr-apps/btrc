@@ -38,13 +38,15 @@ public class ICCProfile {
 	public string colorSpaceTag { get => ICCProfile.fourCC(self.header.colorSpace); }
 
 	/// Whether the profile's colors are L*a*b*, or XYZ. Throws `FormatError` if they are neither.
-	bool connectsThroughLab { get {
-		u32 space = self.header.pcs;
-		if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
-			throw FormatError(f"it connects through {ICCProfile.fourCC(space).trim()}, not XYZ or Lab");
+	bool connectsThroughLab {
+		get {
+			u32 space = self.header.pcs;
+			if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
+				throw FormatError(f"it connects through {ICCProfile.fourCC(space).trim()}, not XYZ or Lab");
+			}
+			return space == ICC_SPACE_LAB;
 		}
-		return space == ICC_SPACE_LAB;
-	} }
+	}
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
 	public static ICCProfile parse(const MemoryRange<u8> bytes) {

@@ -143,10 +143,12 @@ class TLSRecordEngine {
 	@realtime public bool usedHelloRetryRequest { get; private set; } = false;
 
 	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
-	@inline @realtime @range(min = 0) public i64 keyUpdates { get {
-		i64 n = self.keyUpdateCount;
-		return n >= 0 ? n : 0;
-	} }
+	@inline @realtime @range(min = 0) public i64 keyUpdates {
+		get {
+			i64 n = self.keyUpdateCount;
+			return n >= 0 ? n : 0;
+		}
+	}
 
 	/// Whether this TLS stream has been closed.
 	@realtime public bool isClosed { get; private set; } = false;

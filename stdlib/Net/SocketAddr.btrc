@@ -30,24 +30,28 @@ public struct SocketAddr implements IFormattable, IHashable {
 	}
 
 	/// Returns the IPv4 address if this endpoint is IPv4, or `null` otherwise.
-	public IPv4Addr? ipv4 { get {
-		switch (self.addr) {
-			case IPAddr.V4(ip):
-				return ip;
-			case IPAddr.V6(_):
-				return null;
+	public IPv4Addr? ipv4 {
+		get {
+			switch (self.addr) {
+				case IPAddr.V4(ip):
+					return ip;
+				case IPAddr.V6(_):
+					return null;
+			}
 		}
-	} }
+	}
 
 	/// Returns the IPv6 address if this endpoint is IPv6, or `null` otherwise.
-	public IPv6Addr? ipv6 { get {
-		switch (self.addr) {
-			case IPAddr.V4(_):
-				return null;
-			case IPAddr.V6(ip):
-				return ip;
+	public IPv6Addr? ipv6 {
+		get {
+			switch (self.addr) {
+				case IPAddr.V4(_):
+					return null;
+				case IPAddr.V6(ip):
+					return ip;
+			}
 		}
-	} }
+	}
 
 	/// The address of a `struct sockaddr_in` or `struct sockaddr_in6`, whose 4 or 16 bytes of `address` and 2 of `port` start with the highest.
 	static SocketAddr fromBytes(const MemoryRange<u8> address, const MemoryRange<u8> port, u32 scopeId = 0) {

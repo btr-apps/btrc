@@ -329,11 +329,13 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	}
 
 	/// The node that is pressed now, or none.
-	public Handle<View> pressedNode { get {
-		Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-		bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
-		return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
-	} }
+	public Handle<View> pressedNode {
+		get {
+			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
+			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
+		}
+	}
 
 	/// Ends the press at `(x, y)`, and returns whether something took it: a slider that was dragged, or the node that was
 	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click. A press ends early,
@@ -512,10 +514,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		cap.captureFrame(into);
 	}
 
-	public i64 viewRebuildCount { get {
-		self.ensureOpen();
-		return self.host.viewRebuilds;
-	} }
+	public i64 viewRebuildCount {
+		get {
+			self.ensureOpen();
+			return self.host.viewRebuilds;
+		}
+	}
 
 	@noThrow private void closeInternal() {
 		if (self.isClosed) {

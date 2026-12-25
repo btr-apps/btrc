@@ -64,10 +64,12 @@ public class AudioRingWriter {
 	}
 
 	/// Frames that have room. There can only be more by the time that they are put in.
-	@dsp public i64 availableWrite { get {
-		i64 channels = self.channels;
-		return channels > 0 ? self.samples.availableWrite / channels : 0;
-	} }
+	@dsp public i64 availableWrite {
+		get {
+			i64 channels = self.channels;
+			return channels > 0 ? self.samples.availableWrite / channels : 0;
+		}
+	}
 
 	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent.
 	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames) {
@@ -102,10 +104,12 @@ public class AudioRingReader {
 	}
 
 	/// Frames that wait. There can only be more by the time that they are taken out.
-	@dsp public i64 availableRead { get {
-		i64 channels = self.channels;
-		return channels > 0 ? self.samples.availableRead / channels : 0;
-	} }
+	@dsp public i64 availableRead {
+		get {
+			i64 channels = self.channels;
+			return channels > 0 ? self.samples.availableRead / channels : 0;
+		}
+	}
 
 	/// Takes out up to `frames` frames and returns how many there were. The rest of `channels` stays as it is.
 	@dsp public i64 take(Vector<MemoryRange<f32>> channels, i64 frames) {

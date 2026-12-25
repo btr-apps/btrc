@@ -51,22 +51,28 @@ public class Transform {
 	}
 
 	/// The position inside of the parent. One that isn't finite is ignored.
-	@inline @realtime public f32x3 position { get => self.localPos; set {
-		if (!isFiniteVec3(value) || value == self.localPos) {
-			return;
+	@inline @realtime public f32x3 position {
+		get => self.localPos;
+		set {
+			if (!isFiniteVec3(value) || value == self.localPos) {
+				return;
+			}
+			self.localPos = value;
+			self.markLocalDirty();
 		}
-		self.localPos = value;
-		self.markLocalDirty();
-	} }
+	}
 
 	/// The scale. One that isn't finite is ignored.
-	@inline @realtime public f32x3 scale { get => self.localScl; set {
-		if (!isFiniteVec3(value) || value == self.localScl) {
-			return;
+	@inline @realtime public f32x3 scale {
+		get => self.localScl;
+		set {
+			if (!isFiniteVec3(value) || value == self.localScl) {
+				return;
+			}
+			self.localScl = value;
+			self.markLocalDirty();
 		}
-		self.localScl = value;
-		self.markLocalDirty();
-	} }
+	}
 
 	/// The transform that this one is inside of. One that is inside of this one itself, or too deep, is a `StateError`.
 	@get @inline @realtime public Transform? parent() {
@@ -92,26 +98,28 @@ public class Transform {
 	}
 
 	/// Whether the next `refresh` has something to do.
-	@realtime public bool isDirty { get {
-		Transform? cur = self;
-		for (i64 depth = 0; depth <= TRANSFORM_MAX_DEPTH; depth += 1) {
-			if (cur == null) {
-				return false;
+	@realtime public bool isDirty {
+		get {
+			Transform? cur = self;
+			for (i64 depth = 0; depth <= TRANSFORM_MAX_DEPTH; depth += 1) {
+				if (cur == null) {
+					return false;
+				}
+				if (cur.localDirty || cur.worldDirty) {
+					return true;
+				}
+				Transform? p = cur.parentRef;
+				if (p == null) {
+					return false;
+				}
+				if (p.revision != cur.seenParentRev) {
+					return true;
+				}
+				cur = p;
 			}
-			if (cur.localDirty || cur.worldDirty) {
-				return true;
-			}
-			Transform? p = cur.parentRef;
-			if (p == null) {
-				return false;
-			}
-			if (p.revision != cur.seenParentRev) {
-				return true;
-			}
-			cur = p;
+			return true;
 		}
-		return true;
-	} }
+	}
 
 	/// A copy without a parent.
 	public Transform cloneLocalDetached() {
@@ -128,13 +136,16 @@ public class Transform {
 	}
 
 	/// The rotation inside of the parent.
-	@inline @realtime public Quaternion rotation { get => self.localRot; set {
-		if (value == self.localRot) {
-			return;
+	@inline @realtime public Quaternion rotation {
+		get => self.localRot;
+		set {
+			if (value == self.localRot) {
+				return;
+			}
+			self.localRot = value;
+			self.markLocalDirty();
 		}
-		self.localRot = value;
-		self.markLocalDirty();
-	} }
+	}
 
 	/// Calculates the matrices of this one and its parents if something has changed, and returns `revision`.
 	@realtime public u64 refresh() {
@@ -170,22 +181,28 @@ public class Transform {
 	}
 
 	/// From here to the parent.
-	@realtime public f32x4x4 localMatrix { get {
-		self.refresh();
-		return self.cachedLocal;
-	} }
+	@realtime public f32x4x4 localMatrix {
+		get {
+			self.refresh();
+			return self.cachedLocal;
+		}
+	}
 
 	/// From here to the world.
-	@realtime public f32x4x4 worldMatrix { get {
-		self.refresh();
-		return self.cachedWorld;
-	} }
+	@realtime public f32x4x4 worldMatrix {
+		get {
+			self.refresh();
+			return self.cachedWorld;
+		}
+	}
 
 	/// Where the origin of this transform is in the world.
-	@realtime public f32x3 worldPosition { get {
-		self.refresh();
-		return self.cachedWorldPos;
-	} }
+	@realtime public f32x3 worldPosition {
+		get {
+			self.refresh();
+			return self.cachedWorldPos;
+		}
+	}
 
 	/// Where a point of this transform is in the world. One that isn't finite gives 0.
 	@realtime public f32x3 transformPoint(f32x3 localPoint) {
