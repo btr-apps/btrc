@@ -2,8 +2,8 @@
 
 import re
 
-from . import bind_params as bparams, bind_report as brep, bind_rules as br
-from .bind_report import check_bind
+from . import bind_params as bparams, bind_shared as bshare, bind_rules as br
+from .bind_shared import check_bind
 from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
 BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "callable_sig"})
@@ -22,7 +22,7 @@ def pointer_to(conv: Convention, pattern: str) -> str:
 
 
 def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_handles: list[dict],
-                          skip: set[str], compile_pat) -> None:
+                          compile_pat) -> None:
     """Adds the rules for the classes of `handle-arrays`: each is for a pointer to its elements, and for the types that
     its `handle-pattern` matches."""
     yes, no, const = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool"), conv.first_token("const_tok")
@@ -30,14 +30,13 @@ def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_ha
              if each.get("name") and each.get("cType")}
     for ha in entry.get("handle-arrays", ()):
         name, pattern = ha["name"], ha.get("handle-pattern", "")
-        skip.add(name)
         element = ha.get("c-type") or known.get(ha["handle"], "")
         check_bind(not element and not pattern, f"handle-array '{name}' requires 'c-type' or 'handle-pattern'")
         rule = {"name": name, "ownership": "allocated", "rawType": surf.part("module", "rawPtr"), "noAggregate": no,
                 "unify": yes, "_synthetic": yes, "keyword": "*", "cType": surf.part("cb", "cVoidPtr")}
         if element:
             element = bparams.norm_c_abi(element, "handle-array c-type")
-            stars, base_const, _, top_const = brep.c_ptr_info(element, const)
+            stars, base_const, _, top_const = bshare.c_ptr_info(element, const)
             check_bind(top_const or base_const and not stars,
                        f"handle-array '{name}' c-type '{element}' cannot be top-level const")
             (tag, of), deep = tag_of(conv, element), element.endswith("*")
@@ -131,11 +130,11 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
 
 
 def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule, surf: Surface,
-                            handle_meta: dict[str, HandleSpec], unit: RawUnit, used_top: set[str],
-                            reserved: frozenset[str]) -> HandleSpec | None:
+                            handle_meta: dict[str, HandleSpec], unit: RawUnit,
+                            used_top: set[str]) -> HandleSpec | None:
     """The class that a struct, a closure or an array names. The module gets it if it's one of the conventions."""
     if hname not in handle_meta and (h := declared_handle(hname, conv, unit, surf, mod.used_views)) is not None:
-        check_bind(hname in reserved or hname in used_top,
+        check_bind(hname in surf.names or hname in used_top,
                    f"handle '{hname}' collides with reserved or existing symbol")
         br.check_helper_headers([h], conv, unit)
         used_top.add(hname)
@@ -151,12 +150,11 @@ def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
     return cls.handles.get(hname)
 
 
-def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserved: frozenset[str],
-                      float_types: frozenset[str]) -> tuple[list[str], dict]:
+def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str]) -> list[str]:
     """Emits a safe typed native handle array class (`[[native.bindings.handle-arrays]]`)."""
     cp, raw_void = lambda k: surf.part("cb", k), surf.part("module", "rawVoid")
     name, hname = ha["name"], ha["handle"]
-    check_bind(name == hname or name in reserved or name in used_top,
+    check_bind(name == hname or name in surf.names or name in used_top,
                f"handle-array '{name}' collides with element handle, reserved, or existing symbol")
     hm = mat_h(hname)
     check_bind(hm is None, f"handle-array '{name}' references unknown handle '{hname}'")
@@ -164,16 +162,13 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserv
     ct = bparams.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")
     check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
-    zero = brep.zero_literal(surf, hm.raw_type, float_types)
+    zero = bshare.zero_literal(surf, hm.raw_type)
     if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
         nc = cp("nullPointerCheck" if hm.is_ptr else "nullNumberCheck")
-        ret = cp("handleArrayRetain").format(retain_fn=brep.hlp_name(hm.retain)) if (
+        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if (
             hm.ownership == "rc" and hm.retain) else ""
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
     else:
         at_body = cp("harrAtPin")
-    cls = cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type,
-                                 zero=zero, at_body=at_body)
-    return [cls], {"name": name, "handle": hname, "c_type": ct,
-                   **({"handle_pattern": ha["handle-pattern"]} if ha.get("handle-pattern") else {}),
-                   **({"handle_c_type": ha["handle-c-type"]} if ha.get("handle-c-type") else {})}
+    return [cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type, zero=zero,
+                                   at_body=at_body)]

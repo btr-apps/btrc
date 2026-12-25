@@ -16,6 +16,7 @@ converts to.
 """
 
 from . import read_only
+from .derived import lacks
 from .lexer import number
 from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
@@ -422,7 +423,7 @@ class Inference(TypeCode):
                 raise CheckError(word, "E0103", f"expected a value, found {self.language.spell(type)}")
             if bound is not None and category is not None and category not in bound.categories:
                 raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}"
-                                 + self.types.lacks(type, category))
+                                 + lacks(self.types, type, category))
             core.types[expected] = type
             return
         exp_q, exp_base = qualifiers(expected)

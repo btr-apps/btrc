@@ -8,9 +8,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
 from .bind_eval import C_TOKEN
+from .bind_shared import check_bind
 from .bind_scan import BRACKET_PAIR, matched_close, skip_angle
-from .conventions import (ANON_TAG, BindingError, Convention, RawFunc, RawParam, RawType, RawTypeRef,
-                          RawUnit)
+from .conventions import ANON_TAG, Convention, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 OWNERS = {"retained": "returns_retained", "not_retained": "returns_not_retained", "consumed": "consumed"}
 EVERY = -1  # among the parameters that are never null: all of them
@@ -240,9 +240,13 @@ class Grammar:
                 self.know(self.unit.types, name, made)  # `typedef enum E : T E;` came before
         said.update({key: inner[key] for key in ("first",) if key in inner})
 
+    def packing(self) -> int:
+        """What `#pragma pack` says here, or 0."""
+        return next(limit for at, limit in reversed(self.packs) if at <= self.pos)
+
     def _struct(self, name: str, is_union: bool, before: dict, said: dict) -> RawType:
         """The body of a struct or union. What the words after it say of the declaration goes into `said`."""
-        limit, after = next(limit for at, limit in reversed(self.packs) if at <= self.pos), {}
+        limit, after = self.packing(), {}
         fields = self._fields()
         self.says(after)
         limit = after.pop("pack", before.get("pack", limit))
@@ -454,6 +458,5 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
             found.append(replace(grammar.parameter(), name=f"varg{at}"))
         except Unreadable:
             grammar.pos = -1
-        if grammar.pos != len(toks):
-            raise BindingError("E0144", f"'{text}' isn't the name of a C type")
+        check_bind(grammar.pos != len(toks), f"'{text}' isn't the name of a C type")
     return found

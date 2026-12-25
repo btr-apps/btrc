@@ -4,7 +4,6 @@ import os
 import subprocess
 from pathlib import Path
 
-from .bind_eval import C_TOKEN, cast_spec, eval_int, eval_int_typed  # noqa: F401
 from .conventions import Convention
 
 BRACKET_PAIR = {"(": ")", "[": "]", "{": "}"}

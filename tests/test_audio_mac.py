@@ -81,7 +81,7 @@ class AudioUnitTests(unittest.TestCase):
         """Runs a program that is a copy of the package with a `main`, because the package keeps its audio units to itself."""
         with tempfile.TemporaryDirectory() as raw:
             pkg = Path(raw) / "Audio" / "Devices"
-            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
+            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent, ignore=shutil.ignore_patterns("build"))
             uses = (pkg / "btrc.toml").read_text()
             self.assertEqual(uses.count(', "Library.Audio.Devices.Apple"'), 1)
             (pkg / "btrc.toml").write_text(uses.replace(', "Library.Audio.Devices.Apple"', "")

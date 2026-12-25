@@ -51,7 +51,7 @@ void main() {
     def setUpClass(cls):
         super().setUpClass()
         tool = Path(cls.folder.name) / "btrc-drive"
-        shutil.copytree(ROOT / "tools" / "btrc-drive", tool)
+        shutil.copytree(ROOT / "tools" / "btrc-drive", tool, ignore=shutil.ignore_patterns("build"))
         app = Path(cls.folder.name) / "Player"
         app.mkdir()
         (app / "btrc.toml").write_text(manifest("Player", *UI))

@@ -59,13 +59,14 @@ Declaration externProcessor(String macro);
 Declaration externHeadersOf(String system);
 
 /// Declares the C structure `cType` with these `fields`, as an Objective-C header does that no C file can include. A
-/// file that has it from two modules takes the first, by the name `guard`.
-@extern @irreducible("@externRecordCopy(cType, guard, fields);")
-Declaration externRecordCopy(String cType, String guard, String fields);
+/// file that has it from two modules takes the first, by the name `guard`. `limit` is `, 4` for a header that says
+/// `#pragma pack(4)`, and empty for one that says nothing.
+@extern @irreducible("@externRecordCopy(cType, guard, fields, limit);")
+Declaration externRecordCopy(String cType, String guard, String fields, String limit);
 
 /// Declares the C structure that `tag` names, as `externRecordCopy` does.
-@extern @irreducible("@externTagCopy(tag, guard, fields);")
-Declaration externTagCopy(String tag, String guard, String fields);
+@extern @irreducible("@externTagCopy(tag, guard, fields, limit);")
+Declaration externTagCopy(String tag, String guard, String fields, String limit);
 
 /// Declares the C function `symbol`, as an Objective-C header does that no C file can include. A pointer is `void *`.
 @extern @irreducible("@externFunctionCopy(symbol, cResult, cTypes);")
@@ -539,8 +540,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	numberCheck = "@externNumberCheck(\"{c_type}\", {type});",
 	valueCheck = "@externValueCheck(\"{symbol}\", \"{value}\");",
 	variableCheck = "@externVariableCheck(\"{symbol}\", \"{c_type}\");",
-	recordCopy = "@externRecordCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
-	recordCopyTag = "@externTagCopy(\"{c_type}\", \"{guard}\", \"{fields}\");",
+	recordCopy = "@externRecordCopy(\"{c_type}\", \"{guard}\", \"{fields}\", \"{limit}\");",
+	recordCopyTag = "@externTagCopy(\"{c_type}\", \"{guard}\", \"{fields}\", \"{limit}\");",
 	recordCopyField = " {c_type} {name}{length};",
 	functionCopy = "@externFunctionCopy(\"{symbol}\", \"{c_result}\", \"{c_types}\");",
 	variableCopy = "@externVariableCopy(\"{symbol}\", \"{c_type}\");",

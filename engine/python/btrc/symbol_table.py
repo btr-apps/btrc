@@ -64,19 +64,10 @@ class Local:
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None, token: int = -1, source: Local | None = None,
                  settable: bool = False):
-        self.text = text
-        self.type = type
-        self.borrowed = borrowed
-        self.emitted = ""
-        self.immutable = constant
-        self.module = module
-        self.settable = settable
-        self.const_value = const_value
-        self.boxed = False
-        self.token = token
+        self.text, self.type, self.borrowed, self.token = text, type, borrowed, token
+        self.immutable, self.module, self.const_value, self.settable = constant, module, const_value, settable
         self.weak, self.source = source is not None, source
-        self.by_ref = False
-        self.asked = False
+        self.emitted, self.boxed, self.by_ref, self.asked = "", False, False, False
 
 
 class UserType(Type):
@@ -212,7 +203,7 @@ class Types(dict):
                     LENGTH in argument.categories and category != LENGTH):
                 category = category or "type"
                 return (f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
-                        + self.lacks(each, category))
+                        + lacks(self, each, category))
         given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
             given[generic.variadic] = tuple(arguments[split_at:])
@@ -237,9 +228,6 @@ class Types(dict):
         if generic.derives:
             resolve_derived(self, made)
         return made
-
-    def lacks(self, name: str, category: str | None) -> str:
-        return lacks(self, name, category)
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain

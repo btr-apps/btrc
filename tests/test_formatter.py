@@ -16,6 +16,7 @@ from btrc import cli, formatter, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 from btrc.lexer import lex  # noqa: E402
 from btrc.parser import LEAF, NODE, Parser  # noqa: E402
+from formatted import Refused, format_source  # noqa: E402
 
 
 def ast_of(source: str, loaded):
@@ -36,8 +37,8 @@ class FormatterTests(unittest.TestCase):
     def formatted(self, source, language=None):
         """Check that formatting preserves the syntax tree and a second pass changes nothing."""
         language = self.loaded if language is None else language
-        result = formatter.format_source(source, language)
-        self.assertEqual(formatter.format_source(result, language), result)
+        result = format_source(source, language)
+        self.assertEqual(format_source(result, language), result)
         self.assertEqual(ast_of(result, language), ast_of(source, language))
         return result
 
@@ -95,7 +96,7 @@ class FormatterTests(unittest.TestCase):
                  "onPress = () => {\n\t\t\t\tpress();\n\t\t\t}),\n\t\t],\n\t);\n}\n"),
                 ("class A implements\nB, C { }\n", "class A implements B, C {}\n")):
             with self.subTest(source=source):
-                self.assertEqual(formatter.format_source(source, self.loaded), expected)
+                self.assertEqual(format_source(source, self.loaded), expected)
 
     def test_a_list_ends_with_a_comma_where_its_bracket_starts_a_line(self):
         for source, expected in (
@@ -111,8 +112,8 @@ class FormatterTests(unittest.TestCase):
                 ("Box<Box<i64,>,> made(Box<Box<i64>,> box) { return box; }",
                  "Box<Box<i64>> made(Box<Box<i64>> box) {\n\treturn box;\n}")):
             with self.subTest(source=source):
-                self.assertEqual(formatter.format_source(source, self.loaded), expected + "\n")
-                self.assertEqual(formatter.format_source(expected, self.loaded), expected + "\n")
+                self.assertEqual(format_source(source, self.loaded), expected + "\n")
+                self.assertEqual(format_source(expected, self.loaded), expected + "\n")
                 self.assertEqual(ast_of(source, self.loaded), ast_of(expected, self.loaded))
 
     def test_a_bracket_before_the_end_of_an_optional_part_adds_no_space(self):
@@ -120,12 +121,12 @@ class FormatterTests(unittest.TestCase):
         for start in ("@gpu(compute)", "@gpu(compute, workgroup = [8, 8, 1])"):
             source = f"{start} public void clear(ReadWriteBuffer<f32> values) {{}}\n"
             with self.subTest(start=start):
-                self.assertEqual(formatter.format_source(source, self.loaded), source)
-                self.assertEqual(formatter.format_source(source.replace(") public", " ) public"), self.loaded), source)
+                self.assertEqual(format_source(source, self.loaded), source)
+                self.assertEqual(format_source(source.replace(") public", " ) public"), self.loaded), source)
 
     def test_invalid_syntax_raises_format_error(self):
-        with self.assertRaises(formatter.FormatError):
-            formatter.format_source("public i64 broken( {", self.loaded)
+        with self.assertRaises(Refused):
+            format_source("public i64 broken( {", self.loaded)
 
     def test_formats_non_btrc_mini_language(self):
         with tempfile.TemporaryDirectory(prefix="btrc-mini-fmt-") as d:
@@ -158,11 +159,11 @@ class FormatterTests(unittest.TestCase):
     def test_edge_cases_eof_comments_nested_generics_classes_try_catch_and_leading_blank(self):
         # 1. Trailing EOF comment without final newline is preserved.
         eof_src = "public i64 f() { return 1; }\n// trailing eof comment"
-        eof_fmt = formatter.format_source(eof_src, self.loaded)
+        eof_fmt = format_source(eof_src, self.loaded)
         self.assertIn("// trailing eof comment\n", eof_fmt)
-        self.assertEqual(formatter.format_source(eof_fmt, self.loaded), eof_fmt)
+        self.assertEqual(format_source(eof_fmt, self.loaded), eof_fmt)
         # 2. Leading blank line before leading comment produces no spurious blank line.
-        lead_fmt = formatter.format_source("\n// lead\npublic i64 f() { return 1; }\n", self.loaded)
+        lead_fmt = format_source("\n// lead\npublic i64 f() { return 1; }\n", self.loaded)
         self.assertTrue(lead_fmt.startswith("// lead\npublic i64 f()"), repr(lead_fmt))
         # 3. Split `>>` in nested generics preserves space after closing `>>` and `)>`.
         gen_src = (
@@ -179,9 +180,9 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("(Vector<Vector<i64>> ys) => 1;", gen_fmt)
         # 4. Non-generic class keeps space before `{`.
         cls_src = "public class C {\n\tpublic i64 x;\n}\n"
-        cls_fmt = formatter.format_source(cls_src, self.loaded)
+        cls_fmt = format_source(cls_src, self.loaded)
         self.assertIn("public class C {", cls_fmt)
-        self.assertEqual(formatter.format_source(cls_fmt, self.loaded), cls_fmt)
+        self.assertEqual(format_source(cls_fmt, self.loaded), cls_fmt)
         # 5. `try / catch / finally` does not double-indent `catch`.
         try_src = (
             "public i64 safe() {\n"
@@ -209,16 +210,16 @@ class FormatterTests(unittest.TestCase):
         self.assertIn("\tpublic Sub(i64 v) {\n\t\ti64 k = v + 1;\n\t\tself.x = k;\n\t}", m_fmt)
         # Real Core corpus formatting checks (constructors, @blocking, implements, enums).
         core = ROOT / "stdlib" / "Core"
-        self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Concurrency" / "Parallel.btrc").read_text(), self.loaded))
-        self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
+        self.assertIn("@blocking(spawn, threadWait)", format_source((core / "Concurrency" / "Parallel.btrc").read_text(), self.loaded))
+        self.assertIn("implements IIterable<T> {", format_source((core / "Vector.btrc").read_text(), self.loaded))
         self.assertIn("\t@send static Storage<T> withRoom(i64 capacity) {\n\t\tif (capacity < 0) {",
-                      formatter.format_source((core / "Memory" / "Storage.btrc").read_text(), self.loaded))
+                      format_source((core / "Memory" / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
-                      formatter.format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
-        mapping = formatter.format_source((core / "Map.btrc").read_text(), self.loaded)
+                      format_source((core / "Concurrency" / "Atomic.btrc").read_text(), self.loaded))
+        mapping = format_source((core / "Map.btrc").read_text(), self.loaded)
         self.assertIn("operator []", mapping)
         self.assertIn("operator []=", mapping)
-        self.assertIn("operator ==", formatter.format_source((core / "String.btrc").read_text(), self.loaded))
+        self.assertIn("operator ==", format_source((core / "String.btrc").read_text(), self.loaded))
         # Prefix-symbol separation prevents `- --x` merging into `---x` in a mini-language.
         with tempfile.TemporaryDirectory(prefix="btrc-sym-fmt-") as d:
             mini = Path(d)
@@ -252,17 +253,17 @@ class FormatterTests(unittest.TestCase):
 
     def test_code_in_a_string_is_formatted_like_other_code(self):
         source = 'void show() {\n\tshow(f"a  {b+c }  {f"{ d }  "}");\n}\n'
-        self.assertEqual(formatter.format_source(source, self.loaded),
+        self.assertEqual(format_source(source, self.loaded),
                          'void show() {\n\tshow(f"a  {b + c}  {f"{d}  "}");\n}\n')
 
     def test_long_and_deep_code(self):
         """A long sum isn't deep. Code that is too deep for the stack of a thread is an error."""
         long = "void show() {\n\tx = " + " + ".join(["a.b(c)"] * 20000) + ";\n}\n"
-        self.assertEqual(formatter.format_source(long, self.loaded), long)
+        self.assertEqual(format_source(long, self.loaded), long)
         deep = "void show() {\n\tx = " + "(" * 150 + "1" + ")" * 150 + ";\n}\n"
-        self.assertEqual(formatter.format_source(deep, self.loaded), deep)
-        with self.assertRaisesRegex(formatter.FormatError, r"^2:\d+: code can't be nested more than 200 levels deep$"):
-            formatter.format_source(deep.replace("1", "(" * 100000), self.loaded)
+        self.assertEqual(format_source(deep, self.loaded), deep)
+        with self.assertRaisesRegex(Refused, r"^2:\d+: code can't be nested more than 200 levels deep$"):
+            format_source(deep.replace("1", "(" * 100000), self.loaded)
 
     def test_files_and_folders(self):
         """All that can be formatted is, and each problem is named, in the order of the files."""

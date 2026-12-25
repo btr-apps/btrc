@@ -9,11 +9,9 @@ from .loader import ACCESS, Language
 from .reader import Feature
 from .symbol_table import CheckError, Local, UserType, Word
 
-LAYOUT_SLOTS = frozenset({"align", "stride", "fieldIndex", "fieldOffset", "fieldSize",
-                          "fieldAlign", "paddedIndex", "tailPad", "tailPadDecl", "initStart", "args"})
+FIELD_KEYS = {"fieldIndex": "index", "fieldOffset": "offset", "fieldSize": "size", "fieldAlign": "field_align"}
+LAYOUT_SLOTS = frozenset({"align", "stride", "initStart", "args", *FIELD_KEYS})
 Static = namedtuple("Static", "owner name type constant made")  # `made` is one that is made at its first use
-FIELD_KEYS = {"fieldIndex": "index", "fieldOffset": "offset", "fieldSize": "size",
-              "fieldAlign": "field_align", "paddedIndex": "padded_index"}
 
 
 def member_call_parts(node: Core) -> tuple[int | None, int | None]:
@@ -130,23 +128,21 @@ def type_layout(types, name: str, packed: bool = False, inside: tuple[str, ...] 
 
 
 def aggregate_layout(types, fields: list, align: int = 0, packed: bool = False, inside: tuple[str, ...] = ()) -> dict:
-    """The place of each field of a value, given as its name and its type, and what is empty between them."""
-    cur, p_idx, max_align = 0, 0, 1
+    """The place of each field of a value, given as its name and its type."""
+    cur, max_align = 0, 1
     by_name: dict[str, dict] = {}
     for idx, (fname, ftype) in enumerate(fields):
         fsize, falign = type_layout(types, ftype, packed, inside)
         off = -(-cur // falign) * falign
-        p_idx += int(off > cur)
         by_name[fname] = {"name": fname, "type": ftype, "index": idx, "offset": off, "size": fsize,
-                          "align": falign, "pad_before": off - cur, "padded_index": p_idx, "field_align": falign}
-        p_idx += 1
+                          "field_align": falign}
         max_align = max(max_align, falign)
         cur = off + fsize
     total_align = max_align if packed else max(align, max_align)
     total_size = max(1, -(-cur // total_align)) * total_align
     if by_name:
         next(iter(by_name.values()))["field_align"] = total_align
-    return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": total_size - cur}
+    return {"size": total_size, "align": total_align, "by_name": by_name}
 
 
 def derived_operator(function: dict) -> bool:
@@ -374,18 +370,6 @@ def emit_init(writer, core: Core) -> str:
     return writer.emit(core)[0]
 
 
-def _pad(writer, core: Core, n: int, key: str = "padType") -> str:
-    e = writer.target.emit(core, writer.types).named
-    return e[key].fill(lambda s: str(n) if s.name == "n" else writer.helper(s.named)) if n > 0 and key in e else ""
-
-
-def _decl_field(writer, core: Core) -> dict | None:
-    fw = (next((v for p, v in zip(core.feature.parameters, core.values)
-                if p.has("declares") and p.takes == "Field"), None)
-          if writer.struct_info is not None and "Field" in core.feature.declares else None)
-    return writer.struct_info["by_name"].get(fw.text) if isinstance(fw, Word) else None
-
-
 def slot_value(writer, core: Core, slot) -> str | None:
     """Computes layout-driven template slots (`align`, `stride`, `fieldOffset`, `initStart`, etc.)."""
     if (name := slot.name) not in LAYOUT_SLOTS:
@@ -394,14 +378,14 @@ def slot_value(writer, core: Core, slot) -> str | None:
         e = writer.target.emit(core, writer.types).named
         return "" if writer.own.get("memberwise") or "initStart" not in e else e["initStart"].fill(
             lambda s: writer.slot(core, s)[0])
-    if name in ("align", "stride", "tailPad", "tailPadDecl"):
-        if (info := writer.struct_info) is None:
-            return ""
-        return (_pad(writer, core, info["tail_pad"], "padType" if name == "tailPad" else "padDeclType")
-                if name in ("tailPad", "tailPadDecl") else str(info["align" if name == "align" else "size"]))
-    if (fm := _decl_field(writer, core)) is not None:
-        return str(fm[FIELD_KEYS[name]])
-    if name in ("fieldIndex", "paddedIndex"):
+    if name in ("align", "stride"):
+        return "" if (info := writer.struct_info) is None else str(info["align" if name == "align" else "size"])
+    if writer.struct_info is not None and "Field" in core.feature.declares:
+        declared = next((v for p, v in zip(core.feature.parameters, core.values)
+                         if p.has("declares") and p.takes == "Field"), None)
+        if isinstance(declared, Word) and declared.text in writer.struct_info["by_name"]:
+            return str(writer.struct_info["by_name"][declared.text][FIELD_KEYS[name]])
+    if name == "fieldIndex":
         fp = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "Field" and p.has("memberOf")), None)
         ri = (core.feature.by_name.get(str(core.feature.parameters[fp].annotation("memberOf").values[0]))
               if fp is not None and isinstance(core.values[fp], Word) else None)
@@ -410,13 +394,3 @@ def slot_value(writer, core: Core, slot) -> str | None:
               if isinstance(rt, UserType) and not rt.heap else None)
         return str(fm[FIELD_KEYS[name]]) if fm is not None else ""
     return None
-
-
-def padded_field_text(writer, core: Core, text: str, name: str = "paddedField") -> str:
-    """Prepends a `padType` (or returns `padDeclType`) when a struct field has `pad_before > 0`."""
-    if (fm := _decl_field(writer, core)) is None:
-        return text
-    if name == "padDecl":
-        return _pad(writer, core, fm["pad_before"], "padDeclType")
-    pad = _pad(writer, core, fm["pad_before"], "padType")
-    return f"{pad} {text}" if pad else text

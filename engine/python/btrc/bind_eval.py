@@ -286,16 +286,7 @@ def eval_int_typed(expr: str | list[str], known: dict[str, int | tuple[int, int]
     return None
 
 
-def eval_int(expr: str, known: dict[str, int | tuple[int, int]],
-             cast_types: frozenset[str] = frozenset(),
-             cast_ranges: dict[str, tuple[int, int]] | None = None,
-             drop_quals: frozenset[str] = frozenset()) -> int | None:
-    """Evaluates C integer constant expressions and returns the integer value or None."""
-    res = eval_int_typed(expr, known, cast_types, cast_ranges, drop_quals)
-    return None if res is None else res[0]
-
-
 def parse_const_int(val_str: str) -> int | None:
     """Parses a pre-evaluated decimal integer string or evaluates a foreign integer literal expression."""
     s = val_str.strip()
-    return int(s) if DEC_INT.match(s) else eval_int(s, {})
+    return int(s) if DEC_INT.match(s) else (eval_int_typed(s, {}) or (None, 0))[0]

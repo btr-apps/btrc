@@ -181,9 +181,7 @@ class Writer(Control):
                     return (emit.named[clean_key] if before or after else template).fill(
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
-                if name == "init" and not text:  # the node's own text is data
-                    return self.emit(core)[0]
-                return layout.padded_field_text(self, core, text, name) if name in ("paddedField", "padDecl") else text
+                return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
         if name == "init":
             return layout.emit_init(self, core)
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
