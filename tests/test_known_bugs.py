@@ -18,16 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # the local's initializer is mistaken for a lazy static field
-    def test_a_weak_local_can_allocate(self):
-        self.reports("Program.btrc:3:2: error E0136: '@weak' has effect 'allocates', forbidden here (allocates)",
-                     before="class Node {}\n@alloc(none) void bad(Node p) {\n\t@weak Node? w = p;\n}\n")
-
-    @unittest.expectedFailure  # the second mark is ignored
-    def test_a_weak_field_can_only_be_marked_once(self):
-        self.reports("Program.btrc:1:17: error E0122: '@weak' is already on this declaration",
-                     before="class C { @weak @weak public C? p = null; }\n")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

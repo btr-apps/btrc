@@ -282,8 +282,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     code[item] = target(checker.table.module, label, own["n"], own.get("types", ()))
                     call(item, code[item])
                 return
-            if (feat.effects and "Variable" in feat.declares and item is not node
-                    and any(p.takes == "value" for p in params)):  # a value that is made at its first use
+            # A static field is made at its first use. A local is made where it is declared.
+            if (feat.effects and feat.kind in checker.language.structural and "Variable" in feat.declares
+                    and item is not node and any(p.takes == "value" for p in params)):
                 label, made = f"{own['name']}.{marked(item, 'declares').text}", summary(item, [], True)
                 itself = f"{WRITE}{checker.table.module}.{label}"  # what its value can't reach
                 nodes.append([label, 0, {**made, "direct": [*made["direct"], [itself, 0]]}])
