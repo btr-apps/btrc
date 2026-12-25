@@ -258,7 +258,7 @@ public class Grammar {
 		self.topKind = reader.language["top"].integer;
 		self.valueKind = reader.language["value"].integer;
 		self.argumentKind = reader.language["argument"].integer;
-		self.functionKind = reader.language["function"].integer;
+		self.functionKind = reader.language["called"].integer;
 		self.made = Words(reader.list, reader.textsOf("symbols"), reader.textsOf("keywords"));
 	}
 
