@@ -1,0 +1,226 @@
+//! Flow: the blocks of a function, and the branches and loops that make them.
+
+import ShaderWriter.Form;
+import ShaderWriter.Literals;
+import ShaderWriter.Settings;
+
+/// An instruction: the symbol of what it makes, its number or its pattern, and symbols and numbers.
+class Instruction {
+	const string symbol;
+	const string code;
+	const Vector<string> operands;
+
+	Instruction(string code, Vector<string> operands, string symbol = "") {
+		self.symbol = symbol;
+		self.code = code;
+		self.operands = operands;
+	}
+}
+
+class Block {
+	const string label;
+	const Vector<Instruction> code;
+
+	Block(string label, Vector<Instruction> code = []) {
+		self.label = label;
+		self.code = code;
+	}
+}
+
+/// Where a loop goes on, and where it ends.
+struct Loop {
+	const string after;
+	const string next;
+}
+
+/// Writes a function's statements into blocks. The settings have how a target jumps, and what it wants to be told before a
+/// branch or a loop. What a statement or a value is, the class that extends this says.
+abstract class Flow {
+	const Settings settings = Settings();
+	Vector<Block> blocks = [];
+	Vector<Loop> loops = [];
+	/// Whether the block has its last instruction, so that no more go into it.
+	bool isEnded = false;
+	private i64 symbols = 0;
+
+	Flow() {}
+
+	abstract void statement(Form form);
+
+	/// The symbol or number of a value that a template takes.
+	abstract string operand(Form form);
+
+	/// Marks where a block begins, for `endNames` to take back the names that it sets.
+	abstract i64 beginNames();
+	abstract void endNames(i64 mark);
+
+	string fresh(string prefix = "%_r") {
+		self.symbols += 1;
+		return f"{prefix}{self.symbols}";
+	}
+
+	void emit(string code, Vector<string> operands, string symbol = "") {
+		if (self.isEnded) {
+			return;
+		}
+		self.blocks[self.blocks.length - 1].code.push(Instruction(code, operands, symbol));
+		for each in self.settings.all("term") {
+			self.isEnded = self.isEnded || each == code;
+		}
+	}
+
+	void emitTemplate(string name, Vector<(string, string)> given = [], Vector<string> more = []) {
+		for each in self.filled(name, given, more) {
+			self.emit(each.code, each.operands);
+		}
+	}
+
+	/// The instructions of a template with what is given for its names. A word with a `*` stands for all of `more`.
+	Vector<Instruction> filled(string name, Vector<(string, string)> given = [], Vector<string> more = []) {
+		Vector<Instruction> made = [];
+		for form in self.settings.template(name) {
+			Vector<string> operands = [];
+			for (i64 i = 2; i < form.items.length; i += 1) {
+				string word = form.word(i);
+				if (word.startsWith("*")) {
+					operands.extend(more);
+				} else if (Flow.given(given, word) != null) {
+					operands.push(Flow.given(given, word) || "");
+				} else {
+					addOperands(operands, word);
+				}
+			}
+			made.push(Instruction(Flow.given(given, form.word(1)) || form.word(1), operands));
+		}
+		return made;
+	}
+
+	private static string? given(Vector<(string, string)> given, string word) {
+		for name, value in given {
+			if (name == word) {
+				return value;
+			}
+		}
+		return null;
+	}
+
+	void start(string label) {
+		self.blocks.push(Block(label));
+		self.isEnded = false;
+	}
+
+	void run(Vector<Form> statements) {
+		for each in statements {
+			self.statement(each);
+		}
+	}
+
+	/// Writes a statement that decides what runs next, and says whether it was one.
+	bool control(Form form) {
+		string head = form.head;
+		if (head == "sel") {
+			self.select(form);
+		} else if (head == "rep") {
+			self.loop(form);
+		} else if (head == "rep_post") {
+			self.loopWithTestLast(form);
+		} else if (head == "exit_loop" || head == "next_loop") {
+			Loop? loop = self.loops.last();
+			if (loop != null) {
+				self.jump(head == "exit_loop" ? loop.after : loop.next);
+			}
+		} else {
+			return false;
+		}
+		return true;
+	}
+
+	void jump(string label) {
+		self.emitTemplate("br", [("$dst", label)]);
+	}
+
+	/// `(sel condition (then ...) (else ...))`
+	private void select(Form form) {
+		if (self.isEnded) {
+			return;
+		}
+		string condition = self.operand(form.item(1));
+		Vector<Form> otherwise = form.items.length > 3 ? form.items[3].items : [];
+		string then = self.fresh("%_t");
+		string after = self.fresh("%_m");
+		string other = otherwise.isEmpty ? after : self.fresh("%_f");
+		string test = self.settings.hasTemplate("sel_head") ? "sel_head" : "cbr";
+		self.emitTemplate(test, [("$cond", condition), ("$t", then), ("$f", other), ("$mrg", after)]);
+		bool ends = self.block(then, form.item(2).items, after);
+		ends = !otherwise.isEmpty && self.block(other, otherwise, after) && ends;
+		self.start(after);
+		if (ends) {
+			self.emitTemplate("unreach");
+		}
+	}
+
+	/// `(rep (before the test ...) condition (step ...) (body ...))`
+	private void loop(Form form) {
+		if (self.isEnded) {
+			return;
+		}
+		string top = self.fresh("%_h");
+		string test = self.fresh("%_c");
+		string body = self.fresh("%_b");
+		string step = self.fresh("%_s");
+		string after = self.fresh("%_e");
+		self.jump(top);
+		self.start(top);
+		if (self.settings.hasTemplate("loop_head")) {
+			self.emitTemplate("loop_head", [("$mrg", after), ("$cnt", step), ("$chk", test)]);
+			self.start(test);
+		}
+		self.run(form.item(1).items);
+		self.emitTemplate("cbr", [("$cond", self.operand(form.item(2))), ("$t", body), ("$f", after)]);
+		self.loops.push(Loop(after, step));
+		self.block(body, form.item(4).items, step);
+		self.loops.pop();
+		self.block(step, form.item(3).items, top);
+		self.start(after);
+	}
+
+	/// `(rep_post (body ...) (before the test ...) condition)`
+	private void loopWithTestLast(Form form) {
+		if (self.isEnded) {
+			return;
+		}
+		string top = self.fresh("%_h");
+		self.fresh("%_c");
+		string body = self.fresh("%_b");
+		string step = self.fresh("%_s");
+		string after = self.fresh("%_e");
+		self.jump(top);
+		self.start(top);
+		if (self.settings.hasTemplate("loop_post")) {
+			self.emitTemplate("loop_post", [("$mrg", after), ("$cnt", step), ("$bdy", body)]);
+			self.start(body);
+		}
+		self.loops.push(Loop(after, step));
+		self.finish(form.item(1).items, step);
+		self.loops.pop();
+		self.start(step);
+		self.run(form.item(2).items);
+		self.emitTemplate("cbr", [("$cond", self.operand(form.item(3))), ("$t", top), ("$f", after)]);
+		self.start(after);
+	}
+
+	/// Writes a block of statements that goes on at `next`, and says whether it ended before.
+	private bool block(string label, Vector<Form> statements, string next) {
+		self.start(label);
+		return self.finish(statements, next);
+	}
+
+	private bool finish(Vector<Form> statements, string next) {
+		i64 mark = self.beginNames();
+		self.run(statements);
+		self.endNames(mark);
+		bool ended = self.isEnded;
+		self.jump(next);
+		return ended;
+	}
+}
