@@ -8,7 +8,6 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 
@@ -98,8 +97,6 @@ public class Commands implements IUndoLog {
 	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
 	public Function<void(Command, Function<void()>)>? askFirst = null;
 	private const CommandHistory history;
-	/// Leads the arguments of a command back here.
-	private const WeakRef<Commands> link = WeakRef<Commands>();
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
 	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
@@ -121,7 +118,6 @@ public class Commands implements IUndoLog {
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
 		self.history = CommandHistory(undoLimit);
 		self.journal = CommandJournal(journalLimit);
-		self.link.set(self);
 	}
 
 	/// Adds a command and the function that does it. A command of the same name is replaced. The function reaches these commands
@@ -202,9 +198,8 @@ public class Commands implements IUndoLog {
 		Map<string, JSONValue>? arguments = isOn != null ? {"value": JSONValue.Bool(!isOn)} : null;
 		Function<void(Command, Function<void()>)>? askFirst = self.askFirst;
 		if (askFirst != null && found.command.needsConfirmation) {
-			WeakRef<Commands> link = self.link;
 			askFirst(found.command, () => {
-				Commands? commands = link.value;
+				Commands? commands = @weak(self);
 				if (commands != null) {
 					commands.execute(name, arguments, confirmed = true);
 				}
@@ -228,7 +223,7 @@ public class Commands implements IUndoLog {
 	public JSONValue execute(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
 		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
-		CommandArguments values = CommandArguments.check(command, arguments, self.link);
+		CommandArguments values = CommandArguments.check(command, arguments, self);
 		if (!found.canRun()) {
 			throw StateError(f"'{name}' can't run now");
 		}

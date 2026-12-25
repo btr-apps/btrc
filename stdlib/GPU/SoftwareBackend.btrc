@@ -144,12 +144,12 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	i64 completedTicket = 0;
 	FinishTimes finishTimes;
 
-	public SoftwareGpuBackend(GpuBackendKind backendKind = GpuBackendKind.Software) {
+	public SoftwareGpuBackend(GpuAdapterInfo adapterInfo = GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, isSoftware = true, unifiedMemory = true)) {
 		Map<Handle<GpuBuffer>, SoftwareBufferData> bufs = Map<Handle<GpuBuffer>, SoftwareBufferData>();
 		Map<Handle<GpuTexture>, SoftwareTextureData> texs = Map<Handle<GpuTexture>, SoftwareTextureData>();
 		Map<Handle<GpuSampler>, SamplerDesc> samps = Map<Handle<GpuSampler>, SamplerDesc>();
 		SoftwareResourceTable res = SoftwareResourceTable(bufs, texs, samps);
-		self.kind = backendKind;
+		self.adapterInfo = adapterInfo;
 		self.limits = GpuLimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE);
 		self.resources = GpuResourceTable();
 		self.buffers = bufs;
@@ -167,7 +167,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.finishTimes = FinishTimes();
 	}
 
-	@realtime public GpuBackendKind kind { get; private set; }
+	public GpuAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GpuLimits limits { get; private set; }
 	@realtime public GpuResourceTable resources { get; private set; }
@@ -322,12 +322,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.resources.removeRenderPipeline(pipelineId);
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		self.requireOpen("create compute pipeline");
-		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null, null);
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen("create compute pipeline");
 		return self.addCompute(shader.reflection, shader.cpu, specializationConstants);
 	}
@@ -339,7 +334,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
-		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(shader.specConstants, specializationConstants);
+		Vector<ShaderSpecConstant> merged = mergeSpecConstants(shader.specConstants, specializationConstants);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.computePipelines[id] = SoftwareComputePipelineData(shader, kernel, cpu, merged);
 		return id;
@@ -436,9 +431,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						}
 						pass = null;
 						self.beginPass();
-					case GpuCommand.BeginComputePass:
-						self.beginPass();
-					case GpuCommand.EndComputePass:
+					case GpuCommand.BeginComputePass, GpuCommand.EndComputePass:
 						self.beginPass();
 					case GpuCommand.SetRenderPipeline(id):
 						self.rasterizer.depthBias = null;
