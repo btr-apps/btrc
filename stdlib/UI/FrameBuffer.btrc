@@ -57,6 +57,17 @@ public class FrameBuffer {
 		self.backingScale = backingScale;
 	}
 
+	/// The pixels of the frame, in `RGBA8` and without gaps, in memory that nothing else has. So another thread can take them.
+	@exclusive public MemoryRange<u8> pixels() {
+		i64 row = self.width * 4;
+		i64 stride = self.surface.width * 4;
+		MemoryRange<u8> made = MemoryRange.allocate<u8>(row * self.height);
+		for (i64 y = 0; y < self.height; y += 1) {
+			made.copyRange(y * row, self.surface.bytes, y * stride, row);
+		}
+		return made;
+	}
+
 	/// The frame as an image of its own, which stays as it is when the next one is captured.
 	public Image copy() {
 		return self.surface.crop(0, 0, self.width, self.height).forDisplay(self.backingScale);
