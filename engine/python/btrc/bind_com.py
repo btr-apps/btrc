@@ -10,6 +10,7 @@ from .bind_c_decl import parse_variadic_types
 from .bind_const import c_number
 from .bind_eval import parse_const_int
 from .bind_report import check_bind
+from .bind_resources import RECORD_KINDS
 from .bind_valrec import type_map_for
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
@@ -17,11 +18,16 @@ CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "values", "nu
 
 
 def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
-    """The C type that `ref` names once all its typedefs are followed."""
-    return br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
+    """The C type that `ref` names once all its typedefs are followed: a structure or a union by its tag, if any."""
+    ref = br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
+    known = None if ref.c_tag else cls.unit.types.get(ref.base)
+    if known is None or not known.c_tag or known.kind not in RECORD_KINDS:
+        return ref
+    word = cls.conv.first_token("struct_kw" if known.kind == "aggregate" else "union_kw")
+    return replace(ref, raw=ref.raw.replace(ref.base, known.c_tag), base=known.c_tag, c_tag=word)
 
 
-def _c_name(cls, ref: RawTypeRef) -> str:
+def c_name(cls, ref: RawTypeRef) -> str:
     """The name of a C type, one name for two spellings of a type and for all objects of Objective-C."""
     if ref.pointers == 1 and ref.base in cls.unit.classes:
         return cls.conv.first_token("objc_id")
@@ -117,7 +123,7 @@ def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     named = br.function_of(RawTypeRef("", cb.get("sig-type", "")), cls.unit)
     own = [named.result, *(p.type for p in named.params)] if named else [p.type for p in parse_variadic_types(
         [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)]
-    names = [[_c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
+    names = [[c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
     (gives, *takes), (result, *params) = names
     check_bind(gives != result, f"{what} gives {gives}, not {result}")
     check_bind(takes != params, f"{what} takes ({', '.join(takes)}), not ({', '.join(params)})")
@@ -168,9 +174,14 @@ def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: di
     cb, call = next((c for c in cls.callbacks if c["name"] == cbn), None), call or {}
     check_bind(cb is None or not call and cb.get("mode", "c") == "c", f"'{pname}' of '{sym_key}' takes a callback "
                f"that the binding declares with mode = \"objcBlock\", not '{cbn}'")
+    c_type = p.type.raw
     if (fn := br.function_of(p.type, cls.unit)) is not None:
         _check_types(cls, f"'{pname}' of '{sym_key}'", fn, cb)
-    c_type = " ".join((call.get("fn-c-type") or p.type.raw).split())
+        if p.type.fn_ptr is not None:  # no typedef names it
+            gives, *takes = (br.format_declared(each, cls.conv.first_token("const_tok"))
+                             for each in (fn.result, *(each.type for each in fn.params)))
+            c_type = f"{gives} (*)({', '.join(takes) or cls._mp('rawVoid')})"
+    c_type = " ".join(call.get("fn-c-type", c_type).split())
     raw, abi, arg = cls._mp("rawPtr"), cls.surf.part("cb", "cVoidPtr"), ""
     if "." in call.get("fn", ""):
         abi, (arg, c_type) = cls._c_abi(ref), _record_with(cls, cb, call, ref)
