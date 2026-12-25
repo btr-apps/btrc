@@ -87,12 +87,6 @@ class ReleaseOnce(Interop):
             "void main() {\n\tBoxHandle? box = box_open(7);\n\tif (box != null) {\n\t\tbox_close(box);\n"
             '\t\tConsole.print("closed by hand");\n\t}\n\tBoxHandle? kept = box_open(8);\n}\n')
 
-    def test_end_of_an_owned_record_is_not_bound(self):
-        self.refuses(
-            "cannot consume handle 'State'",
-            'symbols = ["state_end"]\n[[native.bindings.records]]\nname = "State"\nc-type = "state_t"\n'
-            'destroy = "state_end"\n',
-            "typedef struct { int value; } state_t;\nstatic inline void state_end(state_t *state) { state->value = 0; }\n")
 
 
 TICK = '[[native.bindings.callbacks]]\nname = "Tick"\nsig-type = "tick_fn"\nclosed-value = -7\n'
@@ -155,13 +149,9 @@ COLLECT = (  # four threads call one callback until the program ends them
     "    for (int i = 0; i < 4; i++) pthread_join(callers[i], NULL);\n}\n")
 
 
-class ArraysOfRecords(Interop):
-    """`struct time times[2]` takes as many records as C declares, as a range of values."""
+class ArraysOfStructs(Interop):
+    """`struct time times[2]` takes as many structs as C declares, as a range of values."""
 
-    MANIFEST = (
-        'symbols = ["span", "swap"]\n[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\n'
-        'by-value = true\nfields = [{ name = "nanoseconds", btrc = "ns", type = "i64", c-type = "int64_t" }, '
-        '{ name = "seconds", type = "i32", c-type = "int32_t" }]\n')
     HEADER = (
         "#include <stdint.h>\nstruct time { int32_t seconds, unused; int64_t nanoseconds; };\n"
         "static inline int64_t span(const struct time times[2]) {\n"
@@ -169,14 +159,14 @@ class ArraysOfRecords(Interop):
         "static inline void swap(struct time [2]);\nstatic inline void swap(struct time times[2]) {\n"
         "    struct time first = times[0];\n    times[0] = times[1];\n    times[1] = first;\n}\n")
 
-    def test_a_range_of_records(self):
+    def test_a_range_of_structs(self):
         self.prints(
-            ["2000000005", "-2000000005 3 7", "wrong length"], self.MANIFEST, self.HEADER,
-            "void main() {\n\tMemoryRange<Time> times = MemoryRange.allocate<Time>(2);\n"
-            "\ttimes[0] = Time(2, 1);\n\ttimes[1] = Time(7, 3);\n"
+            ["2000000005", "-2000000005 3 7", "wrong length"], 'symbols = ["span", "swap"]\n', self.HEADER,
+            "void main() {\n\tMemoryRange<time> times = MemoryRange.allocate<time>(2);\n"
+            "\ttimes[0] = time(1, 0, 2);\n\ttimes[1] = time(3, 0, 7);\n"
             "\tConsole.print(span(times));\n\tswap(times);\n"
-            '\tConsole.print(f"{span(times)} {times[0].seconds} {times[0].ns}");\n'
-            "\ttry {\n\t\ti64 none = span(MemoryRange.allocate<Time>(1));\n\t} catch (PlatformError error) {\n"
+            '\tConsole.print(f"{span(times)} {times[0].seconds} {times[0].nanoseconds}");\n'
+            "\ttry {\n\t\ti64 none = span(MemoryRange.allocate<time>(1));\n\t} catch (PlatformError error) {\n"
             '\t\tConsole.print("wrong length");\n\t}\n}\n')
 
 
@@ -378,15 +368,12 @@ LISTENED = (
     "        if (each && each->removed) each->removed(hooks[i].data, id + 1);\n    }\n}\n")
 
 
-class CallbacksInRecords(Interop):
-    """A C function that takes a record of functions, and one context for them."""
+class CallbacksInStructs(Interop):
+    """A C function that takes a struct of functions, and one context for them."""
 
     BOTH = (
-        'symbols = ["object_send"]\n[[native.bindings.records]]\nname = "Names"\nc-type = "struct names"\n'
-        "view = true\nalloc = false\n"
-        '[[native.bindings.callbacks]]\nname = "Added"\nthread = "caller"\nc-result = "void"\nparams = [\n'
-        '    { name = "data", c-type = "void *", role = "context" }, { name = "id", c-type = "unsigned int" },\n'
-        '    { name = "names", c-type = "const struct names *", role = "view", view = "NamesView" }]\n'
+        'symbols = ["object_send"]\n'
+        '[[native.bindings.callbacks]]\nname = "Added"\nthread = "caller"\nsig-type = "object_events.added"\n'
         '[[native.bindings.callbacks.calls]]\nname = "listenForAdded"\nsymbol = "object_listen"\n'
         'fn = "events.added"\nfn-c-type = "struct object_events"\nctx = "data"\n'
         'values = { version = "OBJECT_VERSION", size = 8, removed = "null", count = "null" }\n'
@@ -398,8 +385,8 @@ class CallbacksInRecords(Interop):
     def test_each_listener_gets_its_own_callback(self):
         program = (
             "class Seen {\n\tpublic i64 added = 0;\n\tpublic i64 removed = 0;\n}\n\n"
-            "void listenOnce(Seen seen) {\n\tAdded added = Added((u32 id, NamesView names) => {\n"
-            "\t\tseen.added += names.isNull() ? -1 : i64(id);\n\t});\n\ttry {\n"
+            "void listenOnce(Seen seen) {\n\tAdded added = Added((u32 id, namesView? names) => {\n"
+            "\t\tseen.added += names == null ? -1 : i64(id);\n\t});\n\ttry {\n"
             "\t\tConsole.print(listenForAdded(added, 0));\n"
             "\t\tRemoved removed = Removed((u32 id) => {\n\t\t\tseen.removed += i64(id);\n\t\t});\n"
             "\t\ttry {\n\t\t\tobject_watch(removed, 1);\n\t\t\tobject_send(1);\n"
@@ -426,7 +413,7 @@ class CallbacksInRecords(Interop):
                 ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
                 ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
                 ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
-                (', c-type = "unsigned int"', "", "takes (void *, unsigned, const struct names *), not (void *, "),
+                (', c-type = "uint32_t"', "", "takes (void *, unsigned), not (void *, "),
                 ('"struct object_events"', '"struct object_event"', "in no record 'struct object_event'"),
                 ("object_watch", "object_change", "C can write to 'events' of 'object_change'"),
                 ('ctx = "data"\nfn = "events.removed"', 'fn = "events.removed"', "names no 'fn' or 'ctx'")):
@@ -450,8 +437,8 @@ class CallbacksInRecords(Interop):
             with self.subTest(new=new):
                 self.refuses(message, manifest.replace(old, new), LISTENED)
 
-    def test_a_function_deeper_in_the_record_is_named_too(self):
-        """C may call each function that it finds in the record, so the manifest says of every one that it's null."""
+    def test_a_function_deeper_in_the_struct_is_named_too(self):
+        """C may call each function that it finds in the struct, so the manifest says of every one that it's null."""
         for field, named in (("struct inner inside", "inside.moved"), ("union { int n; void (*moved)(int); }", "moved"),
                              ("union { void (*a)(int); void (*b)(void); } one", "one.a = \"null\", one.b"),
                              ("void (*(*moved)(void))(int)", "moved"), ("_Atomic(void (*)(int)) moved", "moved")):
@@ -504,6 +491,7 @@ SAMPLES = (
     "static inline int32_t row_length(int32_t row) { return row == 7 ? -5 : 4 - row; }\n"
     "static inline void chunk_fill(Chunk *chunk, int64_t length) {\n    chunk->data = samples;\n"
     "    chunk->length = length;\n    chunk->levels = levels;\n    chunk->level_count = 2;\n}\n"
+    "static inline const Chunk *_Nonnull chunk_of(int64_t length) { static Chunk chunk; chunk_fill(&chunk, length); return &chunk; }\n"
     "typedef void (*chunk_fn)(void *context, const void *data, uint64_t size);\n"
     "static inline void samples_send(chunk_fn fn, void *context, uint64_t size) { fn(context, samples, size); }\n"
     "static inline const int32_t *numbers(uint64_t count) { static const int32_t all[4] = { 1, 2, 3, 4 };\n"
@@ -546,20 +534,15 @@ class Lengths(Interop):
             "\tConsole.print(show(row_bytes(7), 0));\n\tConsole.print(show(row_bytes(-1), 0));\n}\n")
 
     def test_length_from_a_field(self):
-        chunk = (
-            '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = [\n'
-            '    { name = "length", type = "i64", read-only = true },\n'
-            '    { name = "level_count", type = "u32", read-only = true },\n'
-            '    { name = "data", kind = "view", view = "ForeignReadView", length = "length" },\n'
-            '    { name = "levels", kind = "view", view = "ForeignReadView", length = "level_count" },\n]\n')
         self.prints(
             ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2 0", "0: 0 0 false 0"],
-            'symbols = ["chunk_fill"]\n' + chunk, SAMPLES,
-            SHOW + "void main() {\n\tChunk chunk = Chunk();\n\tchunk_fill(chunk, 8);\n"
-            "\tConsole.print(show(chunk.data(), 6));\n\tConsole.print(show(chunk.data(), 7));\n"
-            "\tForeignReadView levels = chunk.levels();\n"
+            'symbols = ["chunk_of"]\n[native.bindings.fields]\n"Chunk.data" = "bytes:length"\n'
+            '"Chunk.levels" = "count:level_count"\n', SAMPLES,
+            SHOW + "void main() {\n\tChunkView chunk = chunk_of(8);\n"
+            "\tConsole.print(show(chunk.data, 6));\n\tConsole.print(show(chunk.data, 7));\n"
+            "\tForeignReadView levels = chunk.levels;\n"
             '\tConsole.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");\n'
-            "\tchunk_fill(chunk, -8);\n\tConsole.print(show(chunk.data(), 0));\n}\n")
+            "\tConsole.print(show(chunk_of(-8).data, 0));\n}\n")
 
     def test_length_from_a_parameter_of_a_callback(self):
         self.prints(
@@ -603,19 +586,18 @@ class Lengths(Interop):
 
     def test_a_length_counts_what_the_pointer_points_to(self):
         overrides = "".join(
-            f'[native.bindings.overrides.{name}]\nrealtime = {fast}\nresult = "view:{view}"\nlength = "count"\n{more}'
-            for name, fast, view, more in (("numbers", "true", "ForeignReadView", ""), ("pools", "true", "PoolView", ""),
-                                           ("letters", "false", "ForeignReadView", 'parameters = { count = "out" }\n')))
+            f'[native.bindings.overrides.{name}]\nrealtime = {fast}\nlength = "count"\n{more}'
+            for name, fast, more in (("numbers", "true", 'result = "view:ForeignReadView"\n'), ("pools", "true", ""), (
+                "letters", "false", 'result = "view:ForeignReadView"\nparameters = { count = "out" }\n')))
         self.prints(
-            ["12: 3 0", "0: 0 0", "abcd 0", "7 0 0", "0 0 0"],
-            f'symbols = ["numbers", "letters", "pools"]\n{overrides}[[native.bindings.records]]\nname = "Pool"\n'
-            'c-type = "Pool"\nview = true\nfields = [{ name = "length", type = "i64", read-only = true }]\n', SAMPLES,
+            ["12: 3 0", "0: 0 0", "abcd 0", "3 7", "0 0"],
+            f'symbols = ["numbers", "letters", "pools"]\n{overrides}', SAMPLES.replace("inline const Pool *pools", "inline const Pool *_Nonnull pools"),
             "@realtime @noThrow i32 at(u64 count, i64 offset) {\n\treturn numbers(count).readI32At(offset);\n}\n\n"
             'void show(u64 count) {\n\tConsole.print(f"{numbers(count).length()}: {at(count, 8)} {at(count, 12)}");\n}\n\n'
             "void main() {\n\tshow(3);\n\tshow(4611686018427387905);\n\tvar (text, count) = letters();\n"
             '\tConsole.print(f"{text.readCStringAt(0, 100)} {text.readCStringAt(5, 100).length}");\n'
             "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView all = pools(given);\n"
-            '\t\tConsole.print(f"{all.atOffset(2).length()} {all.atOffset(3).length()} {all.atOffset(-1).length()}");\n'
+            '\t\tConsole.print(f"{all.length} {all.length > 2 ? all[2].length_p : 0}");\n'
             "\t}\n}\n")
 
     def test_length_from_another_method_of_an_object(self):
@@ -642,8 +624,7 @@ class Lengths(Interop):
                 ("chunk_fill", '"row_bytes", "chunk_fill"', VIEW_OF_FUNCTION),
                 ("row", '"row_length"', "[native.bindings.overrides.row_length]\n")):
             with self.subTest(name):
-                self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n'
-                             '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = []\n', SAMPLES)
+                self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n', SAMPLES)
 
 
 QUEUE = (
@@ -661,10 +642,9 @@ class ErrorNumbers(Interop):
         self.prints(
             ["7 4", "end -1", "5 22"],
             'symbols = ["queue_next", "queue_limit"]\n[native.bindings.overrides.queue_next]\nstatus = "endErrno"\n'
-            '[native.bindings.overrides.queue_limit]\nstatus = "endErrno"\n[[native.bindings.records]]\n'
-            'name = "Entry"\nc-type = "Entry"\nalloc = false\nfields = [{ name = "value", type = "i32" }]\n', QUEUE,
-            "void main() {\n\tfor (i32 turn = 0; turn < 2; turn += 1) {\n\t\tEntry? entry = queue_next(turn);\n"
-            '\t\tstring value = entry == null ? "end" : f"{entry.value()}";\n'
+            '[native.bindings.overrides.queue_limit]\nstatus = "endErrno"\n', QUEUE,
+            "void main() {\n\tfor (i32 turn = 0; turn < 2; turn += 1) {\n\t\tEntryView? entry = queue_next(turn);\n"
+            '\t\tstring value = entry == null ? "end" : f"{entry.value}";\n'
             '\t\tConsole.print(f"{value} {queue_limit(turn)}");\n\t}\n\ti32 first = 0;\n'
             "\ttry {\n\t\tqueue_next(2);\n\t} catch (PlatformError e) {\n\t\tfirst = e.code;\n\t}\n"
             "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
@@ -722,11 +702,10 @@ class ErrorNumbers(Interop):
             '"mmap", "PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX"]\n'
             + "".join(f'[native.bindings.overrides.{name}]\nstatus = "{status}"\n' for name, status in rules.items())
             + 'result = "view:ForeignReadView"\nlength = "arg1"\nparameters = { arg0 = "nullable_raw_buffer" }\n'
-            '[native.bindings.overrides.environ]\nresult = "str_array"\n[[native.bindings.records]]\nname = "Entry"\n'
-            'c-type = "struct dirent"\nalloc = false\nfields = [{ name = "d_name", btrc = "name", kind = "cstr" }]\n',
+            '[native.bindings.overrides.environ]\nresult = "str_array"\n',
             "#include <stdint.h>\n",
             f'import App.System;\n\nvoid main() {{\n\tDirectoryStream folder = opendir("{self.folder}/listed");\n'
-            "\ti32 count = 0;\n\ttry {\n\t\tEntry? entry = readdir(folder);\n\t\twhile (entry != null) {\n"
+            "\ti32 count = 0;\n\ttry {\n\t\tdirentView? entry = readdir(folder);\n\t\twhile (entry != null) {\n"
             "\t\t\tcount += 1;\n\t\t\tentry = readdir(folder);\n\t\t}\n\t} finally {\n\t\tfolder.close();\n\t}\n"
             "\tbool found = false;\n\tfor item in environ() {\n"
             '\t\tfound = found || item == "BTRC_PROBE=zwölf";\n\t}\n'
@@ -899,14 +878,13 @@ class WhatTheCompilerSees(Interop):
             "struct mark { char kind; signed char low; unsigned char high; };\n"
             "static inline char letter(void) { return (char)200; }\n#include <stddef.h>\n"
             "static inline void fill(char *to, size_t size) { while (size > 0) to[--size] = 'x'; }\n"
-            "static inline struct mark mark(char kind) { struct mark made = {kind, -1, 255}; return made; }\n"
+            "static inline struct mark marked(char kind) { struct mark made = {kind, -1, 255}; return made; }\n"
             'static inline const char *name(void) { return "\\xC3\\xA9"; }\n')
         manifest = (
-            'symbols = ["LAST", "FIRST", "SIGNED", "fill", "letter", "mark", "name"]\n[[native.bindings.records]]\nname = "Mark"\n'
-            'c-type = "struct mark"\nby-value = true\nfields = [{ name = "kind" }, { name = "low" }, { name = "high" }]\n')
+            'symbols = ["LAST", "FIRST", "SIGNED", "fill", "letter", "marked", "name"]\n')
         program = (
             "void main() {\n\tstring? text = name();\n\tif (text != null) {\n"
-            '\t\tConsole.print(f"{LAST()} {FIRST()} {SIGNED()} {letter()} {mark(letter()).kind} {text}");\n\t}\n}\n')
+            '\t\tConsole.print(f"{LAST()} {FIRST()} {SIGNED()} {letter()} {marked(letter()).kind} {text}");\n\t}\n}\n')
         self.prints(["-56 -55 1 -56 -56 é"], manifest, header, program)
         for target, plain, last, first in (("macos", "i8", -56, -55), ("linux", "i8", -56, -55), ("windows", "i8", -56, -55),
                                            ("android", "u8", 200, 201)):

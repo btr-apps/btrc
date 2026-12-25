@@ -11,7 +11,7 @@ HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
 def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view: str = "") -> str:
     """The arguments that give `length` to a view or handle of what the pointer `c_type` points to.
 
-    The length counts the records of a record's `view`, and otherwise numbers or pointers if the pointer is to
+    The length counts the structs of a struct's `view`, and otherwise numbers or pointers if the pointer is to
     those, and bytes if it is to anything else.
     """
     cp, c_tok = lambda k: surf.part("cb", k), conv.first_token("const_tok")
@@ -28,10 +28,11 @@ def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view:
 
 def _memory_results(fn: BoundFunc, handles: dict[str, HandleSpec]) -> list[tuple[str, str]]:
     """The C type and view of each result of `fn` that is memory."""
-    is_memory = lambda role, name: role == "view" or role == "handle" and bool(handles[name].memory)
-    return [(fn.c_result, fn.ret_handle if fn.ret_role == "view" else "")
+    view = lambda role, name: name if role == "view" or handles[name].lent else ""
+    is_memory = lambda role, name: role in ("view", "handle") and bool(view(role, name) or handles[name].memory)
+    return [(fn.c_result, view(fn.ret_role, fn.ret_handle) if fn.ret_role != "copy" else "")
             for _ in range(fn.ret_role == "copy" or is_memory(fn.ret_role, fn.ret_handle))] + [
-        (brep.strip_one_ptr(p.c_type), p.handle if p.role == "out_view" else "")
+        (brep.strip_one_ptr(p.c_type), view(p.role[4:], p.handle))
         for p in fn.params if p.role.startswith("out_") and is_memory(p.role[4:], p.handle)]
 
 

@@ -224,7 +224,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
 
 def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
                  force_local: bool, length: str) -> tuple[list[str], str]:
-    wp, length = lambda k: surf.part("wrapper", k), length if h.memory else ""
+    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent else ""
     if nullable:
         return [brep.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
                                      h.retain, expr, out, needs_ret, length)], out
