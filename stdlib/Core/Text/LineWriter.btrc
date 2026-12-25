@@ -1,0 +1,208 @@
+//! LineWriter: the thread that writes what a program with a window prints.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.Thread;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+import Library.Core.Time.Clock;
+
+/// How many words of 8 bytes a buffer has: 64 KB, or about 800 lines.
+const i64 LINE_WORDS = 8192;
+
+/// How long the end of the program waits for a thread that does nothing.
+const i64 ENDING_NANOS = 1000000000;
+const i64 ENDING_STEP_NANOS = 10000000;
+
+/// Lines, one behind the other. Each begins with a word that has twice its length, plus one if it is for standard error.
+class LineBuffer {
+	private Storage<u64> words = Storage.withRoom<u64>(LINE_WORDS);
+	private i64 used = 0;
+	/// How much of it is written.
+	i64 done = 0;
+
+	LineBuffer() {}
+
+	@inline @noThrow @realtime @send static i64 wordsFor(i64 length) {
+		return 1 + (length + 7) / 8;
+	}
+
+	@inline @noThrow @realtime @send bool isEmpty { get => self.used == 0; }
+
+	@inline @noThrow @realtime @send bool fits(i64 count) {
+		return self.used + count <= self.words.capacity;
+	}
+
+	/// Makes room for `count` more words.
+	@send void grow(i64 count) {
+		Storage<u64> more = Storage.withRoom<u64>(Math.max(self.words.capacity * 2, self.used + count));
+		Memory.move(more.start, self.words.start, self.used);
+		self.words = more;
+	}
+
+	/// Adds a line that fits. `used` changes last, so that whoever reads this without the lock finds only whole lines.
+	@noThrow @realtime @send void add(Address<u8> start, i64 length, bool toError) {
+		Memory.write(self.words.start, self.used, u64(length) * 2 + (toError ? u64(1) : u64(0)));
+		Memory.move(@reinterpretAddress<u8>(Memory.offset(self.words.start, self.used + 1)), start, length);
+		self.used += LineBuffer.wordsFor(length);
+	}
+
+	/// Writes the lines that aren't written yet, and empties the buffer.
+	@blocking(io) @noThrow @send void write() {
+		while (self.done < self.used) {
+			u64 head = Memory.read(self.words.start, self.done);
+			i64 length = i64(head / 2);
+			Address<u8> start = @reinterpretAddress<u8>(Memory.offset(self.words.start, self.done + 1));
+			self.done += LineBuffer.wordsFor(length);
+			Memory.writeLine(start, length, head % 2 == 1);
+		}
+		self.used = 0;
+		self.done = 0;
+	}
+
+	/// Lets go of the room that one long text needed. An empty buffer that never grew stays as it is.
+	@send void shrink() {
+		if (self.words.capacity > LINE_WORDS) {
+			self.words = Storage.withRoom<u64>(LINE_WORDS);
+		}
+	}
+}
+
+/// Takes the lines of all threads into one buffer while its own thread writes another one, and then the two change places. So
+/// a line costs no allocation, and nobody waits for the terminal but this thread. A thread that prints faster than that waits
+/// for room, except for the one of the window, whose lines make the buffer larger.
+class LineWriter {
+	private Mutex<bool> lock = Mutex<bool>(false);
+	private LineBuffer open = LineBuffer();
+	private LineBuffer other = LineBuffer();
+	/// Whether the thread writes `other` now, and whether it sleeps because there are no lines.
+	private bool isWriting = false;
+	private bool isAsleep = false;
+	/// Both change when their event happens, and who waits for it sleeps on them: a line for the thread, and a buffer that it
+	/// has taken or written.
+	private AtomicCell<i32> filled = @cell(i32(0));
+	private AtomicCell<i32> emptied = @cell(i32(0));
+	private const u64 window = Thread.current();
+	private AtomicCell<u64> thread = @cell(u64(0));
+
+	private LineWriter() {}
+
+	/// Starts the thread, and gives it all that the program prints from now on. Returns whether the system could.
+	static bool start() {
+		if (!Thread.runBeside()) {
+			return false;
+		}
+		LineWriter writer = LineWriter();
+		Ending ending = Ending();
+		if (!Thread.start(() => { writer.run(); }, ending, ending.isOver)) {
+			return false;
+		}
+		Memory.takeLines((Address<u8> start, i64 length, bool toError) => {
+			if (@addressInt(start) == 0) {
+				writer.end();
+			} else {
+				writer.add(start, length, toError);
+			}
+		});
+		return true;
+	}
+
+	/// Wakes who waits for a buffer that the thread has taken or written.
+	@noThrow @realtime @send private void announce() {
+		Memory.atomicFetchAdd(self.emptied, 1, i32(MemoryOrder.Release));
+		Thread.wake(self.emptied, true);
+	}
+
+	/// Takes a line. Without memory for a larger buffer, the line is written at once, before those that wait.
+	@noThrow @send void add(Address<u8> start, i64 length, bool toError) {
+		i64 count = LineBuffer.wordsFor(length);
+		self.lock.acquire();
+		while (!self.open.fits(count) && !self.open.isEmpty && Thread.current() != self.window) {
+			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
+			self.lock.release();
+			Thread.wait(self.emptied, seen, I64_MAX);
+			self.lock.acquire();
+		}
+		bool fits = true;
+		if (!self.open.fits(count)) {
+			try {
+				self.open.grow(count);
+			} catch (IError noMemory) {
+				fits = false;
+			}
+		}
+		if (fits) {
+			self.open.add(start, length, toError);
+		}
+		bool wakes = self.isAsleep;
+		self.isAsleep = false;
+		self.lock.release();
+		if (wakes) {
+			Memory.atomicFetchAdd(self.filled, 1, i32(MemoryOrder.Release));
+			Thread.wake(self.filled, true);
+		}
+		if (!fits) {
+			Memory.writeLine(start, length, toError);
+		}
+	}
+
+	/// What the thread does until the program ends.
+	@noThrow @send private void run() {
+		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Release));
+		while (true) {
+			self.lock.acquire();
+			while (self.open.isEmpty) {
+				i32 seen = Memory.atomicLoad(self.filled, i32(MemoryOrder.Acquire));
+				self.isAsleep = true;
+				self.lock.release();
+				Thread.wait(self.filled, seen, I64_MAX);
+				self.lock.acquire();
+			}
+			LineBuffer full = self.open;
+			self.open = self.other;
+			self.other = full;
+			self.isWriting = true;
+			self.lock.release();
+			self.announce();
+			full.write();
+			Memory.flushLines();
+			try {
+				full.shrink();
+			} catch (IError noMemory) {}
+			self.lock.acquire();
+			self.isWriting = false;
+			self.lock.release();
+			self.announce();
+		}
+	}
+
+	/// Writes what waits, because the program ends. The thread may first write the buffer that it has. But it can be the one
+	/// that failed, or the thread that has the lock can be, or the terminal takes nothing more. So this waits only as long as
+	/// something happens, and then writes the rest itself.
+	@noThrow @send void end() {
+		bool isOwn = Memory.atomicLoad(self.thread, i32(MemoryOrder.Acquire)) == Thread.current();
+		i64 left = ENDING_NANOS;
+		i64 done = self.other.done;
+		bool held = self.lock.tryAcquire();
+		while (left > 0 && (!held || (self.isWriting && !isOwn))) {
+			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
+			if (held) {
+				self.lock.release();
+			}
+			Thread.wait(self.emptied, seen, ENDING_STEP_NANOS);
+			left = self.other.done == done ? left - ENDING_STEP_NANOS : ENDING_NANOS;
+			done = self.other.done;
+			held = self.lock.tryAcquire();
+		}
+		if (self.isWriting) {
+			self.other.write();
+		}
+		self.open.write();
+		if (held) {
+			self.lock.release();
+		}
+		Memory.flushLines();
+	}
+}
