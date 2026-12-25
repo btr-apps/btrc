@@ -42,6 +42,24 @@ public class CUJScript {
 
 /// Visual verification and scripted Critical User Journey runner over `DriverClient` and `ImageDiff`.
 public class CUJRunner {
+	/// A bad input is a wrong call. Failures while talking to the app or writing a result keep their own errors.
+	private static T input<T>(@lazy Function<T()> read) {
+		try {
+			return read();
+		} catch (FormatError error) {
+			throw InvalidArgumentError(error.message());
+		} catch (PlatformError error) {
+			if (error.kind == ErrorKind.NotFound || error.kind == ErrorKind.IsDirectory || error.kind == ErrorKind.NotDirectory || error.kind == ErrorKind.InvalidPath) {
+				throw InvalidArgumentError(error.message());
+			}
+			throw error;
+		}
+	}
+
+	private static Image readPNG(string path) {
+		return CUJRunner.input(PNGCodec.decode(File.readBytes(path)));
+	}
+
 	/// Reads a part of a picture from `"x,y,w,h"`, in pixels.
 	public static Rect parseROISpec(string spec) {
 		Vector<string> parts = spec.split(",");
@@ -61,8 +79,8 @@ public class CUJRunner {
 	/// Parses an events spec from either inline JSON (array, `{"events":[...]}`, or single event object) or a JSON file path.
 	public static Vector<JSONValue> parseEventsSpec(string jsonOrPath) {
 		string trimmed = jsonOrPath.trim();
-		string raw = (trimmed.startsWith("[") || trimmed.startsWith("{")) ? trimmed : File.readText(jsonOrPath);
-		JSONValue parsed = JSON.parse(raw);
+		bool inlineText = trimmed.startsWith("[") || trimmed.startsWith("{");
+		JSONValue parsed = CUJRunner.input(JSON.parse(inlineText ? trimmed : File.readText(jsonOrPath)));
 		Vector<JSONValue>? arr = JSON.asArray(parsed);
 		if (arr != null) {
 			return arr;
@@ -73,19 +91,19 @@ public class CUJRunner {
 			if (inner != null) {
 				Vector<JSONValue>? innerArr = JSON.asArray(inner);
 				if (innerArr == null) {
-					throw FormatError("events JSON field 'events' must be an array");
+					throw InvalidArgumentError("events JSON field 'events' must be an array");
 				}
 				return innerArr;
 			}
 			Vector<JSONValue> single = [parsed];
 			return single;
 		}
-		throw FormatError("events payload must be a JSON array or object");
+		throw InvalidArgumentError("events payload must be a JSON array or object");
 	}
 
 	/// Decodes PNG files `beforePath` and `afterPath`, compares them, and optionally writes the diff image.
 	public static ImageDiffResult diffPNGFiles(string beforePath, string afterPath, Rect? roi = null, i32 channelTolerance = 0, string? diffOutPath = null) {
-		ImageDiffResult res = ImageDiff.compare(PNGCodec.decode(File.readBytes(beforePath)), PNGCodec.decode(File.readBytes(afterPath)), roi, channelTolerance);
+		ImageDiffResult res = ImageDiff.compare(CUJRunner.readPNG(beforePath), CUJRunner.readPNG(afterPath), roi, channelTolerance);
 		if (diffOutPath != null) {
 			validateDriverOutputPath(diffOutPath);
 			File.writeBytes(diffOutPath, PNGCodec.encode(res.diffImage));
@@ -96,7 +114,7 @@ public class CUJRunner {
 	/// Crops `(x, y, w, h)` from `inPath`, magnifies 2x nearest-neighbor, writes `outPath`, and returns `(outW, outH)`.
 	public static (i64, i64) crop2xPNGFile(string inPath, i64 x, i64 y, i64 w, i64 h, string outPath) {
 		validateDriverOutputPath(outPath);
-		Image img = PNGCodec.decode(File.readBytes(inPath));
+		Image img = CUJRunner.readPNG(inPath);
 		Image zoomed = ImageDiff.crop2x(img, x, y, w, h);
 		File.writeBytes(outPath, PNGCodec.encode(zoomed));
 		return (zoomed.width, zoomed.height);
@@ -128,7 +146,7 @@ public class CUJRunner {
 		}
 		Vector<Image> frames = Vector<Image>(imagePaths.length);
 		for p in imagePaths {
-			frames.push(PNGCodec.decode(File.readBytes(p)));
+			frames.push(CUJRunner.readPNG(p));
 		}
 		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		File.writeBytes(outPath, PNGCodec.encode(sheet));
@@ -617,7 +635,7 @@ public class CUJRunner {
 	/// Reads the journey in the file at `path`: `{"name": "...", "steps": [...]}` or `[...]`. Throws for a file that isn't
 	/// one, and for a step that can't fail although it is there to check something.
 	public static CUJScript readCUJScript(string path) {
-		JSONValue root = JSON.parse(File.readText(path));
+		JSONValue root = CUJRunner.input(JSON.parse(File.readText(path)));
 		Map<string, JSONValue>? fields = JSON.asObject(root);
 		string name = path;
 		if (fields != null) {
@@ -626,20 +644,20 @@ public class CUJRunner {
 		}
 		Vector<JSONValue>? items = JSON.asArray(root);
 		if (items == null) {
-			throw FormatError(f"CUJ script '{name}' must be a JSON array of steps, or an object with the array 'steps'");
+			throw InvalidArgumentError(f"CUJ script '{name}' must be a JSON array of steps, or an object with the array 'steps'");
 		}
 		if (items.isEmpty) {
-			throw FormatError(f"CUJ script '{name}' has no steps");
+			throw InvalidArgumentError(f"CUJ script '{name}' has no steps");
 		}
 		Vector<Map<string, JSONValue>> steps = Vector<Map<string, JSONValue>>(items.length);
 		for (i64 i = 0; i < items.length; i += 1) {
 			Map<string, JSONValue>? step = JSON.asObject(items[i]);
 			if (step == null) {
-				throw FormatError(f"CUJ step {i} must be a JSON object");
+				throw InvalidArgumentError(f"CUJ step {i} must be a JSON object");
 			}
 			i64 atLeast = CUJRunner.optInt(step, "minChanged") || 0;
 			if (CUJRunner.reqStr(step, "op") == "diff" && CUJRunner.optInt(step, "maxChanged") == null && atLeast < 1) {
-				throw FormatError(f"CUJ step {i} is a diff that can't fail: it needs 'maxChanged', or a 'minChanged' of at least 1");
+				throw InvalidArgumentError(f"CUJ step {i} is a diff that can't fail: it needs 'maxChanged', or a 'minChanged' of at least 1");
 			}
 			steps.push(step);
 		}
