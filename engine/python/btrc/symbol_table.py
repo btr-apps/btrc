@@ -339,7 +339,7 @@ class SymbolTable:
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
-        self.has_rc = False
+        self.has_rc, self.tokens = False, "tokens" in job  # whether to say where each call is: Program.calls_of
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
         # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]

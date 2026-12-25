@@ -389,8 +389,8 @@ class LanguageFiles(Case):
         workspace.main("i32 one = 1;", "Console.print(same(one));",
                        before="T same<T : number>(T a) {\n\treturn twin a;\n}\n\n")
         self.assertEqual(workspace.build().diagnostics, [
-            "error E0900: Hello.Program.same<i32> has an error that its check for every type didn't find: "
-            "'twin' is ambiguous here: more than one declaration matches"])
+            "Program.btrc:7:16: error E0103: 'same' can't be used with 'i32': "
+            "'twin' is ambiguous here: more than one declaration matches (Program.btrc:2)"])
 
     def test_a_core_feature_can_put_a_line_before_its_statement_and_one_after_it(self):
         # `after` is also written where the statement returns from the function.

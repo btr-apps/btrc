@@ -357,7 +357,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(cell_effs if item.closure["captures"] else (), item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
                 taken = risk_of(item, (each.type for each in item.closure["param_locals"])) if lam_forbids else None
-                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids), taken)
+                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids) or checker.table.tokens, taken)
                 for each in item.closure["captures"] if set(box_effs) & set(lam_forbids) else ():
                     if each.boxed or (checker.language.closure_category in types[each.type].categories
                                       and not types[each.type].forbids.issuperset(box_effs)):
@@ -496,7 +496,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         return [(callee(what, function),)] if function else [field[:2] for field in [fields.field(what)] if field]
 
     outer: list[groups.Groups] = []
-    made = summary(declaration, own_forbids, bool(own_forbids))
+    made = summary(declaration, own_forbids, bool(own_forbids) or checker.table.tokens)
     asked = outer[0].asked if outer else {}
     if suppose:
         return {"inner": inners, "asked": asked}

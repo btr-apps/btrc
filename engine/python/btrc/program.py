@@ -26,8 +26,9 @@ from .lexer import lex, location
 from .loader import COMPILED
 from .queries import Start
 from .run import BuildError, describe
+from .scheduler import Job
 from .stages import Stages
-from .store import digest
+from .store import digest, key
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
 QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
@@ -69,7 +70,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
                 "effect errors": self.effect_errors,
-                "effect diagnostics": self.effect_diagnostics,
+                "effect diagnostics": self.effect_diagnostics, "calls of": self.calls_of,
                 "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
@@ -151,8 +152,7 @@ class Program(Embedded, Stages):
                 if all(d[1] == "E0143" for d in each["diagnostics"]):
                     target_errs += [(label, n, *d) for d in each["diagnostics"]]
                     continue
-                raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
-                                          f"every type didn't find: {each['diagnostics'][0][2]}")
+                return None  # `effect diagnostics` has the error
         if target_errs:
             [parsed] = yield [("parse", path)]
             return {"label": f"{module} instances", "path": None,
@@ -391,18 +391,49 @@ class Program(Embedded, Stages):
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
         return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
+                "failed": [[*rest, each["diagnostics"][0]] for rest, each in zip(insts, made[len(decls):])
+                           if each and any(found[1] != "E0143" for found in each["diagnostics"])],
                 "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
-        """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
+        """What is wrong only in the whole program: a call that reaches what the caller forbids (`E0136`), and an
+        instance of a generic function that has an error for its types, which the check for every type can't find."""
         table, modules = yield [("table",), ("reachable",)]
         active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
-        parsed_all = yield [("parse", path) for path in active]
-        if not any(p and p.get("has_forbids") for p in parsed_all):
-            return []
-        [errors] = yield [("effect errors", *active)]
-        return [d for p, parsed in zip(active, parsed_all) if p in errors
-                for d in self.format_diags(p, parsed, errors[p])]
+        [errors, *effects] = yield [("effect errors", *active), *(("module effects", path) for path in active)]
+        made = [(path, each["module"], each) for path, each in zip(active, effects)]
+        failed = {(module, *key): (path, error) for path, module, each in made for *key, error in each["failed"]}
+        users = effect_graph.users(made, failed) if failed else {}
+        errors = {path: [*found] for path, found in errors.items()}
+        for (module, label, n, *types), (own, (token, code, text)) in failed.items():
+            path, place = own, [label, n, token]
+            [parsed] = yield [("parse", own)]
+            line = self.places(own, parsed)(label, n, token)[0]
+            if user := users.get((module, label, n, *types)):
+                (module, inside, number), wanted = user
+                path, name, label, types = table["names"][module], inside.partition("'")[0], wanted[1], wanted[3:]
+                [calls] = yield [("calls of", path, name, number)]
+                place = [name, number, next((row[4] for part, row in calls if part == inside and (
+                    effect_graph.plainly(row, 1) == wanted)), 0)]
+            given = " and ".join(f"'{self.language.spell(each)}'" for each in types)
+            errors.setdefault(path, []).append([
+                *place, code, f"'{label.rstrip("#'$")}' can't be used with {given}: {text} ({self.display(own)}:{line})"])
+        parsed = yield [("parse", path) for path in errors]
+        return [each for path, one in zip(errors, parsed) for each in self.format_diags(path, one, errors[path])]
+
+    def calls_of(self, path: str, label: str, n: int):
+        """What each part of a declaration calls, with the tokens. A check leaves them out, so that what it says of
+        effects stays the same when the declaration moves: this runs it again."""
+        rule, answer = self.check(path, label, n), None
+        while True:
+            try:
+                asked = rule.send(answer)
+            except StopIteration as done:
+                made = done.value["effects"]
+                return [[part, row] for part, _, one in ((label, n, made), *made.get("nodes", ()))
+                        for row in one.get("calls", ())]
+            answer = yield Job("check", asked.label, asked.run, {**asked.input, "tokens": True},
+                               key("calls of", asked.key)) if isinstance(asked, Job) else asked
 
     def effect_errors(self, *active: str):
         """The restrictions that the files' code breaks, by file, each with its place in the declaration.

@@ -58,6 +58,25 @@ def graph(modules: list[tuple[str, str, dict]]):
     return nodes, rows, pairs, known
 
 
+def users(modules: list[tuple[str, str, dict]], wanted: Iterable[tuple]) -> dict[tuple, tuple[tuple, tuple]]:
+    """A function without type parameters that calls each of some instances, or something that calls it, and what it
+    calls for that."""
+    callers: dict[tuple, dict[tuple, None]] = {}
+    _, rows, _, known = graph(modules)
+    for key, row in rows:
+        known(row)  # which adds what the release of an object runs
+        callers.setdefault(plainly(row, 1), {})[key] = None
+    found: dict[tuple, tuple[tuple, tuple]] = {}
+    for key in wanted:
+        todo = [key]
+        for each in todo:
+            for caller in callers.get(each, ()):
+                if len(caller) == 3 and caller[0]:
+                    found.setdefault(key, (caller, each))
+            todo += [one for one in callers.get(each, ()) if one not in todo]
+    return found
+
+
 def ends(key: tuple) -> bool:
     """Whether a node is the release of an object, and not the methods that a call can run."""
     return key[1].endswith("#") and not (key[0] and "." in key[1])
