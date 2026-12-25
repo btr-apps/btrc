@@ -1,22 +1,30 @@
-//! SignalGraph: an acyclic graph of stereo nodes, played by an audio thread while a control thread edits it.
+//! SignalGraph: an acyclic graph of stereo nodes, which an audio thread plays while the app edits it.
 //!
-//! Edits change the graph, not the sound. `prepare` or `publish` compiles the graph into a plan and swaps the plan in between two
-//! blocks: nodes that were there before keep their state, so delay and reverb tails ring on. `processBlock`, `reset` and `rewindBufferInputs` may be called on the audio thread; everything else belongs to one
-//! control thread.
+//! The app keeps the graph, and its audio thread gets the graph's player. Edits change the graph, not the sound: `prepare` or
+//! `publish` compiles the graph into a plan, which the player takes up as a whole between two blocks. Nodes that were there
+//! before keep their state, so delay and reverb tails ring on.
 //! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //!
 //! void main() {
-//! 	SignalGraph g = SignalGraph(48000.0);
-//! 	Handle<SignalNode> osc = g.addSineOsc(440.0, 0.5);
-//! 	Handle<SignalNode> out = g.addOutput();
-//! 	g.connect(osc, out);
-//! 	var (l, r) = g.renderOffline(64, 32);
-//! 	Console.print(l.length == 64 && g.digest() != u64(0)); // => true
+//! 	SignalGraph graph = SignalGraph(48000.0);
+//! 	Handle<SignalNode> osc = graph.addSineOsc(440.0, 0.5);
+//! 	Handle<SignalNode> loudness = graph.addMixer();
+//! 	graph.connect(osc, loudness);
+//! 	graph.connect(loudness, graph.addOutput());
+//! 	graph.prepare(64);
+//! 	SignalGraphPlayer player = graph.takePlayer();
+//! 	VoidTask audio = spawn(() => {
+//! 		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+//! 		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+//! 		player.processBlock(left, right, 64);
+//! 	});
+//! 	graph.setMixerGain(loudness, 0.25);
+//! 	audio.join();
+//! 	Console.print(graph.nodeCount); // => 3
 //! }
 //! ```
 
-import Library.Core.Concurrency.Atomic;
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
@@ -26,6 +34,7 @@ import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleTable;
+import Library.Core.Concurrency.{Atomic, AtomicSlot};
 
 /// Role of a node inside a `SignalGraph`.
 public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, Mixer = 3, Output = 4 }
@@ -46,80 +55,51 @@ struct NodeInput {
 /// A node of a `SignalGraph`. A program knows it by its `Handle<SignalNode>` alone.
 public class SignalNode {
 	Handle<SignalNode> handle = Handle<SignalNode>();
-	SignalNodeKind kind;
+	const SignalNodeKind kind;
 	f64 freqHz = 440.0;
 	f32 amplitude = 0.5;
-	Atomic<f32> gain;
+	const Atomic<f32> gain;
 	IAudioProcessor? processor = null;
-	MemoryRange<f32>? inputL = null;
-	MemoryRange<f32>? inputR = null;
-	/// What the node keeps from plan to plan.
-	NodeMemory memory;
+	const Atomic<bool> bypassed = Atomic<bool>(false);
+	/// What a buffer input plays. An input without samples gets its sound from the audio thread, block by block.
+	StereoSamples? samples = null;
 	/// The nodes that feed this one, in the order they were connected.
-	Vector<NodeInput> inputs;
+	const Vector<NodeInput> inputs = Vector<NodeInput>();
+	/// What plays the node, made once: it's in here or with a plan that has the node.
+	const AtomicSlot<NodePlayer> player = AtomicSlot<NodePlayer>();
+	/// The longest block that the player takes, or 0 as long as there is none.
+	i64 playerFrames = 0;
+	/// The place in the graph's list of nodes, and in the order of the plan that was compiled last.
 	i64 index = 0;
+	i64 step = 0;
 	i64 lastSearch = 0;
 
 	SignalNode(SignalNodeKind kind, f32 gain = 1.0) {
 		self.kind = kind;
 		self.gain = Atomic<f32>(gain);
-		self.memory = NodeMemory();
-		self.inputs = Vector<NodeInput>();
-	}
-}
-
-/// The buffers and the state that one node plays with. Making longer buffers replaces them here and leaves the ones in a plan.
-class NodeMemory {
-	MemoryRange<f32> left;
-	MemoryRange<f32> right;
-	SampleCursor cursor;
-	IAudioProcessorState? state = null;
-	/// The longest block `state` was made for.
-	i64 stateFrames = 0;
-
-	NodeMemory() {
-		self.left = MemoryRange.allocate<f32>(0);
-		self.right = MemoryRange.allocate<f32>(0);
-		self.cursor = SampleCursor();
 	}
 
-	/// The state that plays `processor`, made at the first call.
-	IAudioProcessorState stateOf(IAudioProcessor processor, f64 rate, i64 blockFrames) {
-		IAudioProcessorState? made = self.state;
-		if (made != null) {
-			return made;
-		}
-		IAudioProcessorState fresh = processor.newState(rate, blockFrames);
-		self.state = fresh;
-		self.stateFrames = blockFrames;
-		return fresh;
-	}
-
-	/// Compiles `node` for blocks of up to `blockFrames`.
-	PlanStep step(SignalNode node, f64 rate, i64 blockFrames) {
-		if (self.left.length < blockFrames) {
-			self.left = MemoryRange.allocate<f32>(blockFrames);
-			self.right = MemoryRange.allocate<f32>(blockFrames);
-		}
-		switch (node.kind) {
+	/// Makes a player for blocks of up to `blockFrames`.
+	@exclusive NodePlayer newPlayer(f64 rate, i64 blockFrames) {
+		switch (self.kind) {
 			case SignalNodeKind.SineOsc:
-				return SineStep(self.left, self.right, Math.tau() * node.freqHz / rate, node.amplitude, self.cursor);
+				return SinePlayer(blockFrames, Math.tau() * self.freqHz / rate, self.amplitude);
 			case SignalNodeKind.BufferInput:
-				MemoryRange<f32>? sourceL = node.inputL;
-				MemoryRange<f32>? sourceR = node.inputR;
-				if (sourceL != null && sourceR != null) {
-					return BufferStep(self.left, self.right, sourceL, sourceR, self.cursor);
+				StereoSamples? samples = self.samples;
+				if (samples != null) {
+					return SamplesPlayer(blockFrames, samples);
 				}
+				return LivePlayer(blockFrames);
 			case SignalNodeKind.Processor:
-				IAudioProcessor? processor = node.processor;
+				IAudioProcessor? processor = self.processor;
 				if (processor != null) {
-					return ProcessorStep(self.left, self.right, self.stateOf(processor, rate, blockFrames));
+					return ProcessorPlayer(blockFrames, processor.newState(rate, blockFrames), self.bypassed);
 				}
 			case SignalNodeKind.Mixer:
-				return MixerStep(self.left, self.right, node.gain);
+				return GainPlayer(blockFrames, self.gain);
 			case SignalNodeKind.Output:
 		}
-		return PlanStep(self.left, self.right);
+		return NodePlayer(blockFrames);
 	}
 }
 
@@ -145,31 +125,30 @@ public interface ISignalRouting {
 }
 
 /// Directed acyclic stereo audio graph with generational handles, pluggable `IAudioProcessor` nodes,
-/// deterministic scheduling, and offline/live bit-exact parity.
-public class SignalGraph implements IStereoSource, ISignalRouting {
+/// deterministic scheduling, and offline/live bit-exact parity. All of it is for one control thread; `takePlayer` gives the end
+/// for the audio thread.
+public class SignalGraph implements ISignalRouting {
 	/// Dynamic sample rate of this signal graph in Hz.
 	public const f64 sampleRate;
-	HandleTable<SignalNode> nodeTable;
+	const HandleTable<SignalNode> nodeTable;
 	/// The live nodes in the order they were added.
-	Vector<SignalNode> nodes;
+	const Vector<SignalNode> nodes = Vector<SignalNode>();
 	i64 edgeTotal = 0;
 	i64 searches = 0;
+	/// How often the graph was edited.
+	i64 edits = 0;
 	SignalNode? output = null;
 	/// The longest block `prepare` was asked for, or 0 before the first call.
 	i64 blockFrames = 0;
-	PlanSwitch<GraphPlan> plans;
-	Atomic<bool> resetAsked;
-	Atomic<bool> rewindAsked;
+	const PlanSwitch<GraphPlan> plans = PlanSwitch<GraphPlan>();
+	const Atomic<bool> resetAsked = Atomic<bool>(false);
+	const Atomic<bool> rewindAsked = Atomic<bool>(false);
 
 	/// Creates an empty signal graph running at dynamic `sampleRate` Hz (`[1.0, 3072000.0]`).
 	public SignalGraph(f64 sampleRate) {
 		requireValidSampleRate(sampleRate, "SignalGraph");
 		self.sampleRate = sampleRate;
 		self.nodeTable = HandleTable<SignalNode>(16);
-		self.nodes = Vector<SignalNode>();
-		self.plans = PlanSwitch<GraphPlan>();
-		self.resetAsked = Atomic<bool>(false);
-		self.rewindAsked = Atomic<bool>(false);
 	}
 
 	/// Number of live nodes currently in the graph.
@@ -190,7 +169,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		Handle<SignalNode> handle = self.nodeTable.insert(node);
 		node.handle = handle;
 		self.nodes.push(node);
-		self.plans.noteEdit();
+		self.edits += 1;
 		return handle;
 	}
 
@@ -205,23 +184,35 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		return self.insertNode(node);
 	}
 
-	/// Adds an external stereo buffer input node and returns its generational node handle.
-	public Handle<SignalNode> addBufferInput(MemoryRange<f32> left, MemoryRange<f32> right) {
+	/// Adds a node that plays the samples of `left` and `right` once, and returns its generational node handle. The graph takes
+	/// the samples over, since its audio thread reads them while the app goes on.
+	public Handle<SignalNode> addBufferInput(@exclusive MemoryRange<f32> left, @exclusive MemoryRange<f32> right) {
 		SignalNode node = SignalNode(SignalNodeKind.BufferInput);
-		node.inputL = left;
-		node.inputR = right;
+		node.samples = StereoSamples(left, right);
 		return self.insertNode(node);
+	}
+
+	/// Adds an input that the audio thread fills before each block.
+	SignalNode addLiveInput() {
+		SignalNode node = SignalNode(SignalNodeKind.BufferInput);
+		self.insertNode(node);
+		return node;
 	}
 
 	/// Adds a pluggable `IAudioProcessor` node and returns its generational node handle.
 	public Handle<SignalNode> addProcessor(IAudioProcessor processor) {
+		return self.addProcessorNode(processor).handle;
+	}
+
+	SignalNode addProcessorNode(IAudioProcessor processor) {
 		SignalNode node = SignalNode(SignalNodeKind.Processor);
 		node.processor = processor;
 		if (self.blockFrames > 0) {
-			// Now rather than in the next compile, so that a processor that can't run at this rate never gets into the graph.
-			node.memory.stateOf(processor, self.sampleRate, self.blockFrames);
+			// Now rather than in the next `publish`, so that a processor that can't run at this rate never gets into the graph.
+			self.givePlayer(node);
 		}
-		return self.insertNode(node);
+		self.insertNode(node);
+		return node;
 	}
 
 	/// Adds a summing mixer bus node with master `gain` and returns its generational node handle.
@@ -251,10 +242,14 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 
 	/// Adds (or designates) the stereo output sink node and returns its generational node handle.
 	public Handle<SignalNode> addOutput() {
+		return self.addOutputNode().handle;
+	}
+
+	SignalNode addOutputNode() {
 		SignalNode node = SignalNode(SignalNodeKind.Output);
 		self.insertNode(node);
 		self.output = node;
-		return node.handle;
+		return node;
 	}
 
 	/// Removes `nodeHandle` and all incident edges, invalidating its generational handle safely.
@@ -271,7 +266,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 			}
 		}
 		self.edgeTotal -= removed.inputs.length;
-		self.plans.noteEdit();
+		self.edits += 1;
 		if (self.output === removed) {
 			self.output = null;
 		}
@@ -297,18 +292,21 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		}
 		target.inputs.push(NodeInput(source, gain));
 		self.edgeTotal += 1;
-		self.plans.noteEdit();
+		self.edits += 1;
 	}
 
 	/// The same as `connect` for two live nodes that make no cycle.
-	void link(Handle<SignalNode> fromNode, Handle<SignalNode> toNode) {
-		SignalNode? source = self.nodeTable[fromNode];
-		SignalNode? target = self.nodeTable[toNode];
-		if (source != null && target != null) {
-			target.inputs.push(NodeInput(source, 1.0));
-			self.edgeTotal += 1;
-			self.plans.noteEdit();
-		}
+	void link(SignalNode source, SignalNode target) {
+		target.inputs.push(NodeInput(source, 1.0));
+		self.edgeTotal += 1;
+		self.edits += 1;
+	}
+
+	/// Lets `source` feed `target`, and nothing else.
+	void feedOnly(SignalNode source, SignalNode target) {
+		self.edgeTotal -= target.inputs.length;
+		target.inputs.clear();
+		self.link(source, target);
 	}
 
 	public Vector<SignalEdge> edges() {
@@ -337,7 +335,7 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 		i64 dropped = before - node.inputs.length;
 		if (dropped > 0) {
 			self.edgeTotal -= dropped;
-			self.plans.noteEdit();
+			self.edits += 1;
 		}
 		return dropped > 0;
 	}
@@ -396,114 +394,134 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 			throw InvalidArgumentError("SignalGraph.prepare: maxBlockFrames must be positive");
 		}
 		self.blockFrames = Math.max(self.blockFrames, maxBlockFrames);
-		self.plans.noteEdit();
 		self.publish();
 	}
 
-	/// Makes the edits since the last `prepare` or `publish` audible, all at once, from the next block on.
+	/// Makes the edits since the last `prepare` or `publish` audible, all at once, from the next block on. The plan before ends
+	/// here, on the control thread, once the player has left it: at the next `publish`, or when `freeReplaced` is called.
 	public void publish() {
-		self.plans.rebuild(() => self.compile());
+		self.plans.publish(self.compile());
+	}
+
+	/// Lets go of what the last edits removed, if the player has left it since: processors, samples and the memory of nodes.
+	public void freeReplaced() {
+		self.plans.freeReplaced();
+	}
+
+	/// The end for the audio thread, which plays what was published. One at a time: throws `StateError` while an earlier player is
+	/// still there. The nodes of a player that ended go on in the next one.
+	@exclusive public SignalGraphPlayer takePlayer() {
+		SignalGraphPlayer player = SignalGraphPlayer(GraphReader(self.plans.takeReader()), self.resetAsked, self.rewindAsked);
+		if (self.blockFrames > 0) {
+			self.publish();
+		}
+		return player;
 	}
 
 	/// The graph as it is now, compiled for the audio thread.
-	GraphPlan compile() {
+	@exclusive GraphPlan compile() {
 		if (self.blockFrames <= 0) {
 			throw StateError("SignalGraph.publish: call prepare first to set the block size");
 		}
-		return self.plans.whole(() => {
-			Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
-			for node in self.nodes {
-				memories.push(node.memory);
-			}
-			return self.compileWith(memories, self.blockFrames);
-		});
+		// From the start again after each one, because a processor can edit the graph while it makes its state.
+		SignalNode? next = self.nodeWithoutPlayer();
+		while (next != null) {
+			self.givePlayer(next);
+			next = self.nodeWithoutPlayer();
+		}
+		Vector<AtomicSlot<NodePlayer>> players = Vector<AtomicSlot<NodePlayer>>(self.nodes.length);
+		i64 longest = self.blockFrames;
+		for node in self.nodes {
+			players.push(node.player);
+			longest = Math.min(longest, node.playerFrames);
+		}
+		return self.compileWith(players, longest);
 	}
 
-	/// Compiles the graph for blocks of up to `blockFrames`, with the memory at its place in `memories` for each node.
-	private GraphPlan compileWith(Vector<NodeMemory> memories, i64 blockFrames) {
+	private SignalNode? nodeWithoutPlayer() {
+		for node in self.nodes {
+			if (node.playerFrames == 0) {
+				return node;
+			}
+		}
+		return null;
+	}
+
+	private void givePlayer(SignalNode node) {
+		i64 frames = self.blockFrames;
+		NodePlayer player = node.newPlayer(self.sampleRate, frames);
+		// A processor that publishes the graph while it makes its state has given the node a player already.
+		if (node.playerFrames == 0) {
+			node.player.tryPut(player);
+			node.playerFrames = frames;
+		}
+	}
+
+	/// Compiles the graph for blocks of up to `blockFrames`. `players` has the player of each node, at the node's place.
+	@exclusive private GraphPlan compileWith(Vector<AtomicSlot<NodePlayer>> players, i64 blockFrames) {
 		Vector<SignalNode> order = self.sortedNodes();
 		Vector<PlanStep> steps = Vector<PlanStep>(order.length);
 		Vector<PlanInput> inputs = Vector<PlanInput>(self.edgeTotal);
-		PlanStep? sink = null;
-		i64 longest = blockFrames;
-		for node in order {
-			NodeMemory memory = memories[node.index];
-			PlanStep step = memory.step(node, self.sampleRate, blockFrames);
-			step.firstInput = inputs.length;
-			for input in node.inputs {
-				NodeMemory source = memories[input.source.index];
-				inputs.push(PlanInput(source.left, source.right, input.gain));
+		i64 input = -1;
+		i64 output = -1;
+		for (i64 i = 0; i < order.length; i += 1) {
+			SignalNode node = order[i];
+			node.step = i;
+			i64 first = inputs.length;
+			for feed in node.inputs {
+				inputs.push(PlanInput(feed.source.step, feed.gain));
 			}
-			step.endInput = inputs.length;
-			steps.push(step);
-			if (memory.state != null) {
-				longest = Math.min(longest, memory.stateFrames);
-			}
+			steps.push(PlanStep(players[node.index], first, inputs.length));
 			if (node === self.output) {
-				sink = step;
+				output = i;
+			}
+			if (input < 0 && node.kind == SignalNodeKind.BufferInput && node.samples == null) {
+				input = i;
 			}
 		}
-		return GraphPlan(longest, steps, inputs, sink);
+		return GraphPlan(blockFrames, steps, inputs, input, output);
 	}
 
-	/// Starts the next block at sample 0, with every oscillator, buffer input and processor cleared (`@dsp`).
-	@dsp public void reset() {
+	/// Starts the next block at sample 0, with every oscillator, buffer input and processor cleared.
+	public void reset() {
 		self.resetAsked.set(true);
 	}
 
-	/// Starts the next block at sample 0 of every buffer input, and leaves oscillators and processors as they are (`@dsp`).
-	@dsp public void rewindBufferInputs() {
+	/// Starts the next block at sample 0 of every buffer input, and leaves oscillators and processors as they are.
+	public void rewindBufferInputs() {
 		self.rewindAsked.set(true);
 	}
 
-	/// Renders `frames` samples into `(outL, outR)` with zero heap allocations (`@dsp`), from the plan published last. Writes
-	/// silence when there is none, and while another thread plays the graph.
-	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
-		i64 n = clampStereoFrames(outL, outR, frames);
-		if (n <= 0) {
-			return;
-		}
-		i64? pin = self.plans.enterAlone();
-		if (pin == null) {
-			outL.tryFillRange(0.0, 0, n);
-			outR.tryFillRange(0.0, 0, n);
-			return;
-		}
-		self.renderPlan(pin, outL, outR, n);
-		self.plans.leaveAlone(pin);
-	}
-
-	@dsp private void renderPlan(i64 pin, MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
-		GraphPlan? plan = self.plans.plan(pin);
-		if (plan == null) {
-			return;
-		}
-		if (self.rewindAsked.trySet(true, false)) {
-			plan.rewindInputs();
-		}
-		if (self.resetAsked.trySet(true, false)) {
-			plan.reset();
-		}
-		plan.render(outL, outR, 0, frames);
-	}
-
-	/// Renders `totalFrames` from sample 0 in chunks of `blockSize`, bit-identical to `processBlock` after `reset`. It plays the
-	/// graph as it is now, edits included, with a state of its own, so an audio thread may play the graph meanwhile.
+	/// Renders `totalFrames` from sample 0 in chunks of `blockSize`, bit-identical to what a player renders after `reset`. It plays
+	/// the graph as it is now, edits included, with a state of its own, so an audio thread may play the graph meanwhile.
 	@requires(blockSize > 0) public (MemoryRange<f32>, MemoryRange<f32>) renderOffline(i64 totalFrames, i64 blockSize = 128) {
 		if (totalFrames < 0) {
 			throw InvalidArgumentError("SignalGraph.renderOffline: totalFrames can't be negative");
 		}
-		MemoryRange<f32> outL = MemoryRange.allocate<f32>(totalFrames);
-		MemoryRange<f32> outR = MemoryRange.allocate<f32>(totalFrames);
-		GraphPlan plan = self.plans.whole(() => {
-			Vector<NodeMemory> memories = Vector<NodeMemory>(self.nodes.length);
-			for (i64 i = 0; i < self.nodes.length; i += 1) {
-				memories.push(NodeMemory());
-			}
-			return self.compileWith(memories, blockSize);
-		});
-		plan.render(outL, outR, 0, totalFrames);
-		return (outL, outR);
+		MemoryRange<f32> left = MemoryRange.allocate<f32>(totalFrames);
+		MemoryRange<f32> right = MemoryRange.allocate<f32>(totalFrames);
+		GraphPlan plan = self.compileWith(self.newPlayers(blockSize), blockSize);
+		plan.enter();
+		i64 done = 0;
+		while (done < totalFrames) {
+			i64 count = plan.play(totalFrames - done);
+			left.copyRange(done, plan.left, 0, count);
+			right.copyRange(done, plan.right, 0, count);
+			done += count;
+		}
+		return (left, right);
+	}
+
+	/// Another player for each node, at the node's place. All are made again if a processor edits the graph meanwhile.
+	private Vector<AtomicSlot<NodePlayer>> newPlayers(i64 blockFrames) {
+		i64 before = self.edits;
+		Vector<AtomicSlot<NodePlayer>> players = Vector<AtomicSlot<NodePlayer>>(self.nodes.length);
+		for (i64 i = 0; i < self.nodes.length; i += 1) {
+			AtomicSlot<NodePlayer> slot = AtomicSlot<NodePlayer>();
+			slot.tryPut(self.nodes[i].newPlayer(self.sampleRate, blockFrames));
+			players.push(slot);
+		}
+		return before == self.edits ? players : self.newPlayers(blockFrames);
 	}
 
 	/// Whether `target` is `node` or feeds it, directly or through others. `open` is an empty list to work with.
@@ -531,10 +549,6 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 	/// The live nodes, each after the ones that feed it; nodes that could go in either order stay in the order they were added
 	/// or became ready.
 	private Vector<SignalNode> sortedNodes() {
-		return self.plans.whole(() => self.sortOnce());
-	}
-
-	private Vector<SignalNode> sortOnce() {
 		i64 count = self.nodes.length;
 		MemoryRange<i64> waiting = MemoryRange.allocate<i64>(count);
 		// The nodes that node `i` feeds are `fed[firstFed[i]..firstFed[i + 1]]`.
@@ -579,5 +593,56 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 			}
 		}
 		return order;
+	}
+}
+
+/// The end of a `SignalGraph` for the audio thread.
+public class SignalGraphPlayer implements IStereoSource {
+	private const GraphReader plans;
+	private const Atomic<bool> resetAsked;
+	private const Atomic<bool> rewindAsked;
+
+	SignalGraphPlayer(@exclusive GraphReader plans, Atomic<bool> resetAsked, Atomic<bool> rewindAsked) {
+		self.plans = plans;
+		self.resetAsked = resetAsked;
+		self.rewindAsked = rewindAsked;
+	}
+
+	/// Starts the next block at sample 0, with every oscillator, buffer input and processor cleared.
+	@dsp public void reset() {
+		self.resetAsked.set(true);
+	}
+
+	/// Starts the next block at sample 0 of every buffer input, and leaves oscillators and processors as they are.
+	@dsp public void rewindBufferInputs() {
+		self.rewindAsked.set(true);
+	}
+
+	/// Renders `frames` samples from the plan that was published last, without allocating. It's silence before the first one.
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		i64 wanted = clampStereoFrames(outL, outR, frames);
+		GraphPlan? plan = self.plans.take();
+		if (plan == null) {
+			outL.tryFillRange(0.0, 0, wanted);
+			outR.tryFillRange(0.0, 0, wanted);
+			return;
+		}
+		if (self.rewindAsked.trySet(true, false)) {
+			plan.rewind();
+		}
+		if (self.resetAsked.trySet(true, false)) {
+			plan.reset();
+		}
+		i64 done = 0;
+		while (done < wanted) {
+			i64 count = plan.play(wanted - done);
+			if (count <= 0) {
+				break;
+			}
+			outL.tryCopyRange(done, plan.left, 0, count);
+			outR.tryCopyRange(done, plan.right, 0, count);
+			done += count;
+		}
+		self.plans.put(plan);
 	}
 }

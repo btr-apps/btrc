@@ -1,7 +1,7 @@
 //! Effects: the audio processors that come with btrc: gain, panner, filter, delay, reverb, compressor, saturation and level meter.
 //!
 //! Each has its settings in `parameters`, at the places that the constants before it name. A `SignalGraph`, a bus of an
-//! `AudioBusMixer` or an `EffectChain` plays them, or a program calls `processBlock` itself.
+//! `AudioBusMixer` or an `EffectChain` plays them, or a program runs a state of one itself.
 //! ```btrc
 //! import Library.Audio.DSP.Effects;
 //!
@@ -10,7 +10,7 @@
 //! 	MemoryRange<f32> left = MemoryRange.allocate<f32>(4);
 //! 	MemoryRange<f32> right = MemoryRange.allocate<f32>(4);
 //! 	left[0] = 0.25;
-//! 	gain.processBlock(left, right, 4);
+//! 	gain.newState(48000.0, 4).processBlock(left, right, 4);
 //! 	Console.print(left[0] > 0.49 && left[0] < 0.51); // => true
 //! }
 //! ```
@@ -42,7 +42,22 @@ public class GainProcessor extends AudioProcessorBase {
 		self.parameters[GAIN_PARAM_PHASE_INVERT] = phaseInvert ? 1.0 : 0.0;
 	}
 
-	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		return GainState(self.parameters);
+	}
+}
+
+/// What plays a `GainProcessor`. It keeps nothing from block to block.
+class GainState implements IAudioProcessorState {
+	private const AudioParameters parameters;
+
+	GainState(AudioParameters parameters) {
+		self.parameters = parameters;
+	}
+
+	@dsp public void reset() {}
+
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -74,7 +89,22 @@ public class StereoPannerProcessor extends AudioProcessorBase {
 		self.parameters[PANNER_PARAM_WIDTH] = width;
 	}
 
-	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		return StereoPannerState(self.parameters);
+	}
+}
+
+/// What plays a `StereoPannerProcessor`. It keeps nothing from block to block.
+class StereoPannerState implements IAudioProcessorState {
+	private const AudioParameters parameters;
+
+	StereoPannerState(AudioParameters parameters) {
+		self.parameters = parameters;
+	}
+
+	@dsp public void reset() {}
+
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 n = clampStereoFrames(left, right, frames);
 		if (n <= 0) {
 			return;
@@ -100,7 +130,7 @@ public const i64 BIQUAD_PARAM_Q = 1;
 public const i64 BIQUAD_PARAM_GAIN_DB = 2;
 
 /// Stereo RBJ biquad filter processor wrapping `BiquadFilter`.
-public class BiquadProcessor extends StatefulAudioProcessor {
+public class BiquadProcessor extends AudioProcessorBase {
 	Atomic<u8> filterType;
 
 	public BiquadProcessor(BiquadType kind = BiquadType.LowPass, f32 freqHz = 1000.0, f32 q = 0.70710678, f32 gainDb = 0.0) {
@@ -125,7 +155,7 @@ public class BiquadProcessor extends StatefulAudioProcessor {
 		self.parameters.noteChange();
 	}
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return BiquadState(self.parameters, self.filterType, sampleRate);
 	}
 }
@@ -191,7 +221,7 @@ f64 longestDelay(f32 milliseconds) {
 }
 
 /// Stereo feedback delay processor embedding inline `DelayLine` structs (zero per-block RC traffic).
-public class DelayProcessor extends StatefulAudioProcessor {
+public class DelayProcessor extends AudioProcessorBase {
 	public const f32 maxDelayMs;
 
 	public DelayProcessor(f32 maxDelayMs = 2000.0) {
@@ -204,7 +234,7 @@ public class DelayProcessor extends StatefulAudioProcessor {
 		self.maxDelayMs = maxDelayMs;
 	}
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		f64 needed = Math.ceil((f64(self.maxDelayMs) * 0.001) * sampleRate) + 16.0;
 		if (!Math.isFinite(needed) || needed > f64(DELAY_LINE_MAX_CAPACITY)) {
 			throw InvalidArgumentError("DelayProcessor: the longest delay needs more than DELAY_LINE_MAX_CAPACITY samples at this rate");
@@ -254,7 +284,7 @@ public const i64 REVERB_PARAM_WIDTH = 3;
 public const i64 REVERB_PARAM_MIX = 4;
 
 /// Stereo Schroeder/Freeverb reverb processor wrapping `ReverbTank`.
-public class ReverbProcessor extends StatefulAudioProcessor {
+public class ReverbProcessor extends AudioProcessorBase {
 	f64 scaleVal;
 
 	public ReverbProcessor(f64 scaleFactor = 1.0) {
@@ -271,7 +301,7 @@ public class ReverbProcessor extends StatefulAudioProcessor {
 		self.scaleVal = scaleFactor;
 	}
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return ReverbState(self.parameters, sampleRate, ReverbTank(sampleRate, self.scaleVal));
 	}
 }
@@ -315,7 +345,7 @@ public const i64 DYNAMICS_PARAM_KNEE_DB = 4;
 public const i64 DYNAMICS_PARAM_MAKEUP_DB = 5;
 
 /// Stereo dynamics compressor/limiter primitive with peak envelope follower and soft-knee transfer curve.
-public class DynamicsProcessor extends StatefulAudioProcessor {
+public class DynamicsProcessor extends AudioProcessorBase {
 	/// Set by the audio thread at the end of each block, read by any.
 	Atomic<f32> lastGrDb;
 
@@ -340,7 +370,7 @@ public class DynamicsProcessor extends StatefulAudioProcessor {
 	/// Gain reduction in decibels at the end of the last block (`>= 0.0`, `@inline @dsp`). Any thread may read it.
 	@inline @dsp public f32 gainReductionDb { get => self.lastGrDb.get(); }
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return DynamicsState(self.parameters, sampleRate, self.lastGrDb);
 	}
 }
@@ -416,7 +446,7 @@ public const i64 WAVESHAPER_PARAM_MIX = 3;
 public const i64 WAVESHAPER_PARAM_OVERSAMPLE_2X = 4;
 
 /// Generic waveshaper transfer-curve saturation processor with optional 2x linear oversampling.
-public class WaveshaperProcessor extends StatefulAudioProcessor {
+public class WaveshaperProcessor extends AudioProcessorBase {
 	Atomic<u8> curveKind;
 
 	public WaveshaperProcessor(WaveshaperCurve curve = WaveshaperCurve.SoftTanh, f32 drive = 1.0) {
@@ -436,7 +466,7 @@ public class WaveshaperProcessor extends StatefulAudioProcessor {
 		self.curveKind.set(u8(value));
 	} }
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return WaveshaperState(self.parameters, self.curveKind);
 	}
 }
@@ -528,7 +558,7 @@ public const i64 METER_PARAM_PEAK_HOLD_MS = 2;
 
 /// Reusable pass-through ballistic stereo peak, peak-hold, and RMS level meter DSP processor. Any thread may read the levels,
 /// which stand as they were at the end of the last block.
-public class LevelMeterProcessor extends StatefulAudioProcessor {
+public class LevelMeterProcessor extends AudioProcessorBase {
 	MeterLevels leftSide;
 	MeterLevels rightSide;
 	Atomic<bool> clippedFlag;
@@ -576,7 +606,7 @@ public class LevelMeterProcessor extends StatefulAudioProcessor {
 		self.rightSide.hold.set(self.peakRight);
 	}
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return MeterState(self.parameters, sampleRate, MeterChannel(self.leftSide), MeterChannel(self.rightSide), self.clippedFlag, self.holdDrops);
 	}
 }
