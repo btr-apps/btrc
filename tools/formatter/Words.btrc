@@ -103,7 +103,7 @@ class Words {
 			}
 		}
 		for text in self.texts {
-			self.words.push(Word(text, self.heads.length, all.contains(text), keywords.contains(text), beginnings.contains(text), !text.isEmpty && all.contains(text + "\"")));
+			self.words.push(Word(text, self.heads.length, all.has(text), keywords.has(text), beginnings.has(text), !text.isEmpty && all.has(text + "\"")));
 			for (i64 size = 1; size < text.length; size += 1) {
 				self.heads.push(self.of(text.slice(0, size)));
 				self.tails.push(self.of(text.slice(size, text.length)));
@@ -159,7 +159,7 @@ class Words {
 	/// The word between two places of a source text, or `NO_WORD`.
 	i64 find(MemoryRange<u8> source, i64 start, i64 end) {
 		i64 mask = self.slots.length - 1;
-		i64 slot = i64(Words.hashOf(source, start, end)) & mask;
+		i64 slot = i64(Words.hashOf(source, start, end) & u64(mask));
 		while (self.slots[slot] != NO_WORD) {
 			if (self.isAt(self.slots[slot], source, start, end)) {
 				return self.slots[slot];

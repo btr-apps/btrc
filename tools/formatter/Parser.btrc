@@ -15,14 +15,17 @@ struct Node {
 	/// another.
 	const i64 first;
 	const i64 count;
-	/// How many tokens a name with dots has. Everything else without a pattern has one.
+	/// How many tokens it has if it is a token or a name with dots, and else 0.
 	const i64 tokens;
+	/// Of any number of the same: the word between two of them, or `NO_WORD`.
+	const i64 separator;
 
-	Node(i64 pattern, i64 first, i64 count, i64 tokens) {
+	Node(i64 pattern, i64 first, i64 count, i64 tokens, i64 separator) {
 		self.pattern = pattern;
 		self.first = first;
 		self.count = count;
 		self.tokens = tokens;
+		self.separator = separator;
 	}
 }
 
@@ -101,8 +104,9 @@ class Parser {
 			i64 node = self.readCode(self.grammar.top, 0);
 			if (node == NONE) {
 				Token found = tokens[self.furthest];
-				string text = found.kind == TokenKind.End ? "the end of the file" : f"'{lexer.textBetween(found.start, found.end)}'";
-				throw SourceError(found.start, f"expected {self.grammar.messages[self.expected]}, found {text}");
+				string text = found.kind == TokenKind.Symbol ? self.words.texts[found.word] : lexer.textBetween(found.start, found.end);
+				string quoted = found.kind == TokenKind.End ? "the end of the file" : f"'{text}'";
+				throw SourceError(found.start, f"expected {self.grammar.messages[self.expected]}, found {quoted}");
 			}
 			self.declarations.push(node);
 		}
@@ -121,7 +125,7 @@ class Parser {
 	private void goBack(Place place) {
 		self.position = place.position;
 		self.taken = place.taken;
-		self.nodes.resize(place.nodes, Node(NONE, 0, 0, 0));
+		self.nodes.resize(place.nodes, Node(NONE, 0, 0, 0, NO_WORD));
 		self.children.resize(place.children, NONE);
 		self.pending.resize(place.pending, NONE);
 	}
@@ -144,13 +148,13 @@ class Parser {
 	}
 
 	/// Makes a node of what waits since `first`.
-	private i64 make(i64 pattern, i64 first, i64 tokens = 1) {
+	private i64 make(i64 pattern, i64 first, i64 tokens = 0, i64 separator = NO_WORD) {
 		i64 start = self.children.length;
 		for (i64 index = first; index < self.pending.length; index += 1) {
 			self.children.push(self.pending[index]);
 		}
 		self.pending.resize(first, NONE);
-		self.nodes.push(Node(pattern, start, self.children.length - start, tokens));
+		self.nodes.push(Node(pattern, start, self.children.length - start, tokens, separator));
 		return self.nodes.length - 1;
 	}
 
@@ -285,7 +289,7 @@ class Parser {
 			return self.fail(shape.expected);
 		}
 		self.step();
-		return self.make(NONE, self.pending.length);
+		return self.make(NONE, self.pending.length, 1);
 	}
 
 	/// Names with dots between them.
@@ -369,7 +373,7 @@ class Parser {
 			}
 		}
 		self.stops.pop();
-		return isRight ? self.make(NONE, first) : NONE;
+		return isRight ? self.make(NONE, first, separator = shape.separator) : NONE;
 	}
 
 	private bool goesOn(State next) {

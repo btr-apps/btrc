@@ -38,6 +38,8 @@ class Layout {
 	private i64 taken = 0;
 	/// The last token that got a new line before it.
 	private i64 lastBreak = 0;
+	/// Nodes whose first child comes before the rest of them.
+	private Vector<Node> waiting = [];
 	/// The gaps while those of a program with lists are put in their places.
 	private Vector<Gap> moved = [];
 
@@ -125,22 +127,35 @@ class Layout {
 	}
 
 	/// Sets the gaps inside a node, and goes to the token after it. The gap before it is that of the pattern around it.
+	///
+	/// A node can start with another one, and that with the next, as the sums in `a + b + c` do. There can be thousands of
+	/// these, so they wait in a list and not on the stack.
 	private void walk(i64 number) {
+		i64 before = self.waiting.length;
 		Node node = self.parser.nodes[number];
-		if (node.pattern == NONE) {
-			for (i64 index = 1; index < node.tokens; index += 1) {
-				self.setSpace(self.at + index, false);
-			}
-			self.at += node.tokens;
-			self.taken = 0;
-			return;
+		while (node.pattern != NONE && self.grammar.parts[self.grammar.patterns[node.pattern].first].kind == PartKind.Child) {
+			self.waiting.push(node);
+			node = self.parser.nodes[self.parser.children[node.first]];
 		}
+		if (node.pattern == NONE) {
+			self.walkPlain(node);
+		} else {
+			self.walkParts(node, true);
+		}
+		for (i64 index = self.waiting.length - 1; index >= before; index -= 1) {
+			self.walkParts(self.waiting[index], false);
+		}
+		self.waiting.resize(before, node);
+	}
+
+	/// Goes over all parts of a node, or over those after its first child.
+	private void walkParts(Node node, bool isWhole) {
 		PatternRange range = self.grammar.patterns[node.pattern];
-		i64 child = node.first;
+		i64 child = isWhole ? node.first : node.first + 1;
 		i64 opener = NONE;
-		bool isFirst = true;
+		bool isFirst = isWhole;
 		bool isEmptyBlock = false;
-		for (i64 index = range.first; index < range.end; index += 1) {
+		for (i64 index = isWhole ? range.first : range.first + 1; index < range.end; index += 1) {
 			Part part = self.grammar.parts[index];
 			bool isApart = part.isApart && !isEmptyBlock;
 			isEmptyBlock = false;
@@ -164,6 +179,28 @@ class Layout {
 					}
 			}
 			isFirst = false;
+		}
+	}
+
+	/// Goes over a token or a name with dots, or over items where the pattern has only one: `[value; length]` starts as a list
+	/// does, and only the type checker says that a list has no length.
+	private void walkPlain(Node node) {
+		for (i64 index = 1; index < node.tokens; index += 1) {
+			self.setSpace(self.at + index, false);
+		}
+		if (node.tokens > 0) {
+			self.at += node.tokens;
+			self.taken = 0;
+			return;
+		}
+		for (i64 item = 0; item < node.count; item += 1) {
+			if (item > 0 && node.separator != NO_WORD) {
+				self.stepOver(node.separator);
+			}
+			self.walk(self.parser.children[node.first + item]);
+		}
+		if (node.separator != NO_WORD && self.taken == 0 && self.tokens[self.at].word == node.separator) {
+			self.at += 1;
 		}
 	}
 

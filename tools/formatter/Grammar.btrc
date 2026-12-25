@@ -108,8 +108,6 @@ struct State {
 
 /// A language as numbers.
 class Grammar {
-	/// The language's name, which is what the names of its files end in.
-	const string name;
 	const Words words = Words();
 	const Vector<PatternRange> patterns = [];
 	const Vector<Part> parts = [];
@@ -118,7 +116,8 @@ class Grammar {
 	const Vector<Edge> edges = [];
 	const Vector<Shape> shapes = [];
 	const Vector<Step> steps = [];
-	private Map<string, i64> kinds = Map<string, i64>();
+	/// How many kinds of nodes there are. Each has a number, by which the document names it.
+	const i64 kinds;
 	/// The state after a literal, by the state before it and the literal's word.
 	private FlatIntMap literals = FlatIntMap(4096);
 	/// What error messages say was expected: first for each `TokenKind`, then for each state, and then for the literals in what
@@ -134,18 +133,15 @@ class Grammar {
 
 	Grammar(string document) {
 		JSONNode language = JSON.read(document);
-		self.name = language["name"].text;
-		for kind in language["kinds"].items {
-			self.kinds[kind.text] = self.kinds.length;
-		}
+		self.kinds = language["kinds"].integer;
+		self.top = language["top"].integer;
+		self.value = language["value"].integer;
+		self.argument = language["argument"].integer;
+		self.function = language["function"].integer;
 		for token in language["tokens"].items {
 			self.messages.push(token.text);
 		}
 		self.tokenKinds = self.messages.length;
-		self.top = self.kindOf(language["top"]);
-		self.value = self.kindOf(language["value"]);
-		self.argument = self.kindOf(language["argument"]);
-		self.function = self.kindOf(language["function"]);
 		for state in language["states"].items {
 			self.messages.push(state["expected"].text);
 		}
@@ -167,10 +163,6 @@ class Grammar {
 		self.words.finish(symbols, keywords);
 	}
 
-	private i64 kindOf(JSONNode name) {
-		return name.isNull ? NONE : self.kinds[name.text] || NONE;
-	}
-
 	private void addState(JSONNode node) {
 		i64 number = self.states.length;
 		for literal in node["literals"].fields {
@@ -186,7 +178,7 @@ class Grammar {
 				self.edges.push(Edge(shape, edge.items[1].integer, self.wordOf(guard.items[0]), self.wordOf(guard.items[1]), self.wordOf(guard.items[2])));
 			}
 		}
-		self.states.push(State(node, number < self.kinds.length, self.tokenKinds + number, firstEdge, self.edges.length - firstEdge, self.kindOf(node["stop_kind"]), self.kindOf(node["start_kind"])));
+		self.states.push(State(node, number < self.kinds, self.tokenKinds + number, firstEdge, self.edges.length - firstEdge, node["stop_kind"].integer, node["start_kind"].integer));
 	}
 
 	private i64 wordOf(JSONNode text) {
@@ -203,7 +195,7 @@ class Grammar {
 			case Reads.Optional:
 				return self.shapeOf(parts[1]);
 			case Reads.Code:
-				i64 kind = self.kindOf(parts[1]);
+				i64 kind = parts[1].integer;
 				shape = Shape(reads, self.tokenKinds + kind, kind, parts[2].integer);
 			case Reads.Token:
 				shape = Shape(reads, parts[1].integer, parts[1].integer);
@@ -252,6 +244,6 @@ class Grammar {
 	}
 
 	@inline i64 operatorsOf(i64 kind) {
-		return self.kinds.length + kind;
+		return self.kinds + kind;
 	}
 }

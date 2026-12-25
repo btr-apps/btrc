@@ -1,7 +1,7 @@
 //! Lexer: a source text as tokens, by the rules of `engine/python/btrc/lexer.py`.
 
 import Library.Core.Bytes.ASCII;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{UTF8, Unicode};
 import Formatter.Grammar;
 import Formatter.Words;
 
@@ -128,17 +128,17 @@ class Lexer {
 	private void readSymbol(i64 symbol, i64 start) {
 		i64 bracket = self.source[start] == '{' ? 1 : self.source[start] == '}' ? -1 : 0;
 		i64 inside = self.braces.length - 1;
+		bool isTextNext = self.source[self.at - 1] == '"';
 		if (bracket != 0 && inside >= 0) {
-			if (bracket < 0 && self.braces[inside] == 0) {
+			isTextNext = bracket < 0 && self.braces[inside] == 0;
+			if (isTextNext) {
 				self.braces.pop();
-				self.tokens.push(Token(TokenKind.Symbol, symbol, start, self.at, true));
-				self.readText();
-				return;
+			} else {
+				self.braces[inside] += bracket;
 			}
-			self.braces[inside] += bracket;
 		}
 		self.tokens.push(Token(TokenKind.Symbol, symbol, start, self.at));
-		if (self.source[self.at - 1] == '"') {
+		if (isTextNext) {
 			self.readText();
 		}
 	}
@@ -343,7 +343,7 @@ class Lexer {
 		if (text == "\\") {
 			return "'\\\\'";
 		}
-		(i32 number, i64 size) = UTF8.decodeNextString(text, 0);
+		var (number, _) = UTF8.decodeNextString(text, 0);
 		switch (Unicode.category(number)) {
 			case UnicodeCategory.Cc, UnicodeCategory.Cf, UnicodeCategory.Cn, UnicodeCategory.Co, UnicodeCategory.Zs, UnicodeCategory.Zl, UnicodeCategory.Zp:
 				return f"the character with the number {number}";

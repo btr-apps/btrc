@@ -74,7 +74,7 @@ class Printer {
 	/// Whether a token is a comma after the last item of a list that ends on the same line.
 	private bool isLeftOver(Vector<Token> tokens, i64 index) {
 		i64 closes = self.layout.gaps[index + 1].closes;
-		return closes != NO_WORD && tokens[index].word == closes && !self.startsLine(tokens, index + 1);
+		return closes != NO_WORD && tokens[index].word == closes && !tokens[index + 1].keepsGap && !self.startsLine(tokens, index + 1);
 	}
 
 	private void writeGap(Vector<Token> tokens, i64 index) {
@@ -186,7 +186,7 @@ class Printer {
 			while (last > start && self.source[last] >= 0x80 && self.source[last] < 0xC0) {
 				last -= 1;
 			}
-			(i32 letter, i64 size) = UTF8.decodeNext(self.source, last);
+			var (letter, _) = UTF8.decodeNext(self.source, last);
 			if (!Unicode.isWhitespace(letter)) {
 				break;
 			}

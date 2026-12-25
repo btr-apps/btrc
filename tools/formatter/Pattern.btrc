@@ -91,7 +91,7 @@ class PatternReader {
 		}
 		Vector<Part> own = [];
 		for (i64 index = 0; index < self.all.length; index += 1) {
-			Part part = self.readPart(self.all[index], openers.contains(index), self.openerOf(index) >= 0);
+			Part part = self.readPart(self.all[index], openers.has(index), self.openerOf(index) >= 0);
 			if (isThere[index]) {
 				own.push(part);
 			}
@@ -107,7 +107,7 @@ class PatternReader {
 		i64 number = 0;
 		for part in self.all {
 			i64 count = PatternReader.childrenOf(part);
-			isThere.push(count == 0 || !self.absent.contains(number));
+			isThere.push(count == 0 || !self.absent.has(number));
 			number += count;
 		}
 		for group in self.groups {

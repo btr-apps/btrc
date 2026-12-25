@@ -1,0 +1,165 @@
+//! Main: formats programs by the patterns of their language.
+//!
+//!     formatter <grammar> [--check] <file or folder>...
+//!     formatter <grammar>
+//!
+//! The first form formats files where they are, and those in folders that end in `.` and the language's name. With `--check` it
+//! only names the ones that aren't formatted. The second one formats what it reads, and prints it. `<grammar>` is the file that
+//! `engine/python/btrc/formatter.py` writes.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
+import Library.System.Directory;
+import Library.System.File;
+import Library.System.StdioStream;
+import Library.System.Terminal;
+import Formatter.Formatter;
+import Formatter.Grammar;
+
+const i64 READ_SIZE = 1 << 16;
+
+/// What a build writes is in a folder with this name, and isn't formatted.
+const string BUILD_FOLDER = "build";
+
+/// What became of a file: whether its text changed, or why it can't be formatted.
+struct Outcome {
+	/// The file's number.
+	const i64 index;
+	const bool isChanged;
+	const string problem;
+
+	Outcome(i64 index, bool isChanged, string problem = "") {
+		self.index = index;
+		self.isChanged = isChanged;
+		self.problem = problem;
+	}
+}
+
+/// Formats the file with a number, or finds out whether it is.
+Outcome formatFile(Formatter formatter, string path, i64 index, bool isCheck) {
+	try {
+		MemoryRange<u8> text = Formatter.withPlainLines(File.readBytes(path));
+		string formatted = formatter.format(text);
+		bool isChanged = formatted != string.fromBytes(text);
+		if (isChanged && !isCheck) {
+			File.atomicWriteText(path, formatted);
+		}
+		return Outcome(index, isChanged);
+	} catch (FormatError error) {
+		return Outcome(index, false, f"{path}:{error.message()}");
+	} catch (PlatformError error) {
+		return Outcome(index, false, error.message());
+	}
+}
+
+/// The files to format, for all threads that do that.
+class Work {
+	const Vector<string> files;
+	/// The grammar as a document. Each thread reads it for itself, because objects that threads share are slower.
+	private string grammar;
+	private bool isCheck;
+	private const Atomic<i64> next = Atomic<i64>(0);
+
+	Work(Vector<string> files, string grammar, bool isCheck) {
+		self.files = files;
+		self.grammar = grammar;
+		self.isCheck = isCheck;
+	}
+
+	/// Formats one file after the other until none is left, and returns what became of these.
+	@exclusive @send Vector<Outcome> run() {
+		Formatter formatter = Formatter(Grammar(self.grammar));
+		Vector<Outcome> outcomes = [];
+		i64 index = self.next.add(1);
+		while (index < self.files.length) {
+			outcomes.push(formatFile(formatter, self.files[index], index, self.isCheck));
+			index = self.next.add(1);
+		}
+		return outcomes;
+	}
+}
+
+/// Adds the files in a folder that end in `suffix`, in the order of their names.
+void addFiles(Vector<string> files, string folder, string suffix) {
+	DirectoryWalk walk = DirectoryWalk(folder);
+	DirEntry? entry = walk.next();
+	while (entry != null) {
+		if (entry.name == BUILD_FOLDER) {
+			walk.skip();
+		} else if (!entry.isDirectory && entry.name.endsWith(suffix)) {
+			files.push(entry.path);
+		}
+		entry = walk.next();
+	}
+}
+
+/// Formats files and folders. Returns whether all of them could be formatted, and for a check, whether all of them were.
+bool formatFiles(string grammar, Vector<string> paths, bool isCheck) {
+	string suffix = f".{JSON.read(grammar)["name"].text}";
+	Vector<string> files = [];
+	for path in paths {
+		if (File.info(path).isDirectory) {
+			addFiles(files, path, suffix);
+		} else {
+			files.push(path);
+		}
+	}
+	Work work = Work(files, grammar, isCheck);
+	Vector<Task<Vector<Outcome>>> tasks = [];
+	for (i64 count = Math.min(Runtime.cpuCount(), files.length); count > 0; count -= 1) {
+		tasks.push(spawn(() => work.run()));
+	}
+	Vector<Outcome> outcomes = [];
+	for task in tasks {
+		outcomes.extend(task.join());
+	}
+	outcomes.sortBy((a, b) => a.index - b.index);
+	bool isRight = true;
+	for outcome in outcomes {
+		bool isWrong = isCheck && outcome.isChanged;
+		if (isWrong || !outcome.problem.isEmpty) {
+			Console.printError(isWrong ? f"needs formatting: {files[outcome.index]}" : outcome.problem);
+			isRight = false;
+		}
+	}
+	return isRight;
+}
+
+/// Everything that the standard input has.
+MemoryRange<u8> readAll(StdioStream stream) {
+	ByteWriter text = ByteWriter(READ_SIZE);
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(READ_SIZE);
+	i64 count = stream.read(buffer);
+	while (count > 0) {
+		text.writeBytes(buffer.slice(0, count));
+		count = stream.read(buffer);
+	}
+	return text.toMemoryRange();
+}
+
+i32 main(Vector<string> args) {
+	bool isCheck = args.contains("--check");
+	Vector<string> paths = args.filter((string each) => each != "--check");
+	if (paths.length < 2) {
+		Console.printError("formatter <grammar> [--check] [<file or folder>...]");
+		return 2;
+	}
+	try {
+		string grammar = File.readText(paths[1]);
+		if (paths.length > 2) {
+			return formatFiles(grammar, paths.slice(2, paths.length), isCheck) ? 0 : 1;
+		}
+		StdioStream stream = Stdio.stream();
+		try {
+			stream.writeText(Formatter(Grammar(grammar)).format(Formatter.withPlainLines(readAll(stream))));
+		} finally {
+			stream.close();
+		}
+	} catch (Error error) {
+		Console.printError(error.message());
+		return 1;
+	}
+	return 0;
+}
