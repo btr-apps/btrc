@@ -36,7 +36,7 @@ class Facts:
         self.said, self.unused = sorted(said.items(), key=lambda each: ("*" in each[0], "." not in each[0])), set(said)
         self.links = "any" in said.values()  # whether a field can point to any struct
 
-    def of(self, owner: str, name: str, others: list[str]) -> tuple[str, str]:
+    def of(self, owner: str, name: str, others) -> tuple[str, str]:
         """What is said of a field, and which of the other fields has the count."""
         for key, said in self.said:
             where, _, what = key.rpartition(".")
@@ -46,20 +46,18 @@ class Facts:
             kind, _, count = said.partition(":")
             wanted = count.replace("*", hit[1] if hit.groups() else "").lower()
             found = next((each for each in others if each.lower() == wanted), "")
-            if kind == "handle":
-                self.unused.discard(key)
-                return said, ""
-            check_bind(bool(where and count and not found), f"'{key}' names '{count}', which '{owner}' doesn't have")
-            if found or not count:
-                self.unused.discard(key)
-                return kind, found
+            if kind != "handle" and count and not found:
+                check_bind(bool(where), f"'{key}' names '{count}', which '{owner}' doesn't have")
+                continue
+            self.unused.discard(key)
+            return (said, "") if kind == "handle" else (kind, found)
         return "", ""
 
     def of_params(self, fn, given: dict[str, str], cls) -> dict[str, str]:
         """What the names of a function's parameters say, in the words of `[native.bindings.overrides]`."""
         made, types = {}, {each.name: each.type for each in fn.params if each.name}
         for name, declared in types.items():
-            kind, count = self.of(fn.name, name, list(types))
+            kind, count = self.of(fn.name, name, types)
             before, ref = given.get(name, ""), cls._resolve_alias(declared)
             if kind == (left_out := cls.surf.part("host", "leftOut")) and not before:
                 made[name] = left_out
@@ -137,11 +135,11 @@ class Structs:
             if known.kind == "union_agg":  # a value only if the manifest says which member is all of it
                 member = self.cls.facts.of("", c_type.rpartition(" ")[2], [each.name for each in kept if each.name])[1]
                 kept = [each for each in kept if each.name == member] or [None]
-            fields = [None] if self.said("memory", ref, kept) else [each and self._field(each) for each in kept]
-            if all(fields) and self.name(c_type) not in self.objects and self.as_in_c(
-                    self.name(c_type), fields, known.pack):
+            fields = [None] if self.said("memory", c_type, kept) else [each and self._field(each) for each in kept]
+            name = self.name(c_type)
+            if all(fields) and name not in self.objects and self.as_in_c(name, fields, known.pack):
                 del self.made[c_type]  # a struct comes after those that it has as fields
-                self.made[c_type] = {"name": self.name(c_type), "c-type": c_type, "value": True,
+                self.made[c_type] = {"name": name, "c-type": c_type, "value": True,
                                      "fields": [each for each in fields if each["name"]]}
         return self.made.get(c_type)
 
@@ -168,13 +166,18 @@ class Structs:
         """Makes a struct for a program, with all that its fields need: a value, or a class."""
         if self.struct(ref) is None and (c_type := self.c_type(ref)) and c_type not in self.classes:
             self.classes[c_type] = self.name(c_type)
-            fields = fields_of(ref, self.unit)
-            for each in [each for each in fields if each.name not in self.said("memory", ref, fields)]:
+            for each in self.follow(ref, c_type, "memory"):
                 self.reach(each.type)
 
-    def said(self, what: str, ref: RawTypeRef, fields: list[RawParam | None]) -> set[str]:
+    def follow(self, ref, c_type, skip):
+        """The fields whose types the surface needs, apart from those described as plain memory."""
+        fields = fields_of(ref, self.unit)
+        ignored = self.said(skip, c_type, fields)
+        return [each for each in fields if each.name not in ignored]
+
+    def said(self, what: str, c_type: str, fields: list[RawParam | None]) -> set[str]:
         """The names of the fields of a struct of which the manifest says this."""
-        names, owner = [each.name for each in fields if each and each.name], self.c_type(ref).rpartition(" ")[2]
+        names, owner = [each.name for each in fields if each and each.name], c_type.rpartition(" ")[2]
         return {name for name in names if self.cls.facts.of(owner, name, names)[0] == what}
 
     def _field(self, field: RawParam) -> dict | None:
@@ -200,8 +203,8 @@ class Structs:
     def reach(self, declared: RawTypeRef, said: str = "") -> None:
         """Makes the struct that a type is or points to, unless the module has that type in another way."""
         ref = self._leaf(declared)
-        if ref.pointers and self.c_type(ref) in self.lent:
-            return  # the function takes the view
+        if (ref.array_len is not None and said) or (ref.pointers and self.c_type(ref) in self.lent):
+            return  # an array override or a view takes the place of the struct
         if LEFT_TO_C.fullmatch(said) and ref.pointers < 2 and ref.fn_ptr is None and not (
                 self._known(ref) or self.cls.has_handle(ref) or self.cls.has_handle(declared)):
             self.make(ref)
@@ -209,15 +212,15 @@ class Structs:
     def lend(self, declared: RawTypeRef, stars: int = 1) -> None:
         """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
         ref = self._leaf(declared)
-        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or (
-                self.cls.has_handle(declared)) or any(
+        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)):
+            return
+        if self.cls.has_handle(declared) or any(
                 self.cls.has_handle(RawTypeRef(f"{each.base} *", each.base, 1, c_tag=each.c_tag))
                 for each in (ref, declared)):
             return
         known = c_type in self.lent
         self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const
-        fields = [] if known else fields_of(ref, self.unit)
-        for each in [each for each in fields if each.name not in self.said("bytes", ref, fields)]:
+        for each in () if known else self.follow(ref, c_type, "bytes"):
             inner = self._leaf(each.type)
             if inner.pointers or self._field(each) is None:
                 self.lend(each.type, min(inner.pointers, 1))
@@ -248,11 +251,6 @@ class Structs:
             elif name != struct and struct in self.unit.types:  # a view that the manifest names
                 self.lend(RawTypeRef(f"{struct} *", struct, 1))
 
-    def of_function(self, fn, said: dict[str, str]) -> None:
-        for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
-            if self._leaf(declared).array_len is None or not said.get(name):
-                self.reach(declared, said.get(name, ""))
-
     def entries(self) -> list[dict]:
         classes = [{"name": name, "c-type": c_type} for c_type, name in self.classes.items()]
         views = [{"name": self.name(c_type) + self.cls.surf.part("struct_view", "name"), "c-type": c_type,
@@ -268,29 +266,32 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
     for name in symbols:
         said = cls.overrides.get(name, {})
         of = said.get("of", name)
-        fn = find_method(cls, of, True) or cls.unit.functions.get(of) or (
-            None if found.names(of) or of in cls.unit.consts else find_method(cls, of))
+        fn = find_method(cls, of, True) or cls.unit.functions.get(of)
+        if fn is None and found.names(of):
+            continue
+        others.append(name)
+        fn = fn or (None if of in cls.unit.consts else find_method(cls, of))
         if fn is not None:
             fn = replace(fn, params=[replace(each, name=each.name or f"arg{at}") for at, each in enumerate(fn.params)])
             given = said.get("parameters", {})
             given = {each.name: given.get(each.name, given.get(f"arg{at}", "")) for at, each in enumerate(fn.params)}
             functions.append((fn, {**given, **cls.facts.of_params(fn, given, cls)}))
-        if fn is not None or not found.names(of):
-            others.append(name)
     for fn in filter(None, (function_named(each.get("sig-type", ""), cls.unit) for each in cls.callbacks)):
         for each in fn.params:
             found.lend(each.type)
     for fn, said in functions:
         found.lent_by(fn, said)
     for fn, said in functions:
-        found.of_function(fn, said)
+        found.reach(fn.result)
+        for each in fn.params:
+            found.reach(each.type, said.get(each.name, ""))
     for name in sorted(found.objects.union(*({of} for of, name in found.renamed.items() if name in found.objects))):
         if not cls.has_handle(RawTypeRef(f"{name} *", name, 1)):  # a COM interface is a struct in C too
             found.names(name, name not in cls.facts.elements)
     return found.entries(), others
 
 
-def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, tuple[str, int]]:
+def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, int]:
     """The enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo."""
     facts, plain, ends, made = Facts(said), lambda text: text.replace("_", "").lower(), {}, {}
     for owner, known in unit.types.items() if "own name" in said.values() else ():
@@ -300,30 +301,38 @@ def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, tuple[str, int]]:
                 continue
             kind, struct = plain(each.type.base), plain(owner)
             if kind not in ends:
-                ends[kind] = {plain(name)[len(kind):]: (name, value) for name, value in unit.types[
-                    each.type.base].variants if plain(name).startswith(kind)}
+                ends[kind] = {plain(name)[len(kind):]: value for name, value in unit.types[each.type.base].variants
+                              if plain(name).startswith(kind)}
             places = [at for at in range(1, len(struct)) if kind.startswith(struct[:at]) and struct[at:] in ends[kind]]
             made |= {owner: ends[kind][struct[places[0]:]]} if places else {}
     return made
 
 
-class ClassWriter:
+class Writer:
+    """The fields shared by a class that owns a C struct and a view of one that C lends."""
+
+    def __init__(self, structs, entry, classes):
+        self.structs, self.cls, self.classes = structs, structs.cls, classes
+        self.name, self.c_type, self.surf = entry["name"], entry["c-type"], self.cls.surf
+        self.part, self.module = partial(self.surf.part, self.section), partial(self.surf.part, "module")
+        self.name_of = partial(safe_ident, reserved=self.cls.reserved | self.reserved)
+        tag, _, self.base = self.c_type.rpartition(" ")
+        ref = structs._leaf(RawTypeRef(self.base, self.base, c_tag=tag))
+        self.fields = {each.name: each for each in fields_of(ref, self.cls.unit) if each.name}
+        self.said = {name: self.cls.facts.of(self.base, name, self.fields) for name in self.fields}
+
+    def properties(self):
+        made = {name: self.field(each, self.name_of(name), self.cls._resolve_alias(each.type),
+                                 self.structs._field(each), *self.said[name]) for name, each in self.fields.items()}
+        left = [name for name, written in made.items() if not written]
+        return made, self.surf.part("struct_class", "left").format(names=", ".join(left)) if left else ""
+
+
+class ClassWriter(Writer):
     """Writes the class of a struct that is no value, with a property for each field that btrc has a type for."""
 
-    def __init__(self, cls, facts: Facts, tags: dict[str, tuple[str, int]], entry: dict, classes: dict[str, str],
-                 floats: frozenset[str]):
-        self.cls, self.surf, self.facts, self.tags = cls, cls.surf, facts, tags
-        self.classes, self.floats = classes, floats
-        self.part, self.module = partial(cls.surf.part, "struct_class"), partial(cls.surf.part, "module")
-        self.name, self.c_type, self.structs = entry["name"], entry["c-type"], Structs(cls)
-        tag, _, base = self.c_type.rpartition(" ")
-        self.fields = fields_of(self.structs._leaf(RawTypeRef(base, base, c_tag=tag)), cls.unit)
-        names = [each.name for each in self.fields if each.name]
-        self.base, self.said = base, {name: facts.of(base, name, names) for name in names}
-        self.counts = {count: [] for _, count in self.said.values() if count}
-        self.kept, self.made, self.members = [], [], []
-        self.name_of = partial(safe_ident, reserved=cls.reserved | {
-            "length", "start", "view", "byteSize", "rawHandle", "rawHandleRt"})
+    section = "struct_class"
+    reserved = {"length", "start", "view", "byteSize", "rawHandle", "rawHandleRt"}
 
     def pointer(self, ref: RawTypeRef, kind: str, count: str) -> dict[str, str] | None:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
@@ -343,22 +352,16 @@ class ClassWriter:
                 "raw": self.module("addrType").format(elem=element), "given": "",
                 "zero": self.part("nowhere").format(elem=element)} if element else None
 
-    def field(self, each: RawParam, btrc: str) -> bool:
+    def field(self, each, btrc, ref, value, kind, count) -> bool:
         """Writes what the class has for a field, and returns whether it has anything."""
-        ref, (kind, count) = self.cls._resolve_alias(each.type), self.said[each.name]
-        value = self.structs._field(each)
-        inner = None if ref.pointers or value else self.classes.get(self.structs.c_type(ref))
         at = {"c_type": self.c_type, "btrc": btrc, "owner": self.name}
         write = lambda part, **more: self.part(part).format(field=each.name, **at, **more)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims:
             return False
-        if count:
-            ranges, counted = self.cls.type_ranges, next(field for field in self.fields if field.name == count)
-            limit = ranges[self.structs.whole(counted)][1]
-            at |= {"limit": write("limit", limit=limit) if limit < ranges[self.module("rawI64")][1] else "",
-                   "counted": write("counted", count=self.name_of(count))}
-        else:
-            at |= {"limit": "", "counted": ""}
+        ranges = self.cls.type_ranges
+        limit = ranges[self.structs.whole(self.fields[count])][1] if count else None
+        at["limit"] = write("limit", limit=limit) if count and limit < ranges[self.module("rawI64")][1] else ""
+        at["counted"] = write("counted", count=self.name_of(count)) if count else ""
         if kind == "memory":
             element = buffer_elem(self.cls, RawTypeRef(f"{ref.base} *", ref.base, 1)) if len(ref.dims) == 1 else ""
             element = element or self.module("rawByte")
@@ -366,7 +369,7 @@ class ClassWriter:
                                       seen="" if element == self.module("rawByte") else write("seen", type=element)))
         elif kind == "own name":
             check_bind(self.base not in self.tags, f"no value of '{ref.base}' has the name of '{self.base}'")
-            self.made.append(write("set", type=self.structs.whole(each), value=self.tags[self.base][1]))
+            self.made.append(write("set", type=self.structs.whole(each), value=self.tags[self.base]))
         elif kind == "size":
             self.made.append(write("set", type=(size := self.structs.whole(each)), value=write("size", type=size)))
         elif value and each.name not in self.counts:
@@ -388,7 +391,7 @@ class ClassWriter:
             self.kept += [write("keptList"), write("kept", type=kept)]
             self.members.append(write("texts"))
             self.counts[count].append(write("least", type=kept))
-        elif inner:
+        elif not ref.pointers and (inner := self.classes.get(self.structs.c_type(ref))):
             self.kept.append(write("inner", type=inner))
             self.made.append(write("make", type=inner, count=elements(ref.dims)))
         elif goes := self.pointer(ref, kind, count):
@@ -404,28 +407,33 @@ class ClassWriter:
             return False
         return True
 
-    def text(self, lent: bool) -> str:
-        left = [each.name for each in self.fields if each.name and not self.field(each, self.name_of(each.name))]
+    def text(self, lent: bool, tags: dict[str, int], floats: frozenset[str]) -> str:
+        self.tags, self.floats = tags, floats
+        self.kept, self.made, self.members = [], [], []
+        self.counts = {count: [] for _, count in self.said.values() if count}
+        _, left = self.properties()
         for found in self.counts.values():
             write, kind = next(each for each in found if type(each) is tuple)
             self.members.append(write("count", type=kind, tests="".join(each for each in found if type(each) is str)))
-        links = self.facts.links
-        return self.surf.main("struct_class").format(
+        links = self.cls.facts.links
+        return self.surf.main(self.section).format(
             name=self.name, c_type=self.c_type, implements=self.part("implements") if links else "",
-            left=self.part("left").format(names=", ".join(left)) if left else "", kept="".join(self.kept),
+            left=left, kept="".join(self.kept),
             start=self.part("start").format() if links else "", made="".join(self.made),
             members="".join([*self.members, *[self.part("view").format(name=self.name)] * lent]))
 
 
-def write(cls, facts: Facts, structs: list[dict], floats: frozenset[str]) -> list[str]:
-    """The classes of a module's structs."""
-    classes = {each["c-type"]: each["name"] for each in structs
-               if not each.keys() & {"value", "lent"}}
-    tags = tags_of(cls.unit, dict(facts.said))
+def write(cls, structs: list[dict], floats: frozenset[str], view_writer) -> list[str]:
+    """Writes the classes and views of the module, using one index of the header's types."""
     owners = {each["c-type"].rpartition(" ")[2] for each in structs}
     cls._used_ov |= {name for name, said in cls.overrides.items() if said.get("of") in owners}
-    lent = {each["c-type"] for each in structs if "lent" in each}
-    texts = [ClassWriter(cls, facts, tags, each, classes, floats).text(each["c-type"] in lent) for each in structs
-             if each["name"] in classes.values()]
-    return [cls.surf.part("struct_class", "part"), *[cls.surf.part("struct_class", "anyStructs")] * facts.links,
-            *texts] if texts else []
+    classes = {each["c-type"]: each["name"] for each in structs if not each.keys() & {"value", "lent"}}
+    views = {each["c-type"]: each["name"] for each in structs if "lent" in each}
+    tags = tags_of(cls.unit, dict(cls.facts.said))
+    types = Structs(cls) if classes or views else None
+    blocks = [ClassWriter(types, each, classes).text(each["c-type"] in views, tags, floats)
+              for each in structs if each["name"] in classes.values()]
+    if blocks:
+        blocks[:0] = [cls.surf.part("struct_class", "part"),
+                      *[cls.surf.part("struct_class", "anyStructs")] * cls.facts.links]
+    return blocks + [view_writer(types, each, views).text(each["read-only"]) for each in structs if "lent" in each]
