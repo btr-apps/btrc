@@ -307,7 +307,7 @@ class AlsaPump {
 
 /// Body of a stream's thread. It takes the callback out of `slot` and puts it back at the end, also when the device is gone.
 @noThrow void runAlsa(AlsaPcm? output, AlsaPcm? input, DeviceFormat format, i64 bufferFrames, AtomicSlot<DeviceCallback> slot, AlsaRun wish, Atomic<bool> isGone) {
-	wish.hasPriority.set(LinuxPriorities().raise(), MemoryOrder.Release);
+	wish.hasPriority.set(runBeforeOthers(), MemoryOrder.Release);
 	wish.hasBegun.set(true, MemoryOrder.Release);
 	DeviceCallback? callback = slot.tryTake();
 	if (callback == null) {
