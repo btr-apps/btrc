@@ -18,7 +18,45 @@
 
 import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
 import Library.Core.IError;
-import Library.Core.Memory.Runtime;
+import Library.Core.Map;
+import Library.Core.Memory.{Memory, Runtime, Storage};
+
+/// The end of a queue where the main thread is.
+interface IMainReceiver {
+	/// Gives the oldest value to the queue's function. Returns false if there is none.
+	bool takeOne();
+}
+
+/// The queues that haven't ended, by their numbers. Only the main thread can use them: `made` changes, so the compiler
+/// refuses each of these functions to every other thread.
+class MainReceivers {
+	private Map<i64, IMainReceiver> all = Map<i64, IMainReceiver>();
+	private static Storage<MainReceivers> room = Storage.withRoom<MainReceivers>(1);
+	/// How many queues there were so far.
+	private static i64 made = 0;
+
+	private MainReceivers() {}
+
+	/// Adds a queue, and returns its number.
+	static i64 add(IMainReceiver receiver) {
+		if (MainReceivers.made == 0) {
+			Memory.put<Memory, MainReceivers>(null, MainReceivers.room.start, 0, MainReceivers());
+		}
+		MainReceivers.made += 1;
+		Memory.read(MainReceivers.room.start, 0).all[MainReceivers.made] = receiver;
+		return MainReceivers.made;
+	}
+
+	static IMainReceiver? find(i64 number) {
+		return number > MainReceivers.made ? null : Memory.read(MainReceivers.room.start, 0).all[number];
+	}
+
+	static void remove(i64 number) {
+		if (number <= MainReceivers.made) {
+			Memory.read(MainReceivers.room.start, 0).all.remove(number);
+		}
+	}
+}
 
 class MainReceiver<T> implements IMainReceiver {
 	BlockingQueue<T> values;
@@ -49,14 +87,17 @@ public class MainThread {
 		i64 waiting = posts.look();
 		i64 taken = 0;
 		IError? failed = null;
-		bool more = true;
-		while (more && taken < waiting) {
+		while (taken < waiting) {
+			i64? number = posts.take();
+			if (number == null) {
+				break;
+			}
+			taken += 1;
 			try {
-				more = posts.takeOne();
+				MainReceivers.find(number)?.takeOne();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-			taken += more ? 1 : 0;
 		}
 		if (failed != null) {
 			throw failed;
@@ -115,7 +156,8 @@ public class MainQueue<T> {
 	public MainQueue(Function<void(T)> take) {
 		BlockingQueue<T> values = BlockingQueue<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
-		i64 number = Pool.ofProgram().posts.add(receiver);
+		Pool.ofProgram(); // the threads that send find it there
+		i64 number = MainReceivers.add(receiver);
 		self.values = values;
 		self.receiver = receiver;
 		self.number = number;
@@ -136,7 +178,7 @@ public class MainQueue<T> {
 	@noThrow public void close() {
 		self.values.close();
 		try {
-			Pool.ready().posts.remove(self.number);
+			MainReceivers.remove(self.number);
 			while (self.values.length > 0) {
 				self.values.tryPop();
 			}

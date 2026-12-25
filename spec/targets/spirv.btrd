@@ -188,6 +188,13 @@ helper t_i64;
 @emit("", declarations = "(const_glb %v_{name} {value})",
 	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") irreducible constant;
 @emit("") irreducible typeAlias;
+// A constant that a pipeline can set by its SpecId.
+@when(T, f32) @emit("", declarations = "(once sc_{name} 7 (ins 50 {type} %sc_{name} fl32:{value}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedNumber;
+@emit("", declarations = "(once sc_{name} 7 (ins 50 {type} %sc_{name} {value}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedNumber;
+@when(T, f32) @emit("", declarations = "(once sc_{name} 7 (ins 50 {type} %sc_{name} fl32:-{value}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedNegative;
+@emit("", declarations = "(once sc_{name} 7 (ins 50 {type} %sc_{name} -{value}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedNegative;
+@emit("", declarations = "(once sc_{name} 7 (ins 48 {type} %sc_{name}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedTrue;
+@emit("", declarations = "(once sc_{name} 7 (ins 49 {type} %sc_{name}))\n(once dec_sc_{name} 5 (ins 71 %sc_{name} 1 {id}))\n(const_glb %v_{name} %sc_{name})") irreducible specializedFalse;
 @emit("", staticDecls = "(const_glb %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(const_glb %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
@@ -586,6 +593,7 @@ irreducible conditional;
 @emit("(res 128 {Vec3<T>} {a} {b})") irreducible vec3Add;
 @when(T, floating) @emit("(let_tmp %_x (res 129 {Vec4<T>} {a} {b}) (seq (sec 5 71 %_x 42) %_x))") irreducible vec4Add;
 @emit("(res 128 {Vec4<T>} {a} {b})") irreducible vec4Add;
+@emit("(res 198 {Vec4<T>} {a} {b})") irreducible vec4Xor;
 @when(T, floating) @emit("(let_tmp %_x (res 131 {Vec2<T>} {a} {b}) (seq (sec 5 71 %_x 42) %_x))") irreducible vec2Sub;
 @emit("(res 130 {Vec2<T>} {a} {b})") irreducible vec2Sub;
 @when(T, floating) @emit("(let_tmp %_x (res 131 {Vec3<T>} {a} {b}) (seq (sec 5 71 %_x 42) %_x))") irreducible vec3Sub;
