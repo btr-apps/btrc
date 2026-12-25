@@ -13,12 +13,10 @@ public enum ColliderShape : u8 { Bounds2D = 0, Circle = 1, Bounds3D = 2, Sphere 
 /// Whether `shape` is in 2 or in 3 dimensions.
 @inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {
 	switch (shape) {
-		case ColliderShape.Bounds2D, ColliderShape.Circle:
+		case ColliderShape.Bounds2D, ColliderShape.Circle, ColliderShape.TileGrid:
 			return 2;
 		case ColliderShape.Bounds3D, ColliderShape.Sphere, ColliderShape.Capsule3D:
 			return 3;
-		case ColliderShape.TileGrid:
-			return 2;
 	}
 }
 

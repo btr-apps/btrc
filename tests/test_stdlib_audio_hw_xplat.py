@@ -184,7 +184,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
         """Runs live macOS CoreAudio HAL + IOKit HID/USB enumeration plus a graph and a ring on a device in memory."""
         main_src = """\
 import Library.Audio.DSP.SignalGraph;
-import Library.Audio.Devices.AudioCallbacks;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
@@ -227,16 +227,18 @@ void main() {
 \tVector<MemoryRange<f32>> taken = [MemoryRange.allocate<f32>(testFrames), MemoryRange.allocate<f32>(testFrames)];
 \tg.processBlock(put[0], put[1], testFrames);
 \tAudioRing ring = AudioRing(2, testFrames * 2);
-\ti64 pushed = ring.put(put, testFrames);
-\tbool ringMatch = pushed == testFrames && ring.take(taken, testFrames) == testFrames && taken[0][1] == put[0][1] && taken[1][1] == put[1][1];
-\tRingCallback managed = RingCallback(ring);
+\tAudioRingWriter into = ring.takeWriter();
+\tAudioRingReader out = ring.takeReader();
+\ti64 pushed = into.put(put, testFrames);
+\tbool ringMatch = pushed == testFrames && out.take(taken, testFrames) == testFrames && taken[0][1] == put[0][1] && taken[1][1] == put[1][1];
+\tRingCallback managed = RingCallback(out);
 \tAudioStream rstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), managed);
 \ttry {
-\t\tring.put(put, testFrames);
-\t\tring.put(put, testFrames);
+\t\tinto.put(put, testFrames);
+\t\tinto.put(put, testFrames);
 \t\trstream.start();
 \t\tvback.run(1.5 * f64(testFrames) / testRate);
-\t\tringMatch = ringMatch && managed.underrunCount == 0 && ring.available == testFrames;
+\t\tringMatch = ringMatch && managed.underrunCount == 0 && out.availableRead == testFrames;
 \t\trstream.stop();
 \t} finally {
 \t\trstream.close();

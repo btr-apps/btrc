@@ -50,10 +50,7 @@ public struct GridTrack {
 	}
 
 	/// Track pixel extent (`Fixed`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
-	@get @inline @realtime public f64 value() {
-		return self.trackVal;
-	}
-	@set @realtime public void value(f64 value) {
+	@inline @realtime public f64 value { get => self.trackVal; set {
 		if (!Math.isFinite(value)) {
 			return;
 		}
@@ -62,7 +59,7 @@ public struct GridTrack {
 		} else if (self.unit == TrackUnit.Fixed) {
 			self.trackVal = Math.clamp(value, self.minPx, self.maxPx);
 		}
-	}
+	} }
 }
 
 /// Responsive column-count and gutter rule active when container width `>= minWidth`.

@@ -75,11 +75,6 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 public struct PowerSnapshot {
 	public bool onAcPower;
 	public u8 batteryPercent;
-
-	@inline @noThrow public PowerSnapshot(bool onAcPower, u8 batteryPercent) {
-		self.onAcPower = onAcPower;
-		self.batteryPercent = batteryPercent;
-	}
 }
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.

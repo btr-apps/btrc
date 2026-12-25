@@ -1,38 +1,59 @@
-//! CallbackGate: tells a control thread when the last callback of a device has ended, for systems whose stop doesn't wait.
+//! CallbackGate: lets the audio thread at what a stream runs with, and tells a control thread when the audio thread has left,
+//! for systems whose stop doesn't wait.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 
-/// Lets the audio thread through while it is open. The audio thread never waits here.
-class CallbackGate {
-	Atomic<bool> open = Atomic<bool>(false);
-	Atomic<bool> busy = Atomic<bool>(false);
+// What the state of a gate counts, each in bits of its own.
+const i64 GATE_OPEN = 1;
+const i64 GATE_CHANGING = 2;
+const i64 GATE_CALL = 4;
 
-	/// Whether the callback may run. If so, it calls `leave` at its end.
-	@inline @dsp bool enter() {
-		self.busy.set(true, MemoryOrder.SequentiallyConsistent);
-		if (self.open.get(MemoryOrder.SequentiallyConsistent)) {
-			return true;
+/// Holds a `T` that the callbacks of a device use between `open` and `shut`. The control thread makes a new one for each run of
+/// a stream, so nothing that a callback reads changes while it runs. The audio thread never waits here.
+class CallbackGate<T> {
+	private T? held = null;
+	private Atomic<i64> state = Atomic<i64>(0);
+
+	/// The `T` that the callback may use until it calls `leave`, or `null` while it has to stay out. Without one, it calls no
+	/// `leave`.
+	@dsp @send T? enter() {
+		@proven("some thread always gets ahead") while (true) {
+			i64 seen = self.state.get(MemoryOrder.Acquire);
+			if ((seen & GATE_OPEN) == 0) {
+				return null;
+			}
+			if (self.state.trySet(seen, seen + GATE_CALL, MemoryOrder.AcquireRelease)) {
+				return self.held;
+			}
 		}
-		self.busy.set(false, MemoryOrder.Release);
-		return false;
+		return null;
 	}
 
-	@inline @dsp void leave() {
-		self.busy.set(false, MemoryOrder.Release);
+	@inline @dsp @send void leave() {
+		self.state.add(-GATE_CALL, MemoryOrder.Release);
 	}
 
-	void letThrough() {
-		self.open.set(true, MemoryOrder.SequentiallyConsistent);
+	/// Lets the callbacks at `next`, once the last one that uses what was there before has ended.
+	@send void open(T next) {
+		self.shut();
+		while (!self.state.trySet(0, GATE_CHANGING, MemoryOrder.AcquireRelease)) {
+			self.shut();
+		}
+		self.held = next;
+		self.state.set(GATE_OPEN, MemoryOrder.Release);
 	}
 
-	/// Lets no further callback through, and waits for the one that runs.
-	@noThrow void shut() {
-		self.open.set(false, MemoryOrder.SequentiallyConsistent);
-		while (self.busy.get(MemoryOrder.SequentiallyConsistent)) {
-			try {
-				Clock.sleepNanos(200000);
-			} catch (IError notSlept) {}
+	/// Lets no further callback in, and waits for the one that runs.
+	@send @noThrow void shut() {
+		i64 seen = self.state.get(MemoryOrder.Acquire);
+		while (seen != 0) {
+			if ((seen & GATE_OPEN) == 0 || !self.state.trySet(seen, seen - GATE_OPEN, MemoryOrder.AcquireRelease)) {
+				try {
+					Clock.sleepNanos(200000);
+				} catch (IError notSlept) {}
+			}
+			seen = self.state.get(MemoryOrder.Acquire);
 		}
 	}
 }

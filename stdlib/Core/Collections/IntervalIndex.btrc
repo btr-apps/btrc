@@ -9,13 +9,6 @@ struct SpanEntry<T> {
 	public i64 end;
 	public i64 order;
 	public T value;
-
-	public SpanEntry(i64 start, i64 end, i64 order, T value) {
-		self.start = start;
-		self.end = end;
-		self.order = order;
-		self.value = value;
-	}
 }
 
 /// Index over half-open intervals `[start, end)` supporting O(log n + k) point and range queries.

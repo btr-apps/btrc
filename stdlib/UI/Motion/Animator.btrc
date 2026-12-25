@@ -168,17 +168,14 @@ public class Animator {
 
 	/// Whether values go to their targets at once, as the system's setting for reduced motion asks. Animations that run when it
 	/// is turned on end at their targets.
-	@get @inline @realtime public bool reduceMotion() {
-		return self.isMotionReduced;
-	}
-	@set @realtime public void reduceMotion(bool value) {
+	@inline @realtime public bool reduceMotion { get => self.isMotionReduced; set {
 		self.isMotionReduced = value;
 		if (value) {
 			for (i64 i = 0; i < self.motions.length; i += 1) {
 				self.end(i);
 			}
 		}
-	}
+	} }
 
 	/// The place of the animation of `property` of `view`, or -1 when none runs.
 	@realtime public i64 findSlot(Handle<View> view, u32 property) {

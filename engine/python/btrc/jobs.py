@@ -12,7 +12,7 @@ from pathlib import Path
 from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
                meta, ownership, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
-from .interface import renumber
+from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
 from .store import key
@@ -61,7 +61,7 @@ def language(job: dict) -> loader.Language:
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
-        meta_decls = reader.read(meta.META, meta.META.name)
+        meta_decls = meta.schema()
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
                  for p in selected or meta.files_of(directory)]
         if cache is not None:
@@ -398,14 +398,18 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     own = job["own"]
     if tree[1] == loaded.inline_member and not own["inline"]:
         tree = tree[4][0]  # the program replaces a property of this name
+    if own.get("derived"):
+        own = checker.table.own = derived.resolved(checker.types[checker.table.owner], own)
+        if own is None:
+            return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
-    if own.get("derived") and derived.dropped(checker.types[checker.table.owner], own):
-        return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)
-        const_static = rules.check(checker, checked)
+        rules.check(checker, checked)
+        if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
+            raise symbol_table.CheckError(checker.declared, "E0122", why)
         if checker.relied.keys() & checker.mutated - mutated:
             return check(job, frozenset(checker.mutated))
         ownership.check(checker, checked)
@@ -414,8 +418,6 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         changes.confirm(checker, checked)
         extra = {"effects": eff} if eff else {}
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
-        if const_static is not None:
-            extra |= {"static_ok": const_static[0], **({"const_refs": const_static[1]} if const_static[1] else {})}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)

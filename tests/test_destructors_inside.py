@@ -259,38 +259,48 @@ void main() {
 """)
 
     def test_a_tile_that_is_refined(self):
-        self.none_wrong("GPU System", "GPU.TilePyramid", """
+        self.none_wrong("GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Tiles {
-	public TilePyramidCache cache;
-	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
-	~Tiles() { self.cache.close(); }
+	public GpuDevice device;
+	public TileStore store;
+	GpuCommandEncoder encoder;
+	public Tiles(@closes GpuDevice device, i32 slots) {
+		self.device = device;
+		self.store = TileStore(device, 8, 8, GpuFormat.R8Unorm, slots, 1 << 20, JobGroup(1));
+		self.encoder = device.createCommandEncoder();
+	}
+	public void put(TileKey key, TileLodState lod) {
+		self.store.beginView();
+		self.store.put(self.encoder, key, lod, MemoryRange.allocate<u8>(self.store.tileBytes(tileMipLevel(lod))));
+	}
+	~Tiles() {
+		self.store.close();
+		self.device.close();
+	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 slots, i64 what) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 1024, 1024, JobGroup(1, 2), 0));
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(100);
-	for (i64 index = 0; index < slots; index += 1) { tiles.cache.refineTileSync(TileKey(0, i32(index), 0), TileLodState.LowRes, pixels); }
-	Function<void()> change = () => { tiles.cache.refineTileSync(TileKey(1, 7, 0), TileLodState.LowRes, pixels); };
-	if (what == 1) { change = () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.FullRes, pixels); }; }
-	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.cache.refineTileSync(TileKey(2, i32(index), 0), TileLodState.MidRes, pixels); } }; }
+	Tiles tiles = Tiles(GpuDevice.createSoftware(), i32(slots));
+	for (i64 index = 0; index < slots; index += 1) { tiles.put(TileKey(0, i32(index), 0), TileLodState.LowRes); }
+	Function<void()> change = () => { tiles.put(TileKey(1, 7, 0), TileLodState.LowRes); };
+	if (what == 1) { change = () => { tiles.put(TileKey(1, 5, 0), TileLodState.FullRes); }; }
+	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.put(TileKey(2, i32(index), 0), TileLodState.MidRes); } }; }
 	Function<bool()> isRight = () => {
 		// Each tile that is there has a slot of its own.
 		Set<i64> used = Set<i64>();
 		i64 found = 0;
 		for (i64 level = 0; level < 3; level += 1) {
 			for (i64 index = 0; index < 8; index += 1) {
-				TileEntry? entry = tiles.cache.tile(TileKey(i32(level), i32(index), 0));
+				TileEntry? entry = tiles.store.tile(TileKey(i32(level), i32(index), 0));
 				if (entry != null) {
 					found += 1;
-					if (!used.add(entry.slotIndex)) { return false; }
+					if (!used.add(i64(entry.layer) * 3 + i64(entry.mipLevel))) { return false; }
 				}
 			}
 		}
-		bool isThere = tiles.cache.tile(TileKey(1, 5, 0)) != null;
-		bool isRight = found == tiles.cache.residentCount && found == tiles.cache.activeSlotCount && isThere;
-		return isRight;
+		return found == tiles.store.residentCount && tiles.store.tile(TileKey(1, 5, 0)) != null;
 	};
-	return (change, () => { tiles.cache.refineTileSync(TileKey(1, 5, 0), TileLodState.MidRes, pixels); }, isRight);
+	return (change, () => { tiles.put(TileKey(1, 5, 0), TileLodState.MidRes); }, isRight);
 }
 void main() {
 	for (i64 slots = 1; slots <= 3; slots += 1) {
@@ -662,42 +672,88 @@ void main() {
 }
 """)
 
-    def test_a_menu_that_gets_other_items(self):
-        self.none_wrong("UI", "UI.Services.Menu", """
+    MENU = """
+/// Commands that note when they run. Each number has a section of its own, and the second is in a menu in the menu.
 class Holder {
-	public Menu menu;
-	public Vector<string> chosen;
-	public Holder(Vector<MenuItemSpec> items) {
-		Vector<string> chosen = Vector<string>();
-		self.chosen = chosen;
-		self.menu = Menu("File", items, null, (string id) => { chosen.push(id); });
+	public Commands commands = Commands();
+	public Vector<string> chosen = [];
+	public Vector<Command> of(string name) {
+		Vector<string> chosen = self.chosen;
+		Vector<Command> made = [];
+		for (i64 number = 1; number < 4; number += 1) {
+			string id = f"{name} {number}";
+			made.push(self.commands.action(id, "Item", () => { chosen.push(id); }, menu = number == 2 ? "File/More" : "File", section = f"{number}"));
+		}
+		return made;
 	}
-	~Holder() { self.menu.close(); }
-}
-Vector<MenuItemSpec> itemsOf(string name) {
-	return [MenuItemSpec.item(f"{name} 1", "One"), MenuItemSpec.separator(),
-		MenuItemSpec.submenuItem(f"{name} more", "More", [MenuItemSpec.item(f"{name} 2", "Two")]), MenuItemSpec.item(f"{name} 3", "Three")];
-}
-(Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
-	Vector<MenuItemSpec> first = itemsOf("a");
-	Vector<MenuItemSpec> second = what == 0 ? itemsOf("b") : Vector<MenuItemSpec>();
-	Holder holder = Holder(itemsOf("old"));
-	Function<void()> change = () => holder.menu.setItems(second);
-	if (what == 2) { change = () => holder.menu.close(); }
-	Function<bool()> isRight = () => {
-		if (what == 2) { return holder.menu.isClosed; }
-		bool isRight = holder.menu.itemCount == second.length;
-		for name in ["old", "a", "b"] {
+	/// Whether the commands of `name` can be chosen, and no others.
+	public bool hasOnly(string name, Function<bool(string)> choose) {
+		bool isRight = true;
+		for other in ["old", "a", "b"] {
 			for (i64 number = 1; number < 4; number += 1) {
-				string id = f"{name} {number}";
-				holder.chosen.clear();
-				bool isThere = holder.menu.triggerItem(id);
-				isRight = isRight && isThere == (what == 0 && name == "b") && holder.chosen.length == (isThere ? 1 : 0);
+				self.chosen.clear();
+				bool isThere = choose(f"{other} {number}");
+				isRight = isRight && isThere == (other == name) && self.chosen.length == (isThere ? 1 : 0);
 			}
 		}
 		return isRight;
+	}
+}
+"""
+
+    def test_a_menu_that_gets_other_commands(self):
+        self.none_wrong("Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", self.MENU + """
+class Shown {
+	public Menu menu;
+	public Shown(Vector<Command> commands, Commands all) { self.menu = Menu("File", commands, all); }
+	~Shown() { self.menu.close(); }
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
+	Holder holder = Holder();
+	Vector<Command> first = holder.of("a");
+	Vector<Command> second = what == 0 ? holder.of("b") : Vector<Command>();
+	Shown shown = Shown(holder.of("old"), holder.commands);
+	Function<void()> change = () => shown.menu.setCommands(second);
+	if (what == 2) { change = () => shown.menu.close(); }
+	Function<bool()> isRight = () => {
+		if (what == 2) { return shown.menu.isClosed; }
+		return shown.menu.itemCount == (what == 0 ? 5 : 0) && holder.hasOnly(what == 0 ? "b" : "", (id) => shown.menu.triggerItem(id));
 	};
-	return (() => holder.menu.setItems(first), change, isRight);
+	return (() => shown.menu.setCommands(first), change, isRight);
+}
+void main() {
+	for (i64 what = 0; what < 3; what += 1) { inTurn(f"change {what}", () => run(what)); }
+	tell();
+}
+""")
+
+    def test_a_menu_bar_whose_commands_change(self):
+        self.none_wrong("Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", self.MENU + """
+class Shown {
+	public MenuBar bar;
+	public Shown(Commands all) { self.bar = MenuBar(all); }
+	~Shown() { self.bar.close(); }
+}
+void take(Commands commands, string name) {
+	for (i64 number = 1; number < 4; number += 1) { commands.unregister(f"{name} {number}"); }
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
+	Holder holder = Holder();
+	holder.of("old");
+	Shown shown = Shown(holder.commands);
+	Function<void()> call = () => { take(holder.commands, "old"); holder.of("a"); shown.bar.update(); };
+	Function<void()> change = () => {
+		for name in ["old", "a"] { take(holder.commands, name); }
+		if (what == 0) { holder.of("b"); }
+		shown.bar.update();
+	};
+	if (what == 2) { change = () => shown.bar.close(); }
+	Function<bool()> isRight = () => {
+		if (what == 2) { return shown.bar.isClosed; }
+		shown.bar.update();
+		return shown.bar.menuCount == (what == 0 ? 1 : 0) && holder.hasOnly(what == 0 ? "b" : "", (id) => shown.bar.triggerItem(id));
+	};
+	return (call, change, isRight);
 }
 void main() {
 	for (i64 what = 0; what < 3; what += 1) { inTurn(f"change {what}", () => run(what)); }

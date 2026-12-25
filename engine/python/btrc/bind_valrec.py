@@ -93,29 +93,19 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
 def order_records(records: list[dict]) -> list[dict]:
     """Validates `by-value` record dependency cycles (`E0144`) and orders nested records cleanly."""
     val_map = {r["name"]: r for r in records if r.get("by-value")}
-    if not val_map:
-        return list(records)
-    deps: dict[str, list[str]] = {}
-    for name, rec in val_map.items():
-        raw_f = rec.get("fields")
-        fields = raw_f if isinstance(raw_f, (list, tuple)) else ()
-        deps[name] = [f.get("type", "") for f in fields if isinstance(f, dict) and f.get("type", "") in val_map]
-    state, ordered_vals = {}, []
+    ordered: dict[str, dict] = {}
 
-    def visit(name: str) -> None:
-        if state.get(name) == 2:
-            return
-        if state.get(name) == 1:
-            raise BindingError("E0144", f"by-value record '{name}' has a cyclic dependency")
-        state[name] = 1
-        for dep in deps[name]:
-            visit(dep)
-        state[name] = 2
-        ordered_vals.append(val_map[name])
+    def visit(name: str, inside: tuple[str, ...]) -> None:
+        check_bind(name in inside, f"by-value record '{name}' has a cyclic dependency")
+        if name not in ordered:
+            for field in val_map[name].get("fields", ()):
+                if field.get("type") in val_map:
+                    visit(field["type"], (*inside, name))
+            ordered[name] = val_map[name]
 
     for name in val_map:
-        visit(name)
-    return [*ordered_vals, *(r for r in records if not r.get("by-value"))]
+        visit(name, ())
+    return [*ordered.values(), *(r for r in records if not r.get("by-value"))]
 
 
 def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
@@ -173,12 +163,11 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
     """Emits a by-value record declaration and field-mapping block via `@surface` templates."""
     name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
     raw_void, raw_bool, raw_fields = surf.part("module", "rawVoid"), surf.part("module", "rawBool"), rec.get("fields")
-    check_bind(not isinstance(raw_fields, (list, tuple)) or not raw_fields,
-               f"by-value record '{name}' requires a non-empty 'fields' list")
+    check_bind(not raw_fields, f"by-value record '{name}' requires a non-empty 'fields' list")
     f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
     for f in raw_fields:
-        check_bind(not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", "")))
-                   or bool(set(f) - VALREC_FIELD_KEYS), f"by-value record '{name}' has invalid field entry")
+        check_bind(not C_FIELD_RE.match(f["name"]) or bool(set(f) - VALREC_FIELD_KEYS),
+                   f"by-value record '{name}' has invalid field entry")
         fname, bt = f["name"], f.get("type", "")
         check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
         seen_c.add(fname)
@@ -205,7 +194,8 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
             c_field=fname, c_field_type=fct, owner=name, field=btrc))
         rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
     return ([surf.part("cb", "valRecStruct").format(name=name, fields="\n".join(f_lines)),
-             surf.part("cb", "valRecMap").format(c_type=ct, name=name, fields="\n".join(m_lines))],
+             surf.part("cb", "structMap" if rec.get("whole") else "valRecMap").format(
+                 c_type=ct, name=name, fields="\n".join(m_lines))],
             {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
 
 
@@ -270,6 +260,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if po.startswith("as:"):
         tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.type_ranges
         old = tm.get("to") or ("" if ref.pointers else br.enum_scalar(ref, cls.conv, cls.unit))
+        if (h := cls._match_handle(ref.raw, ref.c_tag)) and h.ownership == "borrowed" and ranges.get(new) == (
+                0, (1 << 64) - 1):
+            old = new  # the number of a window or a module, which the program has as a number only
         if not {old, new} <= cls.int_types or ranges[new][1] - ranges[new][0] > ranges[old][1] - ranges[old][0]:
             raise cls._err(f"override '{po}' needs an integer type that fits in '{p.name or pname}' of '{sym_key}' "
                            f"(type '{ref.raw}')")
@@ -308,8 +301,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           "manifest", handle=vn, elem_type=rp, orig_idx=idx)
     if po.startswith(("out_handle:", "nullable_out_handle:")):
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
-        bh = bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 and not ref.is_const else None
-        if bh is None or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
+        bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) == 2 else (
+            cls._match_handle(f"{ref.base} *", ref.c_tag) if ref.pointers == 2 else None)
+        if bh is None or bh.name != hn or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
         return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
@@ -327,15 +321,14 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
     if po in ("raw_buffer", "nullable_raw_buffer"):
-        if ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
-            raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
-        elem = cls._buf_elem(ref)
-        if elem is None:
+        rec = _valrec_lookup(cls.conv, ref)
+        elem = rec["to"] if rec else cls._buf_elem(ref)
+        if elem is None or ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
         return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
                           cls._mp("addrType").format(elem=elem), cls._c_abi(ref), ref.raw, "manifest",
-                          is_null, elem_type=elem, check=cls._buf_elem_check(ref), orig_idx=idx)
+                          is_null, elem_type=elem, check="" if rec else cls._buf_elem_check(ref), orig_idx=idx)
     return None
 
 
@@ -365,7 +358,8 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
                       idx: int, constant: str) -> BoundParam:
     """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
-    if fn.kind not in ("c_fn", "objc_msg") or not (ref.pointers or takes_fn or ref.array_len is not None):
+    pointed = br.resolve_alias(ref, cls.unit, cls.conv, lambda *_: False).pointers
+    if fn.kind not in ("c_fn", "objc_msg") or not (pointed or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
     if constant:
         check_bind(constant not in cls.unit.macros,
@@ -391,10 +385,11 @@ def _void_stars(cls, ref: RawTypeRef) -> int:
 
 
 def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, what: str = "result override") -> HandleSpec | None:
-    """The class that the manifest names for a handle that is a `void *` or an `id` in C, or that its type has anyway."""
+    """The class that the manifest names for a `void *` or an `id` of C, or that the type has anyway."""
     if not (name := said.partition("handle:")[2]):
         return None
-    any_object = ref.raw == cls.conv.first_token("objc_id") or _void_stars(cls, ref) == 1 and not ref.is_const
+    any_object = ref.raw == cls.conv.first_token("objc_id") or (
+        _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     if h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (
             h.ownership == "rec_alloc" and what.startswith("result")):
@@ -428,10 +423,9 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
     for p in params:
         if p.role not in ok_roles or p.ownership == "consumed" or p.check == "nonNegative":
             raise cls._err(f"realtime override on '{sym_key}' forbids parameter '{p.name}' ({p.role})")
-        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and p.len_type:
-            lr = cls.type_ranges.get(p.len_type)
-            if lr is not None and lr[1] < (1 << 63) - 1:
-                raise cls._err(f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
+        most = cls.type_ranges.get(p.len_type, (0, 1 << 63))[1]
+        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and most < (1 << 63) - 1:
+            raise cls._err(f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
 
 
 def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,

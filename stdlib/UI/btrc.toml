@@ -75,7 +75,7 @@ symbols = [
 	"NSApplication.postEvent:atStart:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
-	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.running", "NSApplication.activationPolicy",
+	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.isRunning", "NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
@@ -83,7 +83,7 @@ symbols = [
 	"NSWindow.orderBack:", "NSWindow.orderOut:", "NSWindow.close", "NSWindow.displayIfNeeded", "NSWindow.backingScaleFactor",
 	"NSViewController.setView:", "NSView.addSubview:", "NSView.removeFromSuperview", "NSView.setFrame:", "NSView.frame",
 	"NSView.setHidden:",
-	"NSView.setAlphaValue:", "NSView.flipped", "NSView.setWantsLayer:", "NSView.layer",
+	"NSView.setAlphaValue:", "NSView.isFlipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip",
 	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
@@ -118,7 +118,7 @@ symbols = [
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
-	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.performActionForItemAtIndex:",
+	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.setDelegate:", "NSMenu.performActionForItemAtIndex:",
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
 	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:", "NSMenuItem.setEnabled:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
@@ -158,6 +158,7 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
+"NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UiMenuOpening" } }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -233,6 +234,19 @@ mode = "objcBlock"
 c-result = "void"
 result = "void"
 params = [{ name = "response", c-type = "long", type = "i64" }]
+
+# AppKit calls it on the main thread before a menu opens. The program's own functions say there what its commands can do.
+[[native.bindings.delegates]]
+name = "UiMenuOpening"
+objc-name = "BtrcUiMenuOpening"
+thread = "caller"
+super = "NSObject"
+protocols = ["NSMenuDelegate"]
+methods = [
+	{ name = "onNeedsUpdate", selector = "menuNeedsUpdate:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "menu", c-type = "uintptr_t", type = "u64" },
+	] },
+]
 
 # AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
 # a control runs in it, and nothing keeps that from blocking.

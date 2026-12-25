@@ -29,19 +29,22 @@ class PlatformMenuItems {
 		self.isSep.push(true);
 	}
 
-	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
+	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
 		self.ids.push(id);
 		self.isSep.push(false);
 		if (submenu == null && !id.isEmpty) {
-			self.enabledMap[id] = enabled;
+			self.enabledMap[id] = true;
 		}
 	}
 }
 
 /// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
 class PlatformMenuPeer {
+	const bool isNative = false;
 	string title;
 	Function<void(string)>? invokeCb;
+	/// What runs before the menu opens, which only a system's menu does.
+	Function<void()>? onOpen = null;
 	PlatformMenuItems shown;
 	bool closedFlag = false;
 
@@ -50,8 +53,6 @@ class PlatformMenuPeer {
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems();
 	}
-
-	@inline @realtime bool isNative { get => false; }
 	i64 nativeItemCount { get => self.shown.ids.length; }
 
 	/// Items for this menu, with none in them yet.
@@ -62,6 +63,13 @@ class PlatformMenuPeer {
 	/// Shows `items` in place of the ones that are in the menu.
 	void show(PlatformMenuItems items) {
 		self.shown = items;
+	}
+
+	/// Notes whether the item `id` can be chosen.
+	void setState(string id, bool enabled, bool _isOn) {
+		if (self.shown.enabledMap.has(id)) {
+			self.shown.enabledMap[id] = enabled;
+		}
 	}
 
 	bool isSeparatorAt(i64 index) {
@@ -84,6 +92,7 @@ class PlatformMenuPeer {
 	@closes @noThrow void close() {
 		self.closedFlag = true;
 		self.invokeCb = null;
+		self.onOpen = null;
 	}
 }
 
@@ -105,6 +114,7 @@ void platformAskSave(string _title, Vector<string> _allowedExtensions, string _d
 
 /// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
 class PlatformTrayPeer {
+	const bool isNative = false;
 	string nativeTitle;
 	string nativeTooltip;
 	string curIcon;
@@ -115,8 +125,6 @@ class PlatformTrayPeer {
 		self.nativeTooltip = tooltip;
 		self.curIcon = symbolIcon;
 	}
-
-	@inline @realtime bool isNative { get => false; }
 	bool hasNativeIcon { get => !self.curIcon.isEmpty; }
 
 	void setTitle(string title) {

@@ -6,6 +6,7 @@
 //! Windows lists the inputs and the outputs of a sound card as devices of their own and doesn't say whether two share a
 //! clock, so an input always goes through the bridge that follows the output's.
 
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
@@ -26,72 +27,74 @@ const i64 AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED = -2004287463;
 const i32 AUDCLNT_E_RAW_MODE_UNSUPPORTED = -2004287449;
 const i32 E_ACCESSDENIED = -2147024891;
 
-/// What the app asks of a thread; nothing, most of the time.
-const i32 WASAPI_NOTHING = 0;
-const i32 WASAPI_START = 1;
-const i32 WASAPI_STOP = 2;
-const i32 WASAPI_CLOSE = 3;
+/// What the app asks of a stream's thread: to run `callback`, to stop, which has none, or to end.
+struct WasapiOrder {
+	const DeviceCallback? callback;
+	const bool isEnd;
 
-/// How the app's thread asks another one for something and waits for the answer. The app waits for each answer before it
-/// asks again, so one order at a time is enough. What passes between the two is written before an event is signalled and
-/// read after waiting for it.
+	WasapiOrder(DeviceCallback? callback, bool isEnd = false) {
+		self.callback = callback;
+		self.isEnd = isEnd;
+	}
+}
+
+/// What the thread says once it has done that: how the stream runs, or what went wrong.
+struct WasapiAnswer {
+	const IError? failure;
+	const DeviceFormat format;
+	const bool isUrgent;
+
+	@send WasapiAnswer(IError? failure, DeviceFormat format = DeviceFormat(), bool isUrgent = false) {
+		self.failure = failure;
+		self.format = format;
+		self.isUrgent = isUrgent;
+	}
+}
+
+/// How the app's thread asks another one for something and waits for the answer.
 class WasapiOrders {
-	Atomic<i32> order = Atomic<i32>(WASAPI_NOTHING);
+	private BlockingQueue<WasapiOrder> orders = BlockingQueue<WasapiOrder>();
+	private BlockingQueue<WasapiAnswer> answers = BlockingQueue<WasapiAnswer>();
 	/// Ends the other thread's sleep: the app signals it with an order, and Windows when a block is due.
-	WinHandle wake;
-	WinHandle answered;
-	IError? failure = null;
+	const WinHandle wake = CreateEventW(null, 0, 0, null);
 
-	WasapiOrders() {
-		self.wake = CreateEventW(null, 0, 0, null);
-		self.answered = CreateEventW(null, 0, 0, null);
-	}
+	WasapiOrders() {}
 
-	/// Waits until the other thread has done what it was asked, and throws what went wrong there.
-	void awaitAnswer() {
-		WaitForSingleObject(self.answered, u32(INFINITE()));
-		IError? thrown = self.failure;
-		self.failure = null;
-		if (thrown != null) {
-			throw thrown;
-		}
-	}
-
-	void ask(i32 order) {
-		self.order.set(order, MemoryOrder.Release);
+	/// Asks for something without waiting for it.
+	void tell(@exclusive WasapiOrder order) {
+		self.orders.push(order);
 		SetEvent(self.wake);
 	}
 
-	/// The order that waits, on the other thread.
-	@send i32 take() {
-		i32 asked = self.order.get(MemoryOrder.Acquire);
-		if (asked != WASAPI_NOTHING) {
-			self.order.set(WASAPI_NOTHING, MemoryOrder.Relaxed);
+	/// Waits until the other thread has done what it was asked, and throws what went wrong there.
+	WasapiAnswer awaitAnswer() {
+		WasapiAnswer? answer = self.answers.pop();
+		if (answer == null) {
+			throw StateError("WASAPI: the stream has ended");
 		}
-		return asked;
+		IError? failure = answer.failure;
+		if (failure != null) {
+			throw failure;
+		}
+		return answer;
+	}
+
+	/// The order that waits, on the other thread. Without one, this costs one atomic read.
+	@send WasapiOrder? take() {
+		return self.orders.tryPop();
 	}
 
 	/// Sleeps until the app asks for something, on the other thread.
-	@send i32 awaitOrder() {
-		i32 asked = self.take();
-		while (asked == WASAPI_NOTHING) {
-			WaitForSingleObject(self.wake, u32(INFINITE()));
-			asked = self.take();
-		}
-		return asked;
+	@send WasapiOrder awaitOrder() {
+		return self.orders.pop() || WasapiOrder(null, true);
 	}
 
-	@send @noThrow void answer(IError? failure = null) {
-		self.failure = failure;
+	@send @noThrow void answer(@exclusive WasapiAnswer answer) {
 		try {
-			SetEvent(self.answered);
-		} catch (IError appIsGone) {}
-	}
-
-	/// Closes the events. The other thread must have been joined.
-	@noThrow void close() {
-		self.wake.close();
-		self.answered.close();
+			self.answers.push(answer);
+		} catch (IError outOfMemory) {
+			self.answers.close();
+		}
 	}
 }
 
@@ -163,7 +166,7 @@ class WasapiRequest {
 			duration = asked == 0 ? mix.period : Math.max(asked, mix.leastPeriod);
 		} else {
 			// Short periods exist only at the rate Windows mixes at.
-			IAudioClient? short = rate == mix.sampleRate ? made.shortClient(endpoint) : null;
+			IAudioClient3? short = rate == mix.sampleRate ? made.client3(client) : null;
 			shortPeriod = short == null ? 0 : WasapiDevices.periods(short, format).fit(request.bufferFrames);
 			duration = block > period ? (block + 2 * period) * WASAPI_UNITS_PER_SECOND / i64(rate) : 0;
 		}
@@ -188,11 +191,11 @@ class WasapiRequest {
 		self.raw.setOptions(u32(AUDCLNT_STREAMOPTIONS_RAW()));
 	}
 
-	/// Tells an `IAudioClient2` what it is for, before it is initialized.
-	@send void describe(IAudioClient client) {
-		i32 status = audioClientSetProperties(client, self.wantsRaw ? self.raw : self.usual);
+	/// Tells a client what it is for, before it is initialized.
+	@send private void describe(IAudioClient2 client) {
+		i32 status = IAudioClient2_SetClientProperties(client, self.wantsRaw ? self.raw : self.usual);
 		if (status == AUDCLNT_E_RAW_MODE_UNSUPPORTED) {
-			status = audioClientSetProperties(client, self.usual);
+			status = IAudioClient2_SetClientProperties(client, self.usual);
 		}
 		if (status < 0) {
 			throw PlatformError("IAudioClient2.SetClientProperties", status);
@@ -201,19 +204,19 @@ class WasapiRequest {
 
 	/// A client that isn't initialized yet and knows what it is for, where Windows has a way to say that.
 	@send IAudioClient newClient(IMMDevice device) {
-		IAudioClient? modern = self.factory.modernClient(device);
-		if (modern == null) {
-			return self.factory.client(device);
+		IAudioClient client = self.factory.client(device);
+		IAudioClient2? modern = self.factory.client2(client);
+		if (modern != null) {
+			self.describe(modern);
 		}
-		self.describe(modern);
-		return modern;
+		return client;
 	}
 
 	/// Tells the volume mixer the name. All streams of a program share one place there, so the latest name counts.
 	@send void giveName(IAudioClient client) {
 		MemoryRange<u16>? text = self.name;
 		if (text != null) {
-			audioSessionSetName(audioClientGetSession(client, self.sessionId), text, null);
+			IAudioSessionControl_SetDisplayName(audioSessionControl(client, self.sessionId), text);
 		}
 	}
 }
@@ -225,49 +228,41 @@ struct WasapiOpened {
 	const i64 period;
 	const i64 block;
 
-	@send WasapiOpened(IAudioClient client, i64 period, i64 block) {
-		self.client = client;
-		self.period = period;
-		self.block = block;
-	}
-
 	@send static WasapiOpened open(WasapiRequest request) {
 		IMMDevice device = request.factory.device(request.deviceId);
 		if (request.exclusive) {
 			return WasapiOpened.openExclusive(request, device);
 		}
 		if (request.shortPeriod > 0) {
-			IAudioClient? short = request.factory.shortClient(device);
-			if (short != null) {
-				request.describe(short);
-				if (audioClientInitializeShared(short, u32(AUDCLNT_STREAMFLAGS_EVENTCALLBACK()), u32(request.shortPeriod), request.format.wave, null) >= 0) {
-					return WasapiOpened(short, request.shortPeriod, request.shortPeriod);
-				}
+			IAudioClient quick = request.newClient(device);
+			IAudioClient3? short = request.factory.client3(quick);
+			if (short != null && IAudioClient3_InitializeSharedAudioStream(short, u32(AUDCLNT_STREAMFLAGS_EVENTCALLBACK()), u32(request.shortPeriod), request.format.wave) >= 0) {
+				return WasapiOpened(quick, request.shortPeriod, request.shortPeriod);
 			}
 		}
 		IAudioClient client = request.newClient(device);
 		i64 flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK() | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM() | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY();
-		audioClientInitialize(client, u32(AUDCLNT_SHAREMODE_SHARED()), u32(flags), request.duration, 0, request.format.wave, null);
+		IAudioClient_Initialize(client, i32(AUDCLNT_SHAREMODE_SHARED()), u32(flags), request.duration, 0, request.format.wave);
 		return WasapiOpened(client, request.period, request.block);
 	}
 
 	/// Takes the device away from all other programs.
 	@send private static WasapiOpened openExclusive(WasapiRequest request, IMMDevice device) {
-		u32 exclusive = u32(AUDCLNT_SHAREMODE_EXCLUSIVE());
+		i32 exclusive = i32(AUDCLNT_SHAREMODE_EXCLUSIVE());
 		u32 flags = u32(AUDCLNT_STREAMFLAGS_EVENTCALLBACK());
 		IAudioClient client = request.newClient(device);
-		i32 status = audioClientTryInitialize(client, exclusive, flags, request.duration, request.duration, request.format.wave, null);
+		i32 status = tryInitialize(client, exclusive, flags, request.duration, request.duration, request.format.wave);
 		i64 duration = request.duration;
 		if (i64(status) == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
 			// The client now knows the number of frames that the hardware wants, but a new one has to ask for it.
 			i64 rate = i64(request.sampleRate);
-			duration = (2 * i64(audioClientGetBufferSize(client)) * WASAPI_UNITS_PER_SECOND + rate) / (2 * rate);
+			duration = (2 * i64(IAudioClient_GetBufferSize(client)) * WASAPI_UNITS_PER_SECOND + rate) / (2 * rate);
 		}
 		if (status < 0) {
 			client = request.newClient(device);
-			audioClientInitialize(client, exclusive, flags, duration, duration, request.format.wave, null);
+			IAudioClient_Initialize(client, exclusive, flags, duration, duration, request.format.wave);
 		}
-		i64 block = i64(audioClientGetBufferSize(client));
+		i64 block = i64(IAudioClient_GetBufferSize(client));
 		return WasapiOpened(client, block, block);
 	}
 }
@@ -299,18 +294,18 @@ class WasapiClient {
 	@send WasapiClient(WasapiRequest request, WinHandle blockEvent) {
 		WasapiOpened opened = WasapiOpened.open(request);
 		IAudioClient client = opened.client;
-		audioClientSetEventHandle(client, blockEvent);
+		IAudioClient_SetEventHandle(client, blockEvent);
 		request.giveName(client);
-		self.input = request.isInput ? audioClientGetCaptureService(client, request.captureId) : null;
-		self.output = request.isInput ? null : audioClientGetRenderService(client, request.renderId);
-		IAudioClock ticking = audioClientGetClockService(client, request.clockId);
-		i64 capacity = i64(audioClientGetBufferSize(client));
+		self.input = request.isInput ? audioCaptureClient(client, request.captureId) : null;
+		self.output = request.isInput ? null : audioRenderClient(client, request.renderId);
+		IAudioClock ticking = audioClock(client, request.clockId);
+		i64 capacity = i64(IAudioClient_GetBufferSize(client));
 		f64 rate = request.sampleRate;
 		// The device takes one period at each event. One more waits for it, so that the callback may come late by one.
 		i64 whole = opened.block + opened.period;
 		i64 mark = !request.exclusive && capacity > whole ? 1 : 0;
 		i64 queue = Math.min(whole, capacity) + mark;
-		i64 hardware = i64(Math.ceil(f64(audioClientGetStreamLatency(client)) * rate / f64(WASAPI_UNITS_PER_SECOND)));
+		i64 hardware = i64(Math.ceil(f64(IAudioClient_GetStreamLatency(client)) * rate / f64(WASAPI_UNITS_PER_SECOND)));
 		i64 channels = request.format.channels;
 		self.client = client;
 		self.clock = ticking;
@@ -321,7 +316,7 @@ class WasapiClient {
 		self.capacity = capacity;
 		self.queue = queue;
 		self.mark = mark;
-		self.framesPerTick = rate / f64(Math.max(i64(audioClockGetFrequency(ticking)), 1));
+		self.framesPerTick = rate / f64(Math.max(i64(IAudioClock_GetFrequency(ticking)), 1));
 		i64 waiting = request.exclusive ? 2 * capacity : queue;
 		self.format = DeviceFormat(rate, request.deviceRate, request.isInput ? channels : 0, request.isInput ? 0 : channels, opened.block, capacity, request.isInput ? opened.period + hardware : 0, request.isInput ? 0 : waiting + hardware);
 	}
@@ -329,7 +324,7 @@ class WasapiClient {
 	/// Playback starts with full buffers, so that the device never waits for the first block.
 	@send void start(DeviceCallback callback) {
 		// Empties the device's buffer and sets its clock back to zero.
-		audioClientReset(self.client);
+		IAudioClient_Reset(self.client);
 		self.moved = 0;
 		self.trail = 0;
 		IAudioRenderClient? sink = self.output;
@@ -340,11 +335,11 @@ class WasapiClient {
 				self.renderShared(sink, callback, 0);
 			}
 		}
-		audioClientStart(self.client);
+		IAudioClient_Start(self.client);
 	}
 
 	@send void stop() {
-		audioClientStop(self.client);
+		IAudioClient_Stop(self.client);
 	}
 
 	/// Longest the device can go without asking for a block, in milliseconds.
@@ -354,30 +349,29 @@ class WasapiClient {
 
 	/// Whether Windows still knows the device.
 	@send bool isAlive() {
-		var (status, _) = audioClientGetCurrentPadding(self.client);
+		var (status, _) = IAudioClient_GetCurrentPadding(self.client);
 		return status >= 0;
 	}
 
 	/// Moves every block that is due until the app asks for something, and returns what. Sets `lost` once the device is gone.
-	///
-	/// This loop borrows the callback from the outside, and reads the fields of objects only in `play` and `record`, so a
-	/// block changes no counts.
-	@send i32 runUntilAsked(WasapiOrders orders, DeviceCallback callback, Atomic<bool> lost) {
+	@send WasapiOrder runUntilAsked(WasapiOrders orders, DeviceCallback callback, Atomic<bool> lost) {
 		IAudioCaptureClient? source = self.input;
 		IAudioRenderClient? sink = self.output;
 		u32 silence = u32(self.longestSilence());
 		u32 forever = u32(INFINITE());
 		bool alive = true;
-		i32 asked = WASAPI_NOTHING;
-		while (asked == WASAPI_NOTHING) {
+		while (true) {
 			bool isSignalled = i64(WaitForSingleObject(orders.wake, alive ? silence : forever)) == WAIT_OBJECT_0();
-			asked = orders.take();
-			if (asked == WASAPI_NOTHING && alive && !self.goesOn(isSignalled, source, sink, callback)) {
+			WasapiOrder? asked = orders.take();
+			if (asked != null) {
+				return asked;
+			}
+			if (alive && !self.goesOn(isSignalled, source, sink, callback)) {
 				alive = false;
 				lost.set(true, MemoryOrder.Release);
 			}
 		}
-		return asked;
+		return WasapiOrder(null, true);
 	}
 
 	/// Moves the blocks that are due, or returns `false` when the device is gone.
@@ -399,7 +393,7 @@ class WasapiClient {
 		if (self.exclusive) {
 			return self.renderExclusive(sink, callback);
 		}
-		var (status, queued) = audioClientGetCurrentPadding(self.client);
+		var (status, queued) = IAudioClient_GetCurrentPadding(self.client);
 		if (status < 0) {
 			return false;
 		}
@@ -413,11 +407,11 @@ class WasapiClient {
 	@send private bool renderShared(IAudioRenderClient sink, DeviceCallback callback, i64 queued) {
 		i64 waiting = queued;
 		if (queued == 0 && self.mark > 0) {
-			var (status, _) = renderClientGetBuffer(sink, u32(self.mark));
+			var (status, _) = IAudioRenderClient_GetBuffer(sink, u32(self.mark));
 			if (status < 0) {
 				return false;
 			}
-			renderClientReleaseBuffer(sink, u32(self.mark), u32(AUDCLNT_BUFFERFLAGS_SILENT()));
+			IAudioRenderClient_ReleaseBuffer(sink, u32(self.mark), u32(AUDCLNT_BUFFERFLAGS_SILENT()));
 			self.moved += self.mark;
 			waiting = self.mark;
 		}
@@ -434,7 +428,7 @@ class WasapiClient {
 	/// changes buffers, its clock still trails by what is on the way to the speaker. That time is the longest one seen, and
 	/// a block is late when the device has already begun the buffer that it was for.
 	@send private bool renderExclusive(IAudioRenderClient sink, DeviceCallback callback) {
-		var (status, ticks, _) = audioClockGetPosition(self.clock);
+		var (status, ticks, _) = IAudioClock_GetPosition(self.clock);
 		if (status >= 0) {
 			i64 left = self.moved - i64(f64(ticks) * self.framesPerTick);
 			self.trail = Math.max(self.trail, left - self.capacity);
@@ -447,13 +441,13 @@ class WasapiClient {
 	}
 
 	@send private bool renderBlock(IAudioRenderClient sink, DeviceCallback callback, i64 frames) {
-		var (status, target) = renderClientGetBuffer(sink, u32(frames));
+		var (status, target) = IAudioRenderClient_GetBuffer(sink, u32(frames));
 		if (status < 0 || target.isNull()) {
 			return false;
 		}
 		var (now, passes) = self.outputTimes();
 		self.play(callback, target, frames, now, passes);
-		renderClientReleaseBuffer(sink, u32(frames), 0);
+		IAudioRenderClient_ReleaseBuffer(sink, u32(frames), 0);
 		self.moved += frames;
 		return true;
 	}
@@ -476,7 +470,7 @@ class WasapiClient {
 
 	/// The time now, and when the next frame written passes the speaker. Both are zero once the device is gone.
 	@send private (i64, i64) outputTimes() {
-		var (status, ticks, now) = audioClockGetPosition(self.clock);
+		var (status, ticks, now) = IAudioClock_GetPosition(self.clock);
 		if (status < 0) {
 			return (0, 0);
 		}
@@ -487,7 +481,7 @@ class WasapiClient {
 	/// Reads every packet the device has, or returns `false` when it is gone.
 	@send private bool capture(IAudioCaptureClient source, DeviceCallback callback) {
 		while (true) {
-			var (status, samples, available, flags, _, recorded) = captureClientGetBuffer(source);
+			var (status, samples, available, flags, _, recorded) = IAudioCaptureClient_GetBuffer(source);
 			if (status < 0) {
 				return false;
 			}
@@ -500,13 +494,13 @@ class WasapiClient {
 			}
 			i64 frames = Math.min(i64(available), self.capacity);
 			bool isSilent = (i64(flags) & AUDCLNT_BUFFERFLAGS_SILENT()) != 0 || samples.isNull();
-			var (_, _, now) = audioClockGetPosition(self.clock);
+			var (_, _, now) = IAudioClock_GetPosition(self.clock);
 			i64 time = i64(recorded) * 100;
 			if ((i64(flags) & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR()) != 0) {
 				time = i64(now) * 100 - i64(f64(frames) * 1000000000.0 / self.format.sampleRate);
 			}
 			self.record(callback, isSilent ? null : samples, frames, i64(now) * 100, time);
-			captureClientReleaseBuffer(source, available);
+			IAudioCaptureClient_ReleaseBuffer(source, available);
 			self.moved += frames;
 		}
 		return true;
@@ -515,16 +509,11 @@ class WasapiClient {
 
 /// The thread of one stream.
 class WasapiWorker {
-	WasapiRequest request;
-	WasapiOrders orders = WasapiOrders();
-	MemoryRange<u16> priorityClass = UTF8.encodeUTF16UnitsNullTerminated("Pro Audio");
-	MemoryRange<u32> taskIndex = MemoryRange.allocate<u32>(1);
-	/// Set by the thread before its first answer.
-	DeviceFormat format = DeviceFormat();
-	bool isUrgent = false;
-	/// Set by the app before it asks for a start.
-	DeviceCallback? callback = null;
-	Atomic<bool> lost = Atomic<bool>(false);
+	const WasapiRequest request;
+	const WasapiOrders orders = WasapiOrders();
+	const MemoryRange<u16> priorityClass = UTF8.encodeUTF16UnitsNullTerminated("Pro Audio");
+	const MemoryRange<u32> taskIndex = MemoryRange.allocate<u32>(1);
+	const Atomic<bool> lost = Atomic<bool>(false);
 
 	WasapiWorker(WasapiRequest request) {
 		self.request = request;
@@ -536,7 +525,7 @@ class WasapiWorker {
 		try {
 			self.serve();
 		} catch (IError notOpened) {
-			self.orders.answer(notOpened);
+			self.orders.answer(WasapiAnswer(notOpened));
 		} finally {
 			apartment.leave();
 		}
@@ -551,33 +540,27 @@ class WasapiWorker {
 		}
 	}
 
+	/// Opens the stream and does what the app asks until it closes it. The device has stopped before the app gets its answer.
 	@send private void serve() {
 		WasapiClient client = WasapiClient(self.request, self.orders.wake);
 		AvrtTask? priority = self.raisePriority();
-		self.isUrgent = priority != null;
-		self.format = client.format;
-		self.orders.answer();
-		self.play(client);
-	}
-
-	/// Does what the app asks until it closes the stream. The device has stopped before the app gets its answer.
-	@send private void play(WasapiClient client) {
-		i32 asked = self.orders.awaitOrder();
-		while (asked != WASAPI_CLOSE) {
-			DeviceCallback? callback = self.callback;
-			if (asked != WASAPI_START || callback == null) {
-				self.orders.answer();
+		self.orders.answer(WasapiAnswer(null, client.format, priority != null));
+		WasapiOrder asked = self.orders.awaitOrder();
+		while (!asked.isEnd) {
+			DeviceCallback? callback = asked.callback;
+			if (callback == null) {
+				self.orders.answer(WasapiAnswer(null, client.format, priority != null));
 				asked = self.orders.awaitOrder();
 				continue;
 			}
 			try {
 				client.start(callback);
 			} catch (IError refused) {
-				self.orders.answer(refused);
+				self.orders.answer(WasapiAnswer(refused));
 				asked = self.orders.awaitOrder();
 				continue;
 			}
-			self.orders.answer();
+			self.orders.answer(WasapiAnswer(null, client.format, priority != null));
 			asked = client.runUntilAsked(self.orders, callback, self.lost);
 			try {
 				client.stop();
@@ -592,11 +575,11 @@ class WasapiStream extends DeviceStream {
 	VoidTask thread;
 	bool isClosed = false;
 
-	WasapiStream(WasapiWorker worker, VoidTask thread) {
-		super(worker.format);
+	WasapiStream(WasapiWorker worker, VoidTask thread, WasapiAnswer opened) {
+		super(opened.format);
 		self.worker = worker;
 		self.thread = thread;
-		self.urgent.set(worker.isUrgent, MemoryOrder.Release);
+		self.urgent.set(opened.isUrgent, MemoryOrder.Release);
 	}
 
 	~WasapiStream() {
@@ -608,13 +591,12 @@ class WasapiStream extends DeviceStream {
 	}
 
 	public override void start(DeviceCallback callback) {
-		self.worker.callback = callback;
-		self.worker.orders.ask(WASAPI_START);
+		self.worker.orders.tell(WasapiOrder(callback));
 		self.worker.orders.awaitAnswer();
 	}
 
 	public override void stop() {
-		self.worker.orders.ask(WASAPI_STOP);
+		self.worker.orders.tell(WasapiOrder(null));
 		self.worker.orders.awaitAnswer();
 	}
 
@@ -625,10 +607,9 @@ class WasapiStream extends DeviceStream {
 		}
 		self.isClosed = true;
 		try {
-			self.worker.orders.ask(WASAPI_CLOSE);
+			self.worker.orders.tell(WasapiOrder(null, true));
 			self.thread.join();
 		} catch (IError deviceLost) {}
-		self.worker.orders.close();
 	}
 
 	@closes @noThrow public override void close() {
@@ -675,7 +656,7 @@ class WasapiWatch {
 			return i32(0);
 		});
 		try {
-			deviceEnumRegisterNotify(watched, listener);
+			IMMDeviceEnumerator_RegisterEndpointNotificationCallback(watched, listener);
 		} catch (IError refused) {
 			listener.close();
 			throw refused;
@@ -692,7 +673,7 @@ class WasapiWatch {
 		self.sink = null;
 		if (watched != null && listener != null) {
 			try {
-				deviceEnumUnregisterNotify(watched, listener);
+				IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(watched, listener);
 			} catch (IError alreadyGone) {}
 			listener.close();
 		}
@@ -752,12 +733,10 @@ public class WasapiBackend implements IAudioDeviceBackend {
 			worker.run();
 		});
 		try {
-			worker.orders.awaitAnswer();
+			return WasapiStream(worker, thread, worker.orders.awaitAnswer());
 		} catch (IError notOpened) {
 			thread.join();
-			worker.orders.close();
 			throw notOpened;
 		}
-		return WasapiStream(worker, thread);
 	}
 }

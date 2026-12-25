@@ -190,11 +190,14 @@ class CoreAudioPlatformDevices {
 	/// A number that differs once the route has other ports, channels or another rate.
 	i64 version() {
 		AppleRef session = audioSession();
-		u64 hash = Math.f64ToBits(AVAudioSession_sampleRate(session));
-		hash = (hash ^ u64(AVAudioSession_maximumInputNumberOfChannels(session))) * 1099511628211;
-		hash = (hash ^ u64(AVAudioSession_maximumOutputNumberOfChannels(session))) * 1099511628211;
-		hash ^= Hash.of(routeName(session, false) + "|" + routeName(session, true));
-		return i64(hash >> 1);
+		Hash hash = Hash();
+		hash.add(Math.f64ToBits(AVAudioSession_sampleRate(session)));
+		hash.add(u64(AVAudioSession_maximumInputNumberOfChannels(session)));
+		hash.add(u64(AVAudioSession_maximumOutputNumberOfChannels(session)));
+		hash.addText(routeName(session, false));
+		hash.addByte(0);
+		hash.addText(routeName(session, true));
+		return i64(hash.value >> 1);
 	}
 
 	/// The unit of the route converts the rate of both directions.
@@ -268,7 +271,7 @@ bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool 
 	return Bytes.readU32LE(raw, 0) == 0;
 }
 
-/// iOS has no notification for late blocks: `CoreAudioRenderState` sees them in the sample time, which jumps.
+/// iOS has no notification for late blocks: `CoreAudioRun` sees them in the sample time, which jumps.
 class CoreAudioLateBlocks {
 	CoreAudioLateBlocks(u32 deviceId) {}
 

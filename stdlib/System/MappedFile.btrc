@@ -23,7 +23,7 @@ public class MappedFile {
 	private MappedMemory? memory;
 	/// The length of the file in bytes when it was opened.
 	@range(min = 0) public const i64 length;
-	private bool closed = false;
+	public bool isClosed { get; private set; } = false;
 
 	MappedFile(MappedMemory? memory, i64 length) {
 		self.memory = memory;
@@ -38,9 +38,6 @@ public class MappedFile {
 	public static MappedFile openReadOnly(string path) {
 		return platformMapFile(path);
 	}
-
-	/// Whether this file has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
 
 	/// A copy of the `count` bytes from `offset`.
 	public MemoryRange<u8> readSlice(i64 offset, i64 count) {
@@ -80,7 +77,7 @@ public class MappedFile {
 	}
 
 	private void requireInside(i64 offset, i64 count) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("cannot read from closed MappedFile");
 		}
 		if (offset < 0 || offset > self.length || count > self.length - offset) {
@@ -89,7 +86,7 @@ public class MappedFile {
 	}
 
 	@noThrow private void unmap() {
-		self.closed = true;
+		self.isClosed = true;
 		self.memory?.close();
 		self.memory = null;
 	}

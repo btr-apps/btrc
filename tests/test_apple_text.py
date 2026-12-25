@@ -77,14 +77,16 @@ void main() {
 
     @live_session
     def test_the_clipboard_and_a_menu_hold_any_text(self):
-        self.assertEqual(self.lines("""import Library.UI.Services.Clipboard;
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.UI.Services.Clipboard;
 import Library.UI.Services.Menu;
 """ + BROKEN + """
 void main() {
 	string board = "com.btrc.ui.test.text";
 	for text in ["a\\0b", half(), "日本 🎧"] {
 		Clipboard.writeTextNamed(board, text);
-		Menu menu = Menu(text, [MenuItemSpec.item("one", text)]);
+		Commands commands = Commands();
+		Menu menu = Menu(text, [commands.action("one", text, () => {})], commands);
 		try {
 			Console.print(f"{shown(Clipboard.readTextNamed(board))}, {shown(menu.title)}");
 		} finally { menu.close(); }
