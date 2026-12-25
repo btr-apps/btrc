@@ -318,10 +318,11 @@ class OnWindows(unittest.TestCase):
         for name, cases in TABLES.items():
             maker = shared.GpuCase()
             cls.addClassCleanup(maker.doCleanups)
-            shutil.copy(maker.shader("dxil", cases, shared.INPUTS), cls.folder / f"{name}.dxil")
+            file = f"table-{name}"  # a kernel can have the table's name
+            shutil.copy(maker.shader("dxil", cases, shared.INPUTS), cls.folder / f"{file}.dxil")
             wanted = memoryview(array.array("I", maker.on_the_cpu(cases, shared.INPUTS))).tobytes()
-            cls.work.jobs.append(f"dispatch {name}.dxil {len(wanted) // 256} u0.0={name}.out")
-            (cls.folder / f"{name}.out").write_bytes(bytes(len(wanted)))
+            cls.work.jobs.append(f"dispatch {file}.dxil {len(wanted) // 256} u0.0={file}.out")
+            (cls.folder / f"{file}.out").write_bytes(bytes(len(wanted)))
             cls.work.tables[name] = wanted
         checks = [f"check {path.name}" for path in sorted(cls.folder.glob("*.dxil"))]
         cls.printed = direct3d.run(script, cls.folder, [*checks, *cls.work.jobs])
@@ -344,7 +345,7 @@ class OnWindows(unittest.TestCase):
 
     def test_shared_math_has_the_bits_of_the_cpu(self):
         for table, cases in TABLES.items():
-            made, wanted = (memoryview(data).cast("I") for data in ((self.folder / f"{table}.out").read_bytes(), self.work.tables[table]))
+            made, wanted = (memoryview(data).cast("I") for data in ((self.folder / f"table-{table}.out").read_bytes(), self.work.tables[table]))
             for n, name in enumerate(cases):
                 with self.subTest(name):
                     got, want = (all[n * shared.COUNT:(n + 1) * shared.COUNT] for all in (made, wanted))
