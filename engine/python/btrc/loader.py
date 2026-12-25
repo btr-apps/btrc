@@ -374,6 +374,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                             f"@synthesized(temporary) feature, and an @lvalue feature that reads a variable")
     language.temporary = temporary[0] if temporary else None
     language.reads = reads[0] if reads else None
+    language.member = next((each for each in language.features if each.annotation("lvalue") is not None
+                            and [parameter.takes for parameter in each.parameters] == ["value", "Field"]), None)
     language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@synthesized(sequence)")
     language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
     def_args = [f for f in language.features if f.default_argument]

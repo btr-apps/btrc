@@ -198,6 +198,21 @@ def is_rc_passthrough(writer, core: Core, parameter) -> bool:
             or (tpl.passthrough and tpl.slots[0].name == parameter.name))
 
 
+def read_fields(checker, declaration: Core) -> None:
+    """Has code read the field of a property whose getter gives nothing else, where no class replaces the property. A
+    call gives a reference of its own, and what is known of a field here and in changes.py says who needs one."""
+    read = checker.language.member
+    for node in every(declaration):
+        function = releases.called(node)
+        if node.feature.accessor == "get" and function.get("backing") and function.get("inline") and (
+                not function.get("entry")):  # one that a loop calls for an interface: the object has that type here
+            name = Word(function["backing"], node.word.token, node.word.expansion)
+            made = Core(read, [node.values[0], name], node.word)
+            made.types = {read.parameters[0].kind: node.values[0].type, read.result: node.type}
+            made.type = node.type
+            node.become(made)
+
+
 def borrowed_locals(checker, declaration: Core, taken: set[Core] = frozenset()) -> frozenset[Local]:
     """The variables that need no reference of their own, since what they start with stays in its place until they end:
     another variable that nothing assigns, or a field that no code after the declaration can change."""
