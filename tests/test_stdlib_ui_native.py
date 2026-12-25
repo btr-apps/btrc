@@ -763,6 +763,13 @@ void main() {
 			} finally {
 				ctx.close();
 			}
+
+			// Replace the child of File/Export while the old command can still run from the separate file menu.
+			bool shared = false;
+			cmds.action("doc.export", "Export PNG", () => { subCount += 1; });
+			cmds.action("doc.share", "Share PNG", () => { shared = true; }, menu = "File/Export");
+			bool replaced = !bar.triggerItem("doc.export") && bar.triggerItem("doc.share") && fileMenu.triggerItem("doc.export");
+			menuOk = menuOk && replaced && shared && bar.menuCount == 1 && subCount == 4;
 		} finally {
 			bar.close();
 		}
