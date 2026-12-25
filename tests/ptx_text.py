@@ -109,7 +109,7 @@ def verify_ptx(path: str | Path) -> dict:
     found = Text(text)
     assert [each.split()[0] for each in found.heads] == [".version", ".target", ".address_size", ".reqntid"], found.heads
     [(entry, parameters)] = found.entries.items()
-    errors = gpu_devices.ptx_errors(text)
+    errors = gpu_devices.ptx_errors(text, entry)
     assert not errors, f"{errors}\n---\n{text}"
     multiplied = {int(size) for size in re.findall(r"mul\.wide\.u32 [^;]*, (\d+);", text)}  # an index, by an item's size
     return {"entry": entry, "parameters": parameters, "used": found.used, "multiplied": multiplied, "text": text}

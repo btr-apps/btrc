@@ -50,6 +50,7 @@ class Box {
 	public Array<Inner>? array = null;
 	public Deque<Part>? deque = null;
 	public Vector<Pair>? pairs = null;
+	public Pair[1] fixed = [Pair(1)];
 	@send public void work() {
 		while (!self.go.get()) {}
 		self.clear();
@@ -69,6 +70,7 @@ class Box {
 		self.array = null;
 		self.deque = null;
 		self.pairs = null;
+		self.fixed[0].part = null;
 	}
 }
 Function<void()> touches(Part part) { return () => part.touch(); }
@@ -115,6 +117,7 @@ Function<void()> touches(Part part) { return () => part.touch(); }
 	Pair last = Pair(2);
 	last.fill(Part(ended, 16));
 	pairs[0] = last;
+	box.fixed[0].part = Part(ended, 17);
 }
 """
 
@@ -150,12 +153,25 @@ class RealtimeCode(Case):
 
 
 class SharedObjects(Case):
+    def test_a_valid_index_allocates_nothing_when_storing_a_reference(self):
+        self.prints(["0", "true"], "Slots slots = Slots();", "Item item = Item();",
+                    "i64 before = Runtime.allocationCount();", "slots.set(1, item);",
+                    "Console.print(Runtime.allocationCount() - before);", "Console.print(slots.all[1].item != null);",
+                    before="""import Library.Core.Memory.Runtime;
+class Item {}
+struct Slot { public Item? item = null; }
+class Slots {
+    public Slot[2] all = [Slot(); 2];
+    public void set(i64 index, Item item) { self.all[index].item = item; }
+}
+""", corpus="Gallery")
+
     def test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main(self):
         # The parts are stored before the thread starts, and after it started. In both cases none has ended when the
         # thread has, and all of them have after `main` ended an object of its own that has a destructor.
         for before, after in (("fill(box, ended);", ""), ("", "fill(box, ended);")):
             with self.subTest(before=before):
-                self.prints(["0", "131071"], "Ended ended = Ended();", "Box box = Box();", before,
+                self.prints(["0", str((1 << 18) - 1)], "Ended ended = Ended();", "Box box = Box();", before,
                             "VoidTask other = spawn(() => box.work());", after, "box.go.set(true);", "other.join();",
                             "Console.print(ended.parts);", "{ Part own = Part(Ended(), 0); }",
                             "Console.print(ended.parts);",

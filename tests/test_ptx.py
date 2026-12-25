@@ -139,6 +139,14 @@ class PtxText(GpuCase):
         self.assertIn("[p0+8*1]", made["text"])
         self.assertIn("tex.level.2d.v4.f32.f32", made["used"])
 
+    def test_a_layer_count_uses_a_query_the_cuda_driver_supports(self):
+        made = self.ptx("""@gpu(compute) public void k(Texture2DArray<f32> pages, WriteBuffer<u32> out) {
+    out[GPU.globalId().x] = layers(pages);
+}
+""")
+        self.assertIn("txq.level.depth.b32", made["used"])
+        self.assertNotIn("txq.array_size.b32", made["used"])
+
     def test_a_stage_that_draws_is_an_error_where_it_is(self):
         package = self.package("Shaders", {"Kernels.btrc": "\n@gpu(pixel) public f32x4 p() { return f32x4(1.0); }\n"})
         self.assertEqual([line.partition(" error ")[2] for line in build(package, self.store, target="ptx").diagnostics],

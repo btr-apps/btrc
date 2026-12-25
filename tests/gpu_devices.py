@@ -141,20 +141,24 @@ def cuda_device():
     return api, context
 
 
-def cuda_module(api, text: bytes) -> tuple[C.c_void_p, str]:
+def cuda_function(api, text: bytes, kernel: str) -> tuple[C.c_void_p, str]:
     """What the driver compiles PTX to, or what it says is wrong with it."""
-    module, log = C.c_void_p(), C.create_string_buffer(8192)
+    module, function, log = C.c_void_p(), C.c_void_p(), C.create_string_buffer(8192)
     options, values = (C.c_int * 2)(5, 6), (C.c_void_p * 2)(C.addressof(log), len(log))  # where the errors go, and the size
     status = api.cuModuleLoadDataEx(C.byref(module), C.c_char_p(text + b"\0"), 2, options, values)
-    return module, f"the driver says {status}: {log.value.decode(errors='replace')}" if status else ""
+    if status:
+        return function, f"cuModuleLoadDataEx gave {status}: {log.value.decode(errors='replace')}"
+    # With lazy loading, the driver may only compile a kernel when asked for its address.
+    status = api.cuModuleGetFunction(C.byref(function), module, kernel.encode())
+    return function, f"cuModuleGetFunction({kernel}) gave {status}" if status else ""
 
 
-def ptx_errors(text: str) -> str:
+def ptx_errors(text: str, kernel: str) -> str:
     """What NVIDIA's driver says is wrong with PTX: nothing without a driver."""
     if (made := cuda_device()) is None:
         return ""
     try:
-        return cuda_module(made[0], text.encode())[1]
+        return cuda_function(made[0], text.encode(), kernel)[1]
     finally:
         made[0].cuCtxDestroy_v2(made[1])
 
@@ -162,12 +166,11 @@ def ptx_errors(text: str) -> str:
 def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fast: bool) -> list[bytes] | None:
     if (made := cuda_device()) is None:
         return None
-    (api, context), function = made, C.c_void_p()
+    api, context = made
     try:
-        module, errors = cuda_module(api, Path(path).read_bytes())
+        function, errors = cuda_function(api, Path(path).read_bytes(), kernel)
         if errors:
             raise RuntimeError(errors)
-        ok(api.cuModuleGetFunction(C.byref(function), module, kernel.encode()), "cuModuleGetFunction")
         places = [C.c_uint64() for _ in buffers]
         for place, each in zip(places, buffers):
             if not isinstance(each, Texture):
