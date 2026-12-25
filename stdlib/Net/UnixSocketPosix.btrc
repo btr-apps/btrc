@@ -41,7 +41,7 @@ FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
 
 /// An `AF_UNIX` stream. One thread can write while another waits for something to read.
 class PlatformUnixStream {
-	private const FileDescriptor fd;
+	@closes private const FileDescriptor fd;
 
 	PlatformUnixStream(@closes FileDescriptor fd) {
 		self.fd = fd;

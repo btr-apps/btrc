@@ -10,7 +10,7 @@ import Library.Net.Transport;
 
 /// A TCP connection, made with `connect` or `connectHost`, or taken from a `TCPListener`.
 public class TCPStream extends ByteStream implements ITransport {
-	private PlatformRawSocket sock;
+	@closes private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
 	private i64? deadlineNs = null;
@@ -156,7 +156,7 @@ public class TCPStream extends ByteStream implements ITransport {
 
 /// Listens on a TCP port and accepts the connections that others make to it.
 public class TCPListener {
-	private PlatformRawSocket sock;
+	@closes private PlatformRawSocket sock;
 
 	TCPListener(@closes PlatformRawSocket sock) {
 		self.sock = sock;

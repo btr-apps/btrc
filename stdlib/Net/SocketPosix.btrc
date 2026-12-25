@@ -66,7 +66,7 @@ SocketAddr decodePosixSockAddr(sockaddr_in6 raw, u32 length) {
 ///
 /// The descriptor never blocks: every operation tries at once and then waits with `poll`, so that a deadline holds whatever the peer does.
 class PlatformRawSocket {
-	private FileDescriptor fd;
+	@closes private FileDescriptor fd;
 	/// Whether the last read took all there was, so that the next one waits before it asks.
 	private bool drained = false;
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
