@@ -19,46 +19,19 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, parts, tools
+from . import effect_graph, jobs, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
 from .queries import Start
 from .run import BuildError, describe
+from .sections import after, order_section
 from .stages import Stages
 from .store import digest
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
 QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
-
-
-def after(keys, needs) -> list:
-    """The keys, each after what `needs` gives for it, and each once. In a cycle the first one comes last."""
-    seen, out = set(), []
-
-    def visit(key) -> None:
-        if key not in seen:
-            seen.add(key)
-            for each in needs(key):
-                visit(each)
-            out.append(key)
-
-    for key in keys:
-        visit(key)
-    return out
-
-
-def order_section(items: list) -> list[str]:
-    """Deduplicates section entries and orders keyed items topologically after their dependencies."""
-    needs, by_key = {}, {}
-    for raw in items:
-        item_key, deps, text = raw if isinstance(raw, list) else ("", (), raw)
-        if text not in needs:
-            needs[text] = deps
-            if item_key:
-                by_key.setdefault(item_key, []).append(text)
-    return after(needs, lambda text: [each for dep in needs[text] for each in by_key.get(dep, ())])
 
 
 class Program(Embedded, Stages):
@@ -74,6 +47,11 @@ class Program(Embedded, Stages):
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
+
+    def on_target(self, target: str, query: str, *rest):
+        if target not in self.others:
+            self.others[target] = OnTarget(self, target).rules()
+        return (yield from self.others[target][query](*rest))
 
     def used(self, path: str):
         """The instances of generic functions and classes that a module's declarations use, and the
@@ -504,3 +482,15 @@ class Program(Embedded, Stages):
         return {"diagnostics": [describe(*diagnostic) for diagnostic in found],
                 "executable": answers[-1]["executable"], "outputs": answers[-1].get("outputs", []),
                 "why": answers[-1].get("why", "")}
+
+
+class OnTarget(Program):
+    """A build as another target sees it, for the two queries that are asked through `on`: `check` and `compiled`. It
+    has a language, a target and a base of its own, and shares with the build what else those two read."""
+
+    def __init__(self, build: Program, target: str):
+        self.on, self.base, self.emit_lines = ("on", target), {**build.base, "target": target}, False
+        self.language, self.target = jobs.language(self.base), jobs.target_of(self.base)
+        self.package, self.roots, self.profile = build.package, build.roots, build.profile
+        self.store, self.engine, self.identity, self.trees = build.store, build.engine, build.identity, build.trees
+        self.loaded, self.digests, self.outputs, self.reads = build.loaded, build.digests, build.outputs, 0

@@ -7,7 +7,7 @@ from . import releases
 from .closes import ABSENT, CLOSED, STORED, ClosesFlow
 from .flow_analysis import declared, operands
 from .inference import Core
-from .symbol_table import CheckError, Local, Type, UserType, Word
+from .symbol_table import CheckError, Local, Type, UserType, Word, named
 
 CODE = "E0148"
 MARK = "'@exclusive'"
@@ -31,14 +31,14 @@ def passed(type: Type, function: dict) -> list[str]:
 
 def has_shared(types, node: Core, shares) -> bool:
     """Whether what a function gives is new, but not all that is in it: a list and its clone have the same items. A `T`
-    or `T?` is all that there is, and a type that hands over what it has can give the rest only by its other members."""
+    or `T?` is all that there is. An object that only hands over its items has them alone, like a queue's reader."""
     result, made = releases.called(node)["result"], types[node.type]
-    given = releases.arguments(made)
-    if hands_over(made):
-        used = [each for each in functions(made) if each["object"] and not each.get("constructor")]
-        given = [each for each, access, *_ in made.fields.values() if access != "private"] + [
-            each for one in used if one["access"] != "private" for each in passed(made, one)]
-    return made.heap and node.type != result and result[0] != "$" and any(map(shares, given))
+    if not made.heap or node.type == result or result[0] == "$":
+        return False
+    seen = named([each for each, access, *_ in made.fields.values() if access != "private"] + [
+        each for one in functions(made) if one["object"] and one["access"] != "private" and not one.get("constructor")
+        for each in passed(made, one)]) if hands_over(made) else None
+    return any(shares(each) and (seen is None or seen & named([each])) for each in releases.arguments(made))
 
 
 def stores(types, name: str) -> bool:
