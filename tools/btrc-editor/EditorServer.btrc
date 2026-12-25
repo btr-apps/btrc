@@ -92,7 +92,8 @@ class EditorServer {
 			id = request.id;
 			self.handle(id, request.method, JSON.view(JSONValue.Object(request.parameters)));
 		} catch (RPCFailure failure) {
-			JSONValue? asked = failure.id || id;
+			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
+			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
 			if (asked != null && JSON.asString(asked) != WATCH_ID) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}

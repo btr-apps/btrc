@@ -60,6 +60,19 @@ class Arrival {
 		self.text = text;
 	}
 
+	/// The next message, or null if it isn't there as a whole. One of the editor that is no UTF-8 is an empty text, which the server
+	/// answers with a parse error. An engine that writes such a thing is broken.
+	private static string? nextOf(RPCDecoder decoder, i64 from) {
+		try {
+			return decoder.next();
+		} catch (EncodingError error) {
+			if (from != FROM_EDITOR) {
+				throw error;
+			}
+			return "";
+		}
+	}
+
 	/// Puts every message that `read` brings into `arrivals`, until there are no more. `read` fills some memory and returns how many
 	/// bytes that were.
 	static void follow(@send Function<i64(MemoryRange<u8>)> read, i64 from, BlockingQueue<Arrival> arrivals) {
@@ -67,11 +80,11 @@ class Arrival {
 			RPCDecoder decoder = RPCDecoder();
 			while (!decoder.hasEnded) {
 				decoder.add(read(decoder.room()));
-				string? text = decoder.next();
+				string? text = Arrival.nextOf(decoder, from);
 				while (text != null) {
 					string known = text;
 					arrivals.push(Arrival(from, known));
-					text = decoder.next();
+					text = Arrival.nextOf(decoder, from);
 				}
 			}
 		} catch (IError error) {

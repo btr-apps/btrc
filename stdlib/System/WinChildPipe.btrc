@@ -109,7 +109,7 @@ class WinChildPipe {
 	}
 
 	/// Starts to read into `memory`, or to write it, and returns whether it did: a closed pipe does neither. Windows then uses the memory
-	/// until that is done.
+	/// until that is done, so whoever calls this has to call `finish` or `cancel` before `close`.
 	@send bool start(MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
