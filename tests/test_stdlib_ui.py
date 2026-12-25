@@ -285,8 +285,12 @@ void main() {
 	i64 userSliderCalls = 0;
 	host.onSliderChanged(sld, (Handle<View> _h, f64 _v, DragPhase _c) => { userSliderCalls += 1; });
 	host.bind(lbl, (live) => { live.tree.setText(lbl, summary.value); });
-	host.bind(sld, (live) => { live.tree.setValue(sld, gain.value); });
-	bool initBound = tree.textOf(lbl) == "items=5" && Math.abs(tree.valueOf(sld) - 0.25) < 1e-6 && tree.bindingCountOf(lbl) == 1;
+	host.bind(sld, (live) => {
+		if (!live.isQuiet) { throw StateError("the slider binding can call a user handler"); }
+		live.tree.setValue(sld, gain.value);
+	});
+	bool initBound = !host.isQuiet && tree.textOf(lbl) == "items=5" && Math.abs(tree.valueOf(sld) - 0.25) < 1e-6
+		&& tree.bindingCountOf(lbl) == 1;
 	count.value = 42;
 	gain.value = 0.75;
 	bool ranBoth = host.bindings.runChanged() == 2;
