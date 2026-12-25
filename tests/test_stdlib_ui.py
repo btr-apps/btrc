@@ -63,7 +63,7 @@ class UiProgram(unittest.TestCase):
             if res.diagnostics:
                 raise AssertionError("\n".join(res.diagnostics))
             env = {**os.environ, **(env_extra or {})}
-            proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30, env=env)
+            proc = subprocess.run([res.executable], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
             if proc.returncode != 0:
                 raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             return proc.stdout.splitlines()

@@ -22,19 +22,22 @@ import Library.UI.View.{Canvas, UI, View, Window};
 
 """
 
-# One line for each kind of handler, and what it does in the frame.
 WAITS = {
-    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_at) => { note.value = File.readText(path); }); })',
-    "a value in a view": "UI.label(File.readText(path))",
-    "a cell": 'UI.items(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24))',
-    "a drawing": "UI.canvas((_canvas) => { note.value = File.readText(path); })",
-    "a lock": "UI.label(held.lock().value)",
+    "a click": """UISession session = UISession.headless(300, 200, 120.0);
+    View view = UI.label("Open");
+    UI.window("Notes", 300, 200).body(view).mount(session.host);
+    session.host.onClick(view.handle, (_at) => { note.value = File.readText(path); });
+    session.close();""",
+    "a value in a view": "View view = UI.label(File.readText(path));",
+    "a cell": "View view = UI.items<string>(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24.0));",
+    "a drawing": "View view = UI.canvas((_canvas) => { note.value = File.readText(path); });",
+    "a lock": "View view = UI.label(held.lock().value);",
 }
 
 COMMANDS = {
     "a command": 'commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path)));',
     "whether a command is enabled": 'commands.action("open", "Open", () => {}, isEnabled = () => File.exists(path));',
-    "an undo": "commands.record(() => { File.delete(path); }, () => {});",
+    "an undo": "commands.record(() => { File.remove(path); }, () => {});",
     "a value of a document": 'commands.text("note.text", "Text", read = () => File.readText(path));',
 }
 
@@ -51,14 +54,15 @@ public class Notes {
 	public void open() {
 		string path = self.path.value;
 		self.opened[path] = (self.opened[path] || 0) + 1;
-		Vector<i64> sorted = [3, 1, 2].map((each) => each * 2).filter((each) => each > 2);
+		Vector<i64> values = [3, 1, 2];
+		Vector<i64> sorted = values.map<i64>((each) => each * 2).filter((each) => each > 2);
 		sorted.sortBy((a, b) => b - a);
 		self.most = sorted[0];
 		Console.print(f"opens {path}, {sorted}");
 		self.text.run(() => {
 			File.writeText(path, "Lakes and rivers");
 			string read = File.readText(path);
-			File.delete(path);
+			File.remove(path);
 			return read;
 		});
 	}
@@ -81,7 +85,7 @@ void main() {
 	View button = UI.button(open);
 	View second = UI.button(count);
 	View text = UI.label(notes.text.value);
-	View list = UI.items(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
+	View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
 	UI.window("Notes", 300, 200).body(UI.column([button, second, text, list.grow()])).mount(session.host);
 	session.sync();
 	session.host.dispatchClick(button.handle);
@@ -101,7 +105,7 @@ i32 main() {
 	line.register(Command("write"), (_args) => {
 		File.writeText("tool.txt", "from a tool");
 		string read = File.readText("tool.txt");
-		File.delete("tool.txt");
+		File.remove("tool.txt");
 		return JSONValue.Text(read);
 	});
 	return line.run(["write"]);
@@ -126,9 +130,9 @@ class Handlers(test_stdlib_ui.UiProgram):
         return made.diagnostics[0]
 
     def test_a_file_or_a_lock_in_a_view_is_refused(self):
-        for name, view in WAITS.items():
+        for name, body in WAITS.items():
             with self.subTest(name):
-                error = self.refused(f"View view = {view};")
+                error = self.refused(body)
                 self.assertIn("E0136", error)
                 self.assertIn("Background", error)
 
