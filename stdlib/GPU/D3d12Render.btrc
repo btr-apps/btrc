@@ -373,7 +373,7 @@ class D3d12Encoder {
 
 	private void setScissor(ID3D12GraphicsCommandList cl, i32 x, i32 y, i32 width, i32 height) {
 		PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
-		ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, D3D12_RECT(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height));
+		ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, RECT(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height));
 	}
 
 	private void setBlend(ID3D12GraphicsCommandList cl, f32x4 color) {
