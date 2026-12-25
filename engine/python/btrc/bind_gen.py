@@ -334,8 +334,8 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
         return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
-    [tools] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
-    native = tools.get("ok", not run.foreign)
+    [compiler] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
+    native = compiler.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
     custom_inc, quote_dirs = job["search_dirs"], job["quote_dirs"]
     bkey = key("bind", run.identity, run.compiler, native, host, run.inputs.processor, run.flags, mod_name, entry_json,
