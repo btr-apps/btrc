@@ -581,7 +581,7 @@ string winFinalPath(WinHandle h, string path) {
 			throw PlatformError("GetFinalPathNameByHandleW", i32(GetLastError()), path);
 		}
 		if (i64(written) < cap) {
-			return wideToUtf8(buf.slice(0, i64(written)));
+			return wideToUTF8(buf.slice(0, i64(written)));
 		}
 		cap = Math.max(i64(written) + 1, cap * 2);
 	}
@@ -648,7 +648,7 @@ string? winReparseTarget(const MemoryRange<u8> data) {
 		for (i64 i = 0; i < units.length; i += 1) {
 			units[i] = reader.readU16LE();
 		}
-		string target = wideToUtf8(units);
+		string target = wideToUTF8(units);
 		// `\??\` is how the system itself writes a full path.
 		if (target.startsWith("\\??\\UNC\\")) {
 			return f"\\\\{target.slice(8, target.length)}";

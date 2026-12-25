@@ -1,12 +1,12 @@
 //! ShaderModule: portable compiled shader payload, format tag, reflection metadata,
 //! and specialization-constant declarations across all 5 GPU targets plus software reference.
 
-import Library.Core.Gpu.CpuShader;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.Core.GPU.CPUShader;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 
 /// Compiled or source shader payload representation carried by `ShaderModule`.
-public enum ShaderFormat : u8 { Msl = 0, Wgsl = 1, Spirv = 2, Dxil = 3, Cuda = 4, Software = 5 }
+public enum ShaderFormat : u8 { MSL = 0, WGSL = 1, SPIRV = 2, DXIL = 3, CUDA = 4, Software = 5 }
 
 /// What a shader's binding is. `Buffer` and `Texture` are ones that the shader reads, where the compiled shader
 /// doesn't tell a uniform buffer from a storage buffer or a sampled texture from a storage texture, as in Metal's
@@ -21,7 +21,7 @@ public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }
 public enum ShaderNumberKind : u8 { Float = 0, Int = 1, Uint = 2, Depth = 3 }
 
 /// The kind of number that a shader reads from or writes to a texture of `format`.
-ShaderNumberKind formatNumbers(GpuFormat format) {
+ShaderNumberKind formatNumbers(GPUFormat format) {
 	if (isDepth(format)) {
 		return ShaderNumberKind.Depth;
 	}
@@ -30,13 +30,13 @@ ShaderNumberKind formatNumbers(GpuFormat format) {
 
 /// What a shader takes a texture for. A texture that is bound there has to be the same.
 public struct ShaderTextureShape {
-	public const GpuTextureDimension dimension;
+	public const GPUTextureDimension dimension;
 	/// Null if the compiled shader doesn't tell.
 	public const ShaderNumberKind? numbers = ShaderNumberKind.Float;
 	/// Whether it has several samples.
 	public const bool multisampled = false;
 	/// The format of a storage texture, if the shader names one.
-	public const GpuFormat? format = null;
+	public const GPUFormat? format = null;
 }
 
 /// A numbered input or output of a shader: a vertex attribute, a value from the vertex shader to the pixel shader, or a
@@ -91,7 +91,7 @@ public struct ShaderSpecConstant {
 /// What a program knows of a shader without compiling it.
 public struct ShaderReflection {
 	public const string entryPoint;
-	public const GpuShaderStage stage;
+	public const GPUShaderStage stage;
 	/// The size of a compute shader's groups.
 	public const i32 workgroupX = 1;
 	public const i32 workgroupY = 1;
@@ -124,49 +124,49 @@ public struct ShaderModule {
 	public MemoryRange<u8>? binaryBytes { get; private set; } = null;
 	public const string label = "";
 	/// The function itself, for the software device.
-	public const CpuShader? cpu = null;
+	public const CPUShader? cpu = null;
 
 	@inline @realtime public string entryPoint { get => self.reflection.entryPoint; }
-	@inline @realtime public GpuShaderStage stage { get => self.reflection.stage; }
+	@inline @realtime public GPUShaderStage stage { get => self.reflection.stage; }
 
-	/// Creates a Metal Shading Language (`ShaderFormat.Msl`) shader module from source text.
-	public static ShaderModule fromMsl(string entryPoint, GpuShaderStage stage, string mslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
+	/// Creates a Metal Shading Language (`ShaderFormat.MSL`) shader module from source text.
+	public static ShaderModule fromMSL(string entryPoint, GPUShaderStage stage, string mslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
 		if (mslSource.isEmpty) {
 			throw InvalidArgumentError("MSL shader source must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
-		return ShaderModule(ShaderFormat.Msl, r, mslSource, label = label);
+		return ShaderModule(ShaderFormat.MSL, r, mslSource, label = label);
 	}
 
 	/// The function `entryPoint` of the libraries that the program loaded into a Metal device. A compute function also has
 	/// the size of its workgroups, which Metal doesn't tell.
-	public static ShaderModule fromLibrary(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
-		return ShaderModule(ShaderFormat.Msl, ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ), label = label);
+	public static ShaderModule fromLibrary(string entryPoint, GPUShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+		return ShaderModule(ShaderFormat.MSL, ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ), label = label);
 	}
 
-	/// Creates a SPIR-V (`ShaderFormat.Spirv`) shader module from embedded binary words.
+	/// Creates a SPIR-V (`ShaderFormat.SPIRV`) shader module from embedded binary words.
 	///
 	/// All its bindings are in descriptor set 0: buffer slot n is binding n, texture slot n is 16 + n, and sampler
 	/// slot n is 32 + n. A push constant block has no number, so it's at the first slot without a buffer. It copies the bytes.
-	public static ShaderModule fromSpirv(string entryPoint, GpuShaderStage stage, MemoryRange<u8> spirvBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+	public static ShaderModule fromSPIRV(string entryPoint, GPUShaderStage stage, MemoryRange<u8> spirvBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (spirvBytes.isEmpty || (spirvBytes.length & 3) != 0) {
 			throw InvalidArgumentError("SPIR-V binary payload must be a non-empty multiple of 4 bytes");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Spirv, r, binaryBytes = spirvBytes.clone(), label = label);
+		return ShaderModule(ShaderFormat.SPIRV, r, binaryBytes = spirvBytes.clone(), label = label);
 	}
 
-	/// Creates a DXIL (`ShaderFormat.Dxil`) shader module from a DXIL or DXBC container. It copies the bytes.
-	public static ShaderModule fromDxil(string entryPoint, GpuShaderStage stage, MemoryRange<u8> dxilBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+	/// Creates a DXIL (`ShaderFormat.DXIL`) shader module from a DXIL or DXBC container. It copies the bytes.
+	public static ShaderModule fromDXIL(string entryPoint, GPUShaderStage stage, MemoryRange<u8> dxilBytes, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
 		if (dxilBytes.isEmpty) {
 			throw InvalidArgumentError("DXIL binary payload must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Dxil, r, binaryBytes = dxilBytes.clone(), label = label);
+		return ShaderModule(ShaderFormat.DXIL, r, binaryBytes = dxilBytes.clone(), label = label);
 	}
 
 	/// Creates a software-oracle (`ShaderFormat.Software`) shader module referencing a registered CPU entry point.
-	public static ShaderModule fromSoftware(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
+	public static ShaderModule fromSoftware(string entryPoint, GPUShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
 		return ShaderModule(ShaderFormat.Software, r, label = label);
 	}

@@ -20,7 +20,7 @@ from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, Transport};
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Core.Time.Clock;
 import Library.System.File;
 

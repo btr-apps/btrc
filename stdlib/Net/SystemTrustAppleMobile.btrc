@@ -1,6 +1,6 @@
 //! SystemTrustAppleMobile: iOS and iPadOS judge a chain themselves and don't tell a program which roots they trust or distrust.
 
-import Library.Net.NetOsAppleCommon;
+import Library.Net.NetOSAppleCommon;
 import Library.Net.TLSKeySchedule;
 
 /// None: the system doesn't list its roots.

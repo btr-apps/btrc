@@ -219,7 +219,7 @@ class TestStdlibTls13(unittest.TestCase):
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
 import Library.Crypto.ConstantTime;
-import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
+import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
 import Library.Core.Time.Clock;
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
@@ -730,8 +730,8 @@ void main() {
             """
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{ConstantTime, X509, X509Identity};
-import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
+import Library.Crypto.{ConstantTime, X509Certificate, X509Identity};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
 import Library.System.File;
 
 u16 parsePortArg(string s) {
@@ -951,7 +951,7 @@ void main() {
         for code in [
             "import Library.Net.{TLSKeySchedule, TLSWireTable};\nvoid main() { TLSKeySchedule ks = TLSKeySchedule(TLSCipherSuite.Aes128GcmSha256); Console.print(ks.cipherSuite == TLSCipherSuite.Aes128GcmSha256); }\n",
             "import Library.Net.{TLSKeySchedule, TLSWireTable};\nvoid main() { TLSRecordCipher c = TLSRecordCipher(TLSCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n",
-            "import Library.Net.{IPAddr, Socket, TLS, TLSConfig};\nvoid main() { TLSStream s = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TLSConfig(\"localhost\")); Console.print(s.isClosed); }\n",
+            "import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig};\nvoid main() { TLSStream s = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TLSConfig(\"localhost\")); Console.print(s.isClosed); }\n",
         ]:
             diags = self._build_diagnostics(["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], code)
             self.assertTrue(any("E0141" in d for d in diags), diags)

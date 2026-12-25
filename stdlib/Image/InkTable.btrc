@@ -3,7 +3,7 @@
 //! Such a profile has a table of measured colors with curves around it. `InkTable` works out its sRGB colors once for a grid of
 //! inks, and every pixel lies between five neighbors in that.
 
-import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, IccProfile, IccTable, ImageHeaders, TransferFunction};
+import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, ICCProfile, ICCTable, ImageHeaders, TransferFunction};
 
 const u32 ICC_SPACE_CMYK = 0x434D594B;
 
@@ -20,8 +20,8 @@ struct InkTable {
 	/// The colors, those for the values of black next to each other.
 	MemoryRange<u16> colors { get; private set; } = MemoryRange.allocate<u16>(INK_COLORS * 3);
 
-	private InkTable(IccTable table) {
-		f32x3x3 toLinear = Gamut.SRGB.fromXyz * iccToDaylight();
+	private InkTable(ICCTable table) {
+		f32x3x3 toLinear = Gamut.SRGB.fromXYZ * iccToDaylight();
 		TransferTable curve = TransferTable(TransferFunction.SRGB);
 		MemoryRange<u16> colors = self.colors;
 		table.eachColor(INK_NODES, (i, light) => {
@@ -38,12 +38,12 @@ struct InkTable {
 
 	/// The colors of a profile. Throws `FormatError` if it isn't one for CMYK or can't be read. The memory for this table and for
 	/// the profile's grid counts against `limit`.
-	static InkTable fromIcc(MemoryRange<u8> bytes, DecodeLimit limit) {
-		IccProfile icc = IccProfile.parse(bytes);
+	static InkTable fromICC(MemoryRange<u8> bytes, DecodeLimit limit) {
+		ICCProfile icc = ICCProfile.parse(bytes);
 		if (icc.header.colorSpace != ICC_SPACE_CMYK) {
 			throw FormatError(f"it is for {icc.colorSpaceTag.trim()} values, not CMYK");
 		}
-		IccTable? table = IccTable.of(icc, INK_COUNT, false, limit);
+		ICCTable? table = ICCTable.of(icc, INK_COUNT, false, limit);
 		if (table == null) {
 			throw FormatError("it has no table for colors");
 		}

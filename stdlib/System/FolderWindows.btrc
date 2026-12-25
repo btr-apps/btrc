@@ -69,7 +69,7 @@ struct WinFolder {
 		entry.setSize(u32(WinObject.byteSize()));
 		entry.setFolder(self.handle);
 		entry.setName(text.asView());
-		WinIoStatus status = WinIoStatus();
+		WinIOStatus status = WinIOStatus();
 		try {
 			WinHandle? handle = NtOpenFile(access, entry.asView(), status.asView(), winDefaultShareMode(), u32(FILE_OPEN_FOR_BACKUP_INTENT() | FILE_OPEN_REPARSE_POINT() | FILE_SYNCHRONOUS_IO_NONALERT()));
 			if (handle == null) {
@@ -116,7 +116,7 @@ struct WinFolder {
 				u32 attrs = reader.readU32LE();
 				i64 length = i64(reader.readU32LE()) / 2;
 				u32 tag = reader.readU32LE();
-				string name = wideToUtf8(room.slice(reader.position / 2, length));
+				string name = wideToUTF8(room.slice(reader.position / 2, length));
 				if (!name.isEmpty && name != "." && name != "..") {
 					// No link has the kind 0, but some file systems and Wine don't fill it in.
 					bool isLink = tag == 0 && (attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0 ? self.hasLink(name) : winIsLink(attrs, tag);
@@ -348,7 +348,7 @@ string winFollowLinks(string path) {
 /// The path that `target` in a link in `folder` names. `..` in it counts from the folder that the link is really in.
 string winResolve(string folder, string target) {
 	PathStyle style = PathStyle.Windows;
-	bool onSameDrive = Path.isAbsolute(target) && !Path.hasDrivePrefix(target, style) && !Path.isUnc(target, style);
+	bool onSameDrive = Path.isAbsolute(target) && !Path.hasDrivePrefix(target, style) && !Path.isUNC(target, style);
 	if (Path.isAbsolute(target) && !onSameDrive) {
 		return target;
 	}

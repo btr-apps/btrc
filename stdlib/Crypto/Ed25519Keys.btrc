@@ -1,0 +1,165 @@
+//! Ed25519Keys: high-level Ed25519 `Ed25519PublicKey`, `Ed25519SigningKey`, and `TrustedKeys` key-ring management.
+
+import Library.Core.Bytes.{Hash, Hex};
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Ed25519;
+import Library.Crypto.Errors;
+import Library.Crypto.KeyPair;
+import Library.Crypto.SHA256;
+import Library.Crypto.SystemRandom;
+
+/// Immutable 32-byte Ed25519 public verification key.
+public struct Ed25519PublicKey implements IHashable {
+	private const MemoryRange<u8> raw;
+
+	/// Wraps a copy of a 32-byte Ed25519 public key, refusing one that can't be anyone's key (`Ed25519.isValidPublicKey`).
+	public Ed25519PublicKey(const MemoryRange<u8> bytes) {
+		if (bytes.length != 32) {
+			throw InvalidKeyError("Ed25519PublicKey must be 32 bytes");
+		}
+		if (!Ed25519.isValidPublicKey(bytes)) {
+			throw InvalidKeyError("Ed25519PublicKey is not the canonical encoding of a usable curve point");
+		}
+		self.raw = bytes.clone();
+	}
+
+	/// Decodes a 64-character hex string into an `Ed25519PublicKey`.
+	public static Ed25519PublicKey fromHex(string hex) {
+		return Ed25519PublicKey(Hex.decode(hex));
+	}
+
+	/// Returns a defensive copy of the 32 raw public key bytes.
+	public MemoryRange<u8> bytes() {
+		return self.raw.clone();
+	}
+
+	/// Encodes this public key as a 64-character lowercase hexadecimal string.
+	public string toHex() {
+		return Hex.encode(self.raw);
+	}
+
+	/// Returns the SHA-256 hex fingerprint of this public key.
+	public string fingerprint() {
+		return SHA256.hashHex(self.raw);
+	}
+
+	/// Verifies a 64-byte Ed25519 `signature` over `message`.
+	public bool verify(const MemoryRange<u8> message, const MemoryRange<u8> signature) {
+		return Ed25519.verify(self.raw, message, signature);
+	}
+
+	/// Constant-time public key equality.
+	public bool operator ==(Ed25519PublicKey other) {
+		return ConstantTime.equals(self.raw, other.raw);
+	}
+
+	/// Equal keys have equal hashes.
+	public u64 hashCode() {
+		return Hash.ofBytes(self.raw);
+	}
+}
+
+/// Owned Ed25519 signing key that wipes its private seed automatically on destruction.
+public class Ed25519SigningKey {
+	private MemoryRange<u8> secretKey;
+	private Ed25519PublicKey pub;
+
+	Ed25519SigningKey(MemoryRange<u8> sk64, Ed25519PublicKey pub) {
+		self.secretKey = sk64;
+		self.pub = pub;
+	}
+
+	~Ed25519SigningKey() {
+		self.secretKey.wipe();
+	}
+
+	/// Generates a fresh Ed25519 signing key from `SystemRandom`.
+	public static Ed25519SigningKey generate() {
+		MemoryRange<u8> seed = SystemRandom.bytes(32);
+		try {
+			return Ed25519SigningKey.fromSeed(seed);
+		} finally {
+			seed.wipe();
+		}
+	}
+
+	/// Derives an Ed25519 signing key deterministically from a 32-byte `seed`.
+	public static Ed25519SigningKey fromSeed(const MemoryRange<u8> seed) {
+		KeyPair kp = Ed25519.keyPairFromSeed(seed);
+		try {
+			Ed25519PublicKey pub = Ed25519PublicKey(kp.publicKey);
+			MemoryRange<u8> skCopy = kp.secretKey;
+			try {
+				return Ed25519SigningKey(skCopy, pub);
+			} catch (IError err) {
+				skCopy.wipe();
+				throw err;
+			}
+		} finally {
+			kp.wipe();
+		}
+	}
+
+	/// Returns the corresponding `Ed25519PublicKey`.
+	@inline @realtime public Ed25519PublicKey publicKey() {
+		return self.pub;
+	}
+
+	/// Produces a 64-byte Ed25519 signature over `message`.
+	public MemoryRange<u8> sign(const MemoryRange<u8> message) {
+		return Ed25519.sign(self.secretKey, message);
+	}
+}
+
+/// Labeled set of trusted `Ed25519PublicKey` entries for signature verification.
+public class TrustedKeys {
+	private Map<string, Ed25519PublicKey> entries;
+
+	/// Creates an empty trusted key set.
+	public TrustedKeys() {
+		self.entries = Map<string, Ed25519PublicKey>();
+	}
+
+	/// Number of trusted keys currently registered.
+	@inline @realtime @range(min = 0) public i64 length { get => self.entries.length; }
+
+	/// Adds or replaces the trusted key associated with `label`.
+	public void add(string label, Ed25519PublicKey key) {
+		self.entries[label] = key;
+	}
+
+	/// Removes the trusted key registered under `label`, returning whether it existed.
+	public bool remove(string label) {
+		return self.entries.remove(label) != null;
+	}
+
+	/// Looks up a trusted key by `label`, or returns `null`.
+	public Ed25519PublicKey? get(string label) {
+		return self.entries[label];
+	}
+
+	/// Looks up a trusted key by `label`, or returns `null`.
+	public Ed25519PublicKey? operator [](string label) {
+		return self.entries[label];
+	}
+
+	/// Whether `key` matches any trusted key in this set.
+	public bool has(Ed25519PublicKey key) {
+		for label, v in self.entries {
+			if (v == key) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Verifies `signature` over `message` against every trusted key, returning the matching label or `null`.
+	public string? verifyAny(const MemoryRange<u8> message, const MemoryRange<u8> signature) {
+		for k, v in self.entries {
+			if (v.verify(message, signature)) {
+				return k;
+			}
+		}
+		return null;
+	}
+}

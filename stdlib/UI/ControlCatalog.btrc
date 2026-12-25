@@ -2,7 +2,7 @@
 //! properties of a control changed.
 
 /// Target UI backend family.
-public enum UiBackendKind : u8 { AppKit = 0, UIKit = 1, WinUI3 = 2, Win32 = 3, Gtk4Adw = 4, Qt6 = 5, AndroidView = 6, WebDom = 7, GpuSdf = 8 }
+public enum UIBackendKind : u8 { AppKit = 0, UIKit = 1, WinUI3 = 2, Win32 = 3, Gtk4Adw = 4, Qt6 = 5, AndroidView = 6, WebDom = 7, Drawn = 8 }
 
 /// Window or control title text.
 public const u64 PROP_BIT_TITLE = u64(1) << 0;
@@ -63,25 +63,25 @@ public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
 public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19 }
 
 /// Human-readable name of `backend`.
-@noThrow public string uiBackendLabel(UiBackendKind backend) {
+@noThrow public string uiBackendLabel(UIBackendKind backend) {
 	switch (backend) {
-		case UiBackendKind.AppKit:
+		case UIBackendKind.AppKit:
 			return "AppKit";
-		case UiBackendKind.UIKit:
+		case UIBackendKind.UIKit:
 			return "UIKit";
-		case UiBackendKind.WinUI3:
+		case UIBackendKind.WinUI3:
 			return "WinUI 3";
-		case UiBackendKind.Win32:
+		case UIBackendKind.Win32:
 			return "Win32";
-		case UiBackendKind.Gtk4Adw:
+		case UIBackendKind.Gtk4Adw:
 			return "GTK 4 / libadwaita";
-		case UiBackendKind.Qt6:
+		case UIBackendKind.Qt6:
 			return "Qt 6";
-		case UiBackendKind.AndroidView:
+		case UIBackendKind.AndroidView:
 			return "Android View";
-		case UiBackendKind.WebDom:
+		case UIBackendKind.WebDom:
 			return "Web DOM";
-		case UiBackendKind.GpuSdf:
+		case UIBackendKind.Drawn:
 			return "GPU SDF";
 	}
 }

@@ -4,29 +4,29 @@
 import Library.GPU.Device;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 
 const i32 MAX_SAMPLER_ANISOTROPY = 16;
 
 /// Throws unless each limit is at least 1 and each alignment a power of two.
-void requireLimits(GpuLimits limits) {
+void requireLimits(GPULimits limits) {
 	i64[17] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes];
 	for count in counts {
 		if (count < 1) {
-			throw InvalidArgumentError(f"GpuLimits has a size or count of {count}, and each is at least 1: leave out those that you don't ask for");
+			throw InvalidArgumentError(f"GPULimits has a size or count of {count}, and each is at least 1: leave out those that you don't ask for");
 		}
 	}
 	for alignment in [limits.minUniformBufferOffsetAlignment, limits.minStorageBufferOffsetAlignment, limits.textureRowPitchAlignment] {
 		if (alignment < 1 || (alignment & (alignment - 1)) != 0) {
-			throw InvalidArgumentError(f"GpuLimits has the alignment {alignment}, and each is a power of two");
+			throw InvalidArgumentError(f"GPULimits has the alignment {alignment}, and each is a power of two");
 		}
 	}
 }
 
-void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures features) {
+void requireTextureDesc(GPUTextureDesc desc, GPULimits limits, GPUFeatures features) {
 	if (desc.width <= 0 || desc.height <= 0 || desc.depthOrArrayLayers <= 0 || desc.mipLevels <= 0) {
 		throw InvalidArgumentError("the sides, layers and mip levels of a texture must be positive");
 	}
@@ -37,13 +37,13 @@ void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures featu
 		throw InvalidArgumentError("a texture needs a usage of TEXTURE_USAGE_ flags");
 	}
 	requireDimension(desc);
-	if (isSrgb(desc.format) && (desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
+	if (isSRGB(desc.format) && (desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 		throw InvalidArgumentError("a shader can't store in an sRGB format: leave out TEXTURE_USAGE_STORAGE");
 	}
 	if (desc.sampleCount > 1) {
 		requireSamples(desc, features);
 	}
-	bool is3d = desc.dimension == GpuTextureDimension.D3;
+	bool is3d = desc.dimension == GPUTextureDimension.D3;
 	i32 side = is3d ? limits.maxTextureDimension3D : limits.maxTextureDimension2D;
 	if (desc.width > side || desc.height > side) {
 		throw InvalidArgumentError(f"the texture is {desc.width}x{desc.height}, and the device allows {side} on a side");
@@ -59,26 +59,26 @@ void requireTextureDesc(GpuTextureDesc desc, GpuLimits limits, GpuFeatures featu
 }
 
 /// What each kind of texture can have.
-void requireDimension(GpuTextureDesc desc) {
+void requireDimension(GPUTextureDesc desc) {
 	switch (desc.dimension) {
-		case GpuTextureDimension.D1:
+		case GPUTextureDimension.D1:
 			if (desc.height != 1 || desc.depthOrArrayLayers != 1 || desc.mipLevels != 1) {
 				throw InvalidArgumentError("a D1 texture has a height of 1, one layer and one mip level");
 			}
 			if (isDepth(desc.format) || (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 				throw InvalidArgumentError("a D1 texture can't be drawn to, and has no depth format");
 			}
-		case GpuTextureDimension.D2:
+		case GPUTextureDimension.D2:
 			if (desc.depthOrArrayLayers != 1) {
 				throw InvalidArgumentError("a D2 texture has one layer: use D2Array for more");
 			}
-		case GpuTextureDimension.D2Array:
+		case GPUTextureDimension.D2Array:
 			return;
-		case GpuTextureDimension.D3:
+		case GPUTextureDimension.D3:
 			if (isDepth(desc.format)) {
 				throw InvalidArgumentError("a D3 texture has no depth format");
 			}
-		case GpuTextureDimension.Cube:
+		case GPUTextureDimension.Cube:
 			if (desc.width != desc.height || desc.depthOrArrayLayers != 6) {
 				throw InvalidArgumentError("a cube has 6 layers, and is as wide as it's high");
 			}
@@ -86,11 +86,11 @@ void requireDimension(GpuTextureDesc desc) {
 }
 
 /// The rules for a texture with several samples.
-void requireSamples(GpuTextureDesc desc, GpuFeatures features) {
+void requireSamples(GPUTextureDesc desc, GPUFeatures features) {
 	if (desc.mipLevels != 1) {
 		throw InvalidArgumentError("a texture with several samples has one mip level");
 	}
-	if (desc.dimension != GpuTextureDimension.D2 && desc.dimension != GpuTextureDimension.D2Array) {
+	if (desc.dimension != GPUTextureDimension.D2 && desc.dimension != GPUTextureDimension.D2Array) {
 		throw InvalidArgumentError("a texture with several samples has to be D2 or D2Array");
 	}
 	if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) == 0) {
@@ -99,7 +99,7 @@ void requireSamples(GpuTextureDesc desc, GpuFeatures features) {
 	if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 		throw InvalidArgumentError("a shader can't store in a texture with several samples: leave out TEXTURE_USAGE_STORAGE");
 	}
-	if (desc.dimension != GpuTextureDimension.D2 && (desc.usage & TEXTURE_USAGE_SAMPLED) != 0 && !features.sampledMultisampledArrays) {
+	if (desc.dimension != GPUTextureDimension.D2 && (desc.usage & TEXTURE_USAGE_SAMPLED) != 0 && !features.sampledMultisampledArrays) {
 		throw InvalidArgumentError("this device can't sample a texture with several samples and layers");
 	}
 }
@@ -111,12 +111,12 @@ void requireSamplerDesc(SamplerDesc desc) {
 	if (!Math.isFinite(f64(desc.lodMinClamp)) || !Math.isFinite(f64(desc.lodMaxClamp)) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
 		throw InvalidArgumentError("a sampler goes from the mip level lodMinClamp, at least 0, to lodMaxClamp, at least as much");
 	}
-	if (desc.maxAnisotropy > 1 && (desc.minFilter != GpuFilterMode.Linear || desc.magFilter != GpuFilterMode.Linear || desc.mipFilter != GpuFilterMode.Linear)) {
+	if (desc.maxAnisotropy > 1 && (desc.minFilter != GPUFilterMode.Linear || desc.magFilter != GPUFilterMode.Linear || desc.mipFilter != GPUFilterMode.Linear)) {
 		throw InvalidArgumentError("a maxAnisotropy above 1 needs linear filters");
 	}
 }
 
-void requireSwapchainDesc(SwapchainDesc desc, GpuLimits limits) {
+void requireSwapchainDesc(SwapchainDesc desc, GPULimits limits) {
 	requireSwapchainSize(desc.width, desc.height, limits.maxTextureDimension2D);
 	if (!canPresent(desc.format)) {
 		throw InvalidArgumentError(f"no display shows {webgpuFormatName(desc.format)}: use BGRA8, RGBA8, RGB10A2 or RGBA16Float");

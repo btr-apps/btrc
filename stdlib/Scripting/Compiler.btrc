@@ -1,6 +1,6 @@
 //! Compiler: the statements, control flow and functions of a script.
 
-import Library.Scripting.{Bytecode, CompileState, ExprCompiler, Lexer, OpcodeTable, TokenTable, Usage, Value};
+import Library.Scripting.{Bytecode, CompileState, ExprCompiler, Lexer, Opcode, TokenTable, Usage, Value};
 
 /// Compiles script source text into a `CompiledScript` bytecode artifact.
 public class ScriptCompiler {
@@ -24,7 +24,7 @@ class ScriptStatementCompiler extends ScriptExprCompiler {
 	/// Compiles all of them. The value of a script is that of its last expression, if it ends with one.
 	CompiledScript compileAll() {
 		bool leavesValue = false;
-		while (!self.check(ScriptTokenKind.Eof)) {
+		while (!self.check(ScriptTokenKind.EOF)) {
 			if (leavesValue) {
 				self.emit(ScriptOpcode.Pop, self.peek().line);
 			}
@@ -48,7 +48,7 @@ class ScriptStatementCompiler extends ScriptExprCompiler {
 
 	/// Compiles all statements up to a `}`. `message` is the error if there is none.
 	private void compileStatements(string message) {
-		while (!self.check(ScriptTokenKind.RBrace) && !self.check(ScriptTokenKind.Eof)) {
+		while (!self.check(ScriptTokenKind.RBrace) && !self.check(ScriptTokenKind.EOF)) {
 			self.compileStatement(false);
 		}
 		self.expect(ScriptTokenKind.RBrace, message);
@@ -78,7 +78,7 @@ class ScriptStatementCompiler extends ScriptExprCompiler {
 				self.compileTry();
 			case ScriptTokenKind.KwReturn:
 				self.advance();
-				if (self.check(ScriptTokenKind.Semicolon) || self.check(ScriptTokenKind.RBrace) || self.check(ScriptTokenKind.Eof)) {
+				if (self.check(ScriptTokenKind.Semicolon) || self.check(ScriptTokenKind.RBrace) || self.check(ScriptTokenKind.EOF)) {
 					self.emit(ScriptOpcode.LoadNull, token.line);
 				} else {
 					self.compileExpression();

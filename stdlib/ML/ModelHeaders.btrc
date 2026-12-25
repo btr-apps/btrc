@@ -5,7 +5,7 @@ import Library.Core.Bytes.ByteWriter;
 import Library.Core.MemoryRange;
 
 /// The start of a GGUF file, version 2 or 3. The metadata comes next, then the list of tensors.
-public struct GgufHeader {
+public struct GGUFHeader {
 	/// The bytes `GGUF`, read as a little-endian number: `0x46554747`.
 	public u32 magic;
 	public u32 version;
@@ -18,10 +18,10 @@ public struct GgufHeader {
 	}
 
 	/// Reads the header at `baseOffset`, and throws `FormatError` if it is cut off or no GGUF header.
-	public static GgufHeader decode(const MemoryRange<u8> buf, i64 baseOffset = 0) {
+	public static GGUFHeader decode(const MemoryRange<u8> buf, i64 baseOffset = 0) {
 		ByteReader bytes = ByteReader(buf, "GGUF: the file ends inside its header");
 		bytes.skip(baseOffset);
-		GgufHeader header = GgufHeader(0x46554747, 0, 0, 0);
+		GGUFHeader header = GGUFHeader(0x46554747, 0, 0, 0);
 		bytes.expectU32LE(header.magic, "GGUF: the file doesn't start with GGUF");
 		header.version = bytes.readU32LE();
 		header.tensorCount = bytes.readU64LE();
@@ -31,7 +31,7 @@ public struct GgufHeader {
 
 	/// The header's bytes.
 	public MemoryRange<u8> encode() {
-		ByteWriter out = ByteWriter(GgufHeader.byteSize());
+		ByteWriter out = ByteWriter(GGUFHeader.byteSize());
 		out.writeU32LE(self.magic);
 		out.writeU32LE(self.version);
 		out.writeU64LE(self.tensorCount);

@@ -117,7 +117,7 @@ type Mat4;
 	item = "{T} {T.stored} {T.ptrFn} {T.storedPointer} %pfn_{name}",
 	layouts = "(once pfn_i32 6 (ins 32 %pfn_i32 7 %t_i32))\n(once k_u32_{N} 6 (ins 43 %t_u32 %k_u32_{N} {N}))\n(once t_{name} 6 (ins 28 %t_{name} {T} %k_u32_{N}))\n(once sba_{name} 6 (ins 28 %sba_{name} {T.stored} %k_u32_{N}))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.storedStride}))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))")
 type FixedArray;
-@when(T, i32, u32) @emit("{T}") type GpuAtomic;
+@when(T, i32, u32) @emit("{T}") type GPUAtomic;
 
 @emit("%psb_{name}", elem = "{T.stored}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
 	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.stored}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")

@@ -24,7 +24,7 @@ SETS_SRC = "import Library.Core.Math.Random;\n" + re.sub(r"^//!.*\n", "", (STDLI
 # A table against a model of the GPU. `written` has what is in each set, as the backend's descriptors would.
 MODEL_SRC = SETS_SRC + """
 class Model {
-	GpuSetTable table = GpuSetTable(2);
+	GPUSetTable table = GPUSetTable(2);
 	Vector<i64> written = Vector<i64>();
 	Vector<i64> usedBy = Vector<i64>();
 	i64 finished = 0;
@@ -111,7 +111,7 @@ void main() {
 
 BINDS_SRC = SETS_SRC + """
 void main() {
-	GpuStageBinds binds = GpuStageBinds();
+	GPUStageBinds binds = GPUStageBinds();
 	Vector<u64> key = Vector<u64>();
 	Vector<i64> bindings = [0, 1, GPU_BIND_TEXTURES + 1];
 	binds.bindBuffer(0, 7, 256);

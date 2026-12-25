@@ -1,6 +1,6 @@
 //! Code: the instructions that the engine runs, which the translator makes from the bytecode of a script.
 
-import Library.Scripting.OpcodeTable;
+import Library.Scripting.Opcode;
 import Library.Scripting.Slot;
 
 /// How many instructions of the bytecode one block stands for at most. The numbers in a jump have room for a little more.

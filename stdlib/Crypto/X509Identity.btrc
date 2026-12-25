@@ -2,7 +2,7 @@
 
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Key;
 
 /// A certificate chain and the private key of its first certificate, checked to belong together.

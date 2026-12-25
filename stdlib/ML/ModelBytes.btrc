@@ -1,7 +1,7 @@
 //! ModelBytes: a model file's bytes, in memory or in a mapped file that is read one tensor at a time.
 
 import Library.Core.Bytes.{Bits, Bytes};
-import Library.ML.{DTypeTables, Quantization, Tensor};
+import Library.ML.{DType, Quantization, Tensor};
 import Library.System.MappedFile;
 
 /// How many values are converted at once from a mapped file.

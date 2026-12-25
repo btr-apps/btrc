@@ -15,5 +15,5 @@ ProcessUsage? platformProcessUsage() {
 	} finally {
 		mach_port_deallocate(task, task);
 	}
-	return ProcessUsage(info.residentBytes(), info.peakResidentBytes(), posixCpuNanos());
+	return ProcessUsage(info.residentBytes(), info.peakResidentBytes(), posixCPUNanos());
 }

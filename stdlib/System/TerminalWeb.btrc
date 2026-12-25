@@ -1,7 +1,7 @@
-//! WebAssembly terminal I/O provider (`isTty = false`; raw fd stdio unsupported).
+//! WebAssembly terminal I/O provider (`isTTY = false`; raw fd stdio unsupported).
 
 /// WebAssembly has no POSIX/Win32 interactive TTY descriptor.
-@inline @realtime bool platformTerminalIsTty(i32 fd) {
+@inline @realtime bool platformTerminalIsTTY(i32 fd) {
 	return false;
 }
 

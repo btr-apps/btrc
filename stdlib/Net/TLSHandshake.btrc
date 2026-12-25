@@ -1,9 +1,10 @@
 //! TLSHandshake: both sides of the TLS 1.3 handshake (RFC 8446 section 4), over a `TLSRecordEngine`.
 
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Errors;
+import Library.Crypto.Digest;
 import Library.Crypto.SystemRandom;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
+import Library.Crypto.X509Chain;
 import Library.Crypto.X509Identity;
 import Library.Crypto.X509Key;
 import Library.Net.TLSBlocks;

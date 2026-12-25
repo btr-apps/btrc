@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.ASCII;
 import Library.System.CurrentTarget;
-import Library.System.PlatformTable;
+import Library.System.TargetOS;
 
 /// The rules a path is written by.
 ///
@@ -26,7 +26,7 @@ public class Path {
 		return style == PathStyle.Windows && path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':';
 	}
 
-	@inline static bool isUnc(string path, PathStyle style) {
+	@inline static bool isUNC(string path, PathStyle style) {
 		return style == PathStyle.Windows && path.length >= 2 && Path.isSep(path.byteAt(0), style) && Path.isSep(path.byteAt(1), style);
 	}
 
@@ -105,7 +105,7 @@ public class Path {
 		if (path.isEmpty) {
 			return ".";
 		}
-		if (Path.isUnc(path, style)) {
+		if (Path.isUNC(path, style)) {
 			Vector<string> raw = Path.split(path, style);
 			if (raw.isEmpty) {
 				return "\\\\";
@@ -176,7 +176,7 @@ public class Path {
 	/// `path` without the separators at its end, but a root stays as it is.
 	static string trimTrailingSeps(string path, PathStyle style) {
 		i64 minLen = 1;
-		if (Path.isUnc(path, style)) {
+		if (Path.isUNC(path, style)) {
 			minLen = 2;
 		} else if (Path.hasDrivePrefix(path, style) && path.length >= 3 && Path.isSep(path.byteAt(2), style)) {
 			minLen = 3;
@@ -193,7 +193,7 @@ public class Path {
 		if (trimmed == "/" || (style == PathStyle.Windows && (trimmed == "\\" || trimmed == "\\\\"))) {
 			return true;
 		}
-		if (Path.isUnc(trimmed, style) && Path.split(trimmed, style).length <= 2) {
+		if (Path.isUNC(trimmed, style) && Path.split(trimmed, style).length <= 2) {
 			return true;
 		}
 		return Path.hasDrivePrefix(trimmed, style) && trimmed.length == 3 && Path.isSep(trimmed.byteAt(2), style);
@@ -231,7 +231,7 @@ public class Path {
 		if (slash == 0) {
 			return trimmed.slice(0, 1);
 		}
-		if (Path.isUnc(trimmed, style) && slash == 1) {
+		if (Path.isUNC(trimmed, style) && slash == 1) {
 			return "\\\\";
 		}
 		if (Path.hasDrivePrefix(trimmed, style) && slash == 2) {
@@ -299,9 +299,9 @@ public class Path {
 		if (pAbs != bAbs) {
 			return Path.normalize(path, style);
 		}
-		bool pUnc = Path.isUnc(path, style);
-		bool bUnc = Path.isUnc(base, style);
-		if (pUnc != bUnc) {
+		bool pUNC = Path.isUNC(path, style);
+		bool bUNC = Path.isUNC(base, style);
+		if (pUNC != bUNC) {
 			return Path.normalize(path, style);
 		}
 		bool pDrv = Path.hasDrivePrefix(path, style);
@@ -313,7 +313,7 @@ public class Path {
 		string normB = Path.normalize(base, style);
 		Vector<string> pParts = Vector<string>();
 		Vector<string> bParts = Vector<string>();
-		if (pUnc) {
+		if (pUNC) {
 			Vector<string> rawP = Path.split(normP, style);
 			Vector<string> rawB = Path.split(normB, style);
 			if (rawP.length < 2 || rawB.length < 2) {

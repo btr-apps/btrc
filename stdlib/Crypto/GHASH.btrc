@@ -11,7 +11,6 @@
 //! which is so on x86-64 and arm64.
 
 import Library.Core.Bytes.{Bits, Bytes};
-import Library.Crypto.Errors;
 
 /// How many blocks are multiplied before the sum is reduced.
 const i64 GHASH_LANES = 8;

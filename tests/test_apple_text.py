@@ -22,12 +22,12 @@ class AppleText(Programs):
     def test_a_string_of_foundation_holds_any_text(self):
         self.assertEqual(self.lines("""import Library.Interop.Apple.CoreFoundation;
 import Library.Interop.Apple.Foundation;
-import Library.Interop.Apple.MacPower;
+import Library.Interop.Apple.PowerAssertion;
 """ + BROKEN + """
 void main() {
 	for text in ["plain", "", "a\\0b", half(), "日本 🎧"] {
 		var made = createNSString(text);
-		Console.print(f"{shown(nsStringToUtf8(made))} {nsStringLength(made)} {cfStringLength(createCFString(text))}");
+		Console.print(f"{shown(nsStringToUTF8(made))} {nsStringLength(made)} {cfStringLength(createCFString(text))}");
 	}
 	PowerAssertion awake = PowerAssertion.preventDisplaySleep("a\\0b");
 	awake.close();
@@ -49,7 +49,7 @@ void main() {
 		AppKitBackend be = AppKitBackend(ThemeMode.Dark);
 		try {
 			be.attachWindow(win);
-			UiSession session = UiSession.withBackend(be, 320.0, 200.0, 120.0, be, ThemeMode.Dark, 2.0, 128, true);
+			UISession session = UISession.withBackend(be, 320.0, 200.0, 120.0, be, ThemeMode.Dark, 2.0, 128, true);
 			try {
 				be.attachHost(session.host);
 				u64 root = session.host.createNode(ControlKind.Window, "window");

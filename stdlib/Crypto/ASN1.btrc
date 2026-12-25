@@ -412,7 +412,7 @@ public class ASN1 {
 	}
 
 	/// Encodes an element from its tag and content, which can have 4 GB at most.
-	public static MemoryRange<u8> encodeTlv(u8 tag, const MemoryRange<u8> content) {
+	public static MemoryRange<u8> encodeTLV(u8 tag, const MemoryRange<u8> content) {
 		i64 length = content.length;
 		if (length > ASN1_LEN_4BYTE_MAX) {
 			throw FormatError("DER TLV length exceeds 4-byte maximum");
@@ -441,7 +441,7 @@ public class ASN1 {
 		for item in items {
 			body.writeBytes(item);
 		}
-		return ASN1.encodeTlv(ASN1_TAG_SEQUENCE, body.toMemoryRange());
+		return ASN1.encodeTLV(ASN1_TAG_SEQUENCE, body.toMemoryRange());
 	}
 
 	/// Encodes an unsigned big-endian integer as a canonical positive DER `INTEGER`.
@@ -459,7 +459,7 @@ public class ASN1 {
 			}
 			body.writeBytes(bigEndianBytes.sliceFrom(start));
 		}
-		return ASN1.encodeTlv(ASN1_TAG_INTEGER, body.toMemoryRange());
+		return ASN1.encodeTLV(ASN1_TAG_INTEGER, body.toMemoryRange());
 	}
 
 	/// Encodes a fixed-width raw ECDSA `r || s` signature (`2 * scalarBytes`) into DER `ECDSA-Sig-Value`.
