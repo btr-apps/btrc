@@ -48,8 +48,6 @@ Vector<SocketAddr> osResolveHost(string host) {
 		}
 		throw e.at(host);
 	} finally {
-		try {
-			WSACleanup();
-		} catch (IError ignored) {}
+		PlatformRawSocket.endWinsock();
 	}
 }
