@@ -195,6 +195,11 @@ class ThisSystem(unittest.TestCase):
         for condition in ("1 +", "UNKNOWN(1)", "1 / 0", '"text"', "1 && 1 / 0", "1 / 0 && 0", "0 ? 1 : 1 % 0", "__FILE__", "__DATE__"):
             self.assertRegex(self.fails(f"int a;\n#if {condition}\nint b;\n#endif\n"), r"own\.h:2:\d+: error: ", condition)
 
+    def test_an_unfinished_macro_call_is_a_header_error_with_or_without_requested_values(self):
+        for names in ([], ["LIMIT"]):
+            source = bind_pp.Source(self.conventions["posix"], "#define LIMIT 1\n#define USE(x) x\nUSE(\n", names)
+            self.assertIn("unterminated", source.error)
+
     def test_a_header_that_the_compiler_cannot_follow(self):
         for header, message in (
                 ("int a;\n#include <no/such.h>\n", r"own\.h:2:\d+: fatal error: .*no/such\.h.*"),
