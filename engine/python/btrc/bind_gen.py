@@ -279,7 +279,8 @@ def run_bind_job(job: dict) -> bytes:
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
             valid_views = bind_cb.collect_views(extras_cfg, surf)
             clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
-                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts)
+                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts,
+                             {name: t.layout[:2] for name, t in loaded.types.items() if t.layout is not None})
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))
