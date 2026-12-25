@@ -256,7 +256,7 @@ class PlatformMenuPeer {
 		self.isClosed = true;
 		self.invokeCb = null;
 		self.onOpen = null;
-		NSMenu_setDelegate(self.nativeMenu, null);
+		// An `NSMenu` holds its delegate weakly, so that one can end first.
 		self.opening.close();
 		self.shown.letGo();
 	}
