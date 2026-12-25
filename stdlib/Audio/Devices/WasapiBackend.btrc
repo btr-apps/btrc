@@ -49,12 +49,16 @@ struct WasapiAnswer {
 		self.kind = kind;
 	}
 
-	/// What a call of Windows' refused.
-	static WasapiAnswer refused(string operation, i32 code, ErrorKind kind, string reason) {
-		return WasapiAnswer(DeviceFormat(), false, true, reason, operation, code, kind);
-	}
-
-	static WasapiAnswer failed(string reason) {
+	/// What went wrong.
+	@noThrow static WasapiAnswer failed(IError error) {
+		PlatformError? refused = error as PlatformError?;
+		if (refused != null) {
+			return WasapiAnswer(DeviceFormat(), false, true, refused.text, refused.operation, refused.code, refused.kind);
+		}
+		string reason = "";
+		try {
+			reason = error.message();
+		} catch (IError outOfMemory) {}
 		return WasapiAnswer(DeviceFormat(), false, true, reason);
 	}
 
@@ -630,10 +634,8 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 	WasapiAnswer refusal = done;
 	try {
 		run.start();
-	} catch (PlatformError refused) {
-		refusal = WasapiAnswer.refused(refused.operation, refused.code, refused.kind, refused.text);
 	} catch (IError failed) {
-		refusal = WasapiAnswer.failed(failed.message());
+		refusal = WasapiAnswer.failed(failed);
 	}
 	if (refusal.isRefused) {
 		link.give(run.callback);
@@ -657,10 +659,8 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 		if (request != null) {
 			serveWasapi(request, link);
 		}
-	} catch (PlatformError refused) {
-		link.answer(WasapiAnswer.refused(refused.operation, refused.code, refused.kind, refused.text));
 	} catch (IError notOpened) {
-		link.answer(WasapiAnswer.failed(notOpened.message()));
+		link.answer(WasapiAnswer.failed(notOpened));
 	} finally {
 		apartment.leave();
 	}
