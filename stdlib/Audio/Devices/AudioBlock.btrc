@@ -10,17 +10,10 @@ public class AudioBlock {
 	public const Vector<MemoryRange<f32>> inputs;
 	/// Where the samples of each chosen output channel go. They are silent before the callback runs.
 	public const Vector<MemoryRange<f32>> outputs;
-	Vector<AudioChannelPosition> inputPlaces = [];
-	Vector<AudioChannelPosition> outputPlaces = [];
-	i64 left = 0;
-	i64 right = 0;
 	/// The longest block that comes.
 	@range(min = 0) public const i64 maxFrames;
 	i64 count = 0;
-	i64 first = 0;
 	public const f64 sampleRate;
-	i64 heardAt = 0;
-	i64 playedAt = 0;
 
 	/// Room for blocks of at most `maxFrames` frames.
 	public AudioBlock(i64 inputs, i64 outputs, i64 maxFrames, f64 sampleRate) {
@@ -31,15 +24,15 @@ public class AudioBlock {
 		self.outputs = AudioBlock.ranges(outputs, maxFrames);
 		self.maxFrames = maxFrames;
 		self.sampleRate = sampleRate;
-		self.right = Math.clamp(outputs - 1, 0, 1);
+		self.stereoRight = Math.clamp(outputs - 1, 0, 1);
 	}
 
 	/// Says where the channels are, and which outputs are the left and the right side.
 	void place(Vector<AudioChannelPosition> inputs, Vector<AudioChannelPosition> outputs, i64 left, i64 right) {
-		self.inputPlaces = inputs;
-		self.outputPlaces = outputs;
-		self.left = left;
-		self.right = right;
+		self.inputPositions = inputs;
+		self.outputPositions = outputs;
+		self.stereoLeft = left;
+		self.stereoRight = right;
 	}
 
 	private static Vector<MemoryRange<f32>> ranges(i64 count, i64 frames) {
@@ -51,14 +44,14 @@ public class AudioBlock {
 	}
 
 	/// Where the input channels are, as far as the system knows.
-	@inline @realtime public Vector<AudioChannelPosition> inputPositions { get => self.inputPlaces; }
+	@realtime public Vector<AudioChannelPosition> inputPositions { get; private set; } = [];
 
 	/// Where the speakers of the output channels stand.
-	@inline @realtime public Vector<AudioChannelPosition> outputPositions { get => self.outputPlaces; }
+	@realtime public Vector<AudioChannelPosition> outputPositions { get; private set; } = [];
 
 	/// The outputs for the left and the right side of stereo sound. A mono output is both.
-	@inline @realtime public i64 stereoLeft { get => self.left; }
-	@inline @realtime public i64 stereoRight { get => self.right; }
+	@realtime public i64 stereoLeft { get; private set; } = 0;
+	@realtime public i64 stereoRight { get; private set; } = 0;
 
 	/// Frames in this block. Each channel's range has room for `maxFrames`.
 	@inline @realtime @range(min = 0) public i64 frames { get {
@@ -67,21 +60,21 @@ public class AudioBlock {
 	} }
 
 	/// The number of the first frame, counted from the first frame of the stream.
-	@inline @realtime public i64 firstFrame { get => self.first; }
+	@realtime public i64 firstFrame { get; private set; } = 0;
 
 	/// When the first input frame passed the microphone, in nanoseconds on the system's monotonic clock; zero while the
 	/// device hasn't told.
-	@inline @realtime public i64 inputTime { get => self.heardAt; }
+	@realtime public i64 inputTime { get; private set; } = 0;
 
 	/// When the first output frame passes the speaker.
-	@inline @realtime public i64 outputTime { get => self.playedAt; }
+	@realtime public i64 outputTime { get; private set; } = 0;
 
 	/// Sets what the next call is about.
 	@inline @dsp void begin(i64 frames, i64 firstFrame, i64 inputTime, i64 outputTime) {
 		self.count = frames;
-		self.first = firstFrame;
-		self.heardAt = inputTime;
-		self.playedAt = outputTime;
+		self.firstFrame = firstFrame;
+		self.inputTime = inputTime;
+		self.outputTime = outputTime;
 	}
 }
 
@@ -91,16 +84,12 @@ public struct AudioStreamTime {
 	public i64 frame = 0;
 	/// On the system's monotonic clock; zero while the device hasn't reported a time.
 	public i64 nanoseconds = 0;
-
-	@inline @noThrow public AudioStreamTime(i64 frame = 0, i64 nanoseconds = 0) {
-		self.frame = frame;
-		self.nanoseconds = nanoseconds;
-	}
 }
 
 /// What an app does with the sound of a stream.
 public interface IAudioCallback {
-	/// Reads `block.inputs` and fills `block.outputs`. It runs on the device's audio thread, so it may not allocate, lock,
-	/// wait or do I/O, and it shares data with other threads through atomics or a wait-free ring.
+	/// Reads `block.inputs` and fills `block.outputs`. It runs on the device's audio thread, which has the object alone. It may
+	/// not allocate, lock, wait, throw or do I/O. What it shares with other threads is an `Atomic`, the end of a ring or
+	/// another object that any thread can use; `AudioStream` shows one.
 	@dsp void process(AudioBlock block);
 }

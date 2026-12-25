@@ -57,28 +57,11 @@ class PngRows {
 		}
 	}
 
-	private static PngWireFilter filterOf(u8 code) {
-		switch (code) {
-			case 0:
-				return PngWireFilter.None;
-			case 1:
-				return PngWireFilter.Sub;
-			case 2:
-				return PngWireFilter.Up;
-			case 3:
-				return PngWireFilter.Average;
-			case 4:
-				return PngWireFilter.Paeth;
-			default:
-				throw FormatError("PNG: unsupported scanline filter type");
-		}
-	}
-
 	private void inflate(i64 count) {
 		i64 before = self.stream.outputGiven;
 		string? problem = null;
 		try {
-			self.stream.read(self.stored, 0, count);
+			self.stream.read(self.stored.sliceTo(count));
 		} catch (CompressionError error) {
 			problem = f"PNG: {error.message()}";
 		}
@@ -89,14 +72,10 @@ class PngRows {
 		self.problem = problem;
 	}
 
-	/// Reads the next row, of `count` bytes, into `out` from `to` on. The row above it, if there is one, is there from `above` on.
-	void read(MemoryRange<u8> out, i64 to, i64 count, i64? above) {
-		self.inflate(count + 1);
-		if (above == null) {
-			self.undo(out, to, count, self.nothing, 0);
-		} else {
-			self.undo(out, to, count, out, above);
-		}
+	/// Reads the next row, which has as many bytes as `out`. `above` is the row before it, or `null` for the first one.
+	void read(MemoryRange<u8> out, MemoryRange<u8>? above) {
+		self.inflate(out.length + 1);
+		self.undo(self.stored.subrange(1, out.length), out, above || self.nothing);
 	}
 
 	/// Reads what follows the last row, where only the checksum should be. More bytes are read up to it, but at most as many as the
@@ -105,8 +84,7 @@ class PngRows {
 		i64 more = 0;
 		try {
 			while (self.problem == null && !self.stream.isFinished && more <= self.total) {
-				i64 count = self.stream.read(self.stored, 0, self.stored.length);
-				more += count;
+				more += self.stream.read(self.stored);
 			}
 		} catch (CompressionError error) {
 			self.problem = f"PNG: {error.message()}";
@@ -118,58 +96,61 @@ class PngRows {
 
 	/// Undoes the filter of the current row from its second pixel on, as far as words reach, and returns where the rest begins. The
 	/// filter is the one that takes the pixel to the left, or if it `isAverage`, the average of that and the one above.
-	private i64 undoWords(MemoryRange<u8> out, i64 to, i64 count, MemoryRange<u8> above, i64 up, bool isAverage) {
-		MemoryRange<u8> stored = self.stored;
+	private i64 undoWords(MemoryRange<u8> stored, MemoryRange<u8> out, MemoryRange<u8> above, bool isAverage) {
 		i64 step = self.step;
 		i64 at = step;
-		if (step < PNG_LEAST_WORD_STEP || count < PNG_WORD_BYTES) {
+		if (step < PNG_LEAST_WORD_STEP || out.length < PNG_WORD_BYTES) {
 			return at;
 		}
-		u64 left = Bytes.readU64LE(out, to);
-		while (at <= count - PNG_WORD_BYTES) {
-			u64 guess = isAverage ? pngAverageBytes(left, Bytes.readU64LE(above, up + at)) : left;
-			left = pngAddBytes(Bytes.readU64LE(stored, 1 + at), guess);
+		u64 left = Bytes.readU64LE(out, 0);
+		while (at <= out.length - PNG_WORD_BYTES) {
+			u64 guess = isAverage ? pngAverageBytes(left, Bytes.readU64LE(above, at)) : left;
+			left = pngAddBytes(Bytes.readU64LE(stored, at), guess);
 			// What this writes after the pixel is written again with the next one.
-			Bytes.writeU64LE(out, to + at, left);
+			Bytes.writeU64LE(out, at, left);
 			at += step;
 		}
 		return at;
 	}
 
-	/// Undoes the filter of the current row. `above` has the row above from `up` on.
-	private void undo(MemoryRange<u8> out, i64 to, i64 count, MemoryRange<u8> above, i64 up) {
-		MemoryRange<u8> stored = self.stored;
-		i64 step = self.step;
-		if (step < 1 || count < step || count >= stored.length || to < 0 || to > out.length - count || up < 0 || up > above.length - count) {
-			throw IndexError(to, out.length);
+	/// Undoes the filter of the current row, whose bytes are in `stored`, into `out`.
+	private void undo(MemoryRange<u8> stored, MemoryRange<u8> out, MemoryRange<u8> above) {
+		PngWireFilter? filter = PngWireFilter.of(self.stored[0]);
+		if (filter == null) {
+			throw FormatError("PNG: unsupported scanline filter type");
 		}
-		switch (PngRows.filterOf(stored[0])) {
+		i64 step = self.step;
+		i64 count = out.length;
+		if (step < 1 || count < step || count > stored.length || count > above.length) {
+			throw IndexError(count - 1, Math.min(stored.length, above.length));
+		}
+		switch (filter) {
 			case PngWireFilter.None:
-				out.copyRange(to, stored, 1, count);
+				out.copyRange(0, stored, 0, count);
 			case PngWireFilter.Sub:
 				for (i64 i = 0; i < step; i += 1) {
-					out[to + i] = stored[1 + i];
+					out[i] = stored[i];
 				}
-				for (i64 i = self.undoWords(out, to, count, above, up, false); i < count; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + i32(out[to + i - step])) & 0xFF);
+				for (i64 i = self.undoWords(stored, out, above, false); i < count; i += 1) {
+					out[i] = u8((i32(stored[i]) + i32(out[i - step])) & 0xFF);
 				}
 			case PngWireFilter.Up:
 				for (i64 i = 0; i < count; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + i32(above[up + i])) & 0xFF);
+					out[i] = u8((i32(stored[i]) + i32(above[i])) & 0xFF);
 				}
 			case PngWireFilter.Average:
 				for (i64 i = 0; i < step; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + (i32(above[up + i]) >> 1)) & 0xFF);
+					out[i] = u8((i32(stored[i]) + (i32(above[i]) >> 1)) & 0xFF);
 				}
-				for (i64 i = self.undoWords(out, to, count, above, up, true); i < count; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + ((i32(out[to + i - step]) + i32(above[up + i])) >> 1)) & 0xFF);
+				for (i64 i = self.undoWords(stored, out, above, true); i < count; i += 1) {
+					out[i] = u8((i32(stored[i]) + ((i32(out[i - step]) + i32(above[i])) >> 1)) & 0xFF);
 				}
 			case PngWireFilter.Paeth:
 				for (i64 i = 0; i < step; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + i32(above[up + i])) & 0xFF);
+					out[i] = u8((i32(stored[i]) + i32(above[i])) & 0xFF);
 				}
 				for (i64 i = step; i < count; i += 1) {
-					out[to + i] = u8((i32(stored[1 + i]) + i32(pngPaeth(out[to + i - step], above[up + i], above[up + i - step]))) & 0xFF);
+					out[i] = u8((i32(stored[i]) + i32(pngPaeth(out[i - step], above[i], above[i - step]))) & 0xFF);
 				}
 		}
 	}

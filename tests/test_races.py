@@ -37,9 +37,9 @@ class Races(unittest.TestCase):
                 accepted = {each[0] for kind in ("RIGHT", "MISSED") for each in programs[kind]}
                 self.assertEqual({}, {each: errors for each, errors in found.items() if each in accepted and errors})
                 self.assertEqual([], [each for each, errors in found.items() if each not in accepted and not errors])
-                # A closure's type or an override's promise can refuse a program before the search for races does.
+                # A closure's type, an override's promise or a constructor's rule can refuse a program too.
                 self.assertEqual({}, {each: errors for each, errors in found.items() if any(
-                    error[:5] not in ("E0103", "E0106", "E0136", "E0137", "E0148") for error in errors)})
+                    error[:5] not in ("E0103", "E0106", "E0116", "E0136", "E0137", "E0148") for error in errors)})
 
 
 if __name__ == "__main__":

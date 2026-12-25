@@ -146,12 +146,7 @@ public struct AudioDeviceChannels {
 
 	/// Whether the device can run at `sampleRate` without a conversion.
 	public bool offers(f64 sampleRate) {
-		for rate in self.sampleRates {
-			if (rate == sampleRate) {
-				return true;
-			}
-		}
-		return false;
+		return self.sampleRates.contains(sampleRate);
 	}
 }
 
@@ -164,13 +159,6 @@ public struct AudioDevice {
 	public string name;
 	public AudioDeviceChannels inputs;
 	public AudioDeviceChannels outputs;
-
-	public AudioDevice(string id, string name, AudioDeviceChannels inputs, AudioDeviceChannels outputs) {
-		self.id = id;
-		self.name = name;
-		self.inputs = inputs;
-		self.outputs = outputs;
-	}
 
 	AudioDeviceChannels channels(bool isInput) {
 		return isInput ? self.inputs : self.outputs;

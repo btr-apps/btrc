@@ -69,7 +69,7 @@ class IccTable {
 			throw FormatError("the curves of its table are cut off");
 		}
 		for (i64 input = 0; input < self.inputs; input += 1) {
-			self.inputCurves.push(IccTable.curveAt(tag, at, firstSize, isWide));
+			self.inputCurves.push(IccTable.curveOf(tag.subrange(at, firstSize * size), isWide));
 			self.sizes.push(places);
 			at += firstSize * size;
 		}
@@ -78,7 +78,7 @@ class IccTable {
 			throw FormatError("the curves of its table are cut off");
 		}
 		for (i64 i = 0; i < 3; i += 1) {
-			self.lastCurves.push(IccTable.curveAt(tag, at, lastSize, isWide));
+			self.lastCurves.push(IccTable.curveOf(tag.subrange(at, lastSize * size), isWide));
 			at += lastSize * size;
 		}
 		if (self.isLab && isWide) {
@@ -87,10 +87,11 @@ class IccTable {
 		}
 	}
 
-	private static MemoryRange<u16> curveAt(MemoryRange<u8> tag, i64 at, i64 count, bool isWide) {
-		MemoryRange<u16> table = MemoryRange.allocate<u16>(count);
-		for (i64 i = 0; i < count; i += 1) {
-			table[i] = isWide ? Bytes.readU16BE(tag, at + i * 2) : (u16(tag[at + i]) * 257);
+	/// The curve with these entries, of two bytes each if it `isWide`, or else of one.
+	private static MemoryRange<u16> curveOf(MemoryRange<u8> entries, bool isWide) {
+		MemoryRange<u16> table = MemoryRange.allocate<u16>(isWide ? entries.length / 2 : entries.length);
+		for (i64 i = 0; i < table.length; i += 1) {
+			table[i] = isWide ? Bytes.readU16BE(entries, i * 2) : (u16(entries[i]) * 257);
 		}
 		return table;
 	}

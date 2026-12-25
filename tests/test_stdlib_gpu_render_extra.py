@@ -289,7 +289,7 @@ void main() {
 		try {
 		GpuBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
 		try {
-		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(8, 8, 60));
+		IGpuSwapchain sc = dev.createSwapchain(SwapchainDesc(8, 8));
 		try {
 			MemoryRange<u8> ones = MemoryRange.allocate<u8>(16);
 			ones.fill(0x5A);
@@ -928,7 +928,7 @@ void main() {{
 		try {{
 		GpuBuffer dBuf = mtlDev.createBuffer(16, BUFFER_USAGE_COPY_DST);
 		try {{
-		IGpuSwapchain msc = mtlDev.createSwapchain(SwapchainDesc(16, 16, 120));
+		IGpuSwapchain msc = mtlDev.createSwapchain(SwapchainDesc(16, 16));
 		try {{
 			MemoryRange<u8> pat = MemoryRange.allocate<u8>(16);
 			pat.fill(0x77);

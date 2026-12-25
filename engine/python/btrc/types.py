@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering
+from . import arguments, closures, effects, layout, lengths, lowering, parts
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -24,6 +24,7 @@ from .loader import VALUE, Language, split
 from .reader import Feature
 from .parser import MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics, shadows_callee
+from .type_text import plural
 
 
 class Checker(Flow):
@@ -45,13 +46,13 @@ class Checker(Flow):
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @context parameters
         self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
         self.underlying: str | None = None  # @underlying type while checking a type's @variant children
-        self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         # What a declaration has, so that rules.py can leave out what doesn't concern it.
         self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
         self.has_places = self.has_workgroup = False
+        self.reached: dict[Core, set[tuple]] = {}  # what each node calls: effects.summarize
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
@@ -249,18 +250,19 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, retry, index = core.feature, [], [], 0
+        if function is not None and function.get("test") and core.word.expansion.feature is None:
+            raise CheckError(core.word, "E0115", f"'{function['name']}' is a test, so no code can call it")
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
-            if feature.callable in ("expression", "statements", "reference", "bound"):
-                self.has_lambdas = self.has_lambdas or feature.callable != "reference"
-                return closures.fit(self, core, function)
+            if feature.callable in ("expression", "statements"):
+                return closures.fit(self, core)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)
             for index, parameter in enumerate(feature.parameters):
                 value = core.values[index]
                 if (w := feature.exact.get(index)) is not None and isinstance(value, list) and len(value) != w:
-                    raise CheckError(core.word, "E0103", f"expected {w} value{'s' * (w != 1)} here, found {len(value)}")
+                    raise CheckError(core.word, "E0103", f"expected {plural(w, 'value')} here, found {len(value)}")
                 if parameter.annotations:
                     if parameter.has("self"):
                         owner = self.table.owner or self.owner
@@ -268,25 +270,23 @@ class Checker(Flow):
                             raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
                                                                  f"on an object")
                         self.bind(core, parameter.kind, owner, core.word)
-                        continue
-                    if parameter.has("count"):
+                    elif parameter.has("count"):
                         core.values[index] = lengths.count_of(core, parameter)
-                        continue
-                    if parameter.has("place"):
+                    elif parameter.has("place"):
                         core.values[index] = arguments.place_of(self, core, parameter)
-                        continue
-                    if parameter.has("context"):
+                    elif parameter.has("typeName") or parameter.has("parts"):
+                        core.values[index] = parts.filled(self, core, parameter)
+                    elif parameter.has("tests"):
+                        value = core.values[index] = parts.listed(self, core, parameter)
+                    elif parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
-                        continue
-                    if parameter.has("binds") and parameter.takes == "Number":
+                    elif parameter.has("binds") and parameter.takes == "Number":
                         self.fit_bind_number(core, index)
-                        continue
-                    if parameter.has("variant") and parameter.takes == "Number":
+                    elif parameter.has("variant") and parameter.takes == "Number":
                         self.fit_case_tag(core, index)
-                        continue
-                    if any(parameter.has(a) for a in ("declares", "virtual", "defaultValue", "components")) or (
-                            parameter.has("result") and parameter.takes == "Variable"):
+                    if parameter.has("declares") or index in feature.unwritten and not any(  # but these still have
+                            parameter.has(each) for each in ("overload", "super", "tests")):  # a type to check
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -309,21 +309,23 @@ class Checker(Flow):
                                                          f"objects of its own: only a type that extends it has")
                     core.values[index], core.named = function if feature.body is None else value, value
                     self.has_exclusive |= "exclusive" in function or "exclusive_params" in function
-                    target = self.target or self.language.target  # only a function that the target supplies has `names`
-                    if "names" in function and feature.body is None and target.supplied(function) is None:
+                    native = "names" in function and feature.body is None and not feature.callable
+                    if native and (target := self.target or self.language.target).supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
                     core.generics = merge_generics(core.generics, function, self.language.types)
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
-                    if parameter.has("memberOf") and feature.body is None:
+                    if feature.callable:
+                        closures.reference(self, core, function, value)
+                    elif parameter.has("memberOf") and feature.body is None:
                         self.check_function_ref(core, function, value)
                 elif parameter.takes == "TypeArguments":  # for the type parameters that nothing has given a type
                     own = [name for name in function.get("generics", {}) if name not in core.types] if value else []
                     if len(value) != len(own):
-                        raise CheckError(value[0], "E0103", f"'{function['name']}' takes {len(own)} type argument"
-                                                            f"{'s' * (len(own) != 1)}, not {len(value)}")
+                        takes = plural(len(own), "type argument")
+                        raise CheckError(value[0], "E0103", f"'{function['name']}' takes {takes}, not {len(value)}")
                     for name, each in zip(own, value):
                         self.bind(core, name, each.text, each)
                 elif parameter.takes == "Arguments":
@@ -349,15 +351,7 @@ class Checker(Flow):
                     self.bind(core, wanted, val.type, val.word)
                 else:
                     self.expect(core, wanted, val, deferred)
-            known, result = core.resolve(feature.result)
-            if not known:
-                core.pending, core.category = result, self.category(core, result)
-            elif feature.kind == VALUE and result not in self.types:
-                raise CheckError(core.word, "E0102", self.types.instance(result))
-            elif feature.kind == VALUE:
-                core.type = result
-            self.compatible(core, deferred)
-            core.deferred = deferred
+            self.fits(core, deferred)
         except CheckError as error:
             passed = [each for each in feature.parameters[:index] if not each.has("declares")]
             error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so
@@ -374,11 +368,10 @@ class Checker(Flow):
         if absent := self.missing_prelude(feature.prelude, core.word):
             raise absent
         self.table.check_feature_access(feature, core.word)
-        if (lv := feature.annotation("exits")) is not None:
-            if "loop" in lv.words() and not self.loops:
-                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
-            if not (self.loops or self.breaks):
-                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for a loop or a branch")
+        if (exits := feature.annotation("exits")) is not None and not self.loops:
+            if "loop" in exits.words() or not self.breaks:
+                place = "the body of a loop" if "loop" in exits.words() else "a loop or a branch"
+                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for {place}")
         if feature.callable in ("expression", "statements"):
             return core
         if core.converted:
@@ -405,22 +398,20 @@ class Checker(Flow):
             want = self.language.spell(self.result)
             msg = f"'{feature.label}' needs a value here: '{self.declared.text}' returns {want}"
             raise CheckError(core.word, "E0109", msg)
-        sides, saves_fn, saves_type = {}, "Function" in feature.declares, "TypeName" in feature.declares
+        sides, saves_fn = {}, "Function" in feature.declares
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
-        saved_type = (self.underlying, self.variant_next) if saves_type else None
         scrut = feature.scrutinee
         self.has_exhaustive |= scrut is not None
         self.has_handles |= feature.handles is not None
         self.has_workgroup |= feature.annotation("workgroup") is not None
-        saved_match = (self.matched, self.breaks) if scrut is not None else None
+        saved_match = self.matched, self.breaks
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1
         if saves_fn:
             self.param_index = 0
         if feature.annotation("variant") is not None:
             self.fill_variant(core)
-        scoped = feature.scoped
-        if scoped:
+        if feature.scoped:
             self.table.open()
         bind_pos = 0
         try:
@@ -444,14 +435,11 @@ class Checker(Flow):
                             effects.check_contracts(self, value if parameter.has("body") else None)
                         self.commit_code(core, index, parameter, value, sides)
         finally:
-            if scoped:
+            if feature.scoped:
                 self.table.close()
             if saves_fn:
                 self.param_index, self.current_fn = saved_fn
-            if saves_type:
-                self.underlying, self.variant_next = saved_type
-            if scrut is not None:
-                self.matched, self.breaks = saved_match
+            self.matched, self.breaks = saved_match
         for index in feature.defaulted:  # code that the program left out: see @default
             if not core.values[index]:
                 blank, at = self.language.defaults[feature.parameters[index].kind], core.word.token

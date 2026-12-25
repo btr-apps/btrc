@@ -272,6 +272,10 @@ irreducible exportedDeclaration;
 	helpers = "{declaration.inlineHelpers}")
 irreducible inlineDeclaration;
 @emit("{declaration}")
+irreducible testFunction;
+@emit("{declaration}")
+irreducible limitedTestFunction;
+@emit("{declaration}")
 irreducible effectDeclaration;
 @emit("{member}")
 irreducible effectMember;
@@ -315,6 +319,15 @@ irreducible parameter;
 	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
 	payloadAssign = "arm__->p__{n} = *{name};")
 irreducible parameter;
+// `{lent}` is 1 if the function only calls what it is given here. Then a caller can have its lambda in its own frame.
+@when(T, closure)
+@emit("{type} {name}", defaultDeclarations = "#define {lent} {calls}",
+	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
+	payloadRelease = "{T.drop}(arm__->p__{n});",
+	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
+irreducible parameter;
+
 @when(T, referenceCounted)
 @emit("{type} {name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
@@ -679,7 +692,8 @@ irreducible blockLambda;
 	staticDef = "static {R} {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
 	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {env}__class__), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}",
 	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\n{line}static {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.named}({helper.alloc}(sizeof({env}__env__), _Alignof({env}__env__), {helper.plainClass}), \"<lambda>\");\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn {helper.here}(&env__->base__);\n}}",
-	heapExpr = "{env}__new__({captureArgs:, })")
+	heapExpr = "{env}__new__({captureArgs:, })",
+	lentExpr = "({lent} ? ({Closure<R,P>})&({env}__env__){{ {{ {{ .references__ = -1, .class__ = NULL }}, {env}__invoke__ }}, {captureArgs:, } }} : {made})")
 @include("stddef.h")
 irreducible blockLambda;
 @when(R, void)
@@ -717,19 +731,18 @@ irreducible readProperty;
 	failing = "{field}__try__(&failed__{n}, {object}, {value})")
 irreducible writeProperty;
 
-// Writes a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
-@emit("btrc__put_number__",
-	helpers = "static inline void btrc__put_number__(char *text__) {{\n\tchar *end__ = text__;\n\tfor (const char *at__ = text__; *at__ != '\\0'; at__ = at__ + 1) {{\n\t\tif ((*at__ >= '0' && *at__ <= '9') || (*at__ >= 'a' && *at__ <= 'z') || *at__ == '+' || *at__ == '-') {{\n\t\t\t*end__ = *at__;\n\t\t\tend__ = end__ + 1;\n\t\t}} else if (end__ == text__ || end__[-1] != '.') {{\n\t\t\t*end__ = '.';\n\t\t\tend__ = end__ + 1;\n\t\t}}\n\t}}\n\t*end__ = '\\0';\n\tputs(text__);\n}}")
-@include("stdio.h")
-helper putNumber;
-@emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
+@emit("btrc__print__{T}__({value})",
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint length = snprintf(text, sizeof text, \"%\" {T.format}, value);\n\t{helper.line}((const uint8_t *)text, length, false);\n}}")
+@include("inttypes.h", "stdbool.h", "stdint.h", "stdio.h")
 irreducible print;
 @when(T, floating)
 @emit("btrc__print__{T}__({value})",
-	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\tputs(\"nan\");\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
-@include("stdio.h", "stdlib.h")
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\t{helper.line}((const uint8_t *)\"nan\", 3, false);\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
-@emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
+@emit("btrc__print_bool__({value})",
+	helpers = "static inline void btrc__print_bool__(bool value) {{\n\t{helper.line}((const uint8_t *)(value ? \"true\" : \"false\"), value ? 4 : 5, false);\n}}")
+@include("stdbool.h", "stdint.h")
 irreducible printBool;
 
 @emit("({T})(({T.math})0 - ({T.math}){a})")

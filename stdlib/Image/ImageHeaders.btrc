@@ -21,6 +21,14 @@ const u8[6] JPEG_EXIF_NAME = [0x45, 0x78, 0x69, 0x66, 0, 0];
 /// `ICC_PROFILE` and a zero, which each piece of a profile in a JPEG file begins with.
 const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x49, 0x4C, 0x45, 0];
 
+/// What Adobe's segment in a JPEG file begins with.
+const u8[5] JPEG_ADOBE_NAME = [0x41, 0x64, 0x6F, 0x62, 0x65];
+
+/// The first four bytes of PNG and QOI files, and the first two of a JPEG.
+const u32 PNG_START = 0x89504E47;
+const u32 QOI_START = 0x716F6966;
+const u16 JPEG_START = 0xFFD8;
+
 /// What a PNG file starts with: a byte that isn't ASCII, `PNG`, and line ends that a transfer as text would change.
 @layout(big) public struct PngSignature {
 	public u64 value = 0x89504E470D0A1A0A;
@@ -52,18 +60,18 @@ const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x
 /// The start of a QOI file.
 @layout(big) public struct QoiHeader {
 	/// `qoif`.
-	public u32 magic = 0x716F6966;
+	public u32 magic = QOI_START;
 	public u32 width = 0;
 	public u32 height = 0;
 	public u8 channels = 4;
 	/// 0 for sRGB, 1 for linear light.
 	public u8 colorspace = 0;
 
-	public bool isValid { get => self.magic == 0x716F6966 && self.width > 0 && self.height > 0 && (self.channels == 3 || self.channels == 4) && self.colorspace <= 1; }
+	public bool isValid { get => self.magic == QOI_START && self.width > 0 && self.height > 0 && (self.channels == 3 || self.channels == 4) && self.colorspace <= 1; }
 }
 
 /// Three numbers of an ICC profile, each in units of 1/65536.
-@layout(big) public struct IccXYZ {
+@layout(big) struct IccXYZ {
 	public i32 x = 0;
 	public i32 y = 0;
 	public i32 z = 0;
@@ -234,21 +242,32 @@ const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x
 	u8 pieces = 1;
 }
 
+/// Adobe's segment of a JPEG file, after its marker, which says how the colors were changed before they were stored: 0 for not at
+/// all, 1 for YCbCr, and 2 for the same of three inks, with black as it is.
+@layout(big) struct JpegAdobeHeader {
+	u16 segmentLength = 14;
+	u8[5] name = JPEG_ADOBE_NAME;
+	u16 version = 100;
+	u16 flags = 0;
+	u16 moreFlags = 0;
+	u8 transform = 0;
+}
+
 /// The start of a JPEG frame's header, after its marker. One `JpegFrameComponent` per component is next.
-@layout(big) public struct JpegFrameHeader {
-	public u16 segmentLength = 0;
-	public u8 precision = 8;
-	public u16 height = 0;
-	public u16 width = 0;
-	public u8 componentCount = 0;
+@layout(big) struct JpegFrameHeader {
+	u16 segmentLength = 0;
+	u8 precision = 8;
+	u16 height = 0;
+	u16 width = 0;
+	u8 componentCount = 0;
 }
 
 /// How a JPEG frame stores one component.
-@layout(big) public struct JpegFrameComponent {
-	public u8 componentId = 0;
+@layout(big) struct JpegFrameComponent {
+	u8 componentId = 0;
 	/// The horizontal factor in the upper four bits, the vertical one in the lower.
-	public u8 samplingFactors = 0x11;
-	public u8 quantTableId = 0;
+	u8 samplingFactors = 0x11;
+	u8 quantTableId = 0;
 }
 
 /// Which component a JPEG scan has, and its Huffman tables: that of the first coefficients in the upper four bits.

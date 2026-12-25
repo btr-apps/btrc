@@ -14,12 +14,6 @@ struct TrustSetting {
 	/// Null if the entry doesn't say, which stands for `TRUST_SETTING_ROOT`.
 	i64? result;
 
-	TrustSetting(string? policy, bool limited, i64? result) {
-		self.policy = policy;
-		self.limited = limited;
-		self.result = result;
-	}
-
 	/// Whether the entry may be about TLS: it is for every policy, for `kSecPolicyAppleX509Basic`, for `kSecPolicyAppleSSL`, or for one that
 	/// couldn't be read.
 	bool isForTLS { get => self.policy == null || self.policy == "" || self.policy == "1.2.840.113635.100.1.2" || self.policy == "1.2.840.113635.100.1.3"; }

@@ -66,9 +66,13 @@ irreducible publicMember;
 @emit("{member}")
 irreducible constMember;
 
-// A private method is never replaced, so its name is its code.
+// A private method is never replaced, so its name is its code. No class replaces a test either.
 @emit("{member}", helpers = "{member.direct}")
 irreducible privateMember;
+@emit("{member}", helpers = "{member.direct}")
+irreducible testMethod;
+@emit("{member}", helpers = "{member.direct}")
+irreducible limitedTestMethod;
 
 @emit("{member.defaults}", declarations = "{member.inlineDeclarations}",
 	helpers = "{member.inlineHelpers}", direct = "{member.inlineHelpers}")

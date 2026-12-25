@@ -10,7 +10,6 @@ const u8 JPEG_HUFF_SELECTOR_CHROMA = 0x11;
 
 const i64 JPEG_MIN_QUALITY = 1;
 const i64 JPEG_MAX_QUALITY = 100;
-const i64 JPEG_MAX_DIM = 65535;
 const i64 JPEG_INITIAL_HEADER_BYTES = 1024;
 const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
 const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
@@ -38,7 +37,7 @@ public class JpegWriter {
 	MemoryRange<u8> band = MemoryRange.allocate<u8>(0);
 	i64 bandRows = 0;
 	i64 mcuDim = JPEG_BLOCK_DIM;
-	ByteWriter out;
+	ByteWriter out = ByteWriter(JPEG_INITIAL_HEADER_BYTES);
 	BitWriter bits = BitWriter();
 	Vector<JpegBlockWriter> components;
 	MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
@@ -50,16 +49,14 @@ public class JpegWriter {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JPEG: quality must be between 1 and 100");
 		}
-		if (width <= 0 || height <= 0 || width > JPEG_MAX_DIM || height > JPEG_MAX_DIM) {
-			throw InvalidArgumentError("JPEG: dimensions must be in 1..65535");
+		if (width <= 0 || height <= 0 || width > JPEG_MAX_SIDE || height > JPEG_MAX_SIDE) {
+			throw InvalidArgumentError(f"JPEG: dimensions must be in 1..{JPEG_MAX_SIDE}");
 		}
-		ByteWriter out = ByteWriter(JPEG_INITIAL_HEADER_BYTES);
 		self.width = width;
 		self.height = height;
 		self.isSubsampled = subsample420;
 		self.exifPayload = exifPayload;
 		self.givenProfile = iccProfile == null || iccProfile.isEmpty ? null : iccProfile;
-		self.out = out;
 		self.components = [JpegBlockWriter(true, quality), JpegBlockWriter(false, quality), JpegBlockWriter(false, quality)];
 	}
 
@@ -77,14 +74,14 @@ public class JpegWriter {
 		if (exifPayload.isEmpty) {
 			return;
 		}
-		bool prefixed = jpegHasExifPrefix(exifPayload, 0, exifPayload.length);
-		i64 payloadLen = prefixed ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
+		MemoryRange<u8> tiff = jpegExifWithoutPrefix(exifPayload);
+		i64 payloadLen = JPEG_EXIF_HEADER_LEN + tiff.length;
 		if (payloadLen > JPEG_MAX_SEGMENT_PAYLOAD) {
 			throw InvalidArgumentError("JPEG: EXIF payload exceeds 65533-byte JPEG APP1 segment limit");
 		}
 		JpegWriter.writeMarker(out, JPEG_APP1);
 		out.write(JpegExifHeader(u16(2 + payloadLen)));
-		out.writeBytes(prefixed ? exifPayload.sliceFrom(JPEG_EXIF_HEADER_LEN) : exifPayload);
+		out.writeBytes(tiff);
 	}
 
 	private static void writeApp2Icc(ByteWriter out, MemoryRange<u8> iccProfile) {
@@ -100,7 +97,7 @@ public class JpegWriter {
 			i64 chunkLen = Math.min(JPEG_ICC_MAX_CHUNK_BYTES, iccProfile.length - off);
 			JpegWriter.writeMarker(out, JPEG_APP2);
 			out.write(JpegIccHeader(u16(Bytes.sizeOf<JpegIccHeader>() + chunkLen), piece = u8(chunkIdx + 1), pieces = u8(totalChunks)));
-			out.writeBytes(iccProfile.slice(off, chunkLen));
+			out.writeBytes(iccProfile.subrange(off, chunkLen));
 		}
 	}
 
@@ -231,7 +228,7 @@ public class JpegWriter {
 		i64 from = 0;
 		for (i64 i = 0; i < data.length; i += 1) {
 			if (data[i] == JPEG_MARKER_PREFIX) {
-				self.out.writeBytes(data.slice(from, i + 1 - from));
+				self.out.writeBytes(data.subrange(from, i + 1 - from));
 				self.out.writeU8(JPEG_STUFF_ZERO);
 				from = i + 1;
 			}

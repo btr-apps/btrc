@@ -55,12 +55,7 @@ f32x3 xyzOfChromaticity(f64 x, f64 y) {
 /// One channel's way from stored values to linear light: a formula, or a table if there is one.
 struct ToneCurve {
 	const TransferFunction formula;
-	const MemoryRange<u16> table;
-
-	ToneCurve(TransferFunction formula, MemoryRange<u16> table = MemoryRange.allocate<u16>(0)) {
-		self.formula = formula;
-		self.table = table;
-	}
+	const MemoryRange<u16> table = MemoryRange.allocate<u16>(0);
 
 	/// A curve through the values of `table`, which are spaced evenly.
 	static ToneCurve through(MemoryRange<u16> table) {
@@ -103,8 +98,7 @@ struct ToneCurve {
 		if (count == 0 || tag.length < 12 + count * 4) {
 			throw FormatError("ICC curve is truncated or has an unknown formula");
 		}
-		Vector<f64> p = Vector<f64>(7);
-		p.resize(7, 0.0);
+		f64[7] p = [0.0; 7];
 		for (i64 i = 0; i < count; i += 1) {
 			p[i] = f64(Bytes.readI32BE(tag, 12 + i * 4)) / 65536.0;
 		}
@@ -247,7 +241,7 @@ public class ColorProfile {
 	}
 
 	/// A profile that btrc can't apply, because of `reason`.
-	static ColorProfile unusable(string reason, string name, MemoryRange<u8> bytes) {
+	static ColorProfile unusable(string reason, string name = "", MemoryRange<u8> bytes = MemoryRange.allocate<u8>(0)) {
 		ToneCurve none = ToneCurve(TransferFunction.Linear);
 		return ColorProfile(name, none, none, none, f32x3x3(1.0), bytes, false, reason, null);
 	}
@@ -256,7 +250,7 @@ public class ColorProfile {
 	static ColorProfile fromChromaticities(string name, f64[8] xy, ToneCurve curve) {
 		for (i64 i = 1; i < xy.length; i += 2) {
 			if (xy[i] <= 0.0) {
-				return ColorProfile.unusable("the file's chromaticities aren't colors", name, MemoryRange.allocate<u8>(0));
+				return ColorProfile.unusable("the file's chromaticities aren't colors", name);
 			}
 		}
 		f32x3 r = xyzOfChromaticity(xy[0], xy[1]);
@@ -265,7 +259,7 @@ public class ColorProfile {
 		f32x3 white = xyzOfChromaticity(xy[6], xy[7]);
 		f32 det = dot(r, cross(g, b));
 		if (Math.absFloat(f64(det)) < 1e-9) {
-			return ColorProfile.unusable("the file's chromaticities aren't three different colors", name, MemoryRange.allocate<u8>(0));
+			return ColorProfile.unusable("the file's chromaticities aren't three different colors", name);
 		}
 		f32x3x3 toWhite = f32x3x3(r * (dot(white, cross(g, b)) / det), g * (dot(white, cross(b, r)) / det), b * (dot(white, cross(r, g)) / det));
 		return ColorProfile.matched(name, curve, curve, curve, ColorSpace.adaptation(white, daylight()) * toWhite, MemoryRange.allocate<u8>(0), false);
@@ -286,20 +280,14 @@ public class ColorProfile {
 		}
 		TransferFunction curve = TransferFunction.Linear;
 		switch (transfer) {
-			case 1:
+			case 1, 6, 14, 15:
 				curve = TransferFunction.Rec2020;
 			case 4:
 				curve = TransferFunction.power(2.2);
-			case 6:
-				curve = TransferFunction.Rec2020;
 			case 8:
 				curve = TransferFunction.Linear;
 			case 13:
 				curve = TransferFunction.SRGB;
-			case 14:
-				curve = TransferFunction.Rec2020;
-			case 15:
-				curve = TransferFunction.Rec2020;
 			case 16:
 				curve = TransferFunction.PQ;
 			case 18:
@@ -453,27 +441,29 @@ public class ColorProfile {
 
 /// Collects tags and writes them as one ICC version 4 display profile.
 class IccWriter {
-	Vector<u32> signatures = Vector<u32>();
-	Vector<i64> offsets = Vector<i64>();
-	Vector<i64> sizes = Vector<i64>();
+	/// The tags. Their offsets count from the start of `data`.
+	Vector<IccTagRecord> tags = Vector<IccTagRecord>();
 	ByteWriter data = ByteWriter();
 
 	IccWriter() {}
 
 	/// Adds a tag. One with the same bytes as the tag before it shares them.
 	void add(u32 signature, MemoryRange<u8> content) {
-		i64 last = self.offsets.length - 1;
-		if (last >= 0 && self.sizes[last] == content.length && self.data.toMemoryRange().slice(self.offsets[last], content.length) == content) {
-			self.offsets.push(self.offsets[last]);
-		} else {
-			while (self.data.length % 4 != 0) {
-				self.data.writeU8(0);
-			}
-			self.offsets.push(self.data.length);
-			self.data.writeBytes(content);
+		IccTagRecord? last = self.tags.last();
+		if (last != null && self.data.toMemoryRange().subrange(i64(last.offset), i64(last.size)) == content) {
+			self.tags.push(IccTagRecord(signature, last.offset, last.size));
+			return;
 		}
-		self.signatures.push(signature);
-		self.sizes.push(content.length);
+		self.padData();
+		self.tags.push(IccTagRecord(signature, u32(self.data.length), u32(content.length)));
+		self.data.writeBytes(content);
+	}
+
+	/// Every tag begins at a multiple of 4 bytes, and the file ends at one.
+	private void padData() {
+		while (self.data.length % 4 != 0) {
+			self.data.writeU8(0);
+		}
 	}
 
 	static MemoryRange<u8> text(string value) {
@@ -510,16 +500,14 @@ class IccWriter {
 	}
 
 	MemoryRange<u8> finish(u32 colorSpace) {
-		while (self.data.length % 4 != 0) {
-			self.data.writeU8(0);
-		}
-		i64 start = Bytes.sizeOf<IccProfileHeader>() + self.signatures.length * Bytes.sizeOf<IccTagRecord>();
+		self.padData();
+		i64 start = Bytes.sizeOf<IccProfileHeader>() + self.tags.length * Bytes.sizeOf<IccTagRecord>();
 		i64 total = start + self.data.length;
 		ByteWriter out = ByteWriter(total);
 		// The header's date is always the same, so that the same profile is always the same bytes.
-		out.write(IccProfileHeader(profileSize = u32(total), colorSpace = colorSpace, white = IccXYZ.of(iccWhite()), tagCount = u32(self.signatures.length)));
-		for (i64 i = 0; i < self.signatures.length; i += 1) {
-			out.write(IccTagRecord(self.signatures[i], u32(start + self.offsets[i]), u32(self.sizes[i])));
+		out.write(IccProfileHeader(profileSize = u32(total), colorSpace = colorSpace, white = IccXYZ.of(iccWhite()), tagCount = u32(self.tags.length)));
+		for tag in self.tags {
+			out.write(IccTagRecord(tag.signature, u32(start) + tag.offset, tag.size));
 		}
 		out.writeBytes(self.data.toMemoryRange());
 		return out.toMemoryRange();

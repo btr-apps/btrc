@@ -5,18 +5,16 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
-import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.PipeWirePod;
 import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Devices.Linux.RawPipeWire;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue};
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
-import Library.System.Sync;
 import Library.System.Path;
 import Library.System.Process;
 
@@ -71,7 +69,7 @@ class PipeWireClock {
 	f64 ticksPerSecond = 1.0;
 	/// How long the sound takes between the node and the microphone or speaker, in nanoseconds and in frames.
 	i64 away = 0;
-	Atomic<i64> latency = Atomic<i64>(0);
+	i64 latency = 0;
 
 	PipeWireClock(f64 sampleRate) {
 		PwTime record = PwTime();
@@ -80,7 +78,7 @@ class PipeWireClock {
 		self.time = record.asView();
 	}
 
-	@realtime @send @noThrow void read(PwStream stream) {
+	@dsp void read(PwStream stream) {
 		if (pw_stream_get_time_n(stream, self.time, self.bytes) < 0) {
 			return;
 		}
@@ -89,30 +87,30 @@ class PipeWireClock {
 			f64 seconds = f64(self.time.delay()) / ticks + f64(self.time.buffered()) / self.sampleRate;
 			self.ticksPerSecond = ticks;
 			self.away = i64(seconds * 1000000000.0);
-			self.latency.set(i64(Math.max(seconds, 0.0) * self.sampleRate), MemoryOrder.Relaxed);
+			self.latency = i64(Math.max(seconds, 0.0) * self.sampleRate);
 		}
 	}
 }
 
-/// What the data thread works on from a start to the next stop, and in silence before the first one and in between.
+/// What the data thread runs in each cycle of the graph. It has the object alone while it does: the thread takes it out of a
+/// slot for each cycle.
 class PipeWireCycle {
-	const i64 inputChannels;
-	const i64 outputChannels;
-	const f64 sampleRate;
 	const PwStream? output;
 	const PwStream? input;
+	const i64 outputChannels;
+	const i64 inputChannels;
+	const f64 sampleRate;
 	/// Without one, the stream plays silence.
 	const DeviceCallback? callback;
 	/// The most frames that the callback takes at a time.
 	const i64 maxFrames;
+	/// For how many cycles the graph has run like this. Another thread waits for it.
+	const Atomic<i64> steadyCycles;
 	/// Frames that PipeWire's buffers have room for, which no cycle exceeds.
-	const Atomic<i64> room = Atomic<i64>(0);
-	/// What the graph runs with, and for how many cycles it has.
-	const Atomic<i64> frames = Atomic<i64>(0);
-	const Atomic<i64> graphRate = Atomic<i64>(0);
-	const Atomic<i64> steadyCycles = Atomic<i64>(0);
-
-	// The rest belongs to the data thread.
+	i64 room = 0;
+	/// What the graph runs with.
+	i64 frames = 0;
+	i64 graphRate = 0;
 	const PipeWireClock plays;
 	const PipeWireClock records;
 	const LinuxAudioClock clock = LinuxAudioClock();
@@ -121,48 +119,42 @@ class PipeWireCycle {
 	/// When this cycle's call began.
 	i64 woke = 0;
 
-	PipeWireCycle(PwStream? output, PwStream? input, i64 outputChannels, i64 inputChannels, f64 sampleRate, DeviceCallback? callback = null, i64 maxFrames = 1) {
+	PipeWireCycle(PwStream? output, PwStream? input, i64 outputChannels, i64 inputChannels, f64 sampleRate, Atomic<i64> steadyCycles, DeviceCallback? callback = null, i64 maxFrames = 1) {
 		self.output = output;
 		self.input = input;
 		self.outputChannels = outputChannels;
 		self.inputChannels = inputChannels;
 		self.sampleRate = sampleRate;
+		self.steadyCycles = steadyCycles;
 		self.callback = callback;
 		self.maxFrames = maxFrames;
 		self.plays = PipeWireClock(sampleRate);
 		self.records = PipeWireClock(sampleRate);
 	}
 
-	/// The same nodes with a callback that takes up to `maxFrames` frames at a time.
-	PipeWireCycle withCallback(DeviceCallback callback, i64 maxFrames) {
-		return PipeWireCycle(self.output, self.input, self.outputChannels, self.inputChannels, self.sampleRate, callback, maxFrames);
-	}
-
 	/// Reads when this cycle began, and starts to wait anew when the graph has changed its rate.
-	@realtime @send @noThrow private void readTime(PipeWireClock clock, PwStream stream) {
+	@dsp private void readTime(PipeWireClock clock, PwStream stream) {
 		self.woke = self.clock.nanoseconds();
 		clock.read(stream);
 		i64 rate = i64(clock.ticksPerSecond);
-		if (rate != self.graphRate.get(MemoryOrder.Relaxed)) {
-			self.graphRate.set(rate, MemoryOrder.Relaxed);
+		if (rate != self.graphRate) {
+			self.graphRate = rate;
 			self.steadyCycles.set(0, MemoryOrder.Release);
 		}
 	}
 
 	/// Notes how many frames of `stride` bytes a buffer has room for, and returns that.
-	@realtime @send @noThrow private i64 noteRoom(i64 bytes, i64 stride) {
+	@dsp private i64 noteRoom(i64 bytes, i64 stride) {
 		i64 room = stride > 0 ? bytes / stride : 0;
-		if (room != self.room.get(MemoryOrder.Relaxed)) {
-			self.room.set(room, MemoryOrder.Release);
-		}
+		self.room = room;
 		return room;
 	}
 
 	/// Compares the size of this cycle with the one before. A conversion of the rate makes it differ by one frame.
-	@realtime @send @noThrow private void noteFrames(i64 frames) {
-		i64 before = self.frames.get(MemoryOrder.Relaxed);
+	@dsp private void noteFrames(i64 frames) {
+		i64 before = self.frames;
 		if (frames > before || frames < before - 1) {
-			self.frames.set(frames, MemoryOrder.Relaxed);
+			self.frames = frames;
 		}
 		if (frames > before + 1 || frames < before - 1) {
 			self.steadyCycles.set(0, MemoryOrder.Release);
@@ -172,7 +164,7 @@ class PipeWireCycle {
 	}
 
 	/// Notes a gap: this cycle ended after the next one began, or the graph's clock jumped over some.
-	@realtime @send @noThrow private void noteGap(PipeWireClock clock, DeviceCallback callback, i64 frames) {
+	@dsp private void noteGap(PipeWireClock clock, DeviceCallback callback, i64 frames) {
 		f64 cycle = f64(frames) / self.sampleRate;
 		i64 ticks = i64(clock.time.ticks());
 		bool hasJumped = self.lastTicks > 0 && f64(ticks - self.lastTicks) > 1.5 * cycle * clock.ticksPerSecond;
@@ -183,14 +175,14 @@ class PipeWireCycle {
 	}
 
 	/// Plays silence for `frames` frames.
-	@realtime @send @noThrow private void rest(ForeignWriteView target, i64 frames) {
+	@dsp private void rest(ForeignWriteView target, i64 frames) {
 		for (i64 i = 0; i < frames * self.outputChannels; i += 1) {
 			target.writeF32At(i * 4, 0.0);
 		}
 	}
 
 	/// Calls the callback for `frames` frames.
-	@realtime @send @noThrow private void move(DeviceCallback callback, ForeignWriteView source, i64 start, ForeignWriteView target, i64 frames) {
+	@dsp private void move(DeviceCallback callback, ForeignWriteView source, i64 start, ForeignWriteView target, i64 frames) {
 		i64 inputStride = self.inputChannels * 4;
 		i64 outputStride = self.outputChannels * 4;
 		i64 begun = outputStride > 0 ? self.plays.time.now() : self.records.time.now();
@@ -212,9 +204,11 @@ class PipeWireCycle {
 		}
 	}
 
-	/// Handles the call of the output's node.
-	@realtime @send @noThrow void fillOutput() {
-		if (self.input == null) {
+	/// Handles one cycle.
+	@dsp void run() {
+		if (self.output == null) {
+			self.capture();
+		} else if (self.input == null) {
 			self.play();
 		} else {
 			self.both();
@@ -222,7 +216,7 @@ class PipeWireCycle {
 	}
 
 	/// Handles a cycle of a stream that only plays.
-	@realtime @send @noThrow private void play() {
+	@dsp private void play() {
 		PwStream? sink = self.output;
 		if (sink == null) {
 			return;
@@ -257,18 +251,8 @@ class PipeWireCycle {
 		}
 	}
 
-	/// Handles the call of the input's node: a stream that also plays goes on with its output, now that the input is there.
-	@realtime @send @noThrow void takeInput() {
-		PwStream? sink = self.output;
-		if (sink == null) {
-			self.capture();
-		} else {
-			pw_stream_trigger_process(sink);
-		}
-	}
-
 	/// Handles a cycle of a stream that only records.
-	@realtime @send @noThrow private void capture() {
+	@dsp private void capture() {
 		PwStream? source = self.input;
 		if (source == null) {
 			return;
@@ -300,7 +284,7 @@ class PipeWireCycle {
 	}
 
 	/// The newest block that was recorded. Older ones were missed by a late cycle and go back.
-	@realtime @send @noThrow private PwBufferRecView newest(PwStream source) {
+	@dsp private PwBufferRecView newest(PwStream source) {
 		PwBufferRecView latest = pw_stream_dequeue_buffer(source);
 		@proven("only the next cycle, on this thread, fills the queue again") while (!latest.isNull()) {
 			PwBufferRecView next = pw_stream_dequeue_buffer(source);
@@ -314,7 +298,7 @@ class PipeWireCycle {
 	}
 
 	/// Handles a cycle of a stream that records and plays on one device. The graph has recorded the input by now.
-	@realtime @send @noThrow private void both() {
+	@dsp private void both() {
 		PwStream? sink = self.output;
 		PwStream? source = self.input;
 		if (sink == null || source == null) {
@@ -404,17 +388,19 @@ class PipeWireLink {
 	SpaHook processHook = SpaHook();
 	SpaHook changedHook = SpaHook();
 
-	PipeWireLink(bool isInput, CallbackGate<PipeWireCycle> gate, PipeWireFate fate) {
+	/// The graph's data thread takes what it runs out of `slot`. The input of a stream that also plays starts `sink` instead,
+	/// the output, now that the sound for it is there.
+	PipeWireLink(bool isInput, AtomicSlot<PipeWireCycle> slot, PwStream? sink, PipeWireFate fate) {
 		self.isInput = isInput;
 		self.process = PwProcess(() => {
-			PipeWireCycle? cycle = gate.enter();
+			if (sink != null) {
+				pw_stream_trigger_process(sink);
+				return;
+			}
+			PipeWireCycle? cycle = slot.tryTake();
 			if (cycle != null) {
-				if (isInput) {
-					cycle.takeInput();
-				} else {
-					cycle.fillOutput();
-				}
-				gate.leave();
+				cycle.run();
+				slot.tryPut(cycle);
 			}
 		});
 		self.changed = PwStateChanged((i32 before, i32 now, ForeignReadView error) => {
@@ -483,20 +469,20 @@ class PipeWireLink {
 	}
 
 	/// Puts the node into the graph. Call it under the connection's lock.
-	void connect(PwStream made, AudioDevice device, f64 sampleRate, i64 flags) {
+	void connect(AudioDevice device, f64 sampleRate, i64 flags) {
+		PwStream? made = self.stream;
+		if (made == null) {
+			return;
+		}
 		SpaPodList formats = SpaPodList(1);
 		formats.set(0, PipeWireLink.describe(device.channels(self.isInput).names, sampleRate));
 		i64 all = PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_DONT_RECONNECT() | flags;
 		pw_stream_connect(made, i32(self.isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), i32(all), formats, 1);
 	}
 
-	/// Removes the node, which waits for the data thread. Call it under the connection's lock.
-	@noThrow void dispose() {
-		PwStream? ending = self.stream;
+	/// Removes the node, which waits for the data thread. Call it under the connection's lock, when nothing else has `stream`.
+	@noThrow private void dispose() {
 		self.stream = null;
-		if (ending != null) {
-			ending.close();
-		}
 		self.process.close();
 		self.changed.close();
 	}
@@ -505,53 +491,72 @@ class PipeWireLink {
 /// The nodes of a stream, and what their calls use.
 class PipeWireNodes {
 	const PipeWireConnection connection;
-	/// Shut before any node goes away, because the calls of one node also use the other.
-	const CallbackGate<PipeWireCycle> gate = CallbackGate<PipeWireCycle>();
+	/// What the data thread runs. Between two starts there is nothing.
+	private const AtomicSlot<PipeWireCycle> slot = AtomicSlot<PipeWireCycle>();
+	private bool isRunning = false;
+	const Atomic<i64> steadyCycles = Atomic<i64>(0);
 	const PipeWireFate fate = PipeWireFate();
+	/// The node that plays comes before the one that records.
 	const Vector<PipeWireLink> links = [];
+	PwStream? output = null;
+	PwStream? input = null;
 
 	PipeWireNodes(PipeWireConnection connection) {
 		self.connection = connection;
 	}
 
+	private PipeWireLink add(bool isInput, PwProxy core, DeviceRequest request, AudioDevice device, string group) {
+		PipeWireLink link = PipeWireLink(isInput, self.slot, isInput ? self.output : null, self.fate);
+		self.links.push(link);
+		link.make(core, request, device, group);
+		return link;
+	}
+
 	/// Makes the nodes and lets them run in silence. When it throws, `end` removes the ones that are there.
-	PipeWireCycle connect(PwProxy core, DeviceRequest request) {
+	void connect(PwProxy core, DeviceRequest request) {
 		AudioDevice? output = request.output;
 		AudioDevice? input = request.input;
 		bool isDuplex = output != null && input != null;
 		// Nodes of one group run in the same cycle.
 		string group = isDuplex ? f"btrc-audio-{Clock.monotonicNanos()}" : "";
-		PipeWireLink plays = PipeWireLink(false, self.gate, self.fate);
-		PipeWireLink records = PipeWireLink(true, self.gate, self.fate);
-		self.links.push(plays);
-		self.links.push(records);
 		self.connection.lock();
 		try {
 			if (output != null) {
-				plays.make(core, request, output, group);
+				self.output = self.add(false, core, request, output, group).stream;
 			}
 			if (input != null) {
-				records.make(core, request, input, group);
+				self.input = self.add(true, core, request, input, group).stream;
 			}
-			PwStream? sink = plays.stream;
-			PwStream? source = records.stream;
-			PipeWireCycle silence = PipeWireCycle(sink, source, output == null ? 0 : output.outputs.count, input == null ? 0 : input.inputs.count, request.sampleRate);
-			self.gate.open(silence);
-			if (output != null && sink != null) {
-				plays.connect(sink, output, request.sampleRate, isDuplex ? PW_STREAM_FLAG_TRIGGER() : 0);
+			self.give(PipeWireCycle(self.output, self.input, output == null ? 0 : output.outputs.count, input == null ? 0 : input.inputs.count, request.sampleRate, self.steadyCycles));
+			for link in self.links {
+				AudioDevice? device = link.isInput ? input : output;
+				if (device != null) {
+					link.connect(device, request.sampleRate, !isDuplex ? 0 : link.isInput ? PW_STREAM_FLAG_ASYNC() : PW_STREAM_FLAG_TRIGGER());
+				}
 			}
-			if (input != null && source != null) {
-				records.connect(source, input, request.sampleRate, isDuplex ? PW_STREAM_FLAG_ASYNC() : 0);
-			}
-			return silence;
 		} finally {
 			self.connection.unlock();
 		}
 	}
 
-	/// Waits until some cycles were alike.
-	void settle(PipeWireCycle cycle) {
-		for (i64 waited = 0; cycle.steadyCycles.get(MemoryOrder.Acquire) < PIPEWIRE_STEADY_CYCLES; waited += PIPEWIRE_STEP_MS) {
+	/// Lets the data thread run `cycle`. It has it alone until `takeCycle`.
+	void give(@exclusive PipeWireCycle cycle) {
+		self.slot.tryPut(cycle);
+		self.isRunning = true;
+	}
+
+	/// Waits until the data thread has left its cycle, and takes that away. The calls that still come do nothing.
+	@exclusive @noThrow PipeWireCycle? takeCycle() {
+		if (!self.isRunning) {
+			return null;
+		}
+		self.isRunning = false;
+		return takeBack(self.slot);
+	}
+
+	/// Waits until some cycles were alike, and says what the devices of `request` run with.
+	DeviceFormat settle(DeviceRequest request) {
+		for (i64 waited = 0; self.steadyCycles.get(MemoryOrder.Acquire) < PIPEWIRE_STEADY_CYCLES; waited += PIPEWIRE_STEP_MS) {
 			if (self.areGone) {
 				string reason = self.fate.takeReason();
 				throw StateError(reason == "" ? "the connection ended" : reason);
@@ -561,6 +566,15 @@ class PipeWireNodes {
 			}
 			Clock.sleepMillis(PIPEWIRE_STEP_MS);
 		}
+		PipeWireCycle? cycle = self.takeCycle();
+		if (cycle == null) {
+			throw StateError("the stream has no cycle");
+		}
+		i64 inputLatency = request.input == null ? 0 : cycle.records.latency;
+		i64 outputLatency = request.output == null ? 0 : cycle.plays.latency;
+		// Other programs can make the cycle as long as PipeWire's buffers are.
+		i64 longest = Math.max(cycle.room, cycle.frames);
+		return DeviceFormat(request.sampleRate, f64(cycle.graphRate), cycle.inputChannels, cycle.outputChannels, cycle.frames, longest, inputLatency, outputLatency);
 	}
 
 	bool areGone { get => self.fate.hasEnded || self.connection.isBroken; }
@@ -584,14 +598,16 @@ class PipeWireNodes {
 		if (self.links.length == 0) {
 			return;
 		}
-		self.gate.shut();
+		self.takeCycle();
 		try {
 			self.connection.lock();
-			for link in self.links {
-				link.dispose();
+			self.output = null;
+			self.input = null;
+			// The input's node goes first, since its calls start the output's.
+			while (self.links.length > 0) {
+				self.links.pop();
 			}
 			self.connection.unlock();
-			self.links.clear();
 		} catch (IError connectionIsGone) {}
 	}
 }
@@ -601,14 +617,11 @@ class PipeWireStream extends DeviceStream {
 	/// Keeps the connection that the nodes live on, also after the backend has moved on to a new one.
 	const PipeWireGraph graph;
 	const PipeWireNodes nodes;
-	/// What the nodes do while the stream is stopped.
-	const PipeWireCycle silence;
 
-	private PipeWireStream(PipeWireGraph graph, PipeWireNodes nodes, PipeWireCycle silence, DeviceFormat format, bool isUrgent) {
+	private PipeWireStream(PipeWireGraph graph, PipeWireNodes nodes, DeviceFormat format, bool isUrgent) {
 		super(format);
 		self.graph = graph;
 		self.nodes = nodes;
-		self.silence = silence;
 		self.urgent.set(isUrgent, MemoryOrder.Release);
 	}
 
@@ -624,47 +637,42 @@ class PipeWireStream extends DeviceStream {
 			throw InvalidArgumentError("PipeWire: a stream needs an output or an input");
 		}
 		PipeWireNodes nodes = PipeWireNodes(graph.connection);
-		PipeWireCycle? made = null;
+		DeviceFormat format = DeviceFormat();
 		bool isUrgent = false;
 		try {
-			PipeWireCycle silence = nodes.connect(core, request);
-			made = silence;
-			nodes.settle(silence);
+			nodes.connect(core, request);
+			format = nodes.settle(request);
 			isUrgent = graph.connection.hasRealtimePriority();
 			nodes.setActive(false);
 		} catch (IError e) {
 			nodes.end();
 			throw StateError(f"PipeWire can't open the audio device '{first.name}': {e.message()}");
 		}
-		PipeWireCycle cycle = made;
-		f64 graphRate = f64(cycle.graphRate.get(MemoryOrder.Acquire));
-		if (request.exclusive && graphRate != request.sampleRate) {
+		if (request.exclusive && format.deviceRate != request.sampleRate) {
 			nodes.end();
-			throw InvalidArgumentError(f"PipeWire runs the audio device '{first.name}' at {graphRate} Hz, and {request.sampleRate} Hz was asked for");
+			throw InvalidArgumentError(f"PipeWire runs the audio device '{first.name}' at {format.deviceRate} Hz, and {request.sampleRate} Hz was asked for");
 		}
-		i64 frames = cycle.frames.get(MemoryOrder.Acquire);
-		i64 inputLatency = request.input == null ? 0 : cycle.records.latency.get(MemoryOrder.Acquire);
-		i64 outputLatency = request.output == null ? 0 : cycle.plays.latency.get(MemoryOrder.Acquire);
-		// Other programs can make the cycle as long as PipeWire's buffers are.
-		i64 longest = Math.max(cycle.room.get(MemoryOrder.Acquire), frames);
-		DeviceFormat format = DeviceFormat(request.sampleRate, graphRate, cycle.inputChannels, cycle.outputChannels, frames, longest, inputLatency, outputLatency);
-		return PipeWireStream(graph, nodes, cycle, format, isUrgent);
+		return PipeWireStream(graph, nodes, format, isUrgent);
 	}
 
 	override bool deviceIsLost() {
 		return self.nodes.areGone;
 	}
 
-	public override void start(DeviceCallback callback) {
-		self.nodes.gate.open(self.silence.withCallback(callback, self.format.maxFrames));
+	public override void start(@exclusive DeviceCallback callback) {
+		DeviceFormat format = self.format;
+		self.nodes.give(PipeWireCycle(self.nodes.output, self.nodes.input, format.outputChannels, format.inputChannels, format.sampleRate, self.nodes.steadyCycles, callback, format.maxFrames));
 		self.nodes.setActive(true);
 	}
 
-	public override void stop() {
-		self.nodes.gate.open(self.silence);
-		if (!self.deviceIsLost()) {
-			self.nodes.setActive(false);
-		}
+	@exclusive @noThrow public override DeviceCallback? stop() {
+		try {
+			if (!self.deviceIsLost()) {
+				self.nodes.setActive(false);
+			}
+		} catch (IError connectionIsGone) {}
+		PipeWireCycle? cycle = self.nodes.takeCycle();
+		return cycle == null ? null : cycle.callback;
 	}
 
 	@closes @noThrow public override void close() {

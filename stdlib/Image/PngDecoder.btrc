@@ -85,10 +85,10 @@ class PngDecoder {
 		}
 		i64 start = self.pos + 8;
 		CRC32 crc = CRC32(false);
-		crc.update(self.bytes.slice(self.pos + 4, 4 + length));
+		crc.update(self.bytes.subrange(self.pos + 4, 4 + length));
 		bool isRight = crc.finish() == Bytes.readU32BE(self.bytes, start + length);
 		self.pos = start + length + 4;
-		return (self.bytes.slice(start, length), isRight);
+		return (self.bytes.subrange(start, length), isRight);
 	}
 
 	/// Whether the chunk with this header at the reader's position goes on beyond the end of the file.
@@ -114,12 +114,10 @@ class PngDecoder {
 
 	private i64 channels { get {
 		switch (self.colorType) {
-			case PngColorType.Gray:
+			case PngColorType.Gray, PngColorType.Indexed:
 				return 1;
 			case PngColorType.RGB:
 				return 3;
-			case PngColorType.Indexed:
-				return 1;
 			case PngColorType.GrayAlpha:
 				return 2;
 			case PngColorType.RGBA:
@@ -277,7 +275,7 @@ class PngDecoder {
 				}
 				if (isData) {
 					i64 start = self.pos + Bytes.sizeOf<PngChunkHeader>();
-					parts.push(self.bytes.slice(start, Math.min(i64(header.length), self.bytes.length - start)));
+					parts.push(self.bytes.subrange(start, Math.min(i64(header.length), self.bytes.length - start)));
 				}
 				return parts;
 			}
@@ -345,7 +343,7 @@ class PngDecoder {
 		try {
 			limit.requireImage(self.width, self.height, self.format);
 		} catch (DecodeLimitError error) {
-			// For a PNG this has always been an error of the file.
+			// Too small a limit is an error of the file here, not a `DecodeLimitError`.
 			throw FormatError(error.message());
 		}
 		i64 total = 0;
@@ -430,12 +428,13 @@ class PngDecoder {
 		i64 columns = pass.columnsOf(self.width);
 		i64 count = self.rowBytes(columns);
 		if (two.isEmpty) {
-			source.read(image.bytes, row * count, count, row == 0 ? null : (row - 1) * count);
+			source.read(image.bytes.subrange(row * count, count), row == 0 ? null : image.bytes.subrange((row - 1) * count, count));
 			return;
 		}
 		i64 at = row % 2 * (two.length / 2);
-		source.read(two, at, count, row == 0 ? null : (two.length / 2 - at));
-		self.putRow(two.slice(at, count), columns, pass, pass.y + row * pass.stepY, image);
+		MemoryRange<u8> stored = two.subrange(at, count);
+		source.read(stored, row == 0 ? null : two.subrange(two.length / 2 - at, count));
+		self.putRow(stored, columns, pass, pass.y + row * pass.stepY, image);
 	}
 
 	/// Fills in the pixels of the rows before `end` that an interlaced file has nothing for. It has the passes before `first` and

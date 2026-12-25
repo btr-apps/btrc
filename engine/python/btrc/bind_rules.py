@@ -7,14 +7,8 @@ constant validation from the `Classifier` orchestration pass.
 import re
 
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_report import (  # noqa: F401
-    STATUS,
-    check_bind,
-    compute_emitted_result,
-    consumes_result,
-    has_multi_closes,
-)
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
+from .bind_report import STATUS, check_bind
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -82,14 +76,10 @@ def _declared(name: str, c_tag: str, unit: RawUnit):
 
 
 def format_declared(ref: RawTypeRef, const_tok: str) -> str:
-    """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of an array's elements,
-    and of a value, whose type can be an array too."""
-    raw = ref.raw
-    if ref.array_len is not None and ref.pointers and ref.top_const:
-        raw = raw.replace(" [", f" {const_tok} [", 1)
-    if ref.is_const and not ref.pointers and not raw.startswith(const_tok + " "):
-        raw = f"{const_tok} {raw}"
-    return format_c_abi(raw, ref.c_tag, const_tok)
+    """The C type of a parameter or result as the header has it. `raw` leaves out the `const` of a value, whose type
+    can be an array."""
+    is_value = ref.is_const and not ref.pointers and not ref.dims
+    return format_c_abi(f"{const_tok} {ref.raw}" if is_value else ref.raw, ref.c_tag, const_tok)
 
 
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
@@ -130,9 +120,8 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
         return False
     cur, seen = name, set()
     while cur in unit.types:
-        if cur in seen or (td := unit.types[cur]).kind == "unbindable":
-            return True
-        if conv.reader == "c" and td.kind != "type_alias":
+        td = unit.types[cur]
+        if cur in seen or (conv.reader == "c" and td.kind != "type_alias"):
             return True
         if td.kind != "type_alias" or td.target is None:
             return False
@@ -153,19 +142,12 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
-    """The integer that a convention gives a valid C `choice_set` (typedef or named tag), or else the one it is
-    declared with or that holds its values."""
-    ek = conv.first_token("enum_kw")
-    if ref.pointers != 0 or ref.c_tag not in ("", ek):
+    """The integer that a C `choice_set` (typedef or named tag) is declared with, or that holds its values."""
+    if ref.pointers != 0 or conv.reader != "c" or ref.c_tag not in ("", conv.first_token("enum_kw")):
         return ""
-    tagged = ref.c_tag == ek and ek
-    keys = {ref.raw, ref.base, f"{ek} {ref.base}" if tagged else ref.base}
-    hit = next((r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") in keys), "")
-    td = (unit.tags if tagged else unit.types).get(ref.base)
-    if td is None or td.kind != "choice_set" or td.eval_failed:
+    td = (unit.tags if ref.c_tag else unit.types).get(ref.base)
+    if td is None or td.kind != "choice_set" or td.eval_failed or not td.variants:
         return ""
-    if hit or not td.variants or conv.reader != "c":
-        return hit
     under = td.underlying or conv.syntax["enum_types"][enum_underlying_kind(td.variants)]
     under = resolve_alias(RawTypeRef(under, under), unit, conv, lambda _r, _t="": False).raw
     return conv.type_maps.get(under, {}).get("to", "")
@@ -184,8 +166,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         td, tm_e = unit.types[cur.base], conv.type_maps.get(cur.raw) or conv.type_maps.get(cur.base) or {}
-        if td.kind == "unbindable" or (conv.reader == "c" and td.kind != "type_alias"
-                                       and tm_e and not tm_e.get("valueRecord")):
+        if conv.reader == "c" and td.kind != "type_alias" and tm_e and not tm_e.get("valueRecord"):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
@@ -283,7 +264,8 @@ def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     """`borrowed` if an out parameter gives an object that something else owns. The header says, or else its type."""
     lent = ref.ownership_attr == "not_retained" or h.out_retain and ref.ownership_attr != "retained"
     if lent and h.release and not h.retain:
-        raise BindingError("E0144", f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs 'retain'")
+        raise BindingError("E0144", f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs "
+                                    "'retain'")
     return "borrowed" if lent else ""
 
 
@@ -388,7 +370,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             break
         seen.add((cur, in_tag))
         td = tbl[cur]
-        if td.kind in ("choice_set", "callable_sig", "unbindable", "union_agg"):
+        if td.kind in ("choice_set", "callable_sig", "union_agg"):
             return True
         if td.kind == "ptr_union":
             if not (is_ptr_h and allow_aggregate):
@@ -416,6 +398,13 @@ def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
         if td.kind == "ptr_union" or td.target is None or td.target.pointers:
             return td.kind == "ptr_union"
     return False
+
+
+def fields_of(ref: RawTypeRef, unit: RawUnit) -> list[RawParam]:
+    """The fields of a record that a program can name: those of a member without a name are the record's own."""
+    known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
+    return [field for each in (known.fields if known else ())
+            for field in ([each] if each.name or each.bits is not None else fields_of(each.type, unit))]
 
 
 def argument_type(ref: RawTypeRef, unit: RawUnit, has_handle) -> RawTypeRef:

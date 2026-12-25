@@ -22,8 +22,8 @@ const i64 PIPEWIRE_LONGEST_WAIT_MS = 5000;
 const i64 PIPEWIRE_MOST_NEWS = 8192;
 
 /// Thrown when no PipeWire daemon runs for this user, or when it ended.
-public class PipeWireUnavailableError extends StateError {
-	public PipeWireUnavailableError(string text) {
+class PipeWireUnavailableError extends StateError {
+	PipeWireUnavailableError(string text) {
 		super(text);
 	}
 }
@@ -186,14 +186,6 @@ struct PipeWirePort {
 	string channel;
 	/// Whether sound goes into the node here.
 	bool takesSound;
-
-	PipeWirePort(u32 number, u32 node, i64 index, string channel, bool takesSound) {
-		self.number = number;
-		self.node = node;
-		self.index = index;
-		self.channel = channel;
-		self.takesSound = takesSound;
-	}
 }
 
 /// A sound card's output or input, or a program that acts like one.

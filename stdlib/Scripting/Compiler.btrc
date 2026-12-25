@@ -19,374 +19,376 @@ public class ScriptCompiler {
 	/// Compiles `source`, and counts that as work of `usage`.
 	static CompiledScript compileWithin(string source, WorkCounts? usage) {
 		Vector<ScriptToken> tokens = ScriptLexer.tokenize(source, usage);
-		ScriptCompileState st = ScriptCompileState(tokens, usage);
-		st.compileBlockFn = ScriptCompiler.compileBlock;
+		return ScriptStatementCompiler(tokens, usage).compileAll();
+	}
+}
+
+/// The statements, control flow and functions of one script.
+class ScriptStatementCompiler extends ScriptExprCompiler {
+	ScriptStatementCompiler(Vector<ScriptToken> tokens, WorkCounts? usage) {
+		super(tokens, usage);
+	}
+
+	/// Compiles all of them. The value of a script is that of its last expression, if it ends with one.
+	CompiledScript compileAll() {
 		bool lastWasExpr = false;
-		while (!st.check(ScriptTokenKind.Eof)) {
+		while (!self.check(ScriptTokenKind.Eof)) {
 			if (lastWasExpr) {
-				st.emit(ScriptOpcode.Pop, 0, 0, st.peek(0).line);
+				self.emit(ScriptOpcode.Pop, 0, 0, self.peek(0).line);
 				lastWasExpr = false;
 			}
-			lastWasExpr = ScriptCompiler.compileStatement(st, true);
+			lastWasExpr = self.compileStatement(true);
 		}
 		if (!lastWasExpr) {
-			st.emit(ScriptOpcode.LoadNull, 0, 0, st.peek(0).line);
+			self.emit(ScriptOpcode.LoadNull, 0, 0, self.peek(0).line);
 		}
-		st.emit(ScriptOpcode.Return, 0, 0, st.peek(0).line);
-		return CompiledScript(st.functions);
+		self.emit(ScriptOpcode.Return, 0, 0, self.peek(0).line);
+		return CompiledScript(self.functions);
 	}
 
-	/// Compiles a `{ ... }` block statement with its own lexical scope.
-	static void compileBlock(ScriptCompileState st) {
-		ScriptToken brace = st.expect(ScriptTokenKind.LBrace, "expected '{'");
-		st.enterNesting(brace.line, brace.column);
+	override void compileBlock() {
+		ScriptToken brace = self.expect(ScriptTokenKind.LBrace, "expected '{'");
+		self.enterNesting(brace.line, brace.column);
 		try {
-			st.beginScope();
-			while (!st.check(ScriptTokenKind.RBrace) && !st.check(ScriptTokenKind.Eof)) {
-				ScriptCompiler.compileStatement(st, false);
+			self.beginScope();
+			while (!self.check(ScriptTokenKind.RBrace) && !self.check(ScriptTokenKind.Eof)) {
+				self.compileStatement(false);
 			}
-			st.expect(ScriptTokenKind.RBrace, "expected '}'");
-			st.endScope();
+			self.expect(ScriptTokenKind.RBrace, "expected '}'");
+			self.endScope();
 		} finally {
-			st.leaveNesting();
+			self.leaveNesting();
 		}
 	}
 
-	private static void compileVarDecl(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		ScriptToken nameTok = st.expect(ScriptTokenKind.Ident, "expected variable name");
-		if (st.match(ScriptTokenKind.Assign)) {
-			ScriptExprCompiler.compileExpression(st);
+	private void compileVarDecl() {
+		ScriptToken kw = self.advance();
+		ScriptToken nameTok = self.expect(ScriptTokenKind.Ident, "expected variable name");
+		if (self.match(ScriptTokenKind.Assign)) {
+			self.compileExpression();
 		} else {
-			st.emit(ScriptOpcode.LoadNull, 0, 0, kw.line);
+			self.emit(ScriptOpcode.LoadNull, 0, 0, kw.line);
 		}
-		st.match(ScriptTokenKind.Semicolon);
-		if (st.current.scopeDepth > 0) {
-			i64 slot = st.addLocal(nameTok.text, nameTok.line, nameTok.column);
-			st.emitFirstValue(slot, nameTok.line);
+		self.match(ScriptTokenKind.Semicolon);
+		if (self.current.scopeDepth > 0) {
+			i64 slot = self.addLocal(nameTok.text, nameTok.line, nameTok.column);
+			self.emitFirstValue(slot, nameTok.line);
 		} else {
-			i64 nameConst = st.addConst(ScriptValue.ofText(nameTok.text));
-			st.emit(ScriptOpcode.DefineGlobal, nameConst, 0, nameTok.line);
+			i64 nameConst = self.addConst(ScriptValue.ofText(nameTok.text));
+			self.emit(ScriptOpcode.DefineGlobal, nameConst, 0, nameTok.line);
 		}
 	}
 
-	private static void compileFnDecl(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		ScriptToken nameTok = st.expect(ScriptTokenKind.Ident, "expected function name");
-		st.expect(ScriptTokenKind.LParen, "expected '(' after function name");
-		Vector<string> params = Vector<string>();
-		if (!st.check(ScriptTokenKind.RParen)) {
-			params.push(st.expect(ScriptTokenKind.Ident, "expected parameter name").text);
-			while (st.match(ScriptTokenKind.Comma)) {
-				params.push(st.expect(ScriptTokenKind.Ident, "expected parameter name").text);
-			}
-		}
-		st.expect(ScriptTokenKind.RParen, "expected ')' after function parameters");
+	private void compileFnDecl() {
+		ScriptToken kw = self.advance();
+		ScriptToken nameTok = self.expect(ScriptTokenKind.Ident, "expected function name");
+		self.expect(ScriptTokenKind.LParen, "expected '(' after function name");
+		Vector<string> params = self.parseParamList();
 		// Bind the function name before compiling its body so recursion resolves cleanly.
 		i64 localSlot = -1;
-		if (st.current.scopeDepth > 0) {
-			localSlot = st.addLocal(nameTok.text, nameTok.line, nameTok.column);
+		if (self.current.scopeDepth > 0) {
+			localSlot = self.addLocal(nameTok.text, nameTok.line, nameTok.column);
 		}
-		ScriptExprCompiler.compileLambdaBody(st, nameTok.text, params, true, kw.line, kw.column, localSlot);
-		if (localSlot >= 0 && !st.isCaptured(localSlot)) {
-			st.emitFirstValue(localSlot, nameTok.line);
+		self.compileLambdaBody(nameTok.text, params, true, kw.line, kw.column, localSlot);
+		if (localSlot >= 0 && !self.isCaptured(localSlot)) {
+			self.emitFirstValue(localSlot, nameTok.line);
 		} else if (localSlot >= 0) {
-			st.emit(ScriptOpcode.SetLocal, localSlot, 0, nameTok.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, nameTok.line);
+			self.emit(ScriptOpcode.SetLocal, localSlot, 0, nameTok.line);
+			self.emit(ScriptOpcode.Pop, 0, 0, nameTok.line);
 		} else {
-			i64 nameConst = st.addConst(ScriptValue.ofText(nameTok.text));
-			st.emit(ScriptOpcode.DefineGlobal, nameConst, 0, nameTok.line);
+			i64 nameConst = self.addConst(ScriptValue.ofText(nameTok.text));
+			self.emit(ScriptOpcode.DefineGlobal, nameConst, 0, nameTok.line);
 		}
 	}
 
 	/// Compiles an `if` with all branches of its chain, which aren't nested.
-	private static void compileIf(ScriptCompileState st) {
-		ScriptToken first = st.peek(0);
-		st.enterNesting(first.line, first.column);
+	private void compileIf() {
+		ScriptToken first = self.peek(0);
+		self.enterNesting(first.line, first.column);
 		try {
 			Vector<i64> endJumps = [];
 			bool goesOn = true;
 			while (goesOn) {
-				ScriptToken kw = st.advance();
-				st.countBranch(endJumps.length + 1, kw);
-				st.expect(ScriptTokenKind.LParen, "expected '(' after 'if'");
-				ScriptExprCompiler.compileExpression(st);
-				st.expect(ScriptTokenKind.RParen, "expected ')' after 'if' condition");
-				i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
-				ScriptCompiler.compileBlock(st);
+				ScriptToken kw = self.advance();
+				self.countBranch(endJumps.length + 1, kw);
+				self.expect(ScriptTokenKind.LParen, "expected '(' after 'if'");
+				self.compileExpression();
+				self.expect(ScriptTokenKind.RParen, "expected ')' after 'if' condition");
+				i64 elseJump = self.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
+				self.compileBlock();
 				goesOn = false;
-				if (st.match(ScriptTokenKind.KwElse)) {
-					endJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, st.peek(0).line));
-					st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
-					goesOn = st.check(ScriptTokenKind.KwIf);
+				if (self.match(ScriptTokenKind.KwElse)) {
+					endJumps.push(self.emit(ScriptOpcode.Jump, 0, 0, self.peek(0).line));
+					self.jumpHere(elseJump);
+					goesOn = self.check(ScriptTokenKind.KwIf);
 					if (!goesOn) {
-						ScriptCompiler.compileBlock(st);
+						self.compileBlock();
 					}
 				} else {
-					st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
+					self.jumpHere(elseJump);
 				}
 			}
 			for jump in endJumps {
-				st.current.fn.chunk.patchA(jump, st.current.fn.chunk.length);
+				self.jumpHere(jump);
 			}
 		} finally {
-			st.leaveNesting();
+			self.leaveNesting();
 		}
 	}
 
-	private static void compileWhile(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		i64 loopStart = st.current.fn.chunk.length;
-		st.expect(ScriptTokenKind.LParen, "expected '(' after 'while'");
-		ScriptExprCompiler.compileExpression(st);
-		st.expect(ScriptTokenKind.RParen, "expected ')' after 'while' condition");
-		i64 exitJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
-		LoopScope loop = LoopScope(st.current.tryDepth);
-		st.current.loops.push(loop);
-		ScriptCompiler.compileBlock(st);
-		st.current.loops.pop();
-		st.emit(ScriptOpcode.Jump, loopStart, 0, kw.line);
-		i64 afterLoop = st.current.fn.chunk.length;
-		st.current.fn.chunk.patchA(exitJump, afterLoop);
+	private void compileWhile() {
+		ScriptToken kw = self.advance();
+		i64 loopStart = self.current.fn.chunk.length;
+		self.expect(ScriptTokenKind.LParen, "expected '(' after 'while'");
+		self.compileExpression();
+		self.expect(ScriptTokenKind.RParen, "expected ')' after 'while' condition");
+		i64 exitJump = self.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
+		LoopScope loop = LoopScope(self.current.tryDepth);
+		self.current.loops.push(loop);
+		self.compileBlock();
+		self.current.loops.pop();
+		self.emit(ScriptOpcode.Jump, loopStart, 0, kw.line);
+		i64 afterLoop = self.current.fn.chunk.length;
+		self.current.fn.chunk.patchA(exitJump, afterLoop);
 		for jmp in loop.breakJumps {
-			st.current.fn.chunk.patchA(jmp, afterLoop);
+			self.current.fn.chunk.patchA(jmp, afterLoop);
 		}
 		for jmp in loop.continueJumps {
-			st.current.fn.chunk.patchA(jmp, loopStart);
+			self.current.fn.chunk.patchA(jmp, loopStart);
 		}
 	}
 
-	private static void compileFor(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		st.expect(ScriptTokenKind.LParen, "expected '(' after 'for'");
-		st.beginScope();
+	private void compileFor() {
+		ScriptToken kw = self.advance();
+		self.expect(ScriptTokenKind.LParen, "expected '(' after 'for'");
+		self.beginScope();
 		// Check for `for (let x in expr)` / `for (var x in expr)` iteration form.
-		bool isForIn = (st.check(ScriptTokenKind.KwLet) || st.check(ScriptTokenKind.KwVar)) && st.peek(1).kind == ScriptTokenKind.Ident && st.peek(2).kind == ScriptTokenKind.KwIn;
+		bool isForIn = (self.check(ScriptTokenKind.KwLet) || self.check(ScriptTokenKind.KwVar)) && self.peek(1).kind == ScriptTokenKind.Ident && self.peek(2).kind == ScriptTokenKind.KwIn;
 		if (isForIn) {
-			st.advance();
-			ScriptToken varTok = st.advance();
-			st.advance();
-			ScriptExprCompiler.compileExpression(st);
-			st.expect(ScriptTokenKind.RParen, "expected ')' after 'for-in' header");
-			i64 listSlot = st.allocTempSlot();
-			st.emit(ScriptOpcode.SetLocal, listSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
-			i64 idxSlot = st.allocTempSlot();
-			i64 zeroC = st.addConst(ScriptValue.ofInt(0));
-			i64 oneC = st.addConst(ScriptValue.ofInt(1));
-			st.emit(ScriptOpcode.Const, zeroC, 0, kw.line);
-			st.emit(ScriptOpcode.SetLocal, idxSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+			self.advance();
+			ScriptToken varTok = self.advance();
+			self.advance();
+			self.compileExpression();
+			self.expect(ScriptTokenKind.RParen, "expected ')' after 'for-in' header");
+			i64 listSlot = self.allocTempSlot();
+			self.emit(ScriptOpcode.SetLocal, listSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+			i64 idxSlot = self.allocTempSlot();
+			i64 zeroC = self.addConst(ScriptValue.ofInt(0));
+			i64 oneC = self.addConst(ScriptValue.ofInt(1));
+			self.emit(ScriptOpcode.Const, zeroC, 0, kw.line);
+			self.emit(ScriptOpcode.SetLocal, idxSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
 
-			i64 condStart = st.current.fn.chunk.length;
-			st.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
-			st.emit(ScriptOpcode.GetLocal, listSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Len, 0, 0, kw.line);
-			st.emit(ScriptOpcode.Lt, 0, 0, kw.line);
-			i64 exitJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
+			i64 condStart = self.current.fn.chunk.length;
+			self.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
+			self.emit(ScriptOpcode.GetLocal, listSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Len, 0, 0, kw.line);
+			self.emit(ScriptOpcode.Lt, 0, 0, kw.line);
+			i64 exitJump = self.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
 
-			i64 itemSlot = st.addLocal(varTok.text, varTok.line, varTok.column);
-			st.emit(ScriptOpcode.GetLocal, listSlot, 0, kw.line);
-			st.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
-			st.emit(ScriptOpcode.GetIndex, 0, 0, kw.line);
-			st.emitFirstValue(itemSlot, kw.line);
+			i64 itemSlot = self.addLocal(varTok.text, varTok.line, varTok.column);
+			self.emit(ScriptOpcode.GetLocal, listSlot, 0, kw.line);
+			self.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
+			self.emit(ScriptOpcode.GetIndex, 0, 0, kw.line);
+			self.emitFirstValue(itemSlot, kw.line);
 
-			LoopScope loop = LoopScope(st.current.tryDepth);
-			st.current.loops.push(loop);
-			ScriptCompiler.compileBlock(st);
-			st.current.loops.pop();
+			LoopScope loop = LoopScope(self.current.tryDepth);
+			self.current.loops.push(loop);
+			self.compileBlock();
+			self.current.loops.pop();
 
-			i64 stepStart = st.current.fn.chunk.length;
-			st.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Const, oneC, 0, kw.line);
-			st.emit(ScriptOpcode.Add, 0, 0, kw.line);
-			st.emit(ScriptOpcode.SetLocal, idxSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
-			st.emit(ScriptOpcode.Jump, condStart, 0, kw.line);
+			i64 stepStart = self.current.fn.chunk.length;
+			self.emit(ScriptOpcode.GetLocal, idxSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Const, oneC, 0, kw.line);
+			self.emit(ScriptOpcode.Add, 0, 0, kw.line);
+			self.emit(ScriptOpcode.SetLocal, idxSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+			self.emit(ScriptOpcode.Jump, condStart, 0, kw.line);
 
-			i64 afterLoop = st.current.fn.chunk.length;
-			st.current.fn.chunk.patchA(exitJump, afterLoop);
+			i64 afterLoop = self.current.fn.chunk.length;
+			self.current.fn.chunk.patchA(exitJump, afterLoop);
 			for jmp in loop.breakJumps {
-				st.current.fn.chunk.patchA(jmp, afterLoop);
+				self.current.fn.chunk.patchA(jmp, afterLoop);
 			}
 			for jmp in loop.continueJumps {
-				st.current.fn.chunk.patchA(jmp, stepStart);
+				self.current.fn.chunk.patchA(jmp, stepStart);
 			}
-			st.endScope();
+			self.endScope();
 			return;
 		}
 		// Classic C-style `for (init; cond; step) { body }`.
 		i64 loopSlot = -1;
-		if (!st.match(ScriptTokenKind.Semicolon)) {
-			if (st.check(ScriptTokenKind.KwLet) || st.check(ScriptTokenKind.KwVar)) {
-				loopSlot = st.current.nextSlot;
-				ScriptCompiler.compileVarDecl(st);
+		if (!self.match(ScriptTokenKind.Semicolon)) {
+			if (self.check(ScriptTokenKind.KwLet) || self.check(ScriptTokenKind.KwVar)) {
+				loopSlot = self.current.nextSlot;
+				self.compileVarDecl();
 			} else {
-				ScriptExprCompiler.compileExpression(st);
-				st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
-				st.expect(ScriptTokenKind.Semicolon, "expected ';' after for-initializer");
+				self.compileExpression();
+				self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+				self.expect(ScriptTokenKind.Semicolon, "expected ';' after for-initializer");
 			}
 		}
-		i64 condStart = st.current.fn.chunk.length;
+		i64 condStart = self.current.fn.chunk.length;
 		i64 exitJump = -1;
-		if (!st.check(ScriptTokenKind.Semicolon)) {
-			ScriptExprCompiler.compileExpression(st);
-			exitJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
+		if (!self.check(ScriptTokenKind.Semicolon)) {
+			self.compileExpression();
+			exitJump = self.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
 		}
-		st.expect(ScriptTokenKind.Semicolon, "expected ';' after for-condition");
-		i64 bodyJump = st.emit(ScriptOpcode.Jump, 0, 0, kw.line);
-		i64 stepStart = st.current.fn.chunk.length;
-		if (!st.check(ScriptTokenKind.RParen)) {
-			ScriptExprCompiler.compileExpression(st);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+		self.expect(ScriptTokenKind.Semicolon, "expected ';' after for-condition");
+		i64 bodyJump = self.emit(ScriptOpcode.Jump, 0, 0, kw.line);
+		i64 stepStart = self.current.fn.chunk.length;
+		if (!self.check(ScriptTokenKind.RParen)) {
+			self.compileExpression();
+			self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
 		}
-		st.expect(ScriptTokenKind.RParen, "expected ')' after for-step");
-		st.emit(ScriptOpcode.Jump, condStart, 0, kw.line);
-		st.current.fn.chunk.patchA(bodyJump, st.current.fn.chunk.length);
+		self.expect(ScriptTokenKind.RParen, "expected ')' after for-step");
+		self.emit(ScriptOpcode.Jump, condStart, 0, kw.line);
+		self.jumpHere(bodyJump);
 
-		LoopScope loop = LoopScope(st.current.tryDepth);
-		st.current.loops.push(loop);
-		ScriptCompiler.compileBlock(st);
-		st.current.loops.pop();
-		i64 iterationEnd = st.current.fn.chunk.length;
-		if (loopSlot >= 0 && st.isCaptured(loopSlot)) {
+		LoopScope loop = LoopScope(self.current.tryDepth);
+		self.current.loops.push(loop);
+		self.compileBlock();
+		self.current.loops.pop();
+		i64 iterationEnd = self.current.fn.chunk.length;
+		if (loopSlot >= 0 && self.isCaptured(loopSlot)) {
 			// The next iteration has a variable of its own, which starts with the value of this one.
-			st.emit(ScriptOpcode.GetLocal, loopSlot, 0, kw.line);
-			st.emit(ScriptOpcode.NewLocal, loopSlot, 0, kw.line);
-			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
+			self.emit(ScriptOpcode.GetLocal, loopSlot, 0, kw.line);
+			self.emit(ScriptOpcode.NewLocal, loopSlot, 0, kw.line);
+			self.emit(ScriptOpcode.Pop, 0, 0, kw.line);
 		}
-		st.emit(ScriptOpcode.Jump, stepStart, 0, kw.line);
-		i64 afterLoop = st.current.fn.chunk.length;
+		self.emit(ScriptOpcode.Jump, stepStart, 0, kw.line);
+		i64 afterLoop = self.current.fn.chunk.length;
 		if (exitJump >= 0) {
-			st.current.fn.chunk.patchA(exitJump, afterLoop);
+			self.current.fn.chunk.patchA(exitJump, afterLoop);
 		}
 		for jmp in loop.breakJumps {
-			st.current.fn.chunk.patchA(jmp, afterLoop);
+			self.current.fn.chunk.patchA(jmp, afterLoop);
 		}
 		for jmp in loop.continueJumps {
-			st.current.fn.chunk.patchA(jmp, iterationEnd);
+			self.current.fn.chunk.patchA(jmp, iterationEnd);
 		}
-		st.endScope();
+		self.endScope();
 	}
 
-	private static void compileTry(ScriptCompileState st) {
-		ScriptToken kw = st.advance();
-		i64 tryInst = st.emit(ScriptOpcode.PushTry, 0, 0, kw.line);
-		st.current.tryDepth += 1;
-		ScriptCompiler.compileBlock(st);
-		st.current.tryDepth -= 1;
-		st.emit(ScriptOpcode.PopTry, 0, 0, kw.line);
-		i64 skipCatch = st.emit(ScriptOpcode.Jump, 0, 0, kw.line);
+	private void compileTry() {
+		ScriptToken kw = self.advance();
+		i64 tryInst = self.emit(ScriptOpcode.PushTry, 0, 0, kw.line);
+		self.current.tryDepth += 1;
+		self.compileBlock();
+		self.current.tryDepth -= 1;
+		self.emit(ScriptOpcode.PopTry, 0, 0, kw.line);
+		i64 skipCatch = self.emit(ScriptOpcode.Jump, 0, 0, kw.line);
 
-		st.expect(ScriptTokenKind.KwCatch, "expected 'catch' after 'try' block");
-		st.expect(ScriptTokenKind.LParen, "expected '(' after 'catch'");
-		ScriptToken errVar = st.expect(ScriptTokenKind.Ident, "expected catch variable name");
-		st.expect(ScriptTokenKind.RParen, "expected ')' after catch variable");
+		self.expect(ScriptTokenKind.KwCatch, "expected 'catch' after 'try' block");
+		self.expect(ScriptTokenKind.LParen, "expected '(' after 'catch'");
+		ScriptToken errVar = self.expect(ScriptTokenKind.Ident, "expected catch variable name");
+		self.expect(ScriptTokenKind.RParen, "expected ')' after catch variable");
 
-		st.beginScope();
-		i64 errSlot = st.addLocal(errVar.text, errVar.line, errVar.column);
-		i64 catchIp = st.current.fn.chunk.length;
-		st.current.fn.chunk.patchA(tryInst, catchIp);
-		st.current.fn.chunk.patchB(tryInst, errSlot);
-		st.expect(ScriptTokenKind.LBrace, "expected '{' for catch body");
-		while (!st.check(ScriptTokenKind.RBrace) && !st.check(ScriptTokenKind.Eof)) {
-			ScriptCompiler.compileStatement(st, false);
+		self.beginScope();
+		i64 errSlot = self.addLocal(errVar.text, errVar.line, errVar.column);
+		i64 catchIp = self.current.fn.chunk.length;
+		self.current.fn.chunk.patchA(tryInst, catchIp);
+		self.current.fn.chunk.patchB(tryInst, errSlot);
+		self.expect(ScriptTokenKind.LBrace, "expected '{' for catch body");
+		while (!self.check(ScriptTokenKind.RBrace) && !self.check(ScriptTokenKind.Eof)) {
+			self.compileStatement(false);
 		}
-		st.expect(ScriptTokenKind.RBrace, "expected '}' after catch body");
-		st.endScope();
-		st.current.fn.chunk.patchA(skipCatch, st.current.fn.chunk.length);
+		self.expect(ScriptTokenKind.RBrace, "expected '}' after catch body");
+		self.endScope();
+		self.jumpHere(skipCatch);
 	}
 
-	private static bool compileStatement(ScriptCompileState st, bool keepExprResult) {
-		ScriptToken tok = st.peek(0);
-		st.enterNesting(tok.line, tok.column);
+	private bool compileStatement(bool keepExprResult) {
+		ScriptToken tok = self.peek(0);
+		self.enterNesting(tok.line, tok.column);
 		try {
-			return ScriptCompiler.compileStatementInner(st, tok, keepExprResult);
+			return self.compileStatementInner(tok, keepExprResult);
 		} finally {
-			st.leaveNesting();
+			self.leaveNesting();
 		}
 	}
 
-	private static bool compileStatementInner(ScriptCompileState st, ScriptToken tok, bool keepExprResult) {
+	private bool compileStatementInner(ScriptToken tok, bool keepExprResult) {
 		switch (tokenStmtKind(tok.kind)) {
 			case ScriptStmtKind.VarDecl:
-				ScriptCompiler.compileVarDecl(st);
+				self.compileVarDecl();
 				return false;
 			case ScriptStmtKind.FnDecl:
-				if (st.peek(1).kind == ScriptTokenKind.Ident) {
-					ScriptCompiler.compileFnDecl(st);
+				if (self.peek(1).kind == ScriptTokenKind.Ident) {
+					self.compileFnDecl();
 					return false;
 				}
-				ScriptExprCompiler.compileExpression(st);
-				st.match(ScriptTokenKind.Semicolon);
+				self.compileExpression();
+				self.match(ScriptTokenKind.Semicolon);
 				if (!keepExprResult) {
-					st.emit(ScriptOpcode.Pop, 0, 0, tok.line);
+					self.emit(ScriptOpcode.Pop, 0, 0, tok.line);
 				}
 				return keepExprResult;
 			case ScriptStmtKind.If:
-				ScriptCompiler.compileIf(st);
+				self.compileIf();
 				return false;
 			case ScriptStmtKind.While:
-				ScriptCompiler.compileWhile(st);
+				self.compileWhile();
 				return false;
 			case ScriptStmtKind.For:
-				ScriptCompiler.compileFor(st);
+				self.compileFor();
 				return false;
 			case ScriptStmtKind.Try:
-				ScriptCompiler.compileTry(st);
+				self.compileTry();
 				return false;
 			case ScriptStmtKind.Return:
-				st.advance();
-				if (st.check(ScriptTokenKind.Semicolon) || st.check(ScriptTokenKind.RBrace) || st.check(ScriptTokenKind.Eof)) {
-					st.match(ScriptTokenKind.Semicolon);
-					st.emit(ScriptOpcode.LoadNull, 0, 0, tok.line);
+				self.advance();
+				if (self.check(ScriptTokenKind.Semicolon) || self.check(ScriptTokenKind.RBrace) || self.check(ScriptTokenKind.Eof)) {
+					self.match(ScriptTokenKind.Semicolon);
+					self.emit(ScriptOpcode.LoadNull, 0, 0, tok.line);
 				} else {
-					ScriptExprCompiler.compileExpression(st);
-					st.match(ScriptTokenKind.Semicolon);
+					self.compileExpression();
+					self.match(ScriptTokenKind.Semicolon);
 				}
-				st.emit(ScriptOpcode.Return, 0, 0, tok.line);
+				self.emit(ScriptOpcode.Return, 0, 0, tok.line);
 				return false;
 			case ScriptStmtKind.Throw:
-				st.advance();
-				ScriptExprCompiler.compileExpression(st);
-				st.match(ScriptTokenKind.Semicolon);
-				st.emit(ScriptOpcode.Throw, 0, 0, tok.line);
+				self.advance();
+				self.compileExpression();
+				self.match(ScriptTokenKind.Semicolon);
+				self.emit(ScriptOpcode.Throw, 0, 0, tok.line);
 				return false;
 			case ScriptStmtKind.Break:
-				st.advance();
-				st.match(ScriptTokenKind.Semicolon);
-				LoopScope? curBreak = st.current.loops.last();
+				self.advance();
+				self.match(ScriptTokenKind.Semicolon);
+				LoopScope? curBreak = self.current.loops.last();
 				if (curBreak == null) {
 					throw ScriptCompileError("'break' used outside of a loop", tok.line, tok.column);
 				}
-				for (i64 t = curBreak.tryDepth; t < st.current.tryDepth; t += 1) {
-					st.emit(ScriptOpcode.PopTry, 0, 0, tok.line);
+				for (i64 t = curBreak.tryDepth; t < self.current.tryDepth; t += 1) {
+					self.emit(ScriptOpcode.PopTry, 0, 0, tok.line);
 				}
-				curBreak.breakJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
+				curBreak.breakJumps.push(self.emit(ScriptOpcode.Jump, 0, 0, tok.line));
 				return false;
 			case ScriptStmtKind.Continue:
-				st.advance();
-				st.match(ScriptTokenKind.Semicolon);
-				LoopScope? curCont = st.current.loops.last();
+				self.advance();
+				self.match(ScriptTokenKind.Semicolon);
+				LoopScope? curCont = self.current.loops.last();
 				if (curCont == null) {
 					throw ScriptCompileError("'continue' used outside of a loop", tok.line, tok.column);
 				}
-				for (i64 t = curCont.tryDepth; t < st.current.tryDepth; t += 1) {
-					st.emit(ScriptOpcode.PopTry, 0, 0, tok.line);
+				for (i64 t = curCont.tryDepth; t < self.current.tryDepth; t += 1) {
+					self.emit(ScriptOpcode.PopTry, 0, 0, tok.line);
 				}
-				curCont.continueJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
+				curCont.continueJumps.push(self.emit(ScriptOpcode.Jump, 0, 0, tok.line));
 				return false;
 			case ScriptStmtKind.Block:
-				ScriptCompiler.compileBlock(st);
+				self.compileBlock();
 				return false;
 			case ScriptStmtKind.Empty:
-				st.advance();
+				self.advance();
 				return false;
 			case ScriptStmtKind.Expr:
-				ScriptExprCompiler.compileExpression(st);
-				st.match(ScriptTokenKind.Semicolon);
+				self.compileExpression();
+				self.match(ScriptTokenKind.Semicolon);
 				if (!keepExprResult) {
-					st.emit(ScriptOpcode.Pop, 0, 0, tok.line);
+					self.emit(ScriptOpcode.Pop, 0, 0, tok.line);
 				}
 				return keepExprResult;
 		}

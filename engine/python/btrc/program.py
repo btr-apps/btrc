@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, tools
+from . import effect_graph, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -30,6 +30,7 @@ from .stages import Stages
 from .store import digest
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
+QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
 
 
 def after(keys, needs) -> list:
@@ -66,8 +67,10 @@ class Program(Embedded, Stages):
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "used instance": self.used_instance, "instances": self.instances,
                 "instance objects": self.instance_objects, "reachable": self.reachable,
-                "module effects": self.module_effects, "effect errors": self.effect_errors,
+                "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
+                "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
@@ -178,19 +181,13 @@ class Program(Embedded, Stages):
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+        place = self.places(path, parsed)
         rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
         tpl = self.target.line_template.replace("{file}", rel)
         resolved = []
         for key, each in zip(decls, made):
-            first, table = dmap.get(key, (0, None))
-
             def line(m: re.Match) -> str:
-                tok = int(m[2])
-                index = first + (table[tok] if table and tok < len(table) else tok)
-                return str(location(source, starts[min(index, len(starts) - 1)])[0])
+                return str(place(*key, int(m[2]))[0])
 
             lines, directive = [], ""
             for text in each["definition"].split("\n"):
@@ -201,13 +198,44 @@ class Program(Embedded, Stages):
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
+    def starts(self, path: str) -> list[int]:
+        """Where each token of a file starts."""
+        return lex(self.read(path), self.language.symbols).starts
+
+    def places(self, path: str, parsed: dict):
+        """The function that gives the line and column of a declaration's token. A type's declaration numbers
+        its tokens without its members, and its table maps them back."""
+        source, starts = self.read(path), self.starts(path)
+        found = {(each["label"], each["n"]): (each["first"], each["tokens"]) for each in parsed["declarations"]}
+
+        def place(label: str, n: int, token: int) -> tuple[int, int]:
+            first, table = found.get((label, n), (0, None))
+            index = first + (table[token] if table and token < len(table) else token)
+            return location(source, starts[min(index, len(starts) - 1)])
+        return place
+
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-        return [[self.display(path), *location(source, starts[(p := dmap.get((lbl, n), (0, None)))[0]
-                 + (p[1][tok] if p[1] else tok)]), code or default, msg]
-                for lbl, n, tok, code, msg in items if code or default]
+        place = self.places(path, parsed)
+        return [[self.display(path), *place(label, n, token), code or default, message]
+                for label, n, token, code, message in items if code or default]
+
+    def answered(self, text: str):
+        """A file's text with the answers to its questions: effect_graph.keeps."""
+        asked = sorted({*QUESTION.findall(text)})
+        found = dict(zip(asked, (yield [("keeps", each) for each in asked]) if asked else ()))
+        return QUESTION.sub(lambda each: str(int(found[each[1]])), text)
+
+    def keeps(self, asked: str):
+        [found] = yield [("kept",)]
+        return asked in found
+
+    def kept(self):
+        """The questions of the whole program to which the answer is yes."""
+        [modules] = yield [("reachable",)]
+        effects = yield [("module effects", path) for path in modules]
+        made = [(path, each) for path, each in zip(modules, effects) if each]
+        return effect_graph.keeps([(path, each["module"], each) for path, each in made if each["module"]],
+                                  {text for _, each in made for text in each.get("asks", ())}, self.language)
 
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))
@@ -257,7 +285,8 @@ class Program(Embedded, Stages):
             items = yield from self.resolve_lines(p_path, [one[1:3] for one in ones], [extra[one] for one in ones])
             extra.update(zip(ones, items))
         all_made = [*(extra[one] for one in placed), *made]
-        return self.render_module(module, all_made, [each["forward"] for each in all_made]), [], []
+        text = self.render_module(module, all_made, [each["forward"] for each in all_made])
+        return (yield from self.answered(text)), [], []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -283,7 +312,7 @@ class Program(Embedded, Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        return self.render_module(module, made, forward, absent)
+        return (yield from self.answered(self.render_module(module, made, forward, absent)))
 
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then
@@ -361,8 +390,8 @@ class Program(Embedded, Stages):
                  if each and not each["diagnostics"] and (eff := each.get("effects"))]
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
-        return {"module": module,
-                "has_forbids": any(info.get("forbids") or info.get("inner") for *_, info in items), "items": items}
+        return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
+                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
@@ -403,7 +432,7 @@ class Program(Embedded, Stages):
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
+        for p, *rest in effect_graph.verify(entries, self.language):
             by_p.setdefault(p, []).append(rest)
         return by_p
 
@@ -452,7 +481,8 @@ class Program(Embedded, Stages):
         if cross := next((file["cross"] for file in files if "cross" in file), ""):
             return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
         if not entries and not library:
-            return result
+            name = packages[-1]["name"]
+            return {**result, "why": f"{name} has no {self.entry}, so there's no program: all of its code compiles"}
         if library:
             files += yield [("runtime object",)]
         made, beside = yield from self.link(packages[-1]["name"], files, next(answers))

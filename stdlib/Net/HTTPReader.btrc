@@ -102,7 +102,7 @@ class HTTPReader {
 		i64 done = self.buffer.moveTo(body);
 		ITransport? from = self.transport;
 		while (done < body.length) {
-			i64 count = from == null ? 0 : self.read(from, body.slice(done, body.length - done));
+			i64 count = from == null ? 0 : self.read(from, body.sliceFrom(done));
 			if (count <= 0) {
 				throw FormatError(f"truncated HTTP body: expected {body.length} bytes, got {done}");
 			}

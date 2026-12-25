@@ -1,0 +1,132 @@
+//! declarations: writes the C declarations that a binding uses into TOML, so that a build needs no header. declarations.py of the
+//! engine asks for it, with one text of JSON: for each binding what its btrc.toml says and what the headers have.
+//!
+//! The answer has a line about each file. If the headers don't have a name, no file is written, and the refusal has a line for each.
+
+import Declarations.{Header, Statement};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Text.{Regex, UTF8};
+import Library.System.{File, Path, Process};
+import ToolRequests.Requests;
+
+/// What one file gets.
+class Declarations {
+	const string comment;
+	const Map<string, string> rows;
+
+	Declarations(string comment, Map<string, string> rows) {
+		self.comment = comment;
+		self.rows = rows;
+	}
+
+	string text { get {
+		Regex bare = Regex.compile("^[A-Za-z0-9_-]+$");
+		string all = self.comment;
+		for name in self.rows.keys() {
+			all += f"{bare.isMatch(name) ? name : json(name)} = {json(self.rows[name] || "")}\n";
+		}
+		return all;
+	} }
+}
+
+string json(string text) {
+	return JSON.stringify(JSONValue.Text(text));
+}
+
+/// The declarations for each file that a binding names: one for every system, and one for what this system has besides.
+void addFiles(Map<string, Declarations> files, JSONNode binding) {
+	JSONNode entry = binding["entry"];
+	Header header = Header(binding);
+	Set<string> every = Set<string>();
+	addWords(every, entry["symbols"]);
+	addWords(every, entry["on"]);
+	Map<string, string> before = Map<string, string>();
+	for part in [entry, entry["on"][binding["system"].text]] {
+		if (!part["declarations"].exists) {
+			continue;
+		}
+		Map<string, string> rows = before.isEmpty ? header.declared(entry, binding["methods"].items[0], every) : header.declared(binding["whole"], binding["methods"].items[1], every);
+		Map<string, string> fresh = Map<string, string>();
+		for name in rows.keys() {
+			string text = rows[name] || "";
+			if (before[name] != text) {
+				fresh[name] = text;
+			}
+			before[name] = text;
+		}
+		Vector<string> sources = [];
+		for kind in ["sdk-header", "header"] {
+			sources.extend(texts(part[kind]).map((string name) => name + hashOf(name, binding["hashes"])));
+		}
+		string source = string.join(sources, " and ") + versionOf(texts(binding["libraries"]));
+		files[Path.join(binding["root"].text, part["declarations"].items[0].text)] = Declarations(f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n", fresh);
+	}
+}
+
+/// The hash of the header with this name, among the files that were read.
+string hashOf(string name, JSONNode hashes) {
+	Regex framework = Regex.compile("\\.framework/(Versions/[A-Za-z0-9_]+/)?Headers/");
+	i64 least = I64_MAX;
+	string found = "";
+	for file in hashes.fields {
+		i64 depth = file.key.split("/").length;
+		if (depth < least && ("/" + framework.replaceAll(file.key, "/")).endsWith(f"/{name}")) {
+			least = depth;
+			found = f" (SHA-256 {file.value.text})";
+		}
+	}
+	return found;
+}
+
+/// What pkg-config says about a library with one of these files, if it knows the library by that name.
+string versionOf(Vector<string> files) {
+	string? program = Process.findExecutable("pkg-config");
+	Set<string> asked = Set<string>();
+	for file in program == null ? Vector<string>() : files {
+		RegexMatch? ending = Regex.compile("\\.[a-z]").find(file);
+		string name = ending == null ? file : file.slice(0, ending.start);
+		for each in [name, name.startsWith("lib") ? name.slice(3, name.length) : name] {
+			if (asked.add(each)) {
+				ProcessOutput said = Process.run(program || "", ["--modversion", each]);
+				if (said.isSuccess) {
+					return f", version {said.stdout.trim()}";
+				}
+			}
+		}
+	}
+	return "";
+}
+
+Vector<MemoryRange<u8>> answer(Vector<MemoryRange<u8>> parts) {
+	Map<string, Declarations> files = Map<string, Declarations>();
+	for binding in JSON.read(UTF8.decodeLossy(parts[0])).items {
+		addFiles(files, binding);
+	}
+	Vector<string> missing = [];
+	Vector<string> said = [];
+	for path in files.keys() {
+		Declarations? made = files[path];
+		if (made != null) {
+			for name in made.rows.keys() {
+				if (made.rows[name] == "") {
+					missing.push(f"{path}: the headers have no '{name}' that a library could have");
+				}
+			}
+			said.push(f"{path}: {made.rows.length} declarations");
+		}
+	}
+	if (!missing.isEmpty) {
+		throw Refusal(missing);
+	}
+	for path in files.keys() {
+		Declarations? made = files[path];
+		if (made != null) {
+			File.writeText(path, made.text);
+		}
+	}
+	return said.map((string line) => line.toBytes());
+}
+
+void main() {
+	answerRequests(answer);
+}

@@ -9,8 +9,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
-               meta, ownership, reader, rules, symbol_table, synthesized, templates)
+from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
+               loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
@@ -61,7 +61,7 @@ def language(job: dict) -> loader.Language:
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
-        meta_decls = reader.read(meta.META, meta.META.name)
+        meta_decls = meta.schema()
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
                  for p in selected or meta.files_of(directory)]
         if cache is not None:
@@ -303,8 +303,8 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = key(each["tree"])
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or {"Forbids", "Annotation"} & {*d["mentions"]}
-                                   for d in self.declarations)}
+                "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
+                                   {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member
@@ -398,13 +398,17 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     own = job["own"]
     if tree[1] == loaded.inline_member and not own["inline"]:
         tree = tree[4][0]  # the program replaces a property of this name
+    if own.get("derived"):
+        own = checker.table.own = derived.resolved(checker.types[checker.table.owner], own)
+        if own is None:
+            return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
-    if own.get("derived") and derived.dropped(checker.types[checker.table.owner], own):
-        return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)
+        if own.get("test"):
+            parts.confirm(checker)
         rules.check(checker, checked)
         if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
             raise symbol_table.CheckError(checker.declared, "E0122", why)
@@ -419,6 +423,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
+        if not job.get("profile_tpl"):  # another version of the function can come while the program runs
+            writer.only_called, writer.reached = closure_emit.only_called(checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
@@ -426,7 +432,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
+        extra.update({key: found for key, found in (
+            ("entries", runs), ("fails", sorted(writer.fails)), ("asks", sorted(writer.asks))) if found})
     except symbol_table.CheckError as error:
         found = {max((token for token, name in checker.relied.items() if name == each and token < start), default=None)
                  for each, start in (checker.in_closures(tree) if checker.relied else ())}

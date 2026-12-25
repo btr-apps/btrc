@@ -1,13 +1,13 @@
 """Which nodes of some code have something that other threads could change, or that a thread uses which it started."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 from . import exclusive, layout, sharing
 from .closes import OPEN, UNCLOSED, ClosesFlow
 from .flow_analysis import every, in_order, marked, variable
 from .inference import Core
 from .loader import Language, split
-from .releases import called, changed, source, throws
+from .releases import called, changed, quiet, source, throws
 from .symbol_table import CheckError, Local, Word
 
 OUTSIDE = Local("", "", True)  # stands for all that a static field, or the caller, can lead to
@@ -104,7 +104,13 @@ class Groups:
         self.unsafe = lambda type: unsafe(type) or present(self.language, type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}
-        self.fixed: dict[str, Local] = {}  # one for each static field that is made at its first use
+        self.fixed: dict[tuple[str, str], Local] = {}  # one for each static field that is made at its first use
+        self.statics: dict[Core, set[tuple[str, str]]] = {}  # the nodes with something that such a field leads to
+        self.changed: set[tuple[str, str]] = set()  # those of them of which something leaves this code
+        self.calls: dict[Core, set[Local]] = {}  # what each call got and gave, if the code starts a thread
+        self.beside: dict[Core, list[tuple[list[Core], str]]] = {}  # the nodes that run while a thread uses something
+        self.later: list[tuple[Core, Word, str]] = []  # the calls that got what a thread uses when the code has ended
+        self.starts = False  # whether the code has a closure for another thread
         self.fresh: dict[Core, Local] = {}  # what each call gives with @exclusive
         self.lent: set[Local] = set()  # those of them that belong to a guard
         self.handed: dict[Core, set[Local]] = {}  # what each call takes with it, and all that leads there
@@ -114,6 +120,8 @@ class Groups:
         self.single: dict[Local, set[Local]] = {}  # the part of `used` that such a method changes
         self.at_risk: dict[Core, str] = {}  # the nodes with something at risk, each with a text that says so
         self.busy: dict[Core, str] = {}  # the same for those with something in use
+        self.ending: dict[Local, Local] = {}  # by variable, what stands for it where only the end of a value gets to it
+        self.ends: dict[Core, tuple[str, str]] = {}  # both for what only the end of a node's value gets to
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
         self.threads: dict[Core, Local] = {}  # one for each node that starts one
         self.kept: dict[Local, Word] = {}  # those with a task that something else than a variable has, and where
@@ -123,6 +131,8 @@ class Groups:
 
     def check(self, code: Core | list) -> None:
         nodes = every(code)
+        types = {each.type for node in nodes for each in (node, *node.values) if isinstance(each, Core | Local)}
+        self.starts = any(map(self.sent, types))
         if any(self.tasks.has(each.type) for each in nodes):
             self.tasks.run(code)
             if not self.tasks.open:  # the code of a closure, which declares nothing
@@ -136,8 +146,11 @@ class Groups:
                 raise CheckError(word, exclusive.CODE, f"this task's value isn't its own, because this function has "
                                                        f"{self.named(shown)} too: join the task here, or have it make "
                                                        f"the value")
-            if any(each is OUTSIDE or self.unsafe(each.type) for each in self.group(self.used.get(thread, ())) - self.own
-                   ) or self.group(self.single.get(thread, ())) - self.own:
+            used = self.group(self.used.get(thread, ()))
+            why = f"another thread still uses {self.named(used)} when this function has ended, and a static field can "
+            self.later += [(call, word, f"{why}lead to it") for call, got in self.calls.items() if got & used]
+            if any(each is OUTSIDE or self.unsafe(each.type) for each in used - self.own) or (
+                    self.group(self.single.get(thread, ())) - self.own):
                 way = ("join the task on every way out of the function, as a 'finally' does" if thread in self.dropped
                        else "start the threads with 'parallel for', which waits for them")
                 raise CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has "
@@ -145,8 +158,8 @@ class Groups:
                                                 f"does with that to {self.send}code")
         for word, has in self.results or ():
             if other := self.group(has) - self.own:
-                raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, and "
-                                                       f"{self.named(other)} leads to it too")
+                raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, "
+                                                       f"and {self.named(other)} leads to it too")
         if self.handed or self.lent:
             flow = exclusive.Handover(self.checker, self)
             flow.stmts(code, {}, nodes[0].word) if isinstance(code, list) else flow.run(code)
@@ -156,15 +169,15 @@ class Groups:
 
     def named(self, locals: Iterable[Local]) -> str:
         """The first of some variables that the program itself declares, for a message."""
-        text = min(locals, key=lambda each: (each.token < 0, each.token, each.text)).text
+        text = min(locals, key=lambda each: (not each.text, each.token < 0, each.token, each.text)).text
         return f"'{text}'" if text else "this"
 
     def group(self, locals: Iterable[Local]) -> set[Local]:
         return set().union(*(self.groups.get(each, {each}) for each in locals))
 
-    def sent(self, value: Core | Local) -> bool:
-        """Whether a value is a closure for another thread, or can be one."""
-        type = present(self.language, value.type)
+    def sent(self, value: Core | Local | str | None) -> bool:
+        """Whether a value is a closure for another thread, or can be one, or whether that is so of a type's values."""
+        type = present(self.language, value.type if isinstance(value, Core | Local) else value)
         return bool(type) and self.language.box_effects <= self.types[type].forbids
 
     def supposed(self, what: Core | str) -> bool:
@@ -172,15 +185,14 @@ class Groups:
         return what in self.suppose
 
     def alone(self, closure: Core | Local) -> set[Local]:
-        """The variables with an object that a closure for another thread changes, by a method for one thread at a time."""
+        """The variables with an object that a closure for another thread changes, by a method for one at a time."""
         if (held := closure if isinstance(closure, Local) else variable(closure)) is not None:
             return self.single.get(held, set())
         found: set[Local] = set()
         for each in every(closure):
-            function = called(each)
-            if self.language.box_effects <= set(function.get("forbids", ())) and not sharing.vouches(
-                    self.language, function) and self.supposed(each):
-                has = {local.source or local for node in every(each) for local in node.values if isinstance(local, Local)}
+            if sharing.one_at_a_time(self.language, called(each)) and self.supposed(each):
+                has = {local.source or local for node in every(each) for local in node.values
+                       if isinstance(local, Local)}
                 taken = {local.source or local for local in (closure.closure or {}).get("captures", ())} or has
                 found |= {local for local in has & taken or taken if self.shares(local.type)}
         return found
@@ -201,7 +213,7 @@ class Groups:
         if isinstance(node, list):
             return set().union(*[self.reach(each, matched) for each in node])
         if isinstance(node, Local):
-            return {node} if self.shares(node.type) else self.used.get(node, set())
+            return {node} if self.shares(node.type) or node in self.groups else self.used.get(node, set())
         if not isinstance(node, Core) or node.values is None or node.feature.table:
             return set()
         given, function = [each for _, each in in_order(node)], called(node)
@@ -216,19 +228,19 @@ class Groups:
                     for parameter, value in zip(each.feature.parameters, each.values)
                     if isinstance(value, Local) and not value.borrowed and (
                         parameter.has("declares") or each.feature.generated == "temporary")}
-        self.own.update(made)
-        for each in made:  # a new one in each round of a loop
-            self.groups.pop(each, set()).discard(each)
+        for each in made:
+            self.renew(each)
         for _ in range(1 + node.feature.loops):  # what the end of a loop's body does counts at its start
             operands = [(each, self.reach(each)) for each in given]
             for each in exclusive.handed(node) if function.get("exclusive_params") else ():
                 self.hand(node, each, next(has for other, has in operands if other is each))
                 operands = [(other, has) for other, has in operands if other is not each]
-            reached = {each for each in made if self.shares(each.type)}.union(
-                matched, self.reach(values), *(has for _, has in operands))
+            reached = {*matched}.union(self.reach(values), *(has for _, has in operands))
+            reached |= {each for each in made if self.shares(each.type) or reached and self.runs(each.type)}
             shared = (field := layout.static_field(self.types, node)) and self.shares(node.type)
             if shared and field.made:
-                reached.add(self.fixed.setdefault(field.name, Local(field.name, "", False)))
+                at = field.owner.module, f"{field.owner.word}.{field.name}"
+                reached.add(self.fixed.setdefault(at, Local(field.name, "", False)))
             elif shared and not field.constant or (
                     node.feature.exits and reached and not any(self.tasks.has(each.type) for each in given)):
                 if self.results is not None and marked(node, "result") is not None:
@@ -239,7 +251,14 @@ class Groups:
                 reached.add(HIDDEN)
             reached = self.follow(node, [(each, self.reach(each)) for each in values if isinstance(each, Local)
                                          and each not in made] + operands, reached)
-            self.mark(node, reached)
+            self.mark(node, reached, bool(made))
+            if self.starts and function.get("module"):
+                got = self.calls.setdefault(node, set())
+                if not function.get("exclusive"):
+                    result = self.fresh.setdefault(node, Local("", "", True))
+                    self.renew(result)
+                    reached = reached | {result}
+                got |= self.group(reached)
             for each, matches in inner:
                 self.reach(each, reached if matches else self.fails(node, each))
             if function.get("exclusive") and node.feature.callable not in ("reference", "bound"):
@@ -252,7 +271,21 @@ class Groups:
             else:  # an object gives only closures that were checked when it got them
                 reached = self.reach([each for each in (*values, *given) if not self.shares(each.type)])
             return {each for each in reached if self.unsafe(each.type)} | reached & self.alone(node)
-        return reached if node.type is not None and self.shares(node.type) else set()
+        if node.type is None or self.shares(node.type):
+            return reached if node.type is not None else set()
+        if not reached or not self.runs(node.type):
+            return set()
+        found = {each for each in reached if each in self.own and not (each.type and self.shares(each.type))}
+        for each in reached - found:
+            found.add(self.ending.setdefault(each, Local(each.text, "", False)))
+        self.own |= found
+        return found
+
+    def runs(self, type: str) -> bool:
+        """Whether the end of a value of a type can run code of the program's, which can change what the value was given
+        even if nothing else can get to that through the value."""
+        never = self.language.box_effects <= self.types[self.present(type)].forbids
+        return not (never or quiet(self.types, type, True))
 
     def fails(self, node: Core, handlers: Core | list) -> set[Local]:
         """The variables that can lead to the errors that some handlers of a node get."""
@@ -270,11 +303,20 @@ class Groups:
         on = first if isinstance(first, Local) else variable(source(self.types, first)) if first else None
         name = (f"{on.text}." if on else "") + function["name"].rpartition(".")[2]
         fresh = self.fresh.setdefault(node, Local(name, node.type, True))
-        self.groups.pop(fresh, set()).discard(fresh)
-        self.own.add(fresh)
+        self.renew(fresh)
         if function["exclusive"] == "self":
             self.lent.add(fresh)
         return fresh
+
+    def renew(self, local: Local) -> None:
+        """Takes a variable out of its group, since each round of a loop makes a new one."""
+        rest = self.groups.pop(local, set())
+        rest.discard(local)
+        for got in self.calls.values():
+            if local in got:
+                got.discard(local)
+                got |= rest
+        self.own.add(local)
 
     def hand(self, node: Core, value: Core, has: set[Local]) -> None:
         """Hands a value over to the function that a node calls, or refuses it if other code can go on using it."""
@@ -356,37 +398,49 @@ class Groups:
                     self.own.difference_update(threads if feature.exits else ())
         return reached
 
-    def mark(self, node: Core, reached: set[Local]) -> None:
+    def mark(self, node: Core, reached: set[Local], declares: bool) -> None:
         """Puts what a node has in one group, and says what that means for the node."""
         group = self.group(reached)
         given = [*(each for each in node.values if isinstance(each, Local)), *(each for _, each in in_order(node))]
-        if exclusive.joins(self.types, node, [each.type for each in given if each.type and self.shares(each.type)]):
+        shared = [each.type for each in given if each.type and self.shares(each.type)]
+        if declares or exclusive.joins(self.types, node, shared):
             self.groups.update(dict.fromkeys(group, group))
         places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
             node.feature.annotation("lvalue") or at in changed(node))]
-        for found in (self.at_risk, self.busy):
+        for found in (self.at_risk, self.busy, self.statics):
             found.update((node, found[each]) for each in places if each in found)
-        held = group.intersection(self.fixed.values())
-        if not group <= self.own | held:
+        lasts = self.group(each for each, last in self.ending.items() if last in group)
+        if lasts:
+            self.ends[node] = self.in_use(node, lasts), self.risk(lasts)
+        held = {field: each for field, each in self.fixed.items() if each in group}
+        if held:
+            self.statics[node] = self.statics.get(node, set()) | held.keys()
+            if node.feature.exits or node.feature.callable in ("statements", "bound") and not self.sent(node) or any(
+                    variable(node.values[at]) not in {None, *self.own} for at, _ in node.feature.assigns):
+                self.changed.update(held)
+        if not group <= self.own.union(held.values()):
             if lent := group & self.lent:
                 raise CheckError(node.word, exclusive.CODE,
                                  f"{self.named(lent)} belongs to a guard, so it can't be stored or returned, and "
                                  f"nothing else can lead to it: copy it")
-            self.at_risk[node] = (f": another thread can use {self.named(group - self.own)} too, so leave that to "
-                                      f"an Atomic, or to {self.send}code")
+            self.at_risk[node] = self.risk(group)
         if why := self.in_use(node, group):
             self.busy[node] = why
-        if held:
-            why = f": every thread can have {self.named(held)} from its first use on"
-            self.busy[node] = f"{why}, so leave that to {self.send}code"
-            if node.feature.exits or any(variable(node.values[at]) not in {None, *self.own}
-                                         for at, _ in node.feature.assigns):
-                raise CheckError(node.word, "E0136", f"this can't leave the function{why}")
+        for used, until in self.running(node):  # a static field can lead to what the caller or a call has given
+            calls = [] if used - self.own else [call for call, got in self.calls.items() if got & used]
+            if used - self.own or calls:
+                self.beside.setdefault(node, []).append((calls, f"another thread uses {self.named(used)}{until}, and "
+                                                                f"this can change that through a static field"))
         names = {each for each in (node.closure or {}).get("captures", node.values) if isinstance(each, Local)}
         if one := self.group({each for each in names if self.shares(each.type) and not self.tasks.has(each.type)}) & {
                 each for thread in self.threads.values() for each in self.group(self.single.get(thread, ()))}:
             if not node.feature.declares and (why := self.in_use(node, one)):
                 raise CheckError(node.word, "E0136", f"this can't be used here{why}, and {self.change()} it")
+
+    def risk(self, group: set[Local]) -> str:
+        """Why other threads can change something in a group, or "" if none can."""
+        return f": another thread can use {self.named(group - self.own)} too, so leave that to an Atomic, or to " \
+               f"{self.send}code" if group - self.own else ""
 
     def change(self) -> str:
         """What a method for one thread at a time does, for a message."""
@@ -396,16 +450,21 @@ class Groups:
     def in_use(self, node: Core, group: set[Local]) -> str:
         """Why something in a group is in use by a thread when a node runs, or could be."""
         why = ""
+        for used, until in self.running(node):
+            both = {each for each in used & group if each.text or each not in self.fresh.values()}
+            given = used if HIDDEN in group else used - self.own if group - self.own else ()  # maybe the same object
+            if both or given:
+                why = f": another thread uses {self.named(both or given)}" + (
+                    "" if both else ", which this could change too,") + until
+        return why
+
+    def running(self, node: Core) -> Iterator[tuple[set[Local], str]]:
+        """What each thread uses that can run while a node does, with a text that says for how long."""
         left, now = self.tasks.left, self.tasks.open.get(node)
         for thread in self.threads.values():
             holders = {each for each in self.group([thread]) if self.tasks.has(each.type) and thread not in self.kept}
             open = {each for each in holders if now is None or each in now or left.get(each) in now}
-            used = self.group(self.used.get(thread, ()))
-            both = used & group
-            given = used if HIDDEN in group else used - self.own if group - self.own else ()  # it may be the same object
-            if (both or given) and (open or not holders):
-                why = f": another thread uses {self.named(both or given)}" + (
-                    "" if both else ", which this could change too,") + (
+            if open or not holders:
+                yield self.group(self.used.get(thread, ())), (
                     ", and no variable has its task" if not open or now is not None and not open & now else
                     f" until {self.named(open)} is joined")
-        return why

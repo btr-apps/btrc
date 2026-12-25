@@ -1,0 +1,325 @@
+//! Header: what the headers of a binding have, and which of it the binding needs.
+
+import Declarations.Statement;
+import Library.Core.Data.{JSONNode, JSONTape};
+import Library.Core.Text.Regex;
+
+/// Adds every name in a part of a btrc.toml.
+void addWords(Set<string> words, JSONNode part) {
+	if (part.kind == JSONTapeKind.Text) {
+		addNames(words, part.text);
+	} else if (part.kind == JSONTapeKind.Array) {
+		for each in part.items {
+			addWords(words, each);
+		}
+	} else if (part.kind == JSONTapeKind.Object) {
+		for each in part.fields {
+			addNames(words, each.key);
+			addWords(words, each.value);
+		}
+	}
+}
+
+void addNames(Set<string> words, string text) {
+	for match in Regex.compile("[A-Za-z_][A-Za-z0-9_]*").findAll(text) {
+		words.add(match.text);
+	}
+}
+
+/// The items of a list, or none if it isn't there.
+Vector<JSONNode> itemsOf(JSONNode list) {
+	Vector<JSONNode> made = [];
+	if (list.exists) {
+		for each in list.items {
+			made.push(each);
+		}
+	}
+	return made;
+}
+
+/// The values of a table, or none if it isn't there.
+Vector<JSONNode> fieldsOf(JSONNode table) {
+	Vector<JSONNode> made = [];
+	if (table.exists) {
+		for each in table.fields {
+			made.push(each.value);
+		}
+	}
+	return made;
+}
+
+Vector<string> texts(JSONNode list) {
+	return itemsOf(list).map((JSONNode each) => each.text);
+}
+
+Set<string> names(JSONNode list) {
+	Set<string> made = Set<string>();
+	for each in list.items {
+		made.add(each.text);
+	}
+	return made;
+}
+
+/// A function that a type of the headers needs, because its objects are kept or given back with it.
+struct Helper {
+	const Regex pattern;
+	const Statement statement;
+
+	Helper(Regex pattern, Statement statement) {
+		self.pattern = pattern;
+		self.statement = statement;
+	}
+
+	/// Whether a word of a declaration, or a pointer to it, is such a type.
+	bool isFor(string word) {
+		return self.pattern.isMatch(word) || self.pattern.isMatch(f"{word} *");
+	}
+}
+
+class Header {
+	/// The declaration of each name, and each of them once.
+	private const Map<string, Statement> stated = Map<string, Statement>();
+	private const Vector<Statement> statements = [];
+	private const Vector<Helper> helpers = [];
+	/// The words `struct`, `union` and `enum`, and the last one alone.
+	private const Set<string> tags;
+	private const Set<string> enums;
+	/// The types that the conventions have a type of btrc for.
+	private const Set<string> mapped;
+	private const Set<string> types;
+	/// Macros whose value only the C compiler knows.
+	private const Set<string> sized;
+	/// The function that a name stands for, and the value of a constant.
+	private const JSONNode functions;
+	private const JSONNode constants;
+	private const string constant;
+
+	Header(JSONNode binding) {
+		self.tags = names(binding["tags"]);
+		self.enums = names(binding["enums"]);
+		self.mapped = names(binding["mapped"]);
+		self.types = names(binding["types"]);
+		self.sized = names(binding["sized"]);
+		self.functions = binding["functions"];
+		self.constants = binding["constants"];
+		self.constant = binding["constant"].text;
+		Map<string, Statement> known = Map<string, Statement>();
+		for each in binding["stated"].fields {
+			Vector<string> tokens = texts(each.value);
+			string whole = string.join(tokens, "\n");
+			Statement? same = known[whole];
+			Statement statement = same || Statement(tokens);
+			if (same == null) {
+				known[whole] = statement;
+				self.statements.push(statement);
+			}
+			statement.names.push(each.key);
+			self.stated[each.key] = statement;
+		}
+		for handle in binding["handles"].items {
+			for way in ["retain", "release"] {
+				Statement? helper = self.stated[handle[way].textOr("")];
+				if (helper != null) {
+					self.helpers.push(Helper(Regex.compile(handle["pattern"].text), helper));
+				}
+			}
+		}
+	}
+
+	/// The C text of each name that a binding names and of all that these use, in the header's order. A name is empty if no library
+	/// can have it. `methods` has the types whose functions are in a table, each with the table's type, and `every` has the names that
+	/// the binding uses on any system.
+	Map<string, string> declared(JSONNode entry, JSONNode methods, Set<string> every) {
+		Map<string, string> rows = Map<string, string>();
+		self.choose(self.begin(entry, methods, rows));
+		Set<string> used = every.unionWith(Set<string>());
+		for each in self.statements {
+			if (each.isChosen && !each.begins(self.enums)) {
+				for word in each.tokens {
+					used.add(word);
+				}
+			}
+		}
+		Map<string, string> made = Map<string, string>();
+		Set<string> known = Set<string>();
+		for each in self.statements {
+			if (each.isChosen) {
+				Statement statement = each.begins(self.enums) ? self.smaller(each, every, used, rows) : each;
+				string name = self.nameOf(each.names);
+				string ahead = self.ahead(statement, each.names, known);
+				bool isInHeader = self.functions[name].exists && statement.indexOf("{") >= 0;
+				made[name] = isInHeader ? "" : f"{ahead}{statement.text(each.names)};";
+			}
+		}
+		for name in rows.keys() {
+			made[name] = rows[name] || "";
+		}
+		return made;
+	}
+
+	/// The one of a declaration's names that its row has: `X` before `struct X`, and a type before the values of an enum.
+	private string nameOf(Vector<string> names) {
+		Vector<string> plain = names.filter((string name) => !name.contains(" "));
+		return plain.filter((string name) => !self.constants[name].exists).first() || plain.first() || names[0];
+	}
+
+	/// The declarations that a binding names itself. A macro, which is another name or a constant, gets its row at once.
+	private Vector<Statement> begin(JSONNode entry, JSONNode methods, Map<string, string> rows) {
+		Vector<Statement> todo = [];
+		Set<string> others = Set<string>();
+		for each in entry.fields {
+			if (each.key != "symbols" && each.key != "on") {
+				addWords(others, each.value);
+				others.add(each.key);
+			}
+		}
+		self.useTypes(others, todo);
+		Vector<string> named = texts(entry["symbols"]).map((string name) => entry["overrides"][name]["of"].textOr(name));
+		for table in itemsOf(entry["tables"]) {
+			named.push(table["lookup"].text);
+			named.extend(texts(table["functions"]));
+		}
+		for callback in itemsOf(entry["callbacks"]) {
+			for call in itemsOf(callback["calls"]) {
+				named.push(call["symbol"].text);
+				for value in fieldsOf(call["values"]) {
+					if (value.kind == JSONTapeKind.Text && self.constants[value.text].exists) {
+						named.push(value.text);
+					}
+				}
+			}
+		}
+		Set<string> givesBack = Set<string>();
+		Vector<JSONNode> owned = itemsOf(entry["records"]);
+		owned.extend(fieldsOf(entry["resources"]));
+		for each in owned {
+			for way in ["retain", "release", "destroy"] {
+				addWords(givesBack, each[way]);
+			}
+		}
+		Vector<string> last = givesBack.toVector();
+		last.sort();
+		named.extend(last);
+		for name in named {
+			Set<string> types = self.typesOf(name, methods);
+			if (!types.isEmpty) {
+				self.useTypes(types, todo);
+				continue;
+			}
+			string symbol = self.functions[name].textOr("");
+			string real = symbol.isEmpty ? name : symbol;
+			Statement? statement = self.stated[real];
+			if (statement != null) {
+				todo.push(statement);
+			} else if (!self.constants[name].exists || self.sized.has(name)) {
+				rows[name] = "";
+			}
+			if (real != name || statement == null && !rows.has(name)) {
+				rows[name] = self.macro(name, real != name ? real : self.constants[name].text);
+			}
+		}
+		return todo;
+	}
+
+	/// The type of an object and that of its table, if a name is `<type>_<method>` and the table has the method. None otherwise.
+	private Set<string> typesOf(string name, JSONNode methods) {
+		Set<string> made = Set<string>();
+		string type = name;
+		while (made.isEmpty && type.contains("_")) {
+			type = type.slice(0, type.lastIndexOf("_"));
+			string method = name.slice(type.length + 1, name.length);
+			for rule in methods.items {
+				Statement? table = self.stated[rule.items[1].text];
+				if (rule.items[0].text == type && table != null && table.indexOf(method) >= 0) {
+					addNames(made, type);
+					addWords(made, rule.items[1]);
+				}
+			}
+		}
+		return made;
+	}
+
+	/// Adds the declarations of the types with these names, which can be tags.
+	private void useTypes(Set<string> names, Vector<Statement> todo) {
+		for name in names {
+			self.use(name, todo);
+			for tag in self.tags {
+				self.use(f"{tag} {name}", todo);
+			}
+		}
+	}
+
+	/// Chooses these declarations and all that they use.
+	private void choose(Vector<Statement> todo) {
+		for each in self.statements {
+			each.isChosen = false;
+		}
+		Statement? next = todo.pop();
+		while (next != null) {
+			if (!next.isChosen) {
+				next.isChosen = true;
+				for name in next.named(self.tags) {
+					self.use(name, todo);
+				}
+				for helper in self.helpers {
+					if (!helper.statement.isChosen && !next.tokens.filter((string word) => helper.isFor(word)).isEmpty) {
+						todo.push(helper.statement);
+					}
+				}
+			}
+			next = todo.pop();
+		}
+	}
+
+	/// Adds the declaration of a name that some code uses. A parameter can have the name of a function, so only types and the values of
+	/// enums count.
+	private void use(string name, Vector<Statement> todo) {
+		Statement? statement = self.stated[name];
+		if (statement != null && !self.mapped.has(name) && (name.contains(" ") || self.types.has(name) || statement.begins(self.enums))) {
+			todo.push(statement);
+		}
+	}
+
+	/// An enum with the values that something uses. C11 has no enum with a value above the largest `int`, so such a value gets a row of
+	/// its own. Without it, the enum has the same type.
+	private Statement smaller(Statement statement, Set<string> every, Set<string> used, Map<string, string> rows) {
+		Vector<EnumValue> values = [];
+		bool isWhole = false;
+		for name in statement.names {
+			if (self.constants[name].exists) {
+				values.push(EnumValue(name, self.constants[name].text));
+			} else {
+				isWhole = isWhole || every.has(name);
+			}
+		}
+		bool isUnsigned = values.filter((EnumValue each) => each.isNegative || each.size > 0xFFFFFFFF).isEmpty;
+		Vector<EnumValue> kept = [];
+		for each in values {
+			if (!isUnsigned || each.size < 0x80000000) {
+				kept.push(each);
+			} else if (isWhole || used.has(each.name)) {
+				rows[each.name] = self.macro(each.name, each.text);
+			}
+		}
+		return statement.fewer(kept, used, isWhole);
+	}
+
+	/// The declarations of the tags that a function's parameters name first. One that's new there would be gone after the ")".
+	private string ahead(Statement statement, Vector<string> names, Set<string> known) {
+		for name in names {
+			known.add(name);
+		}
+		string made = "";
+		i64 start = statement.indexOf("(");
+		for name in start < 0 ? Vector<string>() : statement.named(self.tags, start) {
+			if (name.contains(" ") && !self.enums.has(name.split(" ")[0]) && known.add(name)) {
+				made += f"{name}; ";
+			}
+		}
+		return made;
+	}
+
+	private string macro(string name, string value) {
+		return self.constant.replace("{name}", name).replace("{value}", value);
+	}
+}

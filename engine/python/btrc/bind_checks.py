@@ -9,7 +9,7 @@ from .bind_emit import _abi_order
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import c_base_type, check_bind, check_lit
 from .bind_rules import format_c_abi, format_declared
-from .conventions import ClassifiedModule, Convention, RawTypeRef, RawUnit, Surface
+from .conventions import ANON_TAG, ClassifiedModule, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
 
 def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]) -> list[str]:
@@ -18,13 +18,15 @@ def _functions(surf: Surface, conv: Convention, unit: RawUnit, symbols: set[str]
         fn = unit.functions[symbol]
         types = [format_declared(each.type, const) for each in fn.params]
         types += [conv.first_token("varargs")] if fn.variadic else []
+        check_bind(any(each.type.base.startswith(ANON_TAG) for each in (RawParam("", fn.result), *fn.params)),
+                   f"'{symbol}' has a type without a name, which no other C file can write")
         blocks.append(part("functionCheck").format(
             symbol=symbol, c_result=check_lit(format_declared(fn.result, const), "abi"),
             c_types=check_lit(", ".join(types), "abi") or part("rawVoid")))
     return blocks
 
 
-def _in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str], part) -> str:
+def in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str], part) -> str:
     """The C for a type of an Objective-C header, which the C file can't include. `blocks` get the records it needs."""
     known = (unit.tags if ref.c_tag else unit.types).get(ref.base)
     if ref.pointers or ref.fn_ptr is not None:
@@ -32,16 +34,18 @@ def _in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, st
     if known is None or ref.base not in unit.objc_types:
         return format_c_abi(ref.base, ref.c_tag, "")
     if known.kind == "type_alias":
-        return _in_c(conv, unit, known.target, blocks, part)
+        return in_c(conv, unit, known.target, blocks, part)
     if known.kind == "choice_set":
         under = known.underlying or conv.syntax["enum_types"][enum_underlying_kind(known.variants)]
-        return _in_c(conv, unit, RawTypeRef(under, under), blocks, part)
+        return in_c(conv, unit, RawTypeRef(under, under), blocks, part)
     name = format_c_abi(ref.base, ref.c_tag, "")
-    check_bind(known.kind != "aggregate", f"'{name}' is declared in Objective-C, and is no structure that C can have too")
+    check_bind(known.kind != "aggregate" or any(not each.name and each.bits is None for each in known.fields),
+               f"'{name}' is declared in Objective-C, and is no structure that C can have too")
     if name not in blocks:
         fields = [part("recordCopyField").format(
-            c_type=_in_c(conv, unit, each.type, blocks, part), name=each.name,
-            length="" if each.type.array_len is None else f"[{each.type.array_len}]") for each in known.fields]
+            c_type=in_c(conv, unit, each.type, blocks, part), name=each.name,
+            length="".join(f"[{length}]" for length in each.type.dims) if each.bits is None else f" : {each.bits}")
+            for each in known.fields]
         blocks[name] = part("recordCopyTag" if ref.c_tag else "recordCopy").format(
             c_type=name, guard=name.replace(" ", "_"), fields=check_lit("".join(fields), "abi"))
     return name
@@ -54,8 +58,9 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
         fn = unit.functions.get(bound.sym_key) or unit.functions.get(bound.name)
         if bound.kind != "c_fn" or bound.method or not unit.not_in_c(fn.header_path):
             continue
-        result, *types = [conv.syntax["any_pointer"][0] if each.array_len is not None else  # an array is given by address
-                          _in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
+        result, *types = [  # an array is given by address
+            conv.syntax["any_pointer"][0] if each.array_len is not None else in_c(conv, unit, each, blocks, part)
+            for each in (fn.result, *(p.type for p in fn.params))]
         bound.c_result = result
         for param in bound.params:
             param.c_type = types[param.orig_idx]
@@ -68,7 +73,7 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
             base = c_base_type(raw.type_hint, conv.first_token("const_tok"))
             ref = RawTypeRef(raw.type_hint, base, raw.type_hint.count("*"), c_tag=raw.c_tag)
             blocks[const.symbol] = part("variableCopy").format(
-                symbol=const.symbol, c_type=check_lit(_in_c(conv, unit, ref, blocks, part), "abi"))
+                symbol=const.symbol, c_type=check_lit(in_c(conv, unit, ref, blocks, part), "abi"))
 
 
 def _records(conv: Convention, unit: RawUnit, records: list[dict], blocks: dict[str, str], part) -> None:
@@ -78,7 +83,7 @@ def _records(conv: Convention, unit: RawUnit, records: list[dict], blocks: dict[
         words = each.get("c-type", "").split()
         tag = words[0] if words and words[0] in tags else ""
         if words and words[-1] in unit.objc_types:
-            _in_c(conv, unit, RawTypeRef(words[-1], words[-1], c_tag=tag), blocks, part)
+            in_c(conv, unit, RawTypeRef(words[-1], words[-1], c_tag=tag), blocks, part)
 
 
 def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,

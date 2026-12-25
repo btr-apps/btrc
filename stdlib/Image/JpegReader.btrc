@@ -90,15 +90,11 @@ class JpegHuffDecTable {
 
 /// The next bits of a scan, the first one highest. Code that reads many keeps a copy of its own.
 struct JpegBitWindow {
+	/// The next byte. It never gets past a marker, which ends the data.
+	i64 pos;
 	u64 bits = 0;
 	/// How many of `bits` came from the file. Zeros follow, and a count below 0 says that more were used than there were.
 	i64 count = 0;
-	/// The next byte. It never gets past a marker, which ends the data.
-	i64 pos;
-
-	@noThrow JpegBitWindow(i64 pos) {
-		self.pos = pos;
-	}
 
 	/// Takes bytes until more than 56 bits are there or the data ends.
 	@mut @inline @noThrow void refill(MemoryRange<u8> data) {
@@ -211,19 +207,19 @@ class JpegBitReader {
 		self.window = JpegBitWindow(at + 1);
 	}
 
-	/// The number of the marker at `at`, 0 to 7, less that of the next one that should come, modulo 8. -1 if there is no restart
-	/// marker.
-	@send private i64 aheadAt(i64 at) {
+	/// The number of the marker at `at`, 0 to 7, less that of the next one that should come, modulo 8, or `null` if there is no
+	/// restart marker.
+	@send private i64? aheadAt(i64 at) {
 		if (at >= self.data.length - 1 || self.data[at + 1] < JPEG_RST0 || self.data[at + 1] > JPEG_RST7) {
-			return -1;
+			return null;
 		}
 		return (i64(self.data[at + 1]) - i64(JPEG_RST0) - self.restarts) & 7;
 	}
 
 	/// Goes on after a place where the data is damaged or the next restart marker is missing: past the first marker from here on
-	/// that fits. Its number says how many intervals before it have no data, at most `most`. Returns that, or -1 if no marker
+	/// that fits. Its number says how many intervals before it have no data, at most `most`. Returns that, or `null` if no marker
 	/// fits.
-	@send i64 findRestart(i64 most) {
+	@send i64? findRestart(i64 most) {
 		i64 at = JpegBitReader.nextMarker(self.data, self.window.pos);
 		while (at < self.data.length - 1) {
 			if (self.data[at + 1] == JPEG_MARKER_PREFIX || self.data[at + 1] < JPEG_SOF0) {
@@ -231,12 +227,13 @@ class JpegBitReader {
 				at = JpegBitReader.nextMarker(self.data, at + 1);
 				continue;
 			}
-			i64 ahead = self.aheadAt(at);
-			if (ahead < 0) {
-				return -1;
+			i64? found = self.aheadAt(at);
+			if (found == null) {
+				return null;
 			}
+			i64 ahead = found;
 			i64 after = JpegBitReader.nextMarker(self.data, at + 2);
-			i64 aheadAfter = self.aheadAt(after);
+			i64? aheadAfter = self.aheadAt(after);
 			// Followed by the one after the next, this is the next one with a wrong number.
 			if (ahead > 0 && (aheadAfter == 1 || (ahead > most && ahead <= JPEG_LONGEST_GAP))) {
 				ahead = 0;
@@ -249,7 +246,7 @@ class JpegBitReader {
 			}
 			at = after;
 		}
-		return -1;
+		return null;
 	}
 
 	/// Whether there is more data before the next marker than the bits that fill up the last byte.
