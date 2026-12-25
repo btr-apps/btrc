@@ -68,6 +68,33 @@ class ReadOnlyRanges(Case):
                     "Vector<IShape> some = [Square(), Triangle()];", "Console.print(count(some));",
                     "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
 
+    def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
+        self.prints(["2"], "bool? on = count([]) == 0;",
+                    'Map<string, bool>? states = on != null ? {"on": !on} : null;',
+                    "Vector<IShape>? some = on != null ? [Square()] : null;",
+                    "Console.print((states == null ? 0 : states.length) + (some == null ? 0 : some.length));",
+                    before=BEFORE, corpus="Gallery")
+
+    def test_a_function_that_gives_one_and_a_property_that_keeps_one(self):
+        """In C an optional of a read-only range is the same as one of a range."""
+        before = BEFORE + """
+class Kept {
+    public MemoryRange<f32>? own { get; private set; } = null;
+    public Optional<const MemoryRange<f32>> lent { get; private set; } = null;
+    public void keep(MemoryRange<f32>? r) { self.own = r; self.lent = r; }
+}
+class Handler { public Function<void(f32)>? heard = null; }
+bool hears(Handler? h) { return h.heard != null; }
+(i64, i64, i64) three() { return (1, 1, 0); }
+f32 first(Function<const MemoryRange<f32>?()> next) { return maybe(next()); }
+MemoryRange<f32>? nothing() { return null; }
+"""
+        self.prints(["2", "2", "2", "-1", "1", "false", "true"], *RANGE, "Kept k = Kept();", "k.keep(a);",
+                    "Console.print(maybe(k.own));", "Console.print(maybe(k.lent));", "Console.print(first(() => a));",
+                    "Console.print(first(() => nothing()));", "var (x, y, z) = three();", "Console.print(x * y + z);",
+                    "Handler h = Handler();", "Console.print(hears(h));", "h.heard = (f32 v) => { };",
+                    "Console.print(hears(h));", before=before, corpus="Gallery")
+
     def test_code_that_writes_through_a_read_only_range(self):
         """Each function has one error."""
         writes, given = "E0108", "E0103"
@@ -88,6 +115,8 @@ class ReadOnlyRanges(Case):
             ("MemoryRange<f32> f(const MemoryRange<f32> r) { return r; }", given),
             ("void f(const MemoryRange<f32> r) { Vector<MemoryRange<f32>> list = [r]; }", given),
             ("void f(Vector<MemoryRange<f32>> l) { Vector<const MemoryRange<f32>> other = l; }", given),
+            ("class K { MemoryRange<f32>? k { get; private set; } = null; "
+             "void f(const MemoryRange<f32>? r) { self.k = r; } }", given),
             ("void f() { Function<void(const MemoryRange<f32>)> g = takes; }", given))
         for function, code in functions:
             with self.subTest(function):
