@@ -61,18 +61,20 @@ def language(job: dict) -> loader.Language:
             cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
             tables = saved(job["store"], "lang", cache.name) if cache is not None else None
     if there := tables is not None:
-        meta_raw, files_raw = tables
-        loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
+        meta_raw, files_raw, prepared = tables
+        loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw), True),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
         meta_decls = meta.schema()
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
                  for p in selected or meta.files_of(directory)]
-        if cache is not None:
-            tables = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files]
+        packs = reader.pack(meta_decls), [(rel, reader.pack(each)) for rel, each in files]
         loaded = loader.load(directory, meta.Meta(meta_decls), files)
     loaded.grammar = Grammar(loaded)
-    lowering.prepare(loaded)
+    if there:
+        prepare(loaded, *prepared)
+    else:
+        lowering.prepare(loaded)
     loaded.compiled_targets = {}
     # A type that declares no constructor gets one with no parameters and an empty body, if its
     # declaration takes the kind of code that a constructor is.
@@ -86,15 +88,27 @@ def language(job: dict) -> loader.Language:
                              if parameter.kind in loaded.defaults]
     loaded.mentioned = declarations.mentioned(loaded)
     bind_overloads(loaded)
-    loaded.pattern_prelude = prelude_uses(loaded)
     loaded.pattern_heads = overload_heads(loaded)
+    if not there:
+        loaded.pattern_prelude = prelude_uses(loaded)
+        tables = *packs, ((loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library), [
+            (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
+             each.sig_prelude) for each in loaded.features])
+        if cache is not None:
+            _write_cache(cache, tables)
     loaded._tables, loaded._cache_target = tables, chosen
-    if tables is not None and not there:
-        _write_cache(cache, tables)
     _languages[known] = loaded
     if chosen and chosen != req:
         _languages[job["language"], raw_id, chosen] = loaded
     return loaded
+
+
+def prepare(loaded: loader.Language, patterns: tuple, features: list[tuple]) -> None:
+    """Gives a language what `lowering.prepare` and `prelude_uses` worked out when its tables went into the store."""
+    loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library = patterns
+    for each, known in zip(loaded.features, features):
+        (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
+         each.sig_prelude) = known
 
 
 def overload_heads(loaded: loader.Language) -> list[tuple]:

@@ -163,9 +163,7 @@ class Run:
         self.stamp(self.inputs.engine, btrds)
         self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
                                        for p in self.inputs.engine])
-        raw = key("btrd", marshal.version,
-                  [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
-                   if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
+        raw = key("btrd", marshal.version, [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine])
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root), "target": self.target_name, "processor": self.inputs.processor}
 

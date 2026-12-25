@@ -205,17 +205,13 @@ class Target:
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
         # Each helper, and each that is written for a type, which the templates after it in the file can use.
-        self.helpers: dict[str, list[Emit]] = {}
-        self.type_helpers: dict[str, list[Emit]] = {}
+        self.helpers, self.type_helpers = LazyMap({}, self.helper), LazyMap({}, self.helper)
         for helper, written in file.templates[HELPER].items():
-            generics = written[0].generics
-            if any(each.generics != generics for each in written) or len(generics) > 1:
-                raise LanguageError(f"{written[0].where}: helper '{helper}' takes at most one type parameter")
-            feature = Feature(helper, VALUE, None, generics, [], [], None, written[0].where)
-            emits = self.templates(feature, written, OF_HELPER if generics else (COMPILED,))
-            for each in emits:
-                each.param = next(iter(generics), None)
-            (self.type_helpers if generics else self.helpers)[helper] = emits
+            found = self.type_helpers if written[0].generics else self.helpers
+            if lazy:
+                found.pending[helper] = helper, written
+            else:
+                found[helper] = self.helper(helper, written)
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         if not lazy:
             for each in (each for written in self.natives.values() for each in written if each.all("emit")):
@@ -243,6 +239,16 @@ class Target:
         self.escaped = byte_escapes(declaration, name, raw_emits)
         self.sized = [name for name, (_, written) in raw_emits.items() if any(
             isinstance(each.values[1], int) for one in written for each in one.all("when"))]
+
+    def helper(self, helper: str, written: list[Declaration]) -> list[Emit]:
+        generics = written[0].generics
+        if any(each.generics != generics for each in written) or len(generics) > 1:
+            raise LanguageError(f"{written[0].where}: helper '{helper}' takes at most one type parameter")
+        feature = Feature(helper, VALUE, None, generics, [], [], None, written[0].where)
+        emits = self.templates(feature, written, OF_HELPER if generics else (COMPILED,))
+        for each in emits:
+            each.param = next(iter(generics), None)
+        return emits
 
     def flags_for(self, profile: str = "") -> list[str] | None:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
@@ -337,7 +343,7 @@ class Target:
                 continue
             if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
-            own = slot.named in (None, "", *WRITTEN, *self.type_helpers)
+            own = slot.named in (None, "", *WRITTEN) or slot.named in self.type_helpers
             for type in [] if own else types.get(slot.name, []):
                 if type.name in self.types and slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")

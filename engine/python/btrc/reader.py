@@ -98,6 +98,7 @@ class Feature:
         self.trees: list[list] | None = None  # structural shorthand's 1+ trees, expanded at parse time
         self.literal_fields: frozenset[str] = frozenset()  # literal @declares Field names inside `trees`
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
+        self.repeated: list[int] = []  # the parameters of a shorthand whose body uses their values more than once
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # added to the types that declare this operator themselves
         # Whether this @reducible is a derived @overload, which yields to direct ones, or one that is the last to try.
