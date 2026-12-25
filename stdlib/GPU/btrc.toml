@@ -124,6 +124,8 @@ RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" 
 
 [native.bindings.overrides]
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
+# The header says that a drawable always has a texture. A pass without one ends the program.
+"CAMetalDrawable.texture" = { result = "nullable_handle:MTLObject" }
 "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
 "MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
 "MTLFunctionConstantValues.setConstantValue:type:atIndex:" = { parameters = { value = "raw_buffer" } }
