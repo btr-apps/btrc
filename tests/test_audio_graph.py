@@ -46,14 +46,17 @@ class PrepareProbe extends AudioProcessorBase {
 		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 	}
 
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		self.states += 1;
 		self.lastRate = sampleRate;
-		return super.newState(sampleRate, maxBlockSize);
+		return PassesOn();
 	}
+}
 
-	@dsp public override void reset() {}
-	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+class PassesOn implements IAudioProcessorState {
+	PassesOn() {}
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }
 """
 
@@ -209,25 +212,26 @@ void main() {
 	graph.connect(sine, out);
 	graph.prepare(64);
 	var (wantLeft, _) = graph.renderOffline(256, 64);
+	SignalGraphPlayer player = graph.takePlayer();
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
-	graph.processBlock(left, right, 64);
-	Console.print(same(left, wantLeft.slice(0, 64)));
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(0, 64)));
 
 	// An unconnected node changes nothing, before or after the edit is prepared.
 	Handle<SignalNode> mixer = graph.addMixer(0.5);
-	graph.processBlock(left, right, 64);
-	Console.print(same(left, wantLeft.slice(64, 64)));
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(64, 64)));
 	graph.prepare(64);
-	graph.processBlock(left, right, 64);
-	Console.print(same(left, wantLeft.slice(128, 64)));
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(128, 64)));
 
 	// A new route is heard once it is prepared, and the oscillator keeps its phase.
 	graph.disconnect(sine, out);
 	graph.connect(sine, mixer);
 	graph.connect(mixer, out);
 	graph.prepare(64);
-	graph.processBlock(left, right, 64);
+	player.processBlock(left, right, 64);
 	bool half = true;
 	for (i64 i = 0; i < 64; i += 1) {
 		half = half && Math.absFloat(f64(left[i]) - f64(wantLeft[192 + i]) * 0.5) < 1e-6;
@@ -239,8 +243,7 @@ void main() {
 
     def test_bus_edits_keep_every_tail_and_prepare_only_new_processors(self):
         lines = _run(PROBE + """
-AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
-	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+Handle<AudioBus> ringing(AudioBusMixer mixer, DelayProcessor delay, PrepareProbe probe) {
 	Handle<AudioBus> master = mixer.createBus("Master");
 	Handle<AudioBus> wet = mixer.createBus("Wet", master);
 	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
@@ -250,16 +253,21 @@ AudioBusMixer ringing(DelayProcessor delay, PrepareProbe probe) {
 	mixer.addBusProcessor(wet, delay);
 	mixer.addBusProcessor(wet, reverb);
 	mixer.addBusProcessor(wet, probe);
-	MemoryRange<f32> impulse = MemoryRange.allocate<f32>(64);
-	impulse[0] = 1.0;
-	mixer.mixVoiceStereo(wet, impulse, impulse, 64);
-	return mixer;
+	return wet;
 }
 
 void main() {
 	PrepareProbe probe = PrepareProbe();
-	AudioBusMixer still = ringing(DelayProcessor(100.0), PrepareProbe());
-	AudioBusMixer edited = ringing(DelayProcessor(100.0), probe);
+	AudioBusMixer still = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> stillWet = ringing(still, DelayProcessor(100.0), PrepareProbe());
+	AudioBusMixerPlayer stillPlayer = still.takePlayer();
+	AudioBusMixer edited = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> editedWet = ringing(edited, DelayProcessor(100.0), probe);
+	AudioBusMixerPlayer editedPlayer = edited.takePlayer();
+	MemoryRange<f32> impulse = MemoryRange.allocate<f32>(64);
+	impulse[0] = 1.0;
+	stillPlayer.mixVoiceStereo(stillWet, impulse, impulse, 64);
+	editedPlayer.mixVoiceStereo(editedWet, impulse, impulse, 64);
 	MemoryRange<f32> wantLeft = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> wantRight = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -268,8 +276,8 @@ void main() {
 	bool audible = false;
 	Handle<AudioBus> last = Handle<AudioBus>();
 	for (i64 block = 0; block < 100; block += 1) {
-		still.processBlock(wantLeft, wantRight, 64);
-		edited.processBlock(left, right, 64);
+		stillPlayer.processBlock(wantLeft, wantRight, 64);
+		editedPlayer.processBlock(left, right, 64);
 		for (i64 i = 0; i < 64; i += 1) {
 			exact = exact && Math.f32ToBits(left[i]) == Math.f32ToBits(wantLeft[i]) && Math.f32ToBits(right[i]) == Math.f32ToBits(wantRight[i]);
 			audible = audible || block > 90 && left[i] != 0.0;
@@ -298,7 +306,7 @@ void main() {
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(200);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(200);
 	left.fill(9.0);
-	graph.processBlock(left, right, 200);
+	graph.takePlayer().processBlock(left, right, 200);
 	bool whole = true;
 	for (i64 i = 0; i < 200; i += 1) {
 		whole = whole && left[i] == want[i];
@@ -311,11 +319,11 @@ void main() {
 	chain.prepare(48000.0, 64);
 	left.fill(1.0);
 	right.fill(1.0);
-	chain.processBlock(left, right, 200);
+	chain.takePlayer().processBlock(left, right, 200);
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
 	MemoryRange<f32> mixed = MemoryRange.allocate<f32>(200);
 	mixed.fill(9.0);
-	mixer.processBlock(mixed, mixed, 200);
+	mixer.takePlayer().processBlock(mixed, mixed, 200);
 	bool halved = true;
 	bool silent = true;
 	for (i64 i = 0; i < 200; i += 1) {
@@ -339,14 +347,14 @@ void main() {
 
     def test_a_chain_keeps_state_until_the_rate_changes(self):
         lines = _run(PROBE + """
-f32 peakAfter(EffectChain chain, i64 blocks) {
+f32 peakAfter(EffectChainPlayer player, i64 blocks) {
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	f32 peak = 0.0;
 	for (i64 block = 0; block < blocks; block += 1) {
 		left.fill(0.0);
 		right.fill(0.0);
-		chain.processBlock(left, right, 64);
+		player.processBlock(left, right, 64);
 		for (i64 i = 0; i < 64; i += 1) {
 			peak = Math.max(peak, Math.abs(left[i]));
 		}
@@ -364,24 +372,25 @@ void main() {
 	Handle<IAudioProcessor> delayStage = chain.add(delay);
 	chain.add(probe);
 	chain.prepare(48000.0, 64);
+	EffectChainPlayer player = chain.takePlayer();
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	left[0] = 1.0;
-	chain.processBlock(left, right, 64);
+	player.processBlock(left, right, 64);
 
 	// Another stage and another call with the same rate leave the echoes ringing.
 	chain.add(GainProcessor(0.0));
 	chain.prepare(48000.0, 256);
-	Console.print(peakAfter(chain, 4) > 0.3 && probe.states == 1);
+	Console.print(peakAfter(player, 4) > 0.3 && probe.states == 1);
 
 	// A processor that was taken out and put back starts over, and so does the whole chain after a reset.
 	chain.remove(delayStage);
 	chain.add(delay);
-	Console.print(peakAfter(chain, 4) == 0.0 && probe.states == 1);
+	Console.print(peakAfter(player, 4) == 0.0 && probe.states == 1);
 	left[0] = 1.0;
-	chain.processBlock(left, right, 64);
+	player.processBlock(left, right, 64);
 	chain.reset();
-	Console.print(peakAfter(chain, 4) == 0.0);
+	Console.print(peakAfter(player, 4) == 0.0);
 	chain.prepare(96000.0, 64);
 	Console.print(probe.states == 2 && probe.lastRate == 96000.0);
 }
@@ -392,7 +401,7 @@ void main() {
         lines = _run("""
 void main() {
 	BiquadProcessor filter = BiquadProcessor(BiquadType.LowPass, 100.0);
-	filter.prepare(48000.0, 64);
+	IAudioProcessorState state = filter.newState(48000.0, 64);
 	filter.parameters[BIQUAD_PARAM_FREQ_HZ] = 200.0;
 	filter.kind = BiquadType.HighPass;
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
@@ -403,7 +412,7 @@ void main() {
 	for (i64 block = 0; block < 4; block += 1) {
 		left.fill(0.5);
 		right.fill(0.5);
-		filter.processBlock(left, right, 64);
+		state.processBlock(left, right, 64);
 		for (i64 i = 0; i < 64; i += 1) {
 			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
 		}
@@ -432,10 +441,11 @@ string echoes(IAudioProcessor first, IAudioProcessor second) {
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 	left[0] = 1.0;
-	mixer.mixVoiceStereo(one, left, left, 64);
+	AudioBusMixerPlayer player = mixer.takePlayer();
+	player.mixVoiceStereo(one, left, left, 64);
 	string found = "";
 	for (i64 block = 0; block < 6; block += 1) {
-		mixer.processBlock(left, right, 64);
+		player.processBlock(left, right, 64);
 		for (i64 i = 0; i < 64; i += 1) {
 			if (left[i] != 0.0) {
 				found += f"{block * 64 + i} ";
@@ -489,21 +499,24 @@ void main() {
 	Atomic<bool> finite = Atomic<bool>(true);
 	Atomic<i64> silentBlocks = Atomic<i64>(0);
 
+	AudioBusMixerPlayer buses = mixer.takePlayer();
+	EffectChainPlayer stages = chain.takePlayer();
+	SignalGraphPlayer nodes = graph.takePlayer();
 	VoidTask audio = spawn(() => {
 		MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
 		tone.fill(0.25);
 		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 		while (!stop.get()) {
-			mixer.mixVoiceStereo(voice, tone, tone, 64);
-			mixer.processBlock(left, right, 64);
-			chain.processBlock(left, right, 64);
+			buses.mixVoiceStereo(voice, tone, tone, 64);
+			buses.processBlock(left, right, 64);
+			stages.processBlock(left, right, 64);
 			for (i64 i = 0; i < 64; i += 1) {
 				if (!Math.isFinite(f64(left[i])) || Math.abs(left[i]) > 4.0) {
 					finite.set(false);
 				}
 			}
-			graph.processBlock(left, right, 64);
+			nodes.processBlock(left, right, 64);
 			f32 peak = 0.0;
 			for (i64 i = 0; i < 64; i += 1) {
 				peak = Math.max(peak, Math.abs(left[i]));
@@ -674,20 +687,40 @@ import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Core.Time.Clock;
 
-/// Leaves every block silent. Some blocks take `rounds` of work.
+/// What a test reads and sets while the audio thread plays silence.
+class Counts {
+	private const Atomic<i64> played = Atomic<i64>(0);
+	private const Atomic<i64> lateBlocks = Atomic<i64>(0);
+	private const Atomic<i64> work = Atomic<i64>(0);
+
+	public Counts() {}
+
+	@dsp @send public i64 frames { get => self.played.get(); }
+	@dsp @send public i64 late { get => self.lateBlocks.get(); }
+
+	/// The work that each of the next four late blocks does.
+	@dsp @send public i64 rounds { get => self.work.get(); set { self.work.set(value); } }
+
+	@dsp @send public void add(i64 frames) { self.played.add(frames); }
+	@dsp @send public void addLate() { self.lateBlocks.add(1); }
+}
+
+/// Leaves every block silent. Every 30th block takes `rounds` of work, until there were four.
 class Silence implements IAudioCallback {
-	public Atomic<i64> frames = Atomic<i64>(0);
-	public Atomic<i64> late = Atomic<i64>(0);
-	public i64 rounds = 0;
-	i64 calls = 0;
-	f64 made = 0.0;
+	private const Counts counts;
+	private i64 calls = 0;
+	private f64 made = 0.0;
+
+	public Silence(Counts counts) { self.counts = counts; }
 
 	@dsp public void process(AudioBlock block) {
-		self.frames.add(block.frames);
+		self.counts.add(block.frames);
+		i64 rounds = self.counts.rounds;
+		if (rounds == 0) { return; }
 		self.calls += 1;
-		if (self.rounds > 0 && self.calls % 30 == 0 && self.calls <= 120) {
-			self.late.add(1);
-			self.made = work(self.rounds);
+		if (self.calls % 30 == 0 && self.calls <= 120) {
+			self.counts.addLate();
+			self.made = work(rounds);
 		}
 	}
 }
@@ -722,7 +755,7 @@ class DeviceStreamTest(unittest.TestCase):
 void main() {
 	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 480);
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("virtual")), Silence());
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("virtual")), Silence(Counts()));
 	try {
 		stream.start();
 		Console.print(f"{stream.outputLatency} {stream.time.nanoseconds}");
@@ -740,7 +773,7 @@ void main() {
 		stream.close();
 	}
 	AudioDeviceHost none = AudioDeviceHost.withBackend(UnsupportedAudioBackend(AudioBackendKind.WebAudio, "no audio here"));
-	try { none.open(AudioStreamConfig(output = AudioEndpoint()), Silence()).close(); } catch (AudioUnsupportedError e) { Console.print(e.message()); }
+	try { none.open(AudioStreamConfig(output = AudioEndpoint()), Silence(Counts())).close(); } catch (AudioUnsupportedError e) { Console.print(e.message()); }
 }
 """)
         self.assertEqual(lines, ["480 0", "2 480 10000000", "true",
@@ -756,8 +789,8 @@ void main() {
 		Console.print("no output");
 		return;
 	}
-	Silence silence = Silence();
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), silence);
+	Counts counts = Counts();
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), Silence(counts));
 	try {
 		stream.start();
 		Clock.sleepMillis(400);
@@ -768,7 +801,7 @@ void main() {
 		bool running = stream.state == AudioStreamState.Running;
 		stream.stop();
 		i64 calls = stream.blockCount;
-		i64 frames = silence.frames.get();
+		i64 frames = counts.frames;
 		Clock.sleepMillis(50);
 		bool stopped = stream.blockCount == calls;
 		Console.print(f"{running} {stopped} {calls} {frames} {stream.sampleRate} {stream.bufferFrames} {stream.outputLatency} {stream.xrunCount}");
@@ -803,19 +836,18 @@ void main() {
 		return;
 	}
 	f64 speed = workSpeed();
-	Silence silence = Silence();
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 256), silence);
+	Counts counts = Counts();
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 256), Silence(counts));
 	try {
 		stream.start();
 		Clock.sleepMillis(500);
 		stream.stop();
 		i64 without = stream.xrunCount;
-		silence.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
-		silence.calls = 0;
+		counts.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
 		stream.start();
 		Clock.sleepMillis(1500);
 		stream.stop();
-		Console.print(f"{without} {stream.xrunCount - without} {silence.late.get()}");
+		Console.print(f"{without} {stream.xrunCount - without} {counts.late}");
 	} finally {
 		stream.close();
 	}
