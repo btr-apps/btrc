@@ -689,7 +689,7 @@ class Slot<T> { private T held; public Slot(T held) { self.held = held; } @send 
         ("a range that a function of its own writes to", "@send void clear(MemoryRange<u8> all) { all.fill(0); }",
          "MemoryRange<u8> b = MemoryRange.allocate<u8>(4096); VoidTask t = spawn(() => clear(b)); clear(b); t.join();"),
         ("a part of a range that the closure's own variable has", "",
-         "MemoryRange<u8> b = MemoryRange.allocate<u8>(4096); VoidTask t = spawn(() => { MemoryRange<u8> part = b.slice(0, 64); part.fill(1); }); b.fill(2); t.join();"),
+         "MemoryRange<u8> b = MemoryRange.allocate<u8>(4096); VoidTask t = spawn(() => { MemoryRange<u8> part = b.sliceTo(64); part.fill(1); }); b.fill(2); t.join();"),
         ("a range that is only read is written by main", "",
          "MemoryRange<u8> b = MemoryRange.allocate<u8>(4096); const MemoryRange<u8> seen = b; Task<i64> t = spawn(() => i64(seen[0])); b.copyFrom(MemoryRange.allocate<u8>(4096)); i64 n = t.join();"),
         ("two threads copy into one range", "",
