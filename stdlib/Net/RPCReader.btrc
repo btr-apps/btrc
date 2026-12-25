@@ -95,7 +95,7 @@ public class RPCDecoder {
 			throw FormatError(colon < 1 ? "a line of a message's header has no ':'" : "the header of a message is too long");
 		}
 		if (field.slice(0, colon).trim().toLowerASCII() == RPC_LENGTH_HEADER) {
-			string digits = field.slice(colon + 1, field.length).trim();
+			string digits = field.sliceFrom(colon + 1).trim();
 			i64? given = digits.startsWith("+") ? null : digits.parseI64();
 			if (self.length != null || given == null || given < 1 || given > self.maxBytes) {
 				throw FormatError(self.length != null ? "a message has two Content-Length headers" : f"the length of a message can't be '{digits}'");

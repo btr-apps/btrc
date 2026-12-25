@@ -102,9 +102,9 @@ public struct SocketAddr implements IFormattable, IHashable {
 				return null;
 			}
 			string hostStr = text.slice(1, close);
-			string portStr = text.slice(close + 2, text.length);
+			string portStr = text.sliceFrom(close + 2);
 			i64 percent = hostStr.indexOf("%");
-			u32? scope = percent < 0 ? 0 : tryParseScopeId(hostStr.slice(percent + 1, hostStr.length));
+			u32? scope = percent < 0 ? 0 : tryParseScopeId(hostStr.sliceFrom(percent + 1));
 			IPv6Addr? ip6 = IPv6Addr.tryParse(percent < 0 ? hostStr : hostStr.slice(0, percent));
 			u16? pNum = tryParsePortStrict(portStr);
 			if (ip6 == null || pNum == null || scope == null) {
@@ -117,7 +117,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 			return null;
 		}
 		string hostStr = text.slice(0, colon);
-		string portStr = text.slice(colon + 1, text.length);
+		string portStr = text.sliceFrom(colon + 1);
 		IPv4Addr? ip4 = IPv4Addr.tryParse(hostStr);
 		u16? pNum = tryParsePortStrict(portStr);
 		if (ip4 == null || pNum == null) {

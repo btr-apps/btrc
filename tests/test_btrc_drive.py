@@ -480,7 +480,7 @@ void main() {
 			called(drv, "setScale", "{\\"scale\\":1.5}");
 			Expect.near(target.activeScale, 1.5, 1e-6);
 			called(drv, "setSlider", "{\\"value\\":0.75}");
-			Expect.isTrue(target.lastTargetHandle == Handle<View>(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			Expect.isTrue(target.lastTargetHandle == Handle<View>(4) && Math.abs(target.lastSliderVal - 0.75) < 1e-6);
 			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(called(drv, "toggleSwitch", "{\\"checked\\":true}")));
 			Expect.isTrue(target.lastTargetHandle == Handle<View>(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"]) == true);
 			target.rejectToggle = true;

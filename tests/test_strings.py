@@ -41,7 +41,7 @@ class Strings(Case):
         workspace = self.prints(
             ["4095", "4097", "z", "true", "b" * 5000 + "7"],
             f'Console.print("{"a" * 4095}".length);', f'string long = "{long}";', "Console.print(long.length);",
-            "Console.print(long.slice(long.length - 1, long.length));", f'Console.print(LONG == "{long}");',
+            "Console.print(long.sliceFrom(long.length - 1));", f'Console.print(LONG == "{long}");',
             f'Console.print(f"{"b" * 5000}{{i64(7)}}");',
             before=f'const string LONG = "{long}";\n\n', corpus="Gallery")
         c = workspace.c("Gallery.Program")

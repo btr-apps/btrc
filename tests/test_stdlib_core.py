@@ -63,7 +63,7 @@ class TestStdlibCorePrelude(unittest.TestCase):
 	Console.print(p1 != null && p1 == -9223372036854775808);
 	Console.print(p2 == null);
 	Console.print(p3 != null && p3 == 18446744073709551615);
-	Console.print(p4 != null && Math.absFloat(p4 + 125.0) < 1e-12);
+	Console.print(p4 != null && Math.abs(p4 + 125.0) < 1e-12);
 	StringBuilder sb = StringBuilder();
 	sb.append("hi ");
 	sb.appendChar(0x1F600);
@@ -192,21 +192,21 @@ void main() {
 
     def test_pure_btrc_ieee754_math(self):
         lines = _run_prog("""void main() {
-	Console.print(Math.absFloat(Math.sqrt(2.0) - 1.4142135623730951) < 1e-14);
-	Console.print(Math.absFloat(Math.exp(1.0) - Math.e()) < 1e-14);
-	Console.print(Math.absFloat(Math.log(Math.e()) - 1.0) < 1e-14);
-	Console.print(Math.absFloat(Math.log2(1024.0) - 10.0) < 1e-13);
-	Console.print(Math.absFloat(Math.log10(1000.0) - 3.0) < 1e-13);
-	Console.print(Math.absFloat(Math.pow(2.0, 10.0) - 1024.0) < 1e-11);
-	Console.print(Math.absFloat(Math.pow(-2.0, 3.0) + 8.0) < 1e-12);
-	Console.print(Math.absFloat(Math.sin(Math.pi() / 6.0) - 0.5) < 1e-14);
-	Console.print(Math.absFloat(Math.cos(Math.pi() / 3.0) - 0.5) < 1e-14);
-	Console.print(Math.absFloat(Math.tan(Math.pi() / 4.0) - 1.0) < 1e-14);
-	Console.print(Math.absFloat(Math.atan(1.0) - Math.pi() / 4.0) < 1e-14);
-	Console.print(Math.absFloat(Math.atan2(-1.0, -1.0) + 3.0 * Math.pi() / 4.0) < 1e-14);
-	Console.print(Math.absFloat(Math.asin(0.5) - Math.pi() / 6.0) < 1e-14);
-	Console.print(Math.absFloat(Math.acos(0.5) - Math.pi() / 3.0) < 1e-14);
-	Console.print(Math.absFloat(Math.hypot(3.0, 4.0) - 5.0) < 1e-14);
+	Console.print(Math.abs(Math.sqrt(2.0) - 1.4142135623730951) < 1e-14);
+	Console.print(Math.abs(Math.exp(1.0) - Math.e()) < 1e-14);
+	Console.print(Math.abs(Math.log(Math.e()) - 1.0) < 1e-14);
+	Console.print(Math.abs(Math.log2(1024.0) - 10.0) < 1e-13);
+	Console.print(Math.abs(Math.log10(1000.0) - 3.0) < 1e-13);
+	Console.print(Math.abs(Math.pow(2.0, 10.0) - 1024.0) < 1e-11);
+	Console.print(Math.abs(Math.pow(-2.0, 3.0) + 8.0) < 1e-12);
+	Console.print(Math.abs(Math.sin(Math.pi() / 6.0) - 0.5) < 1e-14);
+	Console.print(Math.abs(Math.cos(Math.pi() / 3.0) - 0.5) < 1e-14);
+	Console.print(Math.abs(Math.tan(Math.pi() / 4.0) - 1.0) < 1e-14);
+	Console.print(Math.abs(Math.atan(1.0) - Math.pi() / 4.0) < 1e-14);
+	Console.print(Math.abs(Math.atan2(-1.0, -1.0) + 3.0 * Math.pi() / 4.0) < 1e-14);
+	Console.print(Math.abs(Math.asin(0.5) - Math.pi() / 6.0) < 1e-14);
+	Console.print(Math.abs(Math.acos(0.5) - Math.pi() / 3.0) < 1e-14);
+	Console.print(Math.abs(Math.hypot(3.0, 4.0) - 5.0) < 1e-14);
 	Console.print(Math.floor(-1.2) == -2.0 && Math.ceil(-1.2) == -1.0 && Math.trunc(-1.8) == -1.0);
 	Console.print(Math.round(2.5) == 3.0 && Math.round(-2.5) == -3.0);
 	Console.print(Math.isNaN(Math.nan()) && Math.isInfinite(Math.inf()) && !Math.isFinite(Math.inf()));
@@ -317,7 +317,7 @@ void main() {
 	f64? z400 = "0e400".parseF64();
 	f64? sub = "1e-310".parseF64();
 	f64? norm = "0.0000000001e310".parseF64();
-	Console.print(z400 != null && !Math.isNaN(z400) && z400 == 0.0 && sub != null && sub > 0.0 && sub < 1e-308 && norm != null && Math.isFinite(norm) && Math.absFloat(norm - 1e300) < 1e286);
+	Console.print(z400 != null && !Math.isNaN(z400) && z400 == 0.0 && sub != null && sub > 0.0 && sub < 1e-308 && norm != null && Math.isFinite(norm) && Math.abs(norm - 1e300) < 1e286);
 
 	// IEEE-754 Math: ldexp huge exp O(1), Payne-Hanek sin(1e20)/sin(1e308) + near-zero precision, atan(-0.0), hypot, pow, atan2, round.
 	f64 ldBig = Math.ldexp(1.0, 1000000000000);
@@ -326,12 +326,12 @@ void main() {
 	f64 s308 = Math.sin(1e308);
 	f64 nearZeroX = Math.f64FromBits(4681810650962603288);
 	f64 sNear = Math.sin(nearZeroX);
-	bool nearOk = Math.absFloat(sNear - (-4.012922631446047e-12)) < 1e-24;
+	bool nearOk = Math.abs(sNear - (-4.012922631446047e-12)) < 1e-24;
 	bool atanNegZ = (Math.f64ToBits(Math.atan(-0.0)) >> 63) == 1 && Math.atan(-0.0) == 0.0;
-	bool trigOk = Math.absFloat(s20) <= 1.0 && Math.absFloat(s308) <= 1.0 && Math.absFloat(s20 * s20 + c20 * c20 - 1.0) < 1e-13 && nearOk && atanNegZ;
+	bool trigOk = Math.abs(s20) <= 1.0 && Math.abs(s308) <= 1.0 && Math.abs(s20 * s20 + c20 * c20 - 1.0) < 1e-13 && nearOk && atanNegZ;
 	bool hypOk = Math.isNaN(Math.hypot(Math.nan(), 0.0)) && Math.isNaN(Math.hypot(0.0, Math.nan())) && Math.isInfinite(Math.hypot(Math.inf(), Math.nan()));
 	bool powOk = Math.pow(-1.0, Math.inf()) == 1.0 && Math.pow(-1.0, 1e19) == 1.0 && Math.pow(1.0, Math.nan()) == 1.0 && Math.isInfinite(Math.pow(-Math.inf(), 0.5)) && Math.pow(-Math.inf(), 0.5) > 0.0;
-	bool at2Ok = Math.absFloat(Math.atan2(Math.inf(), Math.inf()) - Math.pi() / 4.0) < 1e-14 && Math.absFloat(Math.atan2(-Math.inf(), -Math.inf()) + 3.0 * Math.pi() / 4.0) < 1e-14;
+	bool at2Ok = Math.abs(Math.atan2(Math.inf(), Math.inf()) - Math.pi() / 4.0) < 1e-14 && Math.abs(Math.atan2(-Math.inf(), -Math.inf()) + 3.0 * Math.pi() / 4.0) < 1e-14;
 	bool rndOk = Math.round(0.49999999999999994) == 0.0 && (Math.f64ToBits(Math.trunc(-0.5)) >> 63) == 1;
 	Console.print(Math.isInfinite(ldBig) && trigOk && hypOk && powOk && at2Ok && rndOk);
 }
@@ -374,10 +374,10 @@ void main() {
 	f64 cNegZero = Math.cbrt(-0.0);
 	f64 cSub = Math.cbrt(Math.ldexp(27.0, -1050));
 	f64 expSub = Math.ldexp(3.0, -350);
-	bool cbrtOk = Math.absFloat(cPos - 3.0) < 1e-14
-		&& Math.absFloat(cNeg + 3.0) < 1e-14
+	bool cbrtOk = Math.abs(cPos - 3.0) < 1e-14
+		&& Math.abs(cNeg + 3.0) < 1e-14
 		&& cZero == 0.0 && (Math.f64ToBits(cNegZero) >> 63) == 1
-		&& Math.absFloat(cSub - expSub) <= expSub * 1e-14
+		&& Math.abs(cSub - expSub) <= expSub * 1e-14
 		&& Math.isInfinite(Math.cbrt(Math.inf())) && Math.cbrt(Math.inf()) > 0.0
 		&& Math.isInfinite(Math.cbrt(-Math.inf())) && Math.cbrt(-Math.inf()) < 0.0
 		&& Math.isNaN(Math.cbrt(Math.nan()));

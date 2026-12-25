@@ -145,7 +145,7 @@ i32 main(Vector<string> args) {
 			answerAll();
 			return 0;
 		}
-		return formatFiles(File.readText(paths[1]), paths.slice(2, paths.length), isCheck) ? 0 : 1;
+		return formatFiles(File.readText(paths[1]), paths.sliceFrom(2), isCheck) ? 0 : 1;
 	} catch (Error error) {
 		Console.printError(error.message());
 		return 1;

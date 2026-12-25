@@ -131,7 +131,7 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 				na1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cosW0);
 				na2 = (amp + 1.0) - (amp - 1.0) * cosW0 - s2a;
 		}
-		if (!Math.isFinite(na0) || Math.absFloat(na0) < 1.0e-18) {
+		if (!Math.isFinite(na0) || Math.abs(na0) < 1.0e-18) {
 			self.setUnity();
 			return;
 		}

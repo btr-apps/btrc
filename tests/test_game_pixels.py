@@ -127,7 +127,7 @@ void check(string name, Camera3D cam, f32 near, f32 far) {
 		}
 		if (seen != null) {
 			f32x3? back = cam.unproject(seen, 64.0, 64.0);
-			if (seen.z < 0.0 || seen.z > 1.0 || back == null || Math.absFloat(f64(back.z + d)) > f64(d) * 0.01) {
+			if (seen.z < 0.0 || seen.z > 1.0 || back == null || Math.abs(f64(back.z + d)) > f64(d) * 0.01) {
 				ok = false;
 				Console.print(f"{name} depth {d}: depth01={seen.z} does not come back");
 			}
@@ -153,8 +153,8 @@ void check(string name, Camera2D cam, f32x2 at, bool above) {
 	Red red = drawSquare(cam.viewProjectionMatrix, f32x3(at.x, at.y, 0.5), 2.0);
 	f32x2 picked = cam.worldToScreen(at);
 	f32x2 back = cam.screenToWorld(picked);
-	bool drawnThere = red.count > 0 && Math.absFloat(red.x - f64(picked.x)) < 1.0 && Math.absFloat(red.y - f64(picked.y)) < 1.0;
-	bool roundTrip = Math.absFloat(f64(back.x - at.x)) < 1e-3 && Math.absFloat(f64(back.y - at.y)) < 1e-3;
+	bool drawnThere = red.count > 0 && Math.abs(red.x - f64(picked.x)) < 1.0 && Math.abs(red.y - f64(picked.y)) < 1.0;
+	bool roundTrip = Math.abs(f64(back.x - at.x)) < 1e-3 && Math.abs(f64(back.y - at.y)) < 1e-3;
 	Console.print(f"{name} {drawnThere} {roundTrip} {(picked.y < f32(32.0)) == above}");
 }
 

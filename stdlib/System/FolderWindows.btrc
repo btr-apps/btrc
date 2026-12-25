@@ -358,7 +358,7 @@ string winResolve(string folder, string target) {
 		throw e.at(folder);
 	}
 	if (real.startsWith("\\\\?\\UNC\\")) {
-		real = f"\\\\{real.slice(8, real.length)}";
+		real = f"\\\\{real.sliceFrom(8)}";
 	}
 	if (onSameDrive) {
 		// `\name` starts at the root the link is on: `\\?\C:` or `\\server\share`.

@@ -55,13 +55,13 @@ string encoded(string step) {
 string attempt(string step) {
 	try {
 		if (step.startsWith("request ")) {
-			return request(step.slice(8, step.length));
+			return request(step.sliceFrom(8));
 		}
 		if (step.startsWith("to-")) {
 			Vector<string> words = step.split(" ");
 			return response(words[1], parseHTTPMethod(words[0].slice(3, words[0].length)));
 		}
-		return step.startsWith("response ") ? response(step.slice(9, step.length), HTTPMethod.Get) : encoded(step);
+		return step.startsWith("response ") ? response(step.sliceFrom(9), HTTPMethod.Get) : encoded(step);
 	} catch (FormatError e) {
 		return "refused";
 	}

@@ -154,7 +154,7 @@ class WordWriter extends Flow {
 		self.loops = [];
 		Vector<(string, string)> parameters = form.item(5).items.map((Form each) => (each.word(0), self.declare(each.word(1))));
 		self.start(self.fresh("%_e"));
-		self.run(form.items.slice(6, form.items.length));
+		self.run(form.items.sliceFrom(6));
 		self.emitTemplate(self.givesValue && self.settings.hasTemplate("unreach") ? "unreach" : "ret_void");
 		Vector<Instruction> all = self.filled("fn_begin", [("$ret", form.word(2)), ("$fn", symbol), ("$fnt", form.word(4))]);
 		for type, name in parameters {
@@ -180,7 +180,7 @@ class WordWriter extends Flow {
 		while (start < name.length && name.byteAt(start) == '%') {
 			start += 1;
 		}
-		string symbol = self.fresh(f"{self.prefix}{name.slice(start, name.length)}_");
+		string symbol = self.fresh(f"{self.prefix}{name.sliceFrom(start)}_");
 		self.names.set(name, symbol);
 		return symbol;
 	}
@@ -196,7 +196,7 @@ class WordWriter extends Flow {
 	override void statement(Form form) {
 		string head = form.head;
 		if (head == "seq") {
-			self.run(form.items.slice(1, form.items.length));
+			self.run(form.items.sliceFrom(1));
 		} else if (head == "alias_sym") {
 			Form value = form.item(2);
 			self.names.set(form.word(1), value.isList ? self.value(value) : self.names.get(value.text) || value.text);

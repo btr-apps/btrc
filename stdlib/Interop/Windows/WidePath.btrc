@@ -52,7 +52,7 @@ public MemoryRange<u16> widePath(string path) {
 	if (!plain.isEmpty && (!isFull || plain.length >= PLAIN_PATH_LIMIT)) {
 		string full = fullPath(plain);
 		if (full.length >= PLAIN_PATH_LIMIT && !full.startsWith("\\\\.\\")) {
-			plain = full.startsWith("\\\\") ? f"\\\\?\\UNC{full.slice(1, full.length)}" : f"\\\\?\\{full}";
+			plain = full.startsWith("\\\\") ? f"\\\\?\\UNC{full.sliceFrom(1)}" : f"\\\\?\\{full}";
 		}
 	}
 	return utf8ToWideNullTerminated(plain);

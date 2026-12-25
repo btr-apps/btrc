@@ -1,6 +1,7 @@
 //! RangeMaximum: the largest of any part of a list of numbers, without a look at each, while the numbers change. Realtime code
 //! can use it.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -22,7 +23,7 @@ public class RangeMaximum {
 			throw IndexError(length, 0);
 		}
 		self.length = length;
-		i64 width = i64(Math.nextPow2(u64(length)));
+		i64 width = i64(Bits.nextPow2(u64(length)));
 		self.base = width;
 		Storage<i64> buf = Storage.filled<i64>(width * 2, I64_MIN);
 		for (i64 i = 0; i < length; i += 1) {

@@ -1,5 +1,6 @@
 //! NetOSAppleCommon: native Apple Security.framework `SecTrust` TLS certificate verifier (`macos`, `ios`, `ipados`).
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;
 import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
@@ -92,11 +93,7 @@ X509VerifyStatus appleTrustStatus(i64 code) {
 
 /// The text in `bytes` up to its NUL.
 string appleTextIn(MemoryRange<u8> bytes) {
-	i64 length = 0;
-	while (length < bytes.length && bytes[length] != 0) {
-		length += 1;
-	}
-	return UTF8.decodeLossy(bytes.sliceTo(length));
+	return UTF8.decodeLossy(Bytes.beforeZero(bytes));
 }
 
 /// What the system says about `error` in words, or nothing if it can't be read.

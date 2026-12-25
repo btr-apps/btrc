@@ -32,7 +32,7 @@ Vector<string> pipeWireChannels() {
 /// The number of the channel `name` in `enum spa_audio_channel`. Channels without a place are `AUX0` and so on.
 u32 pipeWireChannel(string name) {
 	if (name.startsWith("AUX")) {
-		return u32(SPA_AUDIO_CHANNEL_AUX0() + (name.slice(3, name.length).parseI64() || 0));
+		return u32(SPA_AUDIO_CHANNEL_AUX0() + (name.sliceFrom(3).parseI64() || 0));
 	}
 	i64 found = 0;
 	i64 number = 0;

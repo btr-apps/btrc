@@ -199,18 +199,10 @@ struct BinaryPart {
 		if (offset == 0 || offset >= u64(self.length)) {
 			return "";
 		}
-		MemoryRange<u8> text = textToZero(self.bytes.sliceFrom(i64(offset)));
+		MemoryRange<u8> text = Bytes.beforeZero(self.bytes.sliceFrom(i64(offset)));
 		limit.take(text.length);
 		return UTF8.decodeLossy(text);
 	}
-}
-
-MemoryRange<u8> textToZero(MemoryRange<u8> bytes) {
-	i64 end = 0;
-	while (end < bytes.length && bytes[end] != 0) {
-		end += 1;
-	}
-	return bytes.sliceTo(end);
 }
 
 /// Reads the symbols of a program or a library. A table that isn't all in the file is left out.
@@ -462,7 +454,7 @@ public class BinarySymbols {
 			CoffSymbol symbol = symbols.bytes.read<CoffSymbol>(at);
 			string name = "";
 			if (symbol.shortName != 0) {
-				name = UTF8.decodeLossy(textToZero(symbols.bytes.subrange(at, COFF_SHORT_NAME_BYTES)));
+				name = UTF8.decodeLossy(Bytes.beforeZero(symbols.bytes.subrange(at, COFF_SHORT_NAME_BYTES)));
 			} else if (i64(symbol.nameAt) >= COFF_NAMES_SIZE_BYTES) {
 				name = names.textAt(u64(symbol.nameAt), limit);
 			}

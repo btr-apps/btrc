@@ -111,7 +111,7 @@ void main() {
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	bool tokensOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999 && themeColor(ThemeMode.Dark, Ink.TextPrimary).contrast(themeColor(ThemeMode.Dark, Ink.Canvas)) >= 4.5;
-	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
+	bool rateOk = Math.abs(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.abs(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
 	bool rejNan = false;
@@ -266,7 +266,7 @@ void main() {
 	Rect? stBefore = host.layout.frame.rectOf(tree, stage);
 	tree.setVisible(hud, false); host.syncFrame(1000.0, 500.0);
 	Rect? stAfter = host.layout.frame.rectOf(tree, stage);
-	bool zHUDInvariant = stBefore != null && stAfter != null && Math.absFloat(stBefore.width - 1000.0) < 0.01 && Math.absFloat(stAfter.width - stBefore.width) < 0.01 && Math.absFloat(stAfter.height - stBefore.height) < 0.01;
+	bool zHUDInvariant = stBefore != null && stAfter != null && Math.abs(stBefore.width - 1000.0) < 0.01 && Math.abs(stAfter.width - stBefore.width) < 0.01 && Math.abs(stAfter.height - stBefore.height) < 0.01;
 	Handle<View> split = host.createNode(ControlKind.Grid, "split");
 	Vector<GridTrack> spCols = Vector<GridTrack>(2);
 	spCols.push(GridTrack.fr(0.3, 100.0, 900.0, true)); spCols.push(GridTrack.fr(0.7, 100.0, 900.0, true));
@@ -279,7 +279,7 @@ void main() {
 	f64 leftW0 = host.layout.frame.rectOf(tree, left).width || 0.0;
 	tree.dragGridDivider(split, false, 0, 100.0, 1000.0); host.syncFrame(1000.0, 400.0);
 	f64 leftW1 = host.layout.frame.rectOf(tree, left).width || 0.0;
-	bool splitOk = Math.absFloat(leftW0 - 300.0) < 1.0 && Math.absFloat(leftW1 - 400.0) < 1.0 && host.viewRebuilds == 0;
+	bool splitOk = Math.abs(leftW0 - 300.0) < 1.0 && Math.abs(leftW1 - 400.0) < 1.0 && host.viewRebuilds == 0;
 	Handle<View> resp = host.createNode(ControlKind.Grid, "resp");
 	Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
 	bps.push(GridBreakpoint(0.0, 4, 0.0)); bps.push(GridBreakpoint(640.0, 8, 0.0)); bps.push(GridBreakpoint(1024.0, 12, 0.0));
@@ -301,8 +301,8 @@ void main() {
 	host.appendChild(wg, w1); host.appendChild(wg, w2);
 	host.root = wg; host.syncFrame(300.0, 200.0);
 	Rect? rW2 = host.layout.frame.rectOf(tree, w2);
-	bool wrapOk = rW2 != null && Math.absFloat(rW2.x) < 0.6 && rW2.y >= 39.5 && Math.absFloat(rW2.width - 200.0) < 0.6;
-	bool bpOk = Math.absFloat(wSmall - 200.0) < 0.6 && Math.absFloat(wMed - 200.0) < 0.6 && Math.absFloat(wLarge - 200.0) < 0.6 && wrapOk && snapToBackingScale(10.3, 2.0) == 10.5;
+	bool wrapOk = rW2 != null && Math.abs(rW2.x) < 0.6 && rW2.y >= 39.5 && Math.abs(rW2.width - 200.0) < 0.6;
+	bool bpOk = Math.abs(wSmall - 200.0) < 0.6 && Math.abs(wMed - 200.0) < 0.6 && Math.abs(wLarge - 200.0) < 0.6 && wrapOk && snapToBackingScale(10.3, 2.0) == 10.5;
 
 	// 4. Bindings that show states, and end with their nodes.
 	State<i64> count = State(5);
@@ -315,11 +315,11 @@ void main() {
 	host.onSliderChanged(sld, (Handle<View> _h, f64 _v, DragPhase _c) => { userSliderCalls += 1; });
 	host.bind(lbl, (live) => { live.tree.setText(lbl, summary.value); });
 	host.bind(sld, (live) => { live.tree.setValue(sld, gain.value); });
-	bool initBound = tree.textOf(lbl) == "items=5" && Math.absFloat(tree.valueOf(sld) - 0.25) < 1e-6 && tree.bindingCountOf(lbl) == 1;
+	bool initBound = tree.textOf(lbl) == "items=5" && Math.abs(tree.valueOf(sld) - 0.25) < 1e-6 && tree.bindingCountOf(lbl) == 1;
 	count.value = 42;
 	gain.value = 0.75;
 	bool ranBoth = host.bindings.runChanged() == 2;
-	bool liveUpdated = ranBoth && tree.textOf(lbl) == "items=42" && Math.absFloat(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
+	bool liveUpdated = ranBoth && tree.textOf(lbl) == "items=42" && Math.abs(tree.valueOf(sld) - 0.75) < 1e-6 && userSliderCalls == 0;
 	host.destroySubtree(lbl);
 	count.value = 99;
 	bool endedWithNode = host.bindings.runChanged() == 0;
@@ -406,7 +406,7 @@ void main() {
 		host.setFocus(cell);
 		scrollTo(999520);
 		Rect? kept = placeOf("#999500");
-		millionOk = built <= 25 && top != null && Math.absFloat(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
+		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
 	} finally {
 		session.close();
 	}
@@ -422,7 +422,7 @@ void main() {
 	rectBuf[0] = Rect(1.0, 2.0, 3.0, 4.0);
 	MemoryRange<Color> tcBuf = MemoryRange.allocate<Color>(1);
 	tcBuf[0] = themeColor(ThemeMode.Dark, Ink.Accent);
-	bool camOk = before.equalsApprox(after, 1e-6) && Math.absFloat(cam.zoom - 2.5) < 1e-6 && Math.absFloat(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}" == "#4C9AFF";
+	bool camOk = before.equalsApprox(after, 1e-6) && Math.abs(cam.zoom - 2.5) < 1e-6 && Math.abs(camCopy.x - 109.0) < 1e-6 && rectBuf[0] == Rect(1.0, 2.0, 3.0, 4.0) && f"{rectBuf[0]}".startsWith("Rect(") && tcBuf[0] == themeColor(ThemeMode.Dark, Ink.Accent) && f"{tcBuf[0]}" == "#4C9AFF";
 
 	// Physical-pixel LODRefinery (LODStage.Full in the jobs of a JobGroup).
 	i64 physPx = lodTargetPhysicalPixels(160.0, 1.5, 2.0);
@@ -480,7 +480,7 @@ void main() {
 	f64 xMid = anim.valueOf(spSlot);
 	// Retarget mid-flight: velocity must be preserved smoothly (no discontinuity).
 	i64 spSlot2 = anim.animateSpring(Handle(10), 1, 0.0, 20.0, Spring.snappy());
-	bool interruptOk = spSlot2 == spSlot && vMid > 50.0 && Math.absFloat(anim.velocityOf(spSlot) - vMid) < 1e-6 && Math.absFloat(anim.valueOf(spSlot) - xMid) < 1e-6;
+	bool interruptOk = spSlot2 == spSlot && vMid > 50.0 && Math.abs(anim.velocityOf(spSlot) - vMid) < 1e-6 && Math.abs(anim.valueOf(spSlot) - xMid) < 1e-6;
 	// Advance with mixed VRR dt until settled and reclaimed.
 	for (i64 i = 0; i < 400; i += 1) {
 		f64 dt = (i % 3 == 0) ? (1.0 / 360.0) : ((i % 3 == 1) ? (1.0 / 144.0) : (1.0 / 90.0));
@@ -503,7 +503,7 @@ void main() {
 	MemoryRange<Spring> spBuf = MemoryRange.allocate<Spring>(1);
 	spBuf[0] = Spring.snappy();
 	Vector<Easing> bzBuf = [Easing.easeInOut(0.2)];
-	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
+	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.abs(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.abs(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
 	UISession ses = UISession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
@@ -538,14 +538,14 @@ void main() {
 		f64 v2 = g.previewValue;
 		GestureActionKind aUp = g.pointerUp(10.0, 60.0, 1030000000);
 		ses.commands.execute("param.setGain", {"v": JSONValue.Number(g.previewValue)});
-		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.absFloat(v1 - 80.0) < 0.01 && Math.absFloat((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
+		bool dragCommitOk = a1 == GestureActionKind.DragPreview && a2 == GestureActionKind.DragPreview && aUp == GestureActionKind.DragCommit && Math.abs(v1 - 80.0) < 0.01 && Math.abs((v2 - v1) - 1.0) < 0.01 && ses.commands.undoCount == 1;
 		// Keymap built-in Primary+Z (Cmd+Z on Apple) undoes the coalesced gesture!
 		bool undoKey = ses.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Z"));
-		bool undoRestored = undoKey && Math.absFloat(modelVal - 50.0) < 1e-6;
+		bool undoRestored = undoKey && Math.abs(modelVal - 50.0) < 1e-6;
 		// Escape cancel during drag reverts preview cleanly.
 		g.pointerDown(sld, 10.0, 100.0, 50.0, 0.0, 100.0, 1.0);
 		g.pointerMove(10.0, 80.0, false);
-		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.absFloat(g.previewValue - 50.0) < 1e-6;
+		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
@@ -725,7 +725,7 @@ void main() {
 		Vector<f64> widths = [400.0, 800.0, 1200.0];
 		for width in widths {
 			session.dispatchEvent(UISyntheticEvent.Resize(width, 800.0));
-			columnsOk = columnsOk && Math.absFloat(widthOf(session, cards[0]) - 100.0) < 0.6;
+			columnsOk = columnsOk && Math.abs(widthOf(session, cards[0]) - 100.0) < 0.6;
 		}
 
 		// A dialog and a popover are there while their state says so, and both follow the theme.
@@ -750,7 +750,7 @@ void main() {
 		for (i64 i = 1; i < table.length; i += 1) {
 			rises = rises && table[i] + 1e-9 >= table[i - 1];
 		}
-		bool curveOk = tones.value.length == 3 && rises && Math.absFloat(tones.value.at(0.5) - 0.8) < 0.02;
+		bool curveOk = tones.value.length == 3 && rises && Math.abs(tones.value.at(0.5) - 0.8) < 0.02;
 		drag(session, curve, (0.5, 0.21), (0.97, 0.5));
 		Vector<CurvePoint> points = tones.value.points;
 		curveOk = curveOk && points.length == 3 && points[0].x < points[1].x && points[1].x < points[2].x;
@@ -758,14 +758,14 @@ void main() {
 		curveOk = curveOk && tones.value.length == 2;
 		drag(session, curve, (0.3, 0.7), (0.3, 0.1));
 		session.dispatchEvent(UISyntheticEvent.DoubleClick(curve.handle));
-		curveOk = curveOk && tones.value.length == 2 && Math.absFloat(tones.value.at(0.3) - 0.3) < 1e-9;
+		curveOk = curveOk && tones.value.length == 2 && Math.abs(tones.value.at(0.3) - 0.3) < 1e-9;
 
 		// A slow drag of a slider goes up a little, and a double click takes it back.
 		session.dispatchEvent(UISyntheticEvent.Drag(dial.handle, 0.0, 0.0, 0.0, -18.0, true, true));
 		f64 fine = pitch.value;
 		session.dispatchEvent(UISyntheticEvent.DoubleClick(dial.handle));
 		session.sync();
-		bool sliderOk = fine > 1000.0 && fine < 1100.0 && Math.absFloat(pitch.value - 1000.0) < 1e-3 && session.tree.textOf(session.tree.findByTag("pitch.text")) == "1 kHz";
+		bool sliderOk = fine > 1000.0 && fine < 1100.0 && Math.abs(pitch.value - 1000.0) < 1e-3 && session.tree.textOf(session.tree.findByTag("pitch.text")) == "1 kHz";
 		commands.execute("app.export");
 		status.value = "Running";
 		session.sync();
@@ -838,7 +838,7 @@ void main() {
 		host.syncFrame(400.0, 320.0);
 
 		Rect? mf = be.nativeFrameOf(mat);
-		bool coordsOk = mf != null && Math.absFloat(mf.x - 15.0) < 0.01 && Math.absFloat(mf.y - 25.0) < 0.01 && Math.absFloat(mf.width - 100.0) < 0.01 && Math.absFloat(mf.height - 40.0) < 0.01;
+		bool coordsOk = mf != null && Math.abs(mf.x - 15.0) < 0.01 && Math.abs(mf.y - 25.0) < 0.01 && Math.abs(mf.width - 100.0) < 0.01 && Math.abs(mf.height - 40.0) < 0.01;
 		bool swOn = be.nativeSwitchStateOf(sw) == true;
 		tree.setChecked(sw, false);
 		host.syncFrame(400.0, 320.0);
@@ -852,7 +852,7 @@ void main() {
 		host.syncFrame(400.0, 320.0);
 		Rect? vis = be.scrollVisibleRectOf(vp);
 		Rect? vcf = be.nativeFrameOf(vpChild);
-		bool scrollOk = vis != null && vcf != null && Math.absFloat(vis.x - 32.0) < 1.0 && Math.absFloat(vis.y - 64.0) < 1.0 && Math.absFloat(vcf.x - 42.0) < 1.0 && Math.absFloat(vcf.y - 84.0) < 1.0 && (be.viewportMagnificationOf(vp) || 0.0) > 0.0;
+		bool scrollOk = vis != null && vcf != null && Math.abs(vis.x - 32.0) < 1.0 && Math.abs(vis.y - 64.0) < 1.0 && Math.abs(vcf.x - 42.0) < 1.0 && Math.abs(vcf.y - 84.0) < 1.0 && (be.viewportMagnificationOf(vp) || 0.0) > 0.0;
 		// Direct CATransaction setFrame: writes with zero dangling transactions.
 		host.destroySubtree(box);
 		liveOk = be.backendKind == UIBackendKind.AppKit && coordsOk && swOn && swOff && darkApp && lightApp && flipped && scrollOk && be.directFrameWriteCount >= 5 && be.batchArrangeDepth == 0;

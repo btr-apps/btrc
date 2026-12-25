@@ -448,14 +448,14 @@ public class HTTPCodec {
 		}
 		string version = line.slice(0, space);
 		validateHTTPVersion(version);
-		string rest = line.slice(space + 1, line.length);
+		string rest = line.sliceFrom(space + 1);
 		i64 second = rest.indexOf(" ");
 		string code = second >= 0 ? rest.slice(0, second) : rest;
 		i64 number = HTTPCodec.parseDecimalLength(code, "HTTP status code");
 		if (code.length != 3 || number < 100) {
 			throw FormatError(f"invalid HTTP status code '{code}'");
 		}
-		return (version, i32(number), second >= 0 ? rest.slice(second + 1, rest.length) : "");
+		return (version, i32(number), second >= 0 ? rest.sliceFrom(second + 1) : "");
 	}
 
 	/// Whether a response of `statusCode` to a request of `method` goes on after its head, whatever that says of a length (RFC 9112, 6.3).

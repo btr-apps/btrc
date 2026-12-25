@@ -119,10 +119,10 @@ class Expansion extends Flow {
 		Vector<Instruction> first = self.slots.clone();
 		first.extend(self.head[0].code);
 		Vector<Block> all = [Block(self.head[0].label, first)];
-		all.extend(self.head.slice(1, self.head.length));
+		all.extend(self.head.sliceFrom(1));
 		all.extend(body);
 		self.lists["body"] = self.instructions(all);
-		return self.plan(entry.items.slice(4, entry.items.length));
+		return self.plan(entry.items.sliceFrom(4));
 	}
 
 	// What the file has: definitions and records.
@@ -160,7 +160,7 @@ class Expansion extends Flow {
 				out.push(self.node(NodeKind.Bytes, form, 0));
 			} else if (head == "mark" || head == "span" || head == "digest") {
 				NodeKind kind = head == "mark" ? NodeKind.Mark : head == "span" ? NodeKind.Span : NodeKind.Digest;
-				out.push(Node(kind, form.items.slice(1, form.items.length).map((Form each) => each.text)));
+				out.push(Node(kind, form.items.sliceFrom(1).map((Form each) => each.text)));
 			} else {
 				Form made = self.value(form);
 				if (!made.isNothing) {
@@ -177,16 +177,16 @@ class Expansion extends Flow {
 		for (i64 i = 1; i <= count; i += 1) {
 			words.push(form.word(i));
 		}
-		return Node(kind, words, self.plan(form.items.slice(1 + count, form.items.length)));
+		return Node(kind, words, self.plan(form.items.sliceFrom(1 + count)));
 	}
 
 	/// Defines the symbol in an operand.
 	private string needed(string atom) {
-		string symbol = atom.startsWith("%") ? atom : atom.slice(atom.indexOf(":") + 1, atom.length);
+		string symbol = atom.startsWith("%") ? atom : atom.sliceFrom(atom.indexOf(":") + 1);
 		Vector<Form> forms = self.definitions.get(symbol) || [];
 		if (!forms.isEmpty) {
 			self.definitions[symbol] = [];
-			Vector<Node> planned = self.plan(forms.slice(2, forms.length));
+			Vector<Node> planned = self.plan(forms.sliceFrom(2));
 			self.list(forms[1].text).push(Node(NodeKind.Definition, [symbol, forms[0].text], planned));
 		}
 		return atom;
@@ -284,7 +284,7 @@ class Expansion extends Flow {
 		self.taken = [];
 		Form made = self.place(form);
 		self.head[self.head.length - 1].code.extend(self.blocks[0].code);
-		self.head.extend(self.blocks.slice(1, self.blocks.length));
+		self.head.extend(self.blocks.sliceFrom(1));
 		self.blocks = blocks;
 		self.isEnded = isEnded;
 		self.names = names;
@@ -352,7 +352,7 @@ class Expansion extends Flow {
 			return self.steps(self.formsOf(macro, form));
 		}
 		if (head == "seq") {
-			return self.steps(form.items.slice(1, form.items.length));
+			return self.steps(form.items.sliceFrom(1));
 		}
 		if (head == "part") {
 			return self.part(self.place(form.item(1)), i64(integer(form.word(2))));
@@ -369,7 +369,7 @@ class Expansion extends Flow {
 		}
 		if (head == "def") {
 			if (!self.definitions.has(form.word(1))) {
-				self.definitions[form.word(1)] = form.items.slice(2, form.items.length);
+				self.definitions[form.word(1)] = form.items.sliceFrom(2);
 			}
 			return form.item(1);
 		}
@@ -381,13 +381,13 @@ class Expansion extends Flow {
 		} else if (head == "ret") {
 			self.jump(self.exit);
 		} else if (head == "put") {
-			self.put(form.word(1), form.items.slice(2, form.items.length));
+			self.put(form.word(1), form.items.sliceFrom(2));
 		} else if (head == "pad") {
 			while (self.count(form.word(1)) % i64(integer(form.word(2))) != 0) {
-				self.put(form.word(1), form.items.slice(3, form.items.length));
+				self.put(form.word(1), form.items.sliceFrom(3));
 			}
 		} else if (!self.control(form)) {
-			return self.made(head, form.items.slice(1, form.items.length).map((Form each) => self.value(each)));
+			return self.made(head, form.items.sliceFrom(1).map((Form each) => self.value(each)));
 		}
 		return Form.none();
 	}
@@ -398,7 +398,7 @@ class Expansion extends Flow {
 			throw FormatError(f"'{head}' needs an operand");
 		}
 		string first = values[0].text;
-		Vector<Form> rest = values.slice(1, values.length);
+		Vector<Form> rest = values.sliceFrom(1);
 		if (head == "op") {
 			return byPart((Vector<Form> each) => self.instruction(first, each), rest);
 		}
@@ -458,7 +458,7 @@ class Expansion extends Flow {
 		if (head == "fold") {
 			Vector<Form> all = rest.length > 1 ? rest : rest[0].scalars();
 			Form folded = all[0];
-			for each in all.slice(1, all.length) {
+			for each in all.sliceFrom(1) {
 				folded = self.value(Form.list([values[0], folded, each]));
 			}
 			return folded;
@@ -511,7 +511,7 @@ class Expansion extends Flow {
 		}
 		for each in self.calls {
 			if (each == name) {
-				string plain = name.slice(name.indexOf("_") + 1, name.length);
+				string plain = name.sliceFrom(name.indexOf("_") + 1);
 				throw Refusal([self.name, f"a function that calls itself, which '{plain}' does"]);
 			}
 		}
@@ -535,7 +535,7 @@ class Expansion extends Flow {
 			own.set(parameters[i].word(0), type == "ref" ? given[i] : self.variable(type, given[i]));
 		}
 		self.calls.push(name);
-		self.run(function.items.slice(4, function.items.length));
+		self.run(function.items.sliceFrom(4));
 		self.jump(self.exit);
 		self.start(self.exit);
 		Form value = self.value(function.item(3).item(0));

@@ -397,7 +397,7 @@ string steps(Vector<f32> samples) {
 	f32 largest = 0.0;
 	f32 before = 0.0;
 	for sample in samples {
-		largest = Math.max(largest, f32(Math.absFloat(f64(sample - before))));
+		largest = Math.max(largest, f32(Math.abs(f64(sample - before))));
 		before = sample;
 	}
 	return f"{largest <= 0.0051} {before}";
@@ -618,7 +618,7 @@ f32 largestStep(Vector<f32> samples) {
 	f32 largest = 0.0;
 	f32 before = 0.0;
 	for sample in samples {
-		largest = Math.max(largest, f32(Math.absFloat(f64(sample - before))));
+		largest = Math.max(largest, f32(Math.abs(f64(sample - before))));
 		before = sample;
 	}
 	return largest;
@@ -647,7 +647,7 @@ void main() {
 		for (i64 i = 0; i < 10; i += 1) {
 			stream.start();
 			backend.run(0.2);
-			heard += Math.absFloat(f64(last.get()) - 0.25) < 0.001 ? 1 : 0;
+			heard += Math.abs(f64(last.get()) - 0.25) < 0.001 ? 1 : 0;
 			stream.stop();
 			backend.run(0.5);
 		}

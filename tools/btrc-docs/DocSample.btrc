@@ -95,16 +95,16 @@ Vector<string>? opening(string line, string language) {
 	if (line.slice(FENCE.length, end) != language) {
 		return null;
 	}
-	return line.slice(end, line.length).split(" ").map((word) => word.trim()).filter((word) => !word.isEmpty);
+	return line.sliceFrom(end).split(" ").map((word) => word.trim()).filter((word) => !word.isEmpty);
 }
 
 /// What stands behind `// =>` in a line of code, or null.
 string? expectedIn(string line) {
 	i64 slashes = line.indexOf("//");
 	while (slashes >= 0) {
-		string comment = line.slice(slashes + 2, line.length).trim();
+		string comment = line.sliceFrom(slashes + 2).trim();
 		if (comment.startsWith("=>")) {
-			return comment.slice(2, comment.length).trim();
+			return comment.sliceFrom(2).trim();
 		}
 		slashes = line.indexOf("//", slashes + 1);
 	}

@@ -3,7 +3,6 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;
-import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
@@ -45,7 +44,7 @@ public class BufferPool {
 		if (minBytes > maxBucketSize) {
 			return (-1, minBytes);
 		}
-		u64 size = Math.nextPow2(u64(minBytes));
+		u64 size = Bits.nextPow2(u64(minBytes));
 		i64 idx = Bits.ctz64(size) - 6;
 		return (idx, i64(size));
 	}

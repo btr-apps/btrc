@@ -941,7 +941,7 @@ void main() {
 		for (i64 y = 0; y < b.height; y += 1) { for (i64 x = 200; x < b.width; x += 1) {
 			f32x4 p = a.pixelAt(x, y);
 			f32x4 q = b.pixelAt(x, y);
-			for v in [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a] { worst = Math.max(worst, i64(Math.round(Math.absFloat(f64(v)) * 255.0))); }
+			for v in [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a] { worst = Math.max(worst, i64(Math.round(Math.abs(f64(v)) * 255.0))); }
 		} }
 		Console.print(f"{pair} {space(a)} {worst}");
 	}

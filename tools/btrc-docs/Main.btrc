@@ -90,7 +90,7 @@ void addNamed(Map<string, string> uses, Vector<string> named) {
 		if (equals < 1) {
 			throw InvalidArgumentError(f"--dep needs Name=folder, not '{each}'");
 		}
-		uses[each.slice(0, equals)] = each.slice(equals + 1, each.length);
+		uses[each.slice(0, equals)] = each.sliceFrom(equals + 1);
 	}
 }
 
@@ -127,6 +127,6 @@ i32 main(Vector<string> args) {
 		failed = !testPackage(given);
 		return JSONValue.Null;
 	});
-	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	i32 code = CommandLine("btrc-build", commands).run(args.sliceFrom(1));
 	return code == 0 && failed ? 1 : code;
 }

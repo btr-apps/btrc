@@ -368,7 +368,7 @@ bool winIsDevice(string path) {
 		return false;
 	}
 	string full = fullPath(path);
-	return full.startsWith("\\\\.\\") && !Path.isAbsolute(full.slice(4, full.length));
+	return full.startsWith("\\\\.\\") && !Path.isAbsolute(full.sliceFrom(4));
 }
 
 FileInfo winDeviceInfo(string path) {
@@ -582,7 +582,7 @@ string platformFileRealPath(string path) {
 		throw e.at(path);
 	}
 	bool onServer = full.startsWith("\\\\?\\UNC\\");
-	string plain = onServer ? f"\\\\{full.slice(8, full.length)}" : full.slice(4, full.length);
+	string plain = onServer ? f"\\\\{full.sliceFrom(8)}" : full.sliceFrom(4);
 	return Path.isAbsolute(plain) && fullPath(plain) == plain ? plain : full;
 }
 
@@ -630,10 +630,10 @@ string? winReparseTarget(MemoryRange<u8> data) {
 		string target = wideToUTF8(units);
 		// `\??\` is how the system itself writes a full path.
 		if (target.startsWith("\\??\\UNC\\")) {
-			return f"\\\\{target.slice(8, target.length)}";
+			return f"\\\\{target.sliceFrom(8)}";
 		}
 		if (target.startsWith("\\??\\")) {
-			string rest = target.slice(4, target.length);
+			string rest = target.sliceFrom(4);
 			return Path.isAbsolute(rest) ? rest : f"\\\\?\\{rest}";
 		}
 		return target;

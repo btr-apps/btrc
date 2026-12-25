@@ -109,7 +109,7 @@ public class Expect {
 		if (actual == expected) {
 			return;
 		}
-		f64 delta = Math.absFloat(actual - expected);
+		f64 delta = Math.abs(actual - expected);
 		if (Math.isNaN(delta) || delta > tolerance) {
 			throw AssertionError("near", f"{expected} +/- {tolerance}", f"{actual} (delta {delta})", detail, at);
 		}

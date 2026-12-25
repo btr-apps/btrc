@@ -156,9 +156,9 @@ void main() {
 				try { dev.queue.submit(reusable); } catch (InvalidArgumentError e) { ovfCaught = true; }
 				MemoryRange<u8> resBuf = outBuf.readBytes(0, 64 * 4);
 				MemoryRange<u8> resTex = dstTex.readMipBytes(0, 0);
-				bool compOk = ovfCaught && Math.absFloat(f64(Bytes.readF32LE(resBuf, 0) - 1.0)) < 1e-4
-					&& Math.absFloat(f64(Bytes.readF32LE(resBuf, 20 * 4) - 11.0)) < 1e-4
-					&& Math.absFloat(f64(Bytes.readF32LE(resBuf, 63 * 4) - 32.5)) < 1e-4
+				bool compOk = ovfCaught && Math.abs(f64(Bytes.readF32LE(resBuf, 0) - 1.0)) < 1e-4
+					&& Math.abs(f64(Bytes.readF32LE(resBuf, 20 * 4) - 11.0)) < 1e-4
+					&& Math.abs(f64(Bytes.readF32LE(resBuf, 63 * 4) - 32.5)) < 1e-4
 					&& resTex[0] == 0 && resTex[1] == 128 && resTex[2] == 128 && resTex[3] == 255;
 				Console.print(compOk);
 			} finally { dstTex.close(); } } finally { srcTex.close(); } } finally { outBuf.close(); } } finally { inBuf.close(); }
@@ -281,10 +281,10 @@ void main() {
 				u16 r16v = Bytes.readU16LE(r16B, 0);
 				i32 s32v = Bytes.readI32LE(s32B, 0);
 				bool rasterOk = cB[oTL] == 255 && cB[oTL + 1] == 255 && cB[oTL + 2] == 255
-					&& Math.absFloat(f64(Bytes.readF32LE(dB, 2 * dP + 8) - 0.6)) < 1e-3
+					&& Math.abs(f64(Bytes.readF32LE(dB, 2 * dP + 8) - 0.6)) < 1e-3
 					&& cB[oBl] >= 127 && cB[oBl] <= 128 && cB[oBl + 1] == 0 && cB[oBl + 2] >= 127 && cB[oBl + 2] <= 128
-					&& Math.absFloat(f64(Bytes.readF32LE(dB, 6 * dP + 40) - 0.2)) < 1e-3
-					&& cB[oSc] == 0 && cB[oSc + 1] == 0 && cB[oSc + 2] == 255 && Math.absFloat(f64(hdrB - 2.25)) < 1e-2
+					&& Math.abs(f64(Bytes.readF32LE(dB, 6 * dP + 40) - 0.2)) < 1e-3
+					&& cB[oSc] == 0 && cB[oSc + 1] == 0 && cB[oSc + 2] == 255 && Math.abs(f64(hdrB - 2.25)) < 1e-2
 					&& stB[2 * stP + 2 * 4] == 255 && stB[11 * stP + 11 * 4] == 255 && stB[8 * stP + 8 * 4] == 0
 					&& uCleared == 777 && uDrawn == 123456 && r16v >= 32767 && r16v <= 32768 && s32v == -42;
 				Console.print(rasterOk);
@@ -551,7 +551,7 @@ void main() {{
 			if (d > 1) {{ pixDiff = true; }}
 		}}
 		if (pixDiff) {{ diffPixels += 1; }}
-		if (Math.absFloat(f64(Bytes.readF32LE(metalDepth, o) - Bytes.readF32LE(softDepth, o))) > 1e-4) {{ depthDiffPixels += 1; }}
+		if (Math.abs(f64(Bytes.readF32LE(metalDepth, o) - Bytes.readF32LE(softDepth, o))) > 1e-4) {{ depthDiffPixels += 1; }}
 	}}
 	Console.print(f"maxDiff={{maxDiff}} diffPixels={{diffPixels}} depthDiffPixels={{depthDiffPixels}} nonClear={{nonClearPixels}} closedDev={{closedDevRejected}}");
 	Console.print(maxDiff <= 1 && diffPixels == 0 && depthDiffPixels == 0 && nonClearPixels > 400 && softDrawsOk && swapchainOk && closedDevRejected);
@@ -877,9 +877,9 @@ void main() {{
 			cEnc.dispatch(1, 1, 1); cEnc.endComputePass();
 			mDev.queue.submit(cEnc.finish());
 			MemoryRange<u8> cRes = cOut.readBytes(0, 16);
-			computeSampOk = Math.absFloat(f64(Bytes.readF32LE(cRes, 0) - 0.25)) < 0.02
-				&& Math.absFloat(f64(Bytes.readF32LE(cRes, 4) - 0.5)) < 0.02
-				&& Math.absFloat(f64(Bytes.readF32LE(cRes, 8) - 0.75)) < 0.02;
+			computeSampOk = Math.abs(f64(Bytes.readF32LE(cRes, 0) - 0.25)) < 0.02
+				&& Math.abs(f64(Bytes.readF32LE(cRes, 4) - 0.5)) < 0.02
+				&& Math.abs(f64(Bytes.readF32LE(cRes, 8) - 0.75)) < 0.02;
 		}} finally {{ cOut.close(); }} }} finally {{ cSamp.close(); }} }} finally {{ cTex.close(); }} }} finally {{ csPipe.close(); }}
 
 		// Live CAMetalLayer nativeSurfaceHandle adoption test: extract real CAMetalLayer* handle from s1 and adopt into s2!
@@ -937,7 +937,7 @@ void main() {{
 	// Check D32FloatStencil8 depth parity + D24PlusStencil8 stencil byte 0x5A parity!
 	bool d32Parity = true;
 	for (i64 p = 0; p < 256; p += 1) {{
-		if (Math.absFloat(f64(Bytes.readF32LE(mD32, p * 8) - Bytes.readF32LE(sD32, p * 8))) > 1e-4) {{ d32Parity = false; }}
+		if (Math.abs(f64(Bytes.readF32LE(mD32, p * 8) - Bytes.readF32LE(sD32, p * 8))) > 1e-4) {{ d32Parity = false; }}
 	}}
 	bool d24StencilOk = mD24[probe + 3] == 0x5A && sD24[probe + 3] == 0x5A && mD24[3] == 0 && sD24[3] == 0;
 	Console.print(f"srgb={{srgbParity}} mask={{srgbMaskOk}} mrt1={{mrt1Parity}} st={{stParity}} blend={{blendParity}} d32={{d32Parity}} d24s8={{d24StencilOk}} cs={{computeSampOk}} extra={{mExtra && sExtra}} adopt={{adoptHandleOk}} r3={{mR3Ok && sR3Ok}}");

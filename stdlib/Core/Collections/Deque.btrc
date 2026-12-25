@@ -1,5 +1,6 @@
 //! Deque: a queue: values go in and come out at both ends, each in the same short time however many there are.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -19,7 +20,7 @@ public class Deque<T> implements IIterable<T> {
 		if (capacity > DEQUE_MAX_CAPACITY) {
 			throw OutOfMemory(capacity);
 		}
-		i64 cap = capacity > 0 ? i64(Math.nextPow2(u64(Math.max(8, capacity)))) : 0;
+		i64 cap = capacity > 0 ? i64(Bits.nextPow2(u64(Math.max(8, capacity)))) : 0;
 		self.slots = Storage.filled<T?>(cap, null);
 	}
 
@@ -45,7 +46,7 @@ public class Deque<T> implements IIterable<T> {
 			throw OutOfMemory(minCapacity);
 		}
 		i64 doubled = self.slots.capacity > DEQUE_HALF_MAX_CAPACITY ? DEQUE_MAX_CAPACITY : Math.max(8, self.slots.capacity * 2);
-		i64 newCap = i64(Math.nextPow2(u64(Math.max(doubled, minCapacity))));
+		i64 newCap = i64(Bits.nextPow2(u64(Math.max(doubled, minCapacity))));
 		Storage<T?> next = Storage.filled<T?>(newCap, null);
 		if (self.length > 0) {
 			i64 beforeEnd = Math.min(self.length, self.slots.capacity - self.head);
@@ -130,8 +131,8 @@ public class Deque<T> implements IIterable<T> {
 		return item;
 	}
 
-	/// Replaces the element at logical `index` (0 = front).
-	public void set(i64 index, T value) {
+	/// Gives the place `index`, counted from the front, another value: `queue[0] = value`.
+	public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.length) {
 			throw IndexError(index, self.length);
 		}
@@ -141,11 +142,6 @@ public class Deque<T> implements IIterable<T> {
 	/// Reads the element at logical `index`: `dq[i]`.
 	public T operator [](i64 index) {
 		return self.get(index);
-	}
-
-	/// Replaces the element at logical `index`: `dq[i] = value`.
-	public void operator []=(i64 index, T value) {
-		self.set(index, value);
 	}
 
 	/// Removes all elements while retaining allocated ring capacity.

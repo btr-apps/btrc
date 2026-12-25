@@ -158,7 +158,7 @@ void main() {
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(48);
 	play(first, left);
 	// A new player goes on where the first one stopped, after 48 samples: the lowest point of the wave.
-	Console.print(Math.absFloat(f64(play(graph.takePlayer(), left)) + 0.5) < 1e-6);
+	Console.print(Math.abs(f64(play(graph.takePlayer(), left)) + 0.5) < 1e-6);
 
 	EffectChain chain = EffectChain();
 	EffectChainPlayer stages = chain.takePlayer();

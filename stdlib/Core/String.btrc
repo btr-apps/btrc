@@ -198,7 +198,7 @@ public class string implements IFormattable, IHashable {
 		return both;
 	}
 
-	/// Zero-copy slice covering byte range `[start, end)`.
+	/// The text from the byte `start` up to and without the byte `end`, in the same memory.
 	public string slice(i64 start, i64 end) {
 		if (start < 0 || end < start || end > self.bytes) {
 			return throwOutsideRange<string>(start, end - start, self.bytes);
@@ -210,6 +210,11 @@ public class string implements IFormattable, IHashable {
 			return "";
 		}
 		return string(self.whole || self, Memory.offset(self.start, start), end - start);
+	}
+
+	/// The text from the byte `start` on, in the same memory.
+	public string sliceFrom(i64 start) {
+		return self.slice(start, self.bytes);
 	}
 
 	/// Whether this string starts with `prefix`.

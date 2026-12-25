@@ -50,15 +50,10 @@ public class HandleTable<T> {
 		return self.slots.isValid(handle);
 	}
 
-	/// The value of `handle`, or null if it was removed, or the handle is another table's or stands for none.
-	@inline @realtime public T? get(Handle<T> handle) {
+	/// The value of `handle`, or null if it was removed, or the handle is another table's or stands for none: `table[handle]`.
+	@inline @realtime public T? operator [](Handle<T> handle) {
 		i64 slot = self.slots.slotOf(handle);
 		return slot < 0 ? null : Memory.read(self.values.start, slot);
-	}
-
-	/// The value of `handle`, or null: `table[handle]`.
-	@inline @realtime public T? operator [](Handle<T> handle) {
-		return self.get(handle);
 	}
 
 	/// Puts `value` in a free slot, and returns its handle.

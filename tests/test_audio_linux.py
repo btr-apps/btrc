@@ -96,7 +96,7 @@ class Levels implements IAudioCallback {
 		for (i64 c = 0; c < inputs.length; c += 1) {
 			MemoryRange<f32> samples = inputs[c];
 			i64 last = block.frames - 1;
-			if (last >= 0 && last < samples.length && Math.absFloat(f64(samples[last]) - f64(c + 1) * 0.1) < 0.0001) {
+			if (last >= 0 && last < samples.length && Math.abs(f64(samples[last]) - f64(c + 1) * 0.1) < 0.0001) {
 				right += 1;
 			}
 		}

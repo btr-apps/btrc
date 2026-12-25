@@ -26,7 +26,7 @@ Vector<MemoryRange<u8>> files(string format, string separator, string text) {
 	Vector<MemoryRange<u8>> made = [];
 	for symbol, entry in module.entries {
 		i64 last = symbol.lastIndexOf(separator);
-		string name = last < 0 ? symbol : symbol.slice(last + separator.length, symbol.length);
+		string name = last < 0 ? symbol : symbol.sliceFrom(last + separator.length);
 		Vector<Node> nodes = Expansion.nodes(module, name, entry);
 		made.push(f".{name}".toBytes());
 		made.push(format == "text" ? LineWriter.write(nodes) : BitstreamWriter.write(settings, nodes));

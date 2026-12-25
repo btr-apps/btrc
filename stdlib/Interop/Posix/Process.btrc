@@ -1,5 +1,6 @@
 //! Processes, the environment and the clocks of a process on POSIX systems.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Time.Duration;
 import Library.Interop.Posix.Raw;
 
@@ -34,11 +35,7 @@ public u32 gid() {
 public string hostName() {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HOST_NAME_BUF_BYTES);
 	gethostname(buf);
-	i64 len = 0;
-	while (len < buf.length && buf[len] != 0) {
-		len += 1;
-	}
-	return string.fromSystemBytes(buf, len);
+	return string.fromSystemBytes(Bytes.beforeZero(buf));
 }
 
 /// Reads an environment variable, returning `null` if unset.

@@ -132,7 +132,7 @@ void main() {
 	Console.print(rx0 == f32(0.0) && ry0 == f32(0.0) && rnanx == f32(0.0) && rnany == f32(0.0) && rinfx == f32(0.0) && rinfy == f32(0.0) && rninfx == f32(0.0) && rninfy == f32(0.0));
 	var (rx1, ry1) = applyDeadzone(f32(0.6), f32(0.0), f32(0.2), DeadzoneMode.Radial);
 	var (ax1, ay1) = applyDeadzone(f32(0.15), f32(0.6), f32(0.2), DeadzoneMode.Axial);
-	Console.print(Math.absFloat(f64(rx1) - 0.5) < 1e-5 && ry1 == f32(0.0) && ax1 == f32(0.0) && Math.absFloat(f64(ay1) - 0.5) < 1e-5);
+	Console.print(Math.abs(f64(rx1) - 0.5) < 1e-5 && ry1 == f32(0.0) && ax1 == f32(0.0) && Math.abs(f64(ay1) - 0.5) < 1e-5);
 	Console.print(applyAxialDeadzone(nanF, f32(0.2)) == f32(0.0) && applyTriggerDeadzone(nanF, f32(0.1)) == f32(0.0));
 
 	// RumbleCommand envelope + NaN sanitization
@@ -140,7 +140,7 @@ void main() {
 	var (loMid, hiMid) = r.intensitiesAt(500);
 	var (loAtk, _) = r.intensitiesAt(100);
 	var (loEnd, _) = r.intensitiesAt(1000);
-	Console.print(Math.absFloat(f64(loMid) - 0.8) < 1e-5 && hiMid == f32(0.0) && Math.absFloat(f64(loAtk) - 0.4) < 1e-5 && loEnd == f32(0.0));
+	Console.print(Math.abs(f64(loMid) - 0.8) < 1e-5 && hiMid == f32(0.0) && Math.abs(f64(loAtk) - 0.4) < 1e-5 && loEnd == f32(0.0));
 
 	// Pads in memory, whose buttons and axes are named by the keys of their backends
 	VirtualGamepadProvider provider = VirtualGamepadProvider();
@@ -155,14 +155,14 @@ void main() {
 	bool copyStateOk = false;
 	if (d1 != null) {
 		GamepadState snap = d1.state;
-		bool snapMatches = snap.isPressed(GamepadButton.A) && Math.absFloat(f64(snap.leftX) - 0.6) < 1e-5;
+		bool snapMatches = snap.isPressed(GamepadButton.A) && Math.abs(f64(snap.leftX) - 0.6) < 1e-5;
 		snap.setButton(GamepadButton.A, false);
 		snap[GamepadAxis.LeftX] = f32(0.0);
 		GamepadState snap2 = d1.state;
-		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.absFloat(f64(snap2.leftX) - 0.6) < 1e-5;
+		copyStateOk = snapMatches && snap2.isPressed(GamepadButton.A) && Math.abs(f64(snap2.leftX) - 0.6) < 1e-5;
 	}
-	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
-	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && provider.disconnect(p2) && provider.deviceCount == 1);
+	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.abs(f64(s1.leftX) - 0.5) < 1e-5);
+	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.abs(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && provider.disconnect(p2) && provider.deviceCount == 1);
 	// A pad that is unplugged has no button down and doesn't rumble.
 	Handle<GamepadDevice> p4 = provider.connectDevice("Unplugged");
 	GamepadDevice? d4 = provider.device(p4);

@@ -99,7 +99,7 @@ class Statement {
 		while (self.tokens[end] != "}") {
 			end -= 1;
 		}
-		made.extend(self.tokens.slice(end, self.tokens.length));
+		made.extend(self.tokens.sliceFrom(end));
 		return Statement(made);
 	}
 

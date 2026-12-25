@@ -152,14 +152,14 @@ public class Camera3D {
 		f32 px = f32(py64 / f64(aspect));
 		f32 a = f32(-f64(farPlane) / span);
 		f32 b = f32(-(f64(farPlane) * f64(nearPlane)) / span);
-		if (!isFiniteVec4(f32x4(px, py, a, b)) || Math.absFloat(f64(px)) <= CAM_EPSILON || Math.absFloat(f64(py)) <= CAM_EPSILON || Math.absFloat(f64(b)) <= CAM_EPSILON) {
+		if (!isFiniteVec4(f32x4(px, py, a, b)) || Math.abs(f64(px)) <= CAM_EPSILON || Math.abs(f64(py)) <= CAM_EPSILON || Math.abs(f64(b)) <= CAM_EPSILON) {
 			return false;
 		}
 		f32 invPx = f32(1.0 / f64(px));
 		f32 invPy = f32(1.0 / f64(py));
 		f32 invB = f32(1.0 / f64(b));
 		f32 aOverB = f32(f64(a) / f64(b));
-		return isFiniteVec4(f32x4(invPx, invPy, invB, aOverB)) && Math.absFloat(f64(invB)) >= F32_SMALLEST_NORMAL;
+		return isFiniteVec4(f32x4(invPx, invPy, invB, aOverB)) && Math.abs(f64(invB)) >= F32_SMALLEST_NORMAL;
 	}
 
 	@inline @realtime private static bool isValidOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
@@ -181,7 +181,7 @@ public class Camera3D {
 		f32 invH = f32(1.0 / f64(orthoHalfHeight));
 		f32 c = f32(-1.0 / span);
 		f32 d = f32(-f64(nearPlane) / span);
-		if (!isFiniteVec4(f32x4(invW, invH, c, d)) || Math.absFloat(f64(c)) <= 0.0) {
+		if (!isFiniteVec4(f32x4(invW, invH, c, d)) || Math.abs(f64(c)) <= 0.0) {
 			return false;
 		}
 		f32 invC = f32(1.0 / f64(c));
@@ -252,8 +252,8 @@ public class Camera3D {
 		f64 rz = fx * uy0 - fy * ux0;
 		f64 rLen = Math.hypot(Math.hypot(rx, ry), rz);
 		if (!Math.isFinite(rLen) || rLen <= CAM_EPSILON) {
-			f64 fbX = Math.absFloat(fy) < 0.9 ? 0.0 : 1.0;
-			f64 fbY = Math.absFloat(fy) < 0.9 ? 1.0 : 0.0;
+			f64 fbX = Math.abs(fy) < 0.9 ? 0.0 : 1.0;
+			f64 fbY = Math.abs(fy) < 0.9 ? 1.0 : 0.0;
 			rx = fy * 0.0 - fz * fbY;
 			ry = fz * fbX - fx * 0.0;
 			rz = fx * fbY - fy * fbX;
@@ -373,7 +373,7 @@ public class Camera3D {
 		if (!self.isOrthographic && f64(clip.w) <= CAM_EPSILON) {
 			return null;
 		}
-		if (Math.absFloat(f64(clip.w)) <= CAM_EPSILON) {
+		if (Math.abs(f64(clip.w)) <= CAM_EPSILON) {
 			return null;
 		}
 		f32 invW = f32(1.0) / clip.w;
@@ -396,7 +396,7 @@ public class Camera3D {
 		f32 ndcX = (screenPosDepth.x / viewportWidth) * f32(2.0) - f32(1.0);
 		f32 ndcY = (f32(1.0) - (screenPosDepth.y / viewportHeight)) * f32(2.0) - f32(1.0);
 		f32x4 world = self.inverseViewProjectionMatrix * f32x4(ndcX, ndcY, screenPosDepth.z, 1.0);
-		if (!isFiniteVec4(world) || Math.absFloat(f64(world.w)) <= CAM_EPSILON) {
+		if (!isFiniteVec4(world) || Math.abs(f64(world.w)) <= CAM_EPSILON) {
 			return null;
 		}
 		f32x3 out = world.xyz * (f32(1.0) / world.w);

@@ -103,7 +103,7 @@ class Change {
 			i64 end = self.text.indexOf("\n", at) + 1;
 			end = end == 0 ? self.text.length : end;
 			if (self.text.slice(at, end).trimStart().startsWith(HEAD)) {
-				return f"{self.text.slice(0, end).trimEnd()}\n{row}{self.text.slice(end, self.text.length)}";
+				return f"{self.text.slice(0, end).trimEnd()}\n{row}{self.text.sliceFrom(end)}";
 			}
 			at = end;
 		}
@@ -115,8 +115,8 @@ class Change {
 		for place in Regex.compile("\\bversion\\s*=\\s*").findAll(self.text) {
 			for quote in ["\"", "'"] {
 				string value = f"{quote}{old}{quote}";
-				if (self.text.slice(place.end, self.text.length).startsWith(value)) {
-					string made = f"{self.text.slice(0, place.start)}version = {json(version)}{self.text.slice(place.end + value.length, self.text.length)}";
+				if (self.text.sliceFrom(place.end).startsWith(value)) {
+					string made = f"{self.text.slice(0, place.start)}version = {json(version)}{self.text.sliceFrom(place.end + value.length)}";
 					if (says(made, wanted)) {
 						return made;
 					}

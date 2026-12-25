@@ -362,5 +362,5 @@ i32 main(Vector<string> args) {
 		CommandParameter("timeout", ParameterKind.Integer, description = f"How many ms an answer may take, 1 to {CLIENT_MAX_TIMEOUT_MS}", fallback = JSONValue.Int(i64(CLIENT_DEFAULT_TIMEOUT_MS)), letter = "t"),
 	]);
 	registerAll(commands, line.options);
-	return line.run(args.length > 1 ? args.slice(1, args.length) : ["--help"]);
+	return line.run(args.length > 1 ? args.sliceFrom(1) : ["--help"]);
 }

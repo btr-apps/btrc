@@ -67,7 +67,7 @@ public struct TransferFunction {
 	@noThrow @realtime public f64 toLinear(f64 stored) {
 		switch (self.kind) {
 			case TransferKind.Power:
-				f64 x = Math.absFloat(stored);
+				f64 x = Math.abs(stored);
 				f64 light = x >= self.d ? (Math.pow(Math.max(self.a * x + self.b, 0.0), self.gamma) + self.e) : (self.c * x + self.f);
 				return stored < 0.0 ? -light : light;
 			case TransferKind.PQ:
@@ -81,7 +81,7 @@ public struct TransferFunction {
 	@noThrow @realtime public f64 fromLinear(f64 light) {
 		switch (self.kind) {
 			case TransferKind.Power:
-				f64 y = Math.absFloat(light);
+				f64 y = Math.abs(light);
 				f64 stored = self.d;
 				if (y >= self.c * self.d + self.f) {
 					stored = (Math.pow(Math.max(y - self.e, 0.0), 1.0 / self.gamma) - self.b) / self.a;

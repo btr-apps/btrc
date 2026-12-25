@@ -75,7 +75,7 @@ abstract class KeyTable<K : IKey> {
 		if (capacity > KEY_TABLE_MAX) {
 			throw OutOfMemory(capacity);
 		}
-		return capacity <= KEY_TABLE_TAGS ? 0 : i64(Math.nextPow2(u64(capacity + (capacity + 2) / 3)));
+		return capacity <= KEY_TABLE_TAGS ? 0 : i64(Bits.nextPow2(u64(capacity + (capacity + 2) / 3)));
 	}
 
 	/// Free slots, and no empty index behind them.

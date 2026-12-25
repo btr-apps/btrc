@@ -89,6 +89,21 @@ public class Bits {
 		return x != 0 && (x & (x - 1)) == 0;
 	}
 
+	/// The smallest power of two that isn't below `x`: 1 for 0, and 0 above `2^63`, where there is none.
+	@inline @realtime public static u64 nextPow2(u64 x) {
+		if (x <= 1) {
+			return 1;
+		}
+		u64 v = x - 1;
+		v |= v >> 1;
+		v |= v >> 2;
+		v |= v >> 4;
+		v |= v >> 8;
+		v |= v >> 16;
+		v |= v >> 32;
+		return v + 1;
+	}
+
 	/// Reverses the byte order of a 16-bit unsigned integer.
 	@inline @realtime public static u16 bswap16(u16 x) {
 		return u16((x >> 8) | (x << 8));

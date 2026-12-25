@@ -473,7 +473,7 @@ class SoftwareShapes {
 		shape.edge1 = edgeBetween(bx, by, cx, cy);
 		shape.edge2 = edgeBetween(cx, cy, ax, ay);
 		SoftwarePlane depth = self.planeOver(a, b, c, self.depths[a], self.depths[b], self.depths[c]);
-		depth.at += self.biasOf(Math.max(Math.absFloat(self.depths[a]), Math.max(Math.absFloat(self.depths[b]), Math.absFloat(self.depths[c]))), Math.max(Math.absFloat(depth.dx), Math.absFloat(depth.dy)));
+		depth.at += self.biasOf(Math.max(Math.abs(self.depths[a]), Math.max(Math.abs(self.depths[b]), Math.abs(self.depths[c]))), Math.max(Math.abs(depth.dx), Math.abs(depth.dy)));
 		shape.depth = depth;
 		shape.overW = self.planeOver(a, b, c, self.overWs[a], self.overWs[b], self.overWs[c]);
 		shape.secondOverW = self.planeOver(a, b, c, self.shareOverW(a, 4), self.shareOverW(b, 4), self.shareOverW(c, 4));

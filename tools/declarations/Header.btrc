@@ -233,7 +233,7 @@ class Header {
 		string type = name;
 		while (made.isEmpty && type.contains("_")) {
 			type = type.slice(0, type.lastIndexOf("_"));
-			string method = name.slice(type.length + 1, name.length);
+			string method = name.sliceFrom(type.length + 1);
 			for rule in methods.items {
 				Statement? table = self.stated[rule.items[1].text];
 				if (rule.items[0].text == type && table != null && table.indexOf(method) >= 0) {

@@ -196,8 +196,8 @@ public struct PersistentMap<K : IKey, V> {
 		return null;
 	}
 
-	/// Returns the value bound to `key`, or `null` if absent.
-	public V? get(K key) {
+	/// The value for `key`, or null if the key isn't there: `map[key]`.
+	public V? operator [](K key) {
 		PLeaf<K, V>? leaf = self.leafOf(@hashWith<IHashable>(key));
 		if (leaf == null) {
 			return null;
@@ -207,11 +207,6 @@ public struct PersistentMap<K : IKey, V> {
 			return null;
 		}
 		return leaf.values[at];
-	}
-
-	/// Returns the value bound to `key`, or `null` if absent: `map[key]`.
-	public V? operator [](K key) {
-		return self.get(key);
 	}
 
 	/// Whether `key` is present in this version of the map.

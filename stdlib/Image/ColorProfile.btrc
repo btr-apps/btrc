@@ -158,7 +158,7 @@ struct ToneCurve {
 	bool matches(ToneCurve other) {
 		for (i64 i = 0; i <= 256; i += 1) {
 			f64 v = f64(i) / 256.0;
-			if (Math.absFloat(TransferFunction.SRGB.fromLinear(self.toLinear(v)) - TransferFunction.SRGB.fromLinear(other.toLinear(v))) > CURVE_TOLERANCE) {
+			if (Math.abs(TransferFunction.SRGB.fromLinear(self.toLinear(v)) - TransferFunction.SRGB.fromLinear(other.toLinear(v))) > CURVE_TOLERANCE) {
 				return false;
 			}
 		}
@@ -258,7 +258,7 @@ public class ColorProfile {
 		f32x3 b = xyzOfChromaticity(xy[4], xy[5]);
 		f32x3 white = xyzOfChromaticity(xy[6], xy[7]);
 		f32 det = dot(r, cross(g, b));
-		if (Math.absFloat(f64(det)) < 1e-9) {
+		if (Math.abs(f64(det)) < 1e-9) {
 			return ColorProfile.unusable("the file's chromaticities aren't three different colors", name);
 		}
 		f32x3x3 toWhite = f32x3x3(r * (dot(white, cross(g, b)) / det), g * (dot(white, cross(b, r)) / det), b * (dot(white, cross(r, g)) / det));
@@ -370,7 +370,7 @@ public class ColorProfile {
 
 	@realtime private static bool closeTo(f32x3 a, f32x3 b) {
 		f32x3 d = a - b;
-		return Math.absFloat(f64(d.x)) < MATRIX_TOLERANCE && Math.absFloat(f64(d.y)) < MATRIX_TOLERANCE && Math.absFloat(f64(d.z)) < MATRIX_TOLERANCE;
+		return Math.abs(f64(d.x)) < MATRIX_TOLERANCE && Math.abs(f64(d.y)) < MATRIX_TOLERANCE && Math.abs(f64(d.z)) < MATRIX_TOLERANCE;
 	}
 
 	/// The profile, with the color space it equals if there is one.

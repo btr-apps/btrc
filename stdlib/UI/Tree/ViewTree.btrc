@@ -2,6 +2,7 @@
 //! unified Z-layered `Grid` track & placement properties, `Viewport` camera metadata, and
 //! the bindings of each node, which end with it.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, ColorSpace, Image, PixelFormat};
@@ -57,7 +58,7 @@ public class ViewTree {
 		if (initialCapacity < 1 || initialCapacity > MAX_NODE_STORAGE_CAP) {
 			throw InvalidArgumentError("ViewTree initialCapacity out of range");
 		}
-		i64 c = i64(Math.nextPow2(u64(initialCapacity)));
+		i64 c = i64(Bits.nextPow2(u64(initialCapacity)));
 		self.handles = HandleAllocator<View>(c);
 		self.storage = NodeStorage(c);
 		self.tagIndex = Map<string, Handle<View>>(c);

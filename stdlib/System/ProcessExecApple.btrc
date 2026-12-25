@@ -1,5 +1,6 @@
 //! The path of the running program on Apple systems.
 
+import Library.Core.Bytes.Bytes;
 import Library.System.RawAppleDyld;
 
 const i64 EXEC_PATH_FIRST_BYTES = 1024;
@@ -15,9 +16,5 @@ string currentExecutablePath() {
 			throw PlatformError("Process.executablePath", kind = ErrorKind.Other, detail = "the system gave no path for this program");
 		}
 	}
-	i64 length = 0;
-	while (length < path.length && path[length] != 0) {
-		length += 1;
-	}
-	return string.fromSystemBytes(path, length);
+	return string.fromSystemBytes(Bytes.beforeZero(path));
 }

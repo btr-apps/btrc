@@ -67,7 +67,7 @@ public class UnicodeFile {
 			number += 1;
 			string place = f"{name}:{number}";
 			if (line.startsWith("# @missing:")) {
-				self.missing.push(Record(place, line.slice(11, line.length)));
+				self.missing.push(Record(place, line.sliceFrom(11)));
 				continue;
 			}
 			if (self.version == null) {

@@ -189,7 +189,7 @@ class HTTPReader {
 		while (start < text.length && HTTPReader.isBlank(text.byteAt(start))) {
 			start += 1;
 		}
-		return HTTPReader.trimEnd(text.slice(start, text.length));
+		return HTTPReader.trimEnd(text.sliceFrom(start));
 	}
 
 	private static void addHeaderLine(string line, HTTPHeaders headers) {
@@ -198,7 +198,7 @@ class HTTPReader {
 			throw FormatError(f"malformed HTTP header line '{line}'");
 		}
 		// The name isn't trimmed: RFC 9112, 5.1 forbids blanks before the colon, and `add` refuses them.
-		headers.add(line.slice(0, colon), HTTPReader.trimBlanks(line.slice(colon + 1, line.length)));
+		headers.add(line.slice(0, colon), HTTPReader.trimBlanks(line.sliceFrom(colon + 1)));
 	}
 
 	/// The headers of a head from `readHead`. A line that continues the one before (RFC 9112, 5.2) becomes one with it if `joinsLines`, as a

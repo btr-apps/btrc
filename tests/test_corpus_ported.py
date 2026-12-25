@@ -543,7 +543,7 @@ void main() {
 				&& nameStr.length == 10 && nameStr.startsWith("btrc\nA")
 				&& nameStr.byteAt(6) == 0xF0 && nameStr.byteAt(7) == 0x9F && nameStr.byteAt(8) == 0x98 && nameStr.byteAt(9) == 0x80
 				&& jt.countAt(numsIdx) == 6 && jt.intAt(n0) == 1
-				&& Math.absFloat(jt.numberAt(n1) - 2.5) < 1e-12
+				&& Math.abs(jt.numberAt(n1) - 2.5) < 1e-12
 				&& jt.intAt(n2) == -42 && jt.kindAt(n3) == JSONTapeKind.Null
 				&& jt.boolAt(n4) && !jt.boolAt(n5)
 				&& jt.intAt(dupIdx) == 9 && jt.textEquals(kIdx, "v") && !jt.textEquals(kIdx, "w")
@@ -630,8 +630,8 @@ void main() {
 	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
 	u16 oneH = Bits.f32ToF16Bits(1.5);
 	u16 bf = Bits.f32ToBf16Bits(-2.5);
-	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(Bits.f16BitsToF32(oneH)) - 1.5) < 1e-6
-		&& Math.absFloat(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
+	bool f16Ok = subH == 0x0001 && Math.abs(f64(Bits.f16BitsToF32(oneH)) - 1.5) < 1e-6
+		&& Math.abs(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
 	JSONValue jv = JSON.parse("{\\"k\\": \\"hi\\", \\"n\\": 42}");
 	Map<string, JSONValue>? obj = JSON.asObject(jv);
 	bool jsonOk = obj != null && JSON.asString(obj.get("k") || JSONValue.Null) == "hi"

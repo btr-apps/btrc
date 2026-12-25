@@ -59,8 +59,8 @@ struct RoundedBox {
 	}
 
 	@inline @realtime private f64 distance(f64 beside, f64 below) {
-		f64 qx = Math.absFloat(beside) - self.halfWidth + self.radius;
-		f64 qy = Math.absFloat(below) - self.halfHeight + self.radius;
+		f64 qx = Math.abs(beside) - self.halfWidth + self.radius;
+		f64 qy = Math.abs(below) - self.halfHeight + self.radius;
 		return Math.hypot(Math.max(qx, 0.0), Math.max(qy, 0.0)) + Math.min(Math.max(qx, qy), 0.0) - self.radius;
 	}
 
@@ -91,7 +91,7 @@ struct RoundedBox {
 	/// The pixels of the row `y` of the picture.
 	@realtime BoxRow rowAt(i64 y) {
 		f64 below = (f64(y) + 0.5) / self.scale - self.middleY;
-		f64 past = Math.absFloat(below) - self.halfHeight + self.radius;
+		f64 past = Math.abs(below) - self.halfHeight + self.radius;
 		f64 slack = PIXEL_SLACK * self.pixel;
 		f64 covered = self.reach(past, 0.5 * self.pixel + slack);
 		if (covered < 0.0) {

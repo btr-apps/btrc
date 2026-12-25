@@ -108,7 +108,7 @@ public class CUJRunner {
 		if (eq > 0 && eq + 1 < entry.length) {
 			string prefix = entry.slice(0, eq);
 			if (!prefix.contains("/") && !prefix.contains("\\")) {
-				return (prefix, entry.slice(eq + 1, entry.length));
+				return (prefix, entry.sliceFrom(eq + 1));
 			}
 		}
 		return (Path.stem(entry), entry);

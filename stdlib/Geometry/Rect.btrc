@@ -19,7 +19,7 @@ public struct Size implements IFormattable {
 
 	/// Whether both sides are within `eps` of those of `other`.
 	@inline @realtime public bool equalsApprox(Size other, f64 eps = 0.001) {
-		return Math.absFloat(self.width - other.width) <= eps && Math.absFloat(self.height - other.height) <= eps;
+		return Math.abs(self.width - other.width) <= eps && Math.abs(self.height - other.height) <= eps;
 	}
 
 	public string toString() {

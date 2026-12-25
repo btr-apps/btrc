@@ -1,5 +1,6 @@
 //! FlatIntMap: a map from `i64` to `i64` that realtime code can read and remove from. For everything else use `Map`.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -12,7 +13,7 @@ const i64 FLAT_INT_MAP_MAX_CAPACITY = i64(1) << 58;
 /// Preallocated flat open-addressing `i64 -> i64` hash map with zero per-entry allocations.
 ///
 /// Uses linear probing over flat `Storage` arrays with SplitMix64 key mixing and backward-shift
-/// deletion so tombstones never accumulate or degrade probe lengths. `get`, `has`, `remove`, and
+/// deletion so tombstones never accumulate or degrade probe lengths. reading, `has`, `remove`, and
 /// `clear` are `@realtime` (zero heap allocation, zero throw); `put` auto-grows when load factor
 /// exceeds 70%.
 public class FlatIntMap {
@@ -27,7 +28,7 @@ public class FlatIntMap {
 			throw InvalidArgumentError("FlatIntMap capacity out of range");
 		}
 		i64 target = Math.max(FLAT_INT_MAP_MIN_CAPACITY, initialCapacity);
-		i64 tableCap = i64(Math.nextPow2(u64(target)));
+		i64 tableCap = i64(Bits.nextPow2(u64(target)));
 		self.keys = Storage.zeroed<i64>(tableCap);
 		self.vals = Storage.zeroed<i64>(tableCap);
 		self.states = Storage.zeroed<u8>(tableCap);

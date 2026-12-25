@@ -89,8 +89,9 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 		return Memory.read(self.values.start, number);
 	}
 
-	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent.
-	public V? get(K key) {
+	/// The value for `key`, or null if the key isn't there: `cache[key]`. It counts as a use, so the key is the last to leave. `peek`
+	/// reads without that.
+	public V? operator [](K key) {
 		var (slot, _) = self.find(key);
 		i64 number = self.numberAt(slot);
 		if (number < 0) {
@@ -98,11 +99,6 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 		}
 		self.moveToFront(number);
 		return Memory.read(self.values.start, number);
-	}
-
-	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent: `cache[key]`.
-	public V? operator [](K key) {
-		return self.get(key);
 	}
 
 	/// Inserts or updates `key` with `value` and `weight`, evicting LRU entries as needed. Every evicted entry gets its

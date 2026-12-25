@@ -232,14 +232,14 @@ void main() {{
 					f32 pass2Exp = pass1Exp * 3.0 + (f32(i) * 2.0) + 1.5;
 					f32 got1 = Bytes.readF32LE(resPass1, i * 4);
 					f32 got2 = Bytes.readF32LE(resPass2, i * 4);
-					if (Math.absFloat(f64(got1 - pass1Exp)) > 1e-4 || Math.absFloat(f64(got2 - pass2Exp)) > 1e-4) {{
+					if (Math.abs(f64(got1 - pass1Exp)) > 1e-4 || Math.abs(f64(got2 - pass2Exp)) > 1e-4) {{
 						fmaExact = false;
 					}}
 				}}
 				f32 tail0 = Bytes.readF32LE(tail, 0);
 				f32 exp60p1 = (60.0 * 0.5) * 3.0 + (60.0 * 2.0) + 1.5;
 				f32 exp60p2 = exp60p1 * 3.0 + (60.0 * 2.0) + 1.5;
-				Console.print(fmaExact && Math.absFloat(f64(tail0 - exp60p2)) <= 1e-4);
+				Console.print(fmaExact && Math.abs(f64(tail0 - exp60p2)) <= 1e-4);
 
 				// Restore bufA for scaleAdd test
 				bufA.writeBytes(0, aBytes);
@@ -277,7 +277,7 @@ void main() {{
 				for (i64 i = 0; i < 37; i += 1) {{
 					f32 exp = (f32(i) * 0.5) * 4.0 + 10.0;
 					f32 got = Bytes.readF32LE(scaled, i * 4);
-					if (Math.absFloat(f64(got - exp)) > 1e-5) {{
+					if (Math.abs(f64(got - exp)) > 1e-5) {{
 						scaleExact = false;
 					}}
 				}}

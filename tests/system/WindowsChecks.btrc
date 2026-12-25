@@ -51,7 +51,7 @@ void checkLongPaths(Checks check, string top) {
 	string before = Directory.current();
 	Directory.setCurrent(top);
 	try {
-		string relative = deep.slice(top.length + 1, deep.length);
+		string relative = deep.sliceFrom(top.length + 1);
 		check.that(File.readText(f"{relative}/file") == "two", "a relative path that is long only with the current folder");
 	} finally {
 		Directory.setCurrent(before);

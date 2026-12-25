@@ -270,11 +270,11 @@ void main() {
 		&& br.readF32LE() == f32(-12.25) && br.readF64LE() == 3.141592653589793 && br.isEOF;
 	Console.print(f"bin:{binOk}");
 
-	// Bits Hacker's Delight + Math.nextPow2
+	// Bits Hacker's Delight + Bits.nextPow2
 	bool bitsOk = Bits.clz64(0) == 64 && Bits.clz64(1) == 63 && Bits.clz64(0x8000000000000000) == 0
 		&& Bits.ctz64(0) == 64 && Bits.ctz64(1) == 0 && Bits.ctz64(0x8000000000000000) == 63
 		&& Bits.popcount64(0xF0F0F0F0F0F0F0F0) == 32 && Bits.isPow2(4096) && !Bits.isPow2(4095)
-		&& Math.nextPow2(1000) == 1024 && Bits.bswap32(0x12345678) == 0x78563412
+		&& Bits.nextPow2(1000) == 1024 && Bits.bswap32(0x12345678) == 0x78563412
 		&& Bits.rotl32(0x12345678, 8) == 0x34567812 && Bits.rotr32(0x12345678, 8) == 0x78123456
 		&& Bits.bitReverse8(0xB4) == 0x2D;
 	Console.print(f"bits:{bitsOk}");
@@ -523,7 +523,7 @@ void main() {
 	Map<string, TOMLValue> rt = TOML.parse(TOML.stringify(t, sortKeys = true));
 	TOMLValue? rName = rt["name"]; TOMLValue? rHex = rt["hex"]; TOMLValue? rGenVal = rt["gen"];
 	Vector<TOMLValue>? rGen = rGenVal != null ? TOML.asArray(rGenVal) : null;
-	bool rtOk = tName == "btrc" && Math.absFloat(tPi - 3.1415) < 1e-9 && tInlineB
+	bool rtOk = tName == "btrc" && Math.abs(tPi - 3.1415) < 1e-9 && tInlineB
 		&& rName != null && (TOML.asString(rName) || "") == "btrc"
 		&& rHex != null && (TOML.asInt(rHex) || 0) == 0xDEADBEEF
 		&& rGen != null && rGen.length == 2;

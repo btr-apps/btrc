@@ -192,19 +192,19 @@ public class MIMEType {
 
 	static string extractExtension(string path) {
 		i64 slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-		string file = slash >= 0 ? path.slice(slash + 1, path.length) : path;
+		string file = slash >= 0 ? path.sliceFrom(slash + 1) : path;
 		i64 dot = file.lastIndexOf(".");
 		if (dot <= 0) {
 			return "";
 		}
-		return file.slice(dot + 1, file.length);
+		return file.sliceFrom(dot + 1);
 	}
 
 	/// Resolves a file extension (with or without leading `.`) to its canonical MIME type.
 	public static string fromExtension(string ext) {
 		string clean = ext.trim().toLowerASCII();
 		if (clean.startsWith(".")) {
-			clean = clean.slice(1, clean.length);
+			clean = clean.sliceFrom(1);
 		}
 		if (clean.isEmpty) {
 			return MIMEType.defaultBinary();

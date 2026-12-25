@@ -228,7 +228,7 @@ class InputBridge {
 			self.delay -= Math.min(surplus, CATCH_UP * length);
 		}
 		f64 late = heard - self.delay - self.position;
-		if (Math.absFloat(late) > f64(self.recorded.blockFrames) + length + self.reserveFor(frames)) {
+		if (Math.abs(late) > f64(self.recorded.blockFrames) + length + self.reserveFor(frames)) {
 			// Frames were left out, or one of the devices stood still.
 			return false;
 		}

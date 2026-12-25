@@ -211,7 +211,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 				return null;
 			}
 			string leftStr = text.slice(0, dbl);
-			string rightStr = text.slice(dbl + 2, text.length);
+			string rightStr = text.sliceFrom(dbl + 2);
 			Vector<u16> left = Vector<u16>();
 			Vector<u16> right = Vector<u16>();
 			if (!IPv6Addr.appendHexGroups(leftStr, left, false) || !IPv6Addr.appendHexGroups(rightStr, right, true)) {

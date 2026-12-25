@@ -162,7 +162,7 @@ class ScriptBuiltins {
 			throw ScriptRuntimeError("abs() expects a number");
 		}
 		if (value.kind == SlotKind.Float) {
-			return Slot.ofFloat(Math.absFloat(value.float));
+			return Slot.ofFloat(Math.abs(value.float));
 		}
 		if (value.bits == I64_MIN) {
 			throw ScriptRuntimeError("integer overflow in abs()");

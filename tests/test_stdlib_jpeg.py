@@ -462,7 +462,7 @@ void main() {
 			&& (doc.getString(ExifTag.Model) || "") == "M11"
 			&& doc.orientation == 6
 			&& (doc.getInt(ExifTag.ISOSpeedRatings) || 0) == 800
-			&& expSec != null && Math.absFloat(expSec - 0.004) < 1e-6;
+			&& expSec != null && Math.abs(expSec - 0.004) < 1e-6;
 	}
 	Console.print(exifOk);
 

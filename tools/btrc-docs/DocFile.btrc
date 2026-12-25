@@ -30,7 +30,7 @@ public class DocFile {
 		for line in File.readText(path).split("\n") {
 			string text = line.trim();
 			if (text.startsWith("//!")) {
-				lines.push(text.slice(3, text.length).trim());
+				lines.push(text.sliceFrom(3).trim());
 			} else if (text.isEmpty && lines.isEmpty) {
 				first += 1;
 			} else {

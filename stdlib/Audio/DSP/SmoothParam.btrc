@@ -111,8 +111,8 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 		switch (self.mode) {
 			case SmoothingMode.Exponential:
 				f64 diff = self.target - self.current;
-				f64 snapTol = Math.max(1.0e-7, Math.absFloat(self.target) * 1.0e-8);
-				if (!Math.isFinite(diff) || Math.absFloat(diff) <= snapTol) {
+				f64 snapTol = Math.max(1.0e-7, Math.abs(self.target) * 1.0e-8);
+				if (!Math.isFinite(diff) || Math.abs(diff) <= snapTol) {
 					self.current = self.target;
 				} else {
 					f64 next = self.current + self.expCoeff * diff;

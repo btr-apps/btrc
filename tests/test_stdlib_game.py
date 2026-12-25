@@ -124,9 +124,9 @@ void main() {
 	bool setHzNanErr = false;
 	try { clk.fixedHz = Math.nan(); } catch (InvalidArgumentError e) { setHzNanErr = true; }
 	i64 s1 = clk.advance(1.0 / 120.0);
-	bool halfOk = setHzErr && setHzNanErr && !clk.paused && s1 == 0 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
+	bool halfOk = setHzErr && setHzNanErr && !clk.paused && s1 == 0 && Math.abs(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
 	i64 s2 = clk.advance(1.0 / 60.0);
-	bool stepOk = s2 == 1 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 1;
+	bool stepOk = s2 == 1 && Math.abs(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 1;
 
 	// Reject NaN, +Inf, -Inf, negative dt without changing state.
 	f64 alphaBefore = clk.alpha;
@@ -212,11 +212,11 @@ void main() {
 	f32 s45 = f32(Math.sqrt2() * 0.5);
 	Quaternion qZeroAxis = Quaternion.fromAxisAngle(f32x3(0.0, 0.0, 0.0), 1.2);
 	Quaternion qNan = Quaternion(f32(Math.nan()), 0.0, 0.0, 1.0);
-	bool quatOk = Math.absFloat(f64(rotX.x)) < 1e-5 && Math.absFloat(f64(rotX.z + 1.0)) < 1e-5
-		&& Math.absFloat(f64(rotMat.x - rotX.x)) < 1e-5 && Math.absFloat(f64(rotMat.z - rotX.z)) < 1e-5
-		&& Math.absFloat(f64(rotEuler.z + 1.0)) < 1e-5
-		&& Math.absFloat(f64(backV.x - 3.0)) < 1e-4 && Math.absFloat(f64(backV.y + 2.0)) < 1e-4 && Math.absFloat(f64(backV.z - 5.0)) < 1e-4
-		&& Math.absFloat(f64(midV.x - s45)) < 1e-4 && Math.absFloat(f64(midV.z + s45)) < 1e-4
+	bool quatOk = Math.abs(f64(rotX.x)) < 1e-5 && Math.abs(f64(rotX.z + 1.0)) < 1e-5
+		&& Math.abs(f64(rotMat.x - rotX.x)) < 1e-5 && Math.abs(f64(rotMat.z - rotX.z)) < 1e-5
+		&& Math.abs(f64(rotEuler.z + 1.0)) < 1e-5
+		&& Math.abs(f64(backV.x - 3.0)) < 1e-4 && Math.abs(f64(backV.y + 2.0)) < 1e-4 && Math.abs(f64(backV.z - 5.0)) < 1e-4
+		&& Math.abs(f64(midV.x - s45)) < 1e-4 && Math.abs(f64(midV.z + s45)) < 1e-4
 		&& qZeroAxis == Quaternion.identity() && qNan == Quaternion.identity();
 
 	// 2. Transform properties (position, rotation, scale, parent, localMatrix, worldMatrix, worldPosition) + `===` cycle rejection.
@@ -246,8 +246,8 @@ void main() {
 	bool depthRejected = false;
 	try { Transform(deep); } catch (StateError e) { depthRejected = true; }
 	bool xformOk = cleanCacheOk && ancestorDirtyOk && cycleRejected && selfCycleRejected && depthRejected
-		&& Math.absFloat(f64(wp.x - 10.0)) < 1e-4 && Math.absFloat(f64(wp.z + 2.0)) < 1e-4
-		&& Math.absFloat(f64(ptBack.x - 0.5)) < 1e-4 && Math.absFloat(f64(ptBack.y - 1.0)) < 1e-4 && Math.absFloat(f64(ptBack.z)) < 1e-4;
+		&& Math.abs(f64(wp.x - 10.0)) < 1e-4 && Math.abs(f64(wp.z + 2.0)) < 1e-4
+		&& Math.abs(f64(ptBack.x - 0.5)) < 1e-4 && Math.abs(f64(ptBack.y - 1.0)) < 1e-4 && Math.abs(f64(ptBack.z)) < 1e-4;
 
 	// 3. Collision primitives & Ray3D.
 	Bounds2D b2a = Bounds2D(f32x2(0.0, 0.0), f32x2(4.0, 4.0));
@@ -265,8 +265,8 @@ void main() {
 	try { Bounds3D(f32x3(f32(Math.nan()), 0.0, 0.0), f32x3(1.0, 1.0, 1.0)); primErrs = false; } catch (InvalidArgumentError e) {}
 	try { Sphere(f32x3(0.0, 0.0, 0.0), -1.0); primErrs = false; } catch (InvalidArgumentError e) {}
 	bool colOk = primErrs && b2a.intersects(b2b) && b2a.intersectsCircle(c2) && b3.intersectsSphere(s3)
-		&& boxHit != null && Math.absFloat(f64(boxHit - 4.0)) < 1e-4
-		&& sphHit != null && Math.absFloat(f64(sphHit - 3.0)) < 1e-4
+		&& boxHit != null && Math.abs(f64(boxHit - 4.0)) < 1e-4
+		&& sphHit != null && Math.abs(f64(sphHit - 3.0)) < 1e-4
 		&& rParMiss.intersectBounds(b3) == null
 		&& rInside.intersectBounds(b3) == f32(0.0) && rInside.intersectSphere(s3) == f32(0.0);
 
@@ -306,7 +306,7 @@ void main() {
 	Camera2D c2 = Camera2D(800.0, 600.0, 2.0);
 	c2.worldBounds = Bounds2D(f32x2(0.0, 0.0), f32x2(1000.0, 1000.0));
 	c2.position = f32x2(-50.0, 1200.0);
-	bool clampOk = Math.absFloat(f64(c2.position.x - 200.0)) < 1e-3 && Math.absFloat(f64(c2.position.y - 850.0)) < 1e-3;
+	bool clampOk = Math.abs(f64(c2.position.x - 200.0)) < 1e-3 && Math.abs(f64(c2.position.y - 850.0)) < 1e-3;
 	c2.worldBounds = null;
 	c2.position = f32x2(120.0, -45.0);
 	c2.rotation = 0.6;
@@ -322,8 +322,8 @@ void main() {
 	bool panOvErr = false;
 	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
 	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
-		&& Math.absFloat(f64(backWorld.x - sampleWorld.x)) < 1e-3
-		&& Math.absFloat(f64(backWorld.y - sampleWorld.y)) < 1e-3;
+		&& Math.abs(f64(backWorld.x - sampleWorld.x)) < 1e-3
+		&& Math.abs(f64(backWorld.y - sampleWorld.y)) < 1e-3;
 
 	// 2. Camera3D perspective round-trip, frustum culling, matrix inverse, orthographic, throwing setters.
 	Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 16.0 / 9.0);
@@ -334,9 +334,9 @@ void main() {
 	if (projOpt != null) {
 		f32x3? unpOpt = cam.unproject(projOpt, 1280.0, 720.0);
 		if (unpOpt != null) {
-			perspRtOk = Math.absFloat(f64(unpOpt.x - targetPt.x)) < 1e-3
-				&& Math.absFloat(f64(unpOpt.y - targetPt.y)) < 1e-3
-				&& Math.absFloat(f64(unpOpt.z - targetPt.z)) < 1e-3;
+			perspRtOk = Math.abs(f64(unpOpt.x - targetPt.x)) < 1e-3
+				&& Math.abs(f64(unpOpt.y - targetPt.y)) < 1e-3
+				&& Math.abs(f64(unpOpt.z - targetPt.z)) < 1e-3;
 		}
 	}
 	bool guardOk = cam.project(f32x3(0.0, 2.0, 15.0), 1280.0, 720.0) == null
@@ -352,8 +352,8 @@ void main() {
 		&& !cam.frustum.intersectsSphere(Sphere(f32x3(0.0, 0.0, 20.0), 1.0));
 
 	f32x4x4 idCheck = cam.viewProjectionMatrix * cam.inverseViewProjectionMatrix;
-	bool matInvOk = Math.absFloat(f64(idCheck[0].x - 1.0)) < 1e-4 && Math.absFloat(f64(idCheck[3].w - 1.0)) < 1e-4
-		&& Math.absFloat(f64(idCheck[0].y)) < 1e-4 && Math.absFloat(f64(idCheck[3].x)) < 1e-4;
+	bool matInvOk = Math.abs(f64(idCheck[0].x - 1.0)) < 1e-4 && Math.abs(f64(idCheck[3].w - 1.0)) < 1e-4
+		&& Math.abs(f64(idCheck[0].y)) < 1e-4 && Math.abs(f64(idCheck[3].x)) < 1e-4;
 	Camera3D farCam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 	farCam.lookAt(f32x3(0.0, 0.0, 1.0e20), f32x3(0.0, 0.0, 0.0));
 	bool projGuardsOk = true;
@@ -372,7 +372,7 @@ void main() {
 	if (oProj != null) {
 		f32x3? oBack = ortho.unproject(oProj, 800.0, 800.0);
 		if (oBack != null) {
-			orthoOk = Math.absFloat(f64(oBack.x - oPt.x)) < 1e-3 && Math.absFloat(f64(oBack.y - oPt.y)) < 1e-3;
+			orthoOk = Math.abs(f64(oBack.x - oPt.x)) < 1e-3 && Math.abs(f64(oBack.y - oPt.y)) < 1e-3;
 		}
 	}
 
@@ -461,7 +461,7 @@ void main() {
 	}
 	f32x3 childWorld = scene.worldPositionOf(child) || f32x3(0.0, 0.0, 0.0);
 	bool hierOk = cycleErr && selfCycleErr && snap != null && scene.transformRevision == xRevBefore
-		&& Math.absFloat(f64(childWorld.x - 5.0)) < 1e-4 && Math.absFloat(f64(childWorld.y - 3.0)) < 1e-4;
+		&& Math.abs(f64(childWorld.x - 5.0)) < 1e-4 && Math.abs(f64(childWorld.y - 3.0)) < 1e-4;
 
 	// Visibility revision & inherited hiding.
 	u64 visBefore = scene.visibilityRevision;
@@ -488,12 +488,12 @@ void main() {
 	if (childRow != null) {
 		Bounds3D? wb = scene.worldBoundsAt(childRow);
 		if (wb != null) {
-			boundsOk = Math.absFloat(f64(wb.min.x - 5.0)) < 1e-4 && Math.absFloat(f64(wb.max.x - 7.0)) < 1e-4;
+			boundsOk = Math.abs(f64(wb.min.x - 5.0)) < 1e-4 && Math.abs(f64(wb.max.x - 7.0)) < 1e-4;
 		}
 	}
 	bool simOk = heroCol.canCollideWith(foeCol) && nVelUser == 1 && nHeroes == 1 && boundsOk
 		&& scene.layerMaskOf(child) == LAYER_HERO && scene.userFlagsOf(child) == FLAG_DAMAGEABLE
-		&& Math.absFloat(f64(afterVel.x - 6.0)) < 1e-4 && Math.absFloat(f64(afterVel.z + 2.0)) < 1e-4;
+		&& Math.abs(f64(afterVel.x - 6.0)) < 1e-4 && Math.abs(f64(afterVel.z + 2.0)) < 1e-4;
 
 	Console.print(abaOk && hierOk);
 	Console.print(visOk && simOk);
@@ -547,20 +547,20 @@ void main() {
 	// Solid wall & floor sweep + opt-in oneWayMask vs default isotropic sweep.
 	Bounds2D body = Bounds2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
 	var (dxHit, hx, hy) = map.sweepAABB(body, f32x2(10.0, 0.0));
-	bool wallOk = hx && !hy && Math.absFloat(f64(dxHit.x - 4.0)) < 1e-3;
+	bool wallOk = hx && !hy && Math.abs(f64(dxHit.x - 4.0)) < 1e-3;
 
 	Bounds2D aboveFloor = Bounds2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
 	var (dyFloor, fhx, fhy) = map.sweepAABB(aboveFloor, f32x2(0.0, -10.0));
-	bool floorOk = !fhx && fhy && Math.absFloat(f64(dyFloor.y + 4.0)) < 1e-3;
+	bool floorOk = !fhx && fhy && Math.abs(f64(dyFloor.y + 4.0)) < 1e-3;
 
 	Bounds2D belowPlatform = Bounds2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
 	var (upDelta, _, upHitY) = map.sweepAABB(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 	Bounds2D abovePlatform = Bounds2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
 	var (downDelta, _, downHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 	var (isoDelta, _, isoHitY) = map.sweepAABB(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
-	bool oneWayOk = !upHitY && Math.absFloat(f64(upDelta.y - 25.0)) < 1e-3
-		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
-		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
+	bool oneWayOk = !upHitY && Math.abs(f64(upDelta.y - 25.0)) < 1e-3
+		&& downHitY && Math.abs(f64(downDelta.y + 4.0)) < 1e-3
+		&& !isoHitY && Math.abs(f64(isoDelta.y + 10.0)) < 1e-3;
 
 	bool hugeOverlapOk = map.overlapsMask(Bounds2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)), TILE_MASK_SOLID)
 		&& map.overlapsMask(Bounds2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);

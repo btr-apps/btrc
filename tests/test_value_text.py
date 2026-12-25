@@ -99,7 +99,7 @@ class ValueText(Case):
             "Vector<i64> many = [];",
             "for (i64 i = 0; i < 1000; i += 1) { many.push(i); }",
             "string text = shown(many);",
-            "Console.print(text.slice(text.length - 21, text.length));",
+            "Console.print(text.sliceFrom(text.length - 21));",
             'Console.print(f"{shown("x".repeat(300)).length} {shown(["é".repeat(300)]).length}");',
             'Console.print(shown(Tree("a", [Tree("b", [Tree("c")])])));',
         )

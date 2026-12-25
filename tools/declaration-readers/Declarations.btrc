@@ -131,5 +131,5 @@ public JSONValue declaration(string kind, Map<string, JSONValue> parts) {
 
 /// The last part of a path.
 public string fileName(string path) {
-	return path.slice(path.lastIndexOf("/") + 1, path.length);
+	return path.sliceFrom(path.lastIndexOf("/") + 1);
 }

@@ -84,7 +84,7 @@ public struct BigInt implements IHashable {
 	public static BigInt fromHex(string hex) {
 		string clean = hex;
 		if (clean.startsWith("0x") || clean.startsWith("0X")) {
-			clean = clean.slice(2, clean.length);
+			clean = clean.sliceFrom(2);
 		}
 		if ((clean.length & 1) != 0) {
 			clean = f"0{clean}";

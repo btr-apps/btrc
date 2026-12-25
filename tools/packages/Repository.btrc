@@ -135,7 +135,7 @@ i64 lineEnd(MemoryRange<u8> bytes) {
 			break; // nothing comes after the last one
 		}
 		Vector<string> about = row.slice(0, tab).split(" ");
-		string path = row.slice(tab + 1, row.length);
+		string path = row.sliceFrom(tab + 1);
 		string wrong = about[0] == "100644" || about[0] == "100755" ? "" : "is a link or a submodule";
 		string whole = "";
 		for part in path.split("/") {
@@ -166,7 +166,7 @@ string newest(string git, string name, string address) {
 		string? best = null;
 		for line in repository.say(["ls-remote", "--tags", "--refs", "--", address]).split("\n") {
 			i64 start = line.indexOf("\trefs/tags/");
-			string tag = start < 0 ? "" : line.slice(start + "\trefs/tags/".length, line.length);
+			string tag = start < 0 ? "" : line.sliceFrom(start + "\trefs/tags/".length);
 			if (isNumbered(tag) && (best == null || isNewer(tag, best))) {
 				best = tag;
 			}

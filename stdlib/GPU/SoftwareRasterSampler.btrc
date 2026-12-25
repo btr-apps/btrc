@@ -178,9 +178,9 @@ struct SoftwareSampleLevels {
 
 /// The face that a direction goes through, and where on it: from 0 to 1 to the right and downwards.
 @realtime (i32, f64, f64) cubeFace(f64 x, f64 y, f64 z) {
-	f64 ax = Math.absFloat(x);
-	f64 ay = Math.absFloat(y);
-	f64 az = Math.absFloat(z);
+	f64 ax = Math.abs(x);
+	f64 ay = Math.abs(y);
+	f64 az = Math.abs(z);
 	i32 face = 0;
 	f64 right = 0.0;
 	f64 down = 0.0;

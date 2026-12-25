@@ -21,7 +21,7 @@ class TestCurves(unittest.TestCase):
         # `ease` of CSS is 0.8024 in the middle, and a curve with equal control points is the diagonal.
         lines = self.run_lines("""void main() {
 	Curve ease = Curve.bezier(0.25, 0.1, 0.25, 1.0);
-	Console.print(Math.absFloat(ease.at(0.5) - 0.8024033877) < 1.0e-8);
+	Console.print(Math.abs(ease.at(0.5) - 0.8024033877) < 1.0e-8);
 	Console.print(f"{ease.at(0.0)} {ease.at(-1.0)} {ease.at(1.0)} {ease.at(2.0)} {ease.at(Math.nan())} {ease.length}");
 	// Flat at both ends, where Newton's method has no slope to follow.
 	Curve steep = Curve.bezier(1.0, 0.0, 0.0, 1.0);
@@ -74,7 +74,7 @@ class TestCurves(unittest.TestCase):
 		same = same && whole[i] == back[511 - i] && whole[i] == lane.at(f64(i));
 	}
 	Console.print(f"{whole.asBytes() == parts.asBytes()} {same}");
-	Console.print(f"{whole[64]} {Math.absFloat(whole[192] - Math.sqrt(0.18)) < 1.0e-15} {whole[320]} {whole[447]} {whole[448]} {whole[511]}");
+	Console.print(f"{whole[64]} {Math.abs(whole[192] - Math.sqrt(0.18)) < 1.0e-15} {whole[320]} {whole[447]} {whole[448]} {whole[511]}");
 	Curve falls = Curve.of([CurvePoint(0.0, 1.0, CurveShape.Exponential), CurvePoint(2.0, 0.0)]);
 	Console.print(f"{falls.at(1.0)} {falls.at(2.0)}");
 }

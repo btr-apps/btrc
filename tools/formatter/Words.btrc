@@ -1,7 +1,6 @@
 //! Words: a number for each text that the language's patterns ask for, so that the parser compares numbers.
 
-import Library.Core.Bytes.{ASCII, Hash};
-import Library.Core.Math;
+import Library.Core.Bytes.{ASCII, Bits, Hash};
 import Library.Core.MemoryRange;
 import Library.Core.Set;
 
@@ -101,14 +100,14 @@ class Words {
 			all.add(symbol);
 			for (i64 size = 1; size < symbol.length; size += 1) {
 				beginnings.add(symbol.slice(0, size));
-				list.add(symbol.slice(size, symbol.length));
+				list.add(symbol.sliceFrom(size));
 			}
 		}
 		for text in list.texts {
 			self.words.push(Word(text, self.heads.length, all.has(text), reserved.has(text), beginnings.has(text), !text.isEmpty && all.has(text + "\"")));
 			for (i64 size = 1; size < text.length; size += 1) {
 				self.heads.push(list.of(text.slice(0, size)));
-				self.tails.push(list.of(text.slice(size, text.length)));
+				self.tails.push(list.of(text.sliceFrom(size)));
 			}
 		}
 		for (i64 letter = 0; letter <= 256; letter += 1) {
@@ -140,7 +139,7 @@ class Words {
 	}
 
 	private void fillSlots() {
-		i64 size = i64(Math.nextPow2(u64(self.words.length * 4)));
+		i64 size = i64(Bits.nextPow2(u64(self.words.length * 4)));
 		self.slots.resize(size, NO_WORD);
 		for (i64 number = 1; number < self.words.length; number += 1) {
 			MemoryRange<u8> text = self.texts[number].toBytes();

@@ -276,7 +276,7 @@ public class Animator {
 		Motion now = all[i];
 		Spring spring = springs[i];
 		var (away, velocity) = spring.after(dt, now.value - now.target, now.velocity);
-		bool isResting = Math.absFloat(away) <= spring.restDelta && Math.absFloat(velocity) <= spring.restVelocity;
+		bool isResting = Math.abs(away) <= spring.restDelta && Math.abs(velocity) <= spring.restVelocity;
 		if (isResting || !Math.isFinite(away) || !Math.isFinite(velocity)) {
 			self.end(i);
 			return;

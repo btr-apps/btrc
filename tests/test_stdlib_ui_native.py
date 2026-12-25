@@ -348,7 +348,7 @@ void main() {
 		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000000));
 		ses.dispatchEvent(UISyntheticEvent.PointerMove(70.0, 20.0, 2000000));
 		ses.dispatchEvent(UISyntheticEvent.PointerUp(70.0, 20.0, 3000000));
-		bool dragOk = previewCalls == 1 && commitCalls == 1 && Math.absFloat(committedVal - 70.0) < 0.1;
+		bool dragOk = previewCalls == 1 && commitCalls == 1 && Math.abs(committedVal - 70.0) < 0.1;
 
 		// Round-2 #1: Slider click/double-click without drag clears sliderActive so later Escape does not revert; disabled PointerDown does not capture.
 		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 4000000));
@@ -357,7 +357,7 @@ void main() {
 		ses.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 4300000));
 		ses.tree.setValue(dragSld, 42.0);
 		ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
-		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
+		bool noStaleEsc = Math.abs(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
 		bool disDown = ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 5000000));
 		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
@@ -372,10 +372,10 @@ void main() {
 		bool ptrDblOk = ptrDbl == 1;
 
 		bool sc1 = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 50.0, 500.0));
-		bool scrollClampOk = sc1 && Math.absFloat(ses.tree.viewportScrollXOf(scrollVp)) < 0.01 && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
+		bool scrollClampOk = sc1 && Math.abs(ses.tree.viewportScrollXOf(scrollVp)) < 0.01 && Math.abs(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 		ses.tree.setEnabled(scrollVp, false);
 		bool scDisabled = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
-		bool scrollGateOk = !scDisabled && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
+		bool scrollGateOk = !scDisabled && Math.abs(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 
 		// Major #14 + Audit #11: 24 by 24 points for the points of a curve, and for the button that opens a node of a tree.
 		State<Curve> tones = State(Curve.through([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]));
@@ -406,7 +406,7 @@ void main() {
 		ses.host.dispatchScroll(spot, 3.0, -7.0);
 		ses.host.destroySubtree(spot);
 		ses.host.dispatchDoubleClick(spot);
-		bool eventsOk = dblCount == 1 && Math.absFloat(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
+		bool eventsOk = dblCount == 1 && Math.abs(scrollSum + 4.0) < 0.001 && dragOk && noStaleEsc && disGateOk && ptrDblOk && scrollClampOk && scrollGateOk && emptyResetOk && curveHitOk;
 
 		// Portable 4-arg LODRefinery inline mode (matches windows/web API).
 		LODRefinery<i64> lod = createLocalLODRefinery<i64>(4, 4, 4, 4);
@@ -613,8 +613,8 @@ void main() {
 
 				bool propsOk = be.nativeSelectedIndexOf(pk) == 1
 					&& be.nativeSelectedIndexOf(seg) == 1
-					&& Math.absFloat((be.nativeProgressOf(prog) || 0.0) - 0.65) < 0.01
-					&& Math.absFloat((be.nativeProgressOf(lvl) || 0.0) - 8.0) < 0.01
+					&& Math.abs((be.nativeProgressOf(prog) || 0.0) - 0.65) < 0.01
+					&& Math.abs((be.nativeProgressOf(lvl) || 0.0) - 8.0) < 0.01
 					&& be.nativeHasImageOf(img)
 					&& be.nativeSwitchStateOf(sw) == true;
 
@@ -639,7 +639,7 @@ void main() {
 				bool actSf = be.triggerNativeAction(sf);
 				bool actionsOk = actBtn && actSw && actSld && actPk && actSeg && actTf && actSf
 					&& btnClicks == 1 && swCalls == 1 && swVal
-					&& Math.absFloat(sldVal - 42.0) < 0.01
+					&& Math.abs(sldVal - 42.0) < 0.01
 					&& pkSel == 1 && segSel == 1
 					&& tfVal == "hello" && sfVal == "filter";
 
@@ -676,12 +676,12 @@ void main() {
 				bool sesHcOk = evHc && ses.themeMode == ThemeMode.HighContrast && be.themeMode == ThemeMode.HighContrast && hcNameOk && hcSurfApp == hcRootApp;
 				bool evResize = ses.dispatchEvent(UISyntheticEvent.Resize(300.0, 220.0));
 				Rect? resizedRoot = be.nativeFrameOf(root);
-				bool sesResizeOk = evResize && resizedRoot != null && Math.absFloat(resizedRoot.width - 300.0) < 0.5 && Math.absFloat(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
+				bool sesResizeOk = evResize && resizedRoot != null && Math.abs(resizedRoot.width - 300.0) < 0.5 && Math.abs(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
 				bool evScale2 = ses.dispatchEvent(UISyntheticEvent.SetScale(2.0));
 				Image cap2x = shot(ses);
 				bool evScale1 = ses.dispatchEvent(UISyntheticEvent.SetScale(1.0));
 				Image cap1x = shot(ses);
-				bool sesScaleOk = evScale2 && evScale1 && Math.absFloat(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.absFloat(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.absFloat(be.backingScale - 1.0) < 0.001;
+				bool sesScaleOk = evScale2 && evScale1 && Math.abs(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.abs(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.abs(be.backingScale - 1.0) < 0.001;
 
 				Console.print(f"{classesOk}:{propsOk}:{actionsOk}:{captureOk}:{lightOk && darkOk}:{sesLightOk && sesHcOk && sesResizeOk && sesScaleOk}:{pumped >= 0}");
 			} finally {

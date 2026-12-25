@@ -105,9 +105,9 @@ public class X509NameConstraints {
 			return true;
 		}
 		if (ex.startsWith(".")) {
-			ex = ex.slice(1, ex.length);
+			ex = ex.sliceFrom(1);
 		}
-		string base = name.slice(2, name.length);
+		string base = name.sliceFrom(2);
 		if (base.isEmpty || ex.isEmpty) {
 			return true;
 		}
@@ -407,7 +407,7 @@ class X509NameUtil {
 		if (!p.startsWith("*.")) {
 			return false;
 		}
-		string suffix = p.slice(1, p.length);
+		string suffix = p.sliceFrom(1);
 		if (suffix.contains("*")) {
 			return false;
 		}
@@ -424,6 +424,6 @@ class X509NameUtil {
 		if (firstDot <= 0) {
 			return false;
 		}
-		return h.slice(firstDot, h.length) == suffix;
+		return h.sliceFrom(firstDot) == suffix;
 	}
 }

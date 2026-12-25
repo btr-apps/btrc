@@ -80,7 +80,7 @@ public class X509Chain {
 		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");
 		}
-		X509PathSearch search = X509PathSearch(leaf, chain.slice(1, chain.length), trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth);
+		X509PathSearch search = X509PathSearch(leaf, chain.sliceFrom(1), trustedRoots, nowUnixSeconds, requireServerAuth, requireClientAuth);
 		if (search.isDistrusted(leaf)) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate is explicitly distrusted for requested purpose");
 		}

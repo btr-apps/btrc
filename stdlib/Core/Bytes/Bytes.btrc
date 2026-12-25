@@ -33,6 +33,15 @@ public class Bytes {
 		throw FormatError("a number reaches past the end of the bytes");
 	}
 
+	/// What `text` has before its first zero, or all of it if there is none: C and most systems end a text with one.
+	@realtime public static MemoryRange<T> beforeZero<T : number>(MemoryRange<T> text) {
+		i64 end = 0;
+		while (end < text.length && text[end] != 0) {
+			end += 1;
+		}
+		return text.sliceTo(end);
+	}
+
 	/// How many bytes a struct with a `@layout` has in a file, which can be fewer than in memory.
 	@inline @realtime public static i64 sizeOf<S : record>() {
 		return @layoutSize<S>();

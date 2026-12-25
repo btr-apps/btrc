@@ -9,7 +9,7 @@ i32 main() {
 	Vector<string> args = Runtime.args();
 	string own = Process.executablePath();
 	if (args.length > 1) {
-		return child(args[1], args.slice(2, args.length), own);
+		return child(args[1], args.sliceFrom(2), own);
 	}
 	Checks check = Checks();
 	string top = Directory.makeTempDir("btrc_checks_");

@@ -118,7 +118,7 @@ i32 debugProgram(CommandArguments args) {
 		Console.print(string.join(command, " "));
 		return 0;
 	}
-	ChildProcess debugger = Process.spawn(command[0], command.slice(1, command.length));
+	ChildProcess debugger = Process.spawn(command[0], command.sliceFrom(1));
 	try {
 		return debugger.wait();
 	} finally {
@@ -182,6 +182,6 @@ i32 main(Vector<string> args) {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;
 	});
-	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	i32 code = CommandLine("btrc-build", commands).run(args.sliceFrom(1));
 	return code == 0 ? result : code;
 }

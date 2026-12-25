@@ -47,10 +47,10 @@ void main() {
 	var (rL, rR) = equalPowerStereoGains(1.0);
 	f64 centerPower = f64(cL) * f64(cL) + f64(cR) * f64(cR);
 	bool mathOk = dbToLinear(0.0) == 1.0 && dbToLinear(-180.0) == 0.0 && dbToLinear(f32(Math.nan())) == 0.0
-		&& Math.absFloat(f64(dbToLinear(-6.0206) - 0.5)) < 0.001
+		&& Math.abs(f64(dbToLinear(-6.0206) - 0.5)) < 0.001
 		&& linearToDb(0.0) == AUDIO_MIN_DB && linearToDb(f32(Math.nan())) == AUDIO_MIN_DB
-		&& Math.absFloat(f64(linearToDb(1.0))) < 0.001
-		&& Math.absFloat(centerPower - 1.0) < 1.0e-5 && Math.absFloat(f64(cL - cR)) < 1.0e-5
+		&& Math.abs(f64(linearToDb(1.0))) < 0.001
+		&& Math.abs(centerPower - 1.0) < 1.0e-5 && Math.abs(f64(cL - cR)) < 1.0e-5
 		&& lL == 1.0 && lR == 0.0 && rL == 0.0 && rR == 1.0
 		&& sanitizeSample(f32(Math.nan())) == 0.0 && sanitizeSample(f32(Math.inf())) == 0.0 && sanitizeSample(1.0e-30) == 0.0
 		&& softClip(100.0) == 1.0 && softClip(-100.0) == -1.0 && softClip(f32(Math.nan())) == 0.0
@@ -200,7 +200,7 @@ void main() {
 	lpf.reset();
 	f32 lpNyq = 0.0;
 	for (i64 i = 0; i < 400; i += 1) { lpNyq = lpf.processSample((i & 1) == 0 ? 1.0 : -1.0); }
-	Console.print(Math.absFloat(f64(lpDC) - 1.0) < 0.002 && Math.absFloat(f64(lpNyq)) < 0.002);
+	Console.print(Math.abs(f64(lpDC) - 1.0) < 0.002 && Math.abs(f64(lpNyq)) < 0.002);
 
 	BiquadFilter hiRateLpf = BiquadFilter();
 	hiRateLpf.configure(BiquadType.LowPass, 20000.0, 0.70710678, 0.0, 768000.0);
@@ -296,7 +296,7 @@ void main() {
 	lane.fill<f32>(f64(I64_MAX - 1), 1.0, satOut);
 	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && lane.length == 5 && pt0.x == 0.0 && pt0.y == 0.1;
 	for (i64 i = 0; i < 512; i += 1) { if (Math.f32ToBits(oneShot[i]) != Math.f32ToBits(chunked[i])) { autoExact = false; } }
-	Console.print(rejNan && rejInf && autoExact && oneShot[400] == 0.8 && Math.absFloat(f64(oneShot[64]) - 0.5) < 0.001);
+	Console.print(rejNan && rejInf && autoExact && oneShot[400] == 0.8 && Math.abs(f64(oneShot[64]) - 0.5) < 0.001);
 }
 """)
         self.assertEqual(lines, ["true"] * 8)
@@ -437,8 +437,8 @@ void main() {
 	impL[0] = 1.0; impR[0] = 1.0;
 	delaying.processBlock(impL, impR, 128);
 	Console.print(hotL[32] <= 0.52 && hotL[32] > 0.48 && lim.gainReductionDb > 11.0
-		&& Math.isFinite(f64(hugeL[0])) && Math.absFloat(f64(hugeL[0])) <= 0.6
-		&& impL[0] == 0.0 && Math.absFloat(f64(impL[96]) - 1.0) < 0.001);
+		&& Math.isFinite(f64(hugeL[0])) && Math.abs(f64(hugeL[0])) <= 0.6
+		&& impL[0] == 0.0 && Math.abs(f64(impL[96]) - 1.0) < 0.001);
 
 	// 4. SignalGraph on HandleTable + pluggable IAudioProcessor (including custom user processor & node removal!).
 	SignalGraph g = SignalGraph(48000.0);
@@ -480,7 +480,7 @@ void main() {
 	for (i64 i = 0; i < 512; i += 1) {
 		if (Math.f32ToBits(off512L[i]) != Math.f32ToBits(off64L[i]) || Math.f32ToBits(off512R[i]) != Math.f32ToBits(off64R[i])
 			|| Math.f32ToBits(off512L[i]) != Math.f32ToBits(rtL[i]) || Math.f32ToBits(off512R[i]) != Math.f32ToBits(rtR[i])) { gExact = false; }
-		if (Math.absFloat(f64(off512L[i])) > 0.05) { gAudible = true; }
+		if (Math.abs(f64(off512L[i])) > 0.05) { gAudible = true; }
 	}
 	Console.print(gExact && gAudible);
 
@@ -503,7 +503,7 @@ void main() {
 	bool rwBlk1Silent = rwOutL[0] == 0.0 && rwOutL[31] == 0.0;
 	gRew.rewindBufferInputs();
 	rwPlayer.processBlock(rwOutL, rwOutR, 32);
-	bool rwTailKept = Math.absFloat(f64(rwOutL[16]) - 0.75) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 0.75) < 0.001
+	bool rwTailKept = Math.abs(f64(rwOutL[16]) - 0.75) < 0.001 && Math.abs(f64(rwOutR[16]) - 0.75) < 0.001
 		&& rwOutL[17] == 0.0 && rwOutR[17] == 0.0;
 	// Remove node & reconnect without prepare -> even after digest(), the player goes on with the delay until prepare() runs.
 	gRew.removeNode(rwFx);
@@ -512,12 +512,12 @@ void main() {
 	gRew.rewindBufferInputs();
 	rwOutL.fill(0.9); rwOutR.fill(0.9);
 	rwPlayer.processBlock(rwOutL, rwOutR, 32);
-	bool unpreparedUnheard = dUnprepared != u64(0) && rwOutL[0] == 0.0 && Math.absFloat(f64(rwOutL[16]) - 0.75) < 0.001
+	bool unpreparedUnheard = dUnprepared != u64(0) && rwOutL[0] == 0.0 && Math.abs(f64(rwOutL[16]) - 0.75) < 0.001
 		&& rwOutR[0] == 0.0 && rwOutR[31] == 0.0;
 	gRew.prepare(32);
 	gRew.rewindBufferInputs();
 	rwPlayer.processBlock(rwOutL, rwOutR, 32);
-	bool preparedResumed = Math.absFloat(f64(rwOutL[0]) - 0.75) < 0.001 && Math.absFloat(f64(rwOutR[0]) - 0.75) < 0.001 && rwOutL[16] == 0.0;
+	bool preparedResumed = Math.abs(f64(rwOutL[0]) - 0.75) < 0.001 && Math.abs(f64(rwOutR[0]) - 0.75) < 0.001 && rwOutL[16] == 0.0;
 	Console.print(rwBlk1Silent && rwTailKept && unpreparedUnheard && preparedResumed);
 }
 """)
@@ -570,7 +570,7 @@ void main() {
 	bool cycleRej = false;
 	try { mixer.setBusParent(master, footsteps); } catch (StateError e) { cycleRej = true; }
 	bool treeOk = mixer.busCount == 5 && mixer.busParent(master) == null && mixer.busParent(footsteps) == world
-		&& mixer.busName(dialogue) == "Dialogue" && Math.absFloat(f64(mixer.effectiveBusGain(footsteps) - 0.5)) < 1e-3
+		&& mixer.busName(dialogue) == "Dialogue" && Math.abs(f64(mixer.effectiveBusGain(footsteps) - 0.5)) < 1e-3
 		&& cycleRej && d0 != u64(0);
 
 	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
@@ -581,7 +581,7 @@ void main() {
 	// 1. Hierarchical mix & mute/solo (soloing parent `world` keeps descendant `footsteps` audible while silencing `music`).
 	mixerPlayer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0); // 0.5 * 0.5 (-6dB) = 0.25
 	mixerPlayer.processBlock(outL, outR, 64);
-	bool baseOk = Math.absFloat(f64(outL[0] - 0.25)) < 1e-3;
+	bool baseOk = Math.abs(f64(outL[0] - 0.25)) < 1e-3;
 
 	mixer.setBusMuted(world, true);
 	mixerPlayer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
@@ -593,7 +593,7 @@ void main() {
 	mixerPlayer.mixVoiceStereo(music, ones, ones, 64, 1.0, 1.0);
 	mixerPlayer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
 	mixerPlayer.processBlock(outL, outR, 64);
-	bool soloOk = Math.absFloat(f64(outL[0] - 0.25)) < 1e-3;
+	bool soloOk = Math.abs(f64(outL[0] - 0.25)) < 1e-3;
 	mixer.setBusSolo(world, false);
 
 	// 2. Sidechain ducking: Dialogue ducks Music, then recovers; solo-silenced trigger releases duck.
@@ -619,7 +619,7 @@ void main() {
 	mixerPlayer.mixVoiceStereo(world, imp, imp, 64, 1.0, 1.0);
 	mixerPlayer.processBlock(outL, outR, 64);
 	mixerPlayer.processBlock(outL, outR, 64);
-	bool delayTailOk = Math.absFloat(f64(outL[32]) - 1.0) < 0.01 && mixer.digest() != d0;
+	bool delayTailOk = Math.abs(f64(outL[32]) - 1.0) < 0.01 && mixer.digest() != d0;
 	// Muting `world` while its delay feedback tail is ringing MUST immediately silence the tail!
 	mixer.setBusMuted(world, true);
 	mixerPlayer.processBlock(outL, outR, 64);
@@ -630,7 +630,7 @@ void main() {
 	// Parent fader isolation: another `master` fader must not alter child `DynamicsProcessor` gain reduction.
 	f32 grAtUnity = childReduction(0.0);
 	f32 grAtMinus18 = childReduction(-18.0);
-	bool parentIsolationOk = grAtUnity > 5.0 && Math.absFloat(f64(grAtUnity - grAtMinus18)) < 1e-4;
+	bool parentIsolationOk = grAtUnity > 5.0 && Math.abs(f64(grAtUnity - grAtMinus18)) < 1e-4;
 
 	// Post-child-summed sidechain trigger: parent submix `sub` triggers ducking on `bed` from child `vox` voices!
 	AudioBusMixer scMix = AudioBusMixer(768000.0, 32);
@@ -736,7 +736,7 @@ void main() {
 	WAVAudio dec16 = WAVCodec.decode(wav16);
 	bool ok16 = dec16.sampleRate == 44100 && dec16.channels == 2 && dec16.frameCount == 32 && dec16.format == SampleFormat.I16;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec16.channelData[0][i] - chL[i])) > 0.0002 || Math.absFloat(f64(dec16.channelData[1][i] - chR[i])) > 0.0002) { ok16 = false; }
+		if (Math.abs(f64(dec16.channelData[0][i] - chL[i])) > 0.0002 || Math.abs(f64(dec16.channelData[1][i] - chR[i])) > 0.0002) { ok16 = false; }
 	}
 	Console.print(ok16 && dec16.channelData[0][1] == 0.5 && dec16.channelData[0][3] == -1.0);
 
@@ -744,7 +744,7 @@ void main() {
 	WAVAudio dec32 = WAVCodec.decode(WAVCodec.encode(WAVAudio(768000, SampleFormat.F32, stereo)));
 	bool ok2432 = dec24.format == SampleFormat.I24 && dec32.format == SampleFormat.F32 && dec32.sampleRate == 768000;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec24.channelData[0][i] - chL[i])) > 0.000002
+		if (Math.abs(f64(dec24.channelData[0][i] - chL[i])) > 0.000002
 			|| Math.f32ToBits(dec32.channelData[0][i]) != Math.f32ToBits(chL[i])
 			|| Math.f32ToBits(dec32.channelData[1][i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
 	}
@@ -844,11 +844,11 @@ void main() {
 	bool tempoOk = zeroTempo.tempoMicros == 500000 && MIDIEvent.setTempoBPM(0, Math.nan()).tempoMicros == 500000
 		&& zeroMf.secondsToTick(0.5) == 480 && rt.secondsToTick(Math.nan()) == 0
 		&& rt.secondsToTick(Math.inf()) == 0 && rt.secondsToTick(1.0e20) == I64_MAX;
-	Console.print(tempoOk && Math.absFloat(rt.tickToSeconds(480) - 0.5) < 0.0001
-		&& Math.absFloat(rt.tickToSeconds(960) - 1.5) < 0.0001 && rt.secondsToTick(1.5) == 960);
+	Console.print(tempoOk && Math.abs(rt.tickToSeconds(480) - 0.5) < 0.0001
+		&& Math.abs(rt.tickToSeconds(960) - 1.5) < 0.0001 && rt.secondsToTick(1.5) == 960);
 
-	Console.print(midiNoteToHz(69) == 440.0 && Math.absFloat(midiNoteToHz(81) - 880.0) < 1.0e-9
-		&& midiNoteName(69) == "A4" && midiNoteName(60) == "C4" && Math.absFloat(midiHzToNote(440.0) - 69.0) < 1.0e-9
+	Console.print(midiNoteToHz(69) == 440.0 && Math.abs(midiNoteToHz(81) - 880.0) < 1.0e-9
+		&& midiNoteName(69) == "A4" && midiNoteName(60) == "C4" && Math.abs(midiHzToNote(440.0) - 69.0) < 1.0e-9
 		&& midiCCName(u8(64)) == "Damper Pedal (Sustain)" && midiCCName(u8(74)) == "Brightness / MPE Slide");
 
 	// 4. Encapsulated MPE zone voice allocation, stealing, and validation.
@@ -863,7 +863,7 @@ void main() {
 	MPEVoice? vC = zone.voiceAt(chC);
 	i32? found76 = zone.channelForNote(76);
 	i32? rel72 = zone.releaseNote(72);
-	Console.print(badMPE && vA != null && vA.bend == 12.0 && vC != null && vC.bend == 0.0 && chA == 1 && chB == 2 && Math.absFloat(bentHz - 880.0) < 1.0e-5
+	Console.print(badMPE && vA != null && vA.bend == 12.0 && vC != null && vC.bend == 0.0 && chA == 1 && chB == 2 && Math.abs(bentHz - 880.0) < 1.0e-5
 		&& chC == 1 && found76 != null && found76 == 1 && rel72 != null && rel72 == 2 && zone.channelForNote(72) == null);
 
 	// 5. AudioTransport dynamic sample rates (48 kHz + 768 kHz) & loop wrapping.

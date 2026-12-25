@@ -1,5 +1,6 @@
 //! MPSCRing: a ring of plain values from any number of threads to one, of which none ever waits.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.LineCells;
 import Library.Core.Error;
@@ -46,7 +47,7 @@ public class MPSCRing<T : plain> {
 		if (minCapacity <= 0 || minCapacity > MPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("MPSCRing capacity must be in [1, 2^20]");
 		}
-		i64 room = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
+		i64 room = Math.max(2, i64(Bits.nextPow2(u64(minCapacity))));
 		Storage<AtomicCell<i64>> turns = Storage.zeroed<AtomicCell<i64>>(room);
 		for (i64 at = 0; at < room; at += 1) {
 			Memory.atomicStore(Memory.read(turns.start, at), at, i32(MemoryOrder.Relaxed));

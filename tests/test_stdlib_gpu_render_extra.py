@@ -772,7 +772,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GPUDevice dev, string msl, bool isMetal) 
 		cOut.readInto(0, cRes, 0, 16);
 		f32 c0 = Bytes.readF32LE(cRes, 0);
 		f32 c3 = Bytes.readF32LE(cRes, 12);
-		if (Math.absFloat(f64(c0 - 3.0)) > 0.01 || Math.absFloat(f64(c3 - 12.0)) > 0.01) {{
+		if (Math.abs(f64(c0 - 3.0)) > 0.01 || Math.abs(f64(c3 - 12.0)) > 0.01) {{
 			throw StateError(f"compute spec override mismatch: c0={{c0}} c3={{c3}}");
 		}}
 	}} finally {{ compSpecOvr.close(); }}

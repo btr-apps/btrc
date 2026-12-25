@@ -773,7 +773,7 @@ class TOMLParser {
 		}
 		if (raw.startsWith("0x") || raw.startsWith("0o") || raw.startsWith("0b")) {
 			i64 base = raw.byteAt(1) == 'x' ? 16 : (raw.byteAt(1) == 'o' ? 8 : 2);
-			string digs = raw.slice(2, raw.length);
+			string digs = raw.sliceFrom(2);
 			self.validateDigitsSegment(digs, base, true);
 			return TOMLValue.Int(self.parseRadix(digs.replace("_", ""), base));
 		}
@@ -782,7 +782,7 @@ class TOMLParser {
 		}
 		string body = raw;
 		if (body.length > 0 && (body.byteAt(0) == '+' || body.byteAt(0) == '-')) {
-			body = body.slice(1, body.length);
+			body = body.sliceFrom(1);
 		}
 		if (body.length == 0) {
 			throw self.error(f"invalid TOML value '{raw}'", self.mark);
@@ -811,16 +811,16 @@ class TOMLParser {
 		}
 		string mantissa = ePos >= 0 ? body.slice(0, ePos) : body;
 		if (ePos >= 0) {
-			string expPart = body.slice(ePos + 1, body.length);
+			string expPart = body.sliceFrom(ePos + 1);
 			if (expPart.length > 0 && (expPart.byteAt(0) == '+' || expPart.byteAt(0) == '-')) {
-				expPart = expPart.slice(1, expPart.length);
+				expPart = expPart.sliceFrom(1);
 			}
 			self.validateDigitsSegment(expPart, 10, true);
 		}
 		i64 dot = mantissa.indexOf(".");
 		if (dot >= 0) {
 			string intPart = mantissa.slice(0, dot);
-			string fracPart = mantissa.slice(dot + 1, mantissa.length);
+			string fracPart = mantissa.sliceFrom(dot + 1);
 			if (fracPart.contains(".")) {
 				throw self.error("multiple decimal points in TOML float", self.mark);
 			}

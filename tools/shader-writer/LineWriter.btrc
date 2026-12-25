@@ -31,7 +31,7 @@ class LineWriter {
 				atoms.insert(0, node.words[0]);
 				self.line(pattern, atoms);
 			} else if (node.kind == NodeKind.Instruction) {
-				Vector<string> operands = node.words.slice(3, node.words.length);
+				Vector<string> operands = node.words.sliceFrom(3);
 				operands.insert(0, node.words[0]);
 				self.line(node.words[2], operands);
 			} else {
@@ -50,12 +50,12 @@ class LineWriter {
 			u8 which = pattern.byteAt(at + 1);
 			if (which == '*' || ASCII.isDigit(which)) {
 				line.append(pattern.slice(done, at));
-				line.append(which == '*' ? string.join(operands.slice(1, operands.length), ", ") : operands[i64(which - '0')]);
+				line.append(which == '*' ? string.join(operands.sliceFrom(1), ", ") : operands[i64(which - '0')]);
 				done = at + 2;
 			}
 			at = pattern.indexOf("#", at + 1);
 		}
-		line.append(pattern.slice(done, pattern.length));
+		line.append(pattern.sliceFrom(done));
 		self.addWithFloats(line.toString());
 		self.text.append("\n");
 	}
@@ -78,7 +78,7 @@ class LineWriter {
 			}
 			at = line.indexOf("fl", Math.max(end, at + 2));
 		}
-		self.text.append(line.slice(done, line.length));
+		self.text.append(line.sliceFrom(done));
 	}
 
 	/// Where the float that begins at `at` ends, or `at` if there is none.

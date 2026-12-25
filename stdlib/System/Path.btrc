@@ -114,7 +114,7 @@ public class Path {
 				return f"\\\\{raw[0]}";
 			}
 			string root = f"\\\\{raw[0]}\\{raw[1]}";
-			Vector<string> stack = Path.collapseSegments(raw.slice(2, raw.length), true);
+			Vector<string> stack = Path.collapseSegments(raw.sliceFrom(2), true);
 			if (stack.isEmpty) {
 				return root;
 			}
@@ -125,7 +125,7 @@ public class Path {
 			string drive = path.slice(0, 2);
 			bool driveAbs = path.length >= 3 && Path.isSep(path.byteAt(2), style);
 			string sep = ((path.length >= 3 && path.byteAt(2) == '\\') || Path.usesBackslash(path, style)) ? "\\" : "/";
-			string rest = path.slice(2, path.length);
+			string rest = path.sliceFrom(2);
 			Vector<string> stack = Path.collapseSegments(Path.split(rest, style), driveAbs);
 			if (stack.isEmpty) {
 				return driveAbs ? f"{drive}{sep}" : f"{drive}.";
@@ -210,9 +210,9 @@ public class Path {
 		}
 		i64? slash = Path.lastSeparator(trimmed, style);
 		if (slash == null) {
-			return Path.hasDrivePrefix(trimmed, style) ? trimmed.slice(2, trimmed.length) : trimmed;
+			return Path.hasDrivePrefix(trimmed, style) ? trimmed.sliceFrom(2) : trimmed;
 		}
-		return trimmed.slice(slash + 1, trimmed.length);
+		return trimmed.sliceFrom(slash + 1);
 	}
 
 	/// Returns the parent directory of `path`.
@@ -250,7 +250,7 @@ public class Path {
 		if (dot <= 0) {
 			return "";
 		}
-		return base.slice(dot, base.length);
+		return base.sliceFrom(dot);
 	}
 
 	/// Returns the filename component without its trailing extension.
@@ -328,11 +328,11 @@ public class Path {
 			if (rawP[0].toLowerASCII() != rawB[0].toLowerASCII() || rawP[1].toLowerASCII() != rawB[1].toLowerASCII()) {
 				return normP;
 			}
-			pParts = rawP.slice(2, rawP.length);
-			bParts = rawB.slice(2, rawB.length);
+			pParts = rawP.sliceFrom(2);
+			bParts = rawB.sliceFrom(2);
 		} else if (pDrv) {
-			string pRest = normP.slice(2, normP.length);
-			string bRest = normB.slice(2, normB.length);
+			string pRest = normP.sliceFrom(2);
+			string bRest = normB.sliceFrom(2);
 			pParts = pRest == "." ? Vector<string>() : Path.split(pRest, style);
 			bParts = bRest == "." ? Vector<string>() : Path.split(bRest, style);
 		} else {
@@ -349,7 +349,7 @@ public class Path {
 		}
 		Vector<string> out = Vector<string>();
 		out.resize(bParts.length - common, "..");
-		out.extend(pParts.slice(common, pParts.length));
+		out.extend(pParts.sliceFrom(common));
 		if (out.isEmpty) {
 			return ".";
 		}
@@ -368,7 +368,7 @@ public class Path {
 		if (!stem.startsWith("COM") && !stem.startsWith("LPT")) {
 			return false;
 		}
-		switch (stem.slice(3, stem.length)) {
+		switch (stem.sliceFrom(3)) {
 			case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
 				return true;
 			default:

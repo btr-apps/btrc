@@ -112,7 +112,7 @@ import Library.Core.Bytes.Hex;
 import Library.Image.{Color, ColorSpace, ICCProfile, Image, ImageHeaders, PixelFormat, TransferFunction};
 
 bool near(f64 a, f64 b, f64 tol) {
-	return Math.absFloat(a - b) < tol;
+	return Math.abs(a - b) < tol;
 }
 
 void main() {
@@ -233,7 +233,7 @@ void main() {
 	Image bgra = Image.allocate(2, 1, PixelFormat.BGRA8, ColorSpace.SRGB);
 	bgra.setColorAt(1, 0, Color(11, 22, 33, 240));
 	Color atBr = bgra.colorAt(1, 0); u8 br = atBr.r; u8 bg = atBr.g; u8 bb = atBr.b; u8 ba = atBr.a;
-	Console.print(subBits == 1 && br == 11 && bg == 22 && bb == 33 && ba == 240 && Math.absFloat(f64(gotHf.r) - 1.5) < 1e-3 && Math.absFloat(f64(gotHf.g) - 0.25) < 1e-3);
+	Console.print(subBits == 1 && br == 11 && bg == 22 && bb == 33 && ba == 240 && Math.abs(f64(gotHf.r) - 1.5) < 1e-3 && Math.abs(f64(gotHf.g) - 0.25) < 1e-3);
 
 	// Geometry: lossless RGBA16 crop/rotate preserves exact 16-bit samples + RGBA8 checks
 	Image g = Image.allocate(4, 2);
@@ -261,7 +261,7 @@ void main() {
 	}
 	f32x4 pb = solid.resized(5, 3, ResizeFilter.Bilinear).pixelAt(2, 1);
 	f32x4 pl = solid.resized(6, 5).pixelAt(3, 2);
-	Console.print(Math.absFloat(f64(pb.r) - 0.4) < 1e-5 && Math.absFloat(f64(pl.g) - 0.6) < 1e-4 && Math.absFloat(f64(pl.b) - 0.8) < 1e-4);
+	Console.print(Math.abs(f64(pb.r) - 0.4) < 1e-5 && Math.abs(f64(pl.g) - 0.6) < 1e-4 && Math.abs(f64(pl.b) - 0.8) < 1e-4);
 
 	// Mipmaps: 8x4 -> [8x4, 4x2, 2x1, 1x1]
 	Image mipSrc = Image.allocate(8, 4, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
@@ -273,7 +273,7 @@ void main() {
 	}
 	Vector<Image> mips = mipSrc.generateMipmaps();
 	f32x4 top = mips[3].pixelAt(0, 0);
-	Console.print(mips.length == 4 && mips[3].width == 1 && mips[3].height == 1 && Math.absFloat(f64(top.r) - 0.5) < 1e-5);
+	Console.print(mips.length == 4 && mips[3].width == 1 && mips[3].height == 1 && Math.abs(f64(top.r) - 0.5) < 1e-5);
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
@@ -531,7 +531,7 @@ void main() {
 		&& leDoc.getInt(ExifTag.ISOSpeedRatings) == 400 && leDoc.getString(ExifTag.DateTimeOriginal) == "2026"
 		&& leDoc.getString(ExifTag.GPSLatitudeRef) == "N"
 		&& isoEntry != null && isoEntry.tag == ExifTag.ISOSpeedRatings && isoEntry.fieldType == ExifFieldType.Short
-		&& expT != null && Math.absFloat(expT - 0.004) < 1e-6;
+		&& expT != null && Math.abs(expT - 0.004) < 1e-6;
 	bool beOk = beDoc.isBigEndian && beDoc.getString(ExifTag.Make) == "Canon" && beDoc.orientation == 6
 		&& beDoc.getInt(ExifTag.ISOSpeedRatings) == 400 && beDoc.getString(ExifTag.GPSLatitudeRef) == "N"
 		&& exifTagName(ExifTag.ExposureTime) == "ExposureTime" && exifTagDefaultType(ExifTag.Orientation) == ExifFieldType.Short
@@ -575,7 +575,7 @@ void main() {
 	Image demP3 = rawGray.demosaic(ColorSpace.LinearDisplayP3);
 	bool nonLinearRejected = false;
 	try { rawGray.demosaic(ColorSpace.SRGB); } catch (InvalidArgumentError e) { nonLinearRejected = true; }
-	Console.print(nonLinearRejected && demP3.colorSpace == ColorSpace.LinearDisplayP3 && Math.absFloat(f64(mid.r) - 0.5) < 1e-3 && Math.absFloat(f64(mid.g) - 0.5) < 1e-3 && Math.absFloat(f64(mid.b) - 0.5) < 1e-3);
+	Console.print(nonLinearRejected && demP3.colorSpace == ColorSpace.LinearDisplayP3 && Math.abs(f64(mid.r) - 0.5) < 1e-3 && Math.abs(f64(mid.g) - 0.5) < 1e-3 && Math.abs(f64(mid.b) - 0.5) < 1e-3);
 
 	// Bayer RGGB pure-red scene + X-Trans 6x6 uniform gray + custom CameraColorProfile matrix
 	MemoryRange<u16> redRaw = MemoryRange.allocate<u16>(w * h);
@@ -592,7 +592,7 @@ void main() {
 		&& cfaChannelAt(CFAPattern.GRBG, 1, 0) == CFAChannel.Red && cfaChannelAt(CFAPattern.GRBG, 0, 1) == CFAChannel.Blue
 		&& cfaChannelAt(CFAPattern.GBRG, 1, 0) == CFAChannel.Blue && cfaChannelAt(CFAPattern.GBRG, 0, 1) == CFAChannel.Red
 		&& cfaChannelAt(CFAPattern.RGGB, -1, -1) == CFAChannel.Blue;
-	Console.print(bayerCellsOk && redPx.r > 0.75 && redPx.g < 0.05 && redPx.b < 0.05 && Math.absFloat(f64(xtPx.g) - 0.5) < 1e-3);
+	Console.print(bayerCellsOk && redPx.r > 0.75 && redPx.g < 0.05 && redPx.b < 0.05 && Math.abs(f64(xtPx.g) - 0.5) < 1e-3);
 }
 """)
         self.assertEqual(lines, ["true"] * 3)

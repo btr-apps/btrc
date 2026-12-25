@@ -19,7 +19,7 @@ PROGRAM = """import Library.Core.Error;
 import Library.System.{File, Symbols};
 
 i32 main(Vector<string> args) {
-	for path in args.slice(1, args.length) {
+	for path in args.sliceFrom(1) {
 		try {
 			Vector<SymbolEntry> symbols = BinarySymbols.parse(File.readBytes(path));
 			i64 names = 0;

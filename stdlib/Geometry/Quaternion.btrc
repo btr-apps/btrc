@@ -5,7 +5,7 @@
 //! void main() {
 //! 	Quaternion quarter = Quaternion.fromAxisAngle(f32x3(0.0, 1.0, 0.0), f32(Math.pi() * 0.5));
 //! 	f32x3 turned = quarter.rotate(f32x3(1.0, 0.0, 0.0));
-//! 	Console.print(Math.absFloat(f64(turned.z) + 1.0) < 1.0e-4); // => true
+//! 	Console.print(Math.abs(f64(turned.z) + 1.0) < 1.0e-4); // => true
 //! }
 //! ```
 
@@ -139,7 +139,7 @@ public struct Quaternion implements IFormattable {
 		}
 		f64 theta = Math.acos(Math.clamp(cosTheta, -1.0, 1.0));
 		f64 sinTheta = Math.sin(theta);
-		if (Math.absFloat(sinTheta) <= QUATERNION_EPSILON) {
+		if (Math.abs(sinTheta) <= QUATERNION_EPSILON) {
 			return a;
 		}
 		f32 s0 = f32(Math.sin((1.0 - alpha) * theta) / sinTheta);

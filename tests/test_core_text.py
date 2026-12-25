@@ -701,7 +701,7 @@ string letters(i64 bits, i64 length) {
 	return made.toString();
 }
 string changed(string text, i64 at) {
-	return text.slice(0, at) + (text.byteAt(at) == 0x61 ? "b" : "a") + text.slice(at + 1, text.length);
+	return text.slice(0, at) + (text.byteAt(at) == 0x61 ? "b" : "a") + text.sliceFrom(at + 1);
 }
 class Random {
 	u64 state = 1;

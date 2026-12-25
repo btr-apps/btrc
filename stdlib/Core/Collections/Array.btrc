@@ -82,15 +82,6 @@ public class Array<T> implements IIterable<T> {
 		return Memory.read(self.storage.start, index);
 	}
 
-	/// Replaces the element at `index`.
-	@proven(index < length => setUnchecked) @inline @ui public void set(i64 index, T value) {
-		if (index < 0 || index >= self.storage.count) {
-			throwOutside<T>(index, self.storage.count);
-			return;
-		}
-		Memory.replace(self.storage, self.storage.start, index, value);
-	}
-
 	/// Reads the element at `index`: `arr[i]`.
 	@proven(index < length => getUnchecked) @inline @ui public T operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {

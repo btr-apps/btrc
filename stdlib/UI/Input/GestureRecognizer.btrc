@@ -92,7 +92,7 @@ public class GestureRecognizer {
 		f64 mul = optionFine ? self.fineScale : 1.0;
 		f64 dx = rawDx * mul;
 		f64 dy = rawDy * mul;
-		f64 primaryDelta = Math.absFloat(dx) >= Math.absFloat(dy) ? dx : (-dy);
+		f64 primaryDelta = Math.abs(dx) >= Math.abs(dy) ? dx : (-dy);
 		f64 nextV = self.previewValue + primaryDelta * self.valScale;
 		if (Math.isFinite(nextV)) {
 			self.previewValue = Math.clamp(nextV, self.valMin, self.valMax);

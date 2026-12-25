@@ -104,8 +104,8 @@ public struct Camera2D {
 			return;
 		}
 		// Half the size of the box around the turned view.
-		f32 c = f32(Math.absFloat(Math.cos(f64(self.angle))));
-		f32 s = f32(Math.absFloat(Math.sin(f64(self.angle))));
+		f32 c = f32(Math.abs(Math.cos(f64(self.angle))));
+		f32 s = f32(Math.abs(Math.sin(f64(self.angle))));
 		f32x2 half = f32x2(self.viewportSize.x * c + self.viewportSize.y * s, self.viewportSize.x * s + self.viewportSize.y * c) * (f32(0.5) / self.scale);
 		f32x2 low = limits.min + half;
 		f32x2 high = limits.max - half;

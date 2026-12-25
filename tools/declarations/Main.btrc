@@ -85,7 +85,7 @@ string versionOf(Vector<string> files) {
 	for file in program == null ? Vector<string>() : files {
 		RegexMatch? ending = Regex.compile("\\.[a-z]").find(file);
 		string name = ending == null ? file : file.slice(0, ending.start);
-		for each in [name, name.startsWith("lib") ? name.slice(3, name.length) : name] {
+		for each in [name, name.startsWith("lib") ? name.sliceFrom(3) : name] {
 			if (asked.add(each)) {
 				ProcessOutput said = Process.run(program || "", ["--modversion", each]);
 				if (said.isSuccess) {

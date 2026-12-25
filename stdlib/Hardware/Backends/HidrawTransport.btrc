@@ -32,7 +32,7 @@ class HidrawTransport implements IHIDTransport {
 	public HidrawTransport(string devicePath) {
 		self.node = KernelNode.open(devicePath, O_RDWR() | O_NONBLOCK());
 		self.received = MemoryRange.allocate<u8>(HIDRAW_MAX_REPORT_BYTES);
-		self.name = devicePath.slice(devicePath.lastIndexOf("/") + 1, devicePath.length);
+		self.name = devicePath.sliceFrom(devicePath.lastIndexOf("/") + 1);
 	}
 
 	public MemoryRange<u8> readDescriptor() {
@@ -103,7 +103,7 @@ i64 hexNumber(string digits) {
 string ueventValue(string uevent, string key) {
 	for line in uevent.split("\n") {
 		if (line.startsWith(key + "=")) {
-			return line.slice(key.length + 1, line.length);
+			return line.sliceFrom(key.length + 1);
 		}
 	}
 	return "";

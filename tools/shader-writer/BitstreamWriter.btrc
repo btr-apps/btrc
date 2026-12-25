@@ -163,7 +163,7 @@ class BitstreamWriter {
 				case NodeKind.Record:
 					self.recordOf(bits, width, node.words[0], self.operands(Node.atoms(node.nodes), false));
 				case NodeKind.Instruction:
-					self.recordOf(bits, width, node.words[2], self.operands(node.words.slice(3, node.words.length), true));
+					self.recordOf(bits, width, node.words[2], self.operands(node.words.sliceFrom(3), true));
 					self.count(node);
 				case NodeKind.Atom, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest:
 					throw FormatError("a bitstream has records, blocks and definitions");
@@ -205,9 +205,9 @@ class BitstreamWriter {
 		i64 colon = atom.startsWith("%") ? -1 : atom.indexOf(":");
 		string tag = colon < 0 ? "" : atom.slice(0, colon);
 		if (tag == "count") {
-			return self.counts.get(atom.slice(colon + 1, atom.length)) || 0;
+			return self.counts.get(atom.sliceFrom(colon + 1)) || 0;
 		}
-		Numbered? found = self.symbols.get(atom.slice(colon + 1, atom.length));
+		Numbered? found = self.symbols.get(atom.sliceFrom(colon + 1));
 		if (found == null) {
 			throw FormatError(f"undefined symbol '{atom}'");
 		}

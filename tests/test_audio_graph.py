@@ -234,7 +234,7 @@ void main() {
 	player.processBlock(left, right, 64);
 	bool half = true;
 	for (i64 i = 0; i < 64; i += 1) {
-		half = half && Math.absFloat(f64(left[i]) - f64(wantLeft[192 + i]) * 0.5) < 1e-6;
+		half = half && Math.abs(f64(left[i]) - f64(wantLeft[192 + i]) * 0.5) < 1e-6;
 	}
 	Console.print(half);
 }
@@ -327,7 +327,7 @@ void main() {
 	bool halved = true;
 	bool silent = true;
 	for (i64 i = 0; i < 200; i += 1) {
-		halved = halved && Math.absFloat(f64(left[i]) - 0.5) < 1e-4 && left[i] == right[i];
+		halved = halved && Math.abs(f64(left[i]) - 0.5) < 1e-4 && left[i] == right[i];
 		silent = silent && mixed[i] == 0.0;
 	}
 	Console.print(halved && silent);
@@ -414,7 +414,7 @@ void main() {
 		right.fill(0.5);
 		state.processBlock(left, right, 64);
 		for (i64 i = 0; i < 64; i += 1) {
-			same = same && Math.absFloat(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
+			same = same && Math.abs(f64(left[i]) - f64(want.processSample(0.5))) < 1e-5;
 		}
 	}
 	Console.print(same && filter.parameters[BIQUAD_PARAM_FREQ_HZ] == 200.0 && filter.kind == BiquadType.HighPass);

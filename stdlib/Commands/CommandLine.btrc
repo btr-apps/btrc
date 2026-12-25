@@ -256,7 +256,7 @@ public class CommandLine {
 			return next;
 		}
 		if (equals >= 0) {
-			self.give(call, parameter, word.slice(equals + 1, word.length));
+			self.give(call, parameter, word.sliceFrom(equals + 1));
 			return next;
 		}
 		if (parameter.kind == ParameterKind.Flag) {
@@ -284,7 +284,7 @@ public class CommandLine {
 			} else if (parameter.kind == ParameterKind.Flag) {
 				self.give(call, parameter, "yes");
 			} else if (i + 1 < word.length) {
-				self.give(call, parameter, word.slice(i + 1, word.length));
+				self.give(call, parameter, word.sliceFrom(i + 1));
 				return next;
 			} else if (next < words.length) {
 				self.give(call, parameter, words[next]);

@@ -22,7 +22,7 @@ public enum ResizeFilter : u8 { Box = 0, Bilinear = 1, Lanczos3 = 2 }
 
 /// How much a pixel counts whose middle is `x` away.
 @noThrow f64 filterWeight(ResizeFilter filter, f64 x) {
-	f64 away = Math.absFloat(x);
+	f64 away = Math.abs(x);
 	switch (filter) {
 		case ResizeFilter.Box:
 			return 1.0;

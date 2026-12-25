@@ -131,7 +131,7 @@ public struct Regex {
 			out.append(replace(match));
 			copied = match.end;
 		}
-		out.append(text.slice(copied, text.length));
+		out.append(text.sliceFrom(copied));
 		return out.toString();
 	}
 }

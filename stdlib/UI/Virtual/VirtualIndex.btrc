@@ -1,5 +1,7 @@
 //! VirtualIndex: where each item of a list is, when the items have different heights.
 
+import Library.Core.Bytes.Bits;
+
 const i64 MAX_VARIABLE_ITEMS = 16777216;
 const f64 VISIBLE_BOTTOM_EPS = 0.0001;
 
@@ -38,7 +40,7 @@ public class VirtualIndex {
 		if (n <= 0) {
 			return 0;
 		}
-		u64 p = Math.nextPow2(u64(n));
+		u64 p = Bits.nextPow2(u64(n));
 		if (i64(p) > n) {
 			return i64(p >> 1);
 		}

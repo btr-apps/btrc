@@ -36,7 +36,7 @@ public class EngineClient {
 		if (!target.isEmpty) {
 			command.extend(["--target", target]);
 		}
-		self.child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
+		self.child = Process.spawn(command[0], command.sliceFrom(1), pipes = true);
 	}
 
 	/// Sends a question without waiting. Returns its `id`, which the answer has too.

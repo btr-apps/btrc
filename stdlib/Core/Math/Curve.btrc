@@ -338,7 +338,7 @@ public struct Curve {
 		f64 t = x;
 		for (i64 i = 0; i < BEZIER_MOST_STEPS; i += 1) {
 			f64 miss = along.valueAt(t) - x;
-			if (Math.absFloat(miss) < BEZIER_CLOSE) {
+			if (Math.abs(miss) < BEZIER_CLOSE) {
 				break;
 			}
 			if (miss > 0.0) {

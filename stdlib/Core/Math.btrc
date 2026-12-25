@@ -91,21 +91,6 @@ public class Math {
 		return @fromF64Bits(0x7FF8000000000000);
 	}
 
-	/// Smallest power of two `>= x` (`1` when `x <= 1`; wraps to `0` on overflow past `2^63`).
-	@inline @realtime public static u64 nextPow2(u64 x) {
-		if (x <= 1) {
-			return 1;
-		}
-		u64 v = x - 1;
-		v |= v >> 1;
-		v |= v >> 2;
-		v |= v >> 4;
-		v |= v >> 8;
-		v |= v >> 16;
-		v |= v >> 32;
-		return v + 1;
-	}
-
 	/// The larger of two numbers.
 	@inline @realtime public static T max<T : number>(T a, T b) {
 		if (a > b) {
@@ -180,17 +165,9 @@ public class Math {
 		return a + b;
 	}
 
-	/// Absolute value of a number.
+	/// The size of a number without its sign: `Math.abs(-3)` is 3, and that of `-0.0` is `0.0`.
 	@inline @realtime public static T abs<T : number>(T x) {
-		if (x < 0) {
-			return 0 - x;
-		}
-		return x;
-	}
-
-	/// Absolute value of an `f64` (clears sign bit, turning `-0.0` into `+0.0`).
-	@inline @realtime public static f64 absFloat(f64 x) {
-		return @fromF64Bits(@f64Bits(x) & 0x7FFFFFFFFFFFFFFF);
+		return x > 0 ? x : 0 - x;
 	}
 
 	/// Linear interpolation `a + (b - a) * t`.
@@ -315,7 +292,7 @@ public class Math {
 			return x;
 		}
 		bool neg = x < 0.0;
-		f64 v = Math.absFloat(x);
+		f64 v = Math.abs(x);
 		i64 shift = 0;
 		if (v < 2.2250738585072014e-308) {
 			v = Math.ldexp(v, 54);
@@ -433,7 +410,7 @@ public class Math {
 	}
 
 	@realtime private static bool isOddInteger(f64 e) {
-		if (!Math.isFinite(e) || Math.trunc(e) != e || Math.absFloat(e) >= 9007199254740992.0) {
+		if (!Math.isFinite(e) || Math.trunc(e) != e || Math.abs(e) >= 9007199254740992.0) {
 			return false;
 		}
 		return (i64(e) & 1) != 0;
@@ -451,7 +428,7 @@ public class Math {
 			return 1.0;
 		}
 		if (Math.isInfinite(exponent)) {
-			f64 ab = Math.absFloat(base);
+			f64 ab = Math.abs(base);
 			if (ab > 1.0) {
 				return exponent > 0.0 ? Math.inf() : 0.0;
 			}
@@ -585,7 +562,7 @@ public class Math {
 	/// `x` less the nearest multiple of `PI/2`, and that multiple modulo 4. The difference is good to 64 bits even
 	/// where `x` is as near to a multiple as an `f64` can be.
 	@realtime private static (i64, DoubleDouble) reduceTrig(f64 x) {
-		f64 ax = Math.absFloat(x);
+		f64 ax = Math.abs(x);
 		if (ax < 1048576.0) {
 			// `PI/2` in four parts. The first three have 33 bits, so that n times each of them is exact.
 			f64 n = Math.floor(x * 0.6366197723675814 + 0.5);
@@ -634,7 +611,7 @@ public class Math {
 		if (!Math.isFinite(x)) {
 			return Math.nan();
 		}
-		if (Math.absFloat(x) < SMALL_ANGLE) {
+		if (Math.abs(x) < SMALL_ANGLE) {
 			return x;
 		}
 		var (q, r) = Math.reduceTrig(x);
@@ -655,7 +632,7 @@ public class Math {
 		if (!Math.isFinite(x)) {
 			return Math.nan();
 		}
-		if (Math.absFloat(x) < SMALL_ANGLE) {
+		if (Math.abs(x) < SMALL_ANGLE) {
 			return x;
 		}
 		var (q, r) = Math.reduceTrig(x);
@@ -703,8 +680,8 @@ public class Math {
 		if (Math.isNaN(y) || Math.isNaN(x)) {
 			return Math.nan();
 		}
-		f64 ay = Math.absFloat(y);
-		f64 ax = Math.absFloat(x);
+		f64 ay = Math.abs(y);
+		f64 ax = Math.abs(x);
 		bool left = (@f64Bits(x) >> 63) != 0;
 		if (Math.isInfinite(ay) && Math.isInfinite(ax)) {
 			ay = 1.0;
@@ -737,10 +714,10 @@ public class Math {
 		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
 			return Math.nan();
 		}
-		if (Math.absFloat(x) < SMALL_ANGLE) {
+		if (Math.abs(x) < SMALL_ANGLE) {
 			return x;
 		}
-		f64 angle = Math.angleOf(DoubleDouble(Math.absFloat(x)), Math.otherSide(x)).high;
+		f64 angle = Math.angleOf(DoubleDouble(Math.abs(x)), Math.otherSide(x)).high;
 		return x < 0.0 ? -angle : angle;
 	}
 
@@ -749,14 +726,14 @@ public class Math {
 		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
 			return Math.nan();
 		}
-		DoubleDouble angle = Math.angleOf(Math.otherSide(x), DoubleDouble(Math.absFloat(x)));
+		DoubleDouble angle = Math.angleOf(Math.otherSide(x), DoubleDouble(Math.abs(x)));
 		return x < 0.0 ? DoubleDouble(2.0 * HALF_PI_HIGH, 2.0 * HALF_PI_LOW).plus(angle.negated()).high : angle.high;
 	}
 
 	/// `sqrt(x * x + y * y)`, less than one unit in the last place off. It overflows only if the result does.
 	@realtime public static f64 hypot(f64 x, f64 y) {
-		f64 ax = Math.absFloat(x);
-		f64 ay = Math.absFloat(y);
+		f64 ax = Math.abs(x);
+		f64 ay = Math.abs(y);
 		if (Math.isInfinite(ax) || Math.isInfinite(ay)) {
 			return Math.inf();
 		}

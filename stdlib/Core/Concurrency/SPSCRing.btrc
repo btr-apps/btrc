@@ -1,5 +1,6 @@
 //! SPSCRing: a ring of plain values from one thread to one other, of which neither ever waits.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.LineCells;
 import Library.Core.Error;
@@ -51,7 +52,7 @@ public class SPSCRing<T : plain> {
 		if (minCapacity <= 0 || minCapacity > SPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("SPSCRing capacity must be in [1, 2^30]");
 		}
-		i64 room = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
+		i64 room = Math.max(2, i64(Bits.nextPow2(u64(minCapacity))));
 		self.capacity = room;
 		self.items = Storage.zeroed<T>(room);
 	}

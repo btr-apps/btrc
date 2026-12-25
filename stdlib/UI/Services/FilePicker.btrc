@@ -47,7 +47,7 @@ string fpNormalizeExtension(string raw) {
 	if (fpHasNUL(raw)) {
 		throw InvalidArgumentError("FilePicker allowedExtension must not contain NUL bytes");
 	}
-	string ext = raw.startsWith(".") ? raw.slice(1, raw.length) : raw;
+	string ext = raw.startsWith(".") ? raw.sliceFrom(1) : raw;
 	if (ext.isEmpty || fpHasSeparator(ext) || ext == "." || ext.contains("..") || ext.contains("*")) {
 		throw InvalidArgumentError("FilePicker allowedExtension is invalid");
 	}

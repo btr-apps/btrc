@@ -275,7 +275,7 @@ public struct Ray3D implements IFormattable {
 	}
 
 	@inline @realtime private static (bool, f64, f64) slabAxis(f64 o, f64 d, f64 lo, f64 hi, f64 tMin, f64 tMax) {
-		if (Math.absFloat(d) < RAY_EPSILON) {
+		if (Math.abs(d) < RAY_EPSILON) {
 			return (o >= lo && o <= hi, tMin, tMax);
 		}
 		f64 invD = 1.0 / d;
@@ -338,7 +338,7 @@ public struct Ray3D implements IFormattable {
 		f64 ny = f64(planeNormal.y);
 		f64 nz = f64(planeNormal.z);
 		f64 denom = nx * f64(self.direction.x) + ny * f64(self.direction.y) + nz * f64(self.direction.z);
-		if (!Math.isFinite(denom) || Math.absFloat(denom) <= BOUNDS_EPSILON) {
+		if (!Math.isFinite(denom) || Math.abs(denom) <= BOUNDS_EPSILON) {
 			return null;
 		}
 		f64 numer = nx * f64(self.origin.x) + ny * f64(self.origin.y) + nz * f64(self.origin.z) + f64(planeD);

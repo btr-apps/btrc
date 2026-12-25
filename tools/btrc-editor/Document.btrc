@@ -21,7 +21,7 @@ string? pathOf(string uri) {
 	string path = URL.percentDecode(parsed.path);
 	// On Windows it's `/c:/notes/Main.btrc`.
 	bool hasDrive = path.length > 2 && path.byteAt(2) == ':';
-	return Path.normalize(hasDrive ? path.slice(1, path.length) : path);
+	return Path.normalize(hasDrive ? path.sliceFrom(1) : path);
 }
 
 /// The text of a file that is open in the editor, or that a place is looked up in.
@@ -153,7 +153,7 @@ class Document {
 			i64 start = self.offsetAt(change["range"]["start"]);
 			i64 end = Math.max(start, self.offsetAt(change["range"]["end"]));
 			line = self.lineOf(start);
-			self.text = self.text.slice(0, start) + change["text"].text + self.text.slice(end, self.text.length);
+			self.text = self.text.slice(0, start) + change["text"].text + self.text.sliceFrom(end);
 		} else {
 			self.text = change["text"].text;
 		}

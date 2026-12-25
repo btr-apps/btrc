@@ -54,7 +54,7 @@ string converterOf(string id) {
 f64 nearestRate(AudioDeviceChannels channels, f64 sampleRate) {
 	f64 nearest = channels.sampleRate;
 	for rate in channels.sampleRates {
-		nearest = Math.absFloat(rate - sampleRate) < Math.absFloat(nearest - sampleRate) ? rate : nearest;
+		nearest = Math.abs(rate - sampleRate) < Math.abs(nearest - sampleRate) ? rate : nearest;
 	}
 	return nearest;
 }
@@ -74,7 +74,7 @@ ALSAFormat configureALSA(ALSADevice? pcm, i64 channels, f64 sampleRate, i64 peri
 	format.channels = i64(snd_pcm_hw_params_set_channels_near(pcm, hw, u32(channels)));
 	f64 rate = f64(snd_pcm_hw_params_set_rate_near(pcm, hw, u32(Math.round(sampleRate)), null));
 	// ALSA has whole rates only. The part of a Hz that is left over is less than what the clocks of two cards differ by.
-	format.sampleRate = Math.absFloat(rate - sampleRate) < 1.0 ? sampleRate : rate;
+	format.sampleRate = Math.abs(rate - sampleRate) < 1.0 ? sampleRate : rate;
 	i64 period = i64(snd_pcm_hw_params_set_period_size_near(pcm, hw, u64(periodFrames), null));
 	snd_pcm_hw_params_set_buffer_size_near(pcm, hw, u64(period * ALSA_PERIODS));
 	snd_pcm_hw_params(pcm, hw);

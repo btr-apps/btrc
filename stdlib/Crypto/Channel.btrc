@@ -237,7 +237,7 @@ public class ChannelHandshake {
 		self.transcript = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " transcript".toBytes(), initiatorKey, responderKey]));
 		MemoryRange<u8> digest = SHA256.hash(ChannelHandshake.join([ChannelHandshake.name(), " pairing".toBytes(), initiatorKey, responderKey]));
 		string digits = f"{Bytes.readU64BE(digest, 0) % CHANNEL_PAIRING_CODES + CHANNEL_PAIRING_CODES}";
-		self.code = digits.slice(1, digits.length);
+		self.code = digits.sliceFrom(1);
 		MemoryRange<u8> secret = self.exchange.secretKey;
 		MemoryRange<u8> shared = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> own = shared;

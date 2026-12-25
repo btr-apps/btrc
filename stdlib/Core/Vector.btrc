@@ -45,15 +45,6 @@ public class Vector<T> implements IIterable<T> {
 		return Memory.read(self.storage.start, index);
 	}
 
-	/// Replaces the value at an index.
-	@proven(index < length => setUnchecked) @inline @ui public void set(i64 index, T value) {
-		if (index < 0 || index >= self.storage.count) {
-			throwOutside<T>(index, self.storage.count);
-			return;
-		}
-		Memory.replace(self.storage, self.storage.start, index, value);
-	}
-
 	/// Reads the value at an index: `items[0]`.
 	@proven(index < length => getUnchecked) @inline @ui public T operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
@@ -265,6 +256,11 @@ public class Vector<T> implements IIterable<T> {
 			out.push(Memory.read(self.storage.start, i));
 		}
 		return out;
+	}
+
+	/// A new vector with the values from `start` on.
+	@exclusive public Vector<T> sliceFrom(i64 start) {
+		return self.slice(start, self.storage.count);
 	}
 
 	/// Index of the first element equal to `target`, or `-1` if absent.

@@ -220,7 +220,7 @@ public class Transform {
 		// Cramer's rule on 3x3 upper-left basis handles arbitrary non-uniform scale and parent shear.
 		f32x3 r0 = cross(c1, c2);
 		f32 det = dot(c0, r0);
-		if (!Math.isFinite(f64(det)) || Math.absFloat(f64(det)) <= TRANSFORM_EPSILON) {
+		if (!Math.isFinite(f64(det)) || Math.abs(f64(det)) <= TRANSFORM_EPSILON) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		f32 invDet = f32(1.0 / f64(det));

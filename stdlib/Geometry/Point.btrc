@@ -46,7 +46,7 @@ public struct Point implements IFormattable {
 
 	/// Whether both coordinates are within `eps` of those of `other`.
 	@inline @realtime public bool equalsApprox(Point other, f64 eps = 0.001) {
-		return Math.absFloat(self.x - other.x) <= eps && Math.absFloat(self.y - other.y) <= eps;
+		return Math.abs(self.x - other.x) <= eps && Math.abs(self.y - other.y) <= eps;
 	}
 
 	public string toString() {

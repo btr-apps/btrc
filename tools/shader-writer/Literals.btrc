@@ -17,7 +17,7 @@ Vector<u64> numbersOf(string atom) {
 		return [integer(atom) & 0xFFFFFFFF];
 	}
 	string tag = atom.slice(0, colon);
-	string text = atom.slice(colon + 1, atom.length);
+	string text = atom.sliceFrom(colon + 1);
 	if (tag == "fl32") {
 		return [u64(Math.f32ToBits(f32(float(text))))];
 	}
@@ -69,7 +69,7 @@ void addOperands(Vector<string> operands, string atom) {
 /// A whole number in 64 bits, whose negative ones begin again at the highest.
 u64 integer(string text) {
 	bool negative = text.startsWith("-");
-	string digits = negative ? text.slice(1, text.length) : text;
+	string digits = negative ? text.sliceFrom(1) : text;
 	u64? value = digits.startsWith("0x") ? hexadecimal(digits) : digits.parseU64();
 	if (value == null) {
 		throw FormatError(f"'{text}' isn't a whole number");

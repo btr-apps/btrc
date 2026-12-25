@@ -155,7 +155,7 @@ public class WebIDL {
 				string name = member[equals - 1];
 				self.found.constants[f"{owner}.{name}"] = declaration("RawConst", {
 					"name": JSONValue.Text(name),
-					"value": JSONValue.Text(string.join(member.slice(equals + 1, member.length), " ")),
+					"value": JSONValue.Text(string.join(member.sliceFrom(equals + 1), " ")),
 					"type_hint": JSONValue.Text(string.join(member.slice(at, equals - 1), " ")),
 					"header": JSONValue.Text(self.origin),
 				});

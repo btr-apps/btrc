@@ -36,7 +36,7 @@ i32 main(Vector<string> args) {
 	// The first one is the program's own path.
 	for (i64 index = 1; index < args.length; index += 1) {
 		string arg = args[index];
-		string rest = arg.slice(1, arg.length);
+		string rest = arg.sliceFrom(1);
 		if (arg.startsWith("d")) {
 			string text = f"{Math.f64FromBits(rest.parseU64() || 0)}";
 			Console.print(f"{text} {doubleBits(text.parseF64())}");

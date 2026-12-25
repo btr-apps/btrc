@@ -290,7 +290,7 @@ public class ClassFile {
 		}));
 		if (found.functions.length > before) {
 			for each in types {
-				string item = each.slice(each.lastIndexOf("[") + 1, each.length);
+				string item = each.sliceFrom(each.lastIndexOf("[") + 1);
 				if (item.startsWith("L")) {
 					mentioned.add(item.slice(1, item.length - 1));
 				}
@@ -345,7 +345,7 @@ public class ClassFile {
 	Annotation annotationIn(ByteReader bytes, i64 depth) {
 		string type = self.textAt(i64(bytes.readU16BE()));
 		string name = type.slice(0, Math.max(type.length - 1, 0));
-		Annotation made = Annotation(name.slice(Math.max(0, Math.max(name.lastIndexOf("/"), name.lastIndexOf("$"))) + 1, name.length));
+		Annotation made = Annotation(name.sliceFrom(Math.max(0, Math.max(name.lastIndexOf("/"), name.lastIndexOf("$"))) + 1));
 		for (i64 left = i64(bytes.readU16BE()); left > 0; left -= 1) {
 			string key = self.textAt(i64(bytes.readU16BE()));
 			i64? number = self.valueIn(bytes, depth);
@@ -403,7 +403,7 @@ public Vector<string> typesOf(string descriptor) {
 	if (at != close || typeEnd(descriptor, close + 1, true) != descriptor.length) {
 		throw FormatError(f"'{descriptor}' describes no method");
 	}
-	types.push(descriptor.slice(close + 1, descriptor.length));
+	types.push(descriptor.sliceFrom(close + 1));
 	return types;
 }
 

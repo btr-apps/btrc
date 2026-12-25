@@ -89,19 +89,14 @@ public class ComponentStore<T> {
 		return self.rowOf(id) >= 0;
 	}
 
-	/// The value for `id`, also after the entity has ended, or null if it has none.
-	@inline @realtime public T? get(Handle<Entity> id) {
-		return self.valueAt(self.rowOf(id));
-	}
-
-	/// The same as `get`.
+	/// The value for `id`, also after the entity has ended, or null if it has none: `store[id]`.
 	@inline @realtime public T? operator [](Handle<Entity> id) {
 		return self.valueAt(self.rowOf(id));
 	}
 
 	/// The value for `id`, or null if it has none or doesn't live in `scene`.
 	@inline @realtime public T? getLive(Scene scene, Handle<Entity> id) {
-		return scene.isAlive(id) ? self.get(id) : null;
+		return scene.isAlive(id) ? self[id] : null;
 	}
 
 	/// Removes the value for `id`, and returns whether there was one. The last value takes its row.

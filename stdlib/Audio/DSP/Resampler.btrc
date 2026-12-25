@@ -107,7 +107,7 @@ public class Resampler {
 				f64 x = f64(tap) - (half - 1.0) - f64(phase) / f64(phases);
 				f64 w = x / half;
 				f64 angle = Math.tau() * cutoff * x;
-				f64 value = Math.absFloat(angle) < 1.0e-9 ? 1.0 : Math.sin(angle) / angle;
+				f64 value = Math.abs(angle) < 1.0e-9 ? 1.0 : Math.sin(angle) / angle;
 				value *= besselI0(beta * Math.sqrt(Math.max(0.0, 1.0 - w * w))) / scale;
 				row.push(value);
 				sum += value;

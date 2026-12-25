@@ -22,7 +22,7 @@ struct ClassPlace {
 			return ClassFile(self.data, self.origin, wanted);
 		}
 		try {
-			string entry = self.origin.slice(self.origin.indexOf("!") + 1, self.origin.length);
+			string entry = self.origin.sliceFrom(self.origin.indexOf("!") + 1);
 			return ClassFile(archive.readEntry(entry), self.origin, wanted);
 		} catch (CompressionError error) {
 			throw FormatError(f"{self.origin}: {error.message()}");
@@ -54,7 +54,7 @@ public class ClassPath {
 	public void add(string path, MemoryRange<u8> data) {
 		string origin = fileName(path);
 		i64 dot = origin.lastIndexOf(".");
-		if (dot < 0 || !self.wanted.words("java_jar_ext").has(origin.slice(dot, origin.length))) {
+		if (dot < 0 || !self.wanted.words("java_jar_ext").has(origin.sliceFrom(dot))) {
 			ClassPlace place = ClassPlace(origin, null, data);
 			self.place(place.open(self.wanted).name, place);
 			return;

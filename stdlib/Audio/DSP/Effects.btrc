@@ -399,7 +399,7 @@ class DynamicsState implements IAudioProcessorState {
 		for (i64 i = 0; i < n && i < left.length && i < right.length; i += 1) {
 			f64 xL = f64(sanitizeSample(left[i]));
 			f64 xR = f64(sanitizeSample(right[i]));
-			f64 peak = Math.max(Math.absFloat(xL), Math.absFloat(xR));
+			f64 peak = Math.max(Math.abs(xL), Math.abs(xR));
 			f64 c = peak > self.envState ? atkC : relC;
 			f64 env = peak + c * (self.envState - peak);
 			if (!Math.isFinite(env) || env < 0.0) {

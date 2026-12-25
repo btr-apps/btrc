@@ -148,23 +148,23 @@ def place(bits: int) -> int:
 # a number for NaN, counts as a million.
 DISTANCE = """
 f64 distance(f32 made, f64 exact) {
-	f64 size = Math.absFloat(exact);
+	f64 size = Math.abs(exact);
 	f64 result = f64(made);
 	if (result != result || exact != exact) {
 		return (result != result) == (exact != exact) ? 0.0 : 1000000.0;
 	}
 	if (size >= 340282356779733661637539395458142568448.0) {
-		return Math.absFloat(result) == Math.inf() && (result > 0.0) == (exact > 0.0) ? 0.0 : 1000000.0;
+		return Math.abs(result) == Math.inf() && (result > 0.0) == (exact > 0.0) ? 0.0 : 1000000.0;
 	}
 	if (size < 0.00000000000000000000000000000000000001175495) {  // a result that isn't above the subnormal ones may be zero
-		return Math.absFloat(result) <= size * 1.000001 ? 0.0 : 1000000.0;
+		return Math.abs(result) <= size * 1.000001 ? 0.0 : 1000000.0;
 	}
 	f64 unit = Math.f64FromBits((Math.f64ToBits(size) & 0x7FF0000000000000) - (u64(23) << 52));
-	return Math.absFloat(result - exact) / unit;
+	return Math.abs(result - exact) / unit;
 }
 
 f64 hyperbolicTangent(f64 x) {
-	f64 a = Math.absFloat(x);
+	f64 a = Math.abs(x);
 	f64 e = Math.exp(-2.0 * a);
 	f64 y = a < 0.001 ? a - a * a * a / 3.0 : (1.0 - e) / (1.0 + e);
 	return x < 0.0 ? -y : y;

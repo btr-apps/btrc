@@ -43,7 +43,7 @@ public void validateDriverOutputPath(string path) {
 	}
 	string checkPath = path;
 	if (path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
-		checkPath = path.slice(2, path.length);
+		checkPath = path.sliceFrom(2);
 		if (checkPath.isEmpty) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
 		}

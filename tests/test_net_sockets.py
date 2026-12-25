@@ -163,7 +163,7 @@ Vector<SocketAddr> osResolveHost(string host) {
 		return [SocketAddr.v4(IPv4Addr(127, 0, 0, 1), 0)];
 	}
 	if (host.startsWith("code ")) {
-		throw posixLookupError(i32(host.slice(5, host.length).parseI64() || 0), host);
+		throw posixLookupError(i32(host.sliceFrom(5).parseI64() || 0), host);
 	}
 	return host == "nothing" ? Vector<SocketAddr>() : host.split("+").map((text) => SocketAddr.parse(text.contains(":") ? f"[{text}]:0" : f"{text}:0"));
 }

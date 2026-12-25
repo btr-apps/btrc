@@ -5,6 +5,7 @@
 //! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
 //! `backingScale` on settle with `view_rebuilds == 0` across resizes.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
@@ -33,7 +34,7 @@ public class TextMeasureCache {
 
 	/// Creates a text measurement cache with power-of-two `capacity` slots.
 	public TextMeasureCache(i64 capacity = 256) {
-		i64 c = i64(Math.nextPow2(u64(Math.clamp(capacity, TEXT_CACHE_MIN_CAP, TEXT_CACHE_MAX_CAP))));
+		i64 c = i64(Bits.nextPow2(u64(Math.clamp(capacity, TEXT_CACHE_MIN_CAP, TEXT_CACHE_MAX_CAP))));
 		self.mask = c - 1;
 		self.keys = MemoryRange.allocate<u64>(c);
 		self.sizes = MemoryRange.allocate<Size>(c);
@@ -116,7 +117,7 @@ public class LayoutFrame {
 	public i64 solveCount { get; private set; } = 0;
 
 	public LayoutFrame(i64 initialCapacity = 128) {
-		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
+		i64 c = i64(Bits.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
 		self.capacity = c;
 		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
 		self.prevParentSlots = MemoryRange.allocate<i64>(c);
@@ -252,7 +253,7 @@ struct GridCell {
 
 /// Whether two places are further apart than what can't be seen.
 @inline @ui bool differs(f64 now, f64 before) {
-	return Math.absFloat(now - before) > LAYOUT_EPS;
+	return Math.abs(now - before) > LAYOUT_EPS;
 }
 
 /// How far from the start something lies when `free` is left over.

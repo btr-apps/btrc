@@ -10,6 +10,7 @@
 //! }
 //! ```
 
+import Library.Core.Bytes.Bits;
 import Library.Geometry.{Bounds, Vectors};
 
 const i64 MAX_HASH_BUCKETS = 1073741824;
@@ -73,7 +74,7 @@ public class SpatialHash2D {
 		if (maxEntries <= 0 || maxEntries > i64(I32_MAX) || maxLinks <= 0 || maxLinks > i64(I32_MAX)) {
 			throw InvalidArgumentError("SpatialHash2D maxEntries and maxLinks must be in 1..I32_MAX");
 		}
-		i64 count = i64(Math.nextPow2(u64(bucketCount)));
+		i64 count = i64(Bits.nextPow2(u64(bucketCount)));
 		self.cellSize = cellSize;
 		self.bucketMask = u64(count - 1);
 		MemoryRange<i32> buckets = MemoryRange.allocate<i32>(count);

@@ -216,7 +216,7 @@ void main() {
 \t}
 \tf32 peak = 0.0;
 \tfor sample in vback.played("virtual", 0) {
-\t\tpeak = f32(Math.max(f64(peak), Math.absFloat(f64(sample))));
+\t\tpeak = f32(Math.max(f64(peak), Math.abs(f64(sample))));
 \t}
 
 \t// A ring takes sound from this thread to the device's.

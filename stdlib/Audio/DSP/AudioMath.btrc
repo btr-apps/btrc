@@ -7,7 +7,7 @@
 //! void main() {
 //! 	var (gL, gR) = equalPowerStereoGains(0.0);
 //! 	f32 power = gL * gL + gR * gR;
-//! 	Console.print(Math.absFloat(f64(power - 1.0)) < 1e-5 && dbToLinear(0.0) == 1.0); // => true
+//! 	Console.print(Math.abs(f64(power - 1.0)) < 1e-5 && dbToLinear(0.0) == 1.0); // => true
 //! }
 //! ```
 
@@ -72,7 +72,7 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 	if (!Math.isFinite(f64(linear))) {
 		return AUDIO_MIN_DB;
 	}
-	f64 v = Math.absFloat(f64(linear));
+	f64 v = Math.abs(f64(linear));
 	if (v <= LINEAR_FLOOR) {
 		return AUDIO_MIN_DB;
 	}

@@ -11,7 +11,7 @@ class TestStdlibML(_SharedStoreTestCase):
 import Library.ML.{Autograd, DType, GGUF, OpTables, Quantization, Tensor};
 
 bool near(f64 a, f64 b, f64 tol) {
-	return Math.absFloat(a - b) < tol;
+	return Math.abs(a - b) < tol;
 }
 
 void main() {
@@ -95,8 +95,8 @@ void main() {
 	f64 maxE8 = 0.0;
 	f64 maxE4 = 0.0;
 	for (i64 i = 0; i < 64; i += 1) {
-		f64 e8 = Math.absFloat(f64(qSrc[i] - q8Dec[i]));
-		f64 e4 = Math.absFloat(f64(qSrc[i] - q4Dec[i]));
+		f64 e8 = Math.abs(f64(qSrc[i] - q8Dec[i]));
+		f64 e4 = Math.abs(f64(qSrc[i] - q4Dec[i]));
 		if (e8 > maxE8) { maxE8 = e8; }
 		if (e4 > maxE4) { maxE4 = e4; }
 	}
@@ -156,13 +156,13 @@ void main() {
 	for (i64 i = 0; i < w.elementCount; i += 1) {
 		f32 o = w[i]; w[i] = o + eps; f64 lp = evalFullGraph(x, w, b, target);
 		w[i] = o - eps; f64 lm = evalFullGraph(x, w, b, target); w[i] = o;
-		f64 err = Math.absFloat(f64(wn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
+		f64 err = Math.abs(f64(wn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
 		if (err > maxErr) { maxErr = err; }
 	}
 	for (i64 i = 0; i < b.elementCount; i += 1) {
 		f32 o = b[i]; b[i] = o + eps; f64 lp = evalFullGraph(x, w, b, target);
 		b[i] = o - eps; f64 lm = evalFullGraph(x, w, b, target); b[i] = o;
-		f64 err = Math.absFloat(f64(bn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
+		f64 err = Math.abs(f64(bn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
 		if (err > maxErr) { maxErr = err; }
 	}
 	Tensor nx = Tensor.randn([3, 2], 88, 0.7); Tensor nt = Tensor.full([2, 3], 0.2);
@@ -172,7 +172,7 @@ void main() {
 	for (i64 i = 0; i < nx.elementCount; i += 1) {
 		f32 o = nx[i]; nx[i] = o + eps; f64 lp = evalNewOps(nx, nt);
 		nx[i] = o - eps; f64 lm = evalNewOps(nx, nt); nx[i] = o;
-		f64 err = Math.absFloat(f64(nxn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
+		f64 err = Math.abs(f64(nxn.grad[i]) - (lp - lm) / (2.0 * f64(eps)));
 		if (err > maxErr) { maxErr = err; }
 	}
 	// Tied weights: two Linear layers sharing the exact same Tensor weight accumulate BOTH gradients on one VarNode.
@@ -187,7 +187,7 @@ void main() {
 		for (i64 i = 0; i < sharedW.elementCount; i += 1) {
 			f32 o = sharedW[i]; sharedW[i] = o + eps; f64 lp = evalTied(x, tl1, tl2);
 			sharedW[i] = o - eps; f64 lm = evalTied(x, tl1, tl2); sharedW[i] = o;
-			if (Math.absFloat(f64(swNode.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { tiedOk = false; }
+			if (Math.abs(f64(swNode.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { tiedOk = false; }
 		}
 	}
 	Console.print(maxErr < 5e-4 && tiedOk);
@@ -240,8 +240,8 @@ void main() {
 	bool causalAndParityOk = true;
 	for (i64 t = 0; t < 3; t += 1) {
 		for (i64 d = 0; d < 4; d += 1) {
-			if (Math.absFloat(f64(out1.at2D(t, d) - tapeOut1.at2D(t, d))) > 1e-5) { causalAndParityOk = false; }
-			if (t < 2 && (Math.absFloat(f64(out1.at2D(t, d) - out2.at2D(t, d))) > 1e-6 || Math.absFloat(f64(tapeOut1.at2D(t, d) - tapeOut2.at2D(t, d))) > 1e-6)) { causalAndParityOk = false; }
+			if (Math.abs(f64(out1.at2D(t, d) - tapeOut1.at2D(t, d))) > 1e-5) { causalAndParityOk = false; }
+			if (t < 2 && (Math.abs(f64(out1.at2D(t, d) - out2.at2D(t, d))) > 1e-6 || Math.abs(f64(tapeOut1.at2D(t, d) - tapeOut2.at2D(t, d))) > 1e-6)) { causalAndParityOk = false; }
 		}
 	}
 	Tensor mhaTgt = Tensor.randn([3, 4], 601, 0.4);
@@ -252,7 +252,7 @@ void main() {
 		for (i64 i = 0; i < norm.weight.elementCount; i += 1) {
 			f32 o = norm.weight[i]; norm.weight[i] = o + eps; f64 lp = evalLayerLoss(norm, seq1, mhaTgt);
 			norm.weight[i] = o - eps; f64 lm = evalLayerLoss(norm, seq1, mhaTgt); norm.weight[i] = o;
-			if (Math.absFloat(f64(rmsWn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { layerGradOk = false; }
+			if (Math.abs(f64(rmsWn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { layerGradOk = false; }
 		}
 	}
 	AutogradTape mhaT = AutogradTape(); mhaT.backward(mhaT.mseLoss(mha.forwardTape(mhaT, mhaT.constant(seq1)), mhaT.constant(mhaTgt)));
@@ -261,7 +261,7 @@ void main() {
 		for (i64 i = 0; i < 4; i += 1) {
 			f32 o = mha.qProj.weight[i]; mha.qProj.weight[i] = o + eps; f64 lp = evalLayerLoss(mha, seq1, mhaTgt);
 			mha.qProj.weight[i] = o - eps; f64 lm = evalLayerLoss(mha, seq1, mhaTgt); mha.qProj.weight[i] = o;
-			if (Math.absFloat(f64(qWn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { layerGradOk = false; }
+			if (Math.abs(f64(qWn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { layerGradOk = false; }
 		}
 	}
 	Tensor seq3 = Tensor.randn([2, 3, 4], 709, 0.6); Tensor tgt3 = Tensor.randn([2, 3, 4], 710, 0.4);
@@ -275,12 +275,12 @@ void main() {
 		for (i64 i = 0; i < norm.weight.elementCount; i += 1) {
 			f32 o = norm.weight[i]; norm.weight[i] = o + eps; f64 lp = evalLayerLoss(norm, seq3, tgt3);
 			norm.weight[i] = o - eps; f64 lm = evalLayerLoss(norm, seq3, tgt3); norm.weight[i] = o;
-			if (Math.absFloat(f64(rms3Wn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { rank3Ok = false; }
+			if (Math.abs(f64(rms3Wn.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { rank3Ok = false; }
 		}
 		for (i64 i = 0; i < 4; i += 1) {
 			f32 o = seq3[i]; seq3[i] = o + eps; f64 lp = evalLayerLoss(norm, seq3, tgt3);
 			seq3[i] = o - eps; f64 lm = evalLayerLoss(norm, seq3, tgt3); seq3[i] = o;
-			if (Math.absFloat(f64(seq3N.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { rank3Ok = false; }
+			if (Math.abs(f64(seq3N.grad[i]) - (lp - lm) / (2.0 * f64(eps))) > 1e-3) { rank3Ok = false; }
 		}
 	}
 	Console.print(cAdamB1 && cAdamEps && cLinShape && cRMSEps && causalAndParityOk && layerGradOk && rank3Ok);

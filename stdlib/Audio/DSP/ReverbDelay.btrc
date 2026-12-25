@@ -2,6 +2,7 @@
 //! of them. Each allocates its memory when it is made, and none when it runs.
 
 import Library.Audio.DSP.AudioMath;
+import Library.Core.Bytes.Bits;
 
 /// Maximum supported circular delay line capacity in samples (`33,554,432`, >10 s at 3.072 MHz).
 const i64 DELAY_LINE_MAX_CAPACITY = 33554432;
@@ -36,7 +37,7 @@ public struct DelayLine {
 			throw InvalidArgumentError("DelayLine minSamples must be in [1, 33554432]");
 		}
 		i64 want = minSamples < 4 ? 4 : minSamples;
-		i64 cap = i64(Math.nextPow2(u64(want)));
+		i64 cap = i64(Bits.nextPow2(u64(want)));
 		self.buf = MemoryRange.allocate<f32>(cap);
 		self.mask = cap - 1;
 	}
