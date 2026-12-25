@@ -5,15 +5,15 @@ import Library.Core.Bytes.Bytes;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.Features;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
-import Library.GPU.SpirvReflect;
+import Library.GPU.SPIRVReflect;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
@@ -22,12 +22,12 @@ import Library.GPU.VulkanResources;
 struct VkStageSource {
 	MemoryRange<u8> code;
 	string entryPoint;
-	SpirvInterface declared;
+	SPIRVInterface declared;
 
 	/// Reads `shader`'s SPIR-V for a device with `limits`.
 	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string what) {
-		if (shader.format != ShaderFormat.Spirv) {
-			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.Spirv ShaderModule");
+		if (shader.format != ShaderFormat.SPIRV) {
+			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.SPIRV ShaderModule");
 		}
 		MemoryRange<u8>? bytes = shader.binaryBytes;
 		if (bytes == null) {
@@ -35,7 +35,7 @@ struct VkStageSource {
 		}
 		self.code = bytes;
 		self.entryPoint = shader.entryPoint;
-		SpirvInterface declared = reflectSpirv(bytes, shader.entryPoint);
+		SPIRVInterface declared = reflectSPIRV(bytes, shader.entryPoint);
 		requireFloatModes(declared.floatModes, limits.floatModes, shader.entryPoint);
 		self.declared = declared;
 	}
@@ -52,9 +52,9 @@ struct VkStageSource {
 	}
 
 	/// Adds the stage's bindings to `found`, by the slot of their kind.
-	void addNeeds(Vector<GpuBindingNeed> found, i32 stage) {
+	void addNeeds(Vector<GPUBindingNeed> found, i32 stage) {
 		for b in self.declared.bindings {
-			GpuBindingNeed need = GpuBindingNeed(stage, i32(i64(b.slot) - vkFirstBinding(b.kind)), b.kind, b.readOnly, b.byteSize);
+			GPUBindingNeed need = GPUBindingNeed(stage, i32(i64(b.slot) - vkFirstBinding(b.kind)), b.kind, b.readOnly, b.byteSize);
 			need.texture = b.texture;
 			found.push(need);
 		}
@@ -107,7 +107,7 @@ VkSampler buildVkSampler(VkDevice dev, SamplerDesc desc, f32 maxAnisotropy) {
 	f32 anisotropy = f32(Math.min(f64(desc.maxAnisotropy), f64(maxAnisotropy)));
 	ci.anisotropyEnable = anisotropy > 1.0 ? 1 : 0;
 	ci.maxAnisotropy = anisotropy;
-	GpuCompareOp? cmp = desc.compareOp;
+	GPUCompareOp? cmp = desc.compareOp;
 	if (cmp != null) {
 		ci.compareEnable = 1;
 		ci.compareOp = vulkanCompareOp(cmp);
@@ -252,7 +252,7 @@ VkPipelineLayout createVkPipelineLayout(VkDevice dev, VkStageLayout first, VkSta
 }
 
 /// How many instances share an element of each vertex buffer, or null if each instance has its own.
-VkPipelineVertexInputDivisorStateCreateInfo? buildVkDivisors(RenderPipelineDesc desc, GpuPipelineFacts facts) {
+VkPipelineVertexInputDivisorStateCreateInfo? buildVkDivisors(RenderPipelineDesc desc, GPUPipelineFacts facts) {
 	Vector<VertexBufferLayoutDesc> shared = Vector<VertexBufferLayoutDesc>();
 	for lay in desc.vertexLayouts {
 		if (lay.stepMode == VertexStepMode.PerInstance && lay.stepRate != 1) {
@@ -285,7 +285,7 @@ VkStencilOpState vkStencilFace(DepthStencilState depth, StencilFaceState face) {
 }
 
 /// Compiles a `RenderPipelineDesc` into a Vulkan 1.3 dynamic-rendering `VkPipeline`. `facts` gets the shaders' bindings.
-VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GpuPipelineFacts facts, GpuFeatures features) {
+VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GPUPipelineFacts facts, GPUFeatures features) {
 	VkDevice dev = gpu.device;
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
@@ -297,7 +297,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	if (pMod != null) {
 		pixel = VkStageSource(gpu.limits, pMod, "pixel shader");
 	}
-	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 	vertex.addNeeds(found, STAGE_FIRST);
 	pixel?.addNeeds(found, STAGE_PIXEL);
 	facts.compiled(found);
@@ -419,10 +419,10 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 }
 
 /// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
-VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
+VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GPUPipelineFacts facts, GPULimits limits, GPUFeatures features) {
 	VkDevice dev = gpu.device;
 	VkStageSource source = VkStageSource(gpu.limits, shader, "compute shader");
-	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
+	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);
 	requireStages(facts, limits, features);

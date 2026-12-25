@@ -1,9 +1,9 @@
 """End-to-end tests for declarative `Library.GPU` (Step 17 Branch A).
 
-Covers 5-backend `Formats` & 4-backend `PipelineState` (including `GpuResourceState` and
+Covers 5-backend `Formats` & 4-backend `PipelineState` (including `GPUResourceState` and
 `GpuBackend` profiles), binary `ContainerHeaders`
-codecs, `GpuCommandEncoder` pass state machine + NaN/Inf viewport guards, software reference
-`GpuDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
+codecs, `GPUCommandEncoder` pass state machine + NaN/Inf viewport guards, software reference
+`GPUDevice` execution (overlapping copies, alignment-padding OOB isolation, closed-device
 propagation, limit/index-buffer enforcement, NaN clear safety), `E0141` `@closes` compile checks,
 `UploadRing` wrap-around/dropped commands/one submission, `ReadbackRing` tagged-union polling,
 `TileStore` slot/request sync under cancellation/eviction, `FrameStream` foreign-slot
@@ -70,59 +70,59 @@ class TestStdlibGpu(unittest.TestCase):
     def test_formats_and_pipeline_state(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.GPU.Device;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 
 void main() {
-	bool fmtOk = bytesPerPixel(GpuFormat.R8Unorm) == 1
-		&& bytesPerPixel(GpuFormat.RGBA8Unorm) == 4
-		&& bytesPerPixel(GpuFormat.RGBA16Float) == 8
-		&& bytesPerPixel(GpuFormat.RGBA32Float) == 16
-		&& bytesPerPixel(GpuFormat.RGBA32Uint) == 16
-		&& bytesPerPixel(GpuFormat.RGB10A2Unorm) == 4
-		&& bytesPerPixel(GpuFormat.D32Float) == 4
-		&& bytesPerPixel(GpuFormat.D24PlusStencil8) == 4
-		&& channelCount(GpuFormat.RG16Float) == 2
-		&& channelCount(GpuFormat.BGRA8UnormSrgb) == 4
-		&& isSrgb(GpuFormat.RGBA8UnormSrgb) && isSrgb(GpuFormat.BGRA8UnormSrgb) && !isSrgb(GpuFormat.RGBA8Unorm)
-		&& isDepth(GpuFormat.D32Float) && isDepth(GpuFormat.D24PlusStencil8) && !isDepth(GpuFormat.R32Float)
-		&& isFloat(GpuFormat.R16Float) && isFloat(GpuFormat.D32Float) && !isFloat(GpuFormat.R32Uint)
-		&& isInteger(GpuFormat.R32Uint) && isInteger(GpuFormat.RGBA32Uint) && !isInteger(GpuFormat.R8Unorm);
+	bool fmtOk = bytesPerPixel(GPUFormat.R8Unorm) == 1
+		&& bytesPerPixel(GPUFormat.RGBA8Unorm) == 4
+		&& bytesPerPixel(GPUFormat.RGBA16Float) == 8
+		&& bytesPerPixel(GPUFormat.RGBA32Float) == 16
+		&& bytesPerPixel(GPUFormat.RGBA32Uint) == 16
+		&& bytesPerPixel(GPUFormat.RGB10A2Unorm) == 4
+		&& bytesPerPixel(GPUFormat.D32Float) == 4
+		&& bytesPerPixel(GPUFormat.D24PlusStencil8) == 4
+		&& channelCount(GPUFormat.RG16Float) == 2
+		&& channelCount(GPUFormat.BGRA8UnormSRGB) == 4
+		&& isSRGB(GPUFormat.RGBA8UnormSRGB) && isSRGB(GPUFormat.BGRA8UnormSRGB) && !isSRGB(GPUFormat.RGBA8Unorm)
+		&& isDepth(GPUFormat.D32Float) && isDepth(GPUFormat.D24PlusStencil8) && !isDepth(GPUFormat.R32Float)
+		&& isFloat(GPUFormat.R16Float) && isFloat(GPUFormat.D32Float) && !isFloat(GPUFormat.R32Uint)
+		&& isInteger(GPUFormat.R32Uint) && isInteger(GPUFormat.RGBA32Uint) && !isInteger(GPUFormat.R8Unorm);
 
-	bool pitchOk = (rowPitch(GpuFormat.RGBA8Unorm, 1) || -1) == 256
-		&& (rowPitch(GpuFormat.RGBA8Unorm, 64) || -1) == 256
-		&& (rowPitch(GpuFormat.RGBA8Unorm, 65) || -1) == 512
-		&& (rowPitch(GpuFormat.R8Unorm, 10, 12) || -1) == 12
-		&& (rowPitch(GpuFormat.RGBA8Unorm, 0) || -1) == 0
-		&& rowPitch(GpuFormat.RGBA8Unorm, 16, 0) == null
-		&& rowPitch(GpuFormat.RGBA8Unorm, 16, -8) == null
-		&& rowPitch(GpuFormat.RGBA32Float, I64_MAX) == null;
+	bool pitchOk = (rowPitch(GPUFormat.RGBA8Unorm, 1) || -1) == 256
+		&& (rowPitch(GPUFormat.RGBA8Unorm, 64) || -1) == 256
+		&& (rowPitch(GPUFormat.RGBA8Unorm, 65) || -1) == 512
+		&& (rowPitch(GPUFormat.R8Unorm, 10, 12) || -1) == 12
+		&& (rowPitch(GPUFormat.RGBA8Unorm, 0) || -1) == 0
+		&& rowPitch(GPUFormat.RGBA8Unorm, 16, 0) == null
+		&& rowPitch(GPUFormat.RGBA8Unorm, 16, -8) == null
+		&& rowPitch(GPUFormat.RGBA32Float, I64_MAX) == null;
 
-	bool backendOk = metalPixelFormat(GpuFormat.BGRA8UnormSrgb) == 81
-		&& vulkanFormat(GpuFormat.RGBA8Unorm) == 37
-		&& vulkanFormat(GpuFormat.D24PlusStencil8) == 129
-		&& dxgiFormat(GpuFormat.RGBA16Float) == 10
-		&& dxgiFormat(GpuFormat.D32Float) == 40
-		&& webgpuFormatName(GpuFormat.BGRA8UnormSrgb) == "bgra8unorm-srgb"
-		&& webgpuFormatName(GpuFormat.D24PlusStencil8) == "depth24plus-stencil8";
+	bool backendOk = metalPixelFormat(GPUFormat.BGRA8UnormSRGB) == 81
+		&& vulkanFormat(GPUFormat.RGBA8Unorm) == 37
+		&& vulkanFormat(GPUFormat.D24PlusStencil8) == 129
+		&& dxgiFormat(GPUFormat.RGBA16Float) == 10
+		&& dxgiFormat(GPUFormat.D32Float) == 40
+		&& webgpuFormatName(GPUFormat.BGRA8UnormSRGB) == "bgra8unorm-srgb"
+		&& webgpuFormatName(GPUFormat.D24PlusStencil8) == "depth24plus-stencil8";
 
 	// All 11 PipelineState enums, and what each backend's shaders are compiled to.
-	bool pipeOk = metalBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 5
-		&& vulkanBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 7
-		&& d3d12BlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 6
-		&& d3d12BlendOp(GpuBlendOp.Add) == 1
-		&& d3d12CompareOp(GpuCompareOp.LessEqual) == 4
-		&& vulkanCullMode(GpuCullMode.Back) == 2
-		&& d3d12Topology(GpuTopology.TriangleList) == 4
-		&& vulkanLoadOp(GpuLoadOp.Clear) == 1
-		&& vulkanStoreOp(GpuStoreOp.Store) == 0
-		&& metalFilterMode(GpuFilterMode.Linear) == 1
-		&& metalAddressMode(GpuAddressMode.MirrorRepeat) == 3
-		&& vulkanShaderStage(GpuShaderStage.Compute) == 32
-		&& metalResourceState(GpuResourceState.RenderTarget) == 3
-		&& vulkanResourceState(GpuResourceState.CopySrc) == 6
-		&& d3d12ResourceState(GpuResourceState.CopyDst) == 1024
-		&& shaderTarget(GpuBackendKind.Cuda) == "ptx" && shaderTarget(GpuBackendKind.Metal) == "metal";
+	bool pipeOk = metalBlendFactor(GPUBlendFactor.OneMinusSrcAlpha) == 5
+		&& vulkanBlendFactor(GPUBlendFactor.OneMinusSrcAlpha) == 7
+		&& d3d12BlendFactor(GPUBlendFactor.OneMinusSrcAlpha) == 6
+		&& d3d12BlendOp(GPUBlendOp.Add) == 1
+		&& d3d12CompareOp(GPUCompareOp.LessEqual) == 4
+		&& vulkanCullMode(GPUCullMode.Back) == 2
+		&& d3d12Topology(GPUTopology.TriangleList) == 4
+		&& vulkanLoadOp(GPULoadOp.Clear) == 1
+		&& vulkanStoreOp(GPUStoreOp.Store) == 0
+		&& metalFilterMode(GPUFilterMode.Linear) == 1
+		&& metalAddressMode(GPUAddressMode.MirrorRepeat) == 3
+		&& vulkanShaderStage(GPUShaderStage.Compute) == 32
+		&& metalResourceState(GPUResourceState.RenderTarget) == 3
+		&& vulkanResourceState(GPUResourceState.CopySrc) == 6
+		&& d3d12ResourceState(GPUResourceState.CopyDst) == 1024
+		&& shaderTarget(GPUBackendKind.CUDA) == "ptx" && shaderTarget(GPUBackendKind.Metal) == "metal";
 
 	Console.print(fmtOk && pitchOk && backendOk);
 	Console.print(pipeOk);
@@ -132,9 +132,9 @@ void main() {
 
     def test_a_switch_that_forgets_a_format_or_a_state_names_it(self):
         for module, enum, values, forgotten in (
-            ("PipelineState", "GpuCullMode", ("None", "Front"), "Back"),
-            ("Formats", "GpuFormat", tuple(re.findall(r"(\w+) = \d+", re.search(
-                r"enum GpuFormat : u8 \{(.*?)\}", (GPU_STDLIB / "Formats.btrc").read_text())[1]))[:-1], "R32Sint"),
+            ("PipelineState", "GPUCullMode", ("None", "Front"), "Back"),
+            ("Formats", "GPUFormat", tuple(re.findall(r"(\w+) = \d+", re.search(
+                r"enum GPUFormat : u8 \{(.*?)\}", (GPU_STDLIB / "Format.btrc").read_text())[1]))[:-1], "R32Sint"),
         ):
             with self.subTest(enum=enum):
                 cases = "".join(f"\t\tcase {enum}.{value}: return 1;\n" for value in values)
@@ -147,12 +147,12 @@ void main() {
 
     def test_closes_resources_require_closing_e0141(self):
         cases = (
-            ("GpuDevice", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); }\n"),
-            ("GpuBuffer", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
-            ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
-            ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GpuShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GpuShaderStage.Pixel))); } finally { d.close(); } }\n"),
-            ("GpuComputePipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineState;\nimport Library.GPU.ShaderModule;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(ShaderModule.fromSoftware(\"mipDownsample2x2\", GpuShaderStage.Compute)); } finally { d.close(); } }\n"),
-            ("TileStore", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.Device;\nimport Library.GPU.Formats;\nimport Library.GPU.TileStore;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { TileStore s = TileStore(d, 8, 8, GpuFormat.R8Unorm, 4, 65536, JobGroup(1)); } finally { d.close(); } }\n"),
+            ("GPUDevice", "import Library.GPU.Device;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); }\n"),
+            ("GPUBuffer", "import Library.GPU.Device;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
+            ("GPUTexture", "import Library.GPU.Device;\nimport Library.GPU.Format;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUTexture t = d.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
+            ("GPURenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.PipelineDesc;\nimport Library.GPU.Settings;\nimport Library.GPU.ShaderModule;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPURenderPipeline p = d.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(\"v\", GPUShaderStage.Vertex), ShaderModule.fromSoftware(\"p\", GPUShaderStage.Pixel))); } finally { d.close(); } }\n"),
+            ("GPUComputePipeline", "import Library.GPU.Device;\nimport Library.GPU.Settings;\nimport Library.GPU.ShaderModule;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { GPUComputePipeline p = d.createComputePipeline(ShaderModule.fromSoftware(\"mipDownsample2x2\", GPUShaderStage.Compute)); } finally { d.close(); } }\n"),
+            ("TileStore", "import Library.Core.Concurrency.JobQueue;\nimport Library.GPU.Device;\nimport Library.GPU.Format;\nimport Library.GPU.TileStore;\nvoid main() { GPUDevice d = GPUDevice.createSoftware(); try { TileStore s = TileStore(d, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1)); } finally { d.close(); } }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -167,38 +167,38 @@ void main() {
 import Library.GPU.ContainerHeaders;
 
 void main() {
-	SpirvHeader spv = SpirvHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
+	SPIRVHeader spv = SPIRVHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
 	MemoryRange<u8> spvRaw = spv.encode();
-	SpirvHeader spvDec = SpirvHeader.decode(spvRaw);
-	bool spvOk = Bytes.sizeOf<SpirvHeader>() == 20 && spvRaw.length == 20
+	SPIRVHeader spvDec = SPIRVHeader.decode(spvRaw);
+	bool spvOk = Bytes.sizeOf<SPIRVHeader>() == 20 && spvRaw.length == 20
 		&& spvDec.magic == 0x07230203 && spvDec.version == 0x00010500 && spvDec.bound == 64;
 
-	DxbcHeader dx = DxbcHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
+	DXBCHeader dx = DXBCHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
 	MemoryRange<u8> dxRaw = dx.encode();
-	DxbcHeader dxDec = DxbcHeader.decode(dxRaw);
-	bool dxOk = Bytes.sizeOf<DxbcHeader>() == 32 && dxRaw.length == 32
+	DXBCHeader dxDec = DXBCHeader.decode(dxRaw);
+	bool dxOk = Bytes.sizeOf<DXBCHeader>() == 32 && dxRaw.length == 32
 		&& dxRaw[0] == 0x44 && dxRaw[1] == 0x58 && dxRaw[2] == 0x42 && dxRaw[3] == 0x43
 		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum[1] == 0x55667788;
 
-	GpuShaderBundleHeader bun = GpuShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
+	GPUShaderBundleHeader bun = GPUShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
 	MemoryRange<u8> bunRaw = bun.encode();
-	GpuShaderBundleHeader bunDec = GpuShaderBundleHeader.decode(bunRaw);
-	bool bunOk = Bytes.sizeOf<GpuShaderBundleHeader>() == 24 && bunRaw.length == 24
+	GPUShaderBundleHeader bunDec = GPUShaderBundleHeader.decode(bunRaw);
+	bool bunOk = Bytes.sizeOf<GPUShaderBundleHeader>() == 24 && bunRaw.length == 24
 		&& bunDec.version == 1 && bunDec.targetCount == 5 && bunDec.payloadBytes == 4096
 		&& bunDec.checksum == 0x123456789ABCDEF0;
 
 	bool badMagic = true;
 	spvRaw[0] = 0;
-	try { SpirvHeader.decode(spvRaw); badMagic = false; } catch (FormatError e) {}
+	try { SPIRVHeader.decode(spvRaw); badMagic = false; } catch (FormatError e) {}
 	dxRaw[0] = 0x41;
-	try { DxbcHeader.decode(dxRaw); badMagic = false; } catch (FormatError e) {}
+	try { DXBCHeader.decode(dxRaw); badMagic = false; } catch (FormatError e) {}
 	bunRaw[3] = 0;
-	try { GpuShaderBundleHeader.decode(bunRaw); badMagic = false; } catch (FormatError e) {}
+	try { GPUShaderBundleHeader.decode(bunRaw); badMagic = false; } catch (FormatError e) {}
 
 	bool badTrunc = true;
-	try { SpirvHeader.decode(spvRaw.slice(0, 16)); badTrunc = false; } catch (FormatError e) {}
-	try { DxbcHeader.decode(dxRaw.slice(0, 28)); badTrunc = false; } catch (FormatError e) {}
-	try { GpuShaderBundleHeader.decode(bunRaw.slice(0, 20)); badTrunc = false; } catch (FormatError e) {}
+	try { SPIRVHeader.decode(spvRaw.slice(0, 16)); badTrunc = false; } catch (FormatError e) {}
+	try { DXBCHeader.decode(dxRaw.slice(0, 28)); badTrunc = false; } catch (FormatError e) {}
+	try { GPUShaderBundleHeader.decode(bunRaw.slice(0, 20)); badTrunc = false; } catch (FormatError e) {}
 
 	Console.print(spvOk && dxOk && bunOk);
 	Console.print(badMagic && badTrunc);
@@ -212,10 +212,10 @@ import Library.Core.Math;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.Queue;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
@@ -224,30 +224,30 @@ import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
 
-Handle<GpuTexture> closedTexture() {
-	GpuDevice dev = GpuDevice.createSoftware();
-	try { GpuTexture t = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try { return t.id; } finally { t.close(); } } finally { dev.close(); }
+Handle<GPUTexture> closedTexture() {
+	GPUDevice dev = GPUDevice.createSoftware();
+	try { GPUTexture t = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try { return t.id; } finally { t.close(); } } finally { dev.close(); }
 }
 
 void main() {
-	Handle<GpuBuffer> b1 = Handle<GpuBuffer>();
+	Handle<GPUBuffer> b1 = Handle<GPUBuffer>();
 	// 1. A command in the wrong place is refused, and says its name.
 	bool placeOk = true;
-	GpuCommandEncoder place = GpuCommandEncoder("place");
-	try { place.setRenderPipeline(Handle<GpuRenderPipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setRenderPipeline"); }
-	try { place.setComputePipeline(Handle<GpuComputePipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setComputePipeline"); }
+	GPUCommandEncoder place = GPUCommandEncoder("place");
+	try { place.setRenderPipeline(Handle<GPURenderPipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setRenderPipeline"); }
+	try { place.setComputePipeline(Handle<GPUComputePipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setComputePipeline"); }
 	place.beginRenderPass(ColorAttachmentDesc(closedTexture()));
-	try { place.setComputePipeline(Handle<GpuComputePipeline>()); placeOk = false; } catch (StateError e) {}
+	try { place.setComputePipeline(Handle<GPUComputePipeline>()); placeOk = false; } catch (StateError e) {}
 	place.endRenderPass();
 	place.beginComputePass();
-	try { place.setRenderPipeline(Handle<GpuRenderPipeline>()); placeOk = false; } catch (StateError e) {}
+	try { place.setRenderPipeline(Handle<GPURenderPipeline>()); placeOk = false; } catch (StateError e) {}
 
 	// 2. Encoder pass state machine + NaN/Inf viewport rejection.
-	GpuCommandEncoder bad = GpuCommandEncoder("neg");
+	GPUCommandEncoder bad = GPUCommandEncoder("neg");
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	try { bad.beginRenderPass(ColorAttachmentDesc(Handle<GpuTexture>())); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.beginRenderPass(ColorAttachmentDesc(Handle<GPUTexture>())); encErrs = false; } catch (InvalidArgumentError e) {}
 	bad.beginRenderPass(ColorAttachmentDesc(closedTexture()));
 	try { bad.beginRenderPass(ColorAttachmentDesc(closedTexture())); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
@@ -266,35 +266,35 @@ void main() {
 	bad.beginComputePass();
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	bad.endComputePass();
-	GpuCommandBuffer sealed = bad.finish();
+	GPUCommandBuffer sealed = bad.finish();
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.finish(); encErrs = false; } catch (StateError e) {}
 
-	// 3. GpuLimits validation + software reference device execution.
+	// 3. GPULimits validation + software reference device execution.
 	bool limErrs = true;
-	try { GpuDevice.createSoftware(GpuLimits(0)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
-	try { GpuDevice.createSoftware(GpuLimits(1024, 16, 1, 300)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
+	try { GPUDevice.createSoftware(GPULimits(0)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
+	try { GPUDevice.createSoftware(GPULimits(1024, 16, 1, 300)).close(); limErrs = false; } catch (InvalidArgumentError e) {}
 
-	SoftwareGpuBackend cpu = SoftwareGpuBackend();
+	SoftwareBackend cpu = SoftwareBackend();
 	cpu.registerVertexShader("outsideVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
 	cpu.registerPixelShader("whiteFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
 	cpu.registerComputeShader("mipDownsample2x2", (SoftwareComputeContext ctx) => {});
-	GpuDevice dev = GpuDevice.create(cpu, GpuLimits());
+	GPUDevice dev = GPUDevice.create(cpu, GPULimits());
 	bool execOk = false;
 	bool guardsOk = true;
-	GpuBuffer? leakedRef = null;
+	GPUBuffer? leakedRef = null;
 	try {
 		try { dev.createBuffer(I64_MAX, BUFFER_USAGE_STORAGE, 256).close(); guardsOk = false; } catch (InvalidArgumentError e) {}
 		// Buffer logical length 300, alignedByteLength 512: padding [300, 512) must NEVER be accessible!
-		GpuBuffer padBuf = dev.createBuffer(300, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_VERTEX | BUFFER_USAGE_STORAGE, 256, "pad");
+		GPUBuffer padBuf = dev.createBuffer(300, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_VERTEX | BUFFER_USAGE_STORAGE, 256, "pad");
 		try {
 			// readBytes validates bounds BEFORE allocating (requesting I64_MAX must throw IndexError, not OutOfMemory!).
 			try { padBuf.readBytes(0, I64_MAX); guardsOk = false; } catch (IndexError e) {}
 			try { padBuf.readBytes(250, 100); guardsOk = false; } catch (IndexError e) {}
-			GpuBuffer dstBuf = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_INDEX | BUFFER_USAGE_STORAGE, 256, "dst");
+			GPUBuffer dstBuf = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_INDEX | BUFFER_USAGE_STORAGE, 256, "dst");
 			try {
 				// Copy into hidden alignment padding [300, 512) must fail with IndexError!
-				GpuCommandEncoder padCopy = dev.createCommandEncoder("padOob");
+				GPUCommandEncoder padCopy = dev.createCommandEncoder("padOob");
 				padCopy.copyBufferToBuffer(padBuf.id, 280, dstBuf.id, 0, 40);
 				try { dev.queue.submit(padCopy.finish()); guardsOk = false; } catch (IndexError e) {}
 
@@ -303,25 +303,25 @@ void main() {
 				for (i64 i = 0; i < 16; i += 1) { seq[i] = u8(i + 1); }
 				padBuf.writeBytes(0, seq);
 				for (i64 from = 0; from <= 4; from += 4) {
-					GpuCommandEncoder ov = dev.createCommandEncoder("overlap");
+					GPUCommandEncoder ov = dev.createCommandEncoder("overlap");
 					ov.copyBufferToBuffer(padBuf.id, from, padBuf.id, 4 - from, 12);
 					try { dev.queue.submit(ov.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 				}
 				bool ovOk = padBuf.readBytes(0, 16)[4] == 5 && padBuf.readBytes(0, 16)[0] == 1;
-				GpuCommandEncoder beside = dev.createCommandEncoder("beside");
+				GPUCommandEncoder beside = dev.createCommandEncoder("beside");
 				beside.copyBufferToBuffer(padBuf.id, 0, padBuf.id, 8, 8);
 				dev.queue.submit(beside.finish());
 				MemoryRange<u8> ovOut = padBuf.readBytes(0, 16);
 				ovOk = ovOk && ovOut[0] == 1 && ovOut[7] == 8 && ovOut[8] == 1 && ovOut[15] == 8;
 
-				GpuTexture tex = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
+				GPUTexture tex = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 3, 1, "rt");
 				try {
-					GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "r8");
+					GPUTexture r8Tex = dev.createTexture(4, 4, GPUFormat.R8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "r8");
 					try {
-					GpuDevice dev2 = GpuDevice.createSoftware();
+					GPUDevice dev2 = GPUDevice.createSoftware();
 					bool idOk = false;
 					try {
-						GpuTexture otherTex = dev2.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
+						GPUTexture otherTex = dev2.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
 						try {
 							idOk = (dev === dev) && (dev !== dev2)
 								&& (tex === tex) && (tex !== otherTex)
@@ -333,18 +333,18 @@ void main() {
 						dev2.close();
 					}
 					RenderPipelineDesc rpDesc = RenderPipelineDesc();
-					bool descDefaultsEmpty = rpDesc.vertexShader == null && rpDesc.pixelShader == null && rpDesc.label == "" && rpDesc.colorTargets.length == 1 && rpDesc.colorTargets[0].format == GpuFormat.RGBA8Unorm;
-					Handle<GpuRenderPipeline> closedRpId = Handle<GpuRenderPipeline>();
-					Handle<GpuComputePipeline> closedCpId = Handle<GpuComputePipeline>();
-					GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("outsideVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("whiteFrag", GpuShaderStage.Pixel), label = "ui"));
+					bool descDefaultsEmpty = rpDesc.vertexShader == null && rpDesc.pixelShader == null && rpDesc.label == "" && rpDesc.colorTargets.length == 1 && rpDesc.colorTargets[0].format == GPUFormat.RGBA8Unorm;
+					Handle<GPURenderPipeline> closedRpId = Handle<GPURenderPipeline>();
+					Handle<GPUComputePipeline> closedCpId = Handle<GPUComputePipeline>();
+					GPURenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("outsideVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("whiteFrag", GPUShaderStage.Pixel), label = "ui"));
 					try {
 					closedRpId = rp.id;
-					GpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mipDownsample2x2", GpuShaderStage.Compute), "mip");
+					GPUComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mipDownsample2x2", GPUShaderStage.Compute), "mip");
 					try {
 					closedCpId = cp.id;
 
 					// A clear color that isn't a number is refused, and one outside 0 to 1 is clamped.
-					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
+					GPUCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
 					try { nanEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(nanF, 0.0, 0.0, 1.0))); guardsOk = false; } catch (InvalidArgumentError e) {}
 					nanEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, -0.5, 2.5, 1.0)));
 					nanEnc.endRenderPass();
@@ -356,9 +356,9 @@ void main() {
 					bool clearOk = nanPx[0] == 0 && nanPx[1] == 0 && nanPx[2] == 255 && nanPx[3] == 255 && r8Px[0] == 128 && r8Px[3] == 128;
 
 					// Full render + indexed draw + compute + mip upload + readback + typed barriers.
-					GpuCommandEncoder enc = dev.createCommandEncoder("frame");
-					enc.bufferBarrier(padBuf.id, GpuResourceState.Undefined, GpuResourceState.CopySrc);
-					enc.textureBarrier(tex.id, GpuResourceState.Undefined, GpuResourceState.RenderTarget);
+					GPUCommandEncoder enc = dev.createCommandEncoder("frame");
+					enc.bufferBarrier(padBuf.id, GPUResourceState.Undefined, GPUResourceState.CopySrc);
+					enc.textureBarrier(tex.id, GPUResourceState.Undefined, GPUResourceState.RenderTarget);
 					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
 					enc.setRenderPipeline(rp.id);
 					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
@@ -368,9 +368,9 @@ void main() {
 					enc.draw(3);
 					enc.drawIndexed(6);
 					enc.endRenderPass();
-					enc.textureBarrier(tex.id, GpuResourceState.RenderTarget, GpuResourceState.CopySrc);
+					enc.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.CopySrc);
 					enc.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 4, 4), BufferRows(dstBuf.id, 0, 256));
-					enc.textureBarrier(tex.id, GpuResourceState.CopySrc, GpuResourceState.CopyDst);
+					enc.textureBarrier(tex.id, GPUResourceState.CopySrc, GPUResourceState.CopyDst);
 					enc.copyBufferToTexture(BufferRows(padBuf.id, 0, 16), TextureRegion(tex.id, 0, 0, 2, 2, 1));
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
@@ -379,7 +379,7 @@ void main() {
 					enc.bindBuffer(15, padBuf.id);
 					enc.dispatch(2, 1, 1);
 					enc.endComputePass();
-					GpuCommandBuffer built = enc.finish();
+					GPUCommandBuffer built = enc.finish();
 					i64 fTick = dev.queue.submit(built);
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
 					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
@@ -389,46 +389,46 @@ void main() {
 						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2 && built.counts.barriers == 4
 						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
-						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
-						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
-						&& dev.bufferState(Handle<GpuBuffer>()) == null;
+						&& dev.textureState(tex.id) == GPUResourceState.CopyDst
+						&& dev.bufferState(padBuf.id) == GPUResourceState.CopySrc
+						&& dev.bufferState(Handle<GPUBuffer>()) == null;
 
 					// Mismatched barrier, DrawIndexed without index buffer, bindGroup/vertexSlot limit OOB, huge rowPitch.
-					GpuCommandEncoder badB = dev.createCommandEncoder("badB");
-					badB.textureBarrier(tex.id, GpuResourceState.RenderTarget, GpuResourceState.ShaderRead);
+					GPUCommandEncoder badB = dev.createCommandEncoder("badB");
+					badB.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.ShaderRead);
 					try { dev.queue.submit(badB.finish()); guardsOk = false; } catch (StateError e) {}
 
-					GpuCommandEncoder noIdx = dev.createCommandEncoder("noIdx");
-					noIdx.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
+					GPUCommandEncoder noIdx = dev.createCommandEncoder("noIdx");
+					noIdx.beginRenderPass(ColorAttachmentDesc(tex.id, GPULoadOp.Load));
 					noIdx.setRenderPipeline(rp.id);
 					noIdx.drawIndexed(3);
 					noIdx.endRenderPass();
 					try { dev.queue.submit(noIdx.finish()); guardsOk = false; } catch (StateError e) {}
 
-					GpuCommandEncoder badSlot = dev.createCommandEncoder("badSlot");
-					badSlot.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
+					GPUCommandEncoder badSlot = dev.createCommandEncoder("badSlot");
+					badSlot.beginRenderPass(ColorAttachmentDesc(tex.id, GPULoadOp.Load));
 					badSlot.setVertexBuffer(dev.limits.maxVertexBuffers, padBuf.id, 0);
 					badSlot.endRenderPass();
 					try { dev.queue.submit(badSlot.finish()); guardsOk = false; } catch (IndexError e) {}
 
-					GpuCommandEncoder badBg = dev.createCommandEncoder("badBg");
+					GPUCommandEncoder badBg = dev.createCommandEncoder("badBg");
 					badBg.beginComputePass();
 					badBg.bindBuffer(dev.limits.maxBindGroups, dstBuf.id);
 					badBg.endComputePass();
 					try { dev.queue.submit(badBg.finish()); guardsOk = false; } catch (IndexError e) {}
 
-					GpuCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
+					GPUCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
 					badPitch.copyBufferToTexture(BufferRows(padBuf.id, 0, I64_MAX), TextureRegion(tex.id, 0, 0, 2, 2));
 					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 					} finally { cp.close(); }
 					} finally { rp.close(); }
 					// Closing pipelines unregisters them from backend state.
-					GpuCommandEncoder closedPipeEnc = dev.createCommandEncoder("closedPipe");
-					closedPipeEnc.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
+					GPUCommandEncoder closedPipeEnc = dev.createCommandEncoder("closedPipe");
+					closedPipeEnc.beginRenderPass(ColorAttachmentDesc(tex.id, GPULoadOp.Load));
 					closedPipeEnc.setRenderPipeline(closedRpId);
 					closedPipeEnc.endRenderPass();
 					try { dev.queue.submit(closedPipeEnc.finish()); guardsOk = false; } catch (StateError e) {}
-					GpuCommandEncoder closedCompEnc = dev.createCommandEncoder("closedComp");
+					GPUCommandEncoder closedCompEnc = dev.createCommandEncoder("closedComp");
 					closedCompEnc.beginComputePass();
 					closedCompEnc.setComputePipeline(closedCpId);
 					closedCompEnc.endComputePass();
@@ -445,15 +445,15 @@ void main() {
 	}
 
 	// A backend of another kind, and what its queue does after the device was closed. The device takes the GPU's name from it.
-	SoftwareGpuBackend customImpl = SoftwareGpuBackend(GpuAdapterInfo("Custom Metal Backend", "Apple", GpuBackendKind.Metal, isSoftware = false, unifiedMemory = true));
-	GpuDevice customDev = GpuDevice.create(customImpl);
-	GpuQueue? closedQueue = null;
-	GpuCommandBuffer? postCloseCmd = null;
+	SoftwareBackend customImpl = SoftwareBackend(GPUAdapterInfo("Custom Metal Backend", "Apple", GPUBackendKind.Metal, isSoftware = false, unifiedMemory = true));
+	GPUDevice customDev = GPUDevice.create(customImpl);
+	GPUQueue? closedQueue = null;
+	GPUCommandBuffer? postCloseCmd = null;
 	bool customBackendOk = false;
 	try {
 		closedQueue = customDev.queue;
 		postCloseCmd = customDev.createCommandEncoder("postClose").finish();
-		GpuBuffer cb = customDev.createBuffer(32, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		GPUBuffer cb = customDev.createBuffer(32, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
 		try {
 			MemoryRange<u8> payload = MemoryRange.allocate<u8>(4);
 			payload[0] = 0xDE;
@@ -462,7 +462,7 @@ void main() {
 			payload[3] = 0xEF;
 			cb.writeBytes(0, payload);
 			MemoryRange<u8> got = cb.readBytes(0, 4);
-			customBackendOk = customDev.adapterInfo.kind == GpuBackendKind.Metal && customDev.adapterInfo.name == "Custom Metal Backend" && !customDev.adapterInfo.isSoftware
+			customBackendOk = customDev.adapterInfo.kind == GPUBackendKind.Metal && customDev.adapterInfo.name == "Custom Metal Backend" && !customDev.adapterInfo.isSoftware
 				&& !customImpl.isClosed && got[0] == 0xDE && got[3] == 0xEF;
 		} finally { cb.close(); }
 	} finally { customDev.close(); }
@@ -481,13 +481,13 @@ void main() {
     def test_a_tile_request_needs_a_function_that_makes_it(self):
         td, res = _build_gpu_prog("""import Library.Core.Concurrency.JobQueue;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.Tile;
 import Library.GPU.TileStore;
 void main() {
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 8, 8, GpuFormat.R8Unorm, 4, 65536, JobGroup(1)); try {
-		store.request(TileKey(0, 1, 2), TileLodState.LowRes, null);
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1)); try {
+		store.request(TileKey(0, 1, 2), TileLODState.LowRes, null);
 	} finally { store.close(); } } finally { dev.close(); }
 }
 """)
@@ -504,13 +504,13 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.UploadRing;
 
 /// A device that has finished only what the test says.
-class LateGpu extends SoftwareGpuBackend {
+class LateGPU extends SoftwareBackend {
 	public i64 done = 0;
-	public LateGpu() { super(); }
+	public LateGPU() { super(); }
 	public override i64 pollCompletedFence() { return self.done; }
 
-	GpuDevice open() {
-		return GpuDevice.create(self, GpuLimits());
+	GPUDevice open() {
+		return GPUDevice.create(self, GPULimits());
 	}
 }
 
@@ -520,10 +520,10 @@ MemoryRange<u8> bytesOf(u8 first, i64 length) {
 	return out;
 }
 
-bool uploads(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
+bool uploads(LateGPU gpu, GPUDevice dev, GPUBuffer dst) {
 	// Aligned slices, commands that run once, and a whole ring that fits again once the GPU has read the first frame.
 	UploadRing ring = UploadRing(dev, 4096, 4096);
-	GpuCommandEncoder enc = dev.createCommandEncoder();
+	GPUCommandEncoder enc = dev.createCommandEncoder();
 	UploadSlice? o0 = ring.slice(enc, 100, 256);
 	UploadSlice? o1 = ring.slice(enc, 300, 256);
 	bool alignOk = false;
@@ -532,13 +532,13 @@ bool uploads(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 		o1.write(0, bytesOf(0xAB, 1));
 		o1.copyToBuffer(dst, 1000);
 	}
-	GpuCommandBuffer once = enc.finish();
+	GPUCommandBuffer once = enc.finish();
 	i64 first = dev.queue.submit(once);
 	alignOk = alignOk && dst.readBytes(1000, 1)[0] == 0xAB;
 	// Commands that were submitted must not run again, because the ring gives their bytes to others.
 	bool onceOnly = false;
 	try { dev.queue.submit(once); } catch (StateError e) { onceOnly = true; }
-	GpuCommandEncoder second = dev.createCommandEncoder();
+	GPUCommandEncoder second = dev.createCommandEncoder();
 	ring.uploadToBuffer(second, dst, 0, bytesOf(1, 4));
 	second.reset();
 	bool tooEarly = ring.slice(second, 4096, 256) != null;
@@ -547,14 +547,14 @@ bool uploads(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 	return alignOk && onceOnly && !tooEarly && all != null && all.offset == 0 && ring.usedBytes == 4096;
 }
 
-bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
+bool frames(LateGPU gpu, GPUDevice dev, GPUBuffer dst) {
 	// 100 simulated frames with budget enforcement and repeated wrap-arounds.
 	UploadRing ring = UploadRing(dev, 4096, 1536);
 	i64 before = 0;
 	i64 wraps = 0;
 	for (i64 f = 0; f < 100; f += 1) {
 		gpu.done = dev.queue.fence.submittedValue - 1;
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		UploadSlice? a = ring.slice(enc, 512, 256);
 		UploadSlice? b = ring.slice(enc, 600, 256);
 		UploadSlice? over = ring.slice(enc, 500, 256);
@@ -575,14 +575,14 @@ bool frames(LateGpu gpu, GpuDevice dev, GpuBuffer dst) {
 	}
 	// Nothing leaks: with the GPU done, only the new slice is in use.
 	gpu.done = dev.queue.fence.submittedValue;
-	GpuCommandEncoder last = dev.createCommandEncoder();
+	GPUCommandEncoder last = dev.createCommandEncoder();
 	return ring.slice(last, 256) != null && ring.usedBytes == 256 && wraps > 0;
 }
 
-bool readbacks(LateGpu gpu, GpuDevice dev) {
+bool readbacks(LateGPU gpu, GPUDevice dev) {
 	// Optional tickets, the tagged union ReadbackPollResult, and pollNextReady.
 	bool rbOk = false;
-	GpuBuffer from = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
+	GPUBuffer from = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
 		from.writeBytes(0, bytesOf(10, 8));
 		from.writeBytes(8, bytesOf(40, 8));
 		ReadbackRing rb = ReadbackRing(dev, 3, 64);
@@ -590,7 +590,7 @@ bool readbacks(LateGpu gpu, GpuDevice dev) {
 		Vector<i64> tickets = Vector<i64>();
 		Vector<i64> fences = Vector<i64>();
 		for (i64 i = 0; i < 3; i += 1) {
-			GpuCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandEncoder enc = dev.createCommandEncoder();
 			tickets.push(rb.requestCopy(enc, from, i == 1 ? 8 : 0, 8, 101 + i) || 0);
 			fences.push(dev.queue.submit(enc.finish()));
 		}
@@ -621,16 +621,16 @@ bool readbacks(LateGpu gpu, GpuDevice dev) {
 bool buffers() {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
 	bool bufRbOk = false;
-	GpuDevice dev = GpuDevice.createSoftware();
+	GPUDevice dev = GPUDevice.createSoftware();
 	try {
-		GpuBuffer gb = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+		GPUBuffer gb = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
 		try {
 			gb.writeBytes(4, bytesOf(40, 8));
 			gb.readInto(4, out, 16, 4);
 			bool directIntoOk = out[16] == 40 && out[19] == 43;
 			try { gb.readInto(4, out, 62, 4); directIntoOk = false; } catch (IndexError e) {}
 			ReadbackRing rb = ReadbackRing(dev, 3, 64);
-			GpuCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandEncoder enc = dev.createCommandEncoder();
 			i64? bt = rb.requestCopy(enc, gb, 4, 8, 777);
 			i64 fence = dev.queue.submit(enc.finish());
 			dev.queue.waitFor(fence);
@@ -643,9 +643,9 @@ bool buffers() {
 }
 
 void main() {
-	LateGpu gpu = LateGpu();
-	GpuDevice dev = gpu.open(); try {
-	GpuBuffer dst = dev.createBuffer(4096, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+	LateGPU gpu = LateGPU();
+	GPUDevice dev = gpu.open(); try {
+	GPUBuffer dst = dev.createBuffer(4096, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 		Console.print(uploads(gpu, dev, dst));
 		Console.print(frames(gpu, dev, dst));
 		Console.print(readbacks(gpu, dev) && buffers());
@@ -660,7 +660,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.ASCII;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameStream;
 import Library.GPU.Tile;
 import Library.GPU.TileStore;
@@ -668,9 +668,9 @@ import Library.Core.Time.Clock;
 import Library.Core.Concurrency.BlockingQueue;
 
 /// Puts a tile into a store in a view of its own, and submits its upload. Returns whether there was room.
-bool put(GpuDevice dev, TileStore store, TileKey key, TileLodState lod) {
+bool put(GPUDevice dev, TileStore store, TileKey key, TileLODState lod) {
 	store.beginView();
-	GpuCommandEncoder enc = dev.createCommandEncoder();
+	GPUCommandEncoder enc = dev.createCommandEncoder();
 	bool isThere = store.put(enc, key, lod, MemoryRange.allocate<u8>(store.tileBytes(tileMipLevel(lod))));
 	dev.queue.submit(enc.finish());
 	return isThere;
@@ -693,30 +693,30 @@ void main() {
 	bool tileSyncOk = false;
 	bool tileCancelSyncOk = false;
 	bool slotPressOk = false;
-	GpuDevice dev = GpuDevice.createSoftware(); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
 		// Rows are 256 bytes apart, so the tiles take 1024, 2048 and 4096 bytes. A frame has a byte too little for all three.
-		TileStore store = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 2, 7167, jobs); try {
-			GpuCommandEncoder enc = dev.createCommandEncoder();
-			bool rLow = store.put(enc, k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
-			bool rMid = store.put(enc, k0, TileLodState.MidRes, MemoryRange.allocate<u8>(256));
-			bool rOverBudget = store.put(enc, k0, TileLodState.FullRes, MemoryRange.allocate<u8>(1024));
+		TileStore store = TileStore(dev, 16, 16, GPUFormat.RGBA8Unorm, 2, 7167, jobs); try {
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			bool rLow = store.put(enc, k0, TileLODState.LowRes, MemoryRange.allocate<u8>(64));
+			bool rMid = store.put(enc, k0, TileLODState.MidRes, MemoryRange.allocate<u8>(256));
+			bool rOverBudget = store.put(enc, k0, TileLODState.FullRes, MemoryRange.allocate<u8>(1024));
 			dev.queue.submit(enc.finish());
-			bool rFull = put(dev, store, k0, TileLodState.FullRes);
+			bool rFull = put(dev, store, k0, TileLODState.FullRes);
 			// A tile of the wrong size must fail cleanly without taking a slot.
 			bool oversizedSafe = false;
 			try {
-				store.put(dev.createCommandEncoder(), k1, TileLodState.FullRes, MemoryRange.allocate<u8>(1028));
+				store.put(dev.createCommandEncoder(), k1, TileLODState.FullRes, MemoryRange.allocate<u8>(1028));
 			} catch (InvalidArgumentError e) {
-				oversizedSafe = store.lodOf(k1) == TileLodState.Empty && store.residentCount == 1;
+				oversizedSafe = store.lodOf(k1) == TileLODState.Empty && store.residentCount == 1;
 			}
 			// k1 and k2 fill the two slots for full tiles, and k0 has to go.
-			bool addK1 = put(dev, store, k1, TileLodState.FullRes);
-			bool addK2 = put(dev, store, k2, TileLodState.FullRes);
+			bool addK1 = put(dev, store, k1, TileLODState.FullRes);
+			bool addK2 = put(dev, store, k2, TileLODState.FullRes);
 			tileSyncOk = rLow && rMid && !rOverBudget && rFull && oversizedSafe && addK1 && addK2
-				&& store.lodOf(k0) == TileLodState.Empty && store[k1] != null && store[k2] != null
+				&& store.lodOf(k0) == TileLODState.Empty && store[k1] != null && store[k2] != null
 				&& store.evictedCount == 1 && store.residentCount == 2;
 
-			// TileLodState.Empty must short-circuit without scheduling, and dropped requests never take a slot.
+			// TileLODState.Empty must short-circuit without scheduling, and dropped requests never take a slot.
 			BlockingQueue<i64> gate = BlockingQueue<i64>();
 			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
@@ -725,51 +725,51 @@ void main() {
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
-			@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> tileMaker = (TileKey tk, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => {
-				into.fillRange(u8((tk.x + tk.y + tileLodRank(lod)) & 255), 0, into.length);
+			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> tileMaker = (TileKey tk, TileLODState lod, MemoryRange<u8> into, i64 rowPitch) => {
+				into.fillRange(u8((tk.x + tk.y + tileLODRank(lod)) & 255), 0, into.length);
 			};
-			bool emptyLodSkipped = !store.request(k0, TileLodState.Empty, tileMaker, 100) && store.lodOf(k0) == TileLodState.Empty;
-			store.request(staleA, TileLodState.LowRes, tileMaker, 100);
-			store.request(staleB, TileLodState.LowRes, tileMaker, 110);
+			bool emptyLODSkipped = !store.request(k0, TileLODState.Empty, tileMaker, 100) && store.lodOf(k0) == TileLODState.Empty;
+			store.request(staleA, TileLODState.LowRes, tileMaker, 100);
+			store.request(staleB, TileLODState.LowRes, tileMaker, 110);
 			store.beginView();
-			store.request(freshTile, TileLodState.MidRes, tileMaker, 50);
-			GpuCommandEncoder later = dev.createCommandEncoder();
+			store.request(freshTile, TileLODState.MidRes, tileMaker, 50);
+			GPUCommandEncoder later = dev.createCommandEncoder();
 			store.upload(later);
 			gate.push(1);
-			for (i64 spin = 0; spin < 2000 && store.lodOf(freshTile) != TileLodState.MidRes; spin += 1) {
+			for (i64 spin = 0; spin < 2000 && store.lodOf(freshTile) != TileLODState.MidRes; spin += 1) {
 				store.upload(later);
 				Clock.sleepMillis(2);
 			}
 			dev.queue.submit(later.finish());
 			TileEntry? fresh = store.tile(freshTile);
-			tileCancelSyncOk = emptyLodSkipped && fresh != null
+			tileCancelSyncOk = emptyLODSkipped && fresh != null
 				&& store.texture.readMipBytes(fresh.mipLevel, fresh.layer)[0] == 14
-				&& store.lodOf(staleA) == TileLodState.Empty
-				&& store.lodOf(staleB) == TileLodState.Empty
+				&& store.lodOf(staleA) == TileLODState.Empty
+				&& store.lodOf(staleB) == TileLODState.Empty
 				&& store.droppedCount >= 2
 				&& store.residentCount == 3;
 		} finally { store.close(); }
 
 		// Under slot pressure there are never more tiles than slots.
-		TileStore slotPress = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 2, 7167, jobs, 2); try {
-			bool a = put(dev, slotPress, k0, TileLodState.LowRes);
-			bool b = put(dev, slotPress, k1, TileLodState.LowRes);
-			bool c = put(dev, slotPress, k2, TileLodState.LowRes);
+		TileStore slotPress = TileStore(dev, 16, 16, GPUFormat.RGBA8Unorm, 2, 7167, jobs, 2); try {
+			bool a = put(dev, slotPress, k0, TileLODState.LowRes);
+			bool b = put(dev, slotPress, k1, TileLODState.LowRes);
+			bool c = put(dev, slotPress, k2, TileLODState.LowRes);
 			slotPressOk = a && b && c && slotPress.residentCount == 2 && slotPress.evictedCount == 1;
 		} finally { slotPress.close(); }
 
 		// Repeated evictions, each of the tile that wasn't used for the longest time.
-		TileStore evStore = TileStore(dev, 16, 16, GpuFormat.RGBA8Unorm, 32, 7167, jobs, 2); try {
+		TileStore evStore = TileStore(dev, 16, 16, GPUFormat.RGBA8Unorm, 32, 7167, jobs, 2); try {
 			for (i64 i = 0; i < 64; i += 1) {
-				slotPressOk = slotPressOk && put(dev, evStore, TileKey(0, i32(i), 0, 0), TileLodState.LowRes)
+				slotPressOk = slotPressOk && put(dev, evStore, TileKey(0, i32(i), 0, 0), TileLODState.LowRes)
 					&& evStore.residentCount == Math.min(i + 1, 32)
-					&& (i < 32 || evStore.lodOf(TileKey(0, i32(i - 32), 0, 0)) == TileLodState.Empty);
+					&& (i < 32 || evStore.lodOf(TileKey(0, i32(i - 32), 0, 0)) == TileLODState.Empty);
 			}
 			// A tile that gets finer in place takes nobody's slot, and gives its own back.
 			TileKey lastKey = TileKey(0, 63, 0, 0);
-			slotPressOk = slotPressOk && put(dev, evStore, lastKey, TileLodState.FullRes)
-				&& evStore.lodOf(lastKey) == TileLodState.FullRes && evStore.evictedCount == 32 && evStore.residentCount == 32
-				&& put(dev, evStore, TileKey(0, 64, 0, 0), TileLodState.LowRes) && evStore.evictedCount == 32 && evStore.residentCount == 33;
+			slotPressOk = slotPressOk && put(dev, evStore, lastKey, TileLODState.FullRes)
+				&& evStore.lodOf(lastKey) == TileLODState.FullRes && evStore.evictedCount == 32 && evStore.residentCount == 32
+				&& put(dev, evStore, TileKey(0, 64, 0, 0), TileLODState.LowRes) && evStore.evictedCount == 32 && evStore.residentCount == 33;
 		} finally { evStore.close(); }
 	} finally { dev.close(); }
 
@@ -912,8 +912,8 @@ void main() {
                 "import Library.GPU.KernelMath;\n"
                 "@gpu(compute)\n"
                 "public void tone(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 exp) {\n"
-                "\tu32 i = Gpu.globalId().x;\n"
-                "\tdst[i] = acesToneMapRgba(src[i], exp);\n"
+                "\tu32 i = GPU.globalId().x;\n"
+                "\tdst[i] = acesToneMapRGBA(src[i], exp);\n"
                 "}\n"
             )
             for tgt in ("metal", "wgsl", "ptx", "spirv", "dxil"):
@@ -933,15 +933,15 @@ void main() {{
 	Vector<u8> sb = [{spv_hdr_hex}];
 	MemoryRange<u8> sm = MemoryRange.allocate<u8>(20);
 	for (i64 i = 0; i < 20; i += 1) {{ sm[i] = sb[i]; }}
-	SpirvHeader sh = SpirvHeader.decode(sm);
+	SPIRVHeader sh = SPIRVHeader.decode(sm);
 
 	Vector<u8> db = [{dxil_hdr_hex}];
 	MemoryRange<u8> dm = MemoryRange.allocate<u8>(32);
 	for (i64 i = 0; i < 32; i += 1) {{ dm[i] = db[i]; }}
-	DxbcHeader dh = DxbcHeader.decode(dm);
+	DXBCHeader dh = DXBCHeader.decode(dm);
 
 	f32 toneHi = acesFilmicChannel(4.0);
-	f32x4 toneVec = acesToneMapRgba(f32x4(2.0, 1.0, 0.5, 1.5), 1.0);
+	f32x4 toneVec = acesToneMapRGBA(f32x4(2.0, 1.0, 0.5, 1.5), 1.0);
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);

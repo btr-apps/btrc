@@ -99,7 +99,7 @@ class TestMediaCodes(unittest.TestCase):
     def test_each_matrix_follows_from_the_primaries(self):
         names = re.findall(r"public static const ColorSpace (\w+) =", (IMAGE / "ColorSpace.btrc").read_text())
         self.assertEqual(set(names), set(SPACES))
-        body = "".join(f"\tshow(ColorSpace.{v}.gamut.toXyz);\n\tshow(ColorSpace.{v}.gamut.fromXyz);\n"
+        body = "".join(f"\tshow(ColorSpace.{v}.gamut.toXYZ);\n\tshow(ColorSpace.{v}.gamut.fromXYZ);\n"
                        for v in SPACES)
         lines = self._run(f"""import Library.Image.ColorSpace;
 

@@ -1,49 +1,43 @@
 //! The codes that a terminal takes after `ESC[` for styles, colors and commands.
 
-/// ANSI Select Graphic Rendition (SGR) text style attributes, with the numbers that turn them on.
-public enum SgrStyle : u8 { Reset = 0, Bold = 1, Dim = 2, Italic = 3, Underline = 4, Blink = 5, Inverse = 7, Hidden = 8, Strikethrough = 9 }
-
-/// Standard and bright 16-color ANSI palette, with the numbers that give text a color.
-public enum AnsiColor : u8 { Black = 30, Red = 31, Green = 32, Yellow = 33, Blue = 34, Magenta = 35, Cyan = 36, White = 37, Default = 39, BrightBlack = 90, BrightRed = 91, BrightGreen = 92, BrightYellow = 93, BrightBlue = 94, BrightMagenta = 95, BrightCyan = 96, BrightWhite = 97 }
-
 /// What to add to the number of a color for the background.
 const i32 ANSI_BACKGROUND = 10;
 
 /// ANSI Control Sequence Introducer (CSI) cursor and screen commands.
-enum CsiCommand : u8 { AltScreenEnter = 0, AltScreenExit = 1, ClearLine = 2, ClearScreen = 3, ClearToEol = 4, ClearToEos = 5, CursorBack = 6, CursorDown = 7, CursorForward = 8, CursorHome = 9, CursorPos = 10, CursorUp = 11, HideCursor = 12, RestoreCursor = 13, SaveCursor = 14, ShowCursor = 15 }
+enum CSICommand : u8 { AltScreenEnter = 0, AltScreenExit = 1, ClearLine = 2, ClearScreen = 3, ClearToEOL = 4, ClearToEOS = 5, CursorBack = 6, CursorDown = 7, CursorForward = 8, CursorHome = 9, CursorPos = 10, CursorUp = 11, HideCursor = 12, RestoreCursor = 13, SaveCursor = 14, ShowCursor = 15 }
 
 /// The end of the sequence for `command`.
-@noThrow string csiCode(CsiCommand command) {
+@noThrow string csiCode(CSICommand command) {
 	switch (command) {
-		case CsiCommand.AltScreenEnter:
+		case CSICommand.AltScreenEnter:
 			return "?1049h";
-		case CsiCommand.AltScreenExit:
+		case CSICommand.AltScreenExit:
 			return "?1049l";
-		case CsiCommand.ClearLine:
+		case CSICommand.ClearLine:
 			return "2K";
-		case CsiCommand.ClearScreen:
+		case CSICommand.ClearScreen:
 			return "2J";
-		case CsiCommand.ClearToEol:
+		case CSICommand.ClearToEOL:
 			return "0K";
-		case CsiCommand.ClearToEos:
+		case CSICommand.ClearToEOS:
 			return "0J";
-		case CsiCommand.CursorBack:
+		case CSICommand.CursorBack:
 			return "D";
-		case CsiCommand.CursorDown:
+		case CSICommand.CursorDown:
 			return "B";
-		case CsiCommand.CursorForward:
+		case CSICommand.CursorForward:
 			return "C";
-		case CsiCommand.CursorHome, CsiCommand.CursorPos:
+		case CSICommand.CursorHome, CSICommand.CursorPos:
 			return "H";
-		case CsiCommand.CursorUp:
+		case CSICommand.CursorUp:
 			return "A";
-		case CsiCommand.HideCursor:
+		case CSICommand.HideCursor:
 			return "?25l";
-		case CsiCommand.RestoreCursor:
+		case CSICommand.RestoreCursor:
 			return "u";
-		case CsiCommand.SaveCursor:
+		case CSICommand.SaveCursor:
 			return "s";
-		case CsiCommand.ShowCursor:
+		case CSICommand.ShowCursor:
 			return "?25h";
 	}
 }

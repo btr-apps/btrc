@@ -10,13 +10,13 @@ const i64 VK_SETS_PER_POOL = 16;
 
 /// The descriptor sets of one stage layout.
 struct VkSetTable {
-	const GpuSetTable table;
+	const GPUSetTable table;
 	const Vector<VkDescriptorPool> pools;
 	// By their number in `table`.
 	const Vector<VkDescriptorSet> sets;
 
 	VkSetTable(i64 bindings) {
-		self.table = GpuSetTable(bindings);
+		self.table = GPUSetTable(bindings);
 		self.pools = Vector<VkDescriptorPool>();
 		self.sets = Vector<VkDescriptorSet>();
 	}
@@ -77,13 +77,13 @@ struct VkSetTable {
 
 /// What the draws of a pass have bound for one shader stage, and the descriptor set that they use for it.
 class VkStageSet {
-	GpuStageBinds binds;
+	GPUStageBinds binds;
 	// The layout of the set that is bound, and its number there.
 	VkStageLayout? layout = null;
 	i64 set = 0;
 
 	VkStageSet() {
-		self.binds = GpuStageBinds();
+		self.binds = GPUStageBinds();
 	}
 
 	void reset() {

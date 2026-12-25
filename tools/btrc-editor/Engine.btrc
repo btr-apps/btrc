@@ -139,7 +139,7 @@ class Engine {
 		self.asked += 1;
 		self.waiting[self.asked] = question;
 		self.questions.push(JSON.stringify(JSONValue.Object({
-			"id": JSONValue.Int(self.asked), "query": JSONValue.Text(question.name), "params": JSONValue.Object(parameters)
+			"id": JSONValue.Int(self.asked), "query": JSONValue.Text(question.name), "params": JSONValue.Object(parameters),
 		})) + "\n");
 	}
 

@@ -40,7 +40,7 @@ public struct Vertex {
 @gpu(vertex) public Vertex spread(@vertexInput Point point, @vertexInput(instance) Sprite sprite, f32 lean) {
 	f32x2 at = point.place * sprite.size + sprite.move;
 	f32 w = 1.0 + point.uv.x * lean;
-	return Vertex(f32x4(at.x * w, at.y * w, 0.5 * w, w), point.uv, sprite.layer, sprite.tint * (Gpu.vertexIndex() % 3 == 0 ? f32(1.0) : f32(0.5)), w);
+	return Vertex(f32x4(at.x * w, at.y * w, 0.5 * w, w), point.uv, sprite.layer, sprite.tint * (GPU.vertexIndex() % 3 == 0 ? f32(1.0) : f32(0.5)), w);
 }
 
 f32x4 faded(f32x4 color, Vertex at) {
@@ -57,12 +57,12 @@ f32x4 faded(f32x4 color, Vertex at) {
 
 /// Integers: the pixel's place as the position and as the function has it, and the layer.
 @gpu(pixel) public u32x4 number(Vertex at, u32 add) {
-	return u32x4(u32(at.position.x), u32(Gpu.pixelPosition().y), at.layer, add + Gpu.instances());
+	return u32x4(u32(at.position.x), u32(GPU.pixelPosition().y), at.layer, add + GPU.instances());
 }
 
 /// A triangle over the whole picture, with nothing but the number of the vertex.
 @gpu(vertex) public f32x4 cover() {
-	u32 n = Gpu.vertexIndex();
+	u32 n = GPU.vertexIndex();
 	return f32x4(n == 1 ? f32(3.0) : f32(-1.0), n == 2 ? f32(3.0) : f32(-1.0), 0.0, 1.0);
 }
 
@@ -74,11 +74,11 @@ f32x4 faded(f32x4 color, Vertex at) {
 @gpu(vertex) public f32x4 each(@vertexInput(instance) f32x4 point) {
 	return point;
 }
-""".replace(" + Gpu.instances()", "")
+""".replace(" + GPU.instances()", "")
 
 MAIN = """
 @NATIVE@import Library.GPU.{CommandEncoder, Device, PipelineDesc, Queue, RenderPassDesc, ShaderCalls, SoftwareBackend};
-import Library.GPU.{Formats, PipelineState, Resources, ShaderModule};
+import Library.GPU.{Format, ResourceTable, Settings, ShaderModule};
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
 import Stages.Shaders;
@@ -89,24 +89,24 @@ const u32 TARGET = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
 /// What the draws read: a square as a strip, two sprites, and a texture with two layers of four levels. The first sprite
 /// shows it as large as it is, and the second one smaller, between two levels.
 class Scene {
-	GpuDevice device;
+	GPUDevice device;
 	ShaderCalls shaders;
-	GpuBuffer points;
-	GpuBuffer sprites;
-	GpuTexture pages;
-	GpuSampler smooth;
+	GPUBuffer points;
+	GPUBuffer sprites;
+	GPUTexture pages;
+	GPUSampler smooth;
 
-	Scene(GpuDevice device) {
+	Scene(GPUDevice device) {
 		self.device = device;
 		self.shaders = ShaderCalls(device);
 		self.points = device.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
 		self.sprites = device.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
-		self.pages = device.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 4, 2);
+		self.pages = device.createTexture(32, 32, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, 4, 2);
 		self.smooth = device.createSampler();
 		self.fill();
 	}
 
-	private void floats(GpuBuffer buffer, Vector<f32> all) {
+	private void floats(GPUBuffer buffer, Vector<f32> all) {
 		MemoryRange<u8> given = MemoryRange.allocate<u8>(all.length * 4);
 		for (i64 n = 0; n < all.length; n += 1) {
 			Bytes.writeF32LE(given, n * 4, all[n]);
@@ -122,7 +122,7 @@ class Scene {
 	private void fill() {
 		self.floats(self.points, [-1.0, 1.0, 0.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, -1.0, 1.0, 1.0]);
 		self.floats(self.sprites, [-0.5, 0.0, 0.5, 9.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.25, 0.375, 9.0, 1.0, 0.5, 0.25, 1.0]);
-		GpuBuffer rows = self.device.createBuffer(8192, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		GPUBuffer rows = self.device.createBuffer(8192, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
 		try {
 			for (i32 layer = 0; layer < 2; layer += 1) {
 				for (i32 mip = 0; mip < 4; mip += 1) {
@@ -135,7 +135,7 @@ class Scene {
 	}
 
 	/// Red grows to the right, green is the level, and blue the layer.
-	private void fillLevel(GpuBuffer rows, i32 layer, i32 mip, i32 side) {
+	private void fillLevel(GPUBuffer rows, i32 layer, i32 mip, i32 side) {
 		MemoryRange<u8> texels = MemoryRange.allocate<u8>(8192);
 		for (i64 y = 0; y < i64(side); y += 1) {
 			for (i64 x = 0; x < i64(side); x += 1) {
@@ -146,7 +146,7 @@ class Scene {
 			}
 		}
 		rows.writeBytes(0, texels);
-		GpuCommandEncoder encoder = self.device.createCommandEncoder();
+		GPUCommandEncoder encoder = self.device.createCommandEncoder();
 		encoder.copyBufferToTexture(BufferRows(rows.id, 0, 256), TextureRegion(self.pages.id, 0, 0, side, side, mip, layer));
 		self.device.queue.submit(encoder.finish());
 		self.device.queue.waitIdle();
@@ -161,12 +161,12 @@ class Scene {
 	}
 
 	/// The rows of a picture without what is between them, after a draw of `count` vertices for each instance.
-	MemoryRange<u8> drawn(GpuCall corner, GpuCall color, GpuFormat format, i32 count, i32 instances) {
-		GpuTexture target = self.device.createTexture(SIDE, SIDE, format, TARGET);
+	MemoryRange<u8> drawn(GPUCall corner, GPUCall color, GPUFormat format, i32 count, i32 instances) {
+		GPUTexture target = self.device.createTexture(SIDE, SIDE, format, TARGET);
 		try {
-			GpuRenderPipeline pipeline = self.device.createRenderPipeline(RenderPipelineDesc(self.shaders.module(corner), self.shaders.module(color), [ColorTargetState(format)], topology = GpuTopology.TriangleStrip));
+			GPURenderPipeline pipeline = self.device.createRenderPipeline(RenderPipelineDesc(self.shaders.module(corner), self.shaders.module(color), [ColorTargetState(format)], topology = GPUTopology.TriangleStrip));
 			try {
-				GpuCommandEncoder encoder = self.device.createCommandEncoder();
+				GPUCommandEncoder encoder = self.device.createCommandEncoder();
 				encoder.beginRenderPass(ColorAttachmentDesc(target.id));
 				encoder.setRenderPipeline(pipeline.id);
 				self.shaders.bind(encoder, corner);
@@ -184,16 +184,16 @@ class Scene {
 		}
 	}
 
-	GpuCall sprite(f32 lean) {
-		return Gpu.call(spread, self.points.argument(), self.sprites.argument(), lean);
+	GPUCall sprite(f32 lean) {
+		return GPU.call(spread, self.points.argument(), self.sprites.argument(), lean);
 	}
 
 	MemoryRange<u8> painted(f32 lean) {
-		return self.drawn(self.sprite(lean), Gpu.call(paint, self.pages.argument(), self.smooth.argument()), GpuFormat.RGBA8Unorm, 4, 2);
+		return self.drawn(self.sprite(lean), GPU.call(paint, self.pages.argument(), self.smooth.argument()), GPUFormat.RGBA8Unorm, 4, 2);
 	}
 
 	MemoryRange<u8> numbered() {
-		return self.drawn(self.sprite(0.0), Gpu.call(number, 5), GpuFormat.RGBA32Uint, 4, 2);
+		return self.drawn(self.sprite(0.0), GPU.call(number, 5), GPUFormat.RGBA32Uint, 4, 2);
 	}
 }
 
@@ -214,7 +214,7 @@ void show(Scene scene) {
 	Console.print(f"{pixel(flat, 58, 34)}, {pixel(flat, 40, 34)}");
 	MemoryRange<u8> places = scene.numbered();
 	Console.print(f"{numbers(places, 4, 20)}, {numbers(places, 48, 24)}, {numbers(places, 40, 60)}");
-	MemoryRange<u8> whole = scene.drawn(Gpu.call(cover), Gpu.call(plain, f32x4(1.0, 0.0, 0.2, 1.0)), GpuFormat.RGBA8Unorm, 3, 1);
+	MemoryRange<u8> whole = scene.drawn(GPU.call(cover), GPU.call(plain, f32x4(1.0, 0.0, 0.2, 1.0)), GPUFormat.RGBA8Unorm, 3, 1);
 	Console.print(f"{pixel(whole, 0, 0)}, {pixel(whole, 63, 63)}");
 }
 
@@ -228,13 +228,13 @@ i64 apart(MemoryRange<u8> a, MemoryRange<u8> b, i64 most) {
 }
 
 void main() {
-	GpuDevice cpu = GpuDevice.createSoftware();
+	GPUDevice cpu = GPUDevice.createSoftware();
 	try {
 		Scene scene = Scene(cpu);
 		try {
 			show(scene);
 			try {
-				scene.drawn(Gpu.call(each, scene.points.argument()), Gpu.call(plain, f32x4(1.0)), GpuFormat.RGBA8Unorm, 3, 5);
+				scene.drawn(GPU.call(each, scene.points.argument()), GPU.call(plain, f32x4(1.0)), GPUFormat.RGBA8Unorm, 3, 5);
 			} catch (IError e) {
 				Console.print(e.message());
 			}
@@ -247,7 +247,7 @@ void main() {
 }
 """
 
-GPU = """			GpuDevice gpu = openNativeDevice();
+GPU = """			GPUDevice gpu = openNativeDevice();
 			try {
 				Scene other = Scene(gpu);
 				try {

@@ -2,8 +2,8 @@
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
@@ -85,7 +85,7 @@ class VkCopyEncoder {
 
 	/// The far corner of mip level `mipLevel`.
 	private VkOffset3D cornerOf(VkTextureEntry tex, i32 mipLevel) {
-		i32 depth = tex.dimension == GpuTextureDimension.D3 ? textureMipExtent(tex.arrayLayers, mipLevel) : 1;
+		i32 depth = tex.dimension == GPUTextureDimension.D3 ? textureMipExtent(tex.arrayLayers, mipLevel) : 1;
 		return VkOffset3D(x = textureMipExtent(tex.width, mipLevel), y = textureMipExtent(tex.height, mipLevel), z = depth);
 	}
 

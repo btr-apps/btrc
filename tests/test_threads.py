@@ -349,17 +349,17 @@ class Threads(Programs):
         """What an app does with the pictures of a folder: a job for each file, and a mutex around what is ready."""
         workspace = self.program(("Console.print(pictures());",), """
         import Library.Core.Concurrency.{JobQueue, Mutex};
-        import Library.Image.{Image, JpegCodec, PixelFormat};
+        import Library.Image.{Image, JPEGCodec, PixelFormat};
         import Library.System.File;
         void write(string path, i32 width) {
             MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
-            File.writeBytes(path, JpegCodec.encode(Image(i64(width), 8, PixelFormat.RGBA8, bytes)));
+            File.writeBytes(path, JPEGCodec.encode(Image(i64(width), 8, PixelFormat.RGBA8, bytes)));
         }
         i64 pictures() {
             Atomic<i64> done = Atomic<i64>(0);
             Mutex<Vector<Image>> ready = Mutex<Vector<Image>>([]);
             JobQueue<string> jobs = JobQueue<string>(JobGroup(2), 8, (string path, RunningJob job) => {
-                Image picture = JpegCodec.decode(File.readBytes(path));
+                Image picture = JPEGCodec.decode(File.readBytes(path));
                 ready.lock().value.push(picture);
                 done.add(1);
             });

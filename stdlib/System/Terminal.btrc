@@ -24,22 +24,22 @@ public class Terminal {
 	}
 
 	/// Returns `true` when standard stream `fd` (default stdout) refers to an interactive TTY/console.
-	public static bool isTty(i32 fd = STDOUT_FD) {
-		return platformTerminalIsTty(fd);
+	public static bool isTTY(i32 fd = STDOUT_FD) {
+		return platformTerminalIsTTY(fd);
 	}
 
 	/// ANSI SGR reset sequence (`ESC[0m`).
 	public static string ansiReset() {
-		return f"{Terminal.csiPrefix()}{i32(SgrStyle.Reset)}m";
+		return f"{Terminal.csiPrefix()}{i32(SGRStyle.Reset)}m";
 	}
 
-	/// Wraps `text` in a typed `SgrStyle` attribute (e.g., `SgrStyle.Bold`, `SgrStyle.Underline`).
-	public static string style(string text, SgrStyle style) {
+	/// Wraps `text` in a typed `SGRStyle` attribute (e.g., `SGRStyle.Bold`, `SGRStyle.Underline`).
+	public static string style(string text, SGRStyle style) {
 		return f"{Terminal.csiPrefix()}{i32(style)}m{text}{Terminal.ansiReset()}";
 	}
 
-	/// Wraps `text` in typed foreground and/or background `AnsiColor` attributes.
-	public static string color(string text, AnsiColor? fg = null, AnsiColor? bg = null) {
+	/// Wraps `text` in typed foreground and/or background `ANSIColor` attributes.
+	public static string color(string text, ANSIColor? fg = null, ANSIColor? bg = null) {
 		if (fg == null && bg == null) {
 			return text;
 		}
@@ -49,8 +49,8 @@ public class Terminal {
 		return f"{Terminal.csiPrefix()}{params}m{text}{Terminal.ansiReset()}";
 	}
 
-	/// Builds a CSI sequence for a typed `CsiCommand` with optional parameters.
-	static string csi(CsiCommand command, string params = "") {
+	/// Builds a CSI sequence for a typed `CSICommand` with optional parameters.
+	static string csi(CSICommand command, string params = "") {
 		return f"{Terminal.csiPrefix()}{params}{csiCode(command)}";
 	}
 
@@ -58,27 +58,27 @@ public class Terminal {
 	public static string moveCursor(i64 row, i64 col) {
 		i64 r = Math.max(1, row);
 		i64 c = Math.max(1, col);
-		return Terminal.csi(CsiCommand.CursorPos, f"{r};{c}");
+		return Terminal.csi(CSICommand.CursorPos, f"{r};{c}");
 	}
 
 	/// Returns the VT100 sequence to clear the screen and move the cursor home.
 	public static string clearScreen() {
-		return Terminal.csi(CsiCommand.ClearScreen) + Terminal.csi(CsiCommand.CursorHome);
+		return Terminal.csi(CSICommand.ClearScreen) + Terminal.csi(CSICommand.CursorHome);
 	}
 
 	/// Returns the VT100 sequence to clear the current line.
 	public static string clearLine() {
-		return Terminal.csi(CsiCommand.ClearLine);
+		return Terminal.csi(CSICommand.ClearLine);
 	}
 
 	/// Returns the VT100 sequence to hide the terminal cursor.
 	public static string hideCursor() {
-		return Terminal.csi(CsiCommand.HideCursor);
+		return Terminal.csi(CSICommand.HideCursor);
 	}
 
 	/// Returns the VT100 sequence to show the terminal cursor.
 	public static string showCursor() {
-		return Terminal.csi(CsiCommand.ShowCursor);
+		return Terminal.csi(CSICommand.ShowCursor);
 	}
 }
 
@@ -145,3 +145,9 @@ public class Stdio {
 		return "";
 	}
 }
+
+/// ANSI Select Graphic Rendition (SGR) text style attributes, with the numbers that turn them on.
+public enum SGRStyle : u8 { Reset = 0, Bold = 1, Dim = 2, Italic = 3, Underline = 4, Blink = 5, Inverse = 7, Hidden = 8, Strikethrough = 9 }
+
+/// Standard and bright 16-color ANSI palette, with the numbers that give text a color.
+public enum ANSIColor : u8 { Black = 30, Red = 31, Green = 32, Yellow = 33, Blue = 34, Magenta = 35, Cyan = 36, White = 37, Default = 39, BrightBlack = 90, BrightRed = 91, BrightGreen = 92, BrightYellow = 93, BrightBlue = 94, BrightMagenta = 95, BrightCyan = 96, BrightWhite = 97 }

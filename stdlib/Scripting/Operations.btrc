@@ -1,6 +1,6 @@
 //! Operations: what the instructions of a script do that takes more than numbers and the values in one table.
 
-import Library.Scripting.{Code, Error, Heap, Layouts, Limits, Natives, OpcodeTable, Permissions, Program, Slot, Usage, Value};
+import Library.Scripting.{Canceller, Code, Error, Heap, Layouts, Natives, Opcode, Permissions, Program, Slot, Usage, Value};
 
 /// Operations on slots, whose memory and work count against the script's limits.
 ///

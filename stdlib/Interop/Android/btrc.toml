@@ -6,7 +6,7 @@ stdlib = ["Library.Core"]
 # Safe generated Android NDK bindings (`android/log.h`, `sys/random.h`, `unistd.h`, `errno.h`).
 
 [[native.bindings]]
-module = "Library.Interop.Android.RawNdk"
+module = "Library.Interop.Android.RawNDK"
 os = ["android"]
 conventions = "posix"
 sdk-header = ["unistd.h", "sys/random.h", "android/log.h", "errno.h"]

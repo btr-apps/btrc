@@ -1,0 +1,614 @@
+//! Settings: what a pipeline, a sampler, a pass, a barrier and a swapchain can be set to, the number that each GPU
+//! interface has for it, and what each backend can do.
+
+import Library.GPU.ShaderModule;
+
+/// The number of a setting in each interface.
+struct GPUNumbers {
+	u32 metal;
+	u32 vulkan;
+	u32 d3d12;
+}
+
+/// What a color is multiplied with before the two are blended.
+public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcColor = 3, SrcAlpha = 4, OneMinusSrcAlpha = 5, DstColor = 6, OneMinusDstColor = 7, DstAlpha = 8, OneMinusDstAlpha = 9, SrcAlphaSaturated = 10, ConstantColor = 11, OneMinusConstantColor = 12 }
+
+/// `MTLBlendFactor`, `VkBlendFactor` and `D3D12_BLEND`.
+@inline @realtime GPUNumbers blendFactorNumbers(GPUBlendFactor value) {
+	switch (value) {
+		case GPUBlendFactor.Zero:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUBlendFactor.One:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUBlendFactor.SrcColor:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+		case GPUBlendFactor.OneMinusSrcColor:
+			return GPUNumbers(metal = 3, vulkan = 3, d3d12 = 4);
+		case GPUBlendFactor.SrcAlpha:
+			return GPUNumbers(metal = 4, vulkan = 6, d3d12 = 5);
+		case GPUBlendFactor.OneMinusSrcAlpha:
+			return GPUNumbers(metal = 5, vulkan = 7, d3d12 = 6);
+		case GPUBlendFactor.DstColor:
+			return GPUNumbers(metal = 6, vulkan = 4, d3d12 = 9);
+		case GPUBlendFactor.OneMinusDstColor:
+			return GPUNumbers(metal = 7, vulkan = 5, d3d12 = 10);
+		case GPUBlendFactor.DstAlpha:
+			return GPUNumbers(metal = 8, vulkan = 8, d3d12 = 7);
+		case GPUBlendFactor.OneMinusDstAlpha:
+			return GPUNumbers(metal = 9, vulkan = 9, d3d12 = 8);
+		case GPUBlendFactor.SrcAlphaSaturated:
+			return GPUNumbers(metal = 10, vulkan = 14, d3d12 = 11);
+		case GPUBlendFactor.ConstantColor:
+			return GPUNumbers(metal = 11, vulkan = 10, d3d12 = 14);
+		case GPUBlendFactor.OneMinusConstantColor:
+			return GPUNumbers(metal = 12, vulkan = 11, d3d12 = 15);
+	}
+}
+
+@inline @realtime public u32 metalBlendFactor(GPUBlendFactor value) {
+	return blendFactorNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanBlendFactor(GPUBlendFactor value) {
+	return i32(blendFactorNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12BlendFactor(GPUBlendFactor value) {
+	return blendFactorNumbers(value).d3d12;
+}
+
+/// How the new color and the one in the target are blended.
+public enum GPUBlendOp : u8 { Add = 0, Subtract = 1, ReverseSubtract = 2, Min = 3, Max = 4 }
+
+/// `MTLBlendOperation`, `VkBlendOp` and `D3D12_BLEND_OP`.
+@inline @realtime GPUNumbers blendOpNumbers(GPUBlendOp value) {
+	switch (value) {
+		case GPUBlendOp.Add:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUBlendOp.Subtract:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUBlendOp.ReverseSubtract:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+		case GPUBlendOp.Min:
+			return GPUNumbers(metal = 3, vulkan = 3, d3d12 = 4);
+		case GPUBlendOp.Max:
+			return GPUNumbers(metal = 4, vulkan = 4, d3d12 = 5);
+	}
+}
+
+@inline @realtime public u32 metalBlendOp(GPUBlendOp value) {
+	return blendOpNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanBlendOp(GPUBlendOp value) {
+	return i32(blendOpNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12BlendOp(GPUBlendOp value) {
+	return blendOpNumbers(value).d3d12;
+}
+
+/// When a depth, stencil or sampler comparison passes.
+public enum GPUCompareOp : u8 { Never = 0, Less = 1, Equal = 2, LessEqual = 3, Greater = 4, NotEqual = 5, GreaterEqual = 6, Always = 7 }
+
+/// `MTLCompareFunction`, `VkCompareOp` and `D3D12_COMPARISON_FUNC`.
+@inline @realtime GPUNumbers compareOpNumbers(GPUCompareOp value) {
+	switch (value) {
+		case GPUCompareOp.Never:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUCompareOp.Less:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUCompareOp.Equal:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+		case GPUCompareOp.LessEqual:
+			return GPUNumbers(metal = 3, vulkan = 3, d3d12 = 4);
+		case GPUCompareOp.Greater:
+			return GPUNumbers(metal = 4, vulkan = 4, d3d12 = 5);
+		case GPUCompareOp.NotEqual:
+			return GPUNumbers(metal = 5, vulkan = 5, d3d12 = 6);
+		case GPUCompareOp.GreaterEqual:
+			return GPUNumbers(metal = 6, vulkan = 6, d3d12 = 7);
+		case GPUCompareOp.Always:
+			return GPUNumbers(metal = 7, vulkan = 7, d3d12 = 8);
+	}
+}
+
+@inline @realtime public u32 metalCompareOp(GPUCompareOp value) {
+	return compareOpNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanCompareOp(GPUCompareOp value) {
+	return i32(compareOpNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12CompareOp(GPUCompareOp value) {
+	return compareOpNumbers(value).d3d12;
+}
+
+/// Which side of a triangle isn't drawn.
+public enum GPUCullMode : u8 { None = 0, Front = 1, Back = 2 }
+
+/// `MTLCullMode`, `VkCullModeFlagBits` and `D3D12_CULL_MODE`.
+@inline @realtime GPUNumbers cullModeNumbers(GPUCullMode value) {
+	switch (value) {
+		case GPUCullMode.None:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUCullMode.Front:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUCullMode.Back:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+	}
+}
+
+@inline @realtime public u32 metalCullMode(GPUCullMode value) {
+	return cullModeNumbers(value).metal;
+}
+
+@inline @realtime public u32 vulkanCullMode(GPUCullMode value) {
+	return cullModeNumbers(value).vulkan;
+}
+
+@inline @realtime public u32 d3d12CullMode(GPUCullMode value) {
+	return cullModeNumbers(value).d3d12;
+}
+
+/// What the vertices of a draw call form.
+public enum GPUTopology : u8 { PointList = 0, LineList = 1, LineStrip = 2, TriangleList = 3, TriangleStrip = 4 }
+
+/// `MTLPrimitiveType`, `VkPrimitiveTopology` and `D3D_PRIMITIVE_TOPOLOGY`.
+@inline @realtime GPUNumbers topologyNumbers(GPUTopology value) {
+	switch (value) {
+		case GPUTopology.PointList:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUTopology.LineList:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUTopology.LineStrip:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+		case GPUTopology.TriangleList:
+			return GPUNumbers(metal = 3, vulkan = 3, d3d12 = 4);
+		case GPUTopology.TriangleStrip:
+			return GPUNumbers(metal = 4, vulkan = 4, d3d12 = 5);
+	}
+}
+
+@inline @realtime public u32 metalTopology(GPUTopology value) {
+	return topologyNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanTopology(GPUTopology value) {
+	return i32(topologyNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12Topology(GPUTopology value) {
+	return topologyNumbers(value).d3d12;
+}
+
+/// What a render target holds when a pass begins.
+public enum GPULoadOp : u8 { DontCare = 0, Load = 1, Clear = 2 }
+
+/// `MTLLoadAction`.
+@inline @realtime public u32 metalLoadOp(GPULoadOp value) {
+	switch (value) {
+		case GPULoadOp.DontCare:
+			return 0;
+		case GPULoadOp.Load:
+			return 1;
+		case GPULoadOp.Clear:
+			return 2;
+	}
+}
+
+/// `VkAttachmentLoadOp`.
+@inline @realtime public i32 vulkanLoadOp(GPULoadOp value) {
+	switch (value) {
+		case GPULoadOp.DontCare:
+			return 2;
+		case GPULoadOp.Load:
+			return 0;
+		case GPULoadOp.Clear:
+			return 1;
+	}
+}
+
+/// What becomes of a render target when a pass ends.
+public enum GPUStoreOp : u8 { DontCare = 0, Store = 1 }
+
+/// `MTLStoreAction`.
+@inline @realtime public u32 metalStoreOp(GPUStoreOp value) {
+	switch (value) {
+		case GPUStoreOp.DontCare:
+			return 0;
+		case GPUStoreOp.Store:
+			return 1;
+	}
+}
+
+/// `VkAttachmentStoreOp`.
+@inline @realtime public i32 vulkanStoreOp(GPUStoreOp value) {
+	switch (value) {
+		case GPUStoreOp.DontCare:
+			return 1;
+		case GPUStoreOp.Store:
+			return 0;
+	}
+}
+
+/// How a sampler reads between the pixels of a texture.
+public enum GPUFilterMode : u8 { Nearest = 0, Linear = 1 }
+
+/// `MTLSamplerMinMagFilter`, `VkFilter` and `D3D12_FILTER_TYPE`.
+@inline @realtime GPUNumbers filterModeNumbers(GPUFilterMode value) {
+	switch (value) {
+		case GPUFilterMode.Nearest:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 0);
+		case GPUFilterMode.Linear:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 1);
+	}
+}
+
+@inline @realtime public u32 metalFilterMode(GPUFilterMode value) {
+	return filterModeNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanFilterMode(GPUFilterMode value) {
+	return i32(filterModeNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12FilterMode(GPUFilterMode value) {
+	return filterModeNumbers(value).d3d12;
+}
+
+/// What a sampler reads outside of a texture.
+public enum GPUAddressMode : u8 { ClampToEdge = 0, Repeat = 1, MirrorRepeat = 2, ClampToBorder = 3 }
+
+/// `MTLSamplerAddressMode`, `VkSamplerAddressMode` and `D3D12_TEXTURE_ADDRESS_MODE`.
+@inline @realtime GPUNumbers addressModeNumbers(GPUAddressMode value) {
+	switch (value) {
+		case GPUAddressMode.ClampToEdge:
+			return GPUNumbers(metal = 0, vulkan = 2, d3d12 = 3);
+		case GPUAddressMode.Repeat:
+			return GPUNumbers(metal = 2, vulkan = 0, d3d12 = 1);
+		case GPUAddressMode.MirrorRepeat:
+			return GPUNumbers(metal = 3, vulkan = 1, d3d12 = 2);
+		case GPUAddressMode.ClampToBorder:
+			return GPUNumbers(metal = 5, vulkan = 3, d3d12 = 4);
+	}
+}
+
+@inline @realtime public u32 metalAddressMode(GPUAddressMode value) {
+	return addressModeNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanAddressMode(GPUAddressMode value) {
+	return i32(addressModeNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12AddressMode(GPUAddressMode value) {
+	return addressModeNumbers(value).d3d12;
+}
+
+/// The stages that a shader can run in.
+public enum GPUShaderStage : u8 { Vertex = 0, Pixel = 1, Compute = 2 }
+
+/// `VkShaderStageFlagBits`.
+@inline @realtime public u32 vulkanShaderStage(GPUShaderStage value) {
+	switch (value) {
+		case GPUShaderStage.Vertex:
+			return 1;
+		case GPUShaderStage.Pixel:
+			return 16;
+		case GPUShaderStage.Compute:
+			return 32;
+	}
+}
+
+/// What a texture or a buffer is used for, which a barrier changes.
+public enum GPUResourceState : u8 { Undefined = 0, CopySrc = 1, CopyDst = 2, ShaderRead = 3, ShaderWrite = 4, RenderTarget = 5, Present = 6 }
+
+/// `MTLResourceUsage`, `VkImageLayout` and `D3D12_RESOURCE_STATES`.
+@inline @realtime GPUNumbers resourceStateNumbers(GPUResourceState value) {
+	switch (value) {
+		case GPUResourceState.Undefined:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 0);
+		case GPUResourceState.CopySrc:
+			return GPUNumbers(metal = 1, vulkan = 6, d3d12 = 2048);
+		case GPUResourceState.CopyDst:
+			return GPUNumbers(metal = 2, vulkan = 7, d3d12 = 1024);
+		case GPUResourceState.ShaderRead:
+			return GPUNumbers(metal = 1, vulkan = 5, d3d12 = 192);
+		case GPUResourceState.ShaderWrite:
+			return GPUNumbers(metal = 2, vulkan = 1, d3d12 = 8);
+		case GPUResourceState.RenderTarget:
+			return GPUNumbers(metal = 3, vulkan = 2, d3d12 = 4);
+		case GPUResourceState.Present:
+			return GPUNumbers(metal = 1, vulkan = 1000001002, d3d12 = 0);
+	}
+}
+
+@inline @realtime public u32 metalResourceState(GPUResourceState value) {
+	return resourceStateNumbers(value).metal;
+}
+
+@inline @realtime public u32 vulkanResourceState(GPUResourceState value) {
+	return resourceStateNumbers(value).vulkan;
+}
+
+@inline @realtime public u32 d3d12ResourceState(GPUResourceState value) {
+	return resourceStateNumbers(value).d3d12;
+}
+
+/// How an attribute of a vertex is stored.
+public enum VertexFormat : u8 { Float = 0, Float2 = 1, Float3 = 2, Float4 = 3, Int = 4, Int2 = 5, Int3 = 6, Int4 = 7, Uint = 8, Uint2 = 9, Uint3 = 10, Uint4 = 11, Uchar4Unorm = 12, Half2 = 13, Half4 = 14, Ushort2Unorm = 15, Ushort4Unorm = 16, Snorm8x4 = 17, Unorm10_10_10_2 = 18 }
+
+/// What an attribute of a format takes, and the number of the format in each interface.
+struct VertexFormatFacts {
+	i64 bytes;
+	/// What a shader reads from it.
+	ShaderNumberKind numbers;
+	/// `MTLVertexFormat`.
+	u32 metal;
+	/// `VkFormat`.
+	u32 vulkan;
+	/// `DXGI_FORMAT`.
+	u32 d3d12;
+}
+
+/// In the order of `VertexFormat`.
+const VertexFormatFacts[19] VERTEX_FORMATS = [
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 28, vulkan = 100, d3d12 = 41), // Float
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 29, vulkan = 103, d3d12 = 16), // Float2
+	VertexFormatFacts(12, ShaderNumberKind.Float, metal = 30, vulkan = 106, d3d12 = 6), // Float3
+	VertexFormatFacts(16, ShaderNumberKind.Float, metal = 31, vulkan = 109, d3d12 = 2), // Float4
+	VertexFormatFacts(4, ShaderNumberKind.Int, metal = 32, vulkan = 99, d3d12 = 43), // Int
+	VertexFormatFacts(8, ShaderNumberKind.Int, metal = 33, vulkan = 102, d3d12 = 18), // Int2
+	VertexFormatFacts(12, ShaderNumberKind.Int, metal = 34, vulkan = 105, d3d12 = 8), // Int3
+	VertexFormatFacts(16, ShaderNumberKind.Int, metal = 35, vulkan = 108, d3d12 = 4), // Int4
+	VertexFormatFacts(4, ShaderNumberKind.Uint, metal = 36, vulkan = 98, d3d12 = 42), // Uint
+	VertexFormatFacts(8, ShaderNumberKind.Uint, metal = 37, vulkan = 101, d3d12 = 17), // Uint2
+	VertexFormatFacts(12, ShaderNumberKind.Uint, metal = 38, vulkan = 104, d3d12 = 7), // Uint3
+	VertexFormatFacts(16, ShaderNumberKind.Uint, metal = 39, vulkan = 107, d3d12 = 3), // Uint4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 9, vulkan = 37, d3d12 = 28), // Uchar4Unorm
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 25, vulkan = 83, d3d12 = 34), // Half2
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 27, vulkan = 97, d3d12 = 10), // Half4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 19, vulkan = 77, d3d12 = 35), // Ushort2Unorm
+	VertexFormatFacts(8, ShaderNumberKind.Float, metal = 21, vulkan = 91, d3d12 = 11), // Ushort4Unorm
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 12, vulkan = 38, d3d12 = 31), // Snorm8x4
+	VertexFormatFacts(4, ShaderNumberKind.Float, metal = 41, vulkan = 64, d3d12 = 24), // Unorm10_10_10_2
+];
+
+@inline VertexFormatFacts vertexFormatFacts(VertexFormat format) {
+	return VERTEX_FORMATS[i64(format)];
+}
+
+@inline public u32 metalVertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).metal;
+}
+
+@inline public i32 vulkanVertexFormat(VertexFormat format) {
+	return i32(vertexFormatFacts(format).vulkan);
+}
+
+@inline public u32 d3d12VertexFormat(VertexFormat format) {
+	return vertexFormatFacts(format).d3d12;
+}
+
+/// Whether a vertex buffer has an element for each vertex or for each instance.
+public enum VertexStepMode : u8 { PerVertex = 0, PerInstance = 1 }
+
+/// `MTLVertexStepFunction`.
+@inline @realtime public u32 metalVertexStepFunction(VertexStepMode value) {
+	switch (value) {
+		case VertexStepMode.PerVertex:
+			return 1;
+		case VertexStepMode.PerInstance:
+			return 2;
+	}
+}
+
+/// `VkVertexInputRate`.
+@inline @realtime public i32 vulkanVertexStepFunction(VertexStepMode value) {
+	switch (value) {
+		case VertexStepMode.PerVertex:
+			return 0;
+		case VertexStepMode.PerInstance:
+			return 1;
+	}
+}
+
+/// The order on the screen of the corners of a triangle that is seen from its front.
+public enum FrontFaceWinding : u8 { CounterClockwise = 0, Clockwise = 1 }
+
+/// `MTLWinding`.
+@inline @realtime public u32 metalFrontFaceWinding(FrontFaceWinding value) {
+	switch (value) {
+		case FrontFaceWinding.CounterClockwise:
+			return 1;
+		case FrontFaceWinding.Clockwise:
+			return 0;
+	}
+}
+
+/// `VkFrontFace`.
+@inline @realtime public i32 vulkanFrontFaceWinding(FrontFaceWinding value) {
+	switch (value) {
+		case FrontFaceWinding.CounterClockwise:
+			return 0;
+		case FrontFaceWinding.Clockwise:
+			return 1;
+	}
+}
+
+/// What happens to a stencil value after its test.
+public enum GPUStencilOp : u8 { Keep = 0, Zero = 1, Replace = 2, IncrementClamp = 3, DecrementClamp = 4, Invert = 5, IncrementWrap = 6, DecrementWrap = 7 }
+
+/// `MTLStencilOperation`, `VkStencilOp` and `D3D12_STENCIL_OP`.
+@inline @realtime GPUNumbers stencilOpNumbers(GPUStencilOp value) {
+	switch (value) {
+		case GPUStencilOp.Keep:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 1);
+		case GPUStencilOp.Zero:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 2);
+		case GPUStencilOp.Replace:
+			return GPUNumbers(metal = 2, vulkan = 2, d3d12 = 3);
+		case GPUStencilOp.IncrementClamp:
+			return GPUNumbers(metal = 3, vulkan = 3, d3d12 = 4);
+		case GPUStencilOp.DecrementClamp:
+			return GPUNumbers(metal = 4, vulkan = 4, d3d12 = 5);
+		case GPUStencilOp.Invert:
+			return GPUNumbers(metal = 5, vulkan = 5, d3d12 = 6);
+		case GPUStencilOp.IncrementWrap:
+			return GPUNumbers(metal = 6, vulkan = 6, d3d12 = 7);
+		case GPUStencilOp.DecrementWrap:
+			return GPUNumbers(metal = 7, vulkan = 7, d3d12 = 8);
+	}
+}
+
+@inline @realtime public u32 metalStencilOp(GPUStencilOp value) {
+	return stencilOpNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanStencilOp(GPUStencilOp value) {
+	return i32(stencilOpNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12StencilOp(GPUStencilOp value) {
+	return stencilOpNumbers(value).d3d12;
+}
+
+/// The color around a texture for `GPUAddressMode.ClampToBorder`.
+public enum GPUBorderColor : u8 { TransparentBlack = 0, OpaqueBlack = 1, OpaqueWhite = 2 }
+
+/// `MTLSamplerBorderColor`.
+@inline @realtime public u32 metalBorderColor(GPUBorderColor value) {
+	switch (value) {
+		case GPUBorderColor.TransparentBlack:
+			return 0;
+		case GPUBorderColor.OpaqueBlack:
+			return 1;
+		case GPUBorderColor.OpaqueWhite:
+			return 2;
+	}
+}
+
+/// `VkBorderColor`.
+@inline @realtime public i32 vulkanBorderColor(GPUBorderColor value) {
+	switch (value) {
+		case GPUBorderColor.TransparentBlack:
+			return 0;
+		case GPUBorderColor.OpaqueBlack:
+			return 2;
+		case GPUBorderColor.OpaqueWhite:
+			return 4;
+	}
+}
+
+/// The shape of a texture.
+public enum GPUTextureDimension : u8 { D1 = 0, D2 = 1, D2Array = 2, D3 = 3, Cube = 4 }
+
+/// `MTLTextureType`, `VkImageViewType` and `D3D12_SRV_DIMENSION`.
+@inline @realtime GPUNumbers textureDimensionNumbers(GPUTextureDimension value) {
+	switch (value) {
+		case GPUTextureDimension.D1:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 2);
+		case GPUTextureDimension.D2:
+			return GPUNumbers(metal = 2, vulkan = 1, d3d12 = 4);
+		case GPUTextureDimension.D2Array:
+			return GPUNumbers(metal = 3, vulkan = 5, d3d12 = 5);
+		case GPUTextureDimension.D3:
+			return GPUNumbers(metal = 7, vulkan = 2, d3d12 = 8);
+		case GPUTextureDimension.Cube:
+			return GPUNumbers(metal = 5, vulkan = 3, d3d12 = 9);
+	}
+}
+
+@inline @realtime public u32 metalTextureDimension(GPUTextureDimension value) {
+	return textureDimensionNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanTextureDimension(GPUTextureDimension value) {
+	return i32(textureDimensionNumbers(value).vulkan);
+}
+
+@inline @realtime public u32 d3d12TextureDimension(GPUTextureDimension value) {
+	return textureDimensionNumbers(value).d3d12;
+}
+
+/// When a finished frame goes to the display.
+public enum GPUPresentMode : u8 { FIFO = 0, Immediate = 1, Mailbox = 2 }
+
+/// `displaySyncEnabled` of a `CAMetalLayer`, `VkPresentModeKHR`, and the sync interval of `IDXGISwapChain`.
+@inline @realtime GPUNumbers presentModeNumbers(GPUPresentMode value) {
+	switch (value) {
+		case GPUPresentMode.FIFO:
+			return GPUNumbers(metal = 1, vulkan = 2, d3d12 = 1);
+		case GPUPresentMode.Immediate:
+			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 0);
+		case GPUPresentMode.Mailbox:
+			return GPUNumbers(metal = 1, vulkan = 1, d3d12 = 0);
+	}
+}
+
+@inline @realtime u32 metalPresentMode(GPUPresentMode value) {
+	return presentModeNumbers(value).metal;
+}
+
+@inline @realtime public i32 vulkanPresentMode(GPUPresentMode value) {
+	return i32(presentModeNumbers(value).vulkan);
+}
+
+@inline @realtime u32 d3d12PresentMode(GPUPresentMode value) {
+	return presentModeNumbers(value).d3d12;
+}
+
+/// What the numbers in a window's frames mean as colors.
+public enum GPUColorSpace : u8 { SRGB = 0, DisplayP3 = 1, Rec2020 = 2, ExtendedLinearFloat16 = 3 }
+
+/// `VkColorSpaceKHR`.
+@inline @realtime public i32 vulkanColorSpace(GPUColorSpace value) {
+	switch (value) {
+		case GPUColorSpace.SRGB:
+			return 0;
+		case GPUColorSpace.DisplayP3:
+			return 1000104001;
+		case GPUColorSpace.Rec2020:
+			return 1000104008;
+		case GPUColorSpace.ExtendedLinearFloat16:
+			return 1000104002;
+	}
+}
+
+/// `DXGI_COLOR_SPACE_TYPE`.
+@inline @realtime public u32 d3d12ColorSpace(GPUColorSpace value) {
+	switch (value) {
+		case GPUColorSpace.SRGB:
+			return 0;
+		// DXGI has no Display P3, so this is `DXGI_COLOR_SPACE_CUSTOM`, which a swapchain can't take.
+		case GPUColorSpace.DisplayP3:
+			return 0xFFFFFFFF;
+		case GPUColorSpace.Rec2020:
+			return 12;
+		case GPUColorSpace.ExtendedLinearFloat16:
+			return 1;
+	}
+}
+
+/// What runs the commands of a `GPUDevice`.
+public enum GPUBackendKind : u8 { Software = 0, Metal = 1, Vulkan = 2, D3D12 = 3, WebGPU = 4, CUDA = 5 }
+
+/// The target that `btrc` compiles the shaders of `kind` to, by the name that it has there.
+@inline @realtime public string shaderTarget(GPUBackendKind kind) {
+	switch (kind) {
+		case GPUBackendKind.Software:
+			return "c";
+		case GPUBackendKind.Metal:
+			return "metal";
+		case GPUBackendKind.Vulkan:
+			return "spirv";
+		case GPUBackendKind.D3D12:
+			return "dxil";
+		case GPUBackendKind.WebGPU:
+			return "wgsl";
+		case GPUBackendKind.CUDA:
+			return "ptx";
+	}
+}

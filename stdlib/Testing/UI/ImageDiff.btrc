@@ -3,7 +3,7 @@
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Geometry.Rect;
-import Library.Image.{Color, Image, PixelFormat, PngCodec, Resize};
+import Library.Image.{Color, Image, PixelFormat, PNGCodec, Resize};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
 

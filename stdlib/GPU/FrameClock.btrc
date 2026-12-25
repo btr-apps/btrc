@@ -1,7 +1,7 @@
 //! FrameClock: when the device finished each submission, on the computer's own clock.
 
 /// Tells when the device finished a submission.
-public interface IGpuClock {
+public interface IFrameClock {
 	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
 	i64 finishedNs(i64 ticket);
 }
@@ -9,7 +9,7 @@ public interface IGpuClock {
 const i64 FINISH_TIMES_KEPT = 64;
 
 /// The finish times of the latest submissions.
-class FinishTimes implements IGpuClock {
+class FinishTimes implements IFrameClock {
 	MemoryRange<i64> tickets = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
 	MemoryRange<i64> times = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
 

@@ -1,6 +1,6 @@
 //! Translation: what the translator keeps in mind about the bytecode, and what it makes.
 
-import Library.Scripting.{Code, OpcodeTable, Value};
+import Library.Scripting.{Code, Opcode, Value};
 
 /// How many instructions the start of a loop may have for a jump back to it to repeat them instead.
 const i64 TRANSLATOR_COPY_LIMIT = 16;

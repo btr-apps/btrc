@@ -1,16 +1,16 @@
-//! VulkanSwapchain: `IGpuSwapchain` over `VK_KHR_swapchain` for a `VkSurfaceKHR`, or over a ring of
+//! VulkanSwapchain: `IGPUSwapchain` over `VK_KHR_swapchain` for a `VkSurfaceKHR`, or over a ring of
 //! offscreen images without one. `FrameStream` paces it to the display.
 
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
@@ -51,7 +51,7 @@ class VkSwapchainImages {
 		self.kept = Vector<i64>();
 	}
 
-	void load(VkDevice dev, GpuFormat format) {
+	void load(VkDevice dev, GPUFormat format) {
 		u32 count = vkGetSwapchainImagesKHR(dev, self.handle, 0, null);
 		if (count == 0) {
 			throw StateError("Vulkan swapchain has no images");
@@ -66,7 +66,7 @@ class VkSwapchainImages {
 			}
 			self.images.push(image);
 			self.tracks.push(VkSyncTrack(1));
-			self.views.push(createVkImageView(dev, image, GpuTextureDimension.D2, format, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+			self.views.push(createVkImageView(dev, image, GPUTextureDimension.D2, format, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
 			self.rendered.push(createVkSemaphore(dev));
 			self.acquired.push(createVkSemaphore(dev));
 		}
@@ -141,7 +141,7 @@ VkSemaphore createVkSemaphore(VkDevice dev) {
 
 /// Keeps the format of `desc` if the surface has it with the color space, and otherwise takes the same encoding with
 /// red and blue swapped.
-GpuFormat chooseVkFormat(VkPhysicalDevice physical, VkSurfaceKHR window, SwapchainDesc desc) {
+GPUFormat chooseVkFormat(VkPhysicalDevice physical, VkSurfaceKHR window, SwapchainDesc desc) {
 	u32 total = vkGetPhysicalDeviceSurfaceFormatsKHR(physical, window, 0, null);
 	if (total == 0) {
 		throw StateError("the Vulkan surface has no formats");
@@ -159,7 +159,7 @@ GpuFormat chooseVkFormat(VkPhysicalDevice physical, VkSurfaceKHR window, Swapcha
 }
 
 /// Keeps `wanted` if the surface has it, and otherwise takes FIFO, which every surface has.
-GpuPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR window, GpuPresentMode wanted) {
+GPUPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR window, GPUPresentMode wanted) {
 	u32 total = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, 0, null);
 	MemoryRange<i32> modes = MemoryRange.allocate<i32>(Math.max(i64(total), 1));
 	u32 got = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, total, modes);
@@ -168,7 +168,7 @@ GpuPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR windo
 			return wanted;
 		}
 	}
-	return GpuPresentMode.Fifo;
+	return GPUPresentMode.FIFO;
 }
 
 /// What a program can do with images that Vulkan makes with `supported` usage.
@@ -238,9 +238,9 @@ class VulkanSwapchainState {
 	}
 
 	/// Opens a swapchain on `surface`, or on offscreen images without one.
-	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GpuResourceTable resources, SwapchainDesc desc, VkSurfaceKHR? surface) {
-		GpuFormat format = desc.format;
-		GpuPresentMode mode = desc.presentMode;
+	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GPUResourceTable resources, SwapchainDesc desc, VkSurfaceKHR? surface) {
+		GPUFormat format = desc.format;
+		GPUPresentMode mode = desc.presentMode;
 		u32 usage = SWAPCHAIN_TEXTURE_USAGE;
 		if (surface != null) {
 			if (!gpu.canPresent) {
@@ -282,8 +282,8 @@ class VulkanSwapchainState {
 
 	/// Makes offscreen images. Those of the size before go when the device has finished with them.
 	private void makeOffscreen(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE | TEXTURE_USAGE_COPY_DST);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		GPUTextureDesc texture = GPUTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE | TEXTURE_USAGE_COPY_DST);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GPUTextureDimension.D2);
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
 			for frame in self.ring.frames {
@@ -371,8 +371,8 @@ class VulkanSwapchainState {
 
 	/// The frames' textures at a size. Each gets its image when the frame is acquired.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		GPUTextureDesc texture = GPUTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GPUTextureDimension.D2);
 		for frame in self.ring.frames {
 			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
 			entry.presentable = true;
@@ -627,17 +627,17 @@ class VulkanSwapchainState {
 }
 
 /// The format with red and blue swapped, or `format` itself if it has no such pair.
-GpuFormat swapRedBlue(GpuFormat format) {
-	if (format == GpuFormat.BGRA8Unorm) {
-		return GpuFormat.RGBA8Unorm;
+GPUFormat swapRedBlue(GPUFormat format) {
+	if (format == GPUFormat.BGRA8Unorm) {
+		return GPUFormat.RGBA8Unorm;
 	}
-	if (format == GpuFormat.RGBA8Unorm) {
-		return GpuFormat.BGRA8Unorm;
+	if (format == GPUFormat.RGBA8Unorm) {
+		return GPUFormat.BGRA8Unorm;
 	}
-	if (format == GpuFormat.BGRA8UnormSrgb) {
-		return GpuFormat.RGBA8UnormSrgb;
+	if (format == GPUFormat.BGRA8UnormSRGB) {
+		return GPUFormat.RGBA8UnormSRGB;
 	}
-	return format == GpuFormat.RGBA8UnormSrgb ? GpuFormat.BGRA8UnormSrgb : format;
+	return format == GPUFormat.RGBA8UnormSRGB ? GPUFormat.BGRA8UnormSRGB : format;
 }
 
 /// The surface's best way to blend the window: opaque or premultiplied as asked, or else the
@@ -655,7 +655,7 @@ i32 chooseVkAlpha(u32 supported, bool wantOpaque) {
 }
 
 /// A swapchain on a `VkSurfaceKHR`, or on offscreen images.
-class VulkanSwapchain implements IGpuSwapchain {
+class VulkanSwapchain implements IGPUSwapchain {
 	VulkanSwapchainState state;
 
 	VulkanSwapchain(VulkanSwapchainState state) {
@@ -664,11 +664,11 @@ class VulkanSwapchain implements IGpuSwapchain {
 
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
-	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
+	@inline @realtime public GPUFormat format { get => self.state.ring.format; }
 	@inline @realtime public f64? refreshRateHz { get => self.state.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
-	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
-	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }
+	@inline @realtime public GPUPresentMode presentMode { get => self.state.ring.presentMode; }
+	@inline @realtime public GPUColorSpace colorSpace { get => self.state.ring.colorSpace; }
 	@inline @realtime public bool isClosed { get => self.state.isClosed; }
 	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
 

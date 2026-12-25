@@ -1,7 +1,7 @@
 """The five kinds of items that `UI.items` shows in recycled cells, made and checked in one way for the tests of the UI library."""
 
 VIEW_IMPORTS = """Core.Collections.Handle Core.Reactive.Outline Core.Reactive.Selection Core.Reactive.State Core.Reactive.StateList Core.Reactive.StateRing
-    Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Items.Item UI.Items.ItemLayout UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree
+    Geometry.Rect UI.Backends.DrawnUIBackend UI.ControlCatalog UI.Items.Item UI.Items.ItemLayout UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree
     UI.View.UI UI.View.View"""
 
 VIEWS = """
