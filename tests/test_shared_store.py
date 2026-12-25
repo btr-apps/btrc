@@ -95,7 +95,7 @@ class SharedStore(unittest.TestCase):
         """Makes the package one that prints a number. It uses nothing of Core, so a build has a few jobs."""
         package = package or self.package
         (package / "btrc.toml").write_text(manifest("Hello"))
-        (package / "Program.btrc").write_text(f"void main() {{\n\tConsole.print({number});\n}}\n")
+        (package / "Program.btrc").write_text(f"void main() {{\n\tConsole.print(i64({number}));\n}}\n")
 
     def made_by(self, checkout: Path) -> list[str]:
         """The kinds of jobs that the build of a checkout runs."""
