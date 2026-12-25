@@ -48,6 +48,8 @@ bindings.btrd). And live reload puts new code beside old code that still runs, s
 again after an edit that these rules rest on.
 """
 
+from collections.abc import Iterator
+
 from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
@@ -67,11 +69,18 @@ def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None
         (v for p, v in pairs if p.takes == "Arguments"), given[method:])
 
 
-def used_on(object: Local, code) -> list[tuple[Core, dict]]:
-    """The methods that some code calls on an object or makes function values of, each with the node that does."""
-    return [(node, function) for node in every(code) if (function := releases.called(node)).get("object") and next(
-        (value if isinstance(value, Local) else variable(value) for value in node.values
-         if isinstance(value, Core | Local)), None) is object]
+def used_by_maker(checker, code: Core, groups: list) -> Iterator[tuple[Core, dict]]:
+    """The methods that classes can replace and that a constructor calls on the object that it makes, or that a closure
+    for another thread can, each with the node that does. What another closure calls is left out: the object keeps it for
+    later, as it does with what a button or a command calls. Nothing else than a constructor has any."""
+    nodes = every(code) if checker.table.own.get("constructor") else []
+    later = {each for node in nodes if node.feature.callable in ("statements", "bound") and node.type
+             and not groups[0].sent(node) for each in every(node)}
+    for node in nodes:
+        function, on = releases.called(node), next((each for each in node.values if isinstance(each, Core | Local)), None)
+        if function.get("virtual") and function["access"] != "private" and node not in later and (
+                on is checker.object or isinstance(on, Core) and variable(on) is checker.object):
+            yield node, function
 
 
 def owner(types: Types, fn: dict) -> UserType | None:

@@ -464,7 +464,6 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     when = [[[list(each) for each in all], *row] for what, *row in supposed(checker, declaration, asked, inners)
             for all in product(*map(conditions, what))]
     under = {(release(to), release(each)) for to, each in moved}
-    used = [callee(*each) for each in changes.used_on(checker.object, declaration)] if own.get("constructor") else []
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
         nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])
@@ -477,7 +476,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("vouches", sharing.vouches(checker.language, own)),
-        ("makes", sorted({each for each in used if each[1].endswith("#")})),
+        ("makes", sorted({callee(*each) for each in changes.used_by_maker(checker, declaration, outer)})),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
         ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}
