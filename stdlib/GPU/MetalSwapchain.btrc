@@ -2,7 +2,7 @@
 
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
 import Library.GPU.MetalFoundation;
@@ -10,12 +10,12 @@ import Library.GPU.MetalLayer;
 import Library.GPU.MetalQueue;
 import Library.GPU.MetalResources;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
 import Library.GPU.RawMetalCA;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 
 const i32 MTL_MAX_SWAPCHAIN_DIM = 16384;
 const i64 MTL_SWAPCHAIN_ROW_ALIGN = 256;
@@ -25,28 +25,28 @@ class MetalSwapchainState {
 	MetalObjects objects;
 	MetalQueueTracker queueTracker;
 	// Null once the swapchain is closed.
-	MtlObject? caLayer;
+	MTLObject? caLayer;
 	bool adoptedExternalLayer;
 	SwapchainDesc desc;
 	FrameRing ring;
 	// By frame: the drawable, until it's on its way to the display.
-	Vector<MtlObject?> drawables;
+	Vector<MTLObject?> drawables;
 
 	/// It needs an autorelease pool and an open `CATransaction`.
-	MetalSwapchainState(MetalObjects objects, GpuResourceTable resources, MtlObject device, MetalQueueTracker queueTracker, SwapchainDesc desc, u64 nativeSurfaceHandle) {
-		if (desc.format != GpuFormat.BGRA8Unorm && desc.format != GpuFormat.BGRA8UnormSrgb && desc.format != GpuFormat.RGBA16Float && desc.format != GpuFormat.RGB10A2Unorm) {
-			throw InvalidArgumentError("MetalSwapchain requires BGRA8Unorm, BGRA8UnormSrgb, RGBA16Float, or RGB10A2Unorm format");
+	MetalSwapchainState(MetalObjects objects, GPUResourceTable resources, MTLObject device, MetalQueueTracker queueTracker, SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		if (desc.format != GPUFormat.BGRA8Unorm && desc.format != GPUFormat.BGRA8UnormSRGB && desc.format != GPUFormat.RGBA16Float && desc.format != GPUFormat.RGB10A2Unorm) {
+			throw InvalidArgumentError("MetalSwapchain requires BGRA8Unorm, BGRA8UnormSRGB, RGBA16Float, or RGB10A2Unorm format");
 		}
 		if (desc.width > MTL_MAX_SWAPCHAIN_DIM || desc.height > MTL_MAX_SWAPCHAIN_DIM) {
 			throw InvalidArgumentError("MetalSwapchain dimensions exceed maximum Metal texture dimension");
 		}
-		MtlObject? layer = nativeSurfaceHandle != 0 ? objectAt(nativeSurfaceHandle) : CAMetalLayer_new();
+		MTLObject? layer = nativeSurfaceHandle != 0 ? objectAt(nativeSurfaceHandle) : CAMetalLayer_new();
 		if (layer == null) {
 			throw StateError("MetalSwapchain failed to create or adopt CAMetalLayer");
 		}
 		configureMetalLayer(layer, device, u64(metalPixelFormat(desc.format)), desc.framebufferOnly, u64(desc.bufferCount), desc.presentMode, desc.colorSpace, desc.opaque, f64(desc.width), f64(desc.height));
 		FrameRing ring = FrameRing(resources, desc, displayRateHz(layer), queueTracker.finishTimes);
-		Vector<MtlObject?> drawables = Vector<MtlObject?>(i64(desc.bufferCount));
+		Vector<MTLObject?> drawables = Vector<MTLObject?>(i64(desc.bufferCount));
 		drawables.resize(i64(desc.bufferCount), null);
 		self.objects = objects;
 		self.queueTracker = queueTracker;
@@ -63,8 +63,8 @@ class MetalSwapchainState {
 
 	/// The frames' textures at a size. Each gets its Metal texture from the drawable that it's acquired with.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GpuTextureDimension.D2);
+		GPUTextureDesc texture = GPUTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, MTL_SWAPCHAIN_ROW_ALIGN, GPUTextureDimension.D2);
 		for frame in self.ring.frames {
 			self.objects.textures[frame.textureId] = MetalTextureEntry(null, texture, mips);
 		}
@@ -72,8 +72,8 @@ class MetalSwapchainState {
 
 	@inline @realtime bool isClosed { get => self.ring.closed; }
 
-	private MtlObject requireLayer() {
-		MtlObject? layer = self.caLayer;
+	private MTLObject requireLayer() {
+		MTLObject? layer = self.caLayer;
 		if (layer == null) {
 			throw StateError("the swapchain is closed");
 		}
@@ -85,7 +85,7 @@ class MetalSwapchainState {
 	}
 
 	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
-		MtlObject layer = self.requireLayer();
+		MTLObject layer = self.requireLayer();
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("acquireNextDrawable timestamp must be non-negative");
 		}
@@ -95,8 +95,8 @@ class MetalSwapchainState {
 		}
 		PoolRef? pool = pushPool();
 		try {
-			MtlObject? drawable = CAMetalLayer_nextDrawable(layer);
-			MtlObject? texture = drawable == null ? null : CAMetalDrawable_texture(drawable);
+			MTLObject? drawable = CAMetalLayer_nextDrawable(layer);
+			MTLObject? texture = drawable == null ? null : CAMetalDrawable_texture(drawable);
 			if (drawable == null || texture == null) {
 				self.ring.stream.recordDroppedFrame();
 				return null;
@@ -118,9 +118,9 @@ class MetalSwapchainState {
 	}
 
 	/// The drawable of `frame`, for the command buffer that shows it. `present` then only notes the frame's time.
-	MtlObject? takeDrawable(SwapchainFrame frame) {
+	MTLObject? takeDrawable(SwapchainFrame frame) {
 		self.requireAcquired(frame);
-		MtlObject? drawable = self.drawables[i64(frame.slotIndex)];
+		MTLObject? drawable = self.drawables[i64(frame.slotIndex)];
 		self.forget(frame);
 		return drawable;
 	}
@@ -171,7 +171,7 @@ class MetalSwapchainState {
 
 	/// The next drawables have the new size. Frames that are still on their way keep theirs.
 	void resize(i32 width, i32 height) {
-		MtlObject layer = self.requireLayer();
+		MTLObject layer = self.requireLayer();
 		if (!self.ring.requireResize(width, height, MTL_MAX_SWAPCHAIN_DIM)) {
 			return;
 		}
@@ -214,7 +214,7 @@ class MetalSwapchainState {
 }
 
 /// A swapchain on a `CAMetalLayer`.
-public class MetalSwapchain implements IGpuSwapchain {
+public class MetalSwapchain implements IGPUSwapchain {
 	MetalSwapchainState state;
 
 	MetalSwapchain(MetalSwapchainState state) {
@@ -223,12 +223,12 @@ public class MetalSwapchain implements IGpuSwapchain {
 
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
-	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
+	@inline @realtime public GPUFormat format { get => self.state.ring.format; }
 	@inline @realtime public f64? refreshRateHz { get => self.state.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
-	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
-	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }
-	@inline @realtime public bool vsync { get => self.state.ring.presentMode != GpuPresentMode.Immediate; }
+	@inline @realtime public GPUPresentMode presentMode { get => self.state.ring.presentMode; }
+	@inline @realtime public GPUColorSpace colorSpace { get => self.state.ring.colorSpace; }
+	@inline @realtime public bool vsync { get => self.state.ring.presentMode != GPUPresentMode.Immediate; }
 	@inline @realtime public bool framebufferOnly { get => self.state.desc.framebufferOnly; }
 	@inline @realtime public bool opaque { get => self.state.desc.opaque; }
 	@inline @realtime public bool isAdoptedSurface { get => self.state.adoptedExternalLayer; }

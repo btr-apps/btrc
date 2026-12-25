@@ -1,6 +1,6 @@
 //! Linux and Android kernel helpers (`eventfd`, `epoll_create1`, `getrandom`).
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawLinux;
 

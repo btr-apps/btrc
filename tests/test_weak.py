@@ -348,14 +348,14 @@ class Node {
     public Node() {}
 }
 
-@ui void linkUi(Node child, Node parent) {
+@ui void linkUI(Node child, Node parent) {
     child.parent = parent;
     @weak Node? tmp = parent;
     var p = tmp;
     if (p != null) { return; }
 }
 """
-        self.prints(["ok"], "var a = Node();", "var b = Node();", "linkUi(a, b);", 'Console.print("ok");', before=before)
+        self.prints(["ok"], "var a = Node();", "var b = Node();", "linkUI(a, b);", 'Console.print("ok");', before=before)
         # Assigning a @weak field allocates a lazy control block -> forbidden in @realtime and @alloc(none).
         self.reports_code(
             "E0136",

@@ -24,7 +24,7 @@ from test_stdlib_media_ml import _SharedStoreTestCase
 SYSTEM_PROFILES = Path("/System/Library/ColorSync/Profiles")
 DEPS = ["Library.Core", "Library.Image", "Library.System"]
 IMPORTS = """
-import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JpegCodec, PixelFormat, PngCodec, QoiCodec};
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;
 
 string space(Image image) {
@@ -299,13 +299,13 @@ void main() {
     def test_png_profiles_are_honored(self):
         for name, profile in self.FILES.items():
             self.path(f"{name}.png", png(1, 2, [bytes(COLOR)], png_profile(profile)))
-        body = self.BODY.replace("CODEC", "PngCodec").replace("DIR", self._tmp.name).replace("EXT", "png")
+        body = self.BODY.replace("CODEC", "PNGCodec").replace("DIR", self._tmp.name).replace("EXT", "png")
         self.assertEqual(self.run_media(body), self.expected())
 
     def test_jpeg_profiles_are_honored(self):
         for name, profile in self.FILES.items():
             self.path(f"{name}.jpg", solid_jpeg(COLOR, adobe(0), jpeg_profile(profile)))
-        body = self.BODY.replace("CODEC", "JpegCodec").replace("DIR", self._tmp.name).replace("EXT", "jpg")
+        body = self.BODY.replace("CODEC", "JPEGCodec").replace("DIR", self._tmp.name).replace("EXT", "jpg")
         self.assertEqual(self.run_media(body), self.expected())
 
     def test_png_color_chunks_are_honored(self):
@@ -321,7 +321,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	for name in ["wide", "pq", "p3", "tagged"] {
-		Image image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
+		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
 		Console.print(f"{name}: {space(image)}, {name == "pq" ? "" : pixel(image.toColorSpace(ColorSpace.SRGB))}");
 	}
 }
@@ -336,7 +336,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	for name in ["Display P3", "sRGB Profile", "AdobeRGB1998", "ITU-2020", "Generic RGB Profile", "Generic Gray Gamma 2.2 Profile", "Generic CMYK Profile"] {
-		ColorProfile profile = ColorProfile.fromIcc(File.readBytes(f"DIR/{name}.icc"));
+		ColorProfile profile = ColorProfile.fromICC(File.readBytes(f"DIR/{name}.icc"));
 		ColorSpace? space = profile.colorSpace;
 		string? problem = profile.problem;
 		Console.print(f"{profile.name}: {space == null ? "none" : space.name}, {problem == null ? "readable" : problem}");
@@ -359,9 +359,9 @@ void main() {
 	for s in spaces {
 		Image image = Image.allocate(8, 8, PixelFormat.RGB8, s);
 		for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(128, 128, 128)); } }
-		Image p = PngCodec.decode(PngCodec.encode(image));
-		Image j = JpegCodec.decode(JpegCodec.encode(image, 100));
-		Image q = QoiCodec.decode(QoiCodec.encode(image));
+		Image p = PNGCodec.decode(PNGCodec.encode(image));
+		Image j = JPEGCodec.decode(JPEGCodec.encode(image, 100));
+		Image q = QOICodec.decode(QOICodec.encode(image));
 		Console.print(f"{s.name}: {space(p)} {pixel(p)}, {space(j)} {pixel(j)}, {space(q)} {pixel(q)}");
 	}
 }
@@ -386,8 +386,8 @@ void main() {
 void main() {
 	Image image = Image.allocate(8, 8, PixelFormat.RGB8, ColorSpace.DisplayP3);
 	for (i64 y = 0; y < 8; y += 1) { for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(204, 100, 50)); } }
-	File.writeBytes("DIR/p3.png", PngCodec.encode(image));
-	File.writeBytes("DIR/p3.jpg", JpegCodec.encode(image, 100));
+	File.writeBytes("DIR/p3.png", PNGCodec.encode(image));
+	File.writeBytes("DIR/p3.jpg", JPEGCodec.encode(image, 100));
 }
 """.replace("DIR", self._tmp.name))
         for name in ("p3.png", "p3.jpg"):
@@ -396,7 +396,7 @@ void main() {
             self.assertIn("profile: Display P3", info.stdout)
             subprocess.run(["sips", "-s", "format", "png", "--matchTo", str(SYSTEM_PROFILES / "sRGB Profile.icc"),
                             self.path(name), "--out", out], capture_output=True, check=True)
-            lines = self.run_media("void main() { Console.print(pixel(PngCodec.decode(File.readBytes(\"OUT\")))); }"
+            lines = self.run_media("void main() { Console.print(pixel(PNGCodec.decode(File.readBytes(\"OUT\")))); }"
                                    .replace("OUT", out))
             read = [int(v) for v in lines[0].split()[:3]]
             for got, want in zip(read, as_srgb(COLOR, P3, srgb_decode)):
@@ -408,12 +408,12 @@ void main() {
         self.path("apple.icc", profile)
         lines = self.run_media("""
 void main() {
-	Image image = PngCodec.decode(File.readBytes("DIR/apple.png"));
+	Image image = PNGCodec.decode(File.readBytes("DIR/apple.png"));
 	Image edited = image.toRGBA32F().resized(8, 8).flipHorizontal().toRGBA8();
-	var (_, metadata) = JpegCodec.decodeWithMetadata(JpegCodec.encode(edited, 100));
+	var (_, metadata) = JPEGCodec.decodeWithMetadata(JPEGCodec.encode(edited, 100));
 	MemoryRange<u8>? written = metadata.iccProfile;
 	Console.print(written != null && written == File.readBytes("DIR/apple.icc"));
-	ColorProfile? again = PngCodec.decode(PngCodec.encode(edited)).profile;
+	ColorProfile? again = PNGCodec.decode(PNGCodec.encode(edited)).profile;
 	Console.print(again == null ? "no profile" : again.name);
 	Console.print(pixel(edited.toColorSpace(ColorSpace.SRGB)));
 }
@@ -430,7 +430,7 @@ class JpegComponents(_ImageTestCase):
         self.path("jfif.jpg", solid_jpeg((76, 85, 255), JFIF, adobe(0)))
         lines = self.run_media("""
 void main() {
-	for name in ["adobe", "names", "ycc", "jfif"] { Console.print(pixel(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
+	for name in ["adobe", "names", "ycc", "jfif"] { Console.print(pixel(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["254 10 20 255", "254 10 20 255", "254 0 0 255", "254 0 0 255"])
@@ -443,7 +443,7 @@ void main() {
             self.path(f"{name}.jpg", solid_jpeg((128, 128, 128), segment(0xE1, b"Exif\0\0" + tiff)))
         lines = self.run_media("""
 void main() {
-	for name in ["r03", "r98"] { Console.print(space(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
+	for name in ["r03", "r98"] { Console.print(space(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg")))); }
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["Adobe RGB (1998)", "sRGB"])
@@ -457,7 +457,7 @@ class PngTransparency(_ImageTestCase):
         lines = self.run_media("""
 void main() {
 	for name in ["gray", "rgb", "palette"] {
-		Image image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
+		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
 		Console.print(f"{pixel(image)}, {pixel(image, 1)}");
 	}
 }
@@ -508,8 +508,8 @@ void main() {
         self.path("limit.png", png(4, 6, [bytes(16)] * 4))
         lines = self.run_media("""
 void main() {
-	Console.print(PngCodec.decode(File.readBytes("PATH"), 64).bytes.length);
-	try { PngCodec.decode(File.readBytes("PATH"), 63); } catch (FormatError e) { Console.print("refused"); }
+	Console.print(PNGCodec.decode(File.readBytes("PATH"), 64).bytes.length);
+	try { PNGCodec.decode(File.readBytes("PATH"), 63); } catch (FormatError e) { Console.print("refused"); }
 }
 """.replace("PATH", self.path("limit.png")))
         self.assertEqual(lines, ["64", "refused"])
@@ -532,8 +532,8 @@ void show(ImageInfo info) {
 }
 
 void main() {
-	show(JpegCodec.readInfo(File.readBytes("DIR/start.jpg")));
-	show(PngCodec.readInfo(File.readBytes("DIR/start.png")));
+	show(JPEGCodec.readInfo(File.readBytes("DIR/start.jpg")));
+	show(PNGCodec.readInfo(File.readBytes("DIR/start.png")));
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["40 x 24, Display P3, orientation 6, RGBA8", "40 x 24, Display P3, orientation 6, RGB8"])
@@ -617,7 +617,7 @@ class PngKinds(_ImageTestCase):
         lines = self.run_media("""
 void main() {
 	for name in "NAMES".split(" ") {
-		Image image = PngCodec.decode(File.readBytes(f"DIR/{name}.png"));
+		Image image = PNGCodec.decode(File.readBytes(f"DIR/{name}.png"));
 		File.writeBytes(f"DIR/{name}.raw", image.bytes);
 		Console.print(image.format.name);
 	}
@@ -632,21 +632,21 @@ void main() {
 void main() {
 	Image image = Image.allocate(5, 3, PixelFormat.RGBA16, ColorSpace.LinearDisplayP3);
 	for (i64 i = 0; i < image.bytes.length; i += 1) { image.bytes[i] = u8((i * 37 + i / 7) & 255); }
-	MemoryRange<u8> file = PngCodec.encode(image);
+	MemoryRange<u8> file = PNGCodec.encode(image);
 	File.writeBytes("DIR/16.png", file);
 	File.writeBytes("DIR/16.raw", image.bytes);
-	Image again = PngCodec.decode(file);
+	Image again = PNGCodec.decode(file);
 	Console.print(f"{space(again)}, {again.bytes == image.bytes}");
 	Image light = Image.allocate(1, 1, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
 	light.setPixelAt(0, 0, f32x4(0.001, 0.5, 1.0, 1.0));
-	f32x4 p = PngCodec.decode(PngCodec.encode(light.toRGBA16())).pixelAt(0, 0);
+	f32x4 p = PNGCodec.decode(PNGCodec.encode(light.toRGBA16())).pixelAt(0, 0);
 	Console.print(f"{i64(Math.round(f64(p.r) * 65535.0))} {i64(Math.round(f64(p.g) * 65535.0))}");
-	try { PngCodec.encode(light); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+	try { PNGCodec.encode(light); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, [
             "Linear Display P3, true", "66 32768",
-            "PngCodec.encode writes RGBA8, RGB8, Gray8 and RGBA16, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
+            "PNGCodec.encode writes RGBA8, RGB8, Gray8 and RGBA16, not RGBA32F: convert the image with toRGBA8 or toRGBA16"])
         file = Path(self.path("16.png")).read_bytes()
         self.assertEqual(struct.unpack(">IIBB", file[16:26]), (5, 3, 16, 6))
         at = file.index(b"IDAT")
@@ -666,7 +666,7 @@ class RowsAtATime(_ImageTestCase):
     def test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image(self):
         lines = self.run_media("""
 import Library.Core.Bytes.ByteWriter;
-import Library.Image.JpegWriter;
+import Library.Image.JPEGWriter;
 
 string attempt(Function<void()> body) {
 	try { body(); } catch (InvalidArgumentError e) { return e.message(); }
@@ -683,7 +683,7 @@ void main() {
 		for half in [false, true] {
 			ByteWriter file = ByteWriter();
 			i64 largest = 0;
-			JpegWriter writer = JpegWriter(300, 211, 90, half);
+			JPEGWriter writer = JPEGWriter(300, 211, 90, half);
 			i64 y = 0;
 			i64 count = 1;
 			while (y < 211) {
@@ -695,11 +695,11 @@ void main() {
 				count += 13;
 			}
 			file.writeBytes(writer.finish());
-			MemoryRange<u8> whole = JpegCodec.encode(image, 90, half);
+			MemoryRange<u8> whole = JPEGCodec.encode(image, 90, half);
 			Console.print(f"{format.name} {file.toMemoryRange() == whole}, parts under half: {largest < whole.length / 2}");
 		}
 	}
-	JpegWriter writer = JpegWriter(4, 4);
+	JPEGWriter writer = JPEGWriter(4, 4);
 	writer.write(Image.allocate(4, 1));
 	Console.print(attempt(() => { writer.write(Image.allocate(4, 4)); }));
 	Console.print(attempt(() => { writer.write(Image.allocate(4, 1, PixelFormat.RGBA8, ColorSpace.DisplayP3)); }));
@@ -837,11 +837,11 @@ class TiffFiles(_ImageTestCase):
         for name, (file, _, _) in cases.items():
             self.path(f"{name}.tif", file)
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 void main() {
 	for name in "NAMES".split(" ") {
-		Image image = TiffCodec.decode(File.readBytes(f"DIR/{name}.tif"));
+		Image image = TIFFCodec.decode(File.readBytes(f"DIR/{name}.tif"));
 		File.writeBytes(f"DIR/{name}.raw", image.bytes);
 		Console.print(image.format.name);
 	}
@@ -861,14 +861,14 @@ void main() {
         self.path("cmyk.tif", tiff(2, 2, [(1, 2, 3, 4)] * 4, 8, 5))
         self.path("short.tif", whole[:4] + struct.pack("<I", len(whole) + 9) + whole[8:])
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 void main() {
 	for name in ["p3", "plain", "cmyk", "short"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.tif");
 		try {
-			Image image = TiffCodec.decode(file);
-			ColorSpace? told = TiffCodec.readInfo(file).colorSpace;
+			Image image = TIFFCodec.decode(file);
+			ColorSpace? told = TIFFCodec.readInfo(file).colorSpace;
 			Console.print(f"{name}: {space(image)}, {(told == null ? "none" : told.name) == space(image)}, {pixel(image)}");
 			image.toColorSpace(ColorSpace.SRGB);
 		} catch (FormatError e) { Console.print(e.message()); } catch (InvalidArgumentError e) { Console.print(e.message()); }
@@ -884,7 +884,7 @@ void main() {
     def test_tiffs_are_written_whole_from_rows(self):
         formats = ("RGBA8", "RGB8", "Gray8", "RGBA16", "RGBA16F", "RGBA32F", "R32F")
         lines = self.run_media("""
-import Library.Image.{ColorSpace, PixelFormat, TiffCodec, TiffTables, TiffWriter};
+import Library.Image.{ColorSpace, PixelFormat, TIFFCodec, TIFFCompression, TIFFWriter};
 
 void main() {
 	for format in [FORMATS] {
@@ -893,12 +893,12 @@ void main() {
 			image.setPixelAt(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, f32(x) / 299.0));
 		} }
 		string line = format.name;
-		for compression in [TiffCompression.None, TiffCompression.Deflate] {
-			MemoryRange<u8> whole = TiffCodec.encode(image, compression);
-			Image again = TiffCodec.decode(whole);
-			string name = compression == TiffCompression.None ? "plain" : "deflate";
+		for compression in [TIFFCompression.None, TIFFCompression.Deflate] {
+			MemoryRange<u8> whole = TIFFCodec.encode(image, compression);
+			Image again = TIFFCodec.decode(whole);
+			string name = compression == TIFFCompression.None ? "plain" : "deflate";
 			File.writeBytes(f"DIR/{format.name}-{name}.tif", whole);
-			TiffWriter writer = TiffWriter(300, 211, compression);
+			TIFFWriter writer = TIFFWriter(300, 211, compression);
 			File file = File.create("DIR/rows.tif");
 			try {
 				for (i64 y = 0; y < 211; y += 50) { file.writeAll(writer.write(image.crop(0, y, 300, Math.min(50, 211 - y)))); }
@@ -908,7 +908,7 @@ void main() {
 			} finally { file.close(); }
 			line += f" {again.bytes == image.bytes && again.format == format && again.colorSpace == (format.channels == 1 ? ColorSpace.SRGB : ColorSpace.DisplayP3)} {File.readBytes("DIR/rows.tif") == whole}";
 		}
-		File.writeBytes(f"DIR/{format.name}.png", PngCodec.encode(format == PixelFormat.RGBA8 || format == PixelFormat.RGB8 || format == PixelFormat.Gray8 ? image : image.toRGBA16()));
+		File.writeBytes(f"DIR/{format.name}.png", PNGCodec.encode(format == PixelFormat.RGBA8 || format == PixelFormat.RGB8 || format == PixelFormat.Gray8 ? image : image.toRGBA16()));
 		Console.print(line);
 	}
 }
@@ -924,11 +924,11 @@ void main() {
             subprocess.run(["sips", "-s", "format", *options, self.path(source), "--out", self.path(target)], capture_output=True, check=True)
         pairs = [(target, f"{f}.png") for _, target, f, _ in jobs]
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 Image read(string name) {
 	MemoryRange<u8> file = File.readBytes(f"DIR/{name}");
-	return name.endsWith(".png") ? PngCodec.decode(file) : TiffCodec.decode(file);
+	return name.endsWith(".png") ? PNGCodec.decode(file) : TIFFCodec.decode(file);
 }
 
 void main() {

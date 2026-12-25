@@ -19,7 +19,7 @@ ProcessUsage? platformProcessUsage() {
 		if (now == 0) {
 			throw PlatformError("ProcessMetrics.sample", kind = ErrorKind.Other, detail = "it has no memory use in it");
 		}
-		return ProcessUsage(now * BYTES_PER_KIB, numberAfter(text, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
+		return ProcessUsage(now * BYTES_PER_KIB, numberAfter(text, "VmHWM:") * BYTES_PER_KIB, posixCPUNanos());
 	} catch (PlatformError e) {
 		throw e.at("/proc/self/status");
 	}

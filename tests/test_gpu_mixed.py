@@ -14,7 +14,7 @@ TARGETS = ("metal", "wgsl", "spirv", "ptx", "dxil")
 
 HOST = """
 import Library.Core.Collections.Handle;
-import Library.Core.Gpu.GpuArguments;
+import Library.Core.GPU.GPUArguments;
 import Mixed.Shared;
 
 public class Stored { public Stored() {} }
@@ -27,11 +27,11 @@ class Host {
 	i32 count() { return i32(self.all.length); }
 }
 
-@gpu(compute) public void fill(ReadWriteBuffer<f32> output) { output[Gpu.globalId().x] = twice(3.0); }
+@gpu(compute) public void fill(ReadWriteBuffer<f32> output) { output[GPU.globalId().x] = twice(3.0); }
 
 void main() {
-	ReadWriteBuffer<f32> output = GpuArguments.buffer(Handle<Stored>());
-	Console.print(f"{Host("host").shown()} {GpuArguments.isCompute(Gpu.call(fill, output))} {twice(2.0)}");
+	ReadWriteBuffer<f32> output = GPUArguments.buffer(Handle<Stored>());
+	Console.print(f"{Host("host").shown()} {GPUArguments.isCompute(GPU.call(fill, output))} {twice(2.0)}");
 }
 """
 

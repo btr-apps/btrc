@@ -1,6 +1,6 @@
 //! Builtins: what the functions do that every script can call.
 
-import Library.Scripting.{Error, Heap, Limits, Natives, Operations, Permissions, Slot, Usage, Value};
+import Library.Scripting.{Canceller, Error, Heap, Natives, Operations, Permissions, Slot, Usage, Value};
 
 /// How many bytes `find` compares between two counts of its work.
 const i64 BUILTIN_FIND_BYTES = 4096;

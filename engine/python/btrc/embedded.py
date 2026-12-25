@@ -15,7 +15,6 @@ there, and the rules here fill it in when a module's file is put together:
 Only what the entry can reach is compiled. Elsewhere the bytes are `empty`, or one zero.
 """
 
-import copy
 import re
 
 from . import jobs, tools
@@ -36,14 +35,6 @@ def files_of(job: dict) -> list[bytes] | tools.Refused:
 
 class Embedded:
     on: tuple = ()  # what comes before the name of a query that depends on the target
-
-    def on_target(self, target: str, query: str, *rest):
-        if target not in self.others:
-            other = copy.copy(self)
-            other.on, other.base, other.emit_lines = ("on", target), {**self.base, "target": target}, False
-            other.language, other.target = jobs.language(other.base), jobs.target_of(other.base)
-            self.others[target] = other.rules()
-        return (yield from self.others[target][query](*rest))
 
     def encoded(self, text: str):
         """The files of a text for this target, by what comes after the module's name. tools/shader-writer makes them if

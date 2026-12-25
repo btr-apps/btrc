@@ -1,6 +1,7 @@
 //! HKDF: RFC 5869 HMAC-based Extract-and-Expand Key Derivation Function.
 
 import Library.Crypto.Errors;
+import Library.Crypto.Digest;
 import Library.Crypto.HMAC;
 
 const i64 HKDF_MAX_BLOCKS = 255;

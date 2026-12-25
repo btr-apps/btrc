@@ -64,19 +64,19 @@ import Library.Core.Reactive.Background;
 import Library.Core.Time.Clock;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, Window};
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 
 void main() {
-	LodRefinery<i64> lod = LodRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
+	LODRefinery<i64> lod = LODRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
 	try {
-		for (i64 i = 0; i < 4; i += 1) { i64 item = i; lod.requestRefine(item, LodStage.Full, item, () => item * 10); }
+		for (i64 i = 0; i < 4; i += 1) { i64 item = i; lod.requestRefine(item, LODStage.Full, item, () => item * 10); }
 		i64 applied = 0;
 		while (applied < 4) { applied += lod.drainCompleted(1); Clock.sleepMillis(1); }
 		var (stage, payload) = lod.bestAvailable(3);
 		Console.print(f"{applied} {lod.committedCount} {payload || -1}");
 	} finally { lod.close(); }
 	Background<string> note = Background("empty");
-	UiSession session = UiSession.headless(320, 200, 120.0);
+	UISession session = UISession.headless(320, 200, 120.0);
 	try {
 		UI.window("Note", 320, 200).body(UI.column([UI.label(note.value), UI.label("busy").visible(note.isRunning)])).mount(session.host);
 		session.sync();

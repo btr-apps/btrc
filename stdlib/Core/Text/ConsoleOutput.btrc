@@ -19,7 +19,7 @@ public class ConsoleOutput {
 	}
 
 	/// From now on a thread writes what the program prints, so that the calling thread never waits for a terminal or a pipe.
-	/// `UiSession` calls it for the thread of the window. It does nothing on a system without threads.
+	/// `UISession` calls it for the thread of the window. It does nothing on a system without threads.
 	public static void useThread() {
 		if (!ConsoleOutput.hasThread) {
 			ConsoleOutput.hasThread = LineWriter.start();

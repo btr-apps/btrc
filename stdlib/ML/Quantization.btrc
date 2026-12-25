@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
-import Library.ML.{DTypeTables, Tensor};
+import Library.ML.{DType, Tensor};
 
 /// Largest finite IEEE-754 binary16 value (`65504.0`).
 const f32 F16_MAX_FINITE = 65504.0;

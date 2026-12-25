@@ -7,11 +7,11 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleMap;
-import Library.Core.Gpu.CpuShader;
+import Library.Core.GPU.CPUShader;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareRasterSampler;
@@ -24,7 +24,7 @@ const i64 SW_SHARED_TILE_U32S = 1024;
 
 /// What a sampler slot does when nothing is bound to it.
 SamplerDesc plainSampler() {
-	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
+	return SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
 }
 
 /// `n`, or the largest `i32` if it's larger.
@@ -69,10 +69,10 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-class SoftwareResourceTable implements ICpuTextures {
-	HandleMap<GpuBuffer, MemoryRange<u8>> buffers = HandleMap<GpuBuffer, MemoryRange<u8>>();
-	HandleMap<GpuTexture, SoftwareTextureData> textures = HandleMap<GpuTexture, SoftwareTextureData>();
-	HandleMap<GpuSampler, SamplerDesc> samplers = HandleMap<GpuSampler, SamplerDesc>();
+class SoftwareResourceTable implements ICPUTextures {
+	HandleMap<GPUBuffer, MemoryRange<u8>> buffers = HandleMap<GPUBuffer, MemoryRange<u8>>();
+	HandleMap<GPUTexture, SoftwareTextureData> textures = HandleMap<GPUTexture, SoftwareTextureData>();
+	HandleMap<GPUSampler, SamplerDesc> samplers = HandleMap<GPUSampler, SamplerDesc>();
 	// By stage and slot, as `rowPlace` counts them: what is bound. For a buffer it's the bytes from the offset on, and push
 	// constants take its place.
 	Vector<MemoryRange<u8>?> boundBytes = [];
@@ -102,7 +102,7 @@ class SoftwareResourceTable implements ICpuTextures {
 	}
 
 	/// The bytes of a buffer from `offset` on, or null if there is no such buffer.
-	MemoryRange<u8>? bytesFrom(Handle<GpuBuffer> bufferId, i64 offset) {
+	MemoryRange<u8>? bytesFrom(Handle<GPUBuffer> bufferId, i64 offset) {
 		MemoryRange<u8>? bytes = self.buffers[bufferId];
 		return bytes == null ? null : bytes.sliceFrom(offset);
 	}
@@ -116,7 +116,7 @@ class SoftwareResourceTable implements ICpuTextures {
 		}
 	}
 
-	void bindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
+	void bindTexture(i32 slot, Handle<GPUTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
 		SoftwareTextureData? data = self.textures[textureId];
 		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
 			if (hasSoftwareRow(stages, row)) {
@@ -125,7 +125,7 @@ class SoftwareResourceTable implements ICpuTextures {
 		}
 	}
 
-	void bindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
+	void bindSampler(i32 slot, Handle<GPUSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
 		SamplerDesc desc = self.samplers[samplerId] || plainSampler();
 		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
 			if (hasSoftwareRow(stages, row)) {
@@ -255,20 +255,20 @@ class SoftwareResourceTable implements ICpuTextures {
 		return tex.read(tex.nearestTexel(x, y, mipLevel, layer));
 	}
 
-	@send public u32x4 texel(i32 slot, CpuTexel kind, u32x3 at, u32 level) {
+	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) {
 		SoftwareTextureData tex = self.requireTexture(slot);
-		if (tex.integers != (kind != CpuTexel.Float)) {
+		if (tex.integers != (kind != CPUTexel.Float)) {
 			throw SoftwareShaderError("the texture at software shader slot # has other numbers than the function reads", slot);
 		}
-		if (kind != CpuTexel.Float) {
-			return self.loadBits(slot, kind == CpuTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
+		if (kind != CPUTexel.Float) {
+			return self.loadBits(slot, kind == CPUTexel.Int, nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z));
 		}
 		f32x4 color = tex.read(tex.nearestTexel(nearestIndex(at.x), nearestIndex(at.y), nearestIndex(level), nearestIndex(at.z)));
 		return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
 	}
 
 	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) {
-		if (self.requireTexture(slot).dimension == GpuTextureDimension.D3) {
+		if (self.requireTexture(slot).dimension == GPUTextureDimension.D3) {
 			return self.sampleTexture3D(slot, sampler, at.x, at.y, at.z, level);
 		}
 		return self.sampleTexture2DLevel(slot, sampler, at.x, at.y, level, layer);
@@ -499,17 +499,17 @@ public class SoftwareComputeContext {
 struct SoftwareComputePipelineData {
 	ShaderReflection shader;
 	Function<void(SoftwareComputeContext)>? kernel;
-	CpuShader? cpu;
+	CPUShader? cpu;
 	Vector<ShaderSpecConstant> specConstants;
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
 struct SoftwareComputeRunner {
 	private const SoftwareComputeContext ctx;
-	private const CpuRun cpuRun;
+	private const CPURun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
-		self.cpuRun = CpuRun(resources);
+		self.cpuRun = CPURun(resources);
 		self.ctx = SoftwareComputeContext(resources);
 	}
 
@@ -517,7 +517,7 @@ struct SoftwareComputeRunner {
 		SoftwareComputeContext c = self.ctx;
 		c.resources.setActiveStage(SHADER_STAGE_COMPUTE);
 		c.resources.setSpecConstants(pipe.specConstants);
-		CpuShader? cpu = pipe.cpu;
+		CPUShader? cpu = pipe.cpu;
 		if (cpu != null) {
 			bindSoftwareMemory(self.cpuRun, pipe.shader.bindings, c.resources);
 			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);

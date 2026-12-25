@@ -2,7 +2,6 @@
 
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
-import Library.Crypto.Errors;
 
 /// Streaming and one-shot RFC 2104 HMAC supporting any `HashAlgorithm`.
 public class HMAC {

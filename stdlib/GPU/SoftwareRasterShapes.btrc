@@ -29,8 +29,8 @@
 //! pixel, for a target with several samples too, where the center can lie outside of the shape. Along a line, a pixel
 //! gets the values of the point nearest to its center.
 
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareRasterSampler;
 
@@ -212,7 +212,7 @@ class SoftwareShapes {
 	i32 right = 0;
 	i32 bottom = 0;
 	i32 samples = 1;
-	GpuCullMode cull = GpuCullMode.None;
+	GPUCullMode cull = GPUCullMode.None;
 	FrontFaceWinding winding = FrontFaceWinding.CounterClockwise;
 	bool biased = false;
 	bool floatDepth = false;
@@ -269,9 +269,9 @@ class SoftwareShapes {
 	/// for a float format the last bit of the triangle's greatest depth, which is 2^-24 at 0.5 and 2^-34 at 0.001.
 	/// The slope is the greater of the two changes of depth from a pixel to the next one, across and down. Lines and
 	/// points have no bias, as in Direct3D 12.
-	void setBias(GpuFormat? format, DepthBias bias) {
+	void setBias(GPUFormat? format, DepthBias bias) {
 		self.biased = bias.amount != 0.0 || bias.slopeScale != 0.0;
-		self.floatDepth = format != null && format != GpuFormat.D24PlusStencil8;
+		self.floatDepth = format != null && format != GPUFormat.D24PlusStencil8;
 		self.bias = f64(bias.amount);
 		self.biasSlope = f64(bias.slopeScale);
 		self.biasClamp = f64(bias.clamp);
@@ -437,7 +437,7 @@ class SoftwareShapes {
 			total += self.doubleArea(0, c, c + 1);
 		}
 		bool front = self.winding == FrontFaceWinding.CounterClockwise ? total < 0 : total > 0;
-		if (total == 0 || (self.cull == GpuCullMode.Front && front) || (self.cull == GpuCullMode.Back && !front)) {
+		if (total == 0 || (self.cull == GPUCullMode.Front && front) || (self.cull == GPUCullMode.Back && !front)) {
 			return;
 		}
 		for (i64 c = 1; c + 1 < count; c += 1) {

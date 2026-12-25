@@ -22,7 +22,7 @@ from manifests import here, manifest
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NistCurve, RSA, SecretStream, X25519, X509Key};
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NISTCurve, RSA, SecretStream, X25519, X509Key};
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
 Vector<i64> lengths() {
@@ -81,22 +81,22 @@ MemoryRange<u8> run(string operation) {
 		return Ed25519.sign(secret(2), message);
 	}
 	if (operation == "p256-key") {
-		return NistCurve.p256().publicKey(secret(2));
+		return NISTCurve.p256().publicKey(secret(2));
 	}
 	if (operation == "p256-ecdh") {
-		return NistCurve.p256().sharedSecret(secret(2), secret(3));
+		return NISTCurve.p256().sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p256-sign") {
-		return NistCurve.p256().signHash(secret(2), digest.slice(0, 32));
+		return NISTCurve.p256().signHash(secret(2), digest.slice(0, 32));
 	}
 	if (operation == "p384-key") {
-		return NistCurve.p384().publicKey(secret(2));
+		return NISTCurve.p384().publicKey(secret(2));
 	}
 	if (operation == "p384-ecdh") {
-		return NistCurve.p384().sharedSecret(secret(2), secret(3));
+		return NISTCurve.p384().sharedSecret(secret(2), secret(3));
 	}
 	if (operation == "p384-sign") {
-		return NistCurve.p384().signHash(secret(2), digest);
+		return NISTCurve.p384().signHash(secret(2), digest);
 	}
 	if (operation == "aes" || operation == "chacha" || operation == "stream") {
 		for length in lengths() {

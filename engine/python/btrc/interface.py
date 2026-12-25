@@ -288,7 +288,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found.get("kind") != "Function" or not found.get("body") or found.get("constructor") or found["parameters"]
             or found["generics"] or found.get("accessor") or found.get("result") != language.void_type
             or found["object"] != (feature.kind != language.top)),
-         f"'{feature.label}' is for a function or a method that takes nothing and returns nothing"),
+         f"'{feature.label}' is for a function or a member function that takes nothing and returns nothing"),
         (exported and len(found["errors"]) == before and (
             found.get("kind") != "Function" or found["access"] != "public" or not found.get("body") or found["generics"]
             or found.get("inline")),

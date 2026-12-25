@@ -47,7 +47,7 @@ f32x4 shade(f32x4 pos, f32 gain) {
 
 @gpu(compute)
 public void saxpy(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 scale) {
-	u32 idx = Gpu.globalId().x;
+	u32 idx = GPU.globalId().x;
 	f32x4 v = src[idx];
 	f32x4x4 m = f32x4x4(1.0);
 	f32x4 t = matmul(transpose(m), v);
@@ -55,20 +55,20 @@ public void saxpy(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 scale) 
 	for (u32 i = 0; i < 4; i += 1) {
 		acc = acc + f32x4(0.25);
 	}
-	Gpu.waitForWorkgroup();
+	GPU.waitForWorkgroup();
 	dst[idx] = acc;
 }
 
 @gpu(vertex)
 public f32x4 mainVert(ReadBuffer<f32x4> verts, f32x4x4 mvp) {
-	u32 vid = Gpu.vertexIndex();
+	u32 vid = GPU.vertexIndex();
 	f32x4 p = verts[vid];
 	return matmul(mvp, p);
 }
 
 @gpu(pixel)
 public f32x4 mainFrag(f32x4 tint) {
-	f32x4 fp = Gpu.pixelPosition();
+	f32x4 fp = GPU.pixelPosition();
 	if (fp.x < 0.0) {
 		discardPixel();
 	}
@@ -79,14 +79,14 @@ public f32x4 mainFrag(f32x4 tint) {
 SHADER_COMPUTE_ONLY = """
 @gpu(compute)
 public void scaleBuf(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 k) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	f32x4 v = src[i];
 	f32x4x4 m = f32x4x4(k);
 	f32x4 out = matmul(m, v);
 	if (dot(out, out) > 0.0) {
 		out = out + f32x4(1.0);
 	}
-	Gpu.waitForWorkgroup();
+	GPU.waitForWorkgroup();
 	dst[i] = out;
 }
 """
@@ -129,7 +129,7 @@ i32 reuseB(i32 x) {
 
 @gpu(compute)
 public void stress(ReadBuffer<f32x4> src, ReadBuffer<f32x4x4> mats, ReadWriteBuffer<f32x4> dst, f32 k) {
-	u32 idx = Gpu.globalId().x;
+	u32 idx = GPU.globalId().x;
 	f32x4 v = bump(src[idx], k);
 	f32x4x4 m = mats[idx];
 	f32x4x4 m2 = matmul(m, transpose(m));
@@ -153,7 +153,7 @@ public void stress(ReadBuffer<f32x4> src, ReadBuffer<f32x4x4> mats, ReadWriteBuf
 	u32 sh = (idx << 2) >> 1;
 	i32 ssh = (si << 1) >> 1;
 	v.z = f32(sh) + f32(ssh);
-	Gpu.waitForWorkgroup();
+	GPU.waitForWorkgroup();
 	dst[idx] = v;
 }
 """
@@ -161,7 +161,7 @@ public void stress(ReadBuffer<f32x4> src, ReadBuffer<f32x4x4> mats, ReadWriteBuf
 SHADER_WIDE = """
 @gpu(compute)
 public void wide(ReadBuffer<i64> a64, ReadBuffer<i16> a16, ReadBuffer<f16> ah, ReadWriteBuffer<u64> out64, i16 s16) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	i64 v = a64[i] + 100000000000;
 	i32 w = i32(a16[i]) + i32(s16);
 	f32 hf = ah[i];
@@ -173,14 +173,14 @@ public void wide(ReadBuffer<i64> a64, ReadBuffer<i16> a16, ReadBuffer<f16> ah, R
 
 SHADER_MULTI_STAGE = """
 @gpu(vertex)
-public f32x4 v1(ReadBuffer<f32x4> p) { return p[Gpu.vertexIndex()]; }
+public f32x4 v1(ReadBuffer<f32x4> p) { return p[GPU.vertexIndex()]; }
 
 @gpu(vertex)
-public f32x4 v2(ReadBuffer<f32x4> p) { return p[Gpu.instanceIndex()]; }
+public f32x4 v2(ReadBuffer<f32x4> p) { return p[GPU.instanceIndex()]; }
 
 @gpu(pixel)
 public f32x4 p1(f32x4 c) {
-	if (Gpu.pixelPosition().x < 0.0) { discardPixel(); }
+	if (GPU.pixelPosition().x < 0.0) { discardPixel(); }
 	return c;
 }
 
@@ -317,7 +317,7 @@ class GpuTargets(unittest.TestCase):
             SHADER_COMPUTE_ONLY
             + "\nconst f16 HALF_K = 1.5;\n"
             + "@gpu(compute)\npublic void wide(ReadBuffer<f16> a, ReadBuffer<bf16> b, ReadWriteBuffer<f64> out) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tbf16 ab = bf16(a[i]);\n"
             "\tf16 ba = f16(b[i]) + HALF_K;\n"
             "\tf32x4x4 m = matmul(f32x4x4(1.0), f32x4x4(2.0));\n"
@@ -421,7 +421,7 @@ class GpuTargets(unittest.TestCase):
         core = ROOT / "stdlib" / "Core"
         src = (
             "@gpu(compute)\npublic void halfIdx(ReadBuffer<i32> src, ReadWriteBuffer<i32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tdst[i] = src[i] / 2;\n"
             "}\n"
         )
@@ -527,7 +527,7 @@ class GpuTargets(unittest.TestCase):
         edge_src = (
             "@gpu(compute)\n"
             "public void edge(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 gain, f32x4 bias) {\n"
-            "\tu32 idx = Gpu.globalId().x;\n"
+            "\tu32 idx = GPU.globalId().x;\n"
             "\tvar ro = src;\n"
             "\tif (idx == 0) {\n"
             "\t\treturn;\n"
@@ -578,7 +578,7 @@ class GpuTargets(unittest.TestCase):
             "f32x4 loadAt(ReadBuffer<f32x4> b, u32 i) { return b[i]; }\n"
             "@gpu(compute)\n"
             "public void k(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f16x4x4 mh) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tdst[i] = loadAt(src, i) + f32x4(f32(mh[0].x));\n"
             "}\n"
         )
@@ -596,7 +596,7 @@ class GpuTargets(unittest.TestCase):
         metal_bf16 = (
             "@gpu(compute)\n"
             "public void k(ReadBuffer<bf16x3> a, ReadBuffer<bf16x3> b, ReadWriteBuffer<bf16> out) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tbf16x3 c = cross(a[i], b[i]);\n"
             "\tout[i] = sqrt(dot(c, c));\n"
             "}\n"
@@ -621,7 +621,7 @@ class GpuTargets(unittest.TestCase):
             "const f16x4 HV = f16x4(1.0, 2.0, 3.0, 4.0);\n"
             "@gpu(compute)\n"
             "public void k(ReadWriteBuffer<f32x4> out) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tout[i] = matmul(CM, CS) + f32x4(f32(HV.x));\n"
             "}\n"
         )
@@ -641,7 +641,7 @@ class GpuTargets(unittest.TestCase):
             "public f32 ok(f32 x) { return x + 1.0; }\n"
             "@blocking(io) public f32 rawIo(f32 x) { return x; }\n"
             "public f32 wrapIo(f32 x) { return rawIo(x); }\n"
-            "public f32 usesGpu(f32 x) { return x + f32(Gpu.globalId().x); }\n"
+            "public f32 usesGpu(f32 x) { return x + f32(GPU.globalId().x); }\n"
             "@dsp public f32 unrelatedBadDsp(f32 x) { return usesGpu(x); }\n"
         )
         # Valid shader calling `ok(1.0)` succeeds despite `unrelatedBadDsp` in the loaded prelude module.
@@ -690,15 +690,15 @@ class GpuTargets(unittest.TestCase):
         # while working natively as pointers on metal and ptx.
         buf_assign = (
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tvar cur = s1;\n\tif (i > 0) { cur = s2; }\n\tdst[i] = cur[i];\n}\n"
+            "\tu32 i = GPU.globalId().x;\n\tvar cur = s1;\n\tif (i > 0) { cur = s2; }\n\tdst[i] = cur[i];\n}\n"
         )
         buf_param_assign = (
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tif (i > 0) { s1 = s2; }\n\tdst[i] = s1[i];\n}\n"
+            "\tu32 i = GPU.globalId().x;\n\tif (i > 0) { s1 = s2; }\n\tdst[i] = s1[i];\n}\n"
         )
         buf_tern = (
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tvar cur = i > 0 ? s2 : s1;\n\tdst[i] = cur[i];\n}\n"
+            "\tu32 i = GPU.globalId().x;\n\tvar cur = i > 0 ? s2 : s1;\n\tdst[i] = cur[i];\n}\n"
         )
         for src in (buf_assign, buf_param_assign, buf_tern):
             bp, bs = self.make_pkg({"Kernels.btrc": src})
@@ -725,7 +725,7 @@ class GpuTargets(unittest.TestCase):
             "const f32x4 V2 = V + f32x4(2.0);\n"
             "const f32x4x4 M = f32x4x4(A);\n"
             "const bool SAME = M == M;\n"
-            "u32 leafId() { return Gpu.globalId().x; }\n"
+            "u32 leafId() { return GPU.globalId().x; }\n"
             "f32x4 leafStep(f32x4 x) { return SAME ? matmul(M, x) + V2 * B : V; }\n"
             "@noThrow @gpu(compute)\n"
             "public void cs(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst) {\n"
@@ -734,8 +734,8 @@ class GpuTargets(unittest.TestCase):
             "}\n"
         )
         stage_helpers = (
-            "u32 leafVid() { return Gpu.vertexIndex() + Gpu.instanceIndex(); }\n"
-            "f32x4 leafPos() { return Gpu.pixelPosition(); }\n"
+            "u32 leafVid() { return GPU.vertexIndex() + GPU.instanceIndex(); }\n"
+            "f32x4 leafPos() { return GPU.pixelPosition(); }\n"
             "@gpu(vertex)\npublic f32x4 vs() { return f32x4(f32(leafVid())); }\n"
             "@gpu(pixel)\npublic f32x4 ps() { return leafPos(); }\n"
         )
@@ -776,7 +776,7 @@ class GpuTargets(unittest.TestCase):
             "ReadBuffer<f32x4x4> passMat(ReadBuffer<f32x4x4> m) { return m; }\n"
             "ReadWriteBuffer<f16x4x4> passRwMat(ReadWriteBuffer<f16x4x4> m) { return m; }\n"
             "@gpu(compute)\npublic void k(ReadBuffer<f32> src, ReadBuffer<f32x4x4> ms, ReadWriteBuffer<f16x4x4> mrw, ReadWriteBuffer<f32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tvar cur = passBuf(src);\n\tvar cm = passMat(ms);\n\tvar rm = passRwMat(mrw);\n"
+            "\tu32 i = GPU.globalId().x;\n\tvar cur = passBuf(src);\n\tvar cm = passMat(ms);\n\tvar rm = passRwMat(mrw);\n"
             "\trm[i] = transpose(rm[i]);\n\tdst[i] = cur[i] + cm[i][0].x + f32(rm[i][0].x);\n}\n"
         )
         pb_p, pb_s = self.make_pkg({"Kernels.btrc": pass_buf})
@@ -795,7 +795,7 @@ class GpuTargets(unittest.TestCase):
                     self.assertLessEqual({4, 32, 64}, info["multiplied"])
         hoist_const = (
             "const f32 A = 1.0;\nconst f32 X = A > 0.0 ? 2.0 : 3.0;\n"
-            "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[Gpu.globalId().x] = X; }\n"
+            "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[GPU.globalId().x] = X; }\n"
         )
         hc_p, hc_s = self.make_pkg({"Kernels.btrc": hoist_const})
         r_hc_wgsl = build(hc_p, hc_s, target="wgsl")
@@ -845,7 +845,7 @@ class GpuTargets(unittest.TestCase):
             "@align(64)\npublic struct AlignedCell { public u32 tag; public f32 val; }\n"
             "@gpu(compute)\npublic void step(ReadBuffer<Particle> src, ReadWriteBuffer<Particle> state, "
             "WriteBuffer<AlignedCell> out, Inner p0, f32 dt) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tParticle p = src[i];\n\tp.scale(dt * p0.a);\n"
+            "\tu32 i = GPU.globalId().x;\n\tParticle p = src[i];\n\tp.scale(dt * p0.a);\n"
             "\tp.extra.a = p.energy();\n\tstate[i] = p;\n\tstate[i].scale(0.5);\n"
             "\tstate[i].extra = p0;\n\tstate[i].pos.y = p.pos.x;\n\tout[i] = AlignedCell(i, p.mass);\n}\n"
         )

@@ -392,8 +392,8 @@ class RecordsOfObjectiveC(Interop):
             'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
             'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
             'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
-            '"NSString.length"]\n[native.bindings.resources]\nMtlObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
-            "import App.Metal;\n\nvoid main() {\n\tMtlObject? device = MTLCreateSystemDefaultDevice();\n"
+            '"NSString.length"]\n[native.bindings.resources]\nMTLObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
+            "import App.Metal;\n\nvoid main() {\n\tMTLObject? device = MTLCreateSystemDefaultDevice();\n"
             "\tConsole.print(device != null);\n\tif (device != null) {\n"
             "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
             "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
@@ -628,9 +628,9 @@ class SharedClasses(Interop):
         for message, manifest in (
                 (f"'Database' of 'App.More': {missing} 'App.Rwa'", self.OWNER + self.more("App.Rwa")),
                 (f"'Database' of 'App.More': {missing} 'App.More'", self.OWNER + self.more("App.More")),
-                ("'Database' of 'App.More': what holds for the class stands with 'App.Raw', and here only 'module'",
+                ("'Database' of 'App.More': what holds for the resource stands with 'App.Raw', and here only 'module'",
                  self.OWNER + self.more("App.Raw", ', release = "lib_close"')),
-                ("App.Raw has no class 'Database', which App.More takes from it",
+                ("App.Raw has no resource 'Database', which App.More takes from it",
                  self.OWNER.replace("lib_open", "lib_fill") + self.more("App.Raw")),
                 ("'Database' has the C type lib_db 'struct other' in App.More, and 'struct lib_db' in App.Raw",
                  self.OWNER + self.more("App.Raw", symbols='"other_number"').replace("box.h", "other.h"))):

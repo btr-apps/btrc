@@ -81,7 +81,7 @@ void main() {
 
     def test_linux_events_read_with_the_ranges_of_the_device(self):
         lines = _run_prog("""import Library.Hardware.Gamepad;
-import Library.Hardware.GamepadEvdev;
+import Library.Hardware.EvdevGamepad;
 import Library.Hardware.GamepadTables;
 
 const u16 EV_KEY = 1;
@@ -135,7 +135,7 @@ void main() {
 
     def test_linux_events_after_a_drop_wait_for_a_resync(self):
         lines = _run_prog("""import Library.Hardware.Gamepad;
-import Library.Hardware.GamepadEvdev;
+import Library.Hardware.EvdevGamepad;
 import Library.Hardware.GamepadTables;
 
 void main() {
@@ -162,8 +162,8 @@ import Library.Hardware.Bluetooth;
 
 void main() {
 	// A complete and a shortened local name, each "Pad" with a byte that no UTF-8 text has.
-	string complete = BleAdvPacket.parseAdPayload(Hex.decode("0509506164FF")).localName;
-	string shortened = BleAdvPacket.parseAdPayload(Hex.decode("0508506164C3")).localName;
+	string complete = BLEAdvPacket.parseAdPayload(Hex.decode("0509506164FF")).localName;
+	string shortened = BLEAdvPacket.parseAdPayload(Hex.decode("0508506164C3")).localName;
 	Console.print(Hex.encode(complete.toBytes()));
 	Console.print(Hex.encode(shortened.toBytes()));
 }
@@ -172,10 +172,10 @@ void main() {
 
     def test_top_level_usage_says_what_a_hid_device_is(self):
         lines = _run_prog("""import Library.Core.Bytes.Hex;
-import Library.Hardware.Hid;
+import Library.Hardware.HID;
 
 void show(string descriptor) {
-	var (page, usage) = HidReportDescriptorParser.topLevelUsage(Hex.decode(descriptor));
+	var (page, usage) = HIDReportDescriptorParser.topLevelUsage(Hex.decode(descriptor));
 	Console.print(f"{page} {usage}");
 }
 
@@ -198,10 +198,10 @@ void main() {
                 (device / "descriptors").write_bytes(bytes.fromhex(descriptors))
                 for name, text in {"busnum": "1", "devnum": str(number), "speed": "480", "product": f"Pad {number}"}.items():
                     (device / name).write_text(text + "\n")
-            lines = _run_prog("""import Library.Hardware.Backends.LinuxUsbProvider;
+            lines = _run_prog("""import Library.Hardware.Backends.LinuxUSBProvider;
 
 void main() {
-	for device in LinuxUsbProvider("FOLDER").enumerateDevices() {
+	for device in LinuxUSBProvider("FOLDER").enumerateDevices() {
 		Console.print(f"{device.product} {device.vendorId} {device.path}");
 	}
 }
@@ -210,10 +210,10 @@ void main() {
 
     def test_a_system_without_devices_throws_instead_of_listing_none(self):
         lines = _run_prog("""import Library.Hardware.Backends.HardwareHost;
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 
 void main() {
-	HardwareHost host = HardwareHost(UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUsbProvider(HardwareBackendKind.AppleMobile, "no USB here"));
+	HardwareHost host = HardwareHost(UnsupportedHIDProvider(HardwareBackendKind.AppleMobile, "no HID here"), UnsupportedUSBProvider(HardwareBackendKind.AppleMobile, "no USB here"));
 	try {
 		Console.print(host.hidProvider.enumerateDevices().length);
 	} catch (HardwareUnsupportedError e) {

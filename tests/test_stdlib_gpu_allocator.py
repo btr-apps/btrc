@@ -14,7 +14,7 @@ from test_stdlib_gpu_xplat import run_gpu_app
 BLOCKS_SRC = """import Library.Core.Math.Random;
 import Library.GPU.MemoryAllocator;
 
-class Blocks implements IGpuBlockSource {
+class Blocks implements IGPUBlockSource {
 	i64 room;
 	i64 bytesOpen = 0;
 	i64 opened = 0;
@@ -66,11 +66,11 @@ const i64 MAX_LIVE = 600;
 
 /// The simple model: every resource that exists, in a list.
 struct Live {
-	GpuPlacement at;
+	GPUPlacement at;
 	i64 size;
-	GpuMemoryTiling tiling;
+	GPUMemoryTiling tiling;
 
-	Live(GpuPlacement at, i64 size, GpuMemoryTiling tiling) {
+	Live(GPUPlacement at, i64 size, GPUMemoryTiling tiling) {
 		self.at = at;
 		self.size = size;
 		self.tiling = tiling;
@@ -108,7 +108,7 @@ i64 anySize(Random random) {
 
 void main() {
 	Blocks blocks = Blocks(64, 1500 << 20);
-	GpuMemoryAllocator memory = GpuMemoryAllocator(blocks, [MOST, 0, MOST / 4], PAGE, 64, MAX_LIVE);
+	GPUMemoryAllocator memory = GPUMemoryAllocator(blocks, [MOST, 0, MOST / 4], PAGE, 64, MAX_LIVE);
 	Random random = Random(20261224);
 	Vector<Live> live = Vector<Live>(MAX_LIVE);
 	i64 overlaps = 0;
@@ -122,7 +122,7 @@ void main() {
 	i64 placed = 0;
 	i64 allocations = 0;
 	i64 freedTwice = 0;
-	Vector<GpuPlacement> old = Vector<GpuPlacement>(16);
+	Vector<GPUPlacement> old = Vector<GPUPlacement>(16);
 	for (i64 step = 0; step < 60000; step += 1) {
 		// Fills up for a while, then empties for a while.
 		i64 share = (step / 5000) % 2 == 0 ? 65 : 40;
@@ -130,11 +130,11 @@ void main() {
 			i32 kind = random.nextBool() ? 0 : 2;
 			i64 size = anySize(random);
 			i64 alignment = i64(1) << random.nextRange(0, 17);
-			GpuMemoryTiling tiling = random.nextBool() ? GpuMemoryTiling.Linear : GpuMemoryTiling.Optimal;
+			GPUMemoryTiling tiling = random.nextBool() ? GPUMemoryTiling.Linear : GPUMemoryTiling.Optimal;
 			bool wantsAlone = random.nextRange(0, 100) == 0;
 			i64 opened = blocks.opened;
 			i64 before = Runtime.allocationCount();
-			GpuPlacement? found = memory.allocate(kind, size, alignment, tiling, wantsAlone);
+			GPUPlacement? found = memory.allocate(kind, size, alignment, tiling, wantsAlone);
 			allocations += Runtime.allocationCount() - before;
 			// A piece of this size must be found: the size with room to align it, rounded up to a size class.
 			i64 enough = (size + 2 * Math.max(alignment, PAGE)) * 17 / 16 + 1;
@@ -192,7 +192,7 @@ void main() {
 				used += one.size;
 				own += one.at.isAlone ? one.size : 0;
 			}
-			GpuMemoryUse total = memory.total;
+			GPUMemoryUse total = memory.total;
 			bool right = total.usedBytes == used && total.aloneBytes == own && total.reservedBytes == blocks.bytesOpen + own && total.resources == live.length;
 			wrongSums += right && total.blocks == blocks.opened - blocks.closed + total.aloneBlocks ? 0 : 1;
 		}
@@ -208,17 +208,17 @@ void main() {
 """
 
 ALLOCATOR_CASES_SRC = BLOCKS_SRC + """
-string shown(GpuPlacement? at) {
+string shown(GPUPlacement? at) {
 	return at == null ? "none" : (at.isAlone ? f"alone {at.size}" : f"{at.block}:{at.offset}");
 }
 
 void main() {
 	i64 mb = 1 << 20;
-	Console.print(f"{GpuMemoryAllocator.blockBytesFor(24 << 30) / mb} {GpuMemoryAllocator.blockBytesFor(256 * mb) / mb} {GpuMemoryAllocator.blockBytesFor(1000)}");
+	Console.print(f"{GPUMemoryAllocator.blockBytesFor(24 << 30) / mb} {GPUMemoryAllocator.blockBytesFor(256 * mb) / mb} {GPUMemoryAllocator.blockBytesFor(1000)}");
 
 	// Each block is as large as all before it, up to the preferred size.
 	Blocks blocks = Blocks(16, 1 << 40);
-	GpuMemoryAllocator grows = GpuMemoryAllocator(blocks, [64 * mb]);
+	GPUMemoryAllocator grows = GPUMemoryAllocator(blocks, [64 * mb]);
 	for (i64 i = 0; i < 48; i += 1) {
 		grows.allocate(0, 4 * mb);
 	}
@@ -232,10 +232,10 @@ void main() {
 
 	// A device that is short of memory gives a smaller block, then an empty one of another kind comes back first.
 	Blocks few = Blocks(4, 12 * mb);
-	GpuMemoryAllocator tight = GpuMemoryAllocator(few, [128 * mb, 128 * mb], 1, 4);
-	GpuPlacement? first = tight.allocate(0, 3 * mb);
-	GpuPlacement? second = tight.allocate(1, 3 * mb);
-	GpuPlacement? none = tight.allocate(1, 6 * mb);
+	GPUMemoryAllocator tight = GPUMemoryAllocator(few, [128 * mb, 128 * mb], 1, 4);
+	GPUPlacement? first = tight.allocate(0, 3 * mb);
+	GPUPlacement? second = tight.allocate(1, 3 * mb);
+	GPUPlacement? none = tight.allocate(1, 6 * mb);
 	Console.print(f"{shown(first)} of {few.sizes[0] / mb}, {shown(second)} of {few.sizes[1] / mb}, {shown(none)}");
 	if (first != null) {
 		tight.free(first);
@@ -243,18 +243,18 @@ void main() {
 	Console.print(f"{tight.total.blocks} blocks, {shown(tight.allocate(1, 6 * mb))}, {tight.useOf(0).blocks} of kind 0");
 
 	// Large ones and those that ask for it get their own memory, which counts as a block.
-	GpuMemoryAllocator own = GpuMemoryAllocator(Blocks(3, 1 << 40), [mb], 1, 3, 4);
-	GpuPlacement? big = own.allocate(0, 600000);
-	GpuPlacement? asked = own.allocate(0, 100, 1, GpuMemoryTiling.Optimal, true);
+	GPUMemoryAllocator own = GPUMemoryAllocator(Blocks(3, 1 << 40), [mb], 1, 3, 4);
+	GPUPlacement? big = own.allocate(0, 600000);
+	GPUPlacement? asked = own.allocate(0, 100, 1, GPUMemoryTiling.Optimal, true);
 	Console.print(f"{shown(big)}, {shown(asked)}, {shown(own.allocate(0, 100))}, {shown(own.allocate(0, 600000))}");
-	GpuMemoryUse use = own.total;
+	GPUMemoryUse use = own.total;
 	Console.print(f"{use.blocks} blocks, {use.aloneBlocks} alone, {use.wastedBytes} wasted, {use.largestFreeBytes} free in one piece");
 	own.allocate(0, 100);
 	try { own.allocate(0, 100); } catch (StateError e) { Console.print(e.message()); }
 
 	try { own.allocate(1, 100); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 	try { own.allocate(0, 8, 24); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-	try { GpuMemoryAllocator(blocks, [100000]); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+	try { GPUMemoryAllocator(blocks, [100000]); } catch (InvalidArgumentError e) { Console.print(e.message()); }
 }
 """
 
@@ -268,7 +268,7 @@ class GpuAllocatorTests(unittest.TestCase):
             "0:0 of 8, 1:0 of 4, none", "2 blocks, 2:0, 0 of kind 0",
             "alone 600000, alone 100, 0:0, none",
             "3 blocks, 2 alone, 65436 wasted, 65436 free in one piece",
-            "GpuMemoryAllocator was made for 4 resources, and all of them exist",
+            "GPUMemoryAllocator was made for 4 resources, and all of them exist",
             "there is no memory of kind 1",
             "can't place 8 bytes at a multiple of 24",
             "a block of 100000 bytes isn't a power of two from 65536 to 70368744177664",
