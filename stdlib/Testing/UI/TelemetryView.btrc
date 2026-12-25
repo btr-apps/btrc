@@ -1,0 +1,59 @@
+//! TelemetryView: a panel for who works on an app: how long its frames take, and what it allocates and holds.
+
+import Library.System.ProcessMetrics;
+import Library.Testing.Measure;
+import Library.Testing.UiTelemetry;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+const f64 NANOS_PER_MS = 1000000.0;
+const f64 BYTES_PER_MIB = 1048576.0;
+
+/// `value`, which isn't below 0, with one digit after the point.
+string tenths(f64 value) {
+	i64 all = i64(Math.round(value * 10.0));
+	return f"{all / 10}.{all % 10}";
+}
+
+string meanText(TelemetryStats? stats) {
+	return stats == null || stats.timedP99Ns == null ? "Mean --" : f"Mean {tenths(f64(stats.meanNs) / NANOS_PER_MS)}ms / {tenths(stats.displayRefreshHz)}Hz";
+}
+
+string slowestText(TelemetryStats? stats) {
+	if (stats == null) {
+		return "P99 --";
+	}
+	i64? slowest = stats.timedP99Ns;
+	string taken = slowest != null ? f"{tenths(f64(slowest) / NANOS_PER_MS)}ms" : "--";
+	return f"P99 {taken} / {tenths(f64(stats.frameBudgetNs) / NANOS_PER_MS)}ms";
+}
+
+/// The frames that were late, or null when none was timed.
+i64? hitchesOf(TelemetryStats? stats) {
+	return stats == null || stats.timedP99Ns == null ? null : stats.hitchCount;
+}
+
+/// The color of a count that should be 0, and `bad` when it isn't.
+Ink inkOf(i64? count, Ink bad) {
+	return count == null ? Ink.TextSecondary : count == 0 ? Ink.Success : bad;
+}
+
+/// Shows how long the work of a frame takes, on average and for the slowest 1 in 100, how many frames were late, the most that a
+/// frame allocated, and the memory of the process. What wasn't measured is `--`.
+///
+/// The app writes a new summary into a state now and then: `telemetryView(stats.value, memory.value)`.
+public View telemetryView(@lazy Function<TelemetryStats?()> stats, @lazy Function<ProcessSnapshot?()> memory = () => null) {
+	return UI.surface(UI.column([
+		UI.label("Telemetry").font(Font.Caption), UI.label(meanText(stats())).font(Font.Caption).id("telemetry.mean"),
+		UI.label(slowestText(stats())).font(Font.Caption).id("telemetry.slowest"),
+		UI.label(f"Hitches {hitchesOf(stats()) != null ? Measure.text(hitchesOf(stats())) : "--"}").font(Font.Caption).color(inkOf(hitchesOf(stats()), Ink.Danger)).id("telemetry.hitches"),
+		UI.label(f"Allocs {stats() != null ? Measure.text(stats().maxAllocDelta) : "--"}").font(Font.Caption).color(inkOf(stats().maxAllocDelta, Ink.Warning)).id("telemetry.allocations"),
+		UI.label(memoryText(memory())).font(Font.Caption).color(Ink.TextSecondary).id("telemetry.memory"),
+	], gap = 4.0).pad(STANDARD_GAP), MaterialKind.Hud).corner(Corner.Medium);
+}
+
+string memoryText(ProcessSnapshot? memory) {
+	return memory != null && memory.hasUsage ? f"RSS {tenths(f64(memory.rssBytes) / BYTES_PER_MIB)}MiB" : "RSS --";
+}

@@ -62,15 +62,6 @@ public class UiDriver {
 		return UiDriver(listener, target, telemetry, watchdog, goals, maxLineBytes);
 	}
 
-	/// Binds a `UiDriver` if `BTRC_DRIVER_SOCK` is set in the environment, else returns `null`.
-	public static UiDriver? bindFromEnv(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
-		string? sockPath = UiDriver.envSocketPath();
-		if (sockPath == null) {
-			return null;
-		}
-		return UiDriver.bind(sockPath, target, telemetry, watchdog, goals, maxLineBytes);
-	}
-
 	/// Bound filesystem `AF_UNIX` socket path.
 	@inline @realtime public string socketPath { get => self.listener.path; }
 

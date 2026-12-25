@@ -59,7 +59,12 @@ WAITS = {
         AVAudioSession.setCategory:mode:options:error:
         snd_card_next snd_ctl_open snd_ctl_card_info snd_ctl_pcm_next_device snd_ctl_pcm_info snd_pcm_open snd_pcm_hw_params
         snd_pcm_prepare snd_pcm_start snd_pcm_wait snd_pcm_recover snd_pcm_writei snd_pcm_readi pw_context_connect
-        CoCreateInstance
+        CoCreateInstance IMMDeviceEnumerator_EnumAudioEndpoints IMMDeviceEnumerator_GetDefaultAudioEndpoint
+        IMMDeviceEnumerator_GetDevice IMMDevice_Activate IMMDevice_OpenPropertyStore IAudioClient_IsFormatSupported
+        IAudioClient_Initialize tryInitialize IAudioClient3_InitializeSharedAudioStream IAudioClient_Start IAudioClient_Stop
+        IOUSBDeviceInterface182_USBDeviceOpen IOUSBDeviceInterface182_SetConfiguration
+        IOUSBInterfaceInterface190_USBInterfaceOpen IOUSBInterfaceInterface190_ClearPipeStallBothEnds
+        IOUSBInterfaceInterface190_ReadPipeTO IOUSBInterfaceInterface190_WritePipeTO
 
         MTLCreateSystemDefaultDevice MTLDevice.newLibraryWithURL:error: vkCreateInstance vkEnumeratePhysicalDevices
         vkCreateDevice cuInit cuCtxCreate D3D12CreateDevice CreateDXGIFactory2
@@ -69,17 +74,19 @@ WAITS = {
         WaitForMultipleObjects NSSavePanel.runModal
         AAudioStream_close AAudioStream_waitForStateChange AudioUnitUninitialize AudioComponentInstanceDispose AudioOutputUnitStop
         snd_pcm_drop snd_pcm_close pw_thread_loop_destroy pw_thread_loop_stop pw_thread_loop_lock
+        IMMDeviceEnumerator_UnregisterEndpointNotificationCallback
     """,
     "gpuWait": """
         MTLCommandBuffer.waitUntilCompleted CAMetalLayer.nextDrawable vkWaitForFences vkDeviceWaitIdle
         vkAcquireNextImageKHR vkQueuePresentKHR vkDestroySwapchainKHR cuStreamSynchronize cuEventSynchronize cuCtxDestroy
-        WaitForSingleObjectEx
+        WaitForSingleObjectEx ID3D12Fence_SetEventOnCompletion IDXGISwapChain3_Present
     """,
     "spawn": "posix_spawn posix_spawnp CreateProcessW",
     "compute": """
         MTLDevice.newLibraryWithSource:options:error: MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:
         MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error: vkCreateGraphicsPipelines
-        vkCreateComputePipelines cuModuleLoadData
+        vkCreateComputePipelines cuModuleLoadData ID3D12Device_CreateGraphicsPipelineState
+        ID3D12Device_CreateComputePipelineState
     """,
 }
 
@@ -129,6 +136,7 @@ SOUNDS_ONLY = """
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics pw_stream_connect NSAutoreleasePool.drain
+    IDXGISwapChain3_GetFrameLatencyWaitableObject
 """.split()
 
 KINDS = {name: kind for kind, names in WAITS.items() for name in names.split()}
