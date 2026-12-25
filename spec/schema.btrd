@@ -594,6 +594,11 @@ annotation lvalue;
 @on(feature, value)
 annotation retains;
 
+/// The feature asks how many references the object of this parameter has. What a program writes for it is a field of an
+/// object. Code that reads the field has a reference of its own as soon as other code can ask, so the answer counts it.
+@on(value)
+annotation counted;
+
 /// This parameter is the object a member function is called on. No program writes it, so the
 /// pattern doesn't name it: in the function's body the object is a variable with the parameter's
 /// name. In a feature that declares no function, it is the object of the function that the

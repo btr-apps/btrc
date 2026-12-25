@@ -122,6 +122,7 @@ class Feature:
         self.derives: tuple[tuple[tuple[str, ...], str, int, str], ...] = ()
         self.align_wrap = self.mutating_wrap = False  # @align declaration wrapper and @mutating member wrapper
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
+        self.counted: int | None = None  # which parameter is @counted
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.endless = ""  # the effect of such a loop where nothing shows that it ends: see loop_ends.py
         self.condition: int | None = None  # pattern-order index of the expression @whenTrue and @whenFalse name

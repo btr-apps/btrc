@@ -11,9 +11,10 @@ import re
 from collections.abc import Iterable
 
 from . import changes, layout, releases
+from .fields import fixed_fields
 from .inference import Core
 from .loader import split
-from .symbol_table import Local, Types
+from .symbol_table import CheckError, Local, Types
 
 QUESTION = re.compile("\1([^\1]*)\1")
 
@@ -50,8 +51,9 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
 
 
 def sets(checker, node: Core) -> set[str] | None:
-    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
-    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
+    """The fields that a node itself assigns, gives the address of or asks about with @counted, as `path` names them.
+    None if it runs code that its function's summary has no call for: C, a function value, or a function of the target
+    that is given one."""
     types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
     makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
     declares = {"Function", "TypeName"} & {*feature.declares}
@@ -68,9 +70,24 @@ def sets(checker, node: Core) -> set[str] | None:
                ) and (not node.type or types[node.type].void or not types[node.type].native and not releases.written(
                 checker, node, "keep")):  # what it reads and leaves there is a new reference
             names.add("[]")
+    if feature.counted is not None:
+        names |= path(types, node.values[feature.counted], False)
     for parameter, value in zip(feature.parameters, node.values):
         if isinstance(value, Core) and not declares and (
                 parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
             root = layout.root(types, value)
             names |= path(types, value, False) if root is None or root.by_ref else set()
     return names
+
+
+def check_counted(checker, place: Core, label: str) -> None:
+    """Refuses (`E0123`) to ask how many have an object where a reader isn't counted: in a variable, and in a fixed
+    field of another file's class, since `asked` of its type has only what its own file asks about."""
+    value, name = releases.field(place)
+    owner = next((each for each in checker.types.chain(value.type) if name in each.fields), None) if value else None
+    if owner is None or not owner.heap or releases.called(place):
+        raise CheckError(place.word, "E0123", f"'{label}' is for a field of an object: a variable can have an object "
+                                              f"without being counted")
+    if name in fixed_fields(checker.types, owner) and name not in owner.shape.get("asked", ()):
+        raise CheckError(place.word, "E0123", f"'{name}' never changes, so only the file of '{owner.word}' can use "
+                                              f"'{label}' on it")

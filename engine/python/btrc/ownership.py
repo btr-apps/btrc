@@ -6,7 +6,7 @@ Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directl
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
 """
 
-from . import closes, exclusive, layout, releases
+from . import closes, exclusive, layout, releases, replaced
 from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
@@ -164,6 +164,8 @@ def check(checker, declaration: Core) -> None:
     nodes = every(declaration)
     for node in nodes:
         feat = node.feature
+        if feat.counted is not None:
+            replaced.check_counted(checker, node.values[feat.counted], feat.label)
         if not feat.weak:
             continue
         type_name = next((v.type for v in node.values if isinstance(v, Local)), None)
@@ -494,6 +496,7 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
             **({"consts": consts} if consts else {}), **({"fixed": fixed} if fixed else {}),
+            **({"asked": asked} if (asked := [name for name in type_raw.get("asked", ()) if name in fixed]) else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],
