@@ -65,6 +65,22 @@ class LazyParameters(Case):
             before=LABEL,
         )
 
+    def test_a_default_value_is_read_at_each_call(self):
+        self.prints(
+            ["false true", "Lake Hill", "1 2", "none"],
+            'Console.print(f"{on()} {on(true)}");',
+            'Console.print(f"{named()} {named("Hill")}");',
+            'Console.print(f"{count()} {count()}");',
+            "Console.print(hinted());",
+            before=LABEL + """
+bool on(@lazy Function<bool()> isOn = false) { return isOn(); }
+string named(@lazy Function<string()> name = Photo().name) { return name(); }
+class Calls { public static i64 made = 0; public static i64 next() { Calls.made += 1; return Calls.made; } }
+i64 count(@lazy Function<i64()> read = Calls.next()) { return read(); }
+string hinted(@lazy Function<string()>? hint = "none") { return hint == null ? "null" : hint(); }
+""",
+        )
+
     def test_the_result_says_which_type_a_number_has(self):
         self.prints(
             ["1.5", "7", "Lake"],
