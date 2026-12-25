@@ -24,7 +24,7 @@ ID3D12DescriptorHeap createD3d12Heap(ID3D12Device dev, u32 type, i64 slots, bool
 	d.setType(type);
 	d.setNumDescriptors(u32(slots));
 	d.setFlags(shaderVisible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : 0);
-	return D3D12Device_createDescriptorHeap(dev, d, iidID3D12DescriptorHeap());
+	return ID3D12Device_CreateDescriptorHeap(dev, d, iidID3D12DescriptorHeap());
 }
 
 /// Descriptors of one type in CPU memory. Commands copy a descriptor when they are recorded, so a slot
@@ -40,7 +40,7 @@ class D3d12CpuHeap {
 	D3d12CpuHeap(ID3D12Device device, u32 type) {
 		self.device = device;
 		self.type = type;
-		self.stride = i64(D3D12Device_getDescriptorIncrement(device, type));
+		self.stride = i64(ID3D12Device_GetDescriptorHandleIncrementSize(device, type));
 		self.heaps = Vector<ID3D12DescriptorHeap>();
 		self.starts = Vector<i64>();
 		self.free = Vector<i32>();
@@ -50,7 +50,7 @@ class D3d12CpuHeap {
 	i32 take() {
 		if (self.free.isEmpty) {
 			ID3D12DescriptorHeap made = createD3d12Heap(self.device, self.type, D3D12_CPU_HEAP_SLOTS, false);
-			var (_, start) = D3D12DescriptorHeap_getCpuStart(made);
+			D3d12CpuHandle start = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(made);
 			i64 first = self.heaps.length * D3D12_CPU_HEAP_SLOTS;
 			self.heaps.push(made);
 			self.starts.push(start.ptr);
@@ -115,7 +115,7 @@ class D3d12BufferEntry {
 		self.placed = placed;
 		self.heap = heap;
 		self.mapped = mapped;
-		self.address = D3D12Resource_getGpuVirtualAddress(resource);
+		self.address = ID3D12Resource_GetGPUVirtualAddress(resource);
 		self.byteLength = byteLength;
 		self.allocated = allocated;
 		self.sync = D3d12Track(1);
@@ -177,7 +177,7 @@ D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, u32 heap, i64 byteLength,
 	}
 	D3d12Placed placed = memory.makeBuffer(rd, heap, allocated, state, alone);
 	ID3D12Resource made = requireD3d12Resource(placed);
-	ForeignWriteView? mapped = heap == D3D12_HEAP_TYPE_DEFAULT ? null : D3D12Resource_map(made, 0, null);
+	ForeignWriteView? mapped = heap == D3D12_HEAP_TYPE_DEFAULT ? null : ID3D12Resource_Map(made, 0);
 	return D3d12BufferEntry(made, placed, heap, mapped, byteLength, allocated);
 }
 
@@ -308,7 +308,7 @@ void createD3d12TargetView(ID3D12Device dev, ID3D12Resource r, D3d12TextureEntry
 		d.setTex2dArrFirstSlice(u32(slice));
 		d.setTex2dArrSize(1);
 	}
-	D3D12Device_createRtv(dev, r, d, to);
+	ID3D12Device_CreateRenderTargetView(dev, r, d, to);
 }
 
 void createD3d12DepthView(ID3D12Device dev, ID3D12Resource r, D3d12TextureEntry t, i32 mipLevel, i32 slice, D3d12CpuHandle to) {
@@ -331,7 +331,7 @@ void createD3d12DepthView(ID3D12Device dev, ID3D12Resource r, D3d12TextureEntry 
 		d.setTex2dArrFirstSlice(u32(slice));
 		d.setTex2dArrSize(1);
 	}
-	D3D12Device_createDsv(dev, r, d, to);
+	ID3D12Device_CreateDepthStencilView(dev, r, d, to);
 }
 
 /// The descriptor through which shaders read every mip level and layer.
@@ -348,7 +348,7 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 		// The mip count is in the same place for 1D, 2D, 3D and cube textures.
 		d.setTex2dMipLevels(u32(desc.mipLevels));
 	}
-	D3D12Device_createSrv(dev, r, d, to);
+	ID3D12Device_CreateShaderResourceView(dev, r, d, to);
 }
 
 /// Whether a texture can start at any multiple of 4 KB in a heap: its largest mip level has to fit in sixteen pieces of
@@ -393,7 +393,7 @@ D3d12TextureEntry createD3d12Texture(D3d12Memory memory, D3d12CpuHeaps heaps, Gp
 		if ((desc.usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
 			// Without a description it has the texture's format, its first mip level and all of its layers.
 			entry.storageView = heaps.views.take();
-			D3D12Device_createUav(dev, made, null, null, heaps.views.at(entry.storageView));
+			ID3D12Device_CreateUnorderedAccessView(dev, made, null, heaps.views.at(entry.storageView));
 		}
 	} catch (IError err) {
 		entry.release(heaps);

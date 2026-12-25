@@ -1,7 +1,7 @@
 """Checks that every C function of the system that a package binds is known to wait, or known not to.
 
 A function that waits says so in the convention of its system (`kind = "blocking"` in spec/conventions), or with
-`blocking` in the package's manifest if it belongs to another library. `@ui` and `@realtime` code can't call it then, so
+`blocking` in the package's manifest if it belongs to another library or is a method of a COM or IOKit interface. `@ui` and `@realtime` code can't call it then, so
 a function that waits and doesn't say so is a hole in both. This file lists those that don't wait. A new function that
 is in none of the lists fails here, until somebody has read what it does. For the large frameworks that counts only for
 names that sound like waiting.
@@ -66,6 +66,7 @@ SOUNDS_ONLY = """
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
+    IDXGISwapChain3_GetFrameLatencyWaitableObject
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}

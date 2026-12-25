@@ -36,6 +36,9 @@ syntax c_type_kw;
 syntax storage;
 @syntax("VOID")
 syntax void_tok;
+// What headers for C call the address, after the object, at which a method leaves the structure that it returns.
+@syntax("__ret", "RetVal")
+syntax result_address;
 @syntax("__MSABI_LONG")
 syntax int_macro;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
