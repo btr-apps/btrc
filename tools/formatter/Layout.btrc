@@ -133,7 +133,7 @@ class Layout {
 	private void walk(i64 number) {
 		i64 before = self.waiting.length;
 		Node node = self.parser.nodes[number];
-		while (node.pattern != NONE && self.grammar.parts[self.grammar.patterns[node.pattern].first].kind == PartKind.Child) {
+		while (node.pattern != NONE && self.grammar.partAt(self.grammar.patternAt(node.pattern).first).kind == PartKind.Child) {
 			self.waiting.push(node);
 			node = self.parser.nodes[self.parser.children[node.first]];
 		}
@@ -150,13 +150,13 @@ class Layout {
 
 	/// Goes over all parts of a node, or over those after its first child.
 	private void walkParts(Node node, bool isWhole) {
-		PatternRange range = self.grammar.patterns[node.pattern];
+		PatternRange range = self.grammar.patternAt(node.pattern);
 		i64 child = isWhole ? node.first : node.first + 1;
 		i64 opener = NONE;
 		bool isFirst = isWhole;
 		bool isEmptyBlock = false;
 		for (i64 index = isWhole ? range.first : range.first + 1; index < range.end; index += 1) {
-			Part part = self.grammar.parts[index];
+			Part part = self.grammar.partAt(index);
 			bool isApart = part.isApart && !isEmptyBlock;
 			isEmptyBlock = false;
 			switch (part.kind) {
@@ -172,7 +172,7 @@ class Layout {
 					Node items = self.parser.nodes[self.parser.children[child]];
 					child += 1;
 					if (part.isBlock) {
-						bool isClosed = index + 1 < range.end && self.grammar.parts[index + 1].kind == PartKind.Literal;
+						bool isClosed = index + 1 < range.end && self.grammar.partAt(index + 1).kind == PartKind.Literal;
 						isEmptyBlock = !self.walkBlock(items, opener, isClosed);
 					} else {
 						self.walkItems(part, items, isFirst);
@@ -253,7 +253,7 @@ class Layout {
 				self.setBreak(self.at);
 			}
 			for (i64 index = part.firstStep; index < part.firstStep + part.stepCount; index += 1) {
-				Part step = self.grammar.parts[index];
+				Part step = self.grammar.partAt(index);
 				bool starts = index == part.firstStep;
 				bool isApart = !starts || item == 0 ? step.isApart : isList || part.itemsApart;
 				self.space(isFirst && starts && item == 0, isApart);

@@ -63,16 +63,16 @@ class Lists {
 			}
 			if (opener.isEmpty) {
 				if (isSymbol && self.words[token.word].startsList) {
-					opener = self.words.texts[token.word];
+					opener = self.words.textOf(token.word);
 					start = token.start;
 					isItem = true;
 					continue;
 				}
 			} else {
 				i64 bracket = isSymbol ? self.words[token.word].bracket : 0;
-				if (depth == 0 && !(isSymbol && self.words.texts[token.word] == "(")) {
-					bool goesOn = isSymbol && self.words.texts[token.word] == ",";
-					if (!goesOn && !(isSymbol && self.words.texts[token.word] == ")")) {
+				if (depth == 0 && !(isSymbol && self.words.textOf(token.word) == "(")) {
+					bool goesOn = isSymbol && self.words.textOf(token.word) == ",";
+					if (!goesOn && !(isSymbol && self.words.textOf(token.word) == ")")) {
 						throw SourceError(token.start, f"expected ',' or ')', found '{lexer.textBetween(token.start, token.end)}'");
 					}
 					opener = goesOn ? opener : "";

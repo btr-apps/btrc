@@ -22,7 +22,7 @@ struct Part {
 	/// Of what repeats: the word between two items, or `NO_WORD`, and whether two items without one have a space between them.
 	const i64 separator;
 	const bool itemsApart;
-	/// The parts of an item, in `Grammar.parts`, and how many of them are parameters.
+	/// The parts of an item, for `Grammar.partAt`, and how many of them are parameters.
 	const i64 firstStep;
 	const i64 stepCount;
 	const i64 childCount;
@@ -43,7 +43,7 @@ struct Part {
 	}
 }
 
-/// Where the parts of a pattern are in `Grammar.parts`.
+/// Where the parts of a pattern are for `Grammar.partAt`.
 struct PatternRange {
 	const i64 first;
 	const i64 end;
@@ -60,14 +60,14 @@ class PatternReader {
 	private JSONItems all;
 	private JSONItems parameters;
 	private JSONItems groups;
-	private Words words;
+	private WordList words;
 	private Vector<Part> parts;
 	private string text;
 	private i64 at = 0;
 	/// The numbers of the parameters that this pattern leaves out, counted in the order of the text.
 	private Set<i64> absent = Set<i64>();
 
-	PatternReader(JSONNode pattern, Words words, Vector<Part> parts) {
+	PatternReader(JSONNode pattern, WordList words, Vector<Part> parts) {
 		self.all = pattern["parts"].items;
 		self.parameters = pattern["parameters"].items;
 		self.groups = pattern["groups"].items;
@@ -79,7 +79,7 @@ class PatternReader {
 		}
 	}
 
-	/// Adds the parts that this pattern has to `Grammar.parts`.
+	/// Adds the parts that this pattern has to `Grammar`'s.
 	PatternRange read() {
 		Vector<bool> isThere = self.partsThere();
 		Set<i64> openers = Set<i64>();

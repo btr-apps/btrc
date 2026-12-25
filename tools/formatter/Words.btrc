@@ -45,20 +45,10 @@ struct Word {
 	}
 }
 
-/// The words of a language, and the symbols among them. All are added first, then `finish` gets them ready for searches.
-class Words {
+/// Gives each text a number, from 1 on.
+class WordList {
 	const Vector<string> texts = [""];
 	private Map<string, i64> numbers = Map<string, i64>();
-	private const Vector<Word> words = [];
-
-	/// For each length below a word's own: the word that it starts with, and the one that is left without that many characters.
-	private Vector<i64> heads = [];
-	private Vector<i64> tails = [];
-
-	/// The number of each symbol, in the order of their texts.
-	private Vector<i64> symbols = [];
-	/// The number of each word, at the hash of its text, for a search that makes no string.
-	private Vector<i64> slots = [];
 
 	/// The number of `text`, which it gets if it has none.
 	i64 add(string text) {
@@ -76,49 +66,74 @@ class Words {
 	i64 of(string text) {
 		return self.numbers[text] || NO_WORD;
 	}
+}
 
-	/// The number of `text` if it is a symbol, or `NO_WORD`.
-	i64 symbolOf(string text) {
-		i64 number = self.of(text);
-		return self.words[number].isSymbol ? number : NO_WORD;
-	}
+/// The words of a language, and the symbols among them. They don't change, so all threads use the same.
+class Words {
+	private Vector<string> texts;
+	private Vector<Word> words = [];
 
-	Word operator [](i64 number) {
-		return self.words[number];
-	}
+	/// For each length below a word's own: the word that it starts with, and the one that is left without that many characters.
+	private Vector<i64> heads = [];
+	private Vector<i64> tails = [];
 
-	/// Gets ready for searches. `symbols` are sorted.
+	/// The number of each symbol, in the order of their texts.
+	private Vector<i64> symbols = [];
+	/// The number of each word, at the hash of its text, for a search that makes no string.
+	private Vector<i64> slots = [];
+
+	/// Takes the words that patterns have, and adds the symbols.
 	///
 	/// A pattern can take the first characters of a symbol and leave the rest to the next one, as `>` of `>>`. So each rest of
 	/// a symbol is a word too.
-	void finish(Vector<string> symbols, Set<string> keywords) {
+	Words(WordList list, Vector<string> symbols, Vector<string> keywords) {
+		self.texts = list.texts;
 		Set<string> beginnings = Set<string>();
 		Set<string> all = Set<string>();
+		Set<string> reserved = Set<string>();
+		for keyword in keywords {
+			reserved.add(keyword);
+		}
+		symbols.sort();
 		for symbol in symbols {
-			self.symbols.push(self.add(symbol));
+			self.symbols.push(list.add(symbol));
 			all.add(symbol);
 			for (i64 size = 1; size < symbol.length; size += 1) {
 				beginnings.add(symbol.slice(0, size));
-				self.add(symbol.slice(size, symbol.length));
+				list.add(symbol.slice(size, symbol.length));
 			}
 		}
-		for text in self.texts {
-			self.words.push(Word(text, self.heads.length, all.has(text), keywords.has(text), beginnings.has(text), !text.isEmpty && all.has(text + "\"")));
+		for text in list.texts {
+			self.words.push(Word(text, self.heads.length, all.has(text), reserved.has(text), beginnings.has(text), !text.isEmpty && all.has(text + "\"")));
 			for (i64 size = 1; size < text.length; size += 1) {
-				self.heads.push(self.of(text.slice(0, size)));
-				self.tails.push(self.of(text.slice(size, text.length)));
+				self.heads.push(list.of(text.slice(0, size)));
+				self.tails.push(list.of(text.slice(size, text.length)));
 			}
 		}
 		self.fillSlots();
 	}
 
+	@inline @send string textOf(i64 number) {
+		return self.texts[number];
+	}
+
+	@inline @send Word operator [](i64 number) {
+		return self.words[number];
+	}
+
+	/// The number of `text` if it is a symbol, or `NO_WORD`.
+	@send i64 symbolOf(string text) {
+		i64 number = self.find(text.toBytes(), 0, text.length);
+		return self.words[number].isSymbol ? number : NO_WORD;
+	}
+
 	/// The word that the first `size` characters of a word are, from 1 up to all but one, or `NO_WORD`.
-	i64 head(i64 number, i64 size) {
+	@send i64 head(i64 number, i64 size) {
 		return self.heads[self.words[number].first + size - 1];
 	}
 
 	/// The word that is left of a word without its first `size` characters.
-	i64 tail(i64 number, i64 size) {
+	@send i64 tail(i64 number, i64 size) {
 		return size == 0 ? number : self.tails[self.words[number].first + size - 1];
 	}
 
@@ -157,7 +172,7 @@ class Words {
 	}
 
 	/// The word between two places of a source text, or `NO_WORD`.
-	i64 find(MemoryRange<u8> source, i64 start, i64 end) {
+	@send i64 find(MemoryRange<u8> source, i64 start, i64 end) {
 		i64 mask = self.slots.length - 1;
 		i64 slot = i64(Words.hashOf(source, start, end) & u64(mask));
 		while (self.slots[slot] != NO_WORD) {
@@ -171,7 +186,7 @@ class Words {
 
 	/// The longest symbol that starts at a place, or `NO_WORD`. One that ends in a letter is a whole word: `@ui` isn't at the
 	/// start of `@uiThread`. A text that starts with a name, as `f"` does, isn't looked for, nor is `"` alone.
-	i64 symbolAt(MemoryRange<u8> source, i64 start) {
+	@send i64 symbolAt(MemoryRange<u8> source, i64 start) {
 		i64 low = 0;
 		i64 high = self.symbols.length;
 		i64 best = NO_WORD;
@@ -204,7 +219,7 @@ class Words {
 	}
 
 	/// Whether a symbol and the token after it would be read as other tokens with no space between them.
-	bool growsWith(i64 symbol, MemoryRange<u8> next) {
+	@send bool growsWith(i64 symbol, MemoryRange<u8> next) {
 		string text = self.texts[symbol];
 		if (text == "/" && next[0] == '/') {
 			return true;

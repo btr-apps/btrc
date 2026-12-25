@@ -28,7 +28,7 @@ struct Shape {
 	const i64 separator;
 	const i64 firstStep;
 	const i64 stepCount;
-	/// What an error message says was expected, in `Grammar.messages`.
+	/// What an error message says was expected, for `Grammar.messageAt`.
 	const i64 expected;
 
 	Shape(Reads reads, i64 expected, i64 kind = NONE, i64 minimum = 0, i64 separator = NO_WORD, i64 firstStep = 0, i64 stepCount = 0) {
@@ -106,67 +106,57 @@ struct State {
 	}
 }
 
-/// A language as numbers.
-class Grammar {
-	const Words words = Words();
+/// Reads the document. It numbers the literals of the patterns as it goes.
+class GrammarReader {
+	const JSONNode language;
+	const WordList list = WordList();
 	const Vector<PatternRange> patterns = [];
 	const Vector<Part> parts = [];
-	/// First where the patterns of each kind start, then what can follow a node of each kind, and then the others.
 	const Vector<State> states = [];
 	const Vector<Edge> edges = [];
 	const Vector<Shape> shapes = [];
 	const Vector<Step> steps = [];
-	/// How many kinds of nodes there are. Each has a number, by which the document names it.
-	const i64 kinds;
-	/// The state after a literal, by the state before it and the literal's word.
-	private FlatIntMap literals = FlatIntMap(4096);
-	/// What error messages say was expected: first for each `TokenKind`, then for each state, and then for the literals in what
-	/// repeats.
+	const FlatIntMap literals = FlatIntMap(4096);
 	const Vector<string> messages = [];
 	private i64 tokenKinds = 0;
+	private i64 kinds;
+	private i64 value;
 
-	/// The kinds that the parser itself asks for: a whole declaration, any value, a named argument, and an operator's name.
-	const i64 top;
-	const i64 value;
-	const i64 argument;
-	const i64 function;
-
-	Grammar(string document) {
+	GrammarReader(string document) {
 		JSONNode language = JSON.read(document);
+		self.language = language;
 		self.kinds = language["kinds"].integer;
-		self.top = language["top"].integer;
 		self.value = language["value"].integer;
-		self.argument = language["argument"].integer;
-		self.function = language["function"].integer;
-		for token in language["tokens"].items {
+	}
+
+	void read() {
+		for token in self.language["tokens"].items {
 			self.messages.push(token.text);
 		}
 		self.tokenKinds = self.messages.length;
-		for state in language["states"].items {
+		for state in self.language["states"].items {
 			self.messages.push(state["expected"].text);
 		}
-		for state in language["states"].items {
+		for state in self.language["states"].items {
 			self.addState(state);
 		}
-		for pattern in language["patterns"].items {
-			self.patterns.push(PatternReader(pattern, self.words, self.parts).read());
+		for pattern in self.language["patterns"].items {
+			self.patterns.push(PatternReader(pattern, self.list, self.parts).read());
 		}
-		Vector<string> symbols = [];
-		for symbol in language["symbols"].items {
-			symbols.push(symbol.text);
+	}
+
+	Vector<string> textsOf(string name) {
+		Vector<string> texts = [];
+		for text in self.language[name].items {
+			texts.push(text.text);
 		}
-		symbols.sort();
-		Set<string> keywords = Set<string>();
-		for keyword in language["keywords"].items {
-			keywords.add(keyword.text);
-		}
-		self.words.finish(symbols, keywords);
+		return texts;
 	}
 
 	private void addState(JSONNode node) {
 		i64 number = self.states.length;
 		for literal in node["literals"].fields {
-			self.literals.put(Grammar.key(number, self.words.add(literal.key)), literal.value.integer);
+			self.literals.put(Grammar.key(number, self.list.add(literal.key)), literal.value.integer);
 		}
 		i64 firstEdge = self.edges.length;
 		for edge in node["parameters"].items {
@@ -182,7 +172,7 @@ class Grammar {
 	}
 
 	private i64 wordOf(JSONNode text) {
-		return text.isNull ? NO_WORD : self.words.add(text.text);
+		return text.isNull ? NO_WORD : self.list.add(text.text);
 	}
 
 	/// Adds what the engine writes as `[code, ...]`, and returns its number. Something that can be left out is here what is in
@@ -228,22 +218,102 @@ class Grammar {
 		self.messages.push(f"'{node.text}'");
 		return Step(self.wordOf(node), NONE, self.messages.length - 1);
 	}
+}
 
-	@inline private static i64 key(i64 state, i64 word) {
+/// A language as numbers. They don't change, so all threads use the same.
+class Grammar {
+	private Words made;
+	private Vector<PatternRange> patterns;
+	private Vector<Part> parts;
+	/// First where the patterns of each kind start, then what can follow a node of each kind, and then the others.
+	private Vector<State> states;
+	private Vector<Edge> edges;
+	private Vector<Shape> shapes;
+	private Vector<Step> steps;
+	/// The state after a literal, by the state before it and the literal's word.
+	private FlatIntMap literals;
+	/// What error messages say was expected: first for each `TokenKind`, then for each state, and then for the literals in what
+	/// repeats.
+	private Vector<string> messages;
+	/// How many kinds of nodes there are. Each has a number, by which the document names it.
+	private i64 kinds;
+	private i64 topKind;
+	private i64 valueKind;
+	private i64 argumentKind;
+	private i64 functionKind;
+
+	Grammar(string document) {
+		GrammarReader reader = GrammarReader(document);
+		reader.read();
+		self.patterns = reader.patterns;
+		self.parts = reader.parts;
+		self.states = reader.states;
+		self.edges = reader.edges;
+		self.shapes = reader.shapes;
+		self.steps = reader.steps;
+		self.literals = reader.literals;
+		self.messages = reader.messages;
+		self.kinds = reader.language["kinds"].integer;
+		self.topKind = reader.language["top"].integer;
+		self.valueKind = reader.language["value"].integer;
+		self.argumentKind = reader.language["argument"].integer;
+		self.functionKind = reader.language["function"].integer;
+		self.made = Words(reader.list, reader.textsOf("symbols"), reader.textsOf("keywords"));
+	}
+
+	@inline @send Words words { get => self.made; }
+
+	/// The kinds that the parser itself asks for: a whole declaration, any value, a named argument, and an operator's name.
+	@inline @send i64 top { get => self.topKind; }
+	@inline @send i64 value { get => self.valueKind; }
+	@inline @send i64 argument { get => self.argumentKind; }
+	@inline @send i64 function { get => self.functionKind; }
+
+	/// The parts that a pattern has, for `partAt`.
+	@inline @send PatternRange patternAt(i64 number) {
+		return self.patterns[number];
+	}
+
+	@inline @send Part partAt(i64 number) {
+		return self.parts[number];
+	}
+
+	@inline @send State stateAt(i64 number) {
+		return self.states[number];
+	}
+
+	@inline @send Edge edgeAt(i64 number) {
+		return self.edges[number];
+	}
+
+	@inline @send Shape shapeAt(i64 number) {
+		return self.shapes[number];
+	}
+
+	@inline @send Step stepAt(i64 number) {
+		return self.steps[number];
+	}
+
+	/// What an error message says was expected.
+	@send string messageAt(i64 number) {
+		return self.messages[number];
+	}
+
+	@inline static i64 key(i64 state, i64 word) {
 		return state << 32 | word;
 	}
 
 	/// The state after `word` in a state, or `NONE`.
-	@inline i64 after(i64 state, i64 word) {
+	@inline @send i64 after(i64 state, i64 word) {
 		return word == NO_WORD ? NONE : self.literals.getOr(Grammar.key(state, word), NONE);
 	}
 
 	/// Where the patterns of a kind start, and what can follow a node of it.
-	@inline i64 rootOf(i64 kind) {
+	@inline @send i64 rootOf(i64 kind) {
 		return kind;
 	}
 
-	@inline i64 operatorsOf(i64 kind) {
+	@inline @send i64 operatorsOf(i64 kind) {
 		return self.kinds + kind;
 	}
 }

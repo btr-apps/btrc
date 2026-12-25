@@ -94,7 +94,7 @@ class Printer {
 			return;
 		}
 		if (gap.closes != NO_WORD && before.word != gap.closes) {
-			self.out.append(self.words.texts[gap.closes]);
+			self.out.append(self.words.textOf(gap.closes));
 		}
 		self.ownLines = 0;
 		bool wasBlank = self.writeComments(before.end, token.start, false);

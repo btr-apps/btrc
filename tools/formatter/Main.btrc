@@ -57,12 +57,11 @@ Outcome formatFile(Formatter formatter, string path, i64 index, bool isCheck) {
 /// The files to format, for all threads that do that.
 class Work {
 	const Vector<string> files;
-	/// The grammar as a document. Each thread reads it for itself, because objects that threads share are slower.
-	private string grammar;
+	private Grammar grammar;
 	private bool isCheck;
 	private const Atomic<i64> next = Atomic<i64>(0);
 
-	Work(Vector<string> files, string grammar, bool isCheck) {
+	Work(Vector<string> files, Grammar grammar, bool isCheck) {
 		self.files = files;
 		self.grammar = grammar;
 		self.isCheck = isCheck;
@@ -70,7 +69,7 @@ class Work {
 
 	/// Formats one file after the other until none is left, and returns what became of these.
 	@exclusive @send Vector<Outcome> run() {
-		Formatter formatter = Formatter(Grammar(self.grammar));
+		Formatter formatter = Formatter(self.grammar);
 		Vector<Outcome> outcomes = [];
 		i64 index = self.next.add(1);
 		while (index < self.files.length) {
@@ -106,7 +105,7 @@ bool formatFiles(string grammar, Vector<string> paths, bool isCheck) {
 			files.push(path);
 		}
 	}
-	Work work = Work(files, grammar, isCheck);
+	Work work = Work(files, Grammar(grammar), isCheck);
 	Vector<Task<Vector<Outcome>>> tasks = [];
 	for (i64 count = Math.min(Runtime.cpuCount(), files.length); count > 0; count -= 1) {
 		tasks.push(spawn(() => work.run()));

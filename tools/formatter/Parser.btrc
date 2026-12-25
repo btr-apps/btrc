@@ -4,8 +4,8 @@ import Formatter.Grammar;
 import Formatter.Lexer;
 import Formatter.Words;
 
-/// How deep code can be nested. The tables make the parser call itself, so without a limit the stack would end first.
-const i64 DEEPEST = 1000;
+/// How deep code can be nested. The parser calls itself for code in code, and a thread's stack can be as small as 512 KB.
+const i64 DEEPEST = 200;
 
 /// What a pattern matched, or what else is in its place in the tree.
 struct Node {
@@ -67,6 +67,8 @@ class Parser {
 
 	private Grammar grammar;
 	private Words words;
+	/// The symbol between two parts of a name.
+	private i64 dot;
 	private Vector<Token> tokens = [];
 	private i64 position = 0;
 	/// How many characters of the next token a pattern has already taken, as the first `>` of `>>`.
@@ -76,7 +78,7 @@ class Parser {
 	private Vector<i64> pending = [];
 	private Vector<Stop> stops = [];
 
-	/// What was expected at the furthest token that the parser came to, in `Grammar.messages`.
+	/// What was expected at the furthest token that the parser came to, for `Grammar.messageAt`.
 	private i64 furthest = NONE;
 	private i64 expected = NONE;
 	private bool isGuess = false;
@@ -84,6 +86,7 @@ class Parser {
 	Parser(Grammar grammar) {
 		self.grammar = grammar;
 		self.words = grammar.words;
+		self.dot = grammar.words.symbolOf(".");
 	}
 
 	/// Parses a whole text into `declarations`.
@@ -104,9 +107,9 @@ class Parser {
 			i64 node = self.readCode(self.grammar.top, 0);
 			if (node == NONE) {
 				Token found = tokens[self.furthest];
-				string text = found.kind == TokenKind.Symbol ? self.words.texts[found.word] : lexer.textBetween(found.start, found.end);
+				string text = found.kind == TokenKind.Symbol ? self.words.textOf(found.word) : lexer.textBetween(found.start, found.end);
 				string quoted = found.kind == TokenKind.End ? "the end of the file" : f"'{text}'";
-				throw SourceError(found.start, f"expected {self.grammar.messages[self.expected]}, found {quoted}");
+				throw SourceError(found.start, f"expected {self.grammar.messageAt(self.expected)}, found {quoted}");
 			}
 			self.declarations.push(node);
 		}
@@ -175,7 +178,7 @@ class Parser {
 			}
 			node = self.make(pattern, first);
 			state = self.grammar.after(self.grammar.operatorsOf(kind), self.word);
-			if (state == NONE || self.grammar.states[state].precedence < minimum) {
+			if (state == NONE || self.grammar.stateAt(state).precedence < minimum) {
 				break;
 			}
 			self.step();
@@ -187,40 +190,56 @@ class Parser {
 
 	/// Follows the tables from a state as far as the tokens match. Returns the pattern that ends there, and leaves the nodes
 	/// for its parameters waiting.
-	private i64 match(i64 number) {
-		Place start = self.here;
-		State state = self.grammar.states[number];
-		i64 after = self.stepOver(number);
-		if (after != NONE) {
-			i64 pattern = self.match(after);
-			if (pattern != NONE) {
-				return pattern;
-			}
-			self.goBack(start);
-		}
-		for (i64 index = state.firstEdge; index < state.firstEdge + state.edgeCount; index += 1) {
-			Edge edge = self.grammar.edges[index];
-			if (edge.marker != NO_WORD && !self.hasMarker(edge)) {
-				continue;
-			}
-			i64 node = self.readShape(edge.shape, edge.state);
-			if (node != NONE) {
-				self.pending.push(node);
-				i64 pattern = self.match(edge.state);
+	///
+	/// Where a state has several ways on, this calls itself for each but the last, and comes back if one doesn't fit. After
+	/// the last one there's nothing to come back for: the error is at a later token then, and the caller goes back.
+	private i64 match(i64 first) {
+		i64 number = first;
+		while (number != NONE) {
+			Place start = self.here;
+			State state = self.grammar.stateAt(number);
+			i64 next = self.stepOver(number);
+			if (next != NONE && (state.pattern != NONE || state.edgeCount > 0 || self.position == start.position)) {
+				i64 pattern = self.match(next);
 				if (pattern != NONE) {
 					return pattern;
 				}
+				self.goBack(start);
+				next = NONE;
 			}
-			self.goBack(start);
+			i64 end = state.firstEdge + state.edgeCount;
+			for (i64 index = state.firstEdge; index < end && next == NONE; index += 1) {
+				Edge edge = self.grammar.edgeAt(index);
+				if (edge.marker != NO_WORD && !self.hasMarker(edge)) {
+					continue;
+				}
+				i64 node = self.readShape(edge.shape, edge.state);
+				if (node != NONE) {
+					self.pending.push(node);
+					if (state.pattern == NONE && index == end - 1 && self.position > start.position) {
+						next = edge.state;
+						break;
+					}
+					i64 pattern = self.match(edge.state);
+					if (pattern != NONE) {
+						return pattern;
+					}
+				}
+				self.goBack(start);
+			}
+			if (next == NONE) {
+				return state.pattern != NONE ? state.pattern : self.fail(state.expected, state.isRoot, state.isGuess);
+			}
+			number = next;
 		}
-		return state.pattern != NONE ? state.pattern : self.fail(state.expected, state.isRoot, state.isGuess);
+		return NONE;
 	}
 
 	/// Goes over the next token, or over the first characters of a symbol, if a literal after a state is that. Returns the
 	/// state after it.
 	private i64 stepOver(i64 state) {
 		i64 word = self.word;
-		if (word == NO_WORD || !self.grammar.states[state].hasLiterals) {
+		if (word == NO_WORD || !self.grammar.stateAt(state).hasLiterals) {
 			return NONE;
 		}
 		i64 after = self.grammar.after(state, word);
@@ -263,7 +282,7 @@ class Parser {
 
 	/// What a program writes for one parameter, before the state `after`.
 	private i64 readShape(i64 number, i64 after) {
-		Shape shape = self.grammar.shapes[number];
+		Shape shape = self.grammar.shapeAt(number);
 		switch (shape.reads) {
 			case Reads.Code:
 				return self.readCode(shape.kind, shape.minimum);
@@ -296,7 +315,7 @@ class Parser {
 	private i64 readPath(Shape shape) {
 		i64 start = self.position;
 		i64 node = self.readToken(shape);
-		while (node != NONE && self.words.texts[self.word] == "." && self.tokens[self.position + 1].kind == TokenKind.Name) {
+		while (node != NONE && self.word == self.dot && self.tokens[self.position + 1].kind == TokenKind.Name) {
 			self.step();
 			node = self.readToken(shape);
 		}
@@ -306,10 +325,10 @@ class Parser {
 	/// An argument of a call. It is a named one if a name comes first and then what follows the name in the pattern of those.
 	private i64 readArgument() {
 		i64 root = self.grammar.rootOf(self.grammar.argument);
-		State state = self.grammar.states[root];
+		State state = self.grammar.stateAt(root);
 		bool isNamed = self.grammar.after(root, self.word) != NONE;
 		if (!isNamed && self.kind == TokenKind.Name && state.edgeCount > 0) {
-			isNamed = self.grammar.after(self.grammar.edges[state.firstEdge].state, self.tokens[self.position + 1].word) != NONE;
+			isNamed = self.grammar.after(self.grammar.edgeAt(state.firstEdge).state, self.tokens[self.position + 1].word) != NONE;
 		}
 		if (isNamed) {
 			Place start = self.here;
@@ -352,7 +371,7 @@ class Parser {
 
 	/// Any number of items, up to the literal that `after` goes on with.
 	private i64 readItems(Shape shape, i64 after) {
-		State next = self.grammar.states[after];
+		State next = self.grammar.stateAt(after);
 		bool isOpen = !next.hasLiterals && next.stopKind != NONE;
 		self.stops.push(isOpen ? Stop(self.grammar.rootOf(next.stopKind), self.stops.length - 1) : Stop(after, NONE));
 		i64 first = self.pending.length;
@@ -386,7 +405,7 @@ class Parser {
 	/// One item: its literals, and a node for each of its parameters.
 	private bool readItem(Shape shape, i64 after) {
 		for (i64 index = shape.firstStep; index < shape.firstStep + shape.stepCount; index += 1) {
-			Step step = self.grammar.steps[index];
+			Step step = self.grammar.stepAt(index);
 			if (step.word != NO_WORD) {
 				if (self.word != step.word) {
 					self.fail(step.expected);
