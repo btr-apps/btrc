@@ -31,11 +31,11 @@ public class MappedFile {
 	}
 
 	~MappedFile() {
-		self.unmap();
+		self.close();
 	}
 
 	/// Maps the file at `path`. A web page has no files, so there it throws `ErrorKind.Unsupported`.
-	public static MappedFile openReadOnly(string path) {
+	public static MappedFile openRead(string path) {
 		return platformMapFile(path);
 	}
 
@@ -85,14 +85,10 @@ public class MappedFile {
 		}
 	}
 
-	@noThrow private void unmap() {
+	/// Unmaps the file. Safe to call more than once.
+	@closes @noThrow public void close() {
 		self.isClosed = true;
 		self.memory?.close();
 		self.memory = null;
-	}
-
-	/// Unmaps the file. Safe to call more than once.
-	@closes @noThrow public void close() {
-		self.unmap();
 	}
 }

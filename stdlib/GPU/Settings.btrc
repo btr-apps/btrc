@@ -53,8 +53,8 @@ public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcCo
 	return i32(blendFactorNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12BlendFactor(GPUBlendFactor value) {
-	return blendFactorNumbers(value).d3d12;
+@inline @realtime public i32 d3d12BlendFactor(GPUBlendFactor value) {
+	return i32(blendFactorNumbers(value).d3d12);
 }
 
 /// How the new color and the one in the target are blended.
@@ -84,8 +84,8 @@ public enum GPUBlendOp : u8 { Add = 0, Subtract = 1, ReverseSubtract = 2, Min = 
 	return i32(blendOpNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12BlendOp(GPUBlendOp value) {
-	return blendOpNumbers(value).d3d12;
+@inline @realtime public i32 d3d12BlendOp(GPUBlendOp value) {
+	return i32(blendOpNumbers(value).d3d12);
 }
 
 /// When a depth, stencil or sampler comparison passes.
@@ -121,8 +121,8 @@ public enum GPUCompareOp : u8 { Never = 0, Less = 1, Equal = 2, LessEqual = 3, G
 	return i32(compareOpNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12CompareOp(GPUCompareOp value) {
-	return compareOpNumbers(value).d3d12;
+@inline @realtime public i32 d3d12CompareOp(GPUCompareOp value) {
+	return i32(compareOpNumbers(value).d3d12);
 }
 
 /// Which side of a triangle isn't drawn.
@@ -148,8 +148,8 @@ public enum GPUCullMode : u8 { None = 0, Front = 1, Back = 2 }
 	return cullModeNumbers(value).vulkan;
 }
 
-@inline @realtime public u32 d3d12CullMode(GPUCullMode value) {
-	return cullModeNumbers(value).d3d12;
+@inline @realtime public i32 d3d12CullMode(GPUCullMode value) {
+	return i32(cullModeNumbers(value).d3d12);
 }
 
 /// What the vertices of a draw call form.
@@ -179,8 +179,8 @@ public enum GPUTopology : u8 { PointList = 0, LineList = 1, LineStrip = 2, Trian
 	return i32(topologyNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12Topology(GPUTopology value) {
-	return topologyNumbers(value).d3d12;
+@inline @realtime public i32 d3d12Topology(GPUTopology value) {
+	return i32(topologyNumbers(value).d3d12);
 }
 
 /// What a render target holds when a pass begins.
@@ -254,8 +254,8 @@ public enum GPUFilterMode : u8 { Nearest = 0, Linear = 1 }
 	return i32(filterModeNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12FilterMode(GPUFilterMode value) {
-	return filterModeNumbers(value).d3d12;
+@inline @realtime public i32 d3d12FilterMode(GPUFilterMode value) {
+	return i32(filterModeNumbers(value).d3d12);
 }
 
 /// What a sampler reads outside of a texture.
@@ -283,8 +283,8 @@ public enum GPUAddressMode : u8 { ClampToEdge = 0, Repeat = 1, MirrorRepeat = 2,
 	return i32(addressModeNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12AddressMode(GPUAddressMode value) {
-	return addressModeNumbers(value).d3d12;
+@inline @realtime public i32 d3d12AddressMode(GPUAddressMode value) {
+	return i32(addressModeNumbers(value).d3d12);
 }
 
 /// The stages that a shader can run in.
@@ -333,8 +333,8 @@ public enum GPUResourceState : u8 { Undefined = 0, CopySrc = 1, CopyDst = 2, Sha
 	return resourceStateNumbers(value).vulkan;
 }
 
-@inline @realtime public u32 d3d12ResourceState(GPUResourceState value) {
-	return resourceStateNumbers(value).d3d12;
+@inline @realtime public i32 d3d12ResourceState(GPUResourceState value) {
+	return i32(resourceStateNumbers(value).d3d12);
 }
 
 /// How an attribute of a vertex is stored.
@@ -471,8 +471,8 @@ public enum GPUStencilOp : u8 { Keep = 0, Zero = 1, Replace = 2, IncrementClamp 
 	return i32(stencilOpNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12StencilOp(GPUStencilOp value) {
-	return stencilOpNumbers(value).d3d12;
+@inline @realtime public i32 d3d12StencilOp(GPUStencilOp value) {
+	return i32(stencilOpNumbers(value).d3d12);
 }
 
 /// The color around a texture for `GPUAddressMode.ClampToBorder`.
@@ -529,8 +529,8 @@ public enum GPUTextureDimension : u8 { D1 = 0, D2 = 1, D2Array = 2, D3 = 3, Cube
 	return i32(textureDimensionNumbers(value).vulkan);
 }
 
-@inline @realtime public u32 d3d12TextureDimension(GPUTextureDimension value) {
-	return textureDimensionNumbers(value).d3d12;
+@inline @realtime public i32 d3d12TextureDimension(GPUTextureDimension value) {
+	return i32(textureDimensionNumbers(value).d3d12);
 }
 
 /// When a finished frame goes to the display.

@@ -66,12 +66,17 @@ class TestStdlibGame(unittest.TestCase):
 import Library.Geometry.Camera3D;
 
 void main() {
-	bool shapesOk = colliderShapeCount() == 6
-		&& colliderShapeDimensions(ColliderShape.Bounds2D) == 2
-		&& colliderShapeDimensions(ColliderShape.Sphere) == 3
-		&& colliderShapeIsConvex(ColliderShape.Capsule3D)
-		&& !colliderShapeIsConvex(ColliderShape.TileGrid)
-		&& colliderShapeName(ColliderShape.Bounds3D) == "AABB 3D";
+	// Two solids that see each other's layer collide in every pair of shapes, and with one that looks away nothing does.
+	i64 pairs = 0;
+	for (u8 a = 0; ColliderShape.of(a) != null; a += 1) {
+		for (u8 b = 0; ColliderShape.of(b) != null; b += 1) {
+			ColliderComponent mine = ColliderComponent(ColliderShape.of(a) || ColliderShape.Circle);
+			ColliderComponent other = ColliderComponent(ColliderShape.of(b) || ColliderShape.Circle);
+			ColliderComponent away = ColliderComponent(other.shape, collisionMask = 2);
+			pairs += u8(mine.shape) == a && u8(other.shape) == b && mine.canCollideWith(other) && !mine.canCollideWith(away) ? 1 : 0;
+		}
+	}
+	bool shapesOk = pairs == 36;
 
 	bool presetsOk = cameraPresetCount() == 5
 		&& !CameraLens.of(CameraPreset.PerspectiveStandard).isOrthographic

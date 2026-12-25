@@ -7,9 +7,8 @@ import Library.GPU.VulkanHelpers;
 // Image barriers recorded together before one `vkCmdPipelineBarrier`.
 const i64 VK_BARRIER_BATCH = 64;
 
-/// The barrier one use needs: nothing when `needed` is false.
+/// The barrier that one use needs.
 struct VkWait {
-	bool needed;
 	i32 oldLayout;
 	u32 srcStages;
 	u32 srcAccess;
@@ -72,11 +71,11 @@ class VkSyncTrack {
 		self.acquired = semaphore;
 	}
 
-	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`.
-	VkWait advance(i64 subresource, VkUse use, u32 batch) {
+	/// Records `use` of one subresource and returns the barrier it needs, to be emitted with `batch`, or null.
+	VkWait? advance(i64 subresource, VkUse use, u32 batch) {
 		VkSyncState now = self.states[subresource];
 		if (now.covers(use)) {
-			return VkWait(false, now.layout, 0, 0, 0, 0);
+			return null;
 		}
 		i32 layout = now.layout;
 		u32 writeStages = now.writeStages;
@@ -88,7 +87,7 @@ class VkSyncTrack {
 			now.readAccess |= use.access;
 			now.batch = writeStages == 0 ? now.batch : batch;
 			self.states[subresource] = now;
-			return writeStages == 0 ? VkWait(false, layout, 0, 0, 0, 0) : VkWait(true, layout, writeStages, writeAccess, now.readStages, now.readAccess);
+			return writeStages == 0 ? null : VkWait(layout, writeStages, writeAccess, now.readStages, now.readAccess);
 		}
 		u32 before = writeStages | now.readStages;
 		bool needed = relayout || before != 0;
@@ -101,7 +100,7 @@ class VkSyncTrack {
 		now.batch = needed ? batch : now.batch;
 		self.states[subresource] = now;
 		self.wholeStages = 0;
-		return needed ? VkWait(true, layout, before != 0 ? before : VK_STAGE_TOP_OF_PIPE_BIT, writeAccess, use.stages, use.access) : VkWait(false, layout, 0, 0, 0, 0);
+		return needed ? VkWait(layout, before != 0 ? before : VK_STAGE_TOP_OF_PIPE_BIT, writeAccess, use.stages, use.access) : null;
 	}
 
 	/// Whether `use` needs a barrier on top of one that waits in `batch`. The two can't share one call.
@@ -163,8 +162,8 @@ class VkSyncRecorder {
 			self.bufferWritten = true;
 		}
 		// Barriers on buffers merge into one, whatever batch they are in.
-		VkWait wait = t.advance(0, VkUse(VK_IMAGE_LAYOUT_UNDEFINED, use.access, use.stages, use.writes), self.batch);
-		if (wait.needed) {
+		VkWait? wait = t.advance(0, VkUse(VK_IMAGE_LAYOUT_UNDEFINED, use.access, use.stages, use.writes), self.batch);
+		if (wait != null) {
 			self.memoryPending = true;
 			self.srcStages |= wait.srcStages;
 			self.srcAccess |= wait.srcAccess;
@@ -185,29 +184,30 @@ class VkSyncRecorder {
 		}
 		u32 runStart = 0;
 		u32 runLength = 0;
-		VkWait run = VkWait(false, 0, 0, 0, 0, 0);
+		// What the layers from `runStart` on need, which one barrier can do for all of them.
+		VkWait? run = null;
 		for (u32 l = 0; l < layerCount; l += 1) {
 			if (self.imageCount + 1 >= VK_BARRIER_BATCH) {
 				// The barriers so far go out before the next one is counted into a batch.
-				if (runLength > 0) {
+				if (run != null) {
 					self.pushImage(image, aspects, mip, firstLayer + runStart, runLength, run, use.layout);
-					runLength = 0;
+					run = null;
 				}
 				self.flush(cb);
 			}
-			VkWait wait = t.advance(firstSubresource + i64(l) * subresourceStride, use, self.batch);
-			if (runLength > 0 && wait == run) {
+			VkWait? wait = t.advance(firstSubresource + i64(l) * subresourceStride, use, self.batch);
+			if (wait != null && run != null && wait == run) {
 				runLength += 1;
 				continue;
 			}
-			if (runLength > 0) {
+			if (run != null) {
 				self.pushImage(image, aspects, mip, firstLayer + runStart, runLength, run, use.layout);
 			}
 			run = wait;
 			runStart = l;
-			runLength = wait.needed ? 1 : 0;
+			runLength = 1;
 		}
-		if (runLength > 0) {
+		if (run != null) {
 			self.pushImage(image, aspects, mip, firstLayer + runStart, runLength, run, use.layout);
 		}
 	}

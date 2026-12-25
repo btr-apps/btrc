@@ -1,0 +1,15 @@
+//! HTTPTransportWeb: why `HTTPClient` can't open connections on the web.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPFraming;
+import Library.Net.URL;
+
+/// A web page has no sockets, only `fetch`, whose answer arrives after the code that asked has returned to the browser. `HTTPClient.send`
+/// returns the answer itself, so there it is an error. `HTTPClient.sendOverTransport` works as everywhere, over any `ITransport`.
+class PlatformHTTPTransportSession {
+	PlatformHTTPTransportSession() {}
+
+	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
+		throw PlatformError("HTTPClient.send", path = url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned");
+	}
+}

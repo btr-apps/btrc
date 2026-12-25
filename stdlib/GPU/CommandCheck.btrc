@@ -135,7 +135,7 @@ class GPUCommandCheck {
 			case GPUCommand.BindBuffer(slot, id, offset, stages):
 				self.draws.bindBuffer(slot, id, offset, stages);
 			case GPUCommand.SetPushConstants(slot, stages, index):
-				self.draws.pushConstants(slot, stages, cmdBuf.pushPayloadAt(index).length);
+				self.draws.pushConstants(slot, stages, cmdBuf.pushConstantsAt(index).length);
 			case GPUCommand.BindTexture(slot, id, stages):
 				self.draws.bindTexture(slot, id, stages);
 			case GPUCommand.BindSampler(slot, id, stages):

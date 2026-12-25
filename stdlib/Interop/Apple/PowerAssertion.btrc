@@ -12,12 +12,8 @@ public class PowerAssertion {
 		self.assertion = assertion;
 	}
 
-	@noThrow private void closeInternal() {
-		self.assertion = null;
-	}
-
 	~PowerAssertion() {
-		self.closeInternal();
+		self.close();
 	}
 
 	/// Whether this power assertion has already been released.
@@ -25,7 +21,7 @@ public class PowerAssertion {
 
 	/// Releases the underlying IOKit power assertion immediately. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.closeInternal();
+		self.assertion = null;
 	}
 
 	/// Prevents user-idle display sleep for the lifetime of the returned `PowerAssertion`.

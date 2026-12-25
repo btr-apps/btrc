@@ -135,8 +135,8 @@ class SPIRVInterface {
 	Vector<ShaderVariable>? outputs = null;
 	// Byte offset of every descriptor set number in the module.
 	Vector<i64> setNumbers = [];
-	// The binding that stands for the push constant block, or -1 without one.
-	i32 pushSlot = -1;
+	// The binding that stands for the push constant block, if there is one.
+	i32? pushSlot = null;
 	// The module's push constant variables, and the byte offset of every storage class that says push constant.
 	Vector<u32> pushVariables = [];
 	Vector<i64> pushClasses = [];
@@ -171,14 +171,15 @@ class SPIRVInterface {
 	/// share the bytes of `vkCmdPushConstants`, while each stage has buffers of its own.
 	MemoryRange<u8> placeInSet(MemoryRange<u8> code, u32 number) {
 		// For each variable a binding, a descriptor set and `NonWritable`, which are 4, 4 and 3 words.
-		i64 added = self.pushSlot < 0 ? 0 : self.pushVariables.length * 44;
+		i32? slot = self.pushSlot;
+		i64 added = slot == null ? 0 : self.pushVariables.length * 44;
 		MemoryRange<u8> moved = MemoryRange.allocate<u8>(code.length + added);
 		moved.copyRange(0, code, 0, self.decorations);
 		moved.copyRange(self.decorations + added, code, self.decorations, code.length - self.decorations);
 		for at in self.setNumbers {
 			Bytes.writeU32LE(moved, at + added, number);
 		}
-		if (added == 0) {
+		if (slot == null || added == 0) {
 			return moved;
 		}
 		if (Bytes.readU32LE(moved, 4) < SPIRV_VERSION_1_3) {
@@ -189,7 +190,7 @@ class SPIRVInterface {
 		}
 		i64 at = self.decorations;
 		for variable in self.pushVariables {
-			at = writeDecoration(moved, at, variable, SPV_BINDING, u32(self.pushSlot));
+			at = writeDecoration(moved, at, variable, SPV_BINDING, u32(slot));
 			at = writeDecoration(moved, at, variable, SPV_DESCRIPTOR_SET, number);
 			at = writeDecoration(moved, at, variable, SPV_NON_WRITABLE, null);
 		}
@@ -678,8 +679,9 @@ SPIRVInterface reflectSPIRV(MemoryRange<u8> code, string entryPoint) {
 		}
 	}
 	if (pushed != null) {
-		out.pushSlot = out.freeSlot();
-		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.facts[pushed].bytes));
+		i32 slot = out.freeSlot();
+		out.pushSlot = slot;
+		out.bindings.push(ShaderBindingInfo(slot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.facts[pushed].bytes));
 	}
 	return out;
 }

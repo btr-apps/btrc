@@ -452,7 +452,7 @@ import Library.System.MappedFile;
 
 void main() {{
 	// 1. Multi-page MappedFile open, length, readSlice, copyInto, readByteAt, bounds, close & post-close guard
-	MappedFile mf = MappedFile.openReadOnly("{data_path}");
+	MappedFile mf = MappedFile.openRead("{data_path}");
 	bool normalOk = false;
 	try {{
 		MemoryRange<u8> head = mf.readSlice(0, 16);
@@ -486,7 +486,7 @@ void main() {{
 	Console.print(normalOk);
 
 	// 2. 0-byte file opens safely without EINVAL from mmap(len=0)
-	MappedFile zf = MappedFile.openReadOnly("{empty_path}");
+	MappedFile zf = MappedFile.openRead("{empty_path}");
 	bool zeroOk = false;
 	try {{
 		MemoryRange<u8> zs = zf.readSlice(0, 0);
@@ -503,14 +503,14 @@ void main() {{
 	// 3. Missing file throws NotFound and directory throws IsDirectory
 	bool missingOk = false;
 	try {{
-		MappedFile bad = MappedFile.openReadOnly("{missing_path}");
+		MappedFile bad = MappedFile.openRead("{missing_path}");
 		bad.close();
 	}} catch (PlatformError e) {{
 		missingOk = e.kind == ErrorKind.NotFound;
 	}}
 	bool dirOk = false;
 	try {{
-		MappedFile badDir = MappedFile.openReadOnly("{sub_dir}");
+		MappedFile badDir = MappedFile.openRead("{sub_dir}");
 		badDir.close();
 	}} catch (PlatformError e) {{
 		dirOk = e.kind == ErrorKind.IsDirectory;
@@ -526,7 +526,7 @@ void main() {{
             (leak_pkg / "btrc.toml").write_text(manifest("MappedLeakApp", "Library.Core", "Library.System"))
             (leak_pkg / "Main.btrc").write_text(
                 "import Library.System.MappedFile;\n\n"
-                f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tConsole.print(mf.length);\n}}\n"
+                f"void main() {{\n\tMappedFile mf = MappedFile.openRead(\"{data_path}\");\n\tConsole.print(mf.length);\n}}\n"
             )
             leak_res = build(leak_pkg, self._store, jobs=2, check_only=True)
             self.assertTrue(any("E0141" in d for d in leak_res.diagnostics), leak_res.diagnostics)
@@ -537,7 +537,7 @@ void main() {{
             (uac_pkg / "btrc.toml").write_text(manifest("MappedUseAfterCloseApp", "Library.Core", "Library.System"))
             (uac_pkg / "Main.btrc").write_text(
                 "import Library.System.MappedFile;\n\n"
-                f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tmf.close();\n\tConsole.print(mf.readByteAt(0));\n}}\n"
+                f"void main() {{\n\tMappedFile mf = MappedFile.openRead(\"{data_path}\");\n\tmf.close();\n\tConsole.print(mf.readByteAt(0));\n}}\n"
             )
             uac_res = build(uac_pkg, self._store, jobs=2, check_only=True)
             self.assertTrue(any("E0141" in d for d in uac_res.diagnostics), uac_res.diagnostics)
@@ -550,7 +550,7 @@ void main() {{
                 "import Library.System.MappedFile;\n\n"
                 "void main() {\n"
                 "\ttry {\n"
-                "\t\tMappedFile mf = MappedFile.openReadOnly(\"demo.bin\");\n"
+                "\t\tMappedFile mf = MappedFile.openRead(\"demo.bin\");\n"
                 "\t\ttry { Console.print(mf.length); } finally { mf.close(); }\n"
                 "\t} catch (PlatformError e) {\n"
                 "\t\tConsole.print(e.kind == ErrorKind.Unsupported);\n"

@@ -2,8 +2,8 @@
 
 /// Tells when the device finished a submission.
 public interface IFrameClock {
-	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
-	i64 finishedNs(i64 ticket);
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or null if it isn't known.
+	i64? finishedNs(i64 ticket);
 }
 
 const i64 FINISH_TIMES_KEPT = 64;
@@ -24,12 +24,12 @@ class FinishTimes implements IFrameClock {
 		self.times[slot] = atNs;
 	}
 
-	public i64 finishedNs(i64 ticket) {
+	public i64? finishedNs(i64 ticket) {
 		if (ticket <= 0) {
-			return 0;
+			return null;
 		}
 		i64 slot = ticket & (FINISH_TIMES_KEPT - 1);
-		return self.tickets[slot] == ticket ? self.times[slot] : 0;
+		return self.tickets[slot] == ticket ? self.times[slot] : null;
 	}
 }
 

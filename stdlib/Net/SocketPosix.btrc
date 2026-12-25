@@ -117,7 +117,7 @@ class PlatformRawSocket {
 		setsockopt(self.rawFd(), i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
 	}
 
-	/// Reads the kernel pending `SO_ERROR` integer via `getsockopt(SOL_SOCKET, SO_ERROR)` using `inout_buffer`.
+	/// The error that the system keeps for this socket, which this takes away, or 0.
 	private i32 readSocketError() {
 		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
 		u32 got = getsockopt(self.rawFd(), i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
@@ -344,19 +344,19 @@ class PlatformRawSocket {
 		shutdown(self.rawFd(), how);
 	}
 
-	/// Queries the local bound endpoint via `getsockname`.
+	/// The address that this socket is bound to.
 	SocketAddr localAddr() {
 		sockaddr_in6 raw = sockaddr_in6();
 		return decodePosixSockAddr(raw, getsockname(self.rawFd(), raw, u32(sockaddr_in6.byteSize())));
 	}
 
-	/// Queries the remote connected peer endpoint via `getpeername`.
+	/// The address of the peer that this socket is connected to.
 	SocketAddr peerAddr() {
 		sockaddr_in6 raw = sockaddr_in6();
 		return decodePosixSockAddr(raw, getpeername(self.rawFd(), raw, u32(sockaddr_in6.byteSize())));
 	}
 
-	/// Polls for readability up to `timeoutMs` milliseconds.
+	/// Whether there is something to read, or the end, after waiting up to `timeoutMs` for that.
 	bool pollReadable(i32 timeoutMs) {
 		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
 	}
@@ -364,7 +364,7 @@ class PlatformRawSocket {
 	/// Whether this socket has been closed.
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
 
-	/// Closes the socket descriptor. Safe to call more than once.
+	/// Closes the socket. Safe to call more than once.
 	@closes @noThrow void close() {
 		self.fd.close();
 	}

@@ -425,8 +425,12 @@ class PipeWireLink {
 		});
 	}
 
+	/// Removes the node, which waits for the data thread. The last reference has to go under the connection's lock, when nothing
+	/// else has `stream`.
 	~PipeWireLink() {
-		self.dispose();
+		self.stream = null;
+		self.process.close();
+		self.changed.close();
 	}
 
 	/// Describes packed 32-bit samples of these channels.
@@ -493,13 +497,6 @@ class PipeWireLink {
 		formats.set(0, PipeWireLink.describe(device.channels(self.isInput).names, sampleRate));
 		i64 all = PW_STREAM_FLAG_AUTOCONNECT() | PW_STREAM_FLAG_MAP_BUFFERS() | PW_STREAM_FLAG_RT_PROCESS() | PW_STREAM_FLAG_DONT_RECONNECT() | flags;
 		pw_stream_connect(made, i32(self.isInput ? SPA_DIRECTION_INPUT() : SPA_DIRECTION_OUTPUT()), u32(PW_ID_ANY()), i32(all), formats, 1);
-	}
-
-	/// Removes the node, which waits for the data thread. Call it under the connection's lock, when nothing else has `stream`.
-	@noThrow private void dispose() {
-		self.stream = null;
-		self.process.close();
-		self.changed.close();
 	}
 }
 

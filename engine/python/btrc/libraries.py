@@ -1,8 +1,6 @@
 """The libraries that a package's manifest names. A program opens those with `load` when it runs, and is linked with the
 rest. What the C compiler takes for each kind is `@flags` of the target."""
 
-from __future__ import annotations
-
 import json
 import os
 import re

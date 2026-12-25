@@ -288,7 +288,7 @@ class LateBackend extends SoftwareBackend {
 
 	public LateBackend() { super(); }
 	public override i64 pollCompletedFence() { return self.done; }
-	public override i64 finishedNs(i64 ticket) { return ticket <= self.done ? super.finishedNs(ticket) : 0; }
+	public override i64? finishedNs(i64 ticket) { return ticket <= self.done ? super.finishedNs(ticket) : null; }
 }
 """
 
