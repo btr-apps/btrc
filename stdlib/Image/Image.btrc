@@ -32,10 +32,10 @@ public struct ImageInfo {
 	public const ColorProfile? profile;
 
 	/// The file's EXIF data, for `ExifReader.parse`, or `null` if it has none.
-	public MemoryRange<u8>? exifPayload { get; private set; }
+	public const MemoryRange<u8>? exifPayload;
 
 	/// `colorSpace` is that of an image without a `profile`.
-	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, MemoryRange<u8>? exifPayload) {
+	ImageInfo(i64 width, i64 height, i64 orientation, PixelFormat format, ColorSpace? colorSpace, ColorProfile? profile, const MemoryRange<u8>? exifPayload) {
 		self.width = width;
 		self.height = height;
 		self.orientation = orientation;
@@ -194,7 +194,7 @@ public class Image {
 	/// 	Console.print(f"{image.width} x {image.height}"); // => 4 x 3
 	/// }
 	/// ```
-	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		if (PNGCodec.matches(bytes)) {
 			return PNGCodec.decode(bytes, maxBytes);
 		}
@@ -369,7 +369,7 @@ public class Image {
 	}
 
 	/// Stores the row `y`, as `setPixelAt` does.
-	@send public void writeRow(i64 y, MemoryRange<f32x4> pixels) {
+	@send public void writeRow(i64 y, const MemoryRange<f32x4> pixels) {
 		i64 at = self.placeOf(0, y);
 		if (pixels.length < self.width) {
 			throw IndexError(self.width - 1, pixels.length);
@@ -605,7 +605,7 @@ public class Image {
 
 	/// The ICC profile that says what the values mean in a file of the format `kind`, or `null` if they aren't known. It has one
 	/// curve and no colors if `isGray`. Throws if no profile can say it.
-	MemoryRange<u8>? profileFor(string kind, bool isGray) {
+	const MemoryRange<u8>? profileFor(string kind, bool isGray) {
 		ColorSpace? space = self.colorSpace;
 		ColorProfile? own = self.profile;
 		ColorProfile? profile = own != null || space == null ? own : ColorProfile.of(space);

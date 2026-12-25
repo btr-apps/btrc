@@ -16,7 +16,7 @@ const i64 JPEG_MIN_VISITED_BLOCKS = 4096;
 
 /// One JPEG being read. `nextScan` reads up to the start of the next scan's data, and `decode` all of the image.
 class JPEGDecoder {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	JPEGSegments segments;
 	Map<u8, MemoryRange<i32>> quantTables = Map<u8, MemoryRange<i32>>();
 	Map<u8, JPEGHuffDecTable> dcTables = Map<u8, JPEGHuffDecTable>();
@@ -50,7 +50,7 @@ class JPEGDecoder {
 	JPEGScan? openScan = null;
 	bool hasReadScan = false;
 
-	JPEGDecoder(MemoryRange<u8> bytes) {
+	JPEGDecoder(const MemoryRange<u8> bytes) {
 		self.bytes = bytes;
 		self.segments = JPEGSegments(bytes);
 	}
@@ -146,7 +146,7 @@ class JPEGDecoder {
 		}
 	}
 
-	private void readFrame(MemoryRange<u8> bytes) {
+	private void readFrame(const MemoryRange<u8> bytes) {
 		if (self.frame != null) {
 			throw FormatError("JPEG: duplicate SOF frame header");
 		}
@@ -191,7 +191,7 @@ class JPEGDecoder {
 		self.frame = JPEGFrame(i64(sof.width), i64(sof.height), components);
 	}
 
-	private void readScanHeader(MemoryRange<u8> bytes) {
+	private void readScanHeader(const MemoryRange<u8> bytes) {
 		JPEGFrame? frame = self.frame;
 		if (frame == null) {
 			throw FormatError("JPEG: encountered SOS before SOF");
@@ -239,13 +239,13 @@ class JPEGDecoder {
 
 	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
 	private void readApplicationData(JPEGSegment segment) {
-		MemoryRange<u8> bytes = segment.bytes;
+		const MemoryRange<u8> bytes = segment.bytes;
 		switch (segment.marker) {
 			case JPEG_APP0:
 				JFIFHeader? jfif = bytes.tryRead<JFIFHeader>();
 				self.isJFIF = self.isJFIF || (jfif != null && jfif.isValid);
 			case JPEG_APP1:
-				MemoryRange<u8>? exif = segment.exif;
+				const MemoryRange<u8>? exif = segment.exif;
 				if (exif != null && self.exifPayload == null) {
 					self.exifPayload = exif.clone();
 				}
@@ -264,7 +264,7 @@ class JPEGDecoder {
 		}
 	}
 
-	private void keepProfilePiece(JPEGProfileHeader header, MemoryRange<u8> piece) {
+	private void keepProfilePiece(JPEGProfileHeader header, const MemoryRange<u8> piece) {
 		i64 number = i64(header.piece);
 		i64 count = i64(header.pieces);
 		if (self.iccExpectedTotal == 0) {

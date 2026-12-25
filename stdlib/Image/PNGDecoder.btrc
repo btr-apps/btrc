@@ -41,7 +41,7 @@ const PNGPass PNG_WHOLE = PNGPass(0, 0, 1, 1);
 
 /// One PNG being read. `readHeader` reads up to the image data, and `decode` all of the image.
 class PNGDecoder {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	i64 pos;
 	i64 width = 0;
 	i64 height = 0;
@@ -51,7 +51,7 @@ class PNGDecoder {
 	PNGColor color = PNGColor();
 	MemoryRange<u8> palette = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> transparency = MemoryRange.allocate<u8>(0);
-	MemoryRange<u8>? exifPayload = null;
+	Optional<const MemoryRange<u8>> exifPayload = null;
 	/// What is known about the rows, and what is wrong with the file.
 	DecodedRows known = DecodedRows(0);
 	/// Whether the file ends before its end chunk.
@@ -61,7 +61,7 @@ class PNGDecoder {
 	/// How many bytes of the compressed image come before the first chunk whose checksum is wrong or missing.
 	i64 confirmedBytes = 0;
 
-	PNGDecoder(MemoryRange<u8> bytes) {
+	PNGDecoder(const MemoryRange<u8> bytes) {
 		if (bytes.length < Bytes.sizeOf<PNGSignature>() || !bytes.read<PNGSignature>().isValid) {
 			throw FormatError("PNG: the file doesn't start with PNG's signature");
 		}
@@ -78,7 +78,7 @@ class PNGDecoder {
 	}
 
 	/// The content of the chunk with this header at the reader's position, which goes past it, and whether its checksum is right.
-	private (MemoryRange<u8>, bool) readChunk(PNGChunkHeader header) {
+	private (const MemoryRange<u8>, bool) readChunk(PNGChunkHeader header) {
 		i64 length = i64(header.length);
 		if (self.isBeyondEnd(header)) {
 			throw FormatError("PNG: truncated chunk payload");
@@ -196,12 +196,12 @@ class PNGDecoder {
 				if (content.isEmpty || content.length % 3 != 0 || content.length > 768) {
 					throw FormatError("PNG: invalid PLTE chunk length");
 				}
-				self.palette = content;
+				self.palette = content.clone();
 			} else if (header.chunkType == u32(PNGChunkType.TRNS)) {
 				if (!self.transparency.isEmpty || content.isEmpty) {
 					throw FormatError("PNG: duplicate or empty tRNS chunk");
 				}
-				self.transparency = content;
+				self.transparency = content.clone();
 			} else if (header.chunkType == u32(PNGChunkType.EXIF)) {
 				self.exifPayload = content;
 			} else if (self.palette.isEmpty) {
@@ -470,7 +470,7 @@ class PNGDecoder {
 		}
 	}
 
-	private i32 sample(MemoryRange<u8> row, i64 index) {
+	private i32 sample(const MemoryRange<u8> row, i64 index) {
 		if (self.depth == 8) {
 			return i32(row[index]);
 		}
@@ -482,7 +482,7 @@ class PNGDecoder {
 	}
 
 	/// Writes a row of a pass into the image's row `y`.
-	private void putRow(MemoryRange<u8> row, i64 columns, PNGPass pass, i64 y, Image image) {
+	private void putRow(const MemoryRange<u8> row, i64 columns, PNGPass pass, i64 y, Image image) {
 		MemoryRange<u8> out = image.bytes;
 		i64 bpp = image.format.bytesPerPixel;
 		i64 to = (y * self.width + pass.x) * bpp;
