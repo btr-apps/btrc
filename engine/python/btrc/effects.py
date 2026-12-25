@@ -88,7 +88,10 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
-    """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
+    """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`). The getter of a field
+    reads it and does nothing else, so it keeps all but @send, which is about what other threads can change."""
+    if own.get("derived") and own.get("accessor") == "get" and language.box_effects.isdisjoint(base.get("forbids", ())):
+        return
     for required in base.get("forbids", ()):
         if not covers(own.get("forbids", ()), (required,)):
             raise CheckError(word, "E0137",

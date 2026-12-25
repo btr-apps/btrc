@@ -17,9 +17,14 @@ def derivation(types, found, parts_fn) -> tuple[tuple, list[str]]:
     return (), []
 
 
+def own(type, operator: str) -> list[dict]:
+    """The operators of a name that a type writes itself, rather than gets from its fields."""
+    return [each for each in type.functions.get(operator, ()) if not each.get("derived")]
+
+
 def defined(types, name: str, operator: str) -> list[dict]:
-    """The operators of a name that a type or one that it extends defines itself, rather than gets from its fields."""
-    return [each for type in types.chain(name) for each in type.functions.get(operator, ()) if not each.get("derived")]
+    """Those of a type and of the ones that it extends."""
+    return [each for type in types.chain(name) for each in own(type, operator)]
 
 
 def dropped(type, function: dict) -> bool:
@@ -30,12 +35,12 @@ def dropped(type, function: dict) -> bool:
 def key_parts(types, found, operator: str, parts_fn) -> list[str] | None:
     """The types in a type that have to be keys for it to be one, or None if it is none whatever they are: a type that
     writes the operator itself has to say its hash too, and one that gets it from its fields has the hash of those."""
-    category, own = types.language.operator_categories[operator], defined(types, found.name, operator)
+    category, written = types.language.operator_categories[operator], defined(types, found.name, operator)
     if types.subtype(found.name, types.language.keys[operator][1]):
-        return [found.arguments[g] for each in own for g, needed in each.get("constraints", ())
+        return [found.arguments[g] for each in written for g, needed in each.get("constraints", ())
                 if needed == category and g in found.arguments]
     derives, parts = derivation(types, found, parts_fn)
-    return None if own or all(granted != category for _, granted, *_ in derives) else parts
+    return None if written or all(granted != category for _, granted, *_ in derives) else parts
 
 
 def lacks(types, name: str, category: str | None, parts_fn) -> str:
@@ -61,7 +66,10 @@ def resolve_derived(types, found, parts_fn) -> None:
         return
     types.deriving.add(found.name)
     if found.shape is not None:
-        types.add_protocols(found)
+        found.categories |= {category for op, category in types.language.operator_categories.items() if any(
+            fn["object"] and fn["access"] != "private" and len(fn["generics"]) == len(owner.shape["generics"])
+            and [owner.of(each) for each in fn["parameters"]] == [owner.name]
+            for owner in (found, *types.inherited(found.name)) for fn in own(owner, op))}
         found.functions = {name: left for name, each in found.functions.items() if (left := [
             fn for fn in each if not fn.get("derived") or not fn.get("accessor") or any(
                 fn["accessor"] == other.get("accessor") for type in types.inherited(found.name)

@@ -298,20 +298,6 @@ class Types(dict):
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
         return other in self.inherited(found)
 
-    def add_protocols(self, user: UserType) -> None:
-        """Adds categories declared via `@overload(..., category = ...)` to a user type when it
-        or a type it inherits from defines a non-private instance operator taking that type."""
-        extra = set()
-        for owner in [user, *self.inherited(user.name)]:
-            for op_name, category in self.language.operator_categories.items():
-                if any(fn["object"] and fn["access"] != "private" and not fn.get("derived")
-                       and len(fn["generics"]) == len(owner.shape["generics"])
-                       and [owner.of(p) for p in fn["parameters"]] == [owner.name]
-                       for fn in owner.functions.get(op_name, [])):
-                    extra.add(category)
-        if extra:
-            user.categories |= extra
-
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
         the ones it extends first and the ones it implements last."""
