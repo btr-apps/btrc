@@ -158,6 +158,10 @@ fields = [
 	{ name = "Options", btrc = "options", type = "u32", c-type = "AUDCLNT_STREAMOPTIONS" },
 ]
 
+[[native.bindings.records]]
+name = "WaveFormatEx"
+c-type = "WAVEFORMATEX"
+
 # Functions take the address of its first part, a WAVEFORMATEX, which says that the rest follows.
 [[native.bindings.records]]
 name = "WaveFormatExtensible"

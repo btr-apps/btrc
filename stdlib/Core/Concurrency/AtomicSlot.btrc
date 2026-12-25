@@ -1,0 +1,59 @@
+//! AtomicSlot: a place for one object that two threads hand to each other, of which neither ever waits.
+
+import Library.Core.Concurrency.{Atomic, Slot};
+
+/// What the state of a slot says: that it's empty, that a thread is putting an object in or taking it out, or that it's full.
+const i64 SLOT_EMPTY = 0;
+const i64 SLOT_BUSY = 1;
+const i64 SLOT_FULL = 2;
+
+/// A place for one object that threads hand over without a lock, so a realtime thread can be on either side. Whoever takes the
+/// object has it alone, and can change it until it puts it back:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.AtomicSlot;
+///
+/// void main() {
+/// 	AtomicSlot<Vector<i64>> slot = AtomicSlot<Vector<i64>>();
+/// 	slot.tryPut([1, 2]);
+/// 	VoidTask adding = spawn(() => {
+/// 		Vector<i64>? numbers = slot.tryTake();
+/// 		if (numbers != null) {
+/// 			numbers.push(3);
+/// 			slot.tryPut(numbers);
+/// 		}
+/// 	});
+/// 	adding.join();
+/// 	Console.print(slot.tryTake()?.length); // => 3
+/// }
+/// ```
+///
+/// A thread that finds the slot empty does without the object: that is how one that may wait keeps a realtime thread out of it.
+/// `Slot` is for code that a mutex guards already, and `BlockingQueue` for threads that sleep until there is something.
+public class AtomicSlot<T> {
+	private const Slot<T> slot = Slot<T>();
+	private const Atomic<i64> state = Atomic<i64>(SLOT_EMPTY);
+
+	/// An empty slot.
+	public AtomicSlot() {}
+
+	/// Puts an object in the slot. If there is one already, that one stays, `item` ends and the result is `false`.
+	@dsp @send public bool tryPut(@exclusive T item) {
+		if (!self.state.trySet(SLOT_EMPTY, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
+			return false;
+		}
+		self.slot.put(item);
+		self.state.set(SLOT_FULL, MemoryOrder.Release);
+		return true;
+	}
+
+	/// The object in the slot, which is empty then. It's `null` if there is none, or if another thread is just putting it in.
+	@exclusive @dsp @send public T? tryTake() {
+		if (!self.state.trySet(SLOT_FULL, SLOT_BUSY, MemoryOrder.AcquireRelease)) {
+			return null;
+		}
+		T? item = self.slot.take();
+		self.state.set(SLOT_EMPTY, MemoryOrder.Release);
+		return item;
+	}
+}
