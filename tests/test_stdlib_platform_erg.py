@@ -355,11 +355,16 @@ void main() {{
 		MemoryRange<u8> tail = mf.readSlice(20464, 16);
 		MemoryRange<u8> emptySlice = mf.readSlice(20480, 0);
 		MemoryRange<u8> dst = MemoryRange.allocate<u8>(40);
+		dst.sliceTo(4).fill(0xA5);
+		dst.sliceFrom(36).fill(0x5A);
 		mf.copyInto(12287, dst, 4, 32);
 		MemoryRange<u8> toEnd = MemoryRange.allocate<u8>(8);
 		mf.copyInto(20472, toEnd);
 
-		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty && dst[3] == 0 && dst[36] == 0;
+		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty;
+		for (i64 i = 0; i < 4; i += 1) {{
+			if (dst[i] != 0xA5 || dst[36 + i] != 0x5A) {{ bytesMatch = false; }}
+		}}
 		for (i64 i = 0; i < 8; i += 1) {{
 			if (toEnd[i] != u8(((20472 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
 		}}
