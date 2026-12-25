@@ -75,15 +75,6 @@ public struct BLEAddress implements IFormattable {
 		return u8((self.packed >> u64((5 - index) * 8)) & 0xFF);
 	}
 
-	/// Returns a defensive 6-byte copy of this address.
-	public MemoryRange<u8> copyBytes() {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(6);
-		for (i64 i = 0; i < 6; i += 1) {
-			copy[i] = u8((self.packed >> u64((5 - i) * 8)) & 0xFF);
-		}
-		return copy;
-	}
-
 	/// Formats this address as uppercase `"AA:BB:CC:DD:EE:FF"`.
 	public string toString() {
 		StringBuilder sb = StringBuilder(17);
@@ -91,7 +82,7 @@ public struct BLEAddress implements IFormattable {
 			if (i > 0) {
 				sb.appendByte(':');
 			}
-			u8 b = u8((self.packed >> u64((5 - i) * 8)) & 0xFF);
+			u8 b = self.byteAt(i);
 			sb.appendByte(Hex.encodeNibbleUpper(b >> 4));
 			sb.appendByte(Hex.encodeNibbleUpper(b & 0x0F));
 		}

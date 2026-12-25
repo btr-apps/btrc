@@ -27,7 +27,8 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path, stdlib_files, tagged
+from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
+                    stdlib_files, tagged)
 from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
@@ -82,7 +83,7 @@ class Run:
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True)
+            saved, self.graph = kept(self.state, True, state_key(self.store.root, self.state))
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
@@ -166,9 +167,8 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
-            if path in self.digests and (path not in canonicalize or path in self.canon):
-                continue
-            if (stamp := stamp_of(path)) is None:
+            if (path in self.digests and (path not in canonicalize or path in self.canon)
+                    or (stamp := stamp_of(path)) is None):
                 continue
             want_canon = path in canonicalize
             old = self.record["inputs"].get(path)
@@ -218,27 +218,25 @@ class Run:
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
-            sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bind entry", "libraries")
-                    for p in entry[0].get(field, ())})
-            for field in ("deps", "absent"))
+            sorted({p for n, e in self.engine.graph.items() if n[0] in ("bind entry", "libraries")
+                    for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
                {"SDKROOT": os.environ.get("SDKROOT", "")} if ("sdkroot",) in self.engine.graph else {})
         record = {
-            "store": str(self.store.root), "identity": self.identity, "environment": env,
-            "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
-            "outputs_list": list(value.get("outputs", ())), "why": value.get("why", ""),
-            "suffixes": list(self.inputs.suffixes),
-            "roots": self.roots, "list": self.inputs.files(self.compiles), "inputs": live_stamps,
-            "tools": self.tools, "watched": self.watched, "folders": self.folders,
-            "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
-            "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
+            "store": str(self.store.root), "identity": self.identity, "environment": env, "target": self.target_name,
+            "profile": self.profile, "compiles": self.compiles, "outputs_list": list(value.get("outputs", ())),
+            "why": value.get("why", ""), "suffixes": list(self.inputs.suffixes), "roots": self.roots,
+            "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
+            "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
+            "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
-        self.store.write(self.state, packed(record, (self.engine.graph, self.engine.stale())), replace=True)
+        data = packed(record, (self.engine.graph, self.engine.stale()))
+        self.store.write(self.state, data, replace=True)
+        self.store.write(state_key(self.store.root, self.state), digest(data).encode(), replace=True)
         if not self.inputs.target:
-            self.store.write(os.path.join(self.output, "default-target"), packed(self.target.name), replace=True)
+            self.store.write(os.path.join(self.output, "default-target"), self.target.name.encode(), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
                          | {*self.roots})
@@ -372,10 +370,8 @@ class Run:
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "language": [names[name] for name in sorted(named) if name in names],
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
-                "generated": generated, "companions": companions,
-                "packages": [package["name"] for package in packages],
-                "prelude": [package["prelude"] for package in packages],
-                "native": [package["native"] for package in packages],
+                "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
+                "prelude": [p["prelude"] for p in packages], "native": [p["native"] for p in packages],
                 "diagnostics": [["", 0, 0, "E0004", message] for message in wrong] + bind_diags}
 
     def module(self, path: str):

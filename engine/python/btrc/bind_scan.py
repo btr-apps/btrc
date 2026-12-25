@@ -11,8 +11,9 @@ BRACKET_CLOSE = frozenset(")]}")
 
 def sdk_folders(conv: Convention, role: str) -> list[Path]:
     """The folders of `$SDKROOT` with headers, or with frameworks."""
-    sdk = os.environ.get("SDKROOT")
-    return [Path(sdk, each) for each in conv.syntax.get(role, ()) if Path(sdk, each).is_dir()] if sdk else []
+    root = Path(sdk).resolve() if (sdk := os.environ.get("SDKROOT")) else None
+    return [p for each in conv.syntax.get(role, ()) if root and (p := (root / each).resolve()).is_dir()
+            and p.is_relative_to(root)]
 
 
 def sdk_flags(conv: Convention, cc: str, is_sdk: bool = True) -> list[str]:
