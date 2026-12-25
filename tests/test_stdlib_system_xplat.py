@@ -130,82 +130,83 @@ void main() {
 	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOS.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}:{cpus}:{pwEq}");
 }
 """)
-            with real_headers.system("windows", self) as windows:
-                r_sys = build.build(sys_copy, td / "store_sys", target="windows", jobs=2, check_only=True)
-                self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
-                r_app = build.build(app, td / "store_app", target="windows", jobs=2)
-                self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
-                self.assertTrue(r_app.outputs)
+            for processor in real_headers.PROCESSORS:
+                with self.subTest(processor=processor), real_headers.system("windows", self, processor) as windows:
+                    r_sys = build.build(sys_copy, td / "store_sys", target="windows", processor=processor, jobs=2, check_only=True)
+                    self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
+                    r_app = build.build(app, td / "store_app", target="windows", processor=processor, jobs=2)
+                    self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
+                    self.assertTrue(r_app.outputs)
 
-                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Library.Interop.Windows" in p)
-                for api in (
-                    "QueryPerformanceCounter",
-                    "QueryPerformanceFrequency",
-                    "GetSystemTimePreciseAsFileTime",
-                    "Sleep",
-                    "GetSystemPowerStatus",
-                    "SystemStatusFlag",
-                    "SetLastError",
-                    "GetEnvironmentVariableW",
-                    "SetEnvironmentVariableW",
-                    "GetEnvironmentStringsW",
-                    "FreeEnvironmentStringsW",
-                    "GetComputerNameW",
-                    "GetSystemInfo",
-                    "GetModuleFileNameW",
-                    "CreateProcessW",
-                    "CreateNamedPipeW",
-                    "PIPE_REJECT_REMOTE_CLIENTS",
-                    "BCryptGenRandom",
-                    "InitializeProcThreadAttributeList",
-                    "UpdateProcThreadAttribute",
-                    "DeleteProcThreadAttributeList",
-                    "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
-                    "CreateEventW",
-                    "WaitForMultipleObjects",
-                    "CREATE_NO_WINDOW",
-                    "PROC_THREAD_ATTRIBUTE_JOB_LIST",
-                    "TerminateJobObject",
-                    "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
-                    "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
-                    "CreateToolhelp32Snapshot",
-                    "WAIT_FAILED",
-                    "GetOverlappedResult",
-                    "CancelIoEx",
-                    "FILE_FLAG_OVERLAPPED",
-                    "FILE_READ_ATTRIBUTES",
-                    "SYNCHRONIZE",
-                    "STARTF_USESTDHANDLES",
-                    "hStdInput",
-                    "hStdOutput",
-                    "hStdError",
-                    "hProcess",
-                    "hThread",
-                    "WaitForSingleObject",
-                    "GetExitCodeProcess",
-                    "TerminateProcess",
-                    "CreateFileMappingW",
-                    "MapViewOfFile",
-                    "UnmapViewOfFile",
-                    "btrc__copy_bytes_at__",
-                    "btrc__wstr_len_at__",
-                    "sizeof(STARTUPINFOEXW)",
-                    "sizeof(SECURITY_ATTRIBUTES)",
-                    "sizeof(PROCESS_MEMORY_COUNTERS)",
-                    "GetProcessMemoryInfo",
-                    "GetProcessTimes",
-                    "CreateFileW",
-                    "SetFilePointerEx",
-                    "FILE_FLAG_BACKUP_SEMANTICS",
-                    "MoveFileExW",
-                    "GetFileAttributesExW",
-                    "GetConsoleMode",
-                ):
-                    self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
-                for forbidden in ("SetStdHandle", "PeekNamedPipe", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
-                    self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
+                    joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.System" in p or "Library.Interop.Windows" in p)
+                    for api in (
+                        "QueryPerformanceCounter",
+                        "QueryPerformanceFrequency",
+                        "GetSystemTimePreciseAsFileTime",
+                        "Sleep",
+                        "GetSystemPowerStatus",
+                        "SystemStatusFlag",
+                        "SetLastError",
+                        "GetEnvironmentVariableW",
+                        "SetEnvironmentVariableW",
+                        "GetEnvironmentStringsW",
+                        "FreeEnvironmentStringsW",
+                        "GetComputerNameW",
+                        "GetSystemInfo",
+                        "GetModuleFileNameW",
+                        "CreateProcessW",
+                        "CreateNamedPipeW",
+                        "PIPE_REJECT_REMOTE_CLIENTS",
+                        "BCryptGenRandom",
+                        "InitializeProcThreadAttributeList",
+                        "UpdateProcThreadAttribute",
+                        "DeleteProcThreadAttributeList",
+                        "PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+                        "CreateEventW",
+                        "WaitForMultipleObjects",
+                        "CREATE_NO_WINDOW",
+                        "PROC_THREAD_ATTRIBUTE_JOB_LIST",
+                        "TerminateJobObject",
+                        "JOB_OBJECT_LIMIT_BREAKAWAY_OK",
+                        "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
+                        "CreateToolhelp32Snapshot",
+                        "WAIT_FAILED",
+                        "GetOverlappedResult",
+                        "CancelIoEx",
+                        "FILE_FLAG_OVERLAPPED",
+                        "FILE_READ_ATTRIBUTES",
+                        "SYNCHRONIZE",
+                        "STARTF_USESTDHANDLES",
+                        "hStdInput",
+                        "hStdOutput",
+                        "hStdError",
+                        "hProcess",
+                        "hThread",
+                        "WaitForSingleObject",
+                        "GetExitCodeProcess",
+                        "TerminateProcess",
+                        "CreateFileMappingW",
+                        "MapViewOfFile",
+                        "UnmapViewOfFile",
+                        "btrc__copy_bytes_at__",
+                        "btrc__wstr_len_at__",
+                        "sizeof(STARTUPINFOEXW)",
+                        "sizeof(SECURITY_ATTRIBUTES)",
+                        "sizeof(PROCESS_MEMORY_COUNTERS)",
+                        "GetProcessMemoryInfo",
+                        "GetProcessTimes",
+                        "CreateFileW",
+                        "SetFilePointerEx",
+                        "FILE_FLAG_BACKUP_SEMANTICS",
+                        "MoveFileExW",
+                        "GetFileAttributesExW",
+                        "GetConsoleMode",
+                    ):
+                        self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
+                    for forbidden in ("SetStdHandle", "PeekNamedPipe", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
+                        self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
 
-                windows.compile(r_app.outputs, td)
+                    windows.compile(r_app.outputs, td)
 
     def test_web_native_system_and_interop_wasm32_and_host_c11_oracle(self):
         with tempfile.TemporaryDirectory(prefix="btrc-sys-web-") as raw:
