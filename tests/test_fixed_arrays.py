@@ -491,7 +491,8 @@ void main() {}
 
     def test_a_loop_over_numbers_with_no_type_is_refused(self):
         self.reports("""void main() { for each in [3, 4] { } }
-""", ["Main.btrc:1:27: E0104: can't infer which type this is"])
+""", ["Main.btrc:1:27: E0104: can't infer which type this is: write out its type, such as Vector<i64>, or a number's, "
+      "such as i64(3)"])
 
     def test_a_loop_up_to_a_length_needs_no_check(self):
         """A counter that is compared with a constant can't wrap, whatever its type is. One that is compared with

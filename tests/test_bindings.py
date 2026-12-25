@@ -14,9 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import bind_classify, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from header_text import HeaderReader, with_macros  # noqa: E402
-from btrc import bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
+from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
 CORE = ROOT / "stdlib" / "Core"
@@ -409,7 +410,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (CFData?, CFError?) copy_cert_err(", s_a)
         self.assertIn("public CFString? c_cf_null_out()", s_a)
         self.assertIn("public CFString? kWeakKey()", s_a)
-        # Out-handle MUST be wrapped into RC local BEFORE throwing `wrapText` allocates!
+        # Out-handle MUST be wrapped into RC local BEFORE throwing `textResultPre` allocates!
         fn_ftr = s_a[s_a.index("public (string, CFString?) fetch_text_and_ref"):]
         self.assertLess(fn_ftr.index("outValue_wrap = CFString(outValue_out);"),
                         fn_ftr.index("MemoryRange.allocate<u8>(str_out_len)"))
@@ -499,7 +500,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 GetIntPtr()", s_com)
         self.assertNotIn("class INT", s_com)
         # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
-        uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+        uw_bad = found(self.convs["web"], {"bad.idl": (
             'typedef unsigned long GLenum;\n'
             'typedef sequence<octet> ByteSeq;\n'
             'typedef DOMString? OptStr;\n'
@@ -536,9 +537,7 @@ class BindingGeneratorTests(unittest.TestCase):
             'interface Console { readonly attribute unsigned long level; };\n'
             'interface PlatformError { readonly attribute unsigned long code; };\n'
             'interface MemoryRange { readonly attribute unsigned long length; };\n'
-            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n',
-            "bad.idl",
-        )
+            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n')})
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
                                                        "OtherW.MODE", "BadW.optProm", "AsyncW.fetch",
                                                        "BadW.pushBytes", "BadW.pullBytes"], [("bad.idl", False)])
@@ -581,7 +580,7 @@ class BindingGeneratorTests(unittest.TestCase):
             tmp = Path(td)
             store = tmp / "store"
 
-            # 1. Windows SAL + @closes consumed unique handle + strPrep + nullable @closes + two @closes handles:
+            # 1. Windows SAL + @closes consumed unique handle + textPrep + nullable @closes + two @closes handles:
             #    must pass FULL btrc type-check AND closes.py (E0141) check via `build.build(check_only=True)`.
             pkg_win = make_package(tmp, "WinPkg", {
                 "win_api.h": (
@@ -817,7 +816,7 @@ class BindingGeneratorTests(unittest.TestCase):
             res_leak = build.build(pkg_leak, store, jobs=1, check_only=True)
             self.assertTrue(any("E0141" in d for d in res_leak.diagnostics), res_leak.diagnostics)
 
-            # 2. Runtime traps: @closes+strPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
+            # 2. Runtime traps: @closes+textPrep, nullable @closes, double-consume trap, AND multi-handle zero-leak!
             pkg_ok = make_package(tmp, "SafeH", {
                 "fake.h": hdr, "fake.btrd": conv_btrd, "btrc.toml": toml,
                 "Main.btrc": (
