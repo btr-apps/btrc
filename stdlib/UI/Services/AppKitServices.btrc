@@ -314,7 +314,11 @@ class PanelQuestion {
 	/// Shows the panel and returns: as a sheet of the front window, or by itself if there is none. The block keeps this until
 	/// the user answers.
 	void ask() {
-		UiPanelAnswer block = UiPanelAnswer((i64 response) => { self.end(response == MODAL_RESPONSE_OK); });
+		UiPanelAnswer block = UiPanelAnswer((i64 response) => {
+			try {
+				self.end(response == MODAL_RESPONSE_OK);
+			} catch (IError ignored) {}
+		});
 		self.block = block;
 		NSView? window = NSApplication_mainWindow(ensureAppKitApplication());
 		if (window != null) {

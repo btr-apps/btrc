@@ -233,7 +233,7 @@ thread = "caller"
 mode = "objcBlock"
 c-result = "void"
 result = "void"
-params = [{ name = "response", c-type = "NSModalResponse", type = "i64" }]
+params = [{ name = "response", c-type = "long", type = "i64" }]
 
 # AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
 # a control runs in it, and nothing keeps that from blocking.
