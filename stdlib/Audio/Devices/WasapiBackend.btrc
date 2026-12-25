@@ -49,12 +49,13 @@ struct WasapiAnswer {
 		self.kind = kind;
 	}
 
-	/// What went wrong.
+	/// A call that Windows refused.
+	@noThrow static WasapiAnswer refused(PlatformError error) {
+		return WasapiAnswer(DeviceFormat(), false, true, error.text, error.operation, error.code, error.kind);
+	}
+
+	/// What else went wrong.
 	@noThrow static WasapiAnswer failed(IError error) {
-		PlatformError? refused = error as PlatformError?;
-		if (refused != null) {
-			return WasapiAnswer(DeviceFormat(), false, true, refused.text, refused.operation, refused.code, refused.kind);
-		}
 		string reason = "";
 		try {
 			reason = error.message();
@@ -634,6 +635,8 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 	WasapiAnswer refusal = done;
 	try {
 		run.start();
+	} catch (PlatformError refused) {
+		refusal = WasapiAnswer.refused(refused);
 	} catch (IError failed) {
 		refusal = WasapiAnswer.failed(failed);
 	}
@@ -659,6 +662,8 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 		if (request != null) {
 			serveWasapi(request, link);
 		}
+	} catch (PlatformError refused) {
+		link.answer(WasapiAnswer.refused(refused));
 	} catch (IError notOpened) {
 		link.answer(WasapiAnswer.failed(notOpened));
 	} finally {

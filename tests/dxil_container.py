@@ -20,6 +20,7 @@ class Element(NamedTuple):
     kind: int  # 1 is u32, 2 is i32, 3 is f32, 4 is u16, 5 is i16, 6 is f16
     register: int
     lanes: int  # one bit for each
+    index: int = 0  # the register again, for a value that a vertex shader gives to the pixels
 
 
 def word(data: bytes, at: int) -> int:
@@ -37,11 +38,17 @@ def signature(part: bytes) -> list[Element]:
     elements, names = [], 8 + 32 * count
     for at in range(8, names, 32):
         stream, name, index, system, kind, register, masks, precision = words(part[at:at + 32])
-        assert stream == index == precision == 0 and names <= name < len(part)
-        elements.append(Element(part[name:part.index(0, name)].decode(), system, kind, register, masks & 0xFF))
+        assert stream == precision == 0 and names <= name < len(part)
+        elements.append(Element(part[name:part.index(0, name)].decode(), system, kind, register, masks & 0xFF, index))
+        assert index == (0 if elements[-1].name.startswith("SV_") else register)
     assert [each.register for each in elements] == list(range(count)), "a register for each row"
-    assert len(part) == names + sum(len(name) + 1 for name in {each.name for each in elements})
+    assert len(part) == names + sum(len(each.name) + 1 for each in elements), "a name for each row"
     return elements
+
+
+def lanes_of(elements: list[Element]) -> int:
+    """How many lanes there are up to the last one: a row has four, whether they are used or not."""
+    return 4 * len(elements[:-1]) + sum(each.lanes.bit_count() for each in elements[-1:])
 
 
 def pipeline_state(part: bytes, inputs: list[Element], outputs: list[Element]) -> tuple[str, list[tuple[int, ...]], list[int]]:
@@ -56,19 +63,27 @@ def pipeline_state(part: bytes, inputs: list[Element], outputs: list[Element]) -
         assert word(part, at) == 16
         resources = [tuple(words(part[at + 4 + 16 * i:at + 20 + 16 * i])) for i in range(count)]
         at += 4 + 16 * count
-    assert words(part[at:at + 8]) == [4, 0], "a table of strings with nothing in it"
-    at += 8
+    texts, at = part[at + 4:at + 4 + word(part, at)], at + 4 + word(part, at)
+    given = [each for each in [*inputs, *outputs] if not each.name.startswith("SV_")]  # what the system doesn't name
+    text = b"".join(b"\0" + each.name.encode() for each in given) + b"\0"
+    assert texts == text.ljust(len(text) + 3 & ~3, b"\0"), "a name for each of these"
     if not (inputs or outputs):
         assert part[at:] == bytes(4)
         return stage, resources, []
-    assert words(part[at:at + 12]) == [1, 0, 16]
+    indices = [0, *(each.index for each in given)]
+    assert words(part[at:at + 4 * len(indices) + 8]) == [len(indices), *indices, 16]
+    at += 4 * len(indices) + 8
     for i, each in enumerate([*inputs, *outputs]):
-        row = part[at + 12 + 16 * i:at + 28 + 16 * i]
-        assert row[:8] == bytes(8) and each.name.startswith("SV_") and row[14:] == bytes(2), "a value that the system names"
+        row = part[at + 16 * i:at + 16 + 16 * i]
+        name, index = words(row[:8])
+        assert texts[name:texts.index(0, name)].decode() == ("" if each.name.startswith("SV_") else each.name)
+        assert indices[index] == each.index and row[14:] == bytes(2)
         assert row[8:10] == bytes([1, each.register]) and row[10] == 0x40 | each.lanes.bit_count() and row[12] == each.kind
-    at += 12 + 16 * len([*inputs, *outputs])
-    reach = words(part[at:])
-    assert len(reach) == (4 * len(inputs) if outputs else 0) and all(each < 16 for each in reach)
+    at += 16 * len([*inputs, *outputs])
+    wide = 4 * (len(outputs) + 7 >> 3)
+    assert len(part) - at == 4 * len(inputs) * wide
+    reach = [int.from_bytes(part[here:here + wide], "little") for here in range(at, len(part), wide or 1)]
+    assert all(each < 1 << lanes_of(outputs) for each in reach)
     return stage, resources, reach
 
 
@@ -270,13 +285,14 @@ def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict
     blocks, records = bitcode(dxil[24:])
     made = module(records, threads)
     if inputs or outputs:
-        lanes_in = 4 * len(inputs[:-1]) + sum(each.lanes.bit_count() for each in inputs[-1:])
-        assert made["state"] == [lanes_in, outputs[0].lanes.bit_count(), *reach[:lanes_in]] and not any(reach[lanes_in:])
+        lanes_in, wide = lanes_of(inputs), len(outputs) + 7 >> 3
+        said = [each >> 32 * i & 0xFFFFFFFF for each in reach[:lanes_in] for i in range(wide)]
+        assert made["state"] == [lanes_in, lanes_of(outputs), *said] and not any(reach[lanes_in:])
     assert (model, 6, minor) == made.pop("model") and model == stage, "one stage and one model"
     assert made.pop("features") == features, "the features that the module needs"
     assert made.pop("resources") == resources, "the module's resources, in the order of the pipeline's part"
     for listed, elements, table in zip(made.pop("rows"), (inputs, outputs), ("ISG1", "OSG1")):
-        said = [(row[1], KINDS[row[2]], row[8], row[7]) for row in listed or []]
-        assert said == [(each.name, each.kind, each.register, each.lanes.bit_count()) for each in elements], f"{table} and the module"
+        said = [(row[1], KINDS[row[2]], row[8], row[7], row[4]) for row in listed or []]
+        assert said == [(each.name, each.kind, each.register, each.lanes.bit_count(), [each.index]) for each in elements], f"{table} and the module"
     return {"blocks": blocks, "records": records, "bc": dxil[24:], "stage": program, "inputs": inputs,
             "outputs": outputs, "resources": resources, "features": features, "minor": minor, **made}

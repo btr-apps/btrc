@@ -98,6 +98,10 @@ irreducible externParam;
 	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .i = (jint){name} }}")
 irreducible externParam;
 
+@when(T, struct) @when(T, 17)
+@emit("const {type} *{name}", name = "{name}", arg = "btrc__to_c__{type}__(*{name})", abi = "{cType}",
+	objcArg = "btrc__to_c__{type}__(*{name})", objcAbi = "{cType}")
+irreducible externParam;
 @when(T, struct)
 @emit("{type} {name}", name = "{name}", arg = "btrc__to_c__{type}__({name})", abi = "{cType}",
 	objcArg = "btrc__to_c__{type}__({name})", objcAbi = "{cType}")
