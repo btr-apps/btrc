@@ -187,6 +187,26 @@ class Slots {
                             "Console.print(ended.elsewhere.get());",
                             before=PARTS, corpus="Gallery")
 
+    def test_an_object_that_its_parent_shared_before_its_fields_had_values(self):
+        # An object that isn't marked as shared would end on the other thread, at once, and count its references wrongly.
+        self.prints(["0", "5"], "Mutex<Box> box = Mutex<Box>(Box());", "Atomic<bool> filled = Atomic<bool>(false);",
+                    "VoidTask other = spawn(() => {", "    while (!filled.get()) {}",
+                    "    Base? base = box.lock().value.base;", "    if (base != null) { base.clear(); }", "});",
+                    "{ MutexGuard<Box> writing = box.lock(); Kid(writing.value); }", "filled.set(true);", "other.join();",
+                    "Console.print(Ends.all.get());", "{ Part own = Part(); }", "Console.print(Ends.all.get());",
+                    before="""class Ends { public static Atomic<i64> all = Atomic<i64>(0); }
+class Part { public Part() {} ~Part() { Ends.all.add(1); } }
+class Box { public Base? base = null; }
+class Base { public Base(Box box) { box.base = self; } @send @realtime public void clear() {} }
+class Kid extends Base {
+    public Part? one = Part();
+    public Part?[2] two = [Part(), Part()];
+    public Vector<Part>? three = [Part()];
+    public Kid(Box box) { super(box); }
+    @send @realtime public override void clear() { self.one = null; self.two = [null, null]; self.three = null; }
+}
+""", corpus="Gallery")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -282,6 +282,13 @@ helper isShared;
 @include("stddef.h")
 helper share;
 
+/// Shares what the fields of an object lead to, if the object is shared: the constructor of its parent class can have given
+/// it away before they had values.
+@emit("btrc__share_fields__",
+	helpers = "static inline void btrc__share_fields__({helper.object} *made__) {{\n\tif ({helper.isShared}(made__) && made__->class__[3].function != NULL) {{\n\t\t((void (*)(void *, {helper.visitFn}, void *))made__->class__[3].function)(made__, {helper.share}, NULL);\n\t}}\n}}")
+@include("stddef.h")
+helper shareFields;
+
 /// A value that goes into `owner`: what other threads can reach there has to be shared first. No owner means that only
 /// this thread can reach the place.
 @emit("btrc__into__",
