@@ -28,8 +28,8 @@ const u32 FLAC_MAGIC = 0x664C6143;
 const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 /// How many frames go into the MD5 sum at a time.
 const i64 FLAC_MD5_FRAMES = 1024;
-/// Default safety cap on decoded i32 PCM output bytes (256 MiB).
-const i64 FLAC_DEFAULT_MAX_OUTPUT_BYTES = 268435456;
+/// Default safety cap on decoded i32 PCM output bytes (2 GiB; ~46 min stereo at 96 kHz, ~101 min at 44.1 kHz).
+const i64 FLAC_DEFAULT_MAX_OUTPUT_BYTES = 2147483648;
 
 /// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
 enum FLACMetaBlockType : u8 { StreamInfo = 0 }

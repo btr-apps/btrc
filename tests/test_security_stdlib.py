@@ -67,7 +67,7 @@ PROGRAM = """import Library.Audio.FLACCodec;
 import Library.Core.Compression.{CompressionError, Zip};
 import Library.Core.Data.{ParseError, TOML};
 import Library.Core.Memory.Runtime;
-import Library.Image.PNGCodec;
+import Library.Image.{Image, PNGCodec};
 import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions, Value};
 import Library.System.{Directory, File, Path};
 
@@ -124,19 +124,19 @@ void main() {
 	}
 	Console.print(tempBlocked ? "temp_prefix_blocked" : "temp_prefix_allowed");
 
-	// 5. PNG oversized tRNS and duplicate iCCP rejection
+	// 5. PNG oversized tRNS rejected; duplicate iCCP and alpha+tRNS ignored with problem note
 	try {
 		PNGCodec.decode(File.readBytes(Path.join(dir, "big_trns.png")));
 		Console.print("png_trns_allowed");
 	} catch (FormatError ignored) {
 		Console.print("png_trns_blocked");
 	}
-	try {
-		PNGCodec.decode(File.readBytes(Path.join(dir, "dup_iccp.png")));
-		Console.print("png_iccp_allowed");
-	} catch (FormatError ignored) {
-		Console.print("png_iccp_blocked");
-	}
+	Image dupIccp = PNGCodec.decode(File.readBytes(Path.join(dir, "dup_iccp.png")));
+	string? iccpProb = dupIccp.problem;
+	Console.print(iccpProb != null && iccpProb.contains("duplicate iCCP") ? "png_iccp_noted" : "png_iccp_missed");
+	Image alphaTrns = PNGCodec.decode(File.readBytes(Path.join(dir, "alpha_trns.png")));
+	string? alphaProb = alphaTrns.problem;
+	Console.print(alphaProb != null && alphaProb.contains("has alpha") ? "png_alpha_trns_noted" : "png_alpha_trns_missed");
 
 	// 6. FLAC decode maxOutputBytes enforcement
 	MemoryRange<i32> ch = MemoryRange.allocate<i32>(1024);
@@ -188,6 +188,15 @@ class TestStdlibSecurityHardening(unittest.TestCase):
             (data_dir / "big_trns.png").write_bytes(_make_png([(b"tRNS", b"\x00" * 512)], color_type=2))
             iccp = b"p\x00\x00" + zlib.compress(b"\x00" * 64)
             (data_dir / "dup_iccp.png").write_bytes(_make_png([(b"iCCP", iccp), (b"iCCP", iccp)], color_type=2))
+            rgba_idat = zlib.compress(b"\x00\x01\x02\x03\xff")
+            rgba_png = b"".join([
+                b"\x89PNG\r\n\x1a\n",
+                _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)),
+                _png_chunk(b"tRNS", b"\x00" * 512),
+                _png_chunk(b"IDAT", rgba_idat),
+                _png_chunk(b"IEND", b""),
+            ])
+            (data_dir / "alpha_trns.png").write_bytes(rgba_png)
 
             pkg = root / "App"
             pkg.mkdir()
@@ -208,7 +217,8 @@ class TestStdlibSecurityHardening(unittest.TestCase):
                 "path_ok",
                 "temp_prefix_blocked",
                 "png_trns_blocked",
-                "png_iccp_blocked",
+                "png_iccp_noted",
+                "png_alpha_trns_noted",
                 "flac_cap_blocked",
                 "flac_ok",
                 "script_mem_blocked",
