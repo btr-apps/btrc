@@ -276,7 +276,7 @@ COMMAND = r"""
 Expand-Archive work.zip . -Force
 $dll = Get-ChildItem "C:\Program Files (x86)\Microsoft\Edge*" -Recurse -Filter dxcompiler.dll | Select-Object -First 1
 Get-Content jobs.txt | ForEach-Object { "== $_"; & .\run.exe $dll.FullName $_; if ($LASTEXITCODE) { "exit code $LASTEXITCODE" } }
-Compress-Archive -Path *.out -DestinationPath results.zip -Force
+Compress-Archive -Path jobs.txt, *.out -DestinationPath results.zip -Force
 "== results"
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\results.zip"), "InsertLineBreaks")
 cmd /c exit 0

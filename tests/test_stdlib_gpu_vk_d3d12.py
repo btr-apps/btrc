@@ -732,7 +732,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         self.check_cuda(ptx)
 
     def check_cuda(self, kernels: str = "") -> None:
-        driver = next((Path(d) for d in ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib") if (Path(d) / "libcuda.so").is_file()), None)
+        driver = find_cuda_driver()
         if driver is None:
             self.skipTest("found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as td:
@@ -828,6 +828,12 @@ def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
         if made.returncode:
             raise RuntimeError(made.stderr)
     return exe
+
+
+def find_cuda_driver() -> Path | None:
+    """The folder of NVIDIA's libcuda.so."""
+    folders = ("/run/opengl-driver/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+    return next((Path(each) for each in folders if (Path(each) / "libcuda.so").is_file()), None)
 
 
 def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str]:
