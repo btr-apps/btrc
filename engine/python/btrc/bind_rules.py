@@ -123,7 +123,7 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, type_ranges: dict
                    raw_bool: str) -> bool:
     """Whether a header declares a type of the conventions as something else than the number that they have for it."""
     known, is_c = conv.type_maps.get(name, {}), conv.reader == "c"
-    for td in () if known.get("struct") else _declared(name, "", unit):
+    for td in () if known.get("value") else _declared(name, "", unit):
         if td is None or td.kind != "type_alias" or td.target is None:
             return td is None or is_c and td.kind != "type_alias"
         tgt, number = td.target, conv.type_maps.get(td.target.base)
@@ -161,7 +161,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     seen, cur, const = set(), ref, conv.first_token("const_tok")
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         td, tm_e = unit.types[cur.base], conv.type_maps.get(cur.raw) or conv.type_maps.get(cur.base) or {}
-        if conv.reader == "c" and td.kind != "type_alias" and tm_e and not tm_e.get("struct"):
+        if conv.reader == "c" and td.kind != "type_alias" and tm_e and not tm_e.get("value"):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
@@ -259,7 +259,7 @@ def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
 def _is_number_array(ref: RawTypeRef, conv: Convention, raw_void: str) -> bool:
     known = conv.type_maps.get(ref.base, {"to": raw_void})
     return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0
-            and not known.get("struct") and known["to"] != raw_void)
+            and not known.get("value") and known["to"] != raw_void)
 
 
 def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:

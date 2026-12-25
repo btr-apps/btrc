@@ -51,6 +51,28 @@ class ReadOnlyRanges(Case):
                     "Picture q = Picture(MemoryRange.allocate<u8>(4));", "q.clear();", "const Picture r = q;",
                     "Console.print(r.at(0));", "Console.print(a == b && b == a);", before=BEFORE, corpus="Gallery")
 
+    def test_an_interface_keeps_a_borrowed_result_read_only(self):
+        self.prints(["2"], *RANGE, "IIterable<f32> items = b;", "Console.print(items.get(0));",
+                    before="", corpus="Gallery")
+        source = """interface ISource<T> { T first(); }
+interface IRows extends ISource<MemoryRange<u8>> { }
+struct Rows implements IRows {
+    public Vector<u8> bytes;
+    @writes public void clear() { self.bytes[0] = 0; }
+    public MemoryRange<u8> first() { return self.bytes.memoryRange(); }
+}
+"""
+        for target in ("ISource<MemoryRange<u8>>", "IRows"):
+            with self.subTest(target):
+                before = source + f"""void write(const Rows rows) {{
+    {target} items = rows;
+    items.first().fill(1);
+}}
+"""
+                result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
+                self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+                self.assertIn(f"error E0103: expected {target}, found const Rows", result.diagnostics[0])
+
     def test_a_copy_of_a_read_only_range_can_be_written(self):
         self.prints(["2", "9"], *RANGE, "MemoryRange<f32> c = b.clone();", "c[0] = 9.0;", "Console.print(b[0]);",
                     "Console.print(c[0]);", before=BEFORE, corpus="Gallery")

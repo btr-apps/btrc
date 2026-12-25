@@ -178,6 +178,11 @@ class Language(Spelling):
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
 
+    def present(self, type: str | None) -> str:
+        """The type of an optional's value where there is one, or the type itself."""
+        head, arguments = split(type or "")
+        return arguments[0] if head in self.flattens else type or ""
+
     def converts(self, feature: Feature) -> bool:
         """Whether a feature's value is the one of its first parameter, as another type."""
         return feature.cast or feature in self.narrowed or feature in self.implicit

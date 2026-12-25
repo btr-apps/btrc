@@ -51,7 +51,7 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
             raise cls._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
         is_null = not c.is_macro and (cref.nullable is True or h.raw_type == cls._mp("rawPtr") and cref.can_be_null)
         return BoundConst(safe, c.name, "handle", cls._opt(h.name, is_null), h.name, is_null, value=c.value)
-    if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("struct")
+    if (not cref.c_tag and (tm := cls.conv.type_maps.get(cref.raw)) and not tm.get("value")
             and (bt := tm["to"]) != cls._mp("rawVoid")):
         value = br.scalar_literal(cls, c, sym_key, bt) if cls.conv.reader != "c" or inline_lit else ""
         return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=value)

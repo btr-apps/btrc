@@ -26,7 +26,7 @@ class PosixMapping implements MappedMemory {
 		return self.memory.readByteAt(index);
 	}
 
-	@noThrow public void close() {
+	@closes @noThrow public void close() {
 		try {
 			munmap(self.memory, self.length);
 		} catch (IError ignored) {}

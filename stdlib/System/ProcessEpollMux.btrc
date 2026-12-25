@@ -68,10 +68,10 @@ class QuietPipeWriter {
 
 /// Waits for several pipes and for the end of one child at once.
 class ProcessMux {
-	private FileDescriptor epFd;
+	@closes private FileDescriptor epFd;
 	private const epoll_event change = epoll_event();
 	private const epoll_event event = epoll_event();
-	private FileDescriptor? child = null;
+	@closes private FileDescriptor? child = null;
 	/// The child that has to be asked for, because the kernel has no descriptor for a process.
 	private i32? askedChild = null;
 
@@ -102,6 +102,7 @@ class ProcessMux {
 	/// Waits for the end of the child `pid` too.
 	void addChild(i32 pid) {
 		FileDescriptor? process = openProcess(pid);
+		self.child?.close();
 		self.child = process;
 		if (process != null) {
 			self.addRead(process.raw());
