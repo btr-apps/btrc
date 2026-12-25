@@ -1,0 +1,80 @@
+//! Tests: functions that check the code of their package, and the list of them.
+
+/// One test of a program, supplied by the prelude.
+@prelude(Library.Core.TestCase.TestCase)
+type TestCase;
+
+/// A test: a function that checks something. It takes nothing, returns nothing, and has failed if it throws.
+///
+/// ```btrc
+/// @test void addsNumbers() {
+/// 	i64 sum = 2 + 3;
+/// 	if (sum != 5) { throw StateError(f"2 + 3 is {sum}"); }
+/// }
+/// ```
+///
+/// `Expect` in the package Library.Testing has the usual checks, and its messages show both values: `Expect.equal(sum, 5);`.
+/// A test is checked with the rest of the code, but only a program with `@tests()` has it. No code can call it.
+@irreducible("@test declaration") @test
+Declaration testFunction(Declaration declaration);
+
+/// A test that may take this many milliseconds: `@test(timeoutMs = 2000) void loadsTheLibrary() { ... }`.
+@irreducible("@test(timeoutMs = limit) declaration") @contextual("timeoutMs") @test
+Declaration limitedTestFunction(Number<i64> limit, Declaration declaration);
+
+/// A test in a class, which has what several tests need. Each test gets a new object, so the class has a constructor
+/// that needs no arguments, or none. Its destructor cleans up.
+///
+/// ```btrc
+/// class NamesTest {
+/// 	Vector<string> names = ["Ann"];
+///
+/// 	@test void addsAName() {
+/// 		self.names.push("Bob");
+/// 		if (self.names.length != 2) { throw StateError(f"there are {self.names.length} names"); }
+/// 	}
+/// }
+/// ```
+@irreducible("@test member") @test
+Member testMethod(Member member);
+
+/// A test in a class that may take this many milliseconds.
+@irreducible("@test(timeoutMs = limit) member") @contextual("timeoutMs") @test
+Member limitedTestMethod(Number<i64> limit, Member member);
+
+/// The tests of this package, in the order of the modules' names, and in a module as they stand there. A module with
+/// tests is a suite and has its name, and so has a class with tests in it: `StoreTest`, `StoreTest.SavedStoreTest`. A
+/// program that has this in a module of its package has the tests too.
+///
+/// ```btrc
+/// @test void addsNumbers() {
+/// 	i64 sum = 2 + 3;
+/// 	if (sum != 5) { throw StateError(f"2 + 3 is {sum}"); }
+/// }
+///
+/// void main() {
+/// 	for test in @tests() {
+/// 		test.body();
+/// 		Console.print(f"{test.name} passed"); // => addsNumbers passed
+/// 	}
+/// }
+/// ```
+@reducible("@tests()")
+Vector<TestCase> tests(@tests(testCase, functionValue, methodOfNew) TestCase cases, @count(cases) Number count) {
+	var list = Vector<TestCase>(count);
+	list.push(cases);
+	return list;
+}
+
+/// One test in the list.
+@native @reducible("@testCase(suite, name, body, limit, module, function, line)")
+TestCase testCase(String suite, String name, Closure<void> body, Number<i64> limit, String module, String function,
+	Number<i64> line) {
+	TestCase(suite, name, body, limit, SourceLocation(module, function, line))
+}
+
+/// What a test in a class does: it calls the method on a new object.
+@native @reducible("@methodOfNew(type, method)")
+Closure<void> methodOfNew<O : object>(TypeName<O> type, @memberOf(O) Function<void> method) {
+	() => { type().method(); }
+}

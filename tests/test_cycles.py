@@ -301,8 +301,8 @@ class Holder { public Node? a = null; }
 @realtime i64 clearInRt(Holder h) { h.a = null; return Log.last; }
 """)
 
-    def test_a_realtime_function_cannot_drop_an_object_that_prints_when_it_ends(self):
-        self.reports_code("E0136", "dropInRt(Holder(Node(77)));", before="""
+    def test_an_object_that_prints_when_it_ends_does_so_after_the_realtime_code_that_drops_it(self):
+        self.prints(["77", "1"], "dropInRt(Holder(Node(77)));", "Console.print(1);", before="""
 class Node {
     public i64 id;
     public Node(i64 id) { self.id = id; }
@@ -315,7 +315,7 @@ class Holder {
 @realtime void dropInRt(Holder h) {
     h.item = null;
 }
-""", contains="this can drop the last reference to a 'Node'")
+""")
 
 
 if __name__ == "__main__":

@@ -222,6 +222,25 @@ FormatPart formatObject(@context TextWriter writer, IFormattable value) {
 	writer.append(value.toString())
 }
 
+/// Any other value interpolated into an f-string. See `TextWriter.appendValue`.
+///
+/// ```btrc
+/// struct Point {
+/// 	public f64 x = 0.0;
+/// 	public f64 y = 0.0;
+/// }
+///
+/// void main() {
+/// 	Vector<i64> numbers = [1, 2];
+/// 	i64? none = null;
+/// 	Console.print(f"{Point(x = 1.5, y = 2.0)} {numbers} {none}"); // => Point(x = 1.5, y = 2) [1, 2] null
+/// }
+/// ```
+@reducible("{value}") @overload(last)
+FormatPart formatValue<T>(@context TextWriter writer, T value) {
+	writer.appendValue(value)
+}
+
 /// An interpolated string: `f"{count} clips, {total} plays"`. It is written into the memory of the new string, which
 /// has room for most texts from the start. Then the string is the one allocation.
 @reducible("f\"parts ...\"") @overload

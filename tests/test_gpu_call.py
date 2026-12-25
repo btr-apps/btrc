@@ -72,6 +72,7 @@ void show(GpuCall call) {
 		switch (GpuArguments.at(call, n)) {
 			case GpuArgument.Buffer(id, offset, read, written): Console.print(f"buffer {id} {offset} {read} {written}");
 			case GpuArgument.Texture(id): Console.print(f"texture {id}");
+			case GpuArgument.WriteTexture(id, format): Console.print(f"written {id}");
 			case GpuArgument.Sampler(id): Console.print(f"sampler {id}");
 			case GpuArgument.Value(size): {
 				bool copied = GpuArguments.copyValue(call, n, bytes) && !GpuArguments.copyValue(call, n, bytes, 1021)
