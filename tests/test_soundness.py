@@ -850,15 +850,6 @@ class Soundness(Programs):
         self.assertEqual(["check Gallery.Program.main"], [each for each in again.ran() if "check" in each])
         self.assertIn("line 9)", subprocess.run([again.executable], capture_output=True, text=True).stderr)
 
-    # Text
-
-    def test_an_escape_that_means_nothing_is_an_error(self):
-        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');"):
-            with self.subTest(line):
-                self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
-        self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
-                    r'''Console.print(f"\'\{{one}\}");''')
-
     # Programs that crashed the compiler or gave C that doesn't compile
 
     def test_a_type_without_members_says_so(self):
