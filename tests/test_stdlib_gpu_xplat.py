@@ -308,14 +308,13 @@ void buffers(GpuDevice dev) {
 \t\ti64 ticket = back.requestCopy(enc, dst, 20, 8, 7) || 0;
 \t\tbool early = back.isReady(ticket) || back.pollNextReady(got) != null;
 \t\ti64 fence = dev.queue.submit(enc.finish());
-\t\tup.endFrame(fence);
-\t\tback.endFrame(fence);
 \t\tbool unknown = back.isReady(ticket + 256);
 \t\tdev.queue.waitFor(fence);
 \t\tvar (gotTicket, tag, len) = back.pollNextReady(got) || (0, 0, 0);
 \t\tConsole.print(f"{sent} {early} {unknown} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
 \t\t// The frame before has given its bytes back, so a whole one fits, and nothing else is in use.
-\t\tConsole.print(f"{up.slice(1024) != null}, {up.usedBytes} bytes in use");
+\t\tGpuCommandEncoder more = dev.createCommandEncoder();
+\t\tConsole.print(f"{up.slice(more, 1024) != null}, {up.usedBytes} bytes in use");
 \t} finally { dst.close(); }
 }
 
@@ -333,7 +332,6 @@ void tiles(GpuDevice dev) {
 \t\tbool full = store.put(enc, b, TileLodState.FullRes, filled(256, 9));
 \t\tbool noRoom = store.put(enc, a, TileLodState.FullRes, filled(256, 2));
 \t\ti64 fence = dev.queue.submit(enc.finish());
-\t\tstore.endFrame(fence);
 \t\tConsole.print(f"{low} {full} {noRoom}");
 \t\tTileEntry? ta = store.tile(a);
 \t\tTileEntry? tb = store.tile(b);
@@ -347,7 +345,7 @@ void tiles(GpuDevice dev) {
 \t\tdev.queue.waitFor(fence);
 \t\tGpuCommandEncoder next = dev.createCommandEncoder("next");
 \t\tConsole.print(store.put(next, a, TileLodState.FullRes, filled(256, 2)));
-\t\tstore.endFrame(dev.queue.submit(next.finish()));
+\t\tdev.queue.submit(next.finish());
 \t} finally { store.close(); }
 }
 
