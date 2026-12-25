@@ -172,7 +172,7 @@ class Headers(Bindings):
         self.assertEqual({name: f.result.raw for name, f in unit.functions.items()},
                          {"one": "long", "two": "int", "three": "int"})
         self.assertEqual(unit.types["number"].target.raw, "int")
-        unit = self.read("windows", "DECLARE_HANDLE(HFIRST)\nint one(void);\nDECLARE_HANDLE(HSECOND);\n")
+        unit = self.read("windows", "DECLARE_HANDLE(HFIRST);\nint one(void);\nDECLARE_HANDLE(HSECOND);\n")
         self.assertEqual((sorted(unit.types), sorted(unit.functions)), (["HFIRST", "HSECOND"], ["one"]))
 
     def test_an_integer_parameter_takes_the_type_that_the_binding_names(self):

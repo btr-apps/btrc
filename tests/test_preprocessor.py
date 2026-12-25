@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from header_text import HeaderReader  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
-from btrc import bind_c, bind_pp, bind_scan, conventions, loader  # noqa: E402
+from btrc import bind_c, bind_eval, bind_pp, bind_scan, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
@@ -353,9 +353,15 @@ class ValuesOfMacros(unittest.TestCase):
 
     def test_a_constant_of_too_many_steps_says_so(self):
         reader = self.readers()()
-        reader.read_text("#define A0 1\n" + "".join(f"#define A{i + 1} A{i} | A{i}\n" for i in range(12)))
-        self.assertEqual(("1", ""), (reader.unit.consts["A8"].value, reader.unit.consts["A12"].value))
-        self.assertEqual("a macro has more than 8000 tokens", reader.unit.consts["A12"].type_hint)
+        # Each expansion has twice as many tokens as the previous one, plus the operator.
+        source, steps, tokens = "#define A0 1\n", 0, 1
+        while tokens <= bind_eval.MAX_TOKENS:
+            source += f"#define A{steps + 1} A{steps} | A{steps}\n"
+            steps, tokens = steps + 1, 2 * tokens + 1
+        fits, over = f"A{steps - 1}", f"A{steps}"
+        reader.read_text(source, names=[fits, over])
+        self.assertEqual(("1", ""), (reader.unit.consts[fits].value, reader.unit.consts[over].value))
+        self.assertEqual(f"a macro has more than {bind_eval.MAX_TOKENS} tokens", reader.unit.consts[over].type_hint)
 
     def test_a_type_of_another_width(self):
         """glibc's `register_t` is an `int` with the width of a register."""
