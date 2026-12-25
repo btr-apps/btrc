@@ -349,6 +349,13 @@ annotation inline;
 @on(feature)
 annotation public;
 
+/// Gives the function in this feature a name for C programs, which is the feature's text: a library has a function by that
+/// name around it. The target writes that one with the templates `inlineWrapper` and `inlinePrototype` of the function, or
+/// with `failingWrapper` and `failingPrototype` if the function can throw, where {enclosing} is the name. What the function
+/// takes and returns is of the category that this names, or nothing.
+@on(feature) @takes(1)
+annotation exported;
+
 /// See @public.
 @on(feature)
 annotation private;
@@ -833,7 +840,8 @@ annotation entries;
 /// when linking (default `stage = compile`). The other stages are for the libraries of a package's
 /// manifest: `source` compiles its C, `system` and `framework` link a library of the system with
 /// that `{name}`, and `beside` links a shared library that goes beside the program, with its
-/// `{path}`. A target without the arguments for one of these has no such libraries. In the profiles
+/// `{path}`. `library` has the name that such a library has inside, and then the bytes that one can begin with, each as
+/// hexadecimal digits. A target without the arguments for one of these has no such libraries. In the profiles
 /// `static` and `shared`, which build a package as a library, `name` is what the file is called and
 /// `archive` is for the archiver. With `profile = name`, the arguments apply only when building
 /// with that profile (or with `profile = default` when none is selected);

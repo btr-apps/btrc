@@ -522,4 +522,5 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),
         "result_range": iface.get("result_range"),
         **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
+        **({"exported": iface["exported"]} if "exported" in iface else {}),
     }

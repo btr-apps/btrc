@@ -1,0 +1,352 @@
+//! WebIDL: the interfaces, enums and other declarations in a file of Web IDL, the language of the web's specifications. The
+//! convention has its words. What a binding can't use is passed over, up to the next `;`.
+
+import DeclarationReaders.Declarations;
+import Library.Core.Bytes.ASCII;
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+
+public class WebIDL {
+	const Wanted wanted;
+	const Found found;
+	const string origin;
+	const Vector<string> tokens;
+
+	public WebIDL(Wanted wanted, Found found, string origin, MemoryRange<u8> data) {
+		self.wanted = wanted;
+		self.found = found;
+		self.origin = origin;
+		self.tokens = tokensOf(UTF8.decodeLossy(data));
+	}
+
+	bool isA(string role, string token) {
+		return self.wanted.words(role).has(token);
+	}
+
+	/// Adds every declaration of the file.
+	public void read() {
+		i64 at = 0;
+		while (at < self.tokens.length) {
+			i64 begin = afterAttributes(self.tokens, at);
+			string thread = self.threadOf(self.tokens.slice(at, begin));
+			at = begin;
+			while (at < self.tokens.length && self.isA("idl_mod", self.tokens[at])) {
+				at += 1;
+			}
+			if (at < self.tokens.length) {
+				at = self.isA("idl_decl", self.tokens[at]) ? self.declaration(at, thread) : self.statementEnd(at) + 1;
+			}
+		}
+	}
+
+	/// The thread that a declaration needs, by its attributes: `[Exposed=Window]` or `[Exposed=(Window, Worker)]`.
+	string threadOf(Vector<string> attributes) {
+		for (i64 i = 1; i + 2 < attributes.length; i += 1) {
+			if (self.isA("idl_exposed", attributes[i]) && attributes[i + 1] == "=") {
+				i64 end = attributes[i + 2] == "(" ? groupEnd(attributes, i + 2) : i + 3;
+				for (i64 k = i + 2; k < end; k += 1) {
+					string? thread = self.wanted.threads[attributes[k]];
+					if (thread != null) {
+						return thread;
+					}
+				}
+			}
+		}
+		return "";
+	}
+
+	/// Where the `;` of a statement is, or the end of the file.
+	i64 statementEnd(i64 start) {
+		for (i64 at = start; at < self.tokens.length; at += 1) {
+			if (self.tokens[at] == ";") {
+				return at;
+			}
+		}
+		return self.tokens.length;
+	}
+
+	/// Reads the declaration whose first word is at `start`, and returns where the next one begins.
+	i64 declaration(i64 start, string thread) {
+		string word = self.tokens[start];
+		i64 at = start + 1;
+		while (at < self.tokens.length && self.isA("idl_mod", self.tokens[at])) {
+			at += 1;
+		}
+		bool isCallback = self.isA("idl_callback", word);
+		if (isCallback && at < self.tokens.length && self.isA("idl_decl", self.tokens[at])) {
+			at += 1;
+		}
+		if (at >= self.tokens.length) {
+			return at;
+		}
+		if (self.isA("idl_typedef", word)) {
+			i64 end = self.statementEnd(at);
+			if (end > at + 1) {
+				string name = self.tokens[end - 1];
+				self.addType(name, "type_alias", {"target": self.typeOf(self.tokens.slice(at, end - 1)).value()});
+			}
+			return end + 1;
+		}
+		string name = self.tokens[at];
+		at += 1;
+		if (isCallback) {
+			self.addType(name, "callable_sig");
+		} else if (at < self.tokens.length && self.tokens[at] == ":") {
+			at += 2; // the interface that this one inherits from
+		}
+		if (at >= self.tokens.length || self.tokens[at] != "{") {
+			return self.statementEnd(at) + 1;
+		}
+		i64 end = groupEnd(self.tokens, at);
+		bool isClosed = end >= 0;
+		if (!isClosed) {
+			end = self.tokens.length;
+		}
+		Vector<string> body = self.tokens.slice(at + 1, isClosed ? end - 1 : end);
+		if (self.isA("idl_enum", word)) {
+			self.addEnum(name, body, isClosed);
+		} else if (!isCallback) {
+			self.addMembers(name, body, thread, self.isA("idl_namespace", word));
+		}
+		return end < self.tokens.length && self.tokens[end] == ";" ? end + 1 : end;
+	}
+
+	void addType(string name, string kind, Map<string, JSONValue> more = {}) {
+		more["name"] = JSONValue.Text(name);
+		more["kind"] = JSONValue.Text(kind);
+		more["header"] = JSONValue.Text(self.origin);
+		self.found.types[name] = declaration("RawType", more);
+	}
+
+	/// An enum is a list of texts. One with anything else in it is marked, because its values would have other numbers.
+	void addEnum(string name, Vector<string> body, bool isClosed) {
+		Vector<JSONValue> values = [];
+		bool isWrong = !isClosed;
+		for (i64 i = 0; i < body.length; i += 1) {
+			string token = body[i];
+			if (isWhole(token)) {
+				values.push(JSONValue.Text(token.slice(1, token.length - 1)));
+			}
+			isWrong = isWrong || (i % 2 == 0 ? !isWhole(token) : token != ",");
+		}
+		self.addType(name, "choice_set", {"variants": JSONValue.Array(values), "eval_failed": JSONValue.Bool(isWrong)});
+	}
+
+	void addMembers(string owner, Vector<string> body, string thread, bool isNamespace) {
+		if (!self.found.types.has(owner)) {
+			self.addType(owner, "contract");
+		}
+		for member in partsOf(body, ";", "({", ")}") {
+			i64 at = afterAttributes(member, 0);
+			bool isStatic = isNamespace;
+			while (at < member.length && (self.isA("idl_static", member[at]) || self.isA("idl_member_mod", member[at]))) {
+				isStatic = isStatic || self.isA("idl_static", member[at]);
+				at += 1;
+			}
+			i64 open = indexIn(member, "(", at);
+			i64 equals = indexIn(member, "=", at);
+			if (open > at) {
+				i64 close = groupEnd(member, open);
+				if (close > open) {
+					Vector<JSONValue> parameters = self.parametersOf(member.slice(open + 1, close - 1));
+					self.addFunction(owner, member[open - 1], self.typeOf(member.slice(at, open - 1)), parameters, thread, isStatic);
+				}
+			} else if (open < 0 && equals > at) {
+				string name = member[equals - 1];
+				self.found.constants[f"{owner}.{name}"] = declaration("RawConst", {
+					"name": JSONValue.Text(name),
+					"value": JSONValue.Text(string.join(member.slice(equals + 1, member.length), " ")),
+					"type_hint": JSONValue.Text(string.join(member.slice(at, equals - 1), " ")),
+					"header": JSONValue.Text(self.origin),
+				});
+			} else if (open < 0 && equals < 0 && member.length - at >= 2) {
+				i64 last = member.length - 1;
+				self.addFunction(owner, member[last], self.typeOf(member.slice(at, last)), [], thread, isStatic);
+			}
+		}
+	}
+
+	void addFunction(string owner, string name, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic) {
+		self.found.functions[f"{owner}.{name}"] = declaration("RawFunc", {
+			"name": JSONValue.Text(name),
+			"result": result.value(),
+			"params": JSONValue.Array(parameters),
+			"kind": JSONValue.Text("idl_fn"),
+			"owner": JSONValue.Text(owner),
+			"is_static": JSONValue.Bool(isStatic),
+			"thread": JSONValue.Text(thread),
+			"header": JSONValue.Text(self.origin),
+		});
+	}
+
+	Vector<JSONValue> parametersOf(Vector<string> tokens) {
+		Vector<JSONValue> all = [];
+		for part in partsOf(tokens, ",", "<([", ">)]") {
+			i64 at = afterAttributes(part, 0);
+			i64 begin = at;
+			while (at < part.length && self.isA("idl_optional", part[at])) {
+				at += 1;
+			}
+			i64 equals = indexIn(part, "=", at);
+			i64 end = equals < 0 ? part.length : equals;
+			if (end - at >= 2) {
+				all.push(parameterOf(part[end - 1], self.typeOf(part.slice(at, end - 1)), at > begin));
+			}
+		}
+		return all;
+	}
+
+	/// The type that some tokens are: `DOMString?`, `sequence<octet>`, or the one inside of a `Promise`.
+	TypeName typeOf(Vector<string> tokens) {
+		bool canBeNull = tokens.length > 0 && tokens[tokens.length - 1] == "?";
+		Vector<string> type = canBeNull ? tokens.slice(0, tokens.length - 1) : tokens;
+		string raw = string.join(type, " ");
+		TypeName made = TypeName(raw);
+		if (type.length > 3 && type[1] == "<" && type[type.length - 1] == ">") {
+			Vector<string> inner = type.slice(2, type.length - 1);
+			if (self.isA("idl_promise", type[0])) {
+				made = self.typeOf(inner);
+				made.isPromise = true;
+			} else if (self.isA("idl_sequence", type[0])) {
+				string element = string.join(inner, " ");
+				made = TypeName(f"{type[0]}<{element}>", "");
+				made.element = element;
+			}
+		}
+		if (canBeNull) {
+			made.nullable = true;
+		}
+		return made;
+	}
+}
+
+/// The words, numbers, texts and other characters of a file, without its comments.
+Vector<string> tokensOf(string text) {
+	Vector<string> tokens = [];
+	i64 at = 0;
+	while (at < text.length) {
+		i64 start = at;
+		u8 first = text.byteAt(at);
+		u8 second = at + 1 < text.length ? text.byteAt(at + 1) : 0;
+		if (first == '/' && (second == '/' || second == '*')) {
+			i64 end = second == '/' ? text.indexOf("\n", at) : text.indexOf("*/", at + 2);
+			at = end < 0 ? text.length : second == '/' ? end : end + 2;
+			continue;
+		}
+		if (ASCII.isSpace(first)) {
+			at += 1;
+			continue;
+		}
+		at += 1;
+		if (first == '"') {
+			at = textEnd(text, at);
+		} else if (isWord(first) || (first == '-' && ASCII.isDigit(second))) {
+			while (at < text.length && (isWord(text.byteAt(at)) || (text.byteAt(at) == '-' && !isNumber(first)) || (text.byteAt(at) == '.' && isNumber(first) && at + 1 < text.length && ASCII.isDigit(text.byteAt(at + 1))))) {
+				at += 1;
+			}
+		}
+		tokens.push(text.slice(start, at));
+	}
+	return tokens;
+}
+
+/// Where a text ends that begins before `start`: after its `"`, or with its line if it has none.
+i64 textEnd(string text, i64 start) {
+	i64 at = start;
+	while (at < text.length) {
+		u8 letter = text.byteAt(at);
+		at += letter == '\\' && at + 1 < text.length && text.byteAt(at + 1) != '\n' ? 2 : 1;
+		if (letter == '"' || letter == '\n') {
+			return at;
+		}
+	}
+	return at;
+}
+
+bool isWord(u8 letter) {
+	return ASCII.isAlphaNum(letter) || letter == '_' || letter >= 0x80;
+}
+
+bool isNumber(u8 first) {
+	return ASCII.isDigit(first) || first == '-';
+}
+
+/// Whether a token is a text with both of its quotes.
+bool isWhole(string token) {
+	i64 last = token.length - 1;
+	if (last < 1 || token.byteAt(0) != '"' || token.byteAt(last) != '"') {
+		return false;
+	}
+	i64 slashes = 0;
+	while (token.byteAt(last - 1 - slashes) == '\\') {
+		slashes += 1;
+	}
+	return slashes % 2 == 0;
+}
+
+i64 indexIn(Vector<string> tokens, string token, i64 start) {
+	for (i64 at = start; at < tokens.length; at += 1) {
+		if (tokens[at] == token) {
+			return at;
+		}
+	}
+	return -1;
+}
+
+/// Where the group of brackets ends that begins at `start`, or -1 if it isn't closed or closes another one first.
+i64 groupEnd(Vector<string> tokens, i64 start) {
+	Vector<string> closing = [];
+	for (i64 at = start; at < tokens.length; at += 1) {
+		string token = tokens[at];
+		if (token == "(") {
+			closing.push(")");
+		} else if (token == "[") {
+			closing.push("]");
+		} else if (token == "{") {
+			closing.push("}");
+		} else if (token == ")" || token == "]" || token == "}") {
+			if (closing.pop() != token) {
+				return -1;
+			}
+			if (closing.length == 0) {
+				return at + 1;
+			}
+		}
+	}
+	return -1;
+}
+
+/// Where the extended attributes end that can stand at `start`: `[Exposed=Window]`.
+i64 afterAttributes(Vector<string> tokens, i64 start) {
+	if (start >= tokens.length || tokens[start] != "[") {
+		return start;
+	}
+	i64 end = groupEnd(tokens, start);
+	return end < 0 ? tokens.length : end;
+}
+
+/// The parts of a list between its separators, without those inside of brackets.
+Vector<Vector<string>> partsOf(Vector<string> tokens, string separator, string opening, string closing) {
+	Vector<Vector<string>> parts = [];
+	Vector<string> part = [];
+	i64 depth = 0;
+	for token in tokens {
+		if (token.length == 1 && opening.contains(token)) {
+			depth += 1;
+		} else if (token.length == 1 && closing.contains(token) && depth > 0) {
+			depth -= 1;
+		}
+		if (token == separator && depth == 0) {
+			if (part.length > 0) {
+				parts.push(part);
+			}
+			part = [];
+		} else {
+			part.push(token);
+		}
+	}
+	if (part.length > 0) {
+		parts.push(part);
+	}
+	return parts;
+}

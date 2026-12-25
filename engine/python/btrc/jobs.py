@@ -12,7 +12,7 @@ from pathlib import Path
 from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
                meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
-from .interface import renumber
+from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
 from .store import key
@@ -408,6 +408,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         if own.get("test"):
             parts.confirm(checker)
         const_static = rules.check(checker, checked)
+        if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
+            raise symbol_table.CheckError(checker.declared, "E0122", why)
         if checker.relied.keys() & checker.mutated - mutated:
             return check(job, frozenset(checker.mutated))
         ownership.check(checker, checked)

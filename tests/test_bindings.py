@@ -14,8 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
+from btrc import bind_c, bind_classify, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
+from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
 
 CORE = ROOT / "stdlib" / "Core"
@@ -497,7 +498,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 GetIntPtr()", s_com)
         self.assertNotIn("class INT", s_com)
         # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
-        uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+        uw_bad = found(self.convs["web"], {"bad.idl": (
             'typedef unsigned long GLenum;\n'
             'typedef sequence<octet> ByteSeq;\n'
             'typedef DOMString? OptStr;\n'
@@ -534,9 +535,7 @@ class BindingGeneratorTests(unittest.TestCase):
             'interface Console { readonly attribute unsigned long level; };\n'
             'interface PlatformError { readonly attribute unsigned long code; };\n'
             'interface MemoryRange { readonly attribute unsigned long length; };\n'
-            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n',
-            "bad.idl",
-        )
+            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n')})
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
                                                        "OtherW.MODE", "BadW.optProm", "AsyncW.fetch",
                                                        "BadW.pushBytes", "BadW.pullBytes"], [("bad.idl", False)])

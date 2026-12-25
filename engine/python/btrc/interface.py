@@ -99,8 +99,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
     derives = feature.derives and "TypeName" not in feature.declares  # around the declaration of a type
+    exported = feature.annotation("exported")
     if (is_inline and inlined) or (feature.closes and closes) or (feature.mutating_wrap and mut) or (
-            feature.align_wrap and align) or (derives and found.get("layout")):
+            feature.align_wrap and align) or (derives and found.get("layout")) or (exported and found.get("exported")):
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
@@ -126,6 +127,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
     if feature.annotation("test") is not None:
         found["test"] = [next((number(c[2]) for p, c in parameters if p.takes == "Number"), 0)]
+    if exported is not None:
+        found["exported"] = [next(c[2] for p, c in parameters if p.takes == "String")[1:-1], str(exported.values[0])]
     before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), "")
@@ -299,6 +302,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or found["generics"] or found.get("accessor") or found.get("result") != language.void_type
             or found["object"] != (feature.kind != language.top)),
          f"'{feature.label}' is for a function or a method that takes nothing and returns nothing"),
+        (exported and len(found["errors"]) == before and (
+            found.get("kind") != "Function" or found["access"] != "public" or not found.get("body") or found["generics"]
+            or found.get("inline")),
+         f"'{feature.label}' is for a function that other packages can use, without type parameters and not inline"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
     if feature.contract:
@@ -310,6 +317,21 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     elif alone is not None:
         found["exclusive"] = "self" if alone.values else "result"
     return found
+
+
+def unfit(language: Language, target, own: dict, known: dict[str, str]) -> str:
+    """What is wrong with a function that a library gives to C, if something is. `known` has the types that its names
+    stand for."""
+    name, category = own["exported"]
+    if not name.isidentifier() or not name.isascii() or target.separator in name or target.reserves(name):
+        return f"'{name}' can't be the name of a function for C"
+    fit = [each for each, type in language.types.items() if category in type.categories]
+    for type in (*own["parameters"], own["result"]):
+        if known.get(type, type) not in (*fit, language.void_type):
+            return f"C can't have the type '{type}' in a function of a library, only {', '.join(fit)}"
+    if "result" in own["labels"] and language.error_effect not in own["forbids"]:
+        return "this function can throw, so C gets its result through a parameter with the name 'result'"
+    return ""
 
 
 def reads(language: Language, type: str) -> bool:
