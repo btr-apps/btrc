@@ -17,11 +17,6 @@ PlatformError notAProgram(string operation, i32 code, string program) {
 	return PlatformError(operation, code, program, kind = ErrorKind.Unsupported, detail = "this system can't run this file; a script has to name its program in a first line that starts with #!");
 }
 
-/// The error on a system that can't start a child in another folder.
-PlatformError noChildFolder(i32 code, string cwd) {
-	return PlatformError("posix_spawn", code, cwd, kind = ErrorKind.Unsupported, detail = "this system can't start a program in another folder");
-}
-
 /// Checks the folder that a caller of `operation` wants a child to start in.
 void checkChildFolder(string operation, string? cwd) {
 	if (cwd == null) {
