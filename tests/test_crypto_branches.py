@@ -22,7 +22,7 @@ from manifests import here, manifest
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, NISTCurve, RSA, SecretStream, X25519, X509Key};
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, RSA, SecretStream, SHA3, X25519, X509Key};
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
 Vector<i64> lengths() {
@@ -127,6 +127,35 @@ MemoryRange<u8> run(string operation) {
 	}
 	if (operation == "rsa-crt") {
 		return RSA.signPKCS1v15(RSAPrivateKey.fromCRT(number(2), number(3), number(4), number(5), number(6), number(7), number(8), number(9)), message);
+	}
+	if (operation == "sha3") {
+		for length in lengths() {
+			MemoryRange<u8> part = secret(2).subrange(0, length);
+			Console.print(Hex.encode(SHA3_256.hash(part)));
+			Console.print(Hex.encode(SHA3_512.hash(part)));
+			Console.print(Hex.encode(SHAKE128.xof(part, 73)));
+			Console.print(Hex.encode(SHAKE256.xof(part, 137)));
+		}
+		return message;
+	}
+	if (operation == "mlkem-encaps") {
+		KeyPair kp = MLKEM768.keyGenFromSeeds(secret(2), secret(3));
+		var (ct, ss) = MLKEM768.encapsulateWithRandomness(kp.publicKey, secret(4));
+		Console.print(Hex.encode(ct));
+		kp.wipe();
+		return ss;
+	}
+	if (operation == "mlkem-decaps") {
+		KeyPair kp = MLKEM768.keyGenFromSeeds(secret(2), secret(3));
+		var (ct, _) = MLKEM768.encapsulateWithRandomness(kp.publicKey, secret(4));
+		ct[0] ^= secret(5)[0];
+		MemoryRange<u8> dk = kp.secretKey;
+		try {
+			return MLKEM768.decapsulate(dk, ct);
+		} finally {
+			dk.wipe();
+			kp.wipe();
+		}
 	}
 	throw InvalidArgumentError(f"no operation {operation}");
 }
@@ -236,6 +265,17 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             with self.subTest(bits=4 * size):
                 self.same_branches("rsa-crt", key(p, q), key(q, p), same_result=True)
                 self.same_branches("rsa-d", (*public, f"{d:0{2 * size}x}"), (*public, f"{d + order:0{2 * size}x}"), same_result=True)
+
+    def test_sha3_and_mlkem768(self) -> None:
+        pick = random.Random(9)
+        one, two = pick.randbytes(3000).hex(), pick.randbytes(3000).hex()
+        self.same_branches("sha3", (one,), (two,))
+        self.same_branches("sha3", (one,), ("00" * 3000,))
+        d, z = bytes(range(32)).hex(), bytes(range(32, 64)).hex()
+        m1, m2 = "00" * 32, pick.randbytes(32).hex()
+        self.same_branches("mlkem-encaps", (d, z, m1), (d, z, m2))
+        self.same_branches("mlkem-decaps", (d, z, m1, "00"), (d, z, m1, "01"))
+        self.same_branches("mlkem-decaps", (d, z, m2, "00"), (d, z, m2, "01"))
 
 
 if __name__ == "__main__":
