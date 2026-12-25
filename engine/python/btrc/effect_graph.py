@@ -226,11 +226,14 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         state = OWNED  # every closure the program can call is made on the way from its entry
                     elif forbid in shared:
                         state = GIVEN if risk else SENT if risk is None else PLAIN
-                    roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), calls))
+                    reach = [*calls, *info.get("references", ())] if state is OWNED else calls
+                    roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), reach))
 
     both = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
     below, above = sharing.ways(both), sharing.ways((end, base) for base, end in both)  # what extends or replaces what
     starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
+    refs = [(key, row) for key, info in nodes.items() for row in info.get("references", ())]
+    references = sharing.ways((to, (key, *how)) for key, row in refs for to, *how in [known(row)])
     callers = sharing.ways((to, (key, *how)) for key, row in rows for to, *how in [known(row)])
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
 
@@ -282,7 +285,10 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid, changed)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
-            for key, caught, made in callers(at[0]) if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
+            previous = callers(at[0])
+            if forbid in entry and at[1] is OWNED:
+                previous = (*previous, *references(at[0]))
+            for key, caught, made in previous if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
                 for state in states:
                     if ((key, state) not in ahead and after(state, at[0], made, forbid) == at[1]
                             and (state is OWNED or "'" not in key[1]) and not (caught and forbid == err_eff)):
