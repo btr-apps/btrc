@@ -687,6 +687,7 @@ class WasapiWatch {
 
 /// Native Windows backend. Another one, such as ASIO's, is a class of its own for `AudioDeviceHost.withBackend`.
 public class WasapiBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.Wasapi;
 	WasapiWatch watch = WasapiWatch();
 
 	public WasapiBackend() {
@@ -698,7 +699,6 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		self.watch.leave();
 	}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Wasapi; }
 	public string name { get => "WASAPI"; }
 
 	public Vector<AudioDevice> devices() {

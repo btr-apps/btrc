@@ -11,6 +11,7 @@ import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.LinuxChannels;
 import Library.Audio.Devices.LinuxPriorities;
 import Library.Audio.Devices.Linux.RawAlsa;
+import Library.Core.Bytes.Hash;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
@@ -374,12 +375,12 @@ class AlsaStream extends DeviceStream {
 /// Native Linux ALSA backend. A stream on a card keeps other programs off it, because nothing mixes them, unless the card
 /// mixes several streams itself. Then an exclusive stream is an error.
 public class AlsaBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.Alsa;
 	/// What the devices offered when they could last be asked: a device that plays can't be.
 	Vector<AudioDevice> known = [];
 
 	public AlsaBackend() {}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Alsa; }
 	public string name { get => "ALSA"; }
 
 	/// Where the channels of a device are, or nothing where its driver doesn't say. ALSA tells once the device is set up.
@@ -392,7 +393,7 @@ public class AlsaBackend implements IAudioDeviceBackend {
 			}
 			MemoryRange<u8> text = MemoryRange.allocate<u8>(ALSA_NAMES_BYTES);
 			i64 length = i64(snd_pcm_chmap_print(map, text));
-			Vector<string> names = UTF8.decodeLossy(text.slice(0, Math.clamp(length, 0, text.length))).split(" ");
+			Vector<string> names = UTF8.decodeLossy(text.sliceTo(Math.clamp(length, 0, text.length))).split(" ");
 			return names.length == count ? positionsOfNames(names) : [];
 		} catch (IError refused) {
 			return [];
@@ -506,11 +507,11 @@ public class AlsaBackend implements IAudioDeviceBackend {
 	}
 
 	public i64 deviceVersion() {
-		i64 version = 1;
+		Hash cards = Hash();
 		for card in AlsaBackend.cards() {
-			version = (version * 257 + i64(card) + 1) & 0xFFFFFFFFFFFF;
+			cards.add(u64(card));
 		}
-		return version;
+		return i64(cards.value >> 1);
 	}
 
 	/// Both directions of one card's PCM share its clock. Behind `default` there may be two cards.

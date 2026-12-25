@@ -117,6 +117,7 @@ i64 virtualNanoseconds(f64 seconds) {
 
 /// Devices that a test makes up.
 public class VirtualAudioBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.Virtual;
 	Vector<VirtualDevice> known = [];
 	Vector<VirtualThread> threads = [];
 	f64 now = 0.0;
@@ -138,7 +139,6 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		return AudioDevice(id, f"Virtual {id}", inputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(inputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault), outputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(outputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault));
 	}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.Virtual; }
 	public string name { get => "Virtual"; }
 
 	/// Adds a device, or brings back one that was unplugged, with its sound and what it played. Its clock runs at `speed`

@@ -13,8 +13,8 @@ class BlockRunner extends DeviceCallback {
 	IAudioCallback callback;
 	AudioBlock block;
 	/// The device's channel for each channel of the block.
-	MemoryRange<i64> inputMap;
-	MemoryRange<i64> outputMap;
+	const Vector<i64> inputMap;
+	const Vector<i64> outputMap;
 	i64 inputStride;
 	i64 outputStride;
 	f64 frameNanoseconds;
@@ -29,8 +29,8 @@ class BlockRunner extends DeviceCallback {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
 		self.callback = callback;
 		self.block = block;
-		self.inputMap = channelMap(inputs);
-		self.outputMap = channelMap(outputs);
+		self.inputMap = inputs.clone();
+		self.outputMap = outputs.clone();
 		self.inputStride = format.inputChannels;
 		self.outputStride = format.outputChannels;
 		self.frameNanoseconds = 1000000000.0 / format.sampleRate;
@@ -87,7 +87,7 @@ class BlockRunner extends DeviceCallback {
 
 	@dsp private void unpack(i64 start, i64 count) {
 		MemoryRange<f32> packed = self.input;
-		MemoryRange<i64> map = self.inputMap;
+		Vector<i64> map = self.inputMap;
 		Vector<MemoryRange<f32>> inputs = self.block.inputs;
 		for (i64 c = 0; c < inputs.length && c < map.length; c += 1) {
 			MemoryRange<f32> samples = inputs[c];
@@ -104,7 +104,7 @@ class BlockRunner extends DeviceCallback {
 		f32 from = self.gain;
 		f32 step = target < from ? -self.gainStep : self.gainStep;
 		MemoryRange<f32> packed = self.output;
-		MemoryRange<i64> map = self.outputMap;
+		Vector<i64> map = self.outputMap;
 		Vector<MemoryRange<f32>> outputs = self.block.outputs;
 		for (i64 c = 0; c < outputs.length && c < map.length; c += 1) {
 			MemoryRange<f32> samples = outputs[c];
@@ -119,12 +119,4 @@ class BlockRunner extends DeviceCallback {
 		self.gain = from == target ? target : Math.clamp(from + step * f32(count), 0.0, 1.0);
 		self.silent.set(self.gain == 0.0, MemoryOrder.Release);
 	}
-}
-
-MemoryRange<i64> channelMap(Vector<i64> channels) {
-	MemoryRange<i64> map = MemoryRange.allocate<i64>(channels.length);
-	for (i64 i = 0; i < channels.length; i += 1) {
-		map[i] = channels[i];
-	}
-	return map;
 }
