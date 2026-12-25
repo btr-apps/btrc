@@ -65,16 +65,17 @@ public class ShaderCalls {
 	/// pipeline, or for one of your own. Throws if the program has none for it.
 	public ShaderModule module(GpuCall call) {
 		string name = GpuArguments.name(call);
-		string target = self.device.backend.shaderTarget;
+		GpuBackendKind kind = self.device.adapterInfo.kind;
+		string target = shaderTarget(kind);
 		MemoryRange<u8> shader = GpuArguments.shader(call, target);
 		CpuShader? onCpu = GpuArguments.onCpu(call);
-		if (self.device.backend.kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
+		if (kind == GpuBackendKind.Software ? onCpu == null : shader.isEmpty) {
 			throw StateError(f"this program has no {target} shader of {name}");
 		}
 		GpuShaderStage stage = GpuArguments.isCompute(call) ? GpuShaderStage.Compute : (GpuArguments.isVertex(call) ? GpuShaderStage.Vertex : GpuShaderStage.Pixel);
 		u32x3 group = GpuArguments.workgroup(call);
 		ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GpuArguments.flatFields(call));
-		switch (self.device.backend.kind) {
+		switch (kind) {
 			case GpuBackendKind.Metal:
 				return ShaderModule(ShaderFormat.Msl, reflection, string.fromBytes(shader), label = name);
 			case GpuBackendKind.WebGPU:
@@ -101,7 +102,7 @@ public class ShaderCalls {
 		if (found != null) {
 			return found;
 		}
-		ReadyPipeline made = ReadyPipeline(self.device.createComputePipelineFromShader(self.module(call), specializationConstants = self.constants));
+		ReadyPipeline made = ReadyPipeline(self.device.createComputePipeline(self.module(call), specializationConstants = self.constants));
 		self.ready[key] = made;
 		return made;
 	}
