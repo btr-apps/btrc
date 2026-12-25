@@ -8,11 +8,26 @@ from dataclasses import replace
 from functools import partial
 
 from . import bind_eval, bind_objc, bind_pp, bind_scan
-from .bind_c_decl import Base, Grammar, Named, Unreadable, declared_again
-from .conventions import ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawType, RawTypeRef, RawUnit
+from .bind_c_decl import Base, Grammar, Named, Unreadable
+from .conventions import ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType, RawTypeRef, RawUnit
 
 MISSING = re.compile(r"file not found|No such file or directory")
 OBJC = "objc_interface", "objc_protocol", "objc_class_fwd"
+
+
+def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
+    """A function with what each of its declarations says of ownership and null: a later one needn't repeat it."""
+    def both(old: RawTypeRef, new: RawTypeRef) -> RawTypeRef:
+        return replace(new, ownership_attr=new.ownership_attr or old.ownership_attr,
+                       nullable=old.nullable if new.nullable is None else new.nullable,
+                       inner_null=old.inner_null if new.inner_null is None else new.inner_null,
+                       in_nonnull_region=new.in_nonnull_region or old.in_nonnull_region)
+
+    if was is None or len(was.params) != len(now.params):
+        return now
+    return replace(now, result=both(was.result, now.result), availability=now.availability or was.availability,
+                   params=[replace(new, type=both(old.type, new.type)) for old, new in zip(was.params, now.params)],
+                   never_null=was.never_null | now.never_null)
 
 
 class CReader(Grammar):

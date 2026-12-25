@@ -60,21 +60,6 @@ def facts(conv: Convention) -> dict[str, dict]:
     return found
 
 
-def declared_again(was: RawFunc | None, now: RawFunc) -> RawFunc:
-    """A function with what each of its declarations says of ownership and null: a later one needn't repeat it."""
-    def both(old: RawTypeRef, new: RawTypeRef) -> RawTypeRef:
-        return replace(new, ownership_attr=new.ownership_attr or old.ownership_attr,
-                       nullable=old.nullable if new.nullable is None else new.nullable,
-                       inner_null=old.inner_null if new.inner_null is None else new.inner_null,
-                       in_nonnull_region=new.in_nonnull_region or old.in_nonnull_region)
-
-    if was is None or len(was.params) != len(now.params):
-        return now
-    return replace(now, result=both(was.result, now.result), availability=now.availability or was.availability,
-                   params=[replace(new, type=both(old.type, new.type)) for old, new in zip(was.params, now.params)],
-                   never_null=was.never_null | now.never_null)
-
-
 class Grammar:
     """Reads the declaration at `pos` in `toks`. A subclass keeps what a name stands for."""
 
