@@ -211,7 +211,7 @@ void run(string what) {
 	} else if (what == "der") {
 		for (i64 i = 2; i < Runtime.args().length; i += 1) {
 			try {
-				Console.print(Hex.encode(ASN1.decodeP256Signature(bytes(i))));
+				Console.print(Hex.encode(ASN1.decodeECDSASignature(bytes(i), 32)));
 			} catch (FormatError e) {
 				Console.print("refused");
 			}

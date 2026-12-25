@@ -15,7 +15,7 @@ const i64 DEEPEST = 32;
 
 /// An entry of a class's pool of constants. `TextAt` is a string and `ClassAt` a class, by the entry with the text or the name.
 /// `Unused` are those that no declaration needs.
-enum PoolEntry { Unused, Text(MemoryRange<u8> bytes), Int(i64 value), Long(i64 value), TextAt(i64 entry), ClassAt(i64 entry) }
+enum PoolEntry { Unused, Text(const MemoryRange<u8> bytes), Int(i64 value), Long(i64 value), TextAt(i64 entry), ClassAt(i64 entry) }
 
 /// Something more that a file says of a class, a field or a method.
 struct Attribute {
@@ -48,7 +48,7 @@ public class ClassFile {
 	bool closeable = false;
 
 	/// Reads the pool, and what the class is. `origin` is the file's name for errors.
-	public ClassFile(MemoryRange<u8> data, string origin, Wanted wanted) {
+	public ClassFile(const MemoryRange<u8> data, string origin, Wanted wanted) {
 		self.origin = origin;
 		self.wanted = wanted;
 		self.bytes = ByteReader(data, f"{origin}: the class file ends too early");
@@ -142,7 +142,7 @@ public class ClassFile {
 		Vector<Attribute> all = [];
 		for (i64 left = self.count(); left > 0; left -= 1) {
 			string name = self.textAt(self.count());
-			MemoryRange<u8> bytes = self.bytes.readBytes(i64(self.bytes.readU32BE()));
+			const MemoryRange<u8> bytes = self.bytes.readBytes(i64(self.bytes.readU32BE()));
 			all.push(Attribute(name, ByteReader(bytes, f"{self.origin}: the attribute {name} ends too early")));
 		}
 		return all;

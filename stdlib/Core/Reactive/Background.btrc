@@ -50,6 +50,8 @@ public class Run {
 
 	/// Does `work` on another thread, and then calls `done` on the main thread with what it returned. No newer work replaces
 	/// this, as it would in a `Background`.
+	///
+	/// An object that `work` changes, or reads while others could change it, is handed over through a `BlockingQueue`.
 	public static Run start<T>(@send Function<T()> work, Function<void(T)> done) {
 		Background<Kept<T>?> once = Background<Kept<T>?>(null);
 		Run run = once.run(() => Kept<T>(work()), (made) => {

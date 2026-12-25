@@ -148,6 +148,8 @@ def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
 def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], valrec_types: frozenset[str]) -> str:
     """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
     def zero(role: str, kind: str) -> str:
+        if kind.endswith(surf.part("module", "optType").format(inner="")):
+            return surf.part("host", "leftOut")
         if role.endswith("view"):
             return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
         return (surf.part("cb", "valRecZeroStruct").format(type=kind) if kind in valrec_types
@@ -172,10 +174,14 @@ def dedup_link_flags(flag_lists) -> list[str]:
     return out
 
 
+def listed(rule: dict[str, str], key: str) -> list[str]:
+    """The words of a rule's field that has several, with commas between them."""
+    return [word for each in rule.get(key, "").split(",") if (word := each.strip())]
+
+
 def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> list[str]:
     """Derives deduplicated linker flags from declarative `link_flags` convention rules."""
-    return dedup_link_flags([x.strip() for x in r.get("flags", "").split(",") if x.strip()]
-                            for h_name, _ in headers for r in conv.rules_of("link_flags")
+    return dedup_link_flags(listed(r, "flags") for h_name, _ in headers for r in conv.rules_of("link_flags")
                             if h_name.startswith(r.get("prefix", "")))
 
 

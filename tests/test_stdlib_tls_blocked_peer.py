@@ -45,7 +45,7 @@ class Line {
 		return (count, false);
 	}
 
-	void writeAll(MemoryRange<u8> data) {
+	void writeAll(const MemoryRange<u8> data) {
 		self.tcp?.writeAll(data);
 	}
 
@@ -86,11 +86,11 @@ class Wire implements ITransport {
 		return self.tcp.readBefore(buffer, deadlineNs);
 	}
 
-	public i64 write(MemoryRange<u8> data) {
+	public i64 write(const MemoryRange<u8> data) {
 		return self.tcp.write(data);
 	}
 
-	public void writeAll(MemoryRange<u8> data) {
+	public void writeAll(const MemoryRange<u8> data) {
 		self.tcp.writeAll(data);
 	}
 
@@ -98,12 +98,12 @@ class Wire implements ITransport {
 		return self.tcp.writeDeadline();
 	}
 
-	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.line.waitForRoom(deadlineNs);
 		self.tcp.writeAllBefore(data, deadlineNs);
 	}
 
-	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		return self.line.stopsAfter >= 0 ? self.line.writePart(data) : self.tcp.writeUntilReadable(data, deadlineNs);
 	}
 

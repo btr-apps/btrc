@@ -34,7 +34,7 @@ public class BitReader {
 	private const string tooShort;
 
 	/// Starts at the first bit of byte `start`. `tooShort` is the message of the `FormatError` where the data ends too early.
-	public BitReader(MemoryRange<u8> data, i64 start = 0, string tooShort = "unexpected end of bit stream") {
+	public BitReader(const MemoryRange<u8> data, i64 start = 0, string tooShort = "unexpected end of bit stream") {
 		if (start < 0 || start > data.length) {
 			throw IndexError(start, data.length);
 		}
@@ -151,7 +151,7 @@ public class BitReader {
 	}
 
 	/// Goes to the next whole byte and gives the `count` bytes from there on, which are a part of the data and no copy.
-	public MemoryRange<u8> readAlignedBytes(i64 count) {
+	public const MemoryRange<u8> readAlignedBytes(i64 count) {
 		self.alignToByte();
 		i64 from = self.bytePosition;
 		if (count < 0 || count > self.data.length - from) {
@@ -209,7 +209,7 @@ public class BitWriter {
 	}
 
 	/// Writes raw bytes directly after byte-aligning an LSB-first stream.
-	public void writeAlignedBytes(MemoryRange<u8> bytes) {
+	public void writeAlignedBytes(const MemoryRange<u8> bytes) {
 		self.alignLSB();
 		self.out.writeBytes(bytes);
 	}

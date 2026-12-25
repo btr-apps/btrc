@@ -55,7 +55,7 @@ f32x3 xyzOfChromaticity(f64 x, f64 y) {
 /// One channel's way from stored values to linear light: a formula, or a table if there is one.
 struct ToneCurve {
 	const TransferFunction formula;
-	const MemoryRange<u16> table = MemoryRange.allocate<u16>(0);
+	MemoryRange<u16> table { get; private set; } = MemoryRange.allocate<u16>(0);
 
 	/// A curve through the values of `table`, which are spaced evenly.
 	static ToneCurve through(MemoryRange<u16> table) {
@@ -206,7 +206,7 @@ public class ColorProfile {
 	const ToneCurve green;
 	const ToneCurve blue;
 	const f32x3x3 matrix;
-	const MemoryRange<u8> fileBytes;
+	MemoryRange<u8> fileBytes { get; private set; }
 	const bool fileIsGray;
 
 	private ColorProfile(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> fileBytes, bool fileIsGray, string? reason, ColorSpace? space) {

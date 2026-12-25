@@ -41,8 +41,8 @@ public enum ResizeFilter : u8 { Box = 0, Bilinear = 1, Lanczos3 = 2 }
 struct ResizeWeights {
 	/// How many a new pixel is made of at most, the first of them for each, and what they count. Those of a new pixel add up to 1.
 	const i64 most;
-	const MemoryRange<i64> first;
-	const MemoryRange<f32> weights;
+	MemoryRange<i64> first { get; private set; }
+	MemoryRange<f32> weights { get; private set; }
 
 	ResizeWeights(i64 size, i64 newSize, ResizeFilter filter) {
 		f64 step = f64(size) / f64(newSize);

@@ -1,10 +1,9 @@
-//! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
+//! HTTP: requests, responses and their headers, and writing and reading them as HTTP/1.1 messages (RFC 9112).
 
 import Library.Core.Bytes.{ASCII, ByteWriter, Hex};
 import Library.Core.Text.UTF8;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
-import Library.Net.IPAddr;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
@@ -68,11 +67,14 @@ public HTTPMethod parseHTTPMethod(string token) {
 	}
 }
 
+/// Whether the name of a header may contain `ch` (`tchar` in RFC 9110, 5.6.2).
 bool isHTTPTokenChar(u8 ch) {
-	if (ASCII.isAlphaNum(ch)) {
-		return true;
+	switch (ch) {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			return true;
+		default:
+			return ASCII.isAlphaNum(ch);
 	}
-	return ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' || ch == '\'' || ch == '*' || ch == '+' || ch == '-' || ch == '.' || ch == '^' || ch == '_' || ch == '`' || ch == '|' || ch == '~';
 }
 
 void validateHeaderName(string name) {
@@ -238,7 +240,7 @@ public class HTTPRequest {
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
-	/// Convenience constructor creating an HTTP request with a UTF-8 text body.
+	/// A request whose body is `bodyText` in UTF-8.
 	public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
@@ -265,7 +267,7 @@ public class HTTPResponse {
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
-	/// Convenience constructor creating an HTTP response with a UTF-8 text body.
+	/// A response whose body is `bodyText` in UTF-8.
 	public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}
@@ -276,9 +278,10 @@ public class HTTPResponse {
 	}
 }
 
-/// Hardened pure-btrc HTTP/1.1 serializer and parser supporting Content-Length and chunked transfer encoding.
+/// Writes and reads whole HTTP/1.1 messages, whose body has a `Content-Length` or comes in chunks. What another reader might understand
+/// differently is refused both ways: a second length, a line break in a header, or anything after the message.
 public class HTTPCodec {
-	/// Strict ASCII-digits-only decimal length parser (rejects `+`, `-`, spaces, non-digits, and overflow).
+	/// The number that `text` writes in decimal digits and nothing else. A `FormatError` names `fieldName`.
 	static i64 parseDecimalLength(string text, string fieldName) {
 		if (text.isEmpty) {
 			throw FormatError(f"empty {fieldName}");
@@ -298,7 +301,7 @@ public class HTTPCodec {
 		return acc;
 	}
 
-	/// Strict overflow-safe hex chunk-size parser (ASCII hex digits only, bounded to `maxChunk`).
+	/// The number that `text` writes in hexadecimal digits and nothing else, up to `maxChunk`, or `HTTP_MAX_CHUNK_SIZE` if that isn't positive.
 	static i64 parseHexSize(string text, i64 maxChunk) {
 		if (text.isEmpty) {
 			throw FormatError("empty HTTP chunk size");
@@ -319,7 +322,7 @@ public class HTTPCodec {
 	}
 
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
-	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
+	public static MemoryRange<u8> encodeChunked(const MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
 		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
 		ByteWriter out = ByteWriter(body.length + 32);
 		i64 offset = 0;
@@ -346,7 +349,7 @@ public class HTTPCodec {
 
 	/// Writes a whole message. The body decides how it is framed: a `Transfer-Encoding` or `Content-Length` of the caller has to agree with it.
 	/// With `sendsBody` off, as for the answer to HEAD, the headers may speak of a body that isn't there.
-	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
+	private static MemoryRange<u8> encodeMessage(string startLine, HTTPHeaders headers, const MemoryRange<u8> body, bool chunked, bool sendsBody, bool needsLength) {
 		Vector<string> lengths = headers.getAll("Content-Length");
 		bool hasCoding = headers.has("Transfer-Encoding");
 		if (hasCoding) {

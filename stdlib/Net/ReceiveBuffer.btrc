@@ -64,7 +64,7 @@ class ReceiveBuffer {
 	}
 
 	/// Takes in a copy of `bytes`.
-	@send void push(MemoryRange<u8> bytes) {
+	@send void push(const MemoryRange<u8> bytes) {
 		self.room(bytes.length).copyFrom(bytes);
 		self.add(bytes.length);
 	}

@@ -351,13 +351,12 @@ void main() {
             self._expect_diag("E0141", f'import Library.Testing.UI.UIDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UISession s = UISession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_answers_mcp_and_cross_target_web_c11(self):
-        lines = self._run("""import Library.Core.Concurrency.Task;
-import Library.Geometry.Rect;
+        lines = self._run("""import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
-import Library.Core.Time.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UIDriver;
@@ -413,10 +412,18 @@ class RPC2DriverTarget implements IUIDriverTarget {
 
 Map<string, JSONValue> parseObj(string text) { return Expect.notNull(JSON.asObject(JSON.parse(text))); }
 
+/// The driver's answer to a message.
+string replyTo(UIDriver drv, string message) {
+	string said = "";
+	Expect.isTrue(drv.answer(message, (reply) => { said = reply; }));
+	while (said == "") { MainThread.waitForValues(1000000000); }
+	return said;
+}
+
 /// The driver's answer to a call of `tool`.
 Map<string, JSONValue> answerOf(UIDriver drv, string tool, string arguments = "{}") {
 	JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSON.parse(arguments)});
-	return parseObj(Expect.notNull(drv.answer(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": parameters})))));
+	return parseObj(replyTo(drv, JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": parameters}))));
 }
 
 /// What a tool answers, which its result has as text.
@@ -440,17 +447,14 @@ string? ask(string path, string line) {
 	} finally { cli.close(); }
 }
 
-bool testPollOnceRoundTrip(UIDriver drv, string path) {
+bool testRoundTrip(string path) {
 	Task<string?> client = spawn(() => ask(path, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":15,\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"ping\\"}}"));
-	bool handled = false;
+	i64 taken = 0;
 	string? reply = null;
 	try {
-		for (i64 tries = 0; tries < 50 && !handled; tries += 1) {
-			handled = drv.pollOnce(0);
-			if (!handled) { Clock.sleepMillis(5); }
-		}
+		for (i64 tries = 0; tries < 50 && taken == 0; tries += 1) { taken = MainThread.waitForValues(100000000); }
 	} finally { reply = client.join(); }
-	if (!handled || reply == null) { return false; }
+	if (taken != 1 || reply == null) { return false; }
 	Map<string, JSONValue>? res = JSON.asObject(Expect.notNull(parseObj(reply)["result"]));
 	return res != null && JSON.asBool(Expect.notNull(JSON.asObject(res["structuredContent"]))["pong"]) == true;
 }
@@ -468,7 +472,7 @@ void main() {
 			Map<string, JSONValue> broke = Expect.notNull(JSON.asObject(answerOf(drv, "core.fails")["result"]));
 			Expect.isTrue(JSON.asBool(broke["isError"]) == true && JSON.stringify(Expect.notNull(broke["content"])).contains("it broke"));
 			Expect.equal(refusalOf(answerOf(drv, "core.missing")), i64(RPCError.InvalidArguments));
-			string tools = Expect.notNull(drv.answer("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
+			string tools = replyTo(drv, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}");
 			Expect.isTrue(tools.contains("core.echo") && tools.contains("toggleSwitch") && tools.contains("undo"));
 			// A focused Button must not steal the default node of an input
 			called(drv, "textInput", "{\\"text\\":\\"hi\\"}");
@@ -492,12 +496,12 @@ void main() {
 			Expect.isTrue(JSON.asInt(both["dispatched"]) == 2 && target.activeTheme == ThemeMode.Dark && target.activeScale == 2.0);
 			Expect.equal(refusalOf(answerOf(drv, "events", "{\\"events\\":[{\\"type\\":\\"inspect\\"}]}")), i64(RPCError.InvalidArguments));
 			Expect.equal(refusalOf(answerOf(drv, "setTheme", "{\\"mode\\":\\"sepia\\"}")), i64(RPCError.InvalidArguments));
-			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
-			Expect.equal(refusalOf(parseObj(Expect.notNull(drv.answer("{broken")))), i64(RPCError.Parse));
+			// Malformed RPC requests and bounds checks
+			Expect.equal(refusalOf(parseObj(replyTo(drv, "{broken"))), i64(RPCError.Parse));
 			Expect.equal(refusalOf(answerOf(drv, "resize", "{\\"width\\":9000,\\"height\\":200}")), i64(RPCError.InvalidArguments));
 			Expect.equal(refusalOf(answerOf(drv, "textInput", "{\\"text\\":\\"" + "x".repeat(600) + "\\"}")), i64(RPCError.InvalidRequest));
-			Expect.isFalse(drv.pollOnce(0));
-			Expect.isTrue(testPollOnceRoundTrip(drv, sockPath));
+			Expect.equal(MainThread.takeAll(), 0);
+			Expect.isTrue(testRoundTrip(sockPath));
 			Console.print(true);
 		} finally { drv.close(); }
 	} finally { td.close(); }
@@ -659,7 +663,7 @@ i32 main(Vector<string> args) {
 			.addMilestone(MilestoneSpec("e2e", "E2E Quality", 1))
 			.addGoal(GoalSpec("zero_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0.0, "count", "audit", "e2e", 1));
 
-		AutoQAHarness.serveIfDriverSockSet(ses, tel, null, goals, 10);
+		AutoQAHarness.serveIfDriverSockSet(ses, tel, null, goals);
 		return 0;
 	} finally {
 		ses.close();
@@ -694,11 +698,13 @@ i32 main(Vector<string> args) {
 
                 pong = json.loads(drive("ping").stdout)
                 self.assertTrue(pong["pong"] and pong["background"] and pong["display_refresh_hz"] == 120.0)
-                # Verify pollOnce read-timeout floor (>=500ms) survives a 40ms fragmented JSON-RPC line on a 10ms poll loop
+                # A message that comes in two parts, and one whose client has stopped sending before the answer is there
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_cli:
                     raw_cli.settimeout(5.0); raw_cli.connect(str(sock))
                     raw_cli.sendall(b'{"jsonrpc":"2.0","id":99,'); time.sleep(0.04); raw_cli.sendall(b'"method":"tools/call","params":{"name":"ping"}}\n')
                     self.assertTrue(json.loads(raw_cli.recv(4096).decode("utf-8"))["result"]["structuredContent"]["pong"])
+                    raw_cli.sendall(b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"telemetry"}}\n'); raw_cli.shutdown(socket.SHUT_WR)
+                    self.assertEqual(json.loads(raw_cli.makefile().read())["id"], 7)
                 self.assertIn("stage_panel", {n["tag"] for n in json.loads(drive("inspect").stdout)["nodes"]})
                 # screenshot before -> command -> screenshot after -> diff full + diff --roi -> undo
                 s_before = json.loads(drive("screenshot", str(before_png)).stdout)

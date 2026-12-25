@@ -177,14 +177,8 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     saved = last["saved"]
     for stamps in (last["inputs"], last["outputs"], last["watched"], last["tools"][0]):
         for path, stamp in stamps.items():
-            try:
-                status = os.stat(path)
-            except OSError:
-                if stamp is None:
-                    continue
-                return False
-            if stamp is None or status.st_size != stamp[0] or status.st_mtime_ns != stamp[1] \
-                    or status.st_ino != stamp[2] or status.st_mtime_ns >= saved:
+            now = stamp_of(path)
+            if now != (stamp and stamp[:3]) or now and now[1] >= saved:
                 return False
     return True
 

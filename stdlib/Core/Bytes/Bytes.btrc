@@ -34,7 +34,7 @@ public class Bytes {
 	}
 
 	/// What `text` has before its first zero, or all of it if there is none: C and most systems end a text with one.
-	@realtime public static MemoryRange<T> beforeZero<T : number>(MemoryRange<T> text) {
+	@realtime public static const MemoryRange<T> beforeZero<T : number>(const MemoryRange<T> text) {
 		i64 end = 0;
 		while (end < text.length && text[end] != 0) {
 			end += 1;
@@ -47,38 +47,38 @@ public class Bytes {
 		return @layoutSize<S>();
 	}
 
-	@inline public static u8 readU8(MemoryRange<u8> buf, i64 off) {
+	@inline public static u8 readU8(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 1)) {
 			Bytes.outside();
 		}
 		return buf.getUnchecked(off);
 	}
 
-	@inline public static i8 readI8(MemoryRange<u8> buf, i64 off) {
+	@inline public static i8 readI8(const MemoryRange<u8> buf, i64 off) {
 		return i8(Bytes.readU8(buf, off));
 	}
 
-	@inline public static u16 readU16LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u16 readU16LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 2)) {
 			Bytes.outside();
 		}
 		return Bytes.load<u16>(buf.address, off);
 	}
 
-	@inline public static u16 readU16BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u16 readU16BE(const MemoryRange<u8> buf, i64 off) {
 		return Bits.bswap16(Bytes.readU16LE(buf, off));
 	}
 
-	@inline public static i16 readI16LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i16 readI16LE(const MemoryRange<u8> buf, i64 off) {
 		return i16(Bytes.readU16LE(buf, off));
 	}
 
-	@inline public static i16 readI16BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i16 readI16BE(const MemoryRange<u8> buf, i64 off) {
 		return i16(Bytes.readU16BE(buf, off));
 	}
 
 	/// Reads an unsigned 24-bit little-endian integer into the low 24 bits of a `u32`.
-	@inline public static u32 readU24LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU24LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 3)) {
 			Bytes.outside();
 		}
@@ -86,7 +86,7 @@ public class Bytes {
 	}
 
 	/// Reads an unsigned 24-bit big-endian integer into the low 24 bits of a `u32`.
-	@inline public static u32 readU24BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU24BE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 3)) {
 			Bytes.outside();
 		}
@@ -94,45 +94,45 @@ public class Bytes {
 	}
 
 	/// Reads a signed two's-complement 24-bit little-endian integer sign-extended to `i32`.
-	@inline public static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i32 readI24LE(const MemoryRange<u8> buf, i64 off) {
 		u32 raw = Bytes.readU24LE(buf, off);
 		return i32(raw ^ 0x800000) - 0x800000;
 	}
 
 	/// Reads a signed two's-complement 24-bit big-endian integer sign-extended to `i32`.
-	@inline public static i32 readI24BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i32 readI24BE(const MemoryRange<u8> buf, i64 off) {
 		u32 raw = Bytes.readU24BE(buf, off);
 		return i32(raw ^ 0x800000) - 0x800000;
 	}
 
 	/// Reads an unsigned 24-bit big-endian integer without throwing, returning `null` if out of bounds.
-	@inline @dsp public static u32? tryReadU24BE(MemoryRange<u8> buf, i64 off) {
+	@inline @dsp public static u32? tryReadU24BE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 3)) {
 			return null;
 		}
 		return (u32(Bits.bswap16(Bytes.load<u16>(buf.address, off))) << 8) | u32(buf.getUnchecked(off + 2));
 	}
 
-	@inline public static u32 readU32LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU32LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 4)) {
 			Bytes.outside();
 		}
 		return Bytes.load<u32>(buf.address, off);
 	}
 
-	@inline public static u32 readU32BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU32BE(const MemoryRange<u8> buf, i64 off) {
 		return Bits.bswap32(Bytes.readU32LE(buf, off));
 	}
 
-	@inline public static i32 readI32LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i32 readI32LE(const MemoryRange<u8> buf, i64 off) {
 		return i32(Bytes.readU32LE(buf, off));
 	}
 
-	@inline public static i32 readI32BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i32 readI32BE(const MemoryRange<u8> buf, i64 off) {
 		return i32(Bytes.readU32BE(buf, off));
 	}
 
-	@inline public static u64 readU64LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u64 readU64LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 8)) {
 			Bytes.outside();
 		}
@@ -140,38 +140,38 @@ public class Bytes {
 	}
 
 	/// Reads sixteen bytes, the first four into the first lane, each lane's lowest first.
-	@inline public static u32x4 readU32x4LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32x4 readU32x4LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 16)) {
 			Bytes.outside();
 		}
 		return Bytes.load<u32x4>(buf.address, off);
 	}
 
-	@inline public static u64 readU64BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static u64 readU64BE(const MemoryRange<u8> buf, i64 off) {
 		return Bits.bswap64(Bytes.readU64LE(buf, off));
 	}
 
-	@inline public static i64 readI64LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i64 readI64LE(const MemoryRange<u8> buf, i64 off) {
 		return i64(Bytes.readU64LE(buf, off));
 	}
 
-	@inline public static i64 readI64BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static i64 readI64BE(const MemoryRange<u8> buf, i64 off) {
 		return i64(Bytes.readU64BE(buf, off));
 	}
 
-	@inline public static f32 readF32LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static f32 readF32LE(const MemoryRange<u8> buf, i64 off) {
 		return Math.f32FromBits(Bytes.readU32LE(buf, off));
 	}
 
-	@inline public static f32 readF32BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static f32 readF32BE(const MemoryRange<u8> buf, i64 off) {
 		return Math.f32FromBits(Bytes.readU32BE(buf, off));
 	}
 
-	@inline public static f64 readF64LE(MemoryRange<u8> buf, i64 off) {
+	@inline public static f64 readF64LE(const MemoryRange<u8> buf, i64 off) {
 		return Math.f64FromBits(Bytes.readU64LE(buf, off));
 	}
 
-	@inline public static f64 readF64BE(MemoryRange<u8> buf, i64 off) {
+	@inline public static f64 readF64BE(const MemoryRange<u8> buf, i64 off) {
 		return Math.f64FromBits(Bytes.readU64BE(buf, off));
 	}
 
@@ -296,14 +296,14 @@ public class Bytes {
 	}
 
 	/// Non-throwing `@realtime` readers returning `null` when `off` or width is out of bounds.
-	@inline @realtime public static u8? tryReadU8(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u8? tryReadU8(const MemoryRange<u8> buf, i64 off) {
 		if (off < 0 || off >= buf.length) {
 			return null;
 		}
 		return buf[off];
 	}
 
-	@inline @realtime public static i8? tryReadI8(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i8? tryReadI8(const MemoryRange<u8> buf, i64 off) {
 		u8? v = Bytes.tryReadU8(buf, off);
 		if (v == null) {
 			return null;
@@ -311,14 +311,14 @@ public class Bytes {
 		return i8(v);
 	}
 
-	@inline @realtime public static u16? tryReadU16LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u16? tryReadU16LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 2)) {
 			return null;
 		}
 		return Bytes.load<u16>(buf.address, off);
 	}
 
-	@inline @realtime public static u16? tryReadU16BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u16? tryReadU16BE(const MemoryRange<u8> buf, i64 off) {
 		u16? v = Bytes.tryReadU16LE(buf, off);
 		if (v == null) {
 			return null;
@@ -326,7 +326,7 @@ public class Bytes {
 		return Bits.bswap16(v);
 	}
 
-	@inline @realtime public static i16? tryReadI16LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i16? tryReadI16LE(const MemoryRange<u8> buf, i64 off) {
 		u16? v = Bytes.tryReadU16LE(buf, off);
 		if (v == null) {
 			return null;
@@ -334,7 +334,7 @@ public class Bytes {
 		return i16(v);
 	}
 
-	@inline @realtime public static i16? tryReadI16BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i16? tryReadI16BE(const MemoryRange<u8> buf, i64 off) {
 		u16? v = Bytes.tryReadU16BE(buf, off);
 		if (v == null) {
 			return null;
@@ -342,14 +342,14 @@ public class Bytes {
 		return i16(v);
 	}
 
-	@inline @realtime public static u32? tryReadU32LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u32? tryReadU32LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 4)) {
 			return null;
 		}
 		return Bytes.load<u32>(buf.address, off);
 	}
 
-	@inline @realtime public static u32? tryReadU32BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u32? tryReadU32BE(const MemoryRange<u8> buf, i64 off) {
 		u32? v = Bytes.tryReadU32LE(buf, off);
 		if (v == null) {
 			return null;
@@ -357,7 +357,7 @@ public class Bytes {
 		return Bits.bswap32(v);
 	}
 
-	@inline @realtime public static i32? tryReadI32LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i32? tryReadI32LE(const MemoryRange<u8> buf, i64 off) {
 		u32? v = Bytes.tryReadU32LE(buf, off);
 		if (v == null) {
 			return null;
@@ -365,7 +365,7 @@ public class Bytes {
 		return i32(v);
 	}
 
-	@inline @realtime public static i32? tryReadI32BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i32? tryReadI32BE(const MemoryRange<u8> buf, i64 off) {
 		u32? v = Bytes.tryReadU32BE(buf, off);
 		if (v == null) {
 			return null;
@@ -373,14 +373,14 @@ public class Bytes {
 		return i32(v);
 	}
 
-	@inline @realtime public static u64? tryReadU64LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u64? tryReadU64LE(const MemoryRange<u8> buf, i64 off) {
 		if (!Bytes.isInside(buf.length, off, 8)) {
 			return null;
 		}
 		return Bytes.load<u64>(buf.address, off);
 	}
 
-	@inline @realtime public static u64? tryReadU64BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static u64? tryReadU64BE(const MemoryRange<u8> buf, i64 off) {
 		u64? v = Bytes.tryReadU64LE(buf, off);
 		if (v == null) {
 			return null;
@@ -388,7 +388,7 @@ public class Bytes {
 		return Bits.bswap64(v);
 	}
 
-	@inline @realtime public static i64? tryReadI64LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i64? tryReadI64LE(const MemoryRange<u8> buf, i64 off) {
 		u64? v = Bytes.tryReadU64LE(buf, off);
 		if (v == null) {
 			return null;
@@ -396,7 +396,7 @@ public class Bytes {
 		return i64(v);
 	}
 
-	@inline @realtime public static i64? tryReadI64BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static i64? tryReadI64BE(const MemoryRange<u8> buf, i64 off) {
 		u64? v = Bytes.tryReadU64BE(buf, off);
 		if (v == null) {
 			return null;
@@ -404,7 +404,7 @@ public class Bytes {
 		return i64(v);
 	}
 
-	@inline @realtime public static f32? tryReadF32LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static f32? tryReadF32LE(const MemoryRange<u8> buf, i64 off) {
 		u32? v = Bytes.tryReadU32LE(buf, off);
 		if (v == null) {
 			return null;
@@ -412,7 +412,7 @@ public class Bytes {
 		return Math.f32FromBits(v);
 	}
 
-	@inline @realtime public static f32? tryReadF32BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static f32? tryReadF32BE(const MemoryRange<u8> buf, i64 off) {
 		u32? v = Bytes.tryReadU32BE(buf, off);
 		if (v == null) {
 			return null;
@@ -420,7 +420,7 @@ public class Bytes {
 		return Math.f32FromBits(v);
 	}
 
-	@inline @realtime public static f64? tryReadF64LE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static f64? tryReadF64LE(const MemoryRange<u8> buf, i64 off) {
 		u64? v = Bytes.tryReadU64LE(buf, off);
 		if (v == null) {
 			return null;
@@ -428,7 +428,7 @@ public class Bytes {
 		return Math.f64FromBits(v);
 	}
 
-	@inline @realtime public static f64? tryReadF64BE(MemoryRange<u8> buf, i64 off) {
+	@inline @realtime public static f64? tryReadF64BE(const MemoryRange<u8> buf, i64 off) {
 		u64? v = Bytes.tryReadU64BE(buf, off);
 		if (v == null) {
 			return null;

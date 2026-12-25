@@ -121,10 +121,6 @@ public struct Circle implements IFormattable {
 		return dot(d, d) <= rSum * rSum;
 	}
 
-	@inline @realtime public bool intersectsBounds(Bounds2D box) {
-		return box.intersectsCircle(self);
-	}
-
 	/// The circle as `Circle((x, y), radius)`.
 	public string toString() {
 		return f"Circle(({self.center.x}, {self.center.y}), {self.radius})";
@@ -236,10 +232,6 @@ public struct Sphere implements IFormattable {
 		f32x3 d = self.packed.xyz - other.packed.xyz;
 		f32 rSum = self.packed.w + other.packed.w;
 		return dot(d, d) <= rSum * rSum;
-	}
-
-	@inline @realtime public bool intersectsBounds(Bounds3D box) {
-		return box.intersectsSphere(self);
 	}
 
 	/// The sphere as `Sphere((x, y, z), radius)`.
