@@ -83,7 +83,7 @@ class D3D12UploadArena {
 }
 
 ID3D12CommandAllocator createD3D12Allocator(ID3D12Device dev) {
-	return ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, iidID3D12CommandAllocator());
+	return ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, IID_ID3D12CommandAllocator);
 }
 
 /// Everything one submission needs from recording until the GPU has run it.
@@ -109,14 +109,14 @@ class D3D12SubmitSlot {
 	D3D12SubmitSlot(D3D12Memory memory, i64 number) {
 		ID3D12Device dev = memory.device;
 		self.number = number;
-		D3D12QueryHeapDesc qd = D3D12QueryHeapDesc();
-		qd.setType(D3D12_QUERY_HEAP_TYPE_TIMESTAMP);
-		qd.setCount(2);
+		D3D12_QUERY_HEAP_DESC qd = D3D12_QUERY_HEAP_DESC();
+		qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+		qd.Count = 2;
 		self.commands = createD3D12Allocator(dev);
 		self.uploadCommands = createD3D12Allocator(dev);
 		self.arena = D3D12UploadArena();
 		self.pushes = D3D12UploadArena();
-		self.times = ID3D12Device_CreateQueryHeap(dev, qd, iidID3D12QueryHeap());
+		self.times = ID3D12Device_CreateQueryHeap(dev, qd, IID_ID3D12QueryHeap);
 		self.timeValues = createD3D12Buffer(memory, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 	}
 }
@@ -167,7 +167,7 @@ class D3D12List {
 }
 
 ID3D12GraphicsCommandList createD3D12List(ID3D12Device dev, ID3D12CommandAllocator allocator) {
-	return ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, iidID3D12GraphicsCommandList());
+	return ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, IID_ID3D12GraphicsCommandList);
 }
 
 /// The device's queue. It numbers submissions with consecutive serials, which are also the values of its
@@ -203,7 +203,7 @@ class D3D12SubmitQueue {
 		Vector<D3D12SubmitSlot> ring = Vector<D3D12SubmitSlot>();
 		ring.push(firstSlot);
 		self.gpu = gpu;
-		self.fence = ID3D12Device_CreateFence(gpu.device, 0, 0, iidID3D12Fence());
+		self.fence = ID3D12Device_CreateFence(gpu.device, 0, 0, IID_ID3D12Fence);
 		self.sync = D3D12SyncRecorder();
 		self.slots = ring;
 		self.list = D3D12List(gpu.device, firstSlot.commands);
@@ -281,7 +281,6 @@ class D3D12SubmitQueue {
 		ForeignWriteView? memory = buffer.mapped;
 		if (memory != null && buffer.heap == D3D12_HEAP_TYPE_UPLOAD) {
 			MemoryRange<u8> some = MemoryRange.allocate<u8>(Math.min(buffer.allocated, D3D12_PLACE_BYTES));
-			some.fill(0);
 			for (i64 at = 0; at < buffer.allocated; at += some.length) {
 				memory.writeBytesRangeAt(at, some, 0, Math.min(some.length, buffer.allocated - at));
 			}

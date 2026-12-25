@@ -200,7 +200,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,
             cur.is_promise or tgt.is_promise, cur.seq_elem or tgt.seq_elem,
             cur.in_nonnull_region or tgt.in_nonnull_region, cur.sal_bytes or tgt.sal_bytes,
-            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c,
+            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c, (*cur.dims, *tgt.dims),
         )
     return cur
 

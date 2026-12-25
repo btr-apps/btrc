@@ -7,6 +7,9 @@
     costs               what the scheduler has measured on this machine, and when the store was last swept
     live/<id>           a package whose build graph says which actions it still uses
 
+BTRC_SHARED_STORE can name a second store, which a build looks into for what its own doesn't have and never writes.
+So a build whose own store is empty makes only what is new, as each test does with one store that has Core's results.
+
 Entries are written under a temporary name and renamed into place, and one key always names the
 same bytes, so builds running at the same time can share a store without a lock. Bytes that
 don't have the hash that the entry says, as after a full disk, count as not there and are made and
@@ -40,6 +43,16 @@ def digest(data: bytes) -> str:
 def key(*parts: object) -> str:
     """The hash of an action's inputs. Parts are plain data: strings, numbers, lists and dicts."""
     return digest(json.dumps(parts, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def places(store: str | Path, *name: str) -> list[str]:
+    """Where a file of a store can be: in the store itself, and in the shared one if there is one."""
+    return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE")) if each]
+
+
+def saved(store: str | Path, *name: str) -> object:
+    """The value that `packed` wrote into a file of a store or of the shared one, or None."""
+    return next((value for path in places(store, *name) if (value := kept(path)[0]) is not None), None)
 
 
 def changed(path: str, known: list | None) -> bool:
@@ -91,21 +104,22 @@ class Store:
         self.used.add(action)
         if action in self.recent:
             return self.recent[action]
-        try:
-            with open(os.path.join(self.root, "actions", action[:2], action), "rb") as file:
-                entry = file.read()
-        except FileNotFoundError:
-            return None
-        name, data = entry[1:65].decode("ascii", "replace"), entry[65:]
-        if entry[:1] == b"@":
+        for root in places(self.root):
             try:
-                with open(os.path.join(self.root, "blobs", name[:2], name), "rb") as file:
-                    data = file.read()
-            except (OSError, ValueError):  # ValueError: no file has such a name
-                pass
-        if digest(data) == name:
-            return data
-        self.damaged.add(action)
+                with open(os.path.join(root, "actions", action[:2], action), "rb") as file:
+                    entry = file.read()
+            except FileNotFoundError:
+                continue
+            name, data = entry[1:65].decode("ascii", "replace"), entry[65:]
+            if entry[:1] == b"@":
+                try:
+                    with open(os.path.join(root, "blobs", name[:2], name), "rb") as file:
+                        data = file.read()
+                except (OSError, ValueError):  # ValueError: no file has such a name
+                    pass
+            if digest(data) == name:
+                return data
+            self.damaged.add(action)
         return None
 
     def put(self, action: str, data: bytes) -> None:

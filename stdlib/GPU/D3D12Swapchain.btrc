@@ -21,22 +21,22 @@ import Library.GPU.ResourceTable;
 
 // Values from `dxgi1_5.h`.
 const u32 DXGI_USAGE_RENDER_TARGET_OUTPUT = 0x20;
-const u32 DXGI_SWAP_EFFECT_FLIP_DISCARD = 4;
+const i32 DXGI_SWAP_EFFECT_FLIP_DISCARD = 4;
 const u32 DXGI_ALPHA_MODE_IGNORE = 3;
 const u32 DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT = 0x40;
 const u32 DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING = 0x800;
 const u32 DXGI_PRESENT_ALLOW_TEARING = 0x200;
-const u32 DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0;
+const i32 DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0;
 const u32 DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT = 1;
 
 /// The refresh rate of the display that the desktop is composed for, or null if Windows can't tell.
 f64? desktopRefreshRate() {
-	DWMTimingInfo info = DWMTimingInfo();
-	info.setCbSize(u32(DWMTimingInfo.byteSize()));
-	if (DwmGetCompositionTimingInfo(null, info) < 0 || info.refreshDenominator() == 0 || info.refreshNumerator() == 0) {
+	DWM_TIMING_INFO info = DWM_TIMING_INFO();
+	if (DwmGetCompositionTimingInfo(null, info) < 0) {
 		return null;
 	}
-	return f64(info.refreshNumerator()) / f64(info.refreshDenominator());
+	UNSIGNED_RATIO rate = info.rateRefresh;
+	return rate.uiNumerator == 0 || rate.uiDenominator == 0 ? null : f64(rate.uiNumerator) / f64(rate.uiDenominator);
 }
 
 /// The buffers of a DXGI swapchain for a window, one behind the other.
@@ -187,7 +187,7 @@ class D3D12SwapchainState {
 			if (i == chain.views.length) {
 				chain.views.push(d3d.heaps.targets.take());
 			}
-			ID3D12Resource buffer = IDXGISwapChain3_GetBuffer(chain.handle, u32(i), iidID3D12Resource());
+			ID3D12Resource buffer = IDXGISwapChain3_GetBuffer(chain.handle, u32(i), IID_ID3D12Resource);
 			createD3D12TargetView(d3d.gpu.device, buffer, shape, 0, 0, d3d.heaps.targets.at(chain.views[i]));
 			chain.buffers.push(buffer);
 			chain.tracks.push(D3D12Track(1));
@@ -383,7 +383,7 @@ GPUPresentMode chooseD3D12PresentMode(IDXGIFactory4 factory, GPUPresentMode want
 	}
 	MemoryRange<i32> allowed = MemoryRange.allocate<i32>(1);
 	try {
-		IDXGIFactory5_CheckFeatureSupport(IDXGIFactory4_QueryInterface(factory, iidIDXGIFactory5()), DXGI_FEATURE_PRESENT_ALLOW_TEARING, allowed.asBytes(), 4);
+		IDXGIFactory5_CheckFeatureSupport(IDXGIFactory4_QueryInterface(factory, IID_IDXGIFactory5), DXGI_FEATURE_PRESENT_ALLOW_TEARING, allowed.asBytes(), 4);
 	} catch (PlatformError older) {
 		// Windows versions without the query have no tearing either.
 		return GPUPresentMode.Mailbox;
@@ -403,19 +403,19 @@ DXGIChain createDXGIChain(D3D12Objects d3d, SwapchainDesc desc, GPUPresentMode m
 		throw InvalidArgumentError("a DXGI swapchain needs an RGBA8, BGRA8, RGBA16Float or RGB10A2 format");
 	}
 	u32 flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (mode == GPUPresentMode.Immediate ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-	DXGISwapChainDesc1 d = DXGISwapChainDesc1();
-	d.setWidth(u32(desc.width));
-	d.setHeight(u32(desc.height));
+	DXGI_SWAP_CHAIN_DESC1 d = DXGI_SWAP_CHAIN_DESC1();
+	d.Width = u32(desc.width);
+	d.Height = u32(desc.height);
 	// The buffers can't have an sRGB format, but the views that draw into them can.
-	d.setFormat(dxgiFormat(stored));
-	d.setSampleCount(1);
-	d.setBufferUsage(DXGI_USAGE_RENDER_TARGET_OUTPUT);
-	d.setBufferCount(u32(desc.bufferCount));
-	d.setSwapEffect(DXGI_SWAP_EFFECT_FLIP_DISCARD);
-	d.setAlphaMode(DXGI_ALPHA_MODE_IGNORE);
-	d.setFlags(flags);
+	d.Format = dxgiFormat(stored);
+	d.SampleDesc = DXGI_SAMPLE_DESC(1, 0);
+	d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	d.BufferCount = u32(desc.bufferCount);
+	d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+	d.Flags = flags;
 	IDXGISwapChain1 base = IDXGIFactory4_CreateSwapChainForHwnd(d3d.gpu.factory, d3d.gpu.queue, window, d);
-	IDXGISwapChain3 made = IDXGISwapChain1_QueryInterface(base, iidIDXGISwapChain3());
+	IDXGISwapChain3 made = IDXGISwapChain1_QueryInterface(base, IID_IDXGISwapChain3);
 	u32 space = d3d12ColorSpace(desc.colorSpace);
 	if ((IDXGISwapChain3_CheckColorSpaceSupport(made, space) & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) == 0) {
 		throw StateError("the window's display can't show this color space with this format");

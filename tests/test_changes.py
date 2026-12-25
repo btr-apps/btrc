@@ -30,7 +30,8 @@ class Holder {
     public i32 shorten() { self.list = self.less; return 0; }
     public i32 now { get { return self.shorten(); } }
 }
-class Plain { public i64 n = 0; public Plain? next = null; public i64 me() { return self.n; } }
+class Plain { public i64 n = 0; public Plain? next = null; public i64 me() { return self.n; }
+    public void take(i32 more) { self.n += more; } }
 class Item {
     public Holder holder;
     public Item(Holder holder) { self.holder = holder; }
@@ -59,6 +60,7 @@ name = "MathCb"
 c-result = "int32_t"
 result = "i32"
 closed-value = "-99"
+thread = "caller"
 params = [
     { name = "ctx", c-type = "void *", role = "context" },
     { name = "x", c-type = "int32_t", type = "i32" },
@@ -147,8 +149,8 @@ i32 read(Holder h) {
 """)
 
     def test_an_object_in_a_condition(self):
-        """What the right side of an operator makes ends with that side, so before the branch. What the condition
-        itself makes ends after the whole statement."""
+        """What a condition makes ends before the branch starts, and what the right side of an operator makes ends with that
+        side. So what the condition found out about the list holds no more in the branch."""
         read = """
 i32 read(Holder h) {
     if (%s) { return h.list[3]; }
@@ -156,7 +158,8 @@ i32 read(Holder h) {
 }
 """
         self.caught(read % "h.made == 0 && (Item(h).holder === h && h.list.length >= 4)")
-        self.caught(read % "Item(h).holder === h && h.list.length >= 4", "4")
+        self.caught(read % "Item(h).holder === h && h.list.length >= 4")
+        self.caught(read.replace("if (%s)", "while (%s)") % "Item(h).holder === h && h.list.length >= 4")
 
     def test_an_object_that_a_condition_keeps_for_a_call(self):
         """`replaced` gives the slot another item, so the condition has the last reference to the old one."""
@@ -170,6 +173,17 @@ i32 read(Holder h) {
 """)
 
     def test_an_object_that_a_statement_keeps_for_a_call(self):
+        """`replaced` gives the slot another item, so the statement has the last reference to the old one. It ends with the
+        statement, and in a condition before the branch, which reads the new list."""
+        self.caught("""
+i32 read(Holder h) {
+    Slot slot = Slot(h);
+    Holder other = Holder();
+    if (h.list.length < 4) { return -1; }
+    bool done = slot.item.replaced(slot, other);
+    return h.list[3];
+}
+""")
         self.caught("""
 i32 read(Holder h) {
     Slot slot = Slot(h);
@@ -181,13 +195,24 @@ i32 read(Holder h) {
     }
     return h.list[3];
 }
-""")
+""", "-1")
 
     def test_an_object_that_a_switch_reads(self):
-        """It ends after the switch."""
-        self.caught("""
+        """It ends before the first case, which reads the new list. What was known before the switch holds no more either."""
+        kinds = """
 enum Kind { One, Two }
 class Kinds { Item item; public Kind kind = Kind.One; public Kinds(Holder h) { self.item = Item(h); } }
+"""
+        self.caught(kinds + """
+i32 read(Holder h) {
+    if (h.list.length < 4) { return -1; }
+    switch (Kinds(h).kind) {
+        case Kind.One: { return h.list[3]; }
+        case Kind.Two: { return -2; }
+    }
+}
+""")
+        self.caught(kinds + """
 i32 read(Holder h) {
     i32 found = 0;
     switch (Kinds(h).kind) {
@@ -196,7 +221,7 @@ i32 read(Holder h) {
     }
     return found == 4 ? h.list[3] : 0;
 }
-""")
+""", "-1")
 
 
 class Calls(Changes):
@@ -388,7 +413,7 @@ class Part {
     def test_the_default_value_of_a_parameter(self):
         """The caller works it out, so the function itself still runs no other code."""
         self.prints(["255", "26", "4"], "Console.print(pack());", "Console.print(other() + other(1));",
-                    'Console.print(count() + count("a"));', before="""
+                    'Console.print(count() + count("a"));', corpus="Gallery", before="""
 const i64 WIDE = 9;
 i64 seven() { return 7; }
 i64 pack(i64 a = 255) { return a; }

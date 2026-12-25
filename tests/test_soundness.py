@@ -13,6 +13,7 @@ from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
 from manifests import manifest
+from shared_tools import own_store
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -942,6 +943,9 @@ class Soundness(Programs):
 class AStore(unittest.TestCase):
     """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
 
+    def setUp(self):
+        own_store(self)
+
     def test_two_checkouts_of_the_compiler_build_the_same_package(self):
         workspace = Workspace(self)
         (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
@@ -950,6 +954,7 @@ class AStore(unittest.TestCase):
             if not checkout.exists():
                 shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
                 shutil.copytree(ROOT / "spec", checkout / "spec")
+                shutil.copytree(ROOT / "tools", checkout / "tools", ignore=shutil.ignore_patterns("build"))
                 shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
                                 ignore=shutil.ignore_patterns("build"))
             ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
@@ -964,6 +969,7 @@ class AStore(unittest.TestCase):
             workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
         (workspace.package / "btrc.toml").write_text(
             manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
+        workspace.core()
         workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
         for name, number in (("first", "1"), ("second", "2")):
             (workspace.root / "link").unlink(missing_ok=True)

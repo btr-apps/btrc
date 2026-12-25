@@ -19,6 +19,7 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
             **layout.shape_extras(type_raw, visible, generic, own, full_fn),
             **({"private_rc": priv_rc} if priv_rc else {}), **({"native": True} if native else {}),
             **({"consts": consts} if consts else {}), **({"fixed": fixed} if fixed else {}),
+            **({"asked": asked} if (asked := [name for name in type_raw.get("asked", ()) if name in fixed]) else {}),
             "extends": full_fn(visible, type_raw["extends"], generic),
             "implements": [full_fn(visible, each, generic) for each in type_raw["implements"]],
             "constructors": [{**qual_fn(module, visible, each, named), "package": package} for each in ctors],

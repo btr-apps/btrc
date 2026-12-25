@@ -12,8 +12,8 @@ const i64 D3D12_BARRIER_BATCH = 64;
 /// it goes back to the common state after every submission.
 class D3D12Track {
 	// One state per subresource. While `same` is set, every one of them has the first one's.
-	MemoryRange<u32> states;
-	MemoryRange<u32> saved;
+	MemoryRange<i32> states;
+	MemoryRange<i32> saved;
 	bool same = true;
 	bool savedSame = true;
 	// Whether the command list being recorded uses the resource.
@@ -23,10 +23,10 @@ class D3D12Track {
 	i64 lastSerial = 0;
 
 	D3D12Track(i64 subresources) {
-		MemoryRange<u32> now = MemoryRange.allocate<u32>(subresources);
+		MemoryRange<i32> now = MemoryRange.allocate<i32>(subresources);
 		now.fill(D3D12_RESOURCE_STATE_COMMON);
 		self.states = now;
-		self.saved = MemoryRange.allocate<u32>(subresources);
+		self.saved = MemoryRange.allocate<i32>(subresources);
 	}
 
 	void save() {
@@ -41,11 +41,11 @@ class D3D12Track {
 		self.recording = false;
 	}
 
-	u32 stateOf(i64 subresource) {
+	i32 stateOf(i64 subresource) {
 		return self.states[self.same ? 0 : subresource];
 	}
 
-	void setOne(i64 subresource, u32 state) {
+	void setOne(i64 subresource, i32 state) {
 		if (self.states.length > 1 && self.same) {
 			self.states.fill(self.states[0]);
 			self.same = false;
@@ -53,7 +53,7 @@ class D3D12Track {
 		self.states[subresource] = state;
 	}
 
-	void setAll(u32 state) {
+	void setAll(i32 state) {
 		self.states[0] = state;
 		self.same = true;
 	}
@@ -65,13 +65,13 @@ class D3D12Track {
 /// reads need nothing and two unordered writes a barrier of their own.
 class D3D12SyncRecorder {
 	Vector<D3D12Track> used;
-	D3D12ResourceBarrierArray barriers;
+	D3D12_RESOURCE_BARRIER barriers;
 	i64 count = 0;
 	i64 command = 1;
 
 	D3D12SyncRecorder() {
 		self.used = Vector<D3D12Track>(64);
-		self.barriers = D3D12ResourceBarrierArray(D3D12_BARRIER_BATCH);
+		self.barriers = D3D12_RESOURCE_BARRIER(D3D12_BARRIER_BATCH);
 	}
 
 	/// Starts the next command: a draw, dispatch, copy or clear.
@@ -87,38 +87,38 @@ class D3D12SyncRecorder {
 		}
 	}
 
-	private D3D12ResourceBarrier next(ID3D12GraphicsCommandList cl) {
+	private D3D12_RESOURCE_BARRIER next(ID3D12GraphicsCommandList cl) {
 		if (self.count == D3D12_BARRIER_BATCH) {
 			self.flush(cl);
 		}
-		D3D12ResourceBarrier b = self.barriers.at(self.count);
+		D3D12_RESOURCE_BARRIER b = self.barriers[self.count];
 		self.count += 1;
 		return b;
 	}
 
-	void transition(ID3D12GraphicsCommandList cl, ID3D12Resource resource, u32 subresource, u32 before, u32 after) {
-		D3D12ResourceBarrier b = self.next(cl);
-		b.setType(D3D12_RESOURCE_BARRIER_TYPE_TRANSITION);
-		b.setTransResource(resource);
-		b.setTransSubresource(subresource);
-		b.setTransBefore(before);
-		b.setTransAfter(after);
+	void transition(ID3D12GraphicsCommandList cl, ID3D12Resource resource, u32 subresource, i32 before, i32 after) {
+		D3D12_RESOURCE_BARRIER b = self.next(cl);
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition.pResource = resource;
+		b.Transition.Subresource = subresource;
+		b.Transition.StateBefore = before;
+		b.Transition.StateAfter = after;
 	}
 
 	/// Makes later unordered accesses of `resource` wait for the earlier ones.
 	private void order(ID3D12GraphicsCommandList cl, ID3D12Resource resource) {
-		D3D12ResourceBarrier b = self.next(cl);
-		b.setType(D3D12_RESOURCE_BARRIER_TYPE_UAV);
-		b.setUavResource(resource);
+		D3D12_RESOURCE_BARRIER b = self.next(cl);
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		b.UAV.pResource = resource;
 	}
 
 	/// Prepares a buffer in GPU memory for a use in state `want`.
-	void useBuffer(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, u32 want) {
+	void useBuffer(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, i32 want) {
 		if (!t.recording) {
 			self.track(t);
 			t.states[0] = D3D12_RESOURCE_STATE_COMMON;
 		}
-		u32 now = t.states[0];
+		i32 now = t.states[0];
 		if (now == D3D12_RESOURCE_STATE_COMMON) {
 			// The first use changes the state by itself.
 			t.states[0] = want;
@@ -127,7 +127,7 @@ class D3D12SyncRecorder {
 				self.order(cl, resource);
 			}
 		} else if ((now & want) != want) {
-			u32 after = ((now | want) & D3D12_STATES_THAT_WRITE) == 0 ? now | want : want;
+			i32 after = ((now | want) & D3D12_STATES_THAT_WRITE) == 0 ? now | want : want;
 			self.transition(cl, resource, D3D12_ALL_SUBRESOURCES, now, after);
 			t.states[0] = after;
 		}
@@ -135,10 +135,10 @@ class D3D12SyncRecorder {
 	}
 
 	/// Prepares every subresource of a texture for a use in state `want`.
-	void useTexture(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, u32 want) {
+	void useTexture(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, i32 want) {
 		self.track(t);
 		if (t.same) {
-			u32 now = t.states[0];
+			i32 now = t.states[0];
 			if (want == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && now == want) {
 				if (t.command != self.command) {
 					self.order(cl, resource);
@@ -165,9 +165,9 @@ class D3D12SyncRecorder {
 
 	/// Prepares one subresource for a use in state `want`. A command that uses two subresources of one
 	/// texture may have them in different states.
-	void useSubresource(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, i64 subresource, u32 want) {
+	void useSubresource(ID3D12GraphicsCommandList cl, D3D12Track t, ID3D12Resource resource, i64 subresource, i32 want) {
 		self.track(t);
-		u32 now = t.stateOf(subresource);
+		i32 now = t.stateOf(subresource);
 		if (now != want) {
 			self.transition(cl, resource, u32(subresource), now, want);
 			t.setOne(subresource, want);
@@ -185,9 +185,8 @@ class D3D12SyncRecorder {
 	/// Lets go of the resources in recorded barriers, which a swapchain needs before it can resize.
 	void forget() {
 		for (i64 i = 0; i < D3D12_BARRIER_BATCH; i += 1) {
-			D3D12ResourceBarrier b = self.barriers.at(i);
-			b.setUavResource(null);
-			b.setTransResource(null);
+			// A barrier for unordered accesses has its resource in the same place.
+			self.barriers[i].Transition.pResource = null;
 		}
 	}
 

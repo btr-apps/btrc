@@ -19,43 +19,31 @@ class D3D12CopyEncoder {
 	D3D12SyncRecorder sync;
 	// What Direct3D 12 can't copy in one step goes through this buffer. It grows to the largest such copy.
 	D3D12BufferEntry? between = null;
-	D3D12TexCopyLocation texelsInBuffer;
-	D3D12TexCopyLocation srcTexture;
-	D3D12TexCopyLocation dstTexture;
-	D3D12Box box;
+	D3D12_TEXTURE_COPY_LOCATION texelsInBuffer;
+	D3D12_TEXTURE_COPY_LOCATION srcTexture;
+	D3D12_TEXTURE_COPY_LOCATION dstTexture;
+	const MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
 
 	D3D12CopyEncoder(ID3D12Device device, D3D12SubmitQueue submits) {
 		self.device = device;
 		self.submits = submits;
 		self.sync = submits.sync;
-		D3D12TexCopyLocation placed = D3D12TexCopyLocation();
-		placed.setType(D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT);
-		placed.setFpDepth(1);
+		D3D12_TEXTURE_COPY_LOCATION placed = D3D12_TEXTURE_COPY_LOCATION();
+		placed.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 		self.texelsInBuffer = placed;
-		D3D12TexCopyLocation from = D3D12TexCopyLocation();
-		from.setType(D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX);
+		D3D12_TEXTURE_COPY_LOCATION from = D3D12_TEXTURE_COPY_LOCATION();
+		from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 		self.srcTexture = from;
-		D3D12TexCopyLocation to = D3D12TexCopyLocation();
-		to.setType(D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX);
+		D3D12_TEXTURE_COPY_LOCATION to = D3D12_TEXTURE_COPY_LOCATION();
+		to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 		self.dstTexture = to;
-		self.box = D3D12Box();
 	}
 
 	/// Lets go of the resources in the records, which a swapchain needs before it can resize.
 	void forget() {
-		self.texelsInBuffer.setPResource(null);
-		self.srcTexture.setPResource(null);
-		self.dstTexture.setPResource(null);
-	}
-
-	private D3D12Box boxAt(i32 x, i32 y, i32 z, i32 width, i32 height) {
-		self.box.setLeft(u32(x));
-		self.box.setTop(u32(y));
-		self.box.setFront(u32(z));
-		self.box.setRight(u32(x + width));
-		self.box.setBottom(u32(y + height));
-		self.box.setBack(u32(z + 1));
-		return self.box;
+		self.texelsInBuffer.pResource = null;
+		self.srcTexture.pResource = null;
+		self.dstTexture.pResource = null;
 	}
 
 	/// `between` with room for `byteLength` bytes.
@@ -91,6 +79,12 @@ class D3D12CopyEncoder {
 		self.sync.flush(cl);
 	}
 
+	/// The part of a slice that is copied, in the one box that the encoder has.
+	private MemoryRange<D3D12_BOX> boxOf(i32 x, i32 y, i32 z, i32 width, i32 height) {
+		self.box[0] = D3D12_BOX(u32(x), u32(y), u32(z), u32(x + width), u32(y + height), u32(z + 1));
+		return self.box;
+	}
+
 	/// Prepares a buffer and a mip level and slice for a copy between them.
 	private void prepareRows(ID3D12GraphicsCommandList cl, bool toTexture, D3D12BufferEntry buf, D3D12TextureEntry tex, TextureRegion at) {
 		buf.prepare(self.sync, cl, toTexture ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST);
@@ -106,12 +100,12 @@ class D3D12CopyEncoder {
 		self.prepareRows(cl, toTexture, buf, tex, at);
 		i64 texel = d3d12CopyTexelBytes(tex.format, plane);
 		bool aligned = d3d12RowsAligned(rows);
-		D3D12TexCopyLocation inBuffer = self.texelsInBuffer;
-		D3D12TexCopyLocation image = toTexture ? self.dstTexture : self.srcTexture;
-		image.setPResource(tex.live());
-		image.setSubresourceIndex(u32(tex.subresource(at.mipLevel, at.layer) + plane * tex.planeStride));
-		inBuffer.setPResource(buf.resource);
-		inBuffer.setFpFormat(d3d12CopyFormat(tex.format, plane));
+		D3D12_TEXTURE_COPY_LOCATION inBuffer = self.texelsInBuffer;
+		D3D12_TEXTURE_COPY_LOCATION image = toTexture ? self.dstTexture : self.srcTexture;
+		image.pResource = tex.live();
+		image.SubresourceIndex = u32(tex.subresource(at.mipLevel, at.layer) + plane * tex.planeStride);
+		inBuffer.pResource = buf.resource;
+		u32 format = d3d12CopyFormat(tex.format, plane);
 		// A depth texture is only copied whole, and then without a box.
 		bool whole = isDepth(tex.format);
 		i32 rowsAtOnce = aligned ? at.height : 1;
@@ -120,14 +114,12 @@ class D3D12CopyEncoder {
 			i64 start = rows.offset + i64(y) * rows.rowPitch;
 			i64 placed = start - start % D3D12_PLACEMENT_ALIGNMENT;
 			i32 skipped = i32((start - placed) / texel);
-			inBuffer.setFpOffset(u64(placed));
-			inBuffer.setFpWidth(u32(skipped + at.width));
-			inBuffer.setFpHeight(u32(rowsAtOnce));
-			inBuffer.setFpRowPitch(u32(aligned ? rows.rowPitch : d3d12AlignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT)));
+			i64 pitch = aligned ? rows.rowPitch : d3d12AlignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT);
+			inBuffer.PlacedFootprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT(u64(placed), D3D12_SUBRESOURCE_FOOTPRINT(format, u32(skipped + at.width), u32(rowsAtOnce), 1, u32(pitch)));
 			if (toTexture) {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxAt(skipped, 0, 0, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxOf(skipped, 0, 0, at.width, rowsAtOnce));
 			} else {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : self.boxAt(at.x, at.y + y, z, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : self.boxOf(at.x, at.y + y, z, at.width, rowsAtOnce));
 			}
 		}
 	}
@@ -191,12 +183,12 @@ class D3D12CopyEncoder {
 		src.prepareSlice(self.sync, cl, from.mipLevel, from.layer, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		dst.prepareSlice(self.sync, cl, to.mipLevel, to.layer, D3D12_RESOURCE_STATE_COPY_DEST);
 		self.sync.flush(cl);
-		self.srcTexture.setPResource(src.live());
-		self.dstTexture.setPResource(dst.live());
-		D3D12Box? box = isDepth(src.format) || src.sampleCount > 1 ? null : self.boxAt(from.x, from.y, src.depthOf(from.layer), from.width, from.height);
+		self.srcTexture.pResource = src.live();
+		self.dstTexture.pResource = dst.live();
+		MemoryRange<D3D12_BOX>? box = isDepth(src.format) || src.sampleCount > 1 ? null : self.boxOf(from.x, from.y, src.depthOf(from.layer), from.width, from.height);
 		for (i64 plane = 0; plane < src.planes; plane += 1) {
-			self.srcTexture.setSubresourceIndex(u32(src.subresource(from.mipLevel, from.layer) + plane * src.planeStride));
-			self.dstTexture.setSubresourceIndex(u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride));
+			self.srcTexture.SubresourceIndex = u32(src.subresource(from.mipLevel, from.layer) + plane * src.planeStride);
+			self.dstTexture.SubresourceIndex = u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride);
 			ID3D12GraphicsCommandList_CopyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.layer)), self.srcTexture, box);
 		}
 	}
