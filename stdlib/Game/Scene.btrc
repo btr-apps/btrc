@@ -85,10 +85,6 @@ public struct Entity {
 	bool isVisible = true;
 	Renderable? renderable = null;
 	ColliderComponent? collider = null;
-
-	Entity(string tag) {
-		self.tag = tag;
-	}
 }
 
 /// The entities of a game. A `Handle<Entity>` stands for one of them, and is refused when that has ended. `Handle<Entity>()` is

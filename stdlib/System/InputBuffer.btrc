@@ -27,11 +27,6 @@ class InputBuffer {
 	/// What was kept. It's a copy only if most of the memory was never used.
 	MemoryRange<u8> bytes() {
 		MemoryRange<u8> kept = self.memory.sliceTo(self.length);
-		if (self.length >= self.memory.length / 2) {
-			return kept;
-		}
-		MemoryRange<u8> exact = MemoryRange.allocate<u8>(self.length);
-		exact.copyFrom(kept);
-		return exact;
+		return self.length >= self.memory.length / 2 ? kept : kept.clone();
 	}
 }
