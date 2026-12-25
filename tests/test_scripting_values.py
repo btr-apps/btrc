@@ -29,12 +29,20 @@ class ScriptValues(_SharedStoreTestCase):
     def program(self, body: str) -> list[str]:
         return self._run(DEPS, SHARED + body)
 
-    def test_no_other_thread_gets_a_value_of_a_script(self):
-        for made, used in (("ScriptValue value = engine.eval(\"[1, 2]\");", "value.isList"),
-                           ("Vector<ScriptValue> value = engine.eval(\"[1, 2]\").asList();", "value.length"),
-                           ("Map<string, ScriptValue> value = engine.eval(\"let m = {a: 1}; m\").asMap();", "value.length")):
-            with self.subTest(made), self.assertRaisesRegex(AssertionError, "E0136"):
-                self.program(f"void main() {{\n\tScriptEngine engine = ScriptEngine();\n\t{made}\n\tspawn(() => {{ Console.print({used}); }}).join();\n}}\n")
+    def test_a_script_value_can_change_once_its_reader_has_joined(self):
+        for made, read, change, expected in (
+                ('ScriptValue value = engine.eval("[1, 2]");', "value.isList", "value.asList().clear();", "true"),
+                ('Vector<ScriptValue> value = engine.eval("[1, 2]").asList();', "value.length", "value.clear();", "2"),
+                ('Map<string, ScriptValue> value = engine.eval("let m = {a: 1}; m").asMap();', "value.length", "value.clear();", "1")):
+            with self.subTest(made):
+                start = f"""void main() {{
+	ScriptEngine engine = ScriptEngine();
+	{made}
+	var reader = spawn(() => {{ Console.print({read}); }});
+"""
+                self.assertEqual(self.program(start + f"\treader.join();\n\t{change}\n}}\n"), [expected])
+                with self.assertRaisesRegex(AssertionError, "E0136: .*another thread uses"):
+                    self.program(start + f"\t{change}\n\treader.join();\n}}\n")
 
     def test_the_host_lets_go_of_a_list_at_any_time(self):
         lines = self.program("""
