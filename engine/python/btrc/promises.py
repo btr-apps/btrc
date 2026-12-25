@@ -42,25 +42,20 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
         return
     saved_narrowed = checker.narrowed
     checker.narrowed = checker.unassigned(saved_narrowed, *body_raw)
-    try:
-        for contract_core, cond_index in posts:
-            feature = contract_core.feature
-            res_idx, res_param = next((i, p) for i, p in enumerate(feature.parameters)
-                                      if p.has("result") and p.takes == "Variable")
-            contract_core.values[res_idx] = None
-            contract_core.types[res_param.of] = checker.result or checker.language.void_type
-            checker.table.open()
-            if checker.result is not None:
-                word = Word(res_param.name, contract_core.word.token, contract_core.word.expansion)
-                local = contract_core.values[res_idx] = checker.table.declare(word, checker.result, True)
-                local.immutable = True
-            try:
-                contract_core.values[cond_index] = checker.checked(*contract_core.values[cond_index])
-                checker.late(contract_core, cond_index)
-            finally:
-                checker.table.close()
-    finally:
-        checker.narrowed = saved_narrowed
+    for contract_core, cond_index in posts:
+        res_idx, res_param = next((i, p) for i, p in enumerate(contract_core.feature.parameters)
+                                  if p.has("result") and p.takes == "Variable")
+        contract_core.values[res_idx] = None
+        contract_core.types[res_param.of] = checker.result or checker.language.void_type
+        checker.table.open()
+        if checker.result is not None:
+            word = Word(res_param.name, contract_core.word.token, contract_core.word.expansion)
+            local = contract_core.values[res_idx] = checker.table.declare(word, checker.result, True)
+            local.immutable = True
+        contract_core.values[cond_index] = checker.checked(*contract_core.values[cond_index])
+        checker.late(contract_core, cond_index)
+        checker.table.close()
+    checker.narrowed = saved_narrowed
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
