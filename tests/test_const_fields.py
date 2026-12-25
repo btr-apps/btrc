@@ -214,9 +214,10 @@ class ConstFields(Case):
             "class Loud extends Song {\n\tpublic Loud() {\n\t\tsuper();\n\t\tself.plays = 2;\n\t}\n}\n\n"))
 
     def test_only_a_field_is_const_and_only_a_const_field_has_a_range(self):
-        for error, member in (("'const' is for a field", "public const i64 count() {\n\t\treturn 1;\n\t}"),
-                              ("'const' is for a field", "public const i64 count { get => 1; }"),
-                              ("'@range' is for a function, property, parameter or const field",
+        for member in ("public const i64 count() {\n\t\treturn 1;\n\t}", "public const i64 count { get => 1; }"):
+            with self.subTest(member):
+                self.refused("error E0102: 'const i64' is no type: i64 has nothing that writes", more=f"class Song {{\n\t{member}\n}}\n\n")
+        for error, member in (("'@range' is for a function, property, parameter or const field",
                                "@range(min = 0) public i64 count = 1;")):
             with self.subTest(member):
                 self.refused(f"error E0122: {error}", more=f"class Song {{\n\t{member}\n}}\n\n")

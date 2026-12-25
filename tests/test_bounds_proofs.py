@@ -278,6 +278,17 @@ i32 vector(Vector<i32> v) {
 }
 """)
 
+    def test_an_index_that_was_checked_before_a_field_was_counted_up(self):
+        self.proves(["7", "-1"], ["counted(Block(range(4)), 2)", "counted(Block(range(4)), 4)"], """
+i32 counted(Block b, i64 at) {
+    MemoryRange<i32> data = b.data;
+    if (at < 0 || at >= data.length) { return -1; }
+    b.at += 1;
+    data[at] = 7;
+    return data[at];
+}
+""")
+
     def test_a_divisor(self):
         self.proves(["5", "3", "4"], ["positive(10, 2)", "parts(range(9), 3)", "moved(8, 1)"], """
 i64 positive(i64 a, i64 b) {

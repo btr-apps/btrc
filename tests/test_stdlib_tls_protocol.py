@@ -418,7 +418,7 @@ class ScriptedClient extends Peer implements IScript {
 	private ECDHEKeyExchange kex;
 	private TLSNamedGroup group = TLSNamedGroup.X25519;
 	private MemoryRange<u8> sessionId;
-	private MemoryRange<u8>? cookie = null;
+	private Optional<const MemoryRange<u8>> cookie = null;
 	private i64 turns = 0;
 	bool retried = false;
 	string asked = "";
@@ -529,7 +529,7 @@ class ScriptedClient extends Peer implements IScript {
 			return;
 		}
 		self.transcript.update(message);
-		MemoryRange<u8>? share = hello.peerKeyShare;
+		const MemoryRange<u8>? share = hello.peerKeyShare;
 		if (share == null) {
 			throw StateError("no share");
 		}
@@ -554,7 +554,7 @@ class ScriptedClient extends Peer implements IScript {
 			self.finished = true;
 			self.rawHex("140303000101");
 			if (asked) {
-				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<MemoryRange<u8>>()));
+				self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>()));
 			}
 			self.finishedWith(clientSecret);
 			self.stream.changeWriteKey(clientAppSecret);
