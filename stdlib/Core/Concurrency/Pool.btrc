@@ -21,7 +21,7 @@ const i64 PIECES_PER_THREAD = 8;
 
 /// What the pool is, in the cell beside it.
 const i32 NO_POOL = 0;
-const i32 STORING_POOL = 1;
+const i32 STARTING_POOL = 1;
 const i32 READY_POOL = 2;
 
 /// How many queues of jobs can be open at once. Memory that no queue has used costs nothing.
@@ -200,22 +200,26 @@ class Pool {
 	/// What the threads have for the main thread, such as the results of jobs.
 	@inline @noThrow @realtime @send MainPosts posts { get => Memory.read(self.forMain.start, 0); }
 
-	/// The queues of the main thread. Any thread can have this object, but only the main thread can use it.
-	@inline @noThrow @realtime @send MainReceivers receivers { get => Memory.read(self.forReceivers.start, 0); }
+	/// The queues of the main thread. No other thread can ask for them, as this isn't `@send`.
+	static MainReceivers receivers() {
+		return Memory.read(Pool.ofProgram().forReceivers.start, 0);
+	}
 
-	/// The pool of the program, which stays as long as the program runs. The first thread that asks makes it. If two come at
-	/// once, both make one, and the one that is second drops its own: so nobody waits while the other takes memory.
+	/// The pool of the program, which stays as long as the program runs. The first thread that asks makes it. One that asks in
+	/// the few microseconds that this takes looks again until it's there, and doesn't sleep: so a handler can ask too.
 	@allocates static Pool ofProgram() {
 		Address<Pool> place = Memory.own<Pool>(OWN_POOL);
 		Address<AtomicCell<i32>> state = Memory.offset(Memory.own<AtomicCell<i32>>(OWN_POOL), 2);
-		if (Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != READY_POOL) {
-			Pool made = Pool(Thread.runBeside() ? Thread.cpuCount() : 0);
-			if (Memory.atomicCompareExchange(Memory.read(state, 0), NO_POOL, STORING_POOL, i32(MemoryOrder.Acquire))) {
-				Memory.put<Memory, Pool>(null, place, 0, made);
-				Memory.atomicStore(Memory.read(state, 0), READY_POOL, i32(MemoryOrder.Release));
+		while (Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != READY_POOL) {
+			if (Memory.atomicCompareExchange(Memory.read(state, 0), NO_POOL, STARTING_POOL, i32(MemoryOrder.Acquire))) {
+				i32 next = NO_POOL;
+				try {
+					Memory.put<Memory, Pool>(null, place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
+					next = READY_POOL;
+				} finally {
+					Memory.atomicStore(Memory.read(state, 0), next, i32(MemoryOrder.Release));
+				}
 			}
-			// The first one has made its pool already, and only stores it now.
-			while (Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != READY_POOL) {}
 		}
 		return Memory.read(place, 0);
 	}

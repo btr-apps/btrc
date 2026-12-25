@@ -100,7 +100,7 @@ public class MainThread {
 			taken += 1;
 			MainThread.isTaking = true;
 			try {
-				pool.receivers.takeOne(number);
+				Pool.receivers().takeOne(number);
 			} catch (IError error) {
 				failed = failed || error;
 			}
@@ -167,7 +167,7 @@ public class MainQueue<T> {
 	public MainQueue(Function<void(T)> take) {
 		MainValues<T> values = MainValues<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
-		i64 number = Pool.ofProgram().receivers.add(receiver);
+		i64 number = Pool.receivers().add(receiver);
 		self.values = values;
 		self.receiver = receiver;
 		self.sender = MainSender<T>(values, number);
