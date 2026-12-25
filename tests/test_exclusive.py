@@ -327,23 +327,23 @@ class Reader {
 }
 """
 READERS = """
-import Library.Core.Concurrency.{BlockingQueue, Slot};
+import Library.Core.Concurrency.{AtomicSlot, BlockingQueue};
 class Item { public i64 n = 0; }
 class Shelf<T> {
-	const Slot<T> next = Slot<T>();
+	const AtomicSlot<T> next = AtomicSlot<T>();
 	@exclusive Reader<T> reader() { return Reader<T>(self.next); }
 	@exclusive Viewer<T> viewer() { return Viewer<T>(self.next); }
 }
 class Reader<T> {
-	private const Slot<T> next;
-	Reader(Slot<T> next) { self.next = next; }
-	@exclusive T? take() { return self.next.take(); }
+	private const AtomicSlot<T> next;
+	Reader(AtomicSlot<T> next) { self.next = next; }
+	@exclusive T? take() { return self.next.tryTake(); }
 }
 class Viewer<T> {
-	private const Slot<T> next;
+	private const AtomicSlot<T> next;
 	private T? last = null;
-	Viewer(Slot<T> next) { self.next = next; }
-	@exclusive T? take() { return self.next.take(); }
+	Viewer(AtomicSlot<T> next) { self.next = next; }
+	@exclusive T? take() { return self.next.tryTake(); }
 	T? peek() { return self.last; }
 }
 class Desk {
