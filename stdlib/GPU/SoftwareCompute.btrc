@@ -14,6 +14,7 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
@@ -319,8 +320,7 @@ class SoftwareResourceTable implements ICpuTextures {
 
 	/// A texel of a texture that holds signed whole numbers.
 	@send public i32x4 loadTexelI32(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
-		u32x4 bits = self.loadBits(slot, true, x, y, mipLevel, layer);
-		return i32x4(i32(bits.x), i32(bits.y), i32(bits.z), i32(bits.w));
+		return asSigned(self.loadBits(slot, true, x, y, mipLevel, layer));
 	}
 
 	/// Stores into a texture that holds unsigned whole numbers.
@@ -330,7 +330,7 @@ class SoftwareResourceTable implements ICpuTextures {
 
 	/// Stores into a texture that holds signed whole numbers.
 	@send public void storeTexelI32(i32 slot, i32 x, i32 y, i32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
-		self.storeBits(slot, true, x, y, u32x4(u32(rgba.x), u32(rgba.y), u32(rgba.z), u32(rgba.w)), mipLevel, layer);
+		self.storeBits(slot, true, x, y, asUnsigned(rgba), mipLevel, layer);
 	}
 
 	@send public f32x4 sampleTexture1D(i32 textureSlot, i32 samplerSlot, f32 u, f32 lod = 0.0) {
