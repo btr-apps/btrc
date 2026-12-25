@@ -1,10 +1,9 @@
 //! Engine: a `btrc-build` that answers questions about one package while the editor has files of it open.
 
-import Library.Core.Bytes.ByteStream;
-import Library.Core.Concurrency.Task;
+import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.JSON;
 import Library.Net.RPCReader;
-import Library.System.{ChildPipe, Env, Process, Sync, Terminal};
+import Library.System.{ChildPipe, Env, Process, Terminal};
 
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
@@ -60,15 +59,19 @@ class Arrival {
 		self.text = text;
 	}
 
-	/// Puts every message of a stream into `arrivals`, until there are no more. No other thread may read from the stream.
-	@send static void follow(IByteStream stream, i64 from, BlockingQueue<Arrival> arrivals) {
+	/// Puts every message that `read` brings into `arrivals`, until there are no more. `read` fills some memory and returns how many
+	/// bytes that were.
+	static void follow(@send Function<i64(MemoryRange<u8>)> read, i64 from, BlockingQueue<Arrival> arrivals) {
 		try {
-			RPCReader reader = RPCReader(stream);
-			string? text = reader.next();
-			while (text != null) {
-				string known = text;
-				arrivals.push(Arrival(from, known));
-				text = reader.next();
+			RPCDecoder decoder = RPCDecoder();
+			while (!decoder.hasEnded) {
+				decoder.add(read(decoder.room()));
+				string? text = decoder.next();
+				while (text != null) {
+					string known = text;
+					arrivals.push(Arrival(from, known));
+					text = decoder.next();
+				}
 			}
 		} catch (IError error) {
 			Stdio.writeStderr(f"btrc-editor: {error.message()}\n");
@@ -114,7 +117,7 @@ class Engine {
 			input.close();
 		}).detach();
 		spawn(() => {
-			Arrival.follow(output, number, arrivals);
+			Arrival.follow((room) => output.read(room), number, arrivals);
 		}).detach();
 	}
 

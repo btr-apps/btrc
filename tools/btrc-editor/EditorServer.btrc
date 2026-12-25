@@ -1,10 +1,11 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
 import BtrcEditor.{Document, Engine, OpenFile, Package};
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
 import Library.Core.Time.Clock;
 import Library.Net.RPCReader;
-import Library.System.{Path, StdioStream, Sync, Terminal};
+import Library.System.{Path, StdioStream, Terminal};
 
 /// How many engines stay for packages that have no open file. A definition is often looked at and closed again.
 const i64 IDLE_ENGINES = 2;

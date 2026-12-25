@@ -175,20 +175,20 @@ public class ChildProcess {
 	private const ChildPipe? pipeIn;
 	private const ChildPipe? pipeOut;
 
-	ChildProcess(@closes PlatformChildProcess inner, @closes ChildPipe? pipeIn, @closes ChildPipe? pipeOut) {
+	ChildProcess(@closes PlatformChildProcess inner, @closes PlatformChildPipe? input, @closes PlatformChildPipe? output) {
 		self.inner = inner;
-		self.pipeIn = pipeIn;
-		self.pipeOut = pipeOut;
+		self.pipeIn = input == null ? null : ChildPipe(input, isInput = true);
+		self.pipeOut = output == null ? null : ChildPipe(output, isInput = false);
 	}
 
 	static ChildProcess start(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, bool pipes) {
-		ChildPipe? input = pipes ? ChildPipe(isInput = true) : null;
+		PlatformChildPipe? input = pipes ? PlatformChildPipe(isInput = true) : null;
 		try {
-			ChildPipe? output = pipes ? ChildPipe(isInput = false) : null;
+			PlatformChildPipe? output = pipes ? PlatformChildPipe(isInput = false) : null;
 			try {
-				PlatformChildProcess inner = platformSpawnProcess(program, args, env, cwd, inheritEnv, input.pipe, output.pipe);
-				ChildPipe? toChild = input;
-				ChildPipe? fromChild = output;
+				PlatformChildProcess inner = platformSpawnProcess(program, args, env, cwd, inheritEnv, input, output);
+				PlatformChildPipe? toChild = input;
+				PlatformChildPipe? fromChild = output;
 				input = null;
 				output = null;
 				return ChildProcess(inner, toChild, fromChild);
