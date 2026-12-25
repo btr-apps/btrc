@@ -102,14 +102,12 @@ class Engine:
     def run(self, root: tuple):
         self.ready.append((self.ask([root], changes=False), None))
         while root not in self.done:
-            finished = self.pool.finished()  # comes first, because more can start then
-            if finished is None and self.ready:
-                task, sent = self.ready.popleft()
-                self.step(task, sent)
-                continue
-            finished = finished or self.pool.next()
+            finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
-                raise RuntimeError("the build is waiting on itself: some query needs its own value")
+                if not self.ready:
+                    raise RuntimeError("the build is waiting on itself: some query needs its own value")
+                self.step(*self.ready.popleft())
+                continue
             job, output = finished
             if job.cache and job.key:
                 self.store.keep(job.key, output)

@@ -1,7 +1,8 @@
 """The language and its targets, loaded once in each interpreter, with everything that is built from them once.
 
 A language's files are read and checked once for each version of btrc. After that the store has them as tables, with the
-parsed bodies of the shorthands and what each pattern can need, and a worker makes its language from those.
+parsed bodies of the shorthands, what each pattern can need and the identifiers of the target. A build makes its
+language from those, and compiles a template of the target when a program first uses it.
 """
 
 from pathlib import Path
@@ -30,7 +31,7 @@ def language(job: dict) -> loader.Language:
         chosen, selected = picked
         tables = saved(*names()) if names() else None
     if there := tables is not None:
-        meta_raw, files_raw, prepared = tables
+        meta_raw, files_raw, prepared, identifiers = tables
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw), True),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
@@ -44,7 +45,6 @@ def language(job: dict) -> loader.Language:
         prepare(loaded, *prepared)
     else:
         lowering.prepare(loaded)
-    loaded.compiled_targets = {}
     # A type that declares no constructor gets one with no parameters and an empty body, if its
     # declaration takes the kind of code that a constructor is.
     constructors = declarations.blank(loaded, "constructor", 1)
@@ -58,15 +58,17 @@ def language(job: dict) -> loader.Language:
     loaded.mentioned = declarations.mentioned(loaded)
     bind_overloads(loaded)
     loaded.pattern_heads = overload_heads(loaded)
-    if not there:
+    if there:
+        made = templates.load(loaded, chosen, True, set(identifiers))
+    else:
         loaded.pattern_prelude = prelude_uses(loaded)
-        tables = *packs, ((
+        made = templates.load(loaded, chosen) if names() else None
+    if made and not there:
+        write(Path(*names()), packed((*packs, ((
             loaded.pattern_prelude, loaded.pattern_members, loaded.pattern_named, loaded.pattern_library), [
                 (each.tree, each.trees, each.steps, each.repeated, each.loops, each.literal_fields, each.prelude,
-                 each.sig_prelude) for each in loaded.features])
-        if names():
-            write(Path(*names()), packed(tables))
-    loaded._cache_target = chosen
+                 each.sig_prelude) for each in loaded.features]), sorted(made.identifiers))))
+    loaded.compiled_targets = {chosen: made} if made else {}
     _languages[known] = _languages[(*known[:2], chosen)] = loaded
     return loaded
 
@@ -101,17 +103,11 @@ def overload_heads(loaded: loader.Language) -> list[tuple]:
 
 
 def target_of(job: dict, lazy: bool = False) -> templates.Target:
-    """Returns the compiled target requested by `job`, caching each target once per language. A `lazy` one compiles
-    a template when a program first uses it, without the identifiers that all of them have. The store keeps those of
-    a target that was compiled as a whole, and then any later one can be lazy and have them."""
+    """Returns the compiled target requested by `job`, caching each target once per language. A `lazy` one, which has no
+    store, doesn't have the identifiers that all of its templates have."""
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
-        known = f"{job['raw']}-{loaded._cache_target}-names" if job.get("raw") and loaded._cache_target else ""
-        identifiers = saved(job["store"], "lang", known) if known else None
-        compiled = (templates.load(loaded, name, True, set(identifiers or ())) if lazy or identifiers is not None
-                    else templates.load(loaded, name))
-        if known and not lazy and identifiers is None:
-            write(Path(job["store"], "lang", known), packed(sorted(compiled.identifiers)))
+        compiled = templates.load(loaded, name, lazy)
         loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
 

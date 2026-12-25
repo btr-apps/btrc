@@ -176,7 +176,7 @@ class IdeWorkspace:
 
     @cached_property
     def edits(self) -> live.Edits:
-        return live.Edits(self.package, self.language, self.target)
+        return live.Edits(self.package, self.store_path, self.language, self.target)
 
     def live(self) -> dict | None:
         """Builds the package, and says what that changes for the program that runs: see live.py."""

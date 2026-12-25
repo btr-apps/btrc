@@ -12,6 +12,7 @@ from test_language import Case
 
 from btrc.manifest import FORM, OLD
 from manifests import manifest
+from shared_tools import own_store
 
 MAIN = "import Shapes.Boxes;\n\n"  # with this before `main`, the first line of its body is line 4
 LIDS = """//! Lids. Without `public` or `private`, a declaration or a member is for the Shapes package.
@@ -59,6 +60,7 @@ USES_SHAPES = manifest("Gallery", folders={"Shapes": "../Shapes"})
 
 class Packages(Case):
     def test_a_package_can_use_the_packages_it_depends_on(self):
+        own_store(self)  # it asks what ran, and a shared store can have this very package
         workspace = self.workspace("Gallery")
         workspace.add("Shapes", manifest("Shapes"), Unused="public i64 one() {\n\treturn 1;\n}\n")
         result = workspace.build()

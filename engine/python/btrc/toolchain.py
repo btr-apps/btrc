@@ -85,15 +85,15 @@ def probe(job: dict) -> bytes:
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
         Path(first, "0.c").write_text(program)
         through_cc = [cc, *flags, *ONE]
-        compiled = Background(lambda: run([*through_cc, "0.c"], first, said))
+        compiled = Background(lambda: run([*through_cc, "0.c"], first / "0.o", said))
         compiler = Background(lambda: driver([*through_cc, "0.c"], first))
-        linkers = Background(lambda: candidates(
-            driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
+        linker = Background(lambda: driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first))
+        unwrapped = Background(lambda: unwrap(linker.result(), first))  # the program behind a wrapper is faster
         if (wrapped := compiled.result()) is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
-        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first, said))
-        # Tries run in another directory, so a command that depends on where it runs is caught. This one names no output:
-        # then it takes several files, and each object is named after its source.
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], prog1, said))
+        # Tries run in another directory, so a command that depends on where it runs is caught. This one names no
+        # output: then it takes several files, and each object is named after its source.
         if (command := compiler.result()) and command[-1:] == ["0.c"] and "-o" in command:
             del command[-1], command[(at := command.index("-o")):at + 2]
             command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
@@ -103,38 +103,32 @@ def probe(job: dict) -> bytes:
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
-        for command in linkers.result():
+        for command in (unwrapped.result(), linker.result()):
             link = template(command, {str(stand_in): OBJECT, str(out_bin): OUTPUT})
             # It has the same file name as the reference: an ad-hoc signature contains the file name.
-            if link and same(linked.result(), run(fill(link, prog2, [str(wrapped)]), second)):
+            tried = link and run(fill(link, prog2, [str(wrapped)]), prog2, [])
+            if tried and tried.read_bytes() == prog1.read_bytes():
                 found["link"] = link
                 break
             prog2.unlink(missing_ok=True)
     return json.dumps(found).encode()
 
 
-class Background:
+class Background(threading.Thread):
     """A step on its own thread: most of its time is spent waiting on a program."""
 
     def __init__(self, step):
-        self.value = None
-        self.thread = threading.Thread(target=self.run, args=(step,))
-        self.thread.start()
+        super().__init__()
+        self.step, self.value = step, None
+        self.start()
 
-    def run(self, step) -> None:
-        try:
-            self.value = step()
-        except (OSError, subprocess.SubprocessError, ValueError):
-            self.value = None
+    def run(self) -> None:
+        with suppress(OSError, subprocess.SubprocessError, ValueError):
+            self.value = self.step()
 
     def result(self):
-        self.thread.join()
+        self.join()
         return self.value
-
-
-def candidates(linker: list[str] | None, directory: Path) -> list[list[str]]:
-    """Ways to link, fastest first: the program behind the linker wrapper, then the wrapper."""
-    return [command for command in (unwrap(linker, directory), linker) if command is not None]
 
 
 def compile_c(jobs: list[dict]) -> list[bytes]:
@@ -241,17 +235,11 @@ def first_error(said: list[str]) -> str:
     return next((line for line in lines if "error" in line), "".join(lines[:1]))
 
 
-def run(command: list[str], directory: Path, said: list[str] | None = None) -> Path | None:
-    """Runs a probe command; the output file it names, or None if it failed, with its messages in `said`."""
-    process = start(command, cwd=directory)
-    if said is not None:
-        said.append(process.stderr)
-    output = directory / command[command.index("-o") + 1] if "-o" in command else None
-    return output if process.returncode == 0 and output is not None and output.exists() else None
-
-
-def same(first: Path, second: Path | None) -> bool:
-    return second is not None and first.read_bytes() == second.read_bytes()
+def run(command: list[str], output: Path, said: list[str]) -> Path | None:
+    """Runs a probe command where its output goes: that file, or None if it failed, with its messages in `said`."""
+    process = start(command, cwd=output.parent)
+    said.append(process.stderr)
+    return output if process.returncode == 0 and output.exists() else None
 
 
 def is_script(path: str) -> bool:

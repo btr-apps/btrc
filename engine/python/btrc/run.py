@@ -27,7 +27,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import reader, toolchain, workers
+from . import reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import Engine, Peek, Untracked
@@ -57,7 +57,7 @@ class Run:
 
     def __init__(self, package: str, store: str, jobs: int, inputs: Inputs, keep_seconds: float, last: dict | None):
         self.package, self.output = package, os.path.join(package, "build")
-        self.store, self.jobs, self.inputs = Store(Path(store)), jobs, inputs
+        self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
         self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
@@ -85,7 +85,7 @@ class Run:
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True, state_key(self.store.root, self.state))
+            saved, self.graph = kept(self.state, True, self.store.root)
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
@@ -100,13 +100,12 @@ class Run:
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
             graph, stale = self.prepare()
-            pool = Pool(self.store, self.jobs, in_a_worker, workers.copies(self.jobs, self.runs, self.store))
+            pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
                 value = self.engine.run(("build",))
                 self.settle()
-                pool.begin_stop()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
                     self.save(value, steps)
@@ -239,10 +238,11 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         data = packed(record, (self.engine.graph, self.engine.stale()))
         write(self.state, data)
-        write(state_key(self.store.root, self.state), digest(data).encode())
+        write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
-        self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)
+        name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
+        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))  # for the sweep
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
                          | {*self.roots})
 
@@ -259,7 +259,8 @@ class Run:
 
     def put(self, action: str, data: bytes) -> None:
         self.engine.use(self.engine.current, action)
-        self.store.put(action, data)
+        self.store.write_entry(action, data)
+        self.store.keep(action, data)
 
     def write(self, path: str, data: bytes, executable: bool = False) -> None:
         """Writes a build output unless the file already has those bytes, and records which node wrote it."""
@@ -442,11 +443,11 @@ class Run:
     def toolchain(self):
         yield Untracked([("compiler",)])
         self.settle()
-        ext = self.target.probe_ext
+        said = self.tools[1]
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
-               "program": self.probe, "ext": ext}
-        known = key("toolchain", self.code("toolchain.py"), self.tools[1], self.flags, self.link_flags, self.probe, ext)
-        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": self.tools[1]}
+               "program": self.probe, "ext": self.target.probe_ext}
+        known = key("toolchain", self.code("toolchain.py"), said, job)
+        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": said}
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]

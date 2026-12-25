@@ -14,8 +14,6 @@ from collections.abc import Callable
 
 from .store import Store, changed
 
-MOST = 32  # copies: each takes two of the files that a process can have open, which are 256 on macOS
-
 
 def send(file, value) -> None:
     data = marshal.dumps(value)
@@ -101,7 +99,3 @@ class Copies:
         os.close(self.wanted)
         os.waitpid(self.process, 0)
 
-
-def copies(count: int, runs: list[Callable], store: Store) -> Copies | None:
-    alone = count > 1 and os.name == "posix" and threading.active_count() == 1
-    return Copies(min(count, MOST), runs, store) if alone else None

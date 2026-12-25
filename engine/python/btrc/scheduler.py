@@ -4,9 +4,8 @@ The main thread asks for jobs, and runs them itself while few are waiting. With 
 (see workers.py), which each have a thread here. Jobs that run an outside program, like the C compiler, wait on threads
 too.
 
-A worker's thread needs the GIL to take jobs and to pass their output back. A thread that runs Python gives its GIL to
-one that waits only every switch interval: 5 ms unless a program sets it, which is as long as a check takes. So that
-interval is short while a build has workers, and a worker takes several jobs at once.
+A worker's thread needs the GIL to take jobs and to pass their output back, and can wait for it as long as a check
+takes. So a worker takes several jobs at once.
 
 Queued jobs are taken latest stage first: finishing a module's checks starts its C compile sooner, and the C compiler is
 the slowest part of a build. A probe of the toolchain comes last, since nothing waits for it.
@@ -15,19 +14,19 @@ the slowest part of a build. A probe of the toolchain comes last, since nothing 
 import heapq
 import os
 import queue
-import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from functools import partial
 
 from .store import Store
 from .workers import Copies, perform
 
 STAGES = ("probe", "bind", "parse", "check", "compile", "link")
-INTERVAL = 0.0001  # the switch interval while a build has workers, in seconds
 GROUP = 4  # how many jobs a worker takes at most
 FILES = 8  # how many one start of the C compiler gets: more save little, and a build waits for the last ones
+MOST = 60  # jobs at once: a build has four pipes for each, and a process on macOS can have 256 files open
 LOADING = 40  # how many checks take as long as the start of a worker that has to load the engine
 
 
@@ -54,11 +53,13 @@ class Job:
 
 
 class Pool:
-    def __init__(self, store: Store, jobs: int, setup: str, copies: Copies | None = None):
+    def __init__(self, store: Store, jobs: int, setup: str, runs: list[Callable] = ()):
         self.store = store
+        self.direct = partial(perform, store)  # runs jobs where it is called
         self.jobs = jobs
         self.setup = setup  # what a worker runs first if it's no copy: imports and the language
-        self.copies = copies
+        alone = jobs > 1 and os.name == "posix" and threading.active_count() == 1
+        self.copies = Copies(jobs, runs, store) if alone else None
         self.ready: list[Job] = []  # a heap of Python jobs nobody has started
         self.lock = threading.Condition()
         self.completions: queue.SimpleQueue = queue.SimpleQueue()
@@ -71,9 +72,8 @@ class Pool:
         self.idle = 0  # workers waiting for a job
         self.waiters: list[threading.Thread] = []  # threads that wait on outside programs
         self.stopping = False
-        self.spent = {stage: [0.0, 0] for stage in (*STAGES, "worker")}  # seconds and jobs this build, by stage
+        self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and jobs this build, by stage
         self.in_workers = 0  # jobs the workers ran
-        self.interval = sys.getswitchinterval()  # the program's own, which `stop` puts back
 
     def submit(self, job: Job) -> None:
         self.running += 1
@@ -82,27 +82,22 @@ class Pool:
                 self.outside.append(job)
                 self.programs.notify()
             if len(self.waiters) < self.jobs:
-                waiter = threading.Thread(target=self.wait_on_programs, name=f"btrc waiter {len(self.waiters) + 1}")
-                self.waiters.append(waiter)
-                waiter.start()
+                self.begin(self.waiters, self.wait_on_programs, "waiter")
         else:
             self.python += not job.process
             with self.lock:
                 heapq.heappush(self.ready, job)
                 self.lock.notify()
 
-    def finished(self) -> tuple[Job, bytes] | None:
-        """A job that has finished elsewhere, and its output."""
-        return None if self.completions.empty() else self.handle(*self.completions.get())
-
-    def next(self) -> tuple[Job, bytes] | None:
-        """A finished job and its output: one that this thread runs, or one that it waits for. None when nothing is
-        queued or running."""
-        if not self.running:
+    def next(self, wait: bool) -> tuple[Job, bytes] | None:
+        """A job that has finished, and its output. With `wait`, one that this thread runs or waits for, and None when
+        nothing is queued or running."""
+        if wait and self.running:
+            self.grow()
+            if not self.idle and not (self.copies and self.workers) and (jobs := self.take(wait=False)):
+                self.execute(jobs, self.direct)
+        elif wait or self.completions.empty():
             return None
-        self.grow()
-        if not self.idle and not (self.copies and self.workers) and (jobs := self.take(wait=False)):
-            self.execute(jobs, self.direct)
         return self.handle(*self.completions.get())
 
     def execute(self, jobs: list[Job], call: Callable[[list[tuple]], list[tuple]]) -> None:
@@ -115,9 +110,6 @@ class Pool:
         seconds = (time.perf_counter() - started) / len(jobs)
         for job, result in zip(jobs, done):
             self.completions.put((job, seconds, *result))
-
-    def direct(self, jobs: list[tuple]) -> list[tuple]:
-        return perform(self.store, jobs)
 
     def handle(self, job: Job, seconds: float, output: bytes, wrong: str, moved: str | None) -> tuple[Job, bytes]:
         self.running -= 1
@@ -144,7 +136,12 @@ class Pool:
             most = min(len(self.ready) // (2 * self.jobs), GROUP) if wait else 1
             return [heapq.heappop(self.ready) for _ in range(max(most, 1))] if self.ready else []
 
-    def wait_on_programs(self) -> None:
+    def begin(self, threads: list, run: Callable[[int], None], what: str) -> None:
+        thread = threading.Thread(target=run, args=(len(threads),), name=f"btrc {what} {len(threads) + 1}")
+        threads.append(thread)
+        thread.start()
+
+    def wait_on_programs(self, _: int) -> None:
         while jobs := self.take_programs():
             self.execute(jobs, partial(self.together, jobs[0].several) if len(jobs) > 1 else self.direct)
             with self.programs:
@@ -178,51 +175,32 @@ class Pool:
     def grow(self) -> None:
         """Starts a worker for each job that waits, or for as many jobs as take longer than its start."""
         each = 1 if self.copies else LOADING
-        most = len(self.copies.files) if self.copies else self.jobs - 1
-        while len(self.workers) < most and len(self.ready) > max(len(self.workers), 1) * each:
-            sys.setswitchinterval(INTERVAL)
-            number = len(self.workers)
-            worker = threading.Thread(target=self.work, args=(number,), name=f"btrc worker {number + 1}")
-            self.workers.append(worker)
-            worker.start()
+        while len(self.workers) < self.jobs - (not self.copies) and len(self.ready) > max(len(self.workers), 1) * each:
+            self.begin(self.workers, self.work, "worker")
 
     def work(self, number: int) -> None:
-        started, interpreter = time.perf_counter(), None
-        try:
-            if self.copies:
-                call = self.copies.start(number)
-            else:
-                from concurrent import interpreters
-                interpreter = interpreters.create()
-                interpreter.exec(self.setup)
+        if self.copies:
+            return self.serve(self.copies.start(number))
+        from concurrent import interpreters
+        with closing(interpreters.create()) as interpreter:
+            interpreter.exec(self.setup)
+            self.serve(lambda jobs: self.direct([(partial(interpreter.call, run), *job) for run, *job in jobs]))
 
-                def call(jobs: list[tuple]) -> list[tuple]:
-                    return self.direct([(partial(interpreter.call, run), *job) for run, *job in jobs])
+    def serve(self, call: Callable[[list[tuple]], list[tuple]]) -> None:
+        while jobs := self.take(wait=True):
+            self.execute(jobs, call)
             with self.lock:
-                self.spent["worker"] = [self.spent["worker"][0] + time.perf_counter() - started, number + 1]
-            while jobs := self.take(wait=True):
-                self.execute(jobs, call)
-                with self.lock:
-                    self.in_workers += len(jobs)
-        finally:
-            if interpreter:
-                interpreter.close()
-
-    def begin_stop(self) -> None:
-        """Signals workers and waiters to exit so they can close in parallel with saving build state."""
-        with self.lock:
-            self.stopping = True
-            self.lock.notify_all()
-        with self.programs:
-            self.programs.notify_all()
+                self.in_workers += len(jobs)
 
     def stop(self) -> None:
-        self.begin_stop()
+        with self.lock, self.programs:
+            self.stopping = True
+            self.lock.notify_all()
+            self.programs.notify_all()
         for thread in self.workers + self.waiters:
             thread.join()
         if self.copies:
             self.copies.close()
-        sys.setswitchinterval(self.interval)
         if log := os.environ.get("BTRC_JOB_TIMES"):  # a file to which each build adds what its jobs took, by stage
             with open(log, "a") as file:
                 file.write("".join(f"{stage}\t{seconds:.4f}\t{count}\n"

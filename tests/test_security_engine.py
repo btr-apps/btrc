@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, manifest, packages, store
+from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, live, manifest, packages, store
 from manifests import manifest as make_manifest
 
 
@@ -29,10 +29,39 @@ class TestEngineSecurityHardening(unittest.TestCase):
             # Plant untrusted default-target and state files (as if checked into a hostile repo).
             (st_dir / "default-target").write_bytes(build.FORM + b"\x00" * 16)
             for name in ("state.macos", "state.linux", "state.windows"):
-                (st_dir / name).write_bytes(build.FORM + (1).to_bytes(8, "little") + (0).to_bytes(8, "little") + b"X")
+                (st_dir / name).write_bytes(build.packed("planted", "too"))
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
                 res = build.build(pkg, root / "store", jobs=2, only_look=True)
             self.assertIsNone(res)
+            with self.assertRaises(AssertionError), mock.patch.object(build.marshal, "loads", side_effect=AssertionError):
+                build.kept(st_dir / "state.linux")  # the file is whole: only what the store says keeps it out
+            edits = live.Edits(str(pkg), str(root / "store"), str(build.LANGUAGE), "linux")
+            os.replace(st_dir / "state.linux", edits.state)
+            with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
+                edits.next(["an error"])
+
+    def test_each_part_of_a_state_is_checked_before_it_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root, file = Path(folder), Path(folder, "state")
+            one, other = (build.packed({"build": n}, ["graph", n]) for n in (1, 2))
+            for n, state in enumerate((one, other), 1):
+                store.write(build.state_key(root, state), b"")
+                file.write_bytes(state)
+                self.assertEqual(build.kept(file, True, root), ({"build": n}, ["graph", n]))
+            front = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8])
+            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(len(one))}
+            wrong |= {"the rest of another": one[:front] + other[front:], "the front of another": other[:front] + one[front:],
+                      "a part missing": one[:-1], "something behind it": one + b"X"}
+            with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong state")):
+                for what, state in wrong.items():
+                    with self.subTest(what):
+                        file.write_bytes(state)
+                        self.assertEqual(build.kept(file, True, root), (None, None))
+                        if state[:front] != one[:front] and state[:front] != other[:front] or len(state) != len(one):
+                            self.assertEqual(build.kept(file, False, root), (None, None))
+            # A build with nothing to do reads only the front, which is still the one that the store knows.
+            file.write_bytes(wrong["the rest of another"])
+            self.assertEqual(build.kept(file, False, root), ({"build": 1}, None))
 
     def test_fetched_manifest_forbids_conventions_file(self) -> None:
         loaded = jobs.language({"language": str(build.LANGUAGE), "identity": "sec-test"})

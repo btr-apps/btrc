@@ -29,7 +29,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import kept, packed, stamp_of, state_key
+from .build import kept, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
@@ -109,10 +109,6 @@ class Store:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         self.lookups, self.used, self.recent, self.damaged = 0, set(), {}, set()
-        self.swept = kept(root / "swept")[0]
-        if self.swept is None:
-            self.swept = time.time_ns()
-            write(root / "swept", packed(self.swept))
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
@@ -137,26 +133,17 @@ class Store:
             self.damaged.add(action)
         return None
 
-    def put(self, action: str, data: bytes) -> None:
-        if action not in self.recent:
-            self.write_entry(action, data, action in self.damaged)
-        self.keep(action, data)
-
     def keep(self, action: str, data: bytes) -> None:
         """An entry that is written stays here too, for the rest of this build."""
         self.used.add(action)
         self.recent[action] = data
 
-    def write_entry(self, action: str, data: bytes, again: bool) -> None:
+    def write_entry(self, action: str, data: bytes, again: bool = False) -> None:
         blob = digest(data)
         if len(data) > INLINE:
             write(os.path.join(self.root, "blobs", blob[:2], blob), data, again)
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
-
-    def save_live(self, package: str, graph: str) -> None:
-        """Records where a package's build graph is, so a sweep doesn't delete the actions it uses."""
-        write(self.root / "live" / key(package), packed({"package": package, "graph": graph}))
 
     def sweep(self, keep_seconds: float, using: set[str]) -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
@@ -165,20 +152,22 @@ class Store:
         it deleted. Other packages not built within that time stop protecting theirs. Builds beside it can go on
         writing: it passes over what they rename or delete, and over their temporary files."""
         now = time.time_ns()
-        age = int(keep_seconds * 1e9)
-        if now - self.swept < age:
+        age, swept = int(keep_seconds * 1e9), kept(self.root / "swept")[0]
+        if swept is None or now - swept >= age:
+            write(self.root / "swept", packed(now))
+        if now - (swept or now) < age:
             return 0
-        self.swept, cutoff = now, now - age
+        cutoff = now - age
         live = self.used | using
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
             if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
-            graph, _ = kept(entry["graph"], True, state_key(self.root, entry["graph"]))[1] or ({}, [])
+            graph, _ = kept(entry["graph"], True, self.root)[1] or ({}, [])
             live.update(a for n, v in graph.items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
-        for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*")
-                     for path in self.root.glob(kind)):
+        for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
+                                       "states/*") for path in self.root.glob(kind)):
             with suppress(OSError):  # another build has just renamed or deleted it
                 limit = cutoff - WRITING if path.name.startswith(".") else cutoff
                 if live.isdisjoint((path.name, str(path))) and path.stat().st_mtime_ns < limit:
@@ -192,5 +181,4 @@ class Store:
                         entry = file.read(65)
                     if entry[:1] == b"@":
                         live.add(entry[1:].decode("ascii", "replace"))  # its blob, and blobs come after actions
-        write(self.root / "swept", packed(now))
         return deleted
