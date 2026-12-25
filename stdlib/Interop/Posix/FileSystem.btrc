@@ -3,16 +3,6 @@
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 
-/// Creates a directory at `path` with the given mode (default 0o755).
-public void createDirectory(string path, u32 mode = 0o755) {
-	mkdir(path, mode);
-}
-
-/// Removes an empty directory at `path`.
-public void removeDirectory(string path) {
-	rmdir(path);
-}
-
 /// Reads the target of a symbolic link without truncating long paths.
 public string readLink(string path) {
 	i64 cap = 4096;
@@ -42,11 +32,6 @@ public string currentDirectory() {
 		cap *= 2;
 	}
 	throw PlatformError("getcwd", i32(ERANGE()));
-}
-
-/// Changes the current working directory.
-public void changeDirectory(string path) {
-	chdir(path);
 }
 
 /// A name in a folder, and the kind of file that the folder says it is: `DT_DIR`, `DT_REG` and so on, or `DT_UNKNOWN`.

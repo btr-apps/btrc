@@ -65,7 +65,6 @@ class InteropPackagesTests(unittest.TestCase):
                 "import Library.Core.Time.Clock;\n"
                 "import Library.Interop.Posix.FileDescriptor;\n"
                 "import Library.Interop.Posix.FileSystem;\n"
-                "import Library.Interop.Posix.Process;\n"
                 "import Library.Interop.Posix.{Raw, RawStat};\n"
                 "import Library.Interop.Apple.CoreFoundation;\n"
                 "import Library.Interop.Apple.Foundation;\n"
@@ -75,7 +74,7 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tstring sub = f"{root}/sub";\n'
                 '\tstring fpath = f"{sub}/data.txt";\n'
                 '\tstring lpath = f"{sub}/link.txt";\n'
-                "\tcreateDirectory(sub);\n"
+                "\tmkdir(sub, 0o755);\n"
                 "\tMemoryRange<u8> payload = \"hello-posix\".toNullTerminatedBytes();\n"
                 "\tFileDescriptor fd = FileDescriptor(open(fpath, i32(O_CREAT() | O_RDWR() | O_TRUNC()), 0o644));\n"
                 "\ttry {\n"
@@ -96,7 +95,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tVector<FolderItem> names = readFolder(fdopendir(open(sub, i32(O_RDONLY()), 0)));\n"
                 "\tunlink(lpath);\n"
                 "\tunlink(fpath);\n"
-                "\tremoveDirectory(sub);\n"
+                "\trmdir(sub);\n"
                 "\tstring pback = \"\";\n"
                 "\tPipePair pp = PipePair.create();\n"
                 "\ttry {\n"
@@ -107,11 +106,11 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t} finally {\n"
                 "\t\tpp.close();\n"
                 "\t}\n"
-                "\tsetEnv(\"BTRC_INTEROP_TEST\", \"ok42\");\n"
-                "\tstring? ev = getEnv(\"BTRC_INTEROP_TEST\");\n"
+                "\tsetenv(\"BTRC_INTEROP_TEST\", \"ok42\", 1);\n"
+                "\tstring? ev = getenv(\"BTRC_INTEROP_TEST\");\n"
                 "\tstring evStr = ev != null ? ev : \"missing\";\n"
-                "\tunsetEnv(\"BTRC_INTEROP_TEST\");\n"
-                "\tstring? ev2 = getEnv(\"BTRC_INTEROP_TEST\");\n"
+                "\tunsetenv(\"BTRC_INTEROP_TEST\");\n"
+                "\tstring? ev2 = getenv(\"BTRC_INTEROP_TEST\");\n"
                 "\ti64 t0 = Clock.monotonicNanos();\n"
                 "\tClock.sleepNanos(1000000);\n"
                 "\ti64 t1 = Clock.monotonicNanos();\n"
@@ -123,7 +122,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tbool errOk = false;\n"
                 "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
                 "\tbool waitErrOk = false;\n"
-                "\ttry { waitProcess(-99999); } catch (PlatformError e) { waitErrOk = e.code > 0; }\n"
+                "\ttry { waitpid(-99999, 0); } catch (PlatformError e) { waitErrOk = e.code > 0; }\n"
                 "\tvar cfs = createCFString(\"apple-interop\");\n"
                 "\tvar nss = createNSString(\"foundation-ok\");\n"
                 "\tstring nsu = nsStringToUTF8(nss);\n"
@@ -134,7 +133,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t} catch (PlatformError e) {\n"
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
-                "\tConsole.print(f\"posix={(u32(li.st_mode) & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"posix={(u32(li.st_mode) & u32(S_IFMT())) == u32(S_IFLNK())}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && waitErrOk}:{getpid() > 0}:{currentDirectory().length > 0}\");\n"
                 "\tConsole.print(f\"apple={CFStringGetLength(cfs)}:{NSString_length(nss)}:{nsu}:{paOk}\");\n"
                 "}\n"
             )
@@ -241,11 +240,10 @@ class InteropPackagesTests(unittest.TestCase):
                     "Main.btrc": (
                         "import Library.Interop.Posix.FileDescriptor;\n"
                         "import Library.Interop.Posix.FileSystem;\n"
-                        "import Library.Interop.Posix.Process;\n"
-                        "import Library.Interop.Posix.{RawLinux, RawStat};\n"
+                        "import Library.Interop.Posix.{Raw, RawLinux, RawStat};\n"
                         "void main() {\n"
                         "\tFileDescriptor events = FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));\n"
-                        "\ttry { Console.print(processId()); } finally { events.close(); }\n"
+                        "\ttry { Console.print(getpid()); } finally { events.close(); }\n"
                         "}\n"
                     ),
                 })
@@ -255,21 +253,21 @@ class InteropPackagesTests(unittest.TestCase):
                 win_pkg = _make_consumer(tmp, "WinApp", [("Library.Interop.Windows", STDLIB / "Interop" / "Windows")], {
                     "Main.btrc": (
                         "import Library.Core.Concurrency.{Mutex, Task};\n"
-                        "import Library.Interop.Windows.Win32;\n"
+                        "import Library.Interop.Windows.{Raw, WidePath};\n"
                         "import Library.Interop.Windows.WideString;\n"
                         "void main() {\n"
-                        '\tremoveDirectory("C:/test");\n'
+                        '\tRemoveDirectoryW(widePath("C:/test"));\n'
                         "\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
-                        "\tfillRandomBytes(buf);\n"
+                        "\tBCryptGenRandom(null, buf, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));\n"
                         "\tMutex<i32> mu = Mutex<i32>(0);\n"
                         "\tCondVar cv = CondVar();\n"
                         "\tvar wt = spawn(() => { MutexGuard<i32> held = mu.lock(); held.value += 1; cv.wakeOne(); cv.wakeAll(); });\n"
                         "\twt.join();\n"
-                        "\tConsole.print(processId());\n"
+                        "\tConsole.print(GetCurrentProcessId());\n"
                         "}\n"
                     ),
                 })
-                self._check_c11(win_pkg, "windows", native_sdks.windows(self), "Win32")
+                self._check_c11(win_pkg, "windows", native_sdks.windows(self), "WidePath")
 
             with self.subTest(target="android"):
                 and_pkg = _make_consumer(tmp, "AndroidApp", [("Library.Interop.Android", STDLIB / "Interop" / "Android")], {

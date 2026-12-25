@@ -42,4 +42,4 @@ arg1 = "buffer:arg0"
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["WidePath.btrc", "Win32.btrc"]
+modules = ["WidePath.btrc"]

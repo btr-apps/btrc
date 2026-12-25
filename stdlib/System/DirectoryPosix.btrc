@@ -1,7 +1,7 @@
 //! Folders on POSIX systems.
 
 import Library.Interop.Posix.FileSystem;
-import Library.Interop.Posix.Process;
+import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;
 import Library.Interop.Posix.StatFields;
 import Library.System.CurrentTarget;
@@ -39,7 +39,7 @@ Vector<DirEntry> platformListDirectory(string path, bool followLink) {
 
 void platformCreateDirectory(string path, u32 mode) {
 	try {
-		createDirectory(path, mode);
+		mkdir(path, mode);
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
@@ -47,7 +47,7 @@ void platformCreateDirectory(string path, u32 mode) {
 
 void platformRemoveDirectory(string path) {
 	try {
-		removeDirectory(path);
+		rmdir(path);
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
@@ -59,7 +59,7 @@ string platformCurrentDirectory() {
 
 void platformSetCurrentDirectory(string path) {
 	try {
-		changeDirectory(path);
+		chdir(path);
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}

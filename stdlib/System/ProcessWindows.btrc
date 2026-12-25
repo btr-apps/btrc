@@ -5,9 +5,9 @@
 //! limit is exceeded, and also when this program ends in the middle of a run.
 
 import Library.Core.Time.Duration;
+import Library.Interop.Windows.Raw;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
-import Library.Interop.Windows.Win32;
 import Library.System.ChildPipeBackend;
 import Library.System.Env;
 import Library.System.File;
@@ -115,12 +115,12 @@ class PlatformChildProcess {
 }
 
 i32 platformProcessPid() {
-	return i32(processId());
+	return i32(GetCurrentProcessId());
 }
 
 /// The number of the process that started this one, from a snapshot of all processes. That process may have ended since.
 i32 platformProcessParentPid() {
-	u32 ownId = processId();
+	u32 ownId = GetCurrentProcessId();
 	WinOwnedHandle snapshot = WinOwnedHandle(CreateToolhelp32Snapshot(u32(TH32CS_SNAPPROCESS()), 0));
 	try {
 		WinProcHandle? h = snapshot.raw();
