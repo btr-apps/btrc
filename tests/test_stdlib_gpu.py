@@ -458,9 +458,12 @@ void main() {
 		store.request(TileKey(0, 1, 2), TileLODState.LowRes, null);
 	} finally { store.close(); } } finally { dev.close(); }
 }
-""")
+""", check_only=True)
         try:
-            self.assertTrue(any("Main.btrc:9" in d and "null" in d for d in res.diagnostics), res.diagnostics)
+            self.assertEqual(res.diagnostics, [
+                "Main.btrc:9:56: error E0103: expected @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>, "
+                "found an optional"
+            ])
         finally:
             td.cleanup()
 
@@ -634,6 +637,8 @@ void main() {
             naga = find_oracle("/nix/store/*naga*/bin/naga")
             spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
 
+            kernels = ("fullscreenQuadVert", "pictureCorner", "pictureColor", "premultiplyAlphaCompute")
+            compute = ("mipDownsample2x2", "acesToneMapCompute", "boxBlurHorizontal")
             gfx_pkg = td / "GpuKernels"
             gfx_pkg.mkdir()
             (gfx_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
@@ -652,15 +657,8 @@ void main() {
                     if tgt == "metal":
                         self.assertNotIn("threadgroup_barrier", Path(k_out).read_text())
                         self.assertNotIn("threadgroup_barrier", Path(c_out).read_text())
-                        verify_metal_live(k_out, (
-                            "Library_qGPU_qKernels_qfullscreenQuadVert",
-                            "Library_qGPU_qKernels_qpremultiplyAlphaCompute",
-                        ))
-                        verify_metal_live(c_out, (
-                            "Library_qGPU_qComputeKernels_qmipDownsample2x2",
-                            "Library_qGPU_qComputeKernels_qacesToneMapCompute",
-                            "Library_qGPU_qComputeKernels_qboxBlurHorizontal",
-                        ))
+                        verify_metal_live(k_out, tuple(f"Library_qGPU_qKernels_q{name}" for name in kernels))
+                        verify_metal_live(c_out, tuple(f"Library_qGPU_qComputeKernels_q{name}" for name in compute))
                     elif tgt == "wgsl":
                         self.assertNotIn("workgroupBarrier", Path(k_out).read_text())
                         self.assertNotIn("workgroupBarrier", Path(c_out).read_text())
@@ -678,9 +676,7 @@ void main() {
                                 self.assertEqual(p.returncode, 0, p.stderr)
                     elif tgt == "dxil":
                         dxil_path = Path(k_out)
-                        self.assertEqual(set(verify_dxil_files(res.outputs)), {
-                            "fullscreenQuadVert", "premultiplyAlphaCompute", "mipDownsample2x2",
-                            "acesToneMapCompute", "boxBlurHorizontal"})
+                        self.assertEqual(set(verify_dxil_files(res.outputs)), {*kernels, *compute})
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
@@ -689,7 +685,9 @@ void main() {
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
             r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="ptx")
             self.assertEqual(r_cu.diagnostics, [], r_cu.diagnostics)
-            for each in verify_ptx_files(r_cu.outputs).values():
+            ptx = verify_ptx_files(r_cu.outputs)
+            self.assertEqual(set(ptx), set(compute))
+            for each in ptx.values():
                 self.assertNotIn("bar.sync", each["used"])
 
             user_pkg = td / "UserShader"
