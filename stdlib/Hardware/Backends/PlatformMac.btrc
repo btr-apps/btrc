@@ -4,10 +4,6 @@ import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.IOKitHIDTransport;
 import Library.Hardware.Backends.IOKitUSBTransport;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.IOKit;
-}
-
 IHIDProvider createPlatformHIDProvider() {
 	return IOKitHIDProvider();
 }

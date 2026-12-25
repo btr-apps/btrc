@@ -97,19 +97,6 @@ struct HIDGlobalState {
 
 /// Pure-btrc USB HID 1.11 item stream parser with strict subtraction-safe bounds and depth limits.
 public class HIDReportDescriptorParser {
-	private static HIDItemType decodeItemType(u8 rawType) {
-		switch (rawType) {
-			case 0:
-				return HIDItemType.Main;
-			case 1:
-				return HIDItemType.Global;
-			case 2:
-				return HIDItemType.Local;
-			default:
-				throw FormatError("reserved HID item type");
-		}
-	}
-
 	/// Decodes raw HID 1.11 short and long items from `bytes` without evaluating collection semantics.
 	public static Vector<HIDReportItem> parseItems(MemoryRange<u8> bytes) {
 		if (bytes.isEmpty) {
@@ -129,7 +116,11 @@ public class HIDReportDescriptorParser {
 				items.push(HIDReportItem(HIDItemType.Main, longTag, length, isLongItem = true));
 				continue;
 			}
-			HIDReportItem item = HIDReportItem(HIDReportDescriptorParser.decodeItemType((prefix >> 2) & 0x03), (prefix >> 4) & 0x0F, prefix & 0x03);
+			HIDItemType? itemType = HIDItemType.of((prefix >> 2) & 0x03);
+			if (itemType == null) {
+				throw FormatError("reserved HID item type");
+			}
+			HIDReportItem item = HIDReportItem(itemType, (prefix >> 4) & 0x0F, prefix & 0x03);
 			switch (prefix & 0x03) {
 				case 0:
 					{}
@@ -245,10 +236,8 @@ public class HIDReportDescriptorParser {
 		HIDGlobalState global = HIDGlobalState();
 		Vector<HIDGlobalState> globalStack = Vector<HIDGlobalState>();
 		Vector<u32> usages = Vector<u32>();
-		u32 usageMin = 0;
-		u32 usageMax = 0;
-		bool hasUsageMin = false;
-		bool hasUsageMax = false;
+		u32? usageMin = null;
+		u32? usageMax = null;
 		i32 depth = 0;
 		i32 peakDepth = 0;
 
@@ -270,24 +259,9 @@ public class HIDReportDescriptorParser {
 								usages.push(item.unsignedValue);
 							case HIDLocalTag.UsageMinimum:
 								usageMin = item.unsignedValue;
-								hasUsageMin = true;
 							case HIDLocalTag.UsageMaximum:
 								usageMax = item.unsignedValue;
-								hasUsageMax = true;
-							case HIDLocalTag.DesignatorIndex:
-								{}
-							case HIDLocalTag.DesignatorMinimum:
-								{}
-							case HIDLocalTag.DesignatorMaximum:
-								{}
-							case HIDLocalTag.StringIndex:
-								{}
-							case HIDLocalTag.StringMinimum:
-								{}
-							case HIDLocalTag.StringMaximum:
-								{}
-							case HIDLocalTag.Delimiter:
-								{}
+							case HIDLocalTag.DesignatorIndex, HIDLocalTag.DesignatorMinimum, HIDLocalTag.DesignatorMaximum, HIDLocalTag.StringIndex, HIDLocalTag.StringMinimum, HIDLocalTag.StringMaximum, HIDLocalTag.Delimiter:
 						}
 					}
 				case HIDItemType.Main:
@@ -311,17 +285,15 @@ public class HIDReportDescriptorParser {
 								}
 								depth -= 1;
 							case HIDMainTag.Input:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Input, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Input, item, global, usages, usageMin, usageMax, depth));
 							case HIDMainTag.Output:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Output, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Output, item, global, usages, usageMin, usageMax, depth));
 							case HIDMainTag.Feature:
-								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Feature, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+								fields.push(HIDReportDescriptorParser.buildField(HIDReportKind.Feature, item, global, usages, usageMin, usageMax, depth));
 						}
 						usages.clear();
-						usageMin = 0;
-						usageMax = 0;
-						hasUsageMin = false;
-						hasUsageMax = false;
+						usageMin = null;
+						usageMax = null;
 					}
 			}
 		}
@@ -335,13 +307,13 @@ public class HIDReportDescriptorParser {
 		return HIDParsedDescriptor(items, fields, peakDepth);
 	}
 
-	private static HIDReportField buildField(HIDReportKind kind, HIDReportItem item, HIDGlobalState global, Vector<u32> usages, u32 usageMin, u32 usageMax, bool hasUsageMin, bool hasUsageMax, i32 depth) {
-		if (hasUsageMin != hasUsageMax) {
+	private static HIDReportField buildField(HIDReportKind kind, HIDReportItem item, HIDGlobalState global, Vector<u32> usages, u32? usageMin, u32? usageMax, i32 depth) {
+		if ((usageMin == null) != (usageMax == null)) {
 			throw FormatError("HID UsageMinimum and UsageMaximum must be paired");
 		}
 		u32 uMin = 0;
 		u32 uMax = 0;
-		if (hasUsageMin && hasUsageMax) {
+		if (usageMin != null && usageMax != null) {
 			if (usageMax < usageMin) {
 				throw FormatError("HID usage range inverted");
 			}
@@ -401,23 +373,18 @@ public class HIDDevice {
 	/// Identification metadata for this HID device.
 	public const HIDDeviceInfo info;
 	IHIDTransport transport;
-	i64 writtenCount = 0;
 
-	HIDDevice(HIDDeviceInfo info, IHIDTransport transport) {
+	/// A session with the device behind `transport`, which it closes.
+	public HIDDevice(HIDDeviceInfo info, IHIDTransport transport) {
+		if (info.path.isEmpty) {
+			throw InvalidArgumentError("HID device path must not be empty");
+		}
 		self.info = info;
 		self.transport = transport;
 	}
 
 	~HIDDevice() {
 		self.dispose();
-	}
-
-	/// Opens a HID device session over `transport` (OS provider or `VirtualHIDTransport`).
-	public static HIDDevice open(HIDDeviceInfo info, IHIDTransport transport) {
-		if (info.path.isEmpty) {
-			throw InvalidArgumentError("HID device path must not be empty");
-		}
-		return HIDDevice(info, transport);
 	}
 
 	private void requireOpen() {
@@ -430,10 +397,7 @@ public class HIDDevice {
 	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Total count of output reports written through this session.
-	@inline @realtime @range(min = 0) public i64 writtenReportCount { get {
-		i64 v = self.writtenCount;
-		return v >= 0 ? v : 0;
-	} }
+	@realtime public i64 writtenReportCount { get; private set; } = 0;
 
 	/// Returns a copy of the device's raw HID report descriptor bytes.
 	public MemoryRange<u8> descriptorBytes() {
@@ -460,7 +424,7 @@ public class HIDDevice {
 			throw InvalidArgumentError("HID output report must not be empty");
 		}
 		i64 n = self.transport.writeReport(report);
-		self.writtenCount += 1;
+		self.writtenReportCount += 1;
 		return n;
 	}
 
