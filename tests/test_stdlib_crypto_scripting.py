@@ -472,7 +472,7 @@ void main() {{
 
 	// Malleability test: S' = S + L (strictly >= L) MUST be rejected!
 	BigInt orderL = BigInt.fromHex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
-	BigInt sBad = BigInt.fromLittleEndian(sig1.slice(32, 32)).add(orderL);
+	BigInt sBad = BigInt.fromLittleEndian(sig1.slice(32, 32)) + orderL;
 	MemoryRange<u8> malleated = MemoryRange.allocate<u8>(64);
 	malleated.copyFrom(sig1);
 	MemoryRange<u8> sBadBytes = sBad.toLittleEndian(32);

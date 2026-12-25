@@ -32,12 +32,21 @@ public struct AESGCMKey {
 
 	/// Encrypts `plaintext` with `nonce` and `aad`, returning `ciphertext || 16-byte tag`.
 	public MemoryRange<u8> seal(MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		return AESGCM.sealWithKey(self, nonce, plaintext, aad);
+		AESGCMScratch sc = AESGCMScratch();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + AESGCM_TAG_BYTES);
+		AESGCM.sealIntoWithScratch(self, nonce, plaintext, aad, out, sc);
+		return out;
 	}
 
 	/// Verifies and decrypts `ciphertextAndTag` with `nonce` and `aad`, throwing `AuthenticationError` on tamper.
 	public MemoryRange<u8> open(MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
-		return AESGCM.openWithKey(self, nonce, ciphertextAndTag, aad);
+		if (ciphertextAndTag.length < AESGCM_TAG_BYTES) {
+			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
+		}
+		AESGCMScratch sc = AESGCMScratch();
+		MemoryRange<u8> pt = MemoryRange.allocate<u8>(ciphertextAndTag.length - AESGCM_TAG_BYTES);
+		AESGCM.openIntoWithScratch(self, nonce, ciphertextAndTag, aad, pt, sc);
+		return pt;
 	}
 }
 
@@ -183,34 +192,15 @@ public class AESGCM {
 		scratch.xor(key, text);
 	}
 
-	/// Encrypts `plaintext` with `aad` using pre-expanded `key`, returning `ciphertext || 16-byte tag`.
-	public static MemoryRange<u8> sealWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		AESGCMScratch sc = AESGCMScratch();
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + AESGCM_TAG_BYTES);
-		AESGCM.sealIntoWithScratch(key, nonce, plaintext, aad, out, sc);
-		return out;
-	}
-
-	/// Verifies the tag in constant time BEFORE decrypting; throws `AuthenticationError` on failure.
-	public static MemoryRange<u8> openWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
-		if (ciphertextAndTag.length < AESGCM_TAG_BYTES) {
-			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
-		}
-		AESGCMScratch sc = AESGCMScratch();
-		MemoryRange<u8> pt = MemoryRange.allocate<u8>(ciphertextAndTag.length - AESGCM_TAG_BYTES);
-		AESGCM.openIntoWithScratch(key, nonce, ciphertextAndTag, aad, pt, sc);
-		return pt;
-	}
-
 	/// One-shot AES-128-GCM / AES-256-GCM authenticated encryption returning `ciphertext || 16-byte tag`.
 	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
 		AESGCMKey expanded = AESGCMKey(key);
-		return AESGCM.sealWithKey(expanded, nonce, plaintext, aad);
+		return expanded.seal(nonce, plaintext, aad);
 	}
 
 	/// One-shot AES-128-GCM / AES-256-GCM authenticated decryption; throws `AuthenticationError` on tamper.
 	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
 		AESGCMKey expanded = AESGCMKey(key);
-		return AESGCM.openWithKey(expanded, nonce, ciphertextAndTag, aad);
+		return expanded.open(nonce, ciphertextAndTag, aad);
 	}
 }
