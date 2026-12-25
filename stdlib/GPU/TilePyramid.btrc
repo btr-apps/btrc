@@ -194,13 +194,12 @@ public class TilePyramid {
 			throw StateError("the TilePyramid is closed");
 		}
 		self.store.requireSameCommands(enc);
-		TileQueue requests = self.store.requests;
 		TileSlots slots = self.store.slots;
-		requests.frame += 1;
+		self.store.requests.frame += 1;
 		self.lookupCount = 0;
 		TileView now = TileView(x, y, x + screenWidth / pixelScale, y + screenHeight / pixelScale);
 		bool moves = self.follow(now, pixelScale);
-		if (!moves && !self.wantsMore && self.seenChanges == self.store.changes && !requests.hasArrivals() && !requests.lostJobs) {
+		if (!moves && !self.wantsMore && self.seenChanges == self.store.changes && !self.store.requests.hasArrivals() && !self.store.requests.lostJobs) {
 			return self.drawCount;
 		}
 		// Each tile in view keeps one slot, its own or that of the coarser tile that is shown for it. There is one slot more
@@ -219,7 +218,7 @@ public class TilePyramid {
 			self.placeTiles(false);
 		}
 		for wish in self.wishes {
-			if (!requests.ask(wish.key, wish.stage, self.fill, wish.score)) {
+			if (!self.store.requests.ask(wish.key, wish.stage, self.fill, wish.score)) {
 				self.wantsMore = true;
 				break;
 			}

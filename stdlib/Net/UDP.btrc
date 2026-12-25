@@ -21,7 +21,7 @@ public struct UDPDatagram {
 
 /// A UDP socket that is bound to an address.
 public class UDPSocket {
-	private PlatformRawSocket sock;
+	@closes private PlatformRawSocket sock;
 
 	UDPSocket(@closes PlatformRawSocket sock) {
 		self.sock = sock;

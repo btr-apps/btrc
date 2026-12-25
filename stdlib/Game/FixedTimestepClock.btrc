@@ -1,6 +1,6 @@
-//! Loop: a clock that divides the time of frames into equal steps of a simulation, and the loop of a game around it.
+//! FixedTimestepClock: a clock that divides the time of frames into equal steps of a simulation.
 //! ```btrc
-//! import Library.Game.Loop;
+//! import Library.Game.FixedTimestepClock;
 //!
 //! void main() {
 //! 	FixedTimestepClock clock = FixedTimestepClock(60.0, 0.25, 4);
@@ -10,7 +10,6 @@
 //! ```
 
 import Library.Core.Time.Duration;
-import Library.GPU.FrameStream;
 
 const f64 MIN_FIXED_HZ = 1.0;
 const f64 MAX_FIXED_HZ = 1000.0;
@@ -20,8 +19,17 @@ const i64 MAX_ALLOWED_STEPS = 1024;
 ///
 /// A frame that took longer than `maxDeltaSec`, or that would need more than `maxStepsPerFrame`, is cut short, so a game that
 /// can't keep up gets slower and doesn't stop.
+///
+///     FixedTimestepClock clock = FixedTimestepClock(120.0);
+///     // In each frame:
+///     for (i64 steps = clock.advanceTo(Clock.monotonicNanos()); steps > 0; steps -= 1) {
+///         game.step(clock.fixedStepSec);
+///     }
+///     device.queue.drawFrame(swapchain, (encoder, shown) => { game.draw(encoder, shown, clock.alpha); });
 public struct FixedTimestepClock {
 	f64 hz;
+	// The last time that `advanceTo` accepted.
+	i64? lastNanos = null;
 
 	/// How long a step is.
 	public f64 fixedStepSec { get; private set; }
@@ -82,8 +90,9 @@ public struct FixedTimestepClock {
 		self.alpha = Math.clamp(self.accumulatorSec / self.fixedStepSec, 0.0, 1.0);
 	}
 
-	/// Sets every time and count back to 0.
+	/// Sets every time and count back to 0. The next `advanceTo` is the first one again.
 	@mut @inline @realtime public void reset() {
+		self.lastNanos = null;
 		self.accumulatorSec = 0.0;
 		self.simulationTimeSec = 0.0;
 		self.totalElapsedSec = 0.0;
@@ -146,119 +155,18 @@ public struct FixedTimestepClock {
 
 	/// The same as `advance`, in nanoseconds.
 	@mut @realtime @range(min = 0) public i64 advanceNanos(i64 deltaNanos) {
-		if (deltaNanos < 0) {
-			if (self.rejectedDeltas < I64_MAX) {
-				self.rejectedDeltas += 1;
-			}
-			self.lastDeltaSec = 0.0;
-			return 0;
-		}
 		return self.advance(f64(deltaNanos) / f64(NANOS_PER_SECOND));
 	}
-}
 
-/// The loop of a game: a clock for its simulation, and how fast the display shows its frames.
-///
-///     GameLoop loop = GameLoop.withFrameStream(120.0, swapchain.frameStream);
-///     // In each frame:
-///     for (i64 steps = loop.tickAtNanos(Clock.monotonicNanos()); steps > 0; steps -= 1) {
-///         game.step(loop.fixedStepSec);
-///     }
-///     device.queue.drawFrame(swapchain, (encoder, shown) => { game.draw(encoder, shown, loop.alpha); });
-public class GameLoop {
-	public FixedTimestepClock clock;
-
-	/// The frames of the display, which know its refresh rate.
-	public FrameStream frameStream;
-	i64? lastTickNs = null;
-
-	/// Whether `start` was called, and `stop` not since.
-	public bool isRunning { get; private set; } = false;
-
-	/// A loop that makes `fixedHz` steps in a second for a display of `displayRefreshHz`, or for `existingStream` if there is one.
-	public GameLoop(f64 fixedHz, i64 displayRefreshHz, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8, FrameStream? existingStream = null) {
-		self.clock = FixedTimestepClock(fixedHz, maxDeltaSec, maxStepsPerFrame);
-		self.frameStream = existingStream || FrameStream(displayRefreshHz, swapchainBuffers);
-	}
-
-	/// A loop for the frames of `stream`.
-	public static GameLoop withFrameStream(f64 fixedHz, FrameStream stream, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
-		return GameLoop(fixedHz, stream.refreshRateHz, stream.bufferCount, maxDeltaSec, maxStepsPerFrame, stream);
-	}
-
-	/// While this is set, time passes and the simulation makes no step.
-	@inline @realtime public bool paused { get => self.clock.paused; set {
-		self.clock.paused = value;
-	} }
-
-	/// How many steps the simulation makes in a second.
-	@get @inline @realtime public f64 fixedHz() {
-		return self.clock.fixedHz;
-	}
-
-	@set public void fixedHz(f64 value) {
-		self.clock.fixedHz = value;
-	}
-
-	/// Sets every time and count of the clock back to 0.
-	@inline @realtime public void resetClock() {
-		self.clock.reset();
-	}
-
-	/// How many frames were cut short, and how many had a time that was refused.
-	@inline @realtime public i64 clampedFrames { get => self.clock.clampedFrames; }
-	@inline @realtime public i64 rejectedDeltas { get => self.clock.rejectedDeltas; }
-
-	/// How far the time is between the last step and the next one, from 0 to 1.
-	@inline @realtime public f64 alpha { get => self.clock.alpha; }
-
-	/// How long a step is.
-	@inline @realtime public f64 fixedStepSec { get => self.clock.fixedStepSec; }
-
-	/// How often the display shows a frame in a second, or 0 if that isn't known.
-	@inline @realtime public i64 displayRefreshHz { get => self.frameStream.refreshRateHz; }
-
-	/// How long a frame may take on this display, or 0 if its rate isn't known.
-	@inline @realtime public i64 targetFrameBudgetNs { get => self.frameStream.targetBudgetNs; }
-
-	/// How many steps and frames there were.
-	@inline @realtime public i64 totalSteps { get => self.clock.totalSteps; }
-	@inline @realtime public i64 totalFrames { get => self.clock.totalFrames; }
-
-	@inline @realtime public void start() {
-		self.isRunning = true;
-	}
-
-	@inline @realtime public void stop() {
-		self.isRunning = false;
-	}
-
-	/// Says that the display now shows `refreshRateHz` frames in a second.
-	public void reconfigureDisplayRefreshRateHz(i64 refreshRateHz) {
-		self.frameStream.refreshRateHz = refreshRateHz;
-	}
-
-	/// Lets `deltaSec` pass, and returns how many steps the simulation has to make.
-	@realtime @range(min = 0) public i64 tickDelta(f64 deltaSec) {
-		return self.clock.advance(deltaSec);
-	}
-
-	/// Lets the time pass until `nowNanos` on a clock that never goes back, and returns how many steps the simulation has to make.
-	/// The first call only says where the time begins. A time before the last one is refused and makes no step.
-	@realtime @range(min = 0) public i64 tickAtNanos(i64 nowNanos) {
-		if (nowNanos < 0) {
-			return self.clock.advanceNanos(-1);
+	/// Returns the number of simulation steps due at `nowNanos` on a monotonic clock.
+	/// The first valid time sets the starting point without counting a frame. Negative times and times before the
+	/// last accepted one count as rejected deltas and leave that starting point alone.
+	@mut @realtime @range(min = 0) public i64 advanceTo(i64 nowNanos) {
+		i64? last = self.lastNanos;
+		if (nowNanos < 0 || (last != null && nowNanos < last)) {
+			return self.advanceNanos(-1);
 		}
-		i64? prev = self.lastTickNs;
-		if (prev == null) {
-			self.lastTickNs = nowNanos;
-			return 0;
-		}
-		if (nowNanos < prev) {
-			return self.clock.advanceNanos(-1);
-		}
-		i64 delta = nowNanos - prev;
-		self.lastTickNs = nowNanos;
-		return self.clock.advanceNanos(delta);
+		self.lastNanos = nowNanos;
+		return last == null ? 0 : self.advanceNanos(nowNanos - last);
 	}
 }

@@ -415,19 +415,8 @@ public class UIWatchdog implements IUIWatchdog {
 		return UIWatchdog(stallMs, pollMs, symbolResolver);
 	}
 
-	@noThrow private void stopInternal() {
-		if (self.closed.trySet(false, true, MemoryOrder.AcquireRelease)) {
-			self.shared.stop();
-			VoidTask? task = self.worker;
-			self.worker = null;
-			try {
-				task?.join();
-			} catch (IError ignored) {}
-		}
-	}
-
 	~UIWatchdog() {
-		self.stopInternal();
+		self.close();
 	}
 
 	/// Whether the watchdog thread has been stopped and joined.
@@ -512,6 +501,13 @@ public class UIWatchdog implements IUIWatchdog {
 
 	/// Signals the background watchdog thread to exit and joins it deterministically. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.stopInternal();
+		if (self.closed.trySet(false, true, MemoryOrder.AcquireRelease)) {
+			self.shared.stop();
+			VoidTask? task = self.worker;
+			self.worker = null;
+			try {
+				task?.join();
+			} catch (IError ignored) {}
+		}
 	}
 }

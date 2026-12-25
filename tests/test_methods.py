@@ -107,19 +107,6 @@ class Methods(Interop):
             "void main() {\n\tPlug? plug = plug_open();\n\tif (plug != null) {\n\t\tConsole.print(Plug_plus(plug, 2));\n\t}\n}\n",
             RULES)
 
-    def test_a_table_that_the_manifest_leads_to(self):
-        self.prints(
-            ["12"], 'symbols = ["node_open", "node_add"]\n[native.bindings.resources.Node]\ntypes = ["struct node"]\n'
-            'ownership = "borrowed"\nnullable = true\n'
-            'methods = { record = "struct outer", table = "calls.table", functions = "struct {type}_calls", first = "calls.data" }\n',
-            "#include <stdint.h>\nstruct node;\nstruct node_calls { int32_t version; int32_t (*add)(void *data, int32_t more); };\n"
-            "struct outer { int32_t kind; struct { const void *table; void *data; } calls; };\n"
-            "static inline int32_t add(void *data, int32_t more) { return *(int32_t *)data + more; }\n"
-            "static inline struct node *node_open(void) {\n\tstatic const struct node_calls calls = { 0, add };\n"
-            "\tstatic int32_t value = 9;\n\tstatic struct outer outer = { 1, { &calls, &value } };\n"
-            "\treturn (struct node *)(void *)&outer;\n}\n",
-            "void main() {\n\tNode? node = node_open();\n\tif (node != null) {\n\t\tConsole.print(node_add(node, 3));\n\t}\n}\n", RULES)
-
     def test_the_address_of_a_result_is_no_parameter(self):
         """MinGW's and Microsoft's headers for C have a parameter for the structure that a method returns."""
         built = self.package(

@@ -318,7 +318,7 @@ class Convention:
     def element_type(self, base: str) -> str:
         """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
         entry = self.type_maps.get(base, {})
-        return "" if entry.get("struct") else entry.get("element") or entry.get("to", "")
+        return "" if entry.get("value") else entry.get("element") or entry.get("to", "")
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())

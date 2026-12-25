@@ -24,13 +24,19 @@ HIDP_CAPS readHIDCaps(WinHandle device) {
 /// One overlapped operation at a time, with the event Windows signals when it ends.
 class HIDOperation {
 	OVERLAPPED state;
-	WinHandle event;
+	@closes private const WinHandle event;
 	bool pending = false;
 
 	HIDOperation() {
-		self.state = OVERLAPPED();
-		self.event = CreateEventW(1, 0, null);
-		self.state.hEvent = self.event;
+		OVERLAPPED state = OVERLAPPED();
+		WinHandle event = CreateEventW(1, 0, null);
+		state.hEvent = event;
+		self.state = state;
+		self.event = event;
+	}
+
+	~HIDOperation() {
+		self.event.close();
 	}
 
 	/// Prepares the event for the next operation.

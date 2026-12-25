@@ -62,7 +62,8 @@ public class TrayItem {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	/// Removes the status item from the host system status bar (`NSStatusBar.removeStatusItem:` on macOS).
+	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -71,12 +72,7 @@ public class TrayItem {
 		self.peer.close();
 	}
 
-	/// Removes the status item from the host system status bar (`NSStatusBar.removeStatusItem:` on macOS).
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
 	~TrayItem() {
-		self.closeInternal();
+		self.close();
 	}
 }

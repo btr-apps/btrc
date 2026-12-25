@@ -491,7 +491,7 @@ void main() {
 
     def test_a_tile_that_has_no_room(self):
         # The slots need no memory, but the encoder that the upload is recorded in may: then the tile isn't there.
-        self.prints(["failed true, wrong 0"], "GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.CommandEncoder GPU.Device GPU.Format GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
 /// A store with an encoder for its uploads.

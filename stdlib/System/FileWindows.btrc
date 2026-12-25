@@ -62,7 +62,7 @@ OVERLAPPED winPlace(i64 offset) {
 
 /// An open file, by its handle.
 class PlatformFileHandle {
-	private const WinHandle handle;
+	@closes private const WinHandle handle;
 	const string filePath;
 	bool isClosed = false;
 
@@ -262,10 +262,8 @@ class PlatformFileHandle {
 	}
 
 	@closes @noThrow void close() {
-		if (!self.isClosed) {
-			self.isClosed = true;
-			self.handle.close();
-		}
+		self.isClosed = true;
+		self.handle.close();
 	}
 }
 

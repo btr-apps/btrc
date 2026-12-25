@@ -69,7 +69,7 @@ class UploadPool extends TransientMemory {
 	/// How many parts there are, and how many bytes each has.
 	const i64 count;
 	const i64 partBytes;
-	const GPUBuffer memory;
+	@closes const GPUBuffer memory;
 	const GPUQueue queue;
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded. It is null once the pool is closed.
@@ -98,9 +98,14 @@ class UploadPool extends TransientMemory {
 		self.waiting = Deque<UploadWait>(count);
 		self.partBytes = size;
 		self.memory = device.createBuffer(count * size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "upload pool");
-		MemoryRange<u8>? mapped = self.memory.ownerBackend.mappedBytes(self.memory.id);
-		self.isMapped = mapped != null;
-		self.mappedParts = UploadViews(mapped || MemoryRange.allocate<u8>(count * size), count, size);
+		try {
+			MemoryRange<u8>? mapped = self.memory.ownerBackend.mappedBytes(self.memory.id);
+			self.isMapped = mapped != null;
+			self.mappedParts = UploadViews(mapped || MemoryRange.allocate<u8>(count * size), count, size);
+		} catch (IError e) {
+			self.memory.close();
+			throw e;
+		}
 	}
 
 	/// Takes a part to write into, or returns null if all are in use: try again in a later frame.
@@ -200,11 +205,9 @@ class UploadPool extends TransientMemory {
 
 	/// Frees the memory, once the GPU is done with it and no thread has a range over a part any more.
 	@closes @noThrow void close() {
-		if (!self.closedFlag) {
-			self.closedFlag = true;
-			self.mappedParts = null;
-			self.memory.close();
-		}
+		self.closedFlag = true;
+		self.mappedParts = null;
+		self.memory.close();
 	}
 
 	~UploadPool() {
