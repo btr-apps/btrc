@@ -310,7 +310,7 @@ class D3D12SwapchainState {
 		if (self.chain != null) {
 			D3D12TextureEntry entry = d3d.entries.texture(frame.textureId);
 			entry.resource = null;
-			entry.attachments[0] = -1;
+			entry.attachments[0] = null;
 		}
 		self.handedOver[i64(frame.slotIndex)] = false;
 	}

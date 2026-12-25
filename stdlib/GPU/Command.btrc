@@ -145,13 +145,6 @@ public enum GPUCommand {
 	}
 }
 
-/// The push constants of one command: `length` bytes at `offset` in the memory that its list has for all of them.
-struct PushPayload {
-	MemoryRange<u8> bytes;
-	i64 offset;
-	i64 length;
-}
-
 /// Where the push constants of one command are.
 struct PushPlace {
 	i64 offset;

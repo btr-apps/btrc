@@ -178,7 +178,7 @@ i32 toD3D12ResourceFlags(u32 usage, GPUFormat format, i32 sampleCount) {
 		flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 	}
 	if ((usage & TEXTURE_USAGE_STORAGE) != 0) {
-		if (isDepth(format) || isSRGBFormat(format) || sampleCount > 1) {
+		if (isDepth(format) || isSRGB(format) || sampleCount > 1) {
 			throw InvalidArgumentError("Direct3D 12 has no STORAGE textures with a depth format, an sRGB format or more than one sample");
 		}
 		flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;

@@ -132,53 +132,38 @@ public class GPUBuffer {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
-	/// Copies `src`, or `byteCount` bytes of it from `srcOffset`, into this buffer at `dstOffset`. It doesn't wait
-	/// for the GPU, so the caller makes sure that no submission in flight uses those bytes.
-	public void writeBytes(i64 dstOffset, MemoryRange<u8> src, i64 srcOffset = 0, i64? byteCount = null) {
-		if (self.isClosed) {
-			throw closed("the buffer", self.label);
-		}
-		if (srcOffset < 0 || srcOffset > src.length) {
-			throw IndexError(srcOffset, src.length);
-		}
-		i64 len = byteCount || (src.length - srcOffset);
-		if (len < 0 || len > src.length - srcOffset) {
-			throw IndexError(srcOffset, src.length);
-		}
-		if (dstOffset < 0 || dstOffset > self.byteLength || len > self.byteLength - dstOffset) {
-			throw IndexError(dstOffset, self.byteLength);
-		}
-		if (len > 0) {
-			self.ownerBackend.writeBufferBytes(self.id, dstOffset, src, srcOffset, len);
+	/// Copies `src` into this buffer from byte `at` on. It doesn't wait for the GPU, so the caller makes sure that no
+	/// submission in flight uses those bytes.
+	public void writeBytes(i64 at, MemoryRange<u8> src) {
+		self.requireBytes(at, src.length);
+		if (!src.isEmpty) {
+			self.ownerBackend.writeBufferBytes(self.id, at, src);
 		}
 	}
 
-	/// Copies bytes of this buffer from `srcOffset` on into `dst` at `dstOffset`: `byteCount` of them, or as many as fit.
-	/// It waits until the device has finished with the buffer. A `ReadbackRing` doesn't wait.
-	public void readInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
+	/// Fills `dst` with the bytes of this buffer from `at` on. It waits until the device has finished with the buffer. A
+	/// `ReadbackRing` doesn't wait.
+	public void readInto(i64 at, MemoryRange<u8> dst) {
+		self.requireBytes(at, dst.length);
+		self.ownerBackend.readBufferInto(self.id, at, dst);
+	}
+
+	private void requireBytes(i64 at, i64 length) {
 		if (self.isClosed) {
 			throw closed("the buffer", self.label);
 		}
-		if (dstOffset < 0 || dstOffset > dst.length) {
-			throw IndexError(dstOffset, dst.length);
+		if (at < 0 || at > self.byteLength || length > self.byteLength - at) {
+			throw IndexError(at, self.byteLength);
 		}
-		i64 len = byteCount || (dst.length - dstOffset);
-		if (len < 0 || len > dst.length - dstOffset) {
-			throw IndexError(dstOffset, dst.length);
-		}
-		if (srcOffset < 0 || srcOffset > self.byteLength || len > self.byteLength - srcOffset) {
-			throw IndexError(srcOffset, self.byteLength);
-		}
-		self.ownerBackend.readBufferInto(self.id, srcOffset, dst, dstOffset, len);
 	}
 
-	/// A copy of `length` bytes from `srcOffset` on. It waits like `readInto`.
-	public MemoryRange<u8> readBytes(i64 srcOffset, i64 length) {
+	/// A copy of `length` bytes from `at` on. It waits like `readInto`.
+	public MemoryRange<u8> readBytes(i64 at, i64 length) {
 		if (length < 0 || length > self.byteLength) {
 			throw IndexError(length, self.byteLength);
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
-		self.readInto(srcOffset, out);
+		self.readInto(at, out);
 		return out;
 	}
 

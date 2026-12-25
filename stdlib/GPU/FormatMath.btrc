@@ -39,11 +39,6 @@ import Library.GPU.Settings;
 	return raw + pad;
 }
 
-/// Returns `true` when `format` uses hardware sRGB EOTF/OETF transfer curves.
-@inline @realtime bool isSRGBFormat(GPUFormat format) {
-	return format == GPUFormat.RGBA8UnormSRGB || format == GPUFormat.BGRA8UnormSRGB;
-}
-
 /// The format with the same channels that stores colors without the sRGB curve.
 @realtime GPUFormat linearFormat(GPUFormat format) {
 	if (format == GPUFormat.RGBA8UnormSRGB) {
