@@ -368,9 +368,9 @@ import Library.Core.Bytes.CRC32;
 /// The checksum of a piece that begins with `cut` bytes, then has five that are added one by one, and then a thousand.
 u32 inPieces(MemoryRange<u8> data, i64 cut, bool isCastagnoli) {{
 	CRC32 sum = CRC32(isCastagnoli);
-	sum.update(data.slice(0, cut));
+	sum.update(data.subrange(0, cut));
 	for (i64 index = cut; index < cut + 5; index += 1) {{ sum.updateByte(data[index]); }}
-	sum.update(data.slice(cut + 5, 1000));
+	sum.update(data.subrange(cut + 5, 1000));
 	return sum.finish();
 }}
 void main() {{
@@ -383,14 +383,14 @@ void main() {{
 	u64 short = 0;
 	for (i64 start = 0; start < 17; start += 1) {{
 		for (i64 length = 0; length < 70; length += 1) {{
-			MemoryRange<u8> piece = data.slice(start, length);
+			MemoryRange<u8> piece = data.subrange(start, length);
 			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.compute(piece, castagnoli = true));
 		}}
 	}}
 	Console.print(short);
 	bool isRight = true;
 	for (i64 cut = 0; cut < 40; cut += 1) {{
-		MemoryRange<u8> whole = data.slice(0, cut + 1005);
+		MemoryRange<u8> whole = data.subrange(0, cut + 1005);
 		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.compute(whole, castagnoli = true);
 	}}
 	Console.print(isRight);

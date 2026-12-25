@@ -302,7 +302,6 @@ import Library.System.Process;
 import Library.System.ShellWords;
 import Library.System.Signal;
 import Library.System.Terminal;
-import Library.System.TerminalTable;
 
 void main() {
 	// ShellWords quoting & splitting round-trip
@@ -886,7 +885,7 @@ void main() {
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{HTTP, HTTPStatus, IPAddr, MIMEType, UnixSocket, URL};\n"
                 "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
-                "import Library.System.{Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal, TerminalTable};\n\n"
+                "import Library.System.{Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tURL u = URL.parse(\"https://example.com/\" + p);\n"

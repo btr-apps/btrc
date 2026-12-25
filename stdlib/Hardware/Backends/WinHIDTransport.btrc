@@ -121,7 +121,7 @@ class WinHIDTransport implements IHIDTransport {
 		i64 got = self.reading.finish(self.device, "ReadFile");
 		// Windows puts a zero report ID in front of a report without one.
 		i64 skip = got > 0 && self.incoming[0] == 0 ? 1 : 0;
-		return got > skip ? self.incoming.slice(skip, got - skip).clone() : null;
+		return got > skip ? self.incoming.subrange(skip, got - skip).clone() : null;
 	}
 
 	/// Pads `report` to `length`, which Windows wants to be the longest report of its kind.

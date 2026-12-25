@@ -366,7 +366,7 @@ void main() {
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(gguf32.length);
 	badMagic.copyFrom(gguf32); badMagic[0] = 0;
 	bool cMagic = false; try { GGUFCodec.decode(badMagic); } catch (FormatError e) { cMagic = true; }
-	bool cTrunc = false; try { GGUFCodec.decode(gguf32.slice(0, gguf32.length - 4)); } catch (FormatError e) { cTrunc = true; }
+	bool cTrunc = false; try { GGUFCodec.decode(gguf32.subrange(0, gguf32.length - 4)); } catch (FormatError e) { cTrunc = true; }
 
 	ByteWriter badAl = ByteWriter(); badAl.writeBytes(GGUFHeader(TEST_GGUF_MAGIC, 3, 0, 1).encode());
 	badAl.writeU64LE(17); badAl.writeString("general.alignment"); badAl.writeU32LE(u32(GGUFValueType.UInt32)); badAl.writeU32LE(30);

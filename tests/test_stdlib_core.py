@@ -176,7 +176,7 @@ void main() {
 		}
 		bool misalign = false;
 		try {
-			MemoryRange<u8> odd = bytes.slice(1, 5);
+			MemoryRange<u8> odd = bytes.subrange(1, 5);
 			odd.reinterpret<u32>();
 		} catch (InvalidArgumentError err) {
 			misalign = true;
@@ -792,7 +792,7 @@ void main() {
 	ByteWriter bb = ByteWriter(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
 	bool c24Ok = Bytes.readU24LE(buf, 0) == u32(0x123456) && Bytes.readU24BE(buf, 3) == u32(0xABCDEF)
 		&& Bytes.readI24LE(buf, 6) == -8388608 && Bytes.readI24BE(buf, 9) == -1
-		&& readDspU24(buf.slice(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.slice(0, 2), 0) == null
+		&& readDspU24(buf.subrange(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.subrange(0, 2), 0) == null
 		&& readDspU24(buf, I64_MAX) == null && readDspU24(buf, I64_MAX - 1) == null && readDspU24(buf, -1) == null
 		&& Bytes.readI24LE(bbOut, 0) == -12345 && Bytes.readI24BE(bbOut, 3) == 8388607;
 	Console.print(f"step19:{wrOk && jsonOk && c24Ok}");

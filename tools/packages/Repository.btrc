@@ -106,7 +106,7 @@ Vector<MemoryRange<u8>> fetch(string git, string name, string address, string ve
 				throw Error(f"{name} can't be fetched: git doesn't have {paths[i]}");
 			}
 			made.push(paths[i].toBytes());
-			made.push(left.slice(end + 1, size));
+			made.push(left.subrange(end + 1, size));
 			left = left.sliceFrom(end + 2 + size);
 		}
 		return made;

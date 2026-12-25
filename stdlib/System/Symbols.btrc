@@ -185,7 +185,7 @@ struct BinaryPart {
 	/// The `size` bytes from `offset` on, or `null` if they aren't all there.
 	BinaryPart? part(u64 offset, u64 size) {
 		u64 total = u64(self.length);
-		return offset > total || size > total - offset ? null : BinaryPart(self.bytes.slice(i64(offset), i64(size)), self.isBigEndian);
+		return offset > total || size > total - offset ? null : BinaryPart(self.bytes.subrange(i64(offset), i64(size)), self.isBigEndian);
 	}
 
 	/// The `count` entries of `entryBytes` each from `offset` on, or `null` if they aren't all there.
@@ -462,7 +462,7 @@ public class BinarySymbols {
 			CoffSymbol symbol = symbols.bytes.read<CoffSymbol>(at);
 			string name = "";
 			if (symbol.shortName != 0) {
-				name = UTF8.decodeLossy(textToZero(symbols.bytes.slice(at, COFF_SHORT_NAME_BYTES)));
+				name = UTF8.decodeLossy(textToZero(symbols.bytes.subrange(at, COFF_SHORT_NAME_BYTES)));
 			} else if (i64(symbol.nameAt) >= COFF_NAMES_SIZE_BYTES) {
 				name = names.textAt(u64(symbol.nameAt), limit);
 			}

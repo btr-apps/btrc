@@ -142,7 +142,7 @@ public class ZipReader {
 		if (i64(end.directoryOffset) + i64(end.directorySize) > endOffset) {
 			throw CompressionError("ZIP Central Directory bounds out of range");
 		}
-		ByteReader directory = ByteReader(archive.slice(i64(end.directoryOffset), i64(end.directorySize)), "the ZIP directory ends too early");
+		ByteReader directory = ByteReader(archive.subrange(i64(end.directoryOffset), i64(end.directorySize)), "the ZIP directory ends too early");
 		// A few bytes can claim 65,534 entries, so nothing is reserved for more than fit.
 		if (entryCount > directory.length / ZIP_ENTRY_LENGTH) {
 			throw CompressionError("the ZIP directory is too short for its entries");
