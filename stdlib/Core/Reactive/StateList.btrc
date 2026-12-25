@@ -101,8 +101,6 @@ public class StateList<T> implements IItems<T> {
 	private Vector<i64> placeOfSlot = [];
 	private State<i64> version = State(0);
 	private i64 changes = 0;
-	/// How many items there is room for.
-	private i64 roomOfItems = 0;
 	@weak IUndoLog? log;
 	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
 	@weak ListValues<T>? lastValues = null;
@@ -422,28 +420,15 @@ public class StateList<T> implements IItems<T> {
 		if (part.isIn || part.keys.isEmpty) {
 			return;
 		}
-		i64 left = part.keys.length;
-		i64 from = self.items.length;
-		i64 to = from + left;
-		if (to > self.roomOfItems) {
-			// More than is needed, so that adding one by one doesn't copy everything each time.
-			self.roomOfItems = Math.max(to, from * 2);
-		}
-		self.makeRoom(self.roomOfItems);
-		self.items.resize(to, part.items[0]);
-		self.keys.resize(to, part.keys[0]);
-		self.revisions.resize(to, 0);
+		i64 before = self.items.length;
+		Vector<i64> revisions = [];
+		revisions.resize(part.keys.length, self.changes + 1);
+		self.makeRoom(before + part.keys.length);
 		self.changes += 1;
-		while (left > 0) {
-			to -= 1;
-			if (part.places[left - 1] >= to) {
-				left -= 1;
-				self.set(to, part.items[left], part.keys[left], self.changes);
-			} else {
-				from -= 1;
-				self.set(to, self.items[from], self.keys[from], self.revisions[from]);
-			}
-		}
+		self.items.insertAll(part.places, part.items);
+		self.keys.insertAll(part.places, part.keys);
+		self.revisions.insertAll(part.places, revisions);
+		self.numberFrom(Math.min(part.places[0], before));
 		part.isIn = true;
 		self.changed();
 	}
@@ -459,30 +444,22 @@ public class StateList<T> implements IItems<T> {
 			part.items[i] = self.items[place];
 			self.placeOfSlot[part.keys[i].slot] = -1;
 		}
-		i64 to = part.places[0];
-		i64 next = 0;
-		for (i64 from = to; from < self.items.length; from += 1) {
-			if (next < part.places.length && part.places[next] == from) {
-				next += 1;
-			} else {
-				self.set(to, self.items[from], self.keys[from], self.revisions[from]);
-				to += 1;
-			}
-		}
-		while (self.items.length > to) {
-			self.items.pop();
-			self.keys.pop();
-			self.revisions.pop();
-		}
+		// The part has the items too, so none of them ends here.
+		self.items.removeAll(part.places);
+		self.keys.removeAll(part.places);
+		self.revisions.removeAll(part.places);
+		self.numberFrom(part.places[0]);
 		part.isIn = false;
 		self.changes += 1;
 		self.changed();
 	}
 
-	private void set(i64 place, T item, Handle<T> key, i64 revision) {
-		self.items[place] = item;
-		self.keys[place] = key;
-		self.revisions[place] = revision;
-		self.placeOfSlot[key.slot] = place;
+	/// Notes where the items from `first` on are now.
+	private void numberFrom(i64 first) {
+		Vector<Handle<T>> keys = self.keys;
+		Vector<i64> places = self.placeOfSlot;
+		for (i64 place = first; place < keys.length; place += 1) {
+			places[keys[place].slot] = place;
+		}
 	}
 }
