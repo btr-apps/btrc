@@ -205,6 +205,13 @@ class Headers(Bindings):
             self.assertIn("btrc.toml: error E0144: BadParam.Raw: override 'as:u32' needs an integer type that fits in "
                           f"'{parameter}' of 'plain' (type '{declared}')", res.diagnostics)
 
+    def test_a_task_can_read_the_address_of_its_own_directory_stream(self):
+        self.assert_prints("true", "OwnFolder", "#include <dirent.h>\n",
+            binding("OwnFolder.Raw", ["opendir"], "posix", '[native.bindings.overrides.opendir]\nstatus = "nullErrno"\n'),
+            'void main() {\n\tvar task = spawn(() => {\n\t\tDirectoryStream stream = opendir(".");\n'
+            "\t\ttry {\n\t\t\treturn stream.rawAddress() != 0;\n\t\t} finally {\n\t\t\tstream.close();\n\t\t}\n"
+            "\t});\n\tConsole.print(task.join());\n}\n")
+
     def test_a_task_cannot_read_the_address_of_a_directory_stream(self):
         result, _ = self.bind("Folder", "#include <dirent.h>\n", binding("Folder.Raw", ["opendir"], "posix"),
                               "u64 address(DirectoryStream stream) {\n"
