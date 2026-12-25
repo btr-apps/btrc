@@ -22,7 +22,7 @@ from btrc.build import build
 def fill(store: Path, packages: list[str], jobs: int) -> None:
     """Builds packages of stdlib/ and tests/corpus/ in copies, because a build writes beside the files."""
     with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:
-        shutil.copytree(CORE.parents[1] / "tests" / "corpus", folder, dirs_exist_ok=True)
+        shutil.copytree(CORE.parents[1] / "tests" / "corpus", folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
         for each in packages:
             name, _, profile = each.partition(":")
             package = Path(folder, name)

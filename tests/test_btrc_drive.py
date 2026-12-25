@@ -613,7 +613,7 @@ void main() {
         drive_copy = Path(self._tmp.name) / "btrc_drive_copy"
         if drive_copy.exists():
             shutil.rmtree(drive_copy)
-        shutil.copytree(BTRC_DRIVE_PKG, drive_copy)
+        shutil.copytree(BTRC_DRIVE_PKG, drive_copy, ignore=shutil.ignore_patterns("build"))
         drive_res = build(drive_copy, self._store, jobs=4)
         self.assertEqual(drive_res.diagnostics, [], f"btrc-drive build failed: {drive_res.diagnostics}")
         drive_bin = drive_res.executable
