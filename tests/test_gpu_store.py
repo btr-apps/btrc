@@ -4,15 +4,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_gpu_store.py
 """
 
-import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 from test_gpu import build, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_xplat import make_gpu_app
+from test_stdlib_gpu_xplat import make_gpu_app, run_shader_app
 
 KERNELS = """
 /// The place of each texel, scaled. The groups reach over the edges, and those places write nothing.
@@ -147,10 +145,7 @@ class Stores(GpuCase):
             "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "")
         package = make_gpu_app(self.package("Folder", {}).parent, "Stored", main)
         (package / "Kernels.btrc").write_text(KERNELS)
-        ran = subprocess.run([str(self.built(package).executable)], capture_output=True, text=True, timeout=60,
-                             env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
-        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-        return ran.stdout.splitlines()
+        return run_shader_app(self.built(package).executable, native)
 
     def test_the_cpu_stores(self):
         self.assertEqual(self.lines(False), SEEN)

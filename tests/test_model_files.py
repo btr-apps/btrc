@@ -80,6 +80,7 @@ void main() {
         """Reads file `name`, and looks for its tensors by name, in at most 200 times the time that going over its bytes once
         takes. Then why each of the others is refused."""
         return self._run(["Library.Core", "Library.ML", "Library.System"], """
+import Library.Core.Bytes.Hash;
 import Library.ML.{GGUF, Safetensors};
 import Library.System.{File, ProcessMetrics};
 
@@ -97,7 +98,7 @@ i64 read(MemoryRange<u8> bytes, bool gguf) {
 void main() {
 	MemoryRange<u8> bytes = File.readBytes("DIR/NAME");
 	i64 start = ProcessMetrics.sample().cpuNanos;
-	u64 hash = string.fromBytes(bytes).hashCode();
+	u64 hash = Hash.ofBytes(bytes);
 	i64 once = ProcessMetrics.sample().cpuNanos - start;
 	i64 count = read(bytes, "NAME".endsWith(".gguf"));
 	i64 taken = ProcessMetrics.sample().cpuNanos - start - once;

@@ -23,8 +23,9 @@ symbols = [
 D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12GetDebugInterface = { parameters = { debug = "out_handle:ID3D12Debug" } }
 ID3D12Device_QueryInterface = { parameters = { arg2 = "out_handle:ID3D12InfoQueue" } }
-messageLength = { of = "ID3D12InfoQueue_GetMessage", parameters = { arg2 = "null", arg3 = "out" } }
-ID3D12InfoQueue_GetMessage = { parameters = { arg3 = "inout" } }
+# MinGW expands the GetMessage macro in the method table too.
+messageLength = { of = "ID3D12InfoQueue_GetMessageA", parameters = { arg2 = "null", arg3 = "out" } }
+ID3D12InfoQueue_GetMessage = { of = "ID3D12InfoQueue_GetMessageA", parameters = { arg3 = "inout" } }
 """
 
 LAYER_SRC = """import @APP@.RawDebugLayer;

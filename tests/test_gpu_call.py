@@ -104,6 +104,26 @@ class GpuCalls(GpuCase):
     def host(self, what: str) -> Path:
         return self.package("Host", {"Kernels.btrc": KERNELS, "Main.btrc": HOST.replace("WHAT", what)})
 
+    def test_a_shader_can_call_a_struct_constructor(self):
+        source = """public struct Point {
+	public f32 x;
+	public Point(f32 x) { self.x = x; }
+}
+@gpu(compute) public void write(WriteBuffer<f32> out, f32 x) { out[0] = Point(x).x; }
+"""
+        path, = self.built(self.package("Shaders", {"Kernels.btrc": source}), "metal").outputs
+        self.assertIn("Shaders_qKernels_qwrite", Path(path).read_text())
+
+    def test_a_vertex_call_can_read_large_vertex_and_instance_inputs(self):
+        source = """public struct Point { public f32x4 place; public f32 size; }
+public struct Sprite { public f32x4 move; public f32 scale; }
+@gpu(vertex) public f32x4 moved(@vertexInput Point point, @vertexInput(instance) Sprite sprite) {
+	return point.place * (point.size * sprite.scale) + sprite.move;
+}
+void main() {}
+"""
+        self.built(self.package("Shaders", {"Main.btrc": source}))
+
     def test_a_call_carries_what_the_shader_reads(self):
         lines = iter(self.printed(self.host(f"show({CALL});")))
         self.assertEqual(next(lines), "Host_qKernels_qbrighten 7 true")

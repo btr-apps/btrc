@@ -10,7 +10,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from gpu_debug_layer import add_debug_layer, without_layer
 from test_stdlib_gpu_xplat import (
@@ -204,7 +203,8 @@ void main() {
 \t\tGPUComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
-\t\t\tShaderModule cuMod = ShaderModule.fromCuda("fill", ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }", 64);
+\t\t\tstring ptx = ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }";
+\t\t\tShaderModule cuMod = ShaderModule(ShaderFormat.CUDA, ShaderReflection("fill", GPUShaderStage.Compute, 64), ptx);
 \t\t\tcPipe = cu.createComputePipeline(cuMod, "saxpy.cu");
 \t\t\tGPUCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
@@ -288,7 +288,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("D3d12", "Vulkan", "CUDA", "Library.GPU.Native", "WinAllGpuTest"))
+                    if any(tok in p for tok in ("D3D12", "Vulkan", "CUDA", "Library.GPU.Native", "WinAllGpuTest"))
                 ]
                 self.assertGreaterEqual(len(c_files), 16, f"expected >= 16 Windows GPU C files, got {len(c_files)}")
                 if zig is not None and inc is not None:
@@ -310,15 +310,11 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "LinuxGpuTest", LINUX_VK_CUDA_SRC)
-            # A compiler that refuses every program makes a build on Linux write its C and link nothing, as on other systems.
             with cross_target_sdkroot("linux", tmp) as inc:
-                with mock.patch.dict(os.environ, {"BTRC_CC": build.executable_on_path("false")}):
-                    res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux")
+                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux")
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
-                c_files = [
-                    Path(p) for p in res.outputs
-                    if any(tok in p for tok in ("RawVulkan", "Vulkan", "RawCUDA", "CUDA", "Library.GPU.Native", "LinuxGpuTest"))
-                ]
+                # On Linux the build links the program and leaves its C in the target folder.
+                c_files = list((pkg / "build" / "linux").rglob("*.c"))
                 self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
                 cc = build.executable_on_path("cc") or build.executable_on_path("clang")
                 self.assertIsNotNone(cc)
@@ -832,7 +828,8 @@ def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
         if res.diagnostics:
             raise RuntimeError("\n".join(map(str, res.diagnostics)))
         libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
-        link = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
+        # Use wmain at startup, but read the same MinGW method names as the Windows target did.
+        link = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-UUNICODE", "-std=c11", "-w", "-isystem", str(inc), *(p for p in res.outputs if p.endswith(".c")), *(f"-l{n}" for n in libraries), "-o", str(exe)]
         made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
         if made.returncode:
             raise RuntimeError(made.stderr)

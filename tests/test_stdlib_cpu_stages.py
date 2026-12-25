@@ -6,14 +6,12 @@ From the repository root:
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app, run_shader_app
 
 SHADERS = """
 public struct Point {
@@ -277,10 +275,7 @@ class CpuStages(unittest.TestCase):
             (package / "Shaders.btrc").write_text(SHADERS)
             made = build.build(package, Path(folder) / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(made.diagnostics, [])
-            ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=60,
-                                 env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
-            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
-            return ran.stdout.splitlines()
+            return run_shader_app(made.executable, native)
 
     def test_the_cpu_draws(self):
         """Fields, discarded pixels, layers, a mip level between two, integers, and a buffer that is too short."""

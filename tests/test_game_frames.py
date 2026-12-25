@@ -159,8 +159,8 @@ const i64 SQUARES = 300;
 /// The vertex counts of the draws in `commands`, which name the squares here.
 string drawn(GPUCommandBuffer commands) {
 	StringBuilder all = StringBuilder();
-	for (i64 i = 0; i < commands.length; i += 1) {
-		switch (commands[i]) {
+	for command in commands {
+		switch (command) {
 			case GPUCommand.Draw(vertices, instances, _, first):
 				all.append(f"{vertices}x{instances}@{first} ");
 			default:

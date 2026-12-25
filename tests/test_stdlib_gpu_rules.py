@@ -70,7 +70,7 @@ void main() {
 			spirv("placed", GPUShaderStage.Vertex), spirv("tinted", GPUShaderStage.Pixel), spirv("mixed", GPUShaderStage.Pixel)
 		);
 		runRules(dev, other, k);
-		runCalls(dev, other, k);
+		runCalls(dev, other, k, spirv("placedUniform", GPUShaderStage.Vertex), spirv("tintedUniform", GPUShaderStage.Pixel));
 		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
 		startNumbers(Canvas(dev), k.numbered, k.shaded);
@@ -147,10 +147,12 @@ def compile_hlsl(glslang: str, folder: Path) -> None:
         (folder / f"{name}.hlsl").write_text(source)
         stage = {"vs": "vert", "ps": "frag", "cs": "comp"}[profile[:2]]
         shifts = [part for kind in ("texture", "image") for part in (f"--shift-{kind}-binding", "16")]
-        command = [glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"]
-        told = subprocess.run(command, cwd=folder, capture_output=True, text=True)
-        if told.returncode or "WARNING" in told.stdout:
-            raise AssertionError(told.stdout + told.stderr)
+        for suffix in (("", "Uniform") if name in ("placed", "tinted") else ("",)):
+            flags = ["-DUNIFORM_BUFFERS=1"] if suffix else []
+            command = [glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, *flags, "-o", f"{name}{suffix}.spv", f"{name}.hlsl"]
+            told = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+            if told.returncode or "WARNING" in told.stdout:
+                raise AssertionError(told.stdout + told.stderr)
 
 
 # A shader asks for a way of computing with floats, and a device that lacks it is told so. Without the first mode NVIDIA's
@@ -323,9 +325,6 @@ class GpuRuleTests(unittest.TestCase):
     def test_software_device_keeps_the_rules(self):
         self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED])
 
-    # E0136 today: a new device takes its number from a counter, which is a static that changes. The counter can be an
-    # `Atomic` when a static may have one, which is E0103 today.
-    @unittest.expectedFailure
     def test_a_device_opens_beside_the_first_frame(self):
         self.assertEqual(run_gpu_app("Beside", BESIDE_SRC), ["4096 bytes on another thread"])
 

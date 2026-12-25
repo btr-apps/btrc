@@ -7,7 +7,6 @@ import glob
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from tests import native_sdks, real_headers  # noqa: E402
 
 LANGUAGE = ROOT / "spec"
 STDLIB_GPU = ROOT / "stdlib" / "GPU"
@@ -66,11 +66,16 @@ def find_vulkan_include() -> Path | None:
 
 @contextlib.contextmanager
 def cross_target_sdkroot(target: str, tmp_dir: Path):
-    """An `SDKROOT` with this computer's headers, or with MinGW's for Windows. Vulkan's and CUDA's are never there: the
-    package has the declarations that it uses."""
+    """Use the Windows or Android SDK for a cross build, and the host's headers as a fallback for syntax checks."""
     if target in ("macos", "ios", "ipados", "web") or target == "linux" and sys.platform.startswith("linux"):
         yield None
         return
+    if target == "android":
+        ndk, cc = find_ndk_sysroot()
+        if ndk and cc:
+            with mock.patch.dict(os.environ, {"SDKROOT": str(ndk.parents[1])}):
+                yield ndk
+            return
     mingw = find_mingw_include()
     sdk_root = (tmp_dir / f"sdk_{target}").resolve()
     inc = sdk_root / "usr" / "include"
@@ -114,21 +119,6 @@ def find_vulkan_loader() -> Path | None:
     return None
 
 
-def musl_headers(tmp: Path) -> Path:
-    """An `SDKROOT` with musl's and Linux's own headers, which Zig carries, and nobody else's."""
-    zig = find_zig_bin()
-    if zig is None:
-        raise unittest.SkipTest("found no zig, which carries musl's headers")
-    inc = tmp / "musl" / "usr" / "include"
-    for part in ("any-linux-any", "x86-linux-any", "generic-musl", "x86_64-linux-musl"):
-        folder = zig.parents[1] / "lib" / "zig" / "libc" / "include" / part
-        for header in filter(Path.is_file, folder.rglob("*")):
-            own = inc / header.relative_to(folder)
-            own.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(header, own)
-    return tmp / "musl"
-
-
 def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     pkg = (tmp / name).resolve()
     pkg.mkdir(parents=True, exist_ok=True)
@@ -143,20 +133,25 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     return pkg
 
 
-def run_gpu_app(name: str, main_src: str, target: str | None = None) -> list[str]:
-    """Builds a program, runs it here, and returns the lines it prints. The C of a `web` program runs here too."""
+def run_shader_app(executable: str | Path, native: bool) -> list[str]:
+    """Run the same shader checks on the software device or the system's GPU."""
+    env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+    if native and sys.platform.startswith("linux") and (loader := find_vulkan_loader()) is not None:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (env.get("LD_LIBRARY_PATH"), str(loader))))
+    ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60, env=env)
+    if ran.returncode or ran.stderr:
+        raise AssertionError(f"exit={ran.returncode}\nstdout={ran.stdout}\nstderr={ran.stderr}")
+    return ran.stdout.splitlines()
+
+
+def run_gpu_app(name: str, main_src: str) -> list[str]:
+    """Builds a program for this computer and returns the lines it prints."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE, target=target)
+        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
-        exe = res.executable or tmp / "app"
-        if res.executable is None:
-            cc = build.executable_on_path("cc") or build.executable_on_path("clang")
-            comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)], capture_output=True, text=True)
-            if comp.returncode:
-                raise AssertionError(comp.stderr)
-        proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
         if proc.returncode:
             raise AssertionError(f"exit code {proc.returncode}: {proc.stdout}{proc.stderr}")
         return proc.stdout.splitlines()
@@ -351,7 +346,7 @@ void tiles(GPUDevice dev) {
 
 void main() {
 \tGPUDevice cpu = GPUDevice.createSoftware(); try { buffers(cpu); tiles(cpu); } finally { cpu.close(); }
-\tif (isBackendAvailable(nativeBackendKind())) {
+\tif (isBackendAvailable(GPUBackendKind.Metal)) {
 \t\tGPUDevice gpu = openNativeDevice(); try { buffers(gpu); tiles(gpu); } finally { gpu.close(); }
 \t}
 }
@@ -526,8 +521,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
-        target = None if native else "web"
-        self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC, target), GPU_MEMORY_LINES * (2 if native else 1))
+        # TileStore starts a JobQueue, so the software device needs host threads too.
+        self.assertEqual(run_gpu_app("GpuMemoryApp", GPU_MEMORY_SRC), GPU_MEMORY_LINES * (2 if native else 1))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_reading_a_finished_buffer_does_not_wait_for_later_work(self):
@@ -541,26 +536,33 @@ class GpuXplatTests(unittest.TestCase):
         ])
 
     def test_web_device_says_that_there_is_no_webgpu_backend(self):
-        self.assertEqual(run_gpu_app("WebDeviceApp", WEB_DEVICE_SRC, target="web"), [
-            "true, false",
-            "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
-            "true",
-        ])
+        with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
+            tmp = Path(td)
+            app = make_gpu_app(tmp, "WebDeviceApp", WEB_DEVICE_SRC)
+            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="web")
+            self.assertEqual(res.diagnostics, [])
+            program = web.link(res.outputs, tmp, "device.wasm")
+            with self.subTest(run="WASI"):
+                proc = real_headers.run_wasi(program)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines(), [
+                    "true, false",
+                    "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
+                    "true",
+                ])
 
     def test_a_program_with_only_the_software_device_needs_no_vulkan(self):
         """It builds with musl's headers and no `vulkan` folder, and links without `libvulkan`."""
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, real_headers.system("linux", self) as sdk:
             tmp = Path(td)
-            sdk = musl_headers(tmp)
-            self.assertFalse((sdk / "usr" / "include" / "vulkan").exists())
-            # A compiler that refuses every program makes a build on Linux write its C and link nothing, as on other systems.
-            with mock.patch.dict(os.environ, {"SDKROOT": str(sdk), "BTRC_CC": build.executable_on_path("false")}):
-                res = build.build(make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC), tmp / "store", jobs=4, language=LANGUAGE, target="linux")
+            self.assertFalse((sdk.root / "include" / "vulkan").exists())
+            app = make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC)
+            cc = native_sdks._script(tmp / "cc-musl", sdk.compiler)
+            with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
+                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
             self.assertEqual(res.diagnostics, [])
-            exe = tmp / "app"
-            link = [str(find_zig_bin()), "cc", "-target", "x86_64-linux-musl", "-std=c11", "-pedantic-errors", "-D_GNU_SOURCE", *(p for p in res.outputs if p.endswith(".c")), "-lm", "-o", str(exe)]
-            made = subprocess.run(link, capture_output=True, text=True, timeout=300, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
-            self.assertEqual(made.returncode, 0, made.stderr)
+            sources = sorted(map(str, (app / "build" / f"linux-{sdk.processor}").rglob("*.c")))
+            exe = sdk.link(sources, tmp, "app")
             if sys.platform.startswith("linux") and platform.machine() == "x86_64":
                 proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
