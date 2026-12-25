@@ -53,7 +53,7 @@ class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
         lines, _ = _run_prog("""
 import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
-@realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m.get(k) || -1) : -1; }
+@realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m[k] || -1) : -1; }
 @realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
 @realtime void flatIntClearRt(FlatIntMap m) { m.clear(); }
 
@@ -109,7 +109,7 @@ void main() {
 	PersistentMap<string, i64> m1 = m0;
 	for (i64 i = 0; i < 120; i += 1) { m1 = m1.set(f"k{i}", i); }
 	PersistentMap<string, i64> m2 = m1.set("k50", 9999).remove("k10");
-	Console.print(f"pm:{m0.length}:{m1.length}:{m2.length}:{m1[\"k50\"] || -1}:{m2.getOr(\"k50\", -1)}:{m1.has(\"k10\")}:{!m2.has(\"k10\")}");
+	Console.print(f"pm:{m0.length}:{m1.length}:{m2.length}:{m1[\"k50\"] || -1}:{m2[\"k50\"] || -1}:{m1.has(\"k10\")}:{!m2.has(\"k10\")}");
 
 	// WeightedCache LRU + O(1) eviction callback + zero ARC reference cycles
 	{
@@ -157,8 +157,8 @@ void main() {
 	// FlatIntMap preallocated @realtime get/has/remove/clear + backward-shift delete + auto-grow
 	FlatIntMap fm = FlatIntMap(8);
 	bool fmInitOk = fm.capacity == 8 && fm.isEmpty;
-	for (i64 i = -40; i < 60; i += 1) { fm.put(i * 17, i * 3); }
-	fm.put(0, 777); fm.put(I64_MIN, 11); fm.put(I64_MAX, 22);
+	for (i64 i = -40; i < 60; i += 1) { fm[i * 17] = i * 3; }
+	fm[0] = 777; fm[I64_MIN] = 11; fm[I64_MAX] = 22;
 	bool fmOk = fmInitOk && fm.capacity >= 128 && fm.length == 102 && flatIntLookupRt(fm, 0) == 777 && flatIntLookupRt(fm, I64_MIN) == 11 && flatIntLookupRt(fm, I64_MAX) == 22;
 	for (i64 i = -40; i < 60; i += 2) { if (!flatIntRemoveRt(fm, i * 17)) { fmOk = false; } }
 	for (i64 i = -39; i < 60; i += 2) { if (flatIntLookupRt(fm, i * 17) != i * 3) { fmOk = false; } }
@@ -307,11 +307,11 @@ void main() {
 	bool hexBadChar = false;
 	try { Hex.decode("zz"); } catch (FormatError e) { hexBadChar = true; }
 	MemoryRange<u8> hexRaw = Hex.decode("DeAdBeEf");
-	bool hexOk = hexBadOdd && hexBadChar && Hex.encode(hexRaw) == "deadbeef" && Hex.encodeUpper(hexRaw) == "DEADBEEF";
+	bool hexOk = hexBadOdd && hexBadChar && Hex.encode(hexRaw) == "deadbeef" && Hex.encode(hexRaw, upper = true) == "DEADBEEF";
 	Console.print(f"b64err:{b64Reject && b64CanonReject && hexOk}");
 
 	// CRC32C Castagnoli official test vector ("123456789" -> 0xE3069283 = 3808858755)
-	Console.print(f"crc32c:{CRC32.computeCString(\"123456789\")}");
+	Console.print(f"crc32c:{CRC32.compute(\"123456789\".toBytes(), castagnoli = true)}");
 	// A hash of parts and of the whole
 	Hash hash = Hash();
 	hash.addText("foo"); hash.addText("bar");
@@ -325,14 +325,14 @@ void main() {
 	Console.print(f"u128:{q.toString()}:{r.toString()}:{(q * b + r) == a}:{sn.toString()}");
 
 	// Random determinism & shuffle
-	PCG32 r1 = PCG32(12345, 6789);
-	PCG32 r2 = PCG32(12345, 6789);
+	Random r1 = Random(12345);
+	Random r2 = Random(12345);
 	bool det = r1.nextU64() == r2.nextU64() && r1.nextF64() == r2.nextF64();
 	Vector<i64> deck = [0, 1, 2, 3, 4, 5, 6, 7];
 	r1.shuffle(deck);
 	i64 sum = 0;
 	for x in deck { sum += x; }
-	SplitMix64 sm = SplitMix64(99);
+	Random sm = Random(99);
 	f64 u = sm.nextF64();
 	Console.print(f"rng:{det}:{sum == 28}:{u >= 0.0 && u < 1.0}");
 

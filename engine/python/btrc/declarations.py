@@ -39,7 +39,7 @@ def bind(workspace) -> list[str]:
             raise BuildError(error.code, str(error)) from None
         asked.append({
             "entry": entry, "whole": whole, "system": system, "root": root, "stated": tokens,
-            "read": {path.as_posix(): found for path, found in read.items()},
+            "hashes": {path.as_posix(): found for path, found in read.items()},
             "libraries": libraries["files"].get(entry["module"], []),
             "tags": [*conv.syntax_union("struct_kw", "union_kw", "enum_kw")], "enums": [*conv.syntax_set("enum_kw")],
             "mapped": [*conv.type_maps], "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],

@@ -1,10 +1,10 @@
 //! Engine: a `btrc-build` that answers questions about one package while the editor has files of it open.
 
-import Library.Core.Bytes.ByteStream;
-import Library.Core.Concurrency.Task;
+import EngineClient.EngineClient;
+import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.JSON;
 import Library.Net.RPCReader;
-import Library.System.{ChildPipe, Env, Process, Sync, Terminal};
+import Library.System.{ChildPipe, Process, Terminal};
 
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
@@ -60,15 +60,32 @@ class Arrival {
 		self.text = text;
 	}
 
-	/// Puts every message of a stream into `arrivals`, until there are no more. No other thread may read from the stream.
-	@send static void follow(IByteStream stream, i64 from, BlockingQueue<Arrival> arrivals) {
+	/// The next message, or null if it isn't there as a whole. One of the editor that is no UTF-8 is an empty text, which the server
+	/// answers with a parse error. An engine that writes such a thing is broken.
+	private static string? nextOf(RPCDecoder decoder, i64 from) {
 		try {
-			RPCReader reader = RPCReader(stream);
-			string? text = reader.next();
-			while (text != null) {
-				string known = text;
-				arrivals.push(Arrival(from, known));
-				text = reader.next();
+			return decoder.next();
+		} catch (EncodingError error) {
+			if (from != FROM_EDITOR) {
+				throw error;
+			}
+			return "";
+		}
+	}
+
+	/// Puts every message that `read` brings into `arrivals`, until there are no more. `read` fills some memory and returns how many
+	/// bytes that were.
+	static void follow(@send Function<i64(MemoryRange<u8>)> read, i64 from, BlockingQueue<Arrival> arrivals) {
+		try {
+			RPCDecoder decoder = RPCDecoder();
+			while (!decoder.hasEnded) {
+				decoder.add(read(decoder.room()));
+				string? text = Arrival.nextOf(decoder, from);
+				while (text != null) {
+					string known = text;
+					arrivals.push(Arrival(from, known));
+					text = Arrival.nextOf(decoder, from);
+				}
 			}
 		} catch (IError error) {
 			Stdio.writeStderr(f"btrc-editor: {error.message()}\n");
@@ -84,7 +101,7 @@ class Engine {
 	const string package;
 	/// The system that it checks the package for, or an empty text for the one that it runs on.
 	const string target;
-	private const ChildProcess child;
+	private const EngineClient client;
 	private const BlockingQueue<string> questions = BlockingQueue<string>();
 	private Map<i64, Question> waiting = Map<i64, Question>();
 	private i64 asked = 0;
@@ -96,14 +113,10 @@ class Engine {
 		self.number = number;
 		self.package = package;
 		self.target = target;
-		Vector<string> command = Engine.command(package);
-		if (!target.isEmpty) {
-			command.extend(["--target", target]);
-		}
-		ChildProcess child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
-		self.child = child;
-		ChildPipe input = child.input;
-		ChildPipe output = child.output;
+		EngineClient client = EngineClient(package, target);
+		self.client = client;
+		ChildPipe input = client.child.input;
+		ChildPipe output = client.child.output;
 		BlockingQueue<string> questions = self.questions;
 		spawn(() => {
 			string? question = questions.pop();
@@ -114,22 +127,8 @@ class Engine {
 			input.close();
 		}).detach();
 		spawn(() => {
-			Arrival.follow(output, number, arrivals);
+			Arrival.follow((room) => output.read(room), number, arrivals);
 		}).detach();
-	}
-
-	/// The program that answers questions about a package, and its arguments. `btrc-build` gives the first of them to the tools that
-	/// it starts.
-	static Vector<string> command(string package) {
-		Vector<string> words = [];
-		for word in JSON.asArray(JSON.parse(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]"))) || Vector<JSONValue>() {
-			words.push(JSON.asString(word) || "");
-		}
-		if (words.isEmpty) {
-			throw InvalidArgumentError("BTRC_ENGINE must be a JSON list with the command that starts the engine");
-		}
-		words.extend(["queries", package]);
-		return words;
 	}
 
 	/// Whether it has answered everything.
@@ -169,8 +168,8 @@ class Engine {
 	~Engine() {
 		self.questions.close();
 		try {
-			self.child.kill();
+			self.client.child.kill();
 		} catch (IError ignored) {}
-		self.child.close();
+		self.client.close();
 	}
 }

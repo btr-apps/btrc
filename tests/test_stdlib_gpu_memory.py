@@ -136,7 +136,7 @@ void main() {
 	GpuDevice dev = gpu.open(); try {
 	GpuBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST); try {
 		UploadRing ring = UploadRing(dev, 65536, 24576);
-		RandomGenerator random = SplitMix64(7);
+		Random random = Random(7);
 		// Two encoders record at the same time, so their bytes lie between each other's in the ring.
 		Vector<GpuCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
 		Vector<GpuCommandBuffer> buffers = [GpuCommandBuffer.empty(), GpuCommandBuffer.empty()];
@@ -499,7 +499,7 @@ void slotModel(JobGroup jobs) {
 	i64 slots = 12;
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 4, 4, GpuFormat.R8Unorm, i32(slots), 65536, jobs); try {
-		RandomGenerator random = SplitMix64(99);
+		Random random = Random(99);
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		GpuCommandBuffer cmd = GpuCommandBuffer.empty("tiles");
 		Vector<Held> held = Vector<Held>();
@@ -776,7 +776,7 @@ void walk(JobGroup jobs) {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 64, 8192, jobs, 2, 16); try {
 	f64 side = 20000.0;
 	TilePyramid pic = TilePyramid(store, 20000, 20000, paint); try {
-		RandomGenerator random = SplitMix64(5);
+		Random random = Random(5);
 		f64 x = 9000.0;
 		f64 y = 9000.0;
 		f64 scale = 1.0;

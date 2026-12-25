@@ -1,0 +1,20 @@
+//! Pipes: standard input and output as bytes, on Windows.
+
+import ToolRequests.Raw;
+
+const i64 AT_ONCE = 0x40000000;
+/// The mode in which the C library leaves the ends of lines as they are.
+const i32 BINARY = 0x8000;
+
+/// Reads up to `bytes.length` bytes, and waits until there is one. Returns how many, or 0 at the end, which is also where the
+/// other side has closed the pipe.
+i64 readInput(MemoryRange<u8> bytes) {
+	setmode(0, BINARY);
+	return i64(read(0, bytes.sliceTo(Math.min(bytes.length, AT_ONCE))));
+}
+
+/// Writes a part of `bytes`, and returns how many.
+i64 writeOutput(MemoryRange<u8> bytes) {
+	setmode(1, BINARY);
+	return i64(write(1, bytes.sliceTo(Math.min(bytes.length, AT_ONCE))));
+}
