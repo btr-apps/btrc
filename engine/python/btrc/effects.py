@@ -205,8 +205,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         """The key of a function that a node names, or of all the methods that can replace it."""
         mark = "#" * bool(function.get("virtual") and not function.get("inline") and function["access"] != "private"
                           and not any(each.has("super") for each in core.feature.parameters)) + mark
-        return target(function["module"], function.get("declared_in", function["name"]) + mark, function["n"],
-                      [core.resolve(each)[1] for each in function.get("generics", ())], caught)
+        module, name, n, *given = function.get("nearest") or (
+            function["module"], function.get("declared_in", function["name"]), function["n"],
+            *(core.resolve(each)[1] for each in function.get("generics", ())))
+        return target(module, name + mark, n, given, caught)
 
     def dropped(each: Core | str) -> list[tuple]:
         """The keys of what losing the last reference to an object of a type, or to a call's result, runs."""
