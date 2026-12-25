@@ -95,7 +95,7 @@ string appleTextIn(MemoryRange<u8> bytes) {
 	while (length < bytes.length && bytes[length] != 0) {
 		length += 1;
 	}
-	return UTF8.decodeLossy(bytes.slice(0, length));
+	return UTF8.decodeLossy(bytes.sliceTo(length));
 }
 
 /// What the system says about `error` in words, or nothing if it can't be read.

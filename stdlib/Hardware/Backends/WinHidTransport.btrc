@@ -4,7 +4,6 @@ import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.RawWinHw;
 import Library.Hardware.Backends.WinDevicePaths;
 import Library.Hardware.Hid;
-import Library.Hardware.PacketHeaders;
 
 /// Longest string `HidD_GetProductString` and its siblings return: 126 units and their terminator.
 const i64 HID_STRING_BYTES = 254;

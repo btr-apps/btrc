@@ -5,14 +5,9 @@
 //! at the bindings that changed. What the resource table says about a bound buffer is in flat lists here.
 
 import Library.Core.Collections.Handle;
-import Library.GPU.CommandEncoder;
-import Library.GPU.Commands;
 import Library.GPU.Device;
-import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PassUses;
-import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
@@ -45,10 +40,10 @@ struct GpuVerticesSeen {
 /// What the check found out about the texture in one slot of the table.
 struct GpuTextureSeen {
 	// Its handle, and the number of the command buffer that named it.
-	Handle<GpuTexture> id;
-	i64 checked;
+	Handle<GpuTexture> id = Handle<GpuTexture>();
+	i64 checked = 0;
 	// The pipeline, pass and binding for which it was found to be right, as one number.
-	i64 fits;
+	i64 fits = 0;
 }
 
 /// Checks the draws and dispatches of command buffers. It keeps its lists, so a frame allocates nothing.
@@ -64,7 +59,7 @@ class GpuDrawCheck {
 	GpuVerticesSeen[MAX_VERTEX_BUFFER_SLOTS] vertexBuffers = [GpuVerticesSeen(); MAX_VERTEX_BUFFER_SLOTS];
 	i64 vertexSlots;
 	// By the slot of the resource table.
-	Vector<GpuTextureSeen> texturesSeen;
+	Vector<GpuTextureSeen> texturesSeen = [];
 	// How many indexes the bound index buffer has from its offset on, or -1 without one.
 	i64 indexCount = -1;
 	GpuPipelineFacts? pipeline = null;
@@ -90,15 +85,12 @@ class GpuDrawCheck {
 		self.limits = limits;
 		self.slots = Math.min(i64(limits.maxBindGroups), MOST_SLOTS);
 		self.vertexSlots = Math.min(i64(limits.maxVertexBuffers), i64(MAX_VERTEX_BUFFER_SLOTS));
-		self.texturesSeen = Vector<GpuTextureSeen>();
 	}
 
 	/// Starts with a new command buffer. What was found out about a texture before it doesn't count any more.
 	void begin() {
 		self.checked += 1;
-		while (self.texturesSeen.length < self.table.textures.length) {
-			self.texturesSeen.push(GpuTextureSeen(Handle<GpuTexture>(), 0, 0));
-		}
+		self.texturesSeen.resize(Math.max(self.texturesSeen.length, self.table.textures.length), GpuTextureSeen());
 	}
 
 	/// Starts a pass: nothing is bound yet.
@@ -262,7 +254,7 @@ class GpuDrawCheck {
 		GpuTextureSeen seen = self.texturesSeen[place];
 		if (seen.id != id || seen.checked != self.checked) {
 			self.table.textureFacts(id, "the bound texture");
-			self.texturesSeen[place] = GpuTextureSeen(id, self.checked, 0);
+			self.texturesSeen[place] = GpuTextureSeen(id, self.checked);
 		}
 		if (first) {
 			self.textures[firstAt] = id;
@@ -410,13 +402,13 @@ class GpuDrawCheck {
 	}
 
 	/// Notes a use of the buffer in the current pass or dispatch, which has to fit its other uses there.
-	private void useBuffer(Handle<GpuBuffer> id, u32 how, string what, i32 binding = -1) {
+	private void useBuffer(Handle<GpuBuffer> id, u32 how, string what, i32? binding = null) {
 		if (!self.table.uses.add(GpuPassUse(id.bits, how))) {
 			throw usedTwice(what, binding);
 		}
 	}
 
-	void useTexture(Handle<GpuTexture> id, u32 how, string what, i32 binding = -1) {
+	void useTexture(Handle<GpuTexture> id, u32 how, string what, i32? binding = null) {
 		if (!self.table.uses.add(GpuPassUse(id.bits, how | USED_TEXTURE))) {
 			throw usedTwice(what, binding);
 		}
@@ -545,11 +537,12 @@ void requireShape(GpuTextureFacts facts, ShaderTextureShape shape, i32 slot) {
 	return stage == STAGE_PIXEL ? USED_IN_PIXEL_STAGE : USED_IN_FIRST_STAGE;
 }
 
-InvalidArgumentError usedTwice(string what, i32 binding) {
+InvalidArgumentError usedTwice(string what, i32? binding) {
 	return InvalidArgumentError(f"{named(what, binding)} is written and used in another way in the same pass or dispatch");
 }
 
-/// `what`, with the number of its binding if it has one.
+/// Checks that the buffer in `slot` was made with the usage flag `needed`, which is called `name`, and starts at a multiple
+/// of `alignment`.
 void requireBinding(u32 usage, u32 needed, string name, i32 slot, i64 offset, i64 alignment) {
 	if ((usage & needed) == 0) {
 		throw InvalidArgumentError(f"the shader's buffer {slot} was made without BUFFER_USAGE_{name}");

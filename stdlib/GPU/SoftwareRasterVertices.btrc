@@ -101,7 +101,7 @@ class SoftwareVertexPool {
 				self.bits[before * SW_MAX_VARYINGS + at] = u32x4(0);
 			}
 		}
-		self.positions[slot] = out.pos;
+		self.positions[slot] = out.position;
 		self.numbers[slot] = number;
 		self.lookup[number & (SW_VERTEX_LOOKUP - 1)] = i32(slot);
 		self.count = slot + 1;

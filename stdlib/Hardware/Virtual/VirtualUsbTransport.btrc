@@ -2,7 +2,6 @@
 
 import Library.Core.Collections.Deque;
 import Library.Hardware.Usb;
-import Library.Hardware.PacketHeaders;
 
 /// A USB device in memory, for tests.
 public class VirtualUsbTransport implements IUsbTransport {

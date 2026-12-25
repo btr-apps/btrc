@@ -1,5 +1,6 @@
 //! TLSWireTable: the numbers of TLS 1.3 (RFC 8446) and what the protocol says about each.
 
+import Library.Crypto.Errors;
 import Library.Net.TLSWireCodec;
 
 /// What a record holds (RFC 8446, 5.1).
@@ -33,19 +34,14 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	}
 }
 
-/// How long the suite's hash is, and with it each secret.
-@inline @realtime @range(min = 1) i64 tlsCipherHashBytes(TLSCipherSuite suite) {
+/// The suite's hash. Each secret is as long as a digest of it.
+@inline @realtime HashAlgorithm tlsCipherHash(TLSCipherSuite suite) {
 	switch (suite) {
 		case TLSCipherSuite.Aes128GcmSha256, TLSCipherSuite.ChaCha20Poly1305Sha256:
-			return 32;
+			return HashAlgorithm.SHA256;
 		case TLSCipherSuite.Aes256GcmSha384:
-			return 48;
+			return HashAlgorithm.SHA384;
 	}
-}
-
-/// Whether the suite hashes with SHA-384 and not with SHA-256.
-@inline @realtime bool tlsCipherUsesSHA384(TLSCipherSuite suite) {
-	return tlsCipherHashBytes(suite) == 48;
 }
 
 /// Whether the suite encrypts with ChaCha20-Poly1305 and not with AES-GCM.
@@ -139,62 +135,64 @@ const u8 ANY_MESSAGE = 0xFF;
 
 /// The name of alert `code` in RFC 8446, or `unknown_alert`.
 @noThrow public string tlsAlertName(u8 code) {
-	switch (code) {
-		case 0:
+	TLSAlertDescription? alert = TLSAlertDescription.of(code);
+	if (alert == null) {
+		return "unknown_alert";
+	}
+	switch (alert) {
+		case TLSAlertDescription.CloseNotify:
 			return "close_notify";
-		case 10:
+		case TLSAlertDescription.UnexpectedMessage:
 			return "unexpected_message";
-		case 20:
+		case TLSAlertDescription.BadRecordMAC:
 			return "bad_record_mac";
-		case 22:
+		case TLSAlertDescription.RecordOverflow:
 			return "record_overflow";
-		case 40:
+		case TLSAlertDescription.HandshakeFailure:
 			return "handshake_failure";
-		case 42:
+		case TLSAlertDescription.BadCertificate:
 			return "bad_certificate";
-		case 43:
+		case TLSAlertDescription.UnsupportedCertificate:
 			return "unsupported_certificate";
-		case 44:
+		case TLSAlertDescription.CertificateRevoked:
 			return "certificate_revoked";
-		case 45:
+		case TLSAlertDescription.CertificateExpired:
 			return "certificate_expired";
-		case 46:
+		case TLSAlertDescription.CertificateUnknown:
 			return "certificate_unknown";
-		case 47:
+		case TLSAlertDescription.IllegalParameter:
 			return "illegal_parameter";
-		case 48:
+		case TLSAlertDescription.UnknownCA:
 			return "unknown_ca";
-		case 49:
+		case TLSAlertDescription.AccessDenied:
 			return "access_denied";
-		case 50:
+		case TLSAlertDescription.DecodeError:
 			return "decode_error";
-		case 51:
+		case TLSAlertDescription.DecryptError:
 			return "decrypt_error";
-		case 70:
+		case TLSAlertDescription.ProtocolVersion:
 			return "protocol_version";
-		case 71:
+		case TLSAlertDescription.InsufficientSecurity:
 			return "insufficient_security";
-		case 80:
+		case TLSAlertDescription.InternalError:
 			return "internal_error";
-		case 86:
+		case TLSAlertDescription.InappropriateFallback:
 			return "inappropriate_fallback";
-		case 90:
+		case TLSAlertDescription.UserCanceled:
 			return "user_canceled";
-		case 109:
+		case TLSAlertDescription.MissingExtension:
 			return "missing_extension";
-		case 110:
+		case TLSAlertDescription.UnsupportedExtension:
 			return "unsupported_extension";
-		case 112:
+		case TLSAlertDescription.UnrecognizedName:
 			return "unrecognized_name";
-		case 113:
+		case TLSAlertDescription.BadCertificateStatusResponse:
 			return "bad_certificate_status_response";
-		case 115:
+		case TLSAlertDescription.UnknownPSKIdentity:
 			return "unknown_psk_identity";
-		case 116:
+		case TLSAlertDescription.CertificateRequired:
 			return "certificate_required";
-		case 120:
+		case TLSAlertDescription.NoApplicationProtocol:
 			return "no_application_protocol";
-		default:
-			return "unknown_alert";
 	}
 }
