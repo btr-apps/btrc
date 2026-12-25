@@ -45,7 +45,8 @@ class Named:
 def facts(conv: Convention) -> dict[str, dict]:
     """What each word says that can stand in a declaration and isn't part of the type."""
     role, found = conv.syntax_set, {word: {} for word in conv.syntax_union("ignored", "bare_ignored", "objc_skip")}
-    found |= {word: {"stored": True} for word in role("storage")} | {word: {"named": True} for word in role("type_decl")}
+    found |= {word: {"stored": True} for word in role("storage")}
+    found |= {word: {"named": True} for word in role("type_decl")}
     for direction, roles in (("inp", ("sal_in", "sal_in_reads")), ("out", ("sal_out", "sal_out_writes"))):
         for word in conv.syntax_union(*roles):
             found[word] = {"sal_dir": direction, **({"sal_bytes": True} if word in role("sal_bytes") else {}),
@@ -83,7 +84,8 @@ class Grammar:
         self.pointers, self.objc_types = {"*"} | role("block_op"), set(conv.syntax_union("objc_id", "objc_sel",
                                                                                       "objc_instancetype"))
         self.objc_words = {
-            **{word: {} for word in role("objc_direction")}, **{word: {"nullable": True} for word in role("objc_nullable")},
+            **{word: {} for word in role("objc_direction")},
+            **{word: {"nullable": True} for word in role("objc_nullable")},
             **{word: {"nullable": False} for word in role("objc_nonnull")}}
         words = role("c_type_kw")
         self.kinds = {
@@ -91,7 +93,8 @@ class Grammar:
             **{word: "dropped" for word in role("ptr_drop_qual")},
             **{word: "const" for word in conv.syntax_union("const_tok", "const_kw")},
             **{word: "tag" for word in conv.syntax_union("struct_kw", "union_kw", "enum_kw")},
-            **{word: "group" for word in conv.syntax_union("typeof_kw", "atomic_kw")}, **{word: "enum" for word in role("cf_enum")}}
+            **{word: "group" for word in conv.syntax_union("typeof_kw", "atomic_kw")},
+            **{word: "enum" for word in role("cf_enum")}}
         self.notes = {
             **{word: ("own", own) for own, name in OWNERS.items() for word in role(name)},
             **{word: ("avail", "") for word in role("availability")},
@@ -140,7 +143,7 @@ class Grammar:
         return " ".join(self.toks[at] for span in spans for at in range(*span) if at not in self.dropped)
 
     def says(self, said: dict) -> bool:
-        """Takes a word that isn't part of the type, and puts what it says into `said`. Returns whether there was one."""
+        """Takes a word that isn't part of the type, and puts what it says into `said`. Returns if there was one."""
         start, tok = self.pos, self.toks[self.pos]
         if (fact := self.facts.get(tok)) is None:
             return False
@@ -319,7 +322,7 @@ class Grammar:
 
     def declarator(self, said: dict) -> tuple[str, list[tuple]]:
         """A name, or "" without one, and the shape of its type from the name outwards: `("*", is const, is nullable)`,
-        `("[", length, is nullable)` and `("(", parameters, is variadic)`."""
+        `("[", length)` and `("(", parameters, is variadic)`."""
         name, shape, stars, own = "", [], [], {}
         while True:
             tok = self.toks[self.pos]
@@ -355,12 +358,11 @@ class Grammar:
     def _dimension(self) -> tuple:
         """The length of an array: None if there is none, and 0 if only the C compiler knows it."""
         self.pos, end = self.pos + 1, self.close()
-        said = {}
-        while self.says(said) or self.toks[self.pos] in self.kinds:
+        while self.says({}) or self.toks[self.pos] in self.kinds:
             if self.toks[self.pos] in self.kinds:
                 self.pos += 1
         toks, self.pos = self.toks[self.pos:end - 1], end
-        return "[", max(self.value(toks) or 0, 0) if toks else None, said.get("nullable")
+        return "[", max(self.value(toks) or 0, 0) if toks else None
 
     def _parameters(self) -> tuple[list[RawParam], bool]:
         self.take("(")
@@ -395,8 +397,9 @@ class Grammar:
             return self._type_of_function(base, named, shape, dims)
         words, kind = base.words, said.get("kind")
         if kind:  # another type than its words say, and none that is known if no rule has it
-            rule = next((each for each in self.conv.rules_of("mode") if kind in each["names"].split(",")), {"of": "", "to": ""})
-            words = [*([] if rule["of"] in words else [kind]), *(rule["to"] if tok == rule["of"] else tok for tok in words)]
+            of, to = next(((each["of"], each["to"]) for each in self.conv.rules_of("mode")
+                           if kind in each["names"].split(",")), ("", ""))
+            words = [*([] if of in words else [kind]), *(to if tok == of else tok for tok in words)]
         name, count, const = " ".join(words), len(shape), self.const
         if len(words) > 1 and name not in self.conv.type_maps:
             name = self.spelled.get(tuple(sorted(words)), name)

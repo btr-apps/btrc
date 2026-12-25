@@ -87,9 +87,9 @@ def _read_property(reader, owner: str) -> None:
     reader.take(";")
 
 
-def _method(reader, owner: str, selector: str, result: RawTypeRef, params: list[RawParam], said: dict, **more) -> RawFunc:
-    return RawFunc(selector, result, params, kind="objc_msg", owner=owner, header=reader.header, header_path=reader.real,
-                   availability=said.get("avail", ""), **more)
+def _method(reader, owner: str, selector: str, result: RawTypeRef, params: list, said: dict, **more) -> RawFunc:
+    return RawFunc(selector, result, params, kind="objc_msg", owner=owner, header=reader.header,
+                   header_path=reader.real, availability=said.get("avail", ""), **more)
 
 
 def _type(reader, said: dict, owner: str = "") -> tuple[Base, Named]:
@@ -124,7 +124,7 @@ def _read_method(reader, owner: str, is_static: bool) -> None:
             selector += tok.rstrip(":") + ":"
             reader.pos += tok != ":"
             kind = _type(reader, {})
-            has_name = toks[reader.pos].isidentifier() and toks[reader.pos + 1] != ":"
+            has_name = toks[reader.pos].isidentifier()
             params.append(RawParam(toks[reader.pos] if has_name else f"arg{len(params)}", reader.type_of(*kind)))
             reader.pos += has_name
         elif tok in reader.conv.syntax_set("varargs"):

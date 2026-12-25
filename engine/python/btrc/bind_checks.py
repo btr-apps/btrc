@@ -58,8 +58,9 @@ def _declared(conv: Convention, unit: RawUnit, mod: ClassifiedModule, blocks: di
         fn = unit.functions.get(bound.sym_key) or unit.functions.get(bound.name)
         if bound.kind != "c_fn" or not unit.not_in_c(fn.header_path):
             continue
-        result, *types = [conv.syntax["any_pointer"][0] if each.array_len is not None else  # an array is given by address
-                          _in_c(conv, unit, each, blocks, part) for each in (fn.result, *(p.type for p in fn.params))]
+        result, *types = [  # an array is given by address
+            conv.syntax["any_pointer"][0] if each.array_len is not None else _in_c(conv, unit, each, blocks, part)
+            for each in (fn.result, *(p.type for p in fn.params))]
         bound.c_result = result
         for param in bound.params:
             param.c_type = types[param.orig_idx]

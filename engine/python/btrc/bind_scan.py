@@ -1,8 +1,5 @@
-"""Foreign-header locator and token utilities.
-
-Handles comment/continuation stripping, balanced bracket skipping and top-level delimiter splitting. All SDK
-search-path rules come declaratively from `Convention`.
-"""
+"""Where the headers of a system are, and what the readers need to go through a list of tokens: the end of a bracket,
+and the parts between commas."""
 
 import os
 import re

@@ -193,8 +193,8 @@ class CReader(Grammar):
             found, failed = bind_eval.enum_values(items, limits, self.enum_vals, self.eval_typed)
         for each, value in found:
             if each in self.enum_vals:
-                self.know(self.consts, each, RawConst(each, str(value), spelled or "<int_lit>", self.header, False, True,
-                                                      header_path=self.real))
+                self.know(self.consts, each, RawConst(
+                    each, str(value), spelled or "<int_lit>", self.header, False, True, header_path=self.real))
         return RawType(name, "choice_set", variants=found, underlying=spelled, eval_failed=failed, header=self.header)
 
     def eval_typed(self, toks: list[str]) -> tuple[int, int] | None:
