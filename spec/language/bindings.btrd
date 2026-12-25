@@ -901,3 +901,28 @@ surface thread;
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
 	harrAtPin = "\t\treturn self.pins[index];\n")
 surface cb;
+
+// What a map in a convention needs, and what the whole text of its fields can be. The kinds of rules without such a
+// list are in `ruleKinds`, and there are no others.
+@surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", unsigned = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", element = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
+surface typeMapFields;
+@surface("pattern ownership", ownership = "rc|unique|borrowed", name = "[A-Za-z_]\\w*", rawType = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?",
+	retain = "([A-Za-z_]\\w*)?", release = "([A-Za-z_]\\w*)?", memory = "(readOnly|readWrite)?",
+	cType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?", abiType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?")
+surface handleFields;
+@surface("symbols", symbols = " *[A-Za-z_]\\w* *(, *[A-Za-z_]\\w* *)*,? *")
+surface runtime_preludeFields;
+@surface("macros alias tag", macros = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", alias = "([A-Za-z_]\\w*)?\\{name\\}\\w*",
+	tag = "([A-Za-z_]\\w*)?\\{name\\}\\w*")
+surface handle_macroFields;
+@surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
+surface spellingFields;
+@surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
+surface link_flagsFields;
+@surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",
+	ok = "-?(0|[1-9][0-9]*)", fail = "-?(0|[1-9][0-9]*)")
+surface statusFields;
+@surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
+surface enum_scalarFields;
+@surface("buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
+surface ruleKinds;
