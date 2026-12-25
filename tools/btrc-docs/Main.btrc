@@ -2,7 +2,7 @@
 
 import BtrcDocs.{DocFile, DocSample, Pages, SampleRunner};
 import EngineClient.{EngineClient, ProgramRun};
-import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
+import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.System.Directory;
 
@@ -95,11 +95,11 @@ void addNamed(Map<string, string> uses, Vector<string> named) {
 }
 
 i32 main(Vector<string> args) {
-	Commands commands = Commands();
+	CommandLine line = CommandLine("btrc-build");
 	bool failed = false;
 	CommandParameter paths = CommandParameter("paths", ParameterKind.List, description = "Source files, or folders of them", positional = true);
 	CommandParameter dep = CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = JSONValue.Array([]));
-	commands.register(Command("docs", description = "Writes a page of Markdown for each source file, and an index", parameters = [paths, CommandParameter("out", description = "The folder for the pages", fallback = JSONValue.Text("docs"))]), (given) => {
+	line.register(Command("docs", description = "Writes a page of Markdown for each source file, and an index", parameters = [paths, CommandParameter("out", description = "The folder for the pages", fallback = JSONValue.Text("docs"))]), (given) => {
 		EngineClient engine = EngineClient();
 		try {
 			string language = engine.ask("language")["name"].text;
@@ -109,7 +109,7 @@ i32 main(Vector<string> args) {
 		}
 		return JSONValue.Null;
 	});
-	commands.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
+	line.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
 		EngineClient engine = EngineClient();
 		try {
 			Map<string, string> uses = {};
@@ -121,12 +121,12 @@ i32 main(Vector<string> args) {
 		}
 		return JSONValue.Null;
 	});
-	commands.register(Command("test", description = "Runs a package's program with the arguments, and then the samples in its doc comments", parameters = [
+	line.register(Command("test", description = "Runs a package's program with the arguments, and then the samples in its doc comments", parameters = [
 		CommandParameter("package", positional = true), CommandParameter("arguments", ParameterKind.List, fallback = JSONValue.Array([]), positional = true), dep, CommandParameter("profile", fallback = JSONValue.Text("debug")),
 	]), (given) => {
 		failed = !testPackage(given);
 		return JSONValue.Null;
 	});
-	i32 code = CommandLine("btrc-build", commands).run(args.slice(1, args.length));
+	i32 code = line.run(args.slice(1, args.length));
 	return code == 0 && failed ? 1 : code;
 }

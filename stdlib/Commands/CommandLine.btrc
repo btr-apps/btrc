@@ -26,19 +26,24 @@ public class CommandCall {
 	public bool wantsVersion = false;
 }
 
+/// A command that only a command line has, and the function that does it.
+struct LineCommand {
+	const Command command;
+	const Function<JSONValue(CommandArguments)> handler;
+}
+
 /// The command line of a program: `notes --folder work layer add Sky --hidden` runs the command `layer.add`.
 ///
 /// ```btrc
-/// import Library.Commands.{Command, CommandLine, Commands};
+/// import Library.Commands.{Command, CommandLine};
 /// import Library.Core.Data.JSON;
 ///
 /// void main() {
-/// 	Commands commands = Commands();
-/// 	commands.register(Command("layer.add", description = "Adds a layer", parameters = [
+/// 	CommandLine line = CommandLine("notes");
+/// 	line.register(Command("layer.add", description = "Adds a layer", parameters = [
 /// 		CommandParameter("name", positional = true),
 /// 		CommandParameter("opacity", ParameterKind.Number, fallback = JSONValue.Number(1.0), letter = "o")
 /// 	]), (args) => JSONValue.Text(f"{args.text("name")} at {args.number("opacity")}"));
-/// 	CommandLine line = CommandLine("notes", commands);
 /// 	line.run(["layer", "add", "Sky", "-o", "0.5"]); // => Sky at 0.5
 /// }
 /// ```
@@ -46,6 +51,9 @@ public class CommandCall {
 /// A parameter is an option with its name, `--min-size 3` or `--min-size=3` for `minSize`, or with its letter. One that is
 /// `positional` is given by its place. A flag needs no value: `--hidden`, or `--hidden=no`. A list takes a value each time it's
 /// given. What is behind `--` is no option, even if it looks like one.
+///
+/// A command that is registered here may wait: it can read files, start programs and use the network. An app with a window gives
+/// its `Commands`, so that its command line has the same ones, and none of those may wait.
 public class CommandLine {
 	public const string name;
 	public const string summary;
@@ -58,9 +66,10 @@ public class CommandLine {
 	/// Holds the parameters of the program's own options.
 	private const Command program;
 	private const string standardName;
+	private Map<string, LineCommand> own = {};
 
 	/// Without a command's name, the words are arguments of the command `standard`, if there is one.
-	public CommandLine(string name, Commands commands, string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
+	public CommandLine(string name, Commands commands = Commands(), string summary = "", string version = "", Vector<CommandParameter>? options = null, string standard = "") {
 		self.name = name;
 		self.commands = commands;
 		self.summary = summary;
@@ -69,7 +78,32 @@ public class CommandLine {
 		self.standardName = standard;
 	}
 
-	private Command? standard { get => self.commands.find(self.standardName); }
+	/// Adds a command that only this command line has, in place of one with the same name. `handler` may wait, since no window
+	/// stands still meanwhile. That of `Commands.register` may not.
+	public void register(Command command, Function<JSONValue(CommandArguments)> handler) {
+		self.own[command.name] = LineCommand(command, handler);
+	}
+
+	/// The command with this name, or null.
+	private Command? find(string name) {
+		return self.own[name]?.command || self.commands.find(name);
+	}
+
+	/// Every command, those that only this command line has first.
+	private Vector<Command> all() {
+		Vector<Command> found = [];
+		for each in self.own.values() {
+			found.push(each.command);
+		}
+		for each in self.commands.all() {
+			if (!self.own.has(each.name)) {
+				found.push(each);
+			}
+		}
+		return found;
+	}
+
+	private Command? standard { get => self.find(self.standardName); }
 
 	/// Runs what the words ask for, and returns the exit code: 0 when it's done, 1 when the command failed, and 2 when the words
 	/// were wrong, or the command refused one with an `InvalidArgumentError`. The program's name isn't one of the words. A text that the
@@ -104,13 +138,7 @@ public class CommandLine {
 			return 2;
 		}
 		try {
-			CommandRun run = self.commands.start(call.command.name || "", call.arguments, call.confirmed);
-			self.commands.waitForRuns();
-			if (run.error != "") {
-				Console.printError(f"{self.name}: {run.error}");
-				return 1;
-			}
-			JSONValue result = run.answer;
+			JSONValue result = self.answerOf(call);
 			if (!JSON.isNull(result)) {
 				Console.print(JSON.asString(result) || JSON.stringify(result, sortKeys = true));
 			}
@@ -122,6 +150,24 @@ public class CommandLine {
 			Console.printError(f"{self.name}: {error.message()}");
 			return 1;
 		}
+	}
+
+	/// Does the command of `call`, and returns its answer when it's done.
+	private JSONValue answerOf(CommandCall call) {
+		Command? command = call.command;
+		if (command == null) {
+			return JSONValue.Null;
+		}
+		LineCommand? own = self.own[command.name];
+		if (own != null) {
+			return own.handler(CommandArguments.check(command, call.arguments));
+		}
+		CommandRun run = self.commands.start(command.name, call.arguments, call.confirmed);
+		self.commands.waitForRuns();
+		if (run.error != "") {
+			throw StateError(run.error);
+		}
+		return run.answer;
 	}
 
 	/// Reads the words without running anything. Throws a `CommandLineError` that names the word that is wrong.
@@ -174,7 +220,7 @@ public class CommandLine {
 		i64 after = 0;
 		for (i64 i = start; i < words.length && !words[i].isEmpty && !words[i].startsWith("-"); i += 1) {
 			name = i == start ? words[i] : f"{name}.{words[i]}";
-			Command? found = self.commands.find(name);
+			Command? found = self.find(name);
 			if (found != null) {
 				call.command = found;
 				after = i + 1;
@@ -399,7 +445,7 @@ public class CommandLine {
 		}
 		made.append(f"Usage: {title}");
 		made.append(" [options]");
-		if (command == null && !self.commands.all().isEmpty && self.standard == null) {
+		if (command == null && !self.all().isEmpty && self.standard == null) {
 			made.append(" <command>");
 		}
 		if (shown != null) {
@@ -413,7 +459,7 @@ public class CommandLine {
 		made.appendLine();
 		if (command == null && self.standard == null) {
 			Vector<(string, string)> rows = [];
-			for each in self.commands.all() {
+			for each in self.all() {
 				rows.push((CommandLine.words(each), each.description.isEmpty ? each.label : each.description));
 			}
 			CommandLine.table(made, "Commands", rows);

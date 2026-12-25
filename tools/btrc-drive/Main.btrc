@@ -2,7 +2,7 @@
 
 import BtrcDrive.Client;
 import BtrcDrive.CujRunner;
-import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
+import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
@@ -41,8 +41,9 @@ CommandParameter word(string name, string description = "", bool required = true
 	return CommandParameter(name, required = required, description = description, positional = true);
 }
 
-/// Everything that `btrc-drive` can do. `options` are those of the command line.
-void registerAll(Commands commands, CommandArguments options) {
+/// Everything that `btrc-drive` can do.
+void registerAll(CommandLine line) {
+	CommandArguments options = line.options;
 	CommandParameter handle = CommandParameter("handle", ParameterKind.Integer, false, "The node's handle");
 	CommandParameter tag = CommandParameter("tag", ParameterKind.Text, false, "The node's tag");
 	// Each of these is a step of a journey, and has its arguments: a journey and the command line judge an answer alike.
@@ -76,7 +77,7 @@ void registerAll(Commands commands, CommandArguments options) {
 	];
 	for step in steps {
 		string op = step.name;
-		commands.register(step, (args) => {
+		line.register(step, (args) => {
 			Map<string, JSONValue> asked = args.values;
 			bool place = args.has("x") && args.has("y");
 			bool named = args.has("handle") != args.has("tag");
@@ -90,28 +91,28 @@ void registerAll(Commands commands, CommandArguments options) {
 			});
 		});
 	}
-	commands.register(Command("events", description = "Does several inputs in their order", parameters = [word("spec", "JSON, or the path of a file with it")]), (args) => {
+	line.register(Command("events", description = "Does several inputs in their order", parameters = [word("spec", "JSON, or the path of a file with it")]), (args) => {
 		Vector<JSONValue> events = CujRunner.parseEventsSpec(args.text("spec"));
 		return withApp(options, (client) => {
 			var (answer, passed) = CujRunner.executeStep(client, {"op": JSONValue.Text("events"), "events": JSONValue.Array(events)});
 			return shown(answer, passed);
 		});
 	});
-	commands.register(Command("cuj", description = "Plays a journey on the app", parameters = [word("script", "The path of its JSON file")]), (args) => {
+	line.register(Command("cuj", description = "Plays a journey on the app", parameters = [word("script", "The path of its JSON file")]), (args) => {
 		CujScript script = CujRunner.readCujScript(args.text("script"));
 		return withApp(options, (client) => {
 			var (answers, passed) = CujRunner.runCujScript(client, script);
 			return shown(answers, passed);
 		});
 	});
-	commands.register(Command("run", description = "Starts an app without its window, plays a journey on it if there is one, and ends it", parameters = [
+	line.register(Command("run", description = "Starts an app without its window, plays a journey on it if there is one, and ends it", parameters = [
 		CommandParameter("cuj", required = false, description = "The path of a journey"), word("app", "The path of the app"),
 		CommandParameter("appArgs", ParameterKind.List, false, "The app's own arguments: put them after `--`", positional = true)
 	]), (args) => {
 		CujScript? script = args.has("cuj") ? CujRunner.readCujScript(args.text("cuj")) : null;
 		return runManagedApp(args.text("app"), args.has("appArgs") ? args.texts("appArgs") : Vector<string>(), script, options.has("sock") ? options.text("sock") : null, timeoutOf(options));
 	});
-	commands.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
+	line.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
 		StdioStream stream = Stdio.stream();
 		try {
 			RPCReader.serve(stream, (message) => client.answer(message));
@@ -120,7 +121,7 @@ void registerAll(Commands commands, CommandArguments options) {
 		}
 		return JSONValue.Null;
 	}));
-	commands.register(Command("diff", description = "Compares two pictures", parameters = [
+	line.register(Command("diff", description = "Compares two pictures", parameters = [
 		CommandParameter("roi", required = false, description = "Only this part: x,y,w,h"),
 		CommandParameter("minChanged", ParameterKind.Integer, false, "Fails when fewer pixels differ"),
 		CommandParameter("maxChanged", ParameterKind.Integer, false, "Fails when more pixels differ"),
@@ -128,14 +129,14 @@ void registerAll(Commands commands, CommandArguments options) {
 		CommandParameter("out", required = false, description = "Where to write a picture of the differences"),
 		word("before", "A PNG file"), word("after", "A PNG file")
 	]), (args) => diff(args));
-	commands.register(Command("crop2x", description = "Cuts out a part of a picture and doubles its size", parameters = [
+	line.register(Command("crop2x", description = "Cuts out a part of a picture and doubles its size", parameters = [
 		word("input", "A PNG file"), CommandParameter("x", ParameterKind.Integer, positional = true), CommandParameter("y", ParameterKind.Integer, positional = true),
 		CommandParameter("w", ParameterKind.Integer, positional = true), CommandParameter("h", ParameterKind.Integer, positional = true), word("out", "Where to write the part")
 	]), (args) => {
 		var (width, height) = CujRunner.crop2xPngFile(args.text("input"), args.integer("x"), args.integer("y"), args.integer("w"), args.integer("h"), args.text("out"));
 		return JSONValue.Object({"width": JSONValue.Int(width), "height": JSONValue.Int(height), "path": JSONValue.Text(args.text("out"))});
 	});
-	commands.register(Command("filmstrip", description = "Puts pictures side by side with their labels", parameters = [
+	line.register(Command("filmstrip", description = "Puts pictures side by side with their labels", parameters = [
 		whole("cols", "How many in a row", FILMSTRIP_DEFAULT_COLS), whole("thumbW", "The width of each", FILMSTRIP_DEFAULT_THUMB_W), whole("thumbH", "The height of each", FILMSTRIP_DEFAULT_THUMB_H),
 		word("out", "Where to write the strip"), CommandParameter("frames", ParameterKind.List, description = "PNG files, each as `path` or `label=path`", positional = true)
 	]), (args) => filmstrip(args));
@@ -356,11 +357,10 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CujScript? script
 }
 
 i32 main(Vector<string> args) {
-	Commands commands = Commands();
-	CommandLine line = CommandLine("btrc-drive", commands, "Looks at an app and acts on it, plays journeys, and compares pictures.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", "0.1.0", [
+	CommandLine line = CommandLine("btrc-drive", summary = "Looks at an app and acts on it, plays journeys, and compares pictures.\n\nExit codes: 0 when it is done, 1 when the app or a check said no, 2 when the command was wrong.", version = "0.1.0", options = [
 		CommandParameter("sock", required = false, description = "The path of the app's socket (or set BTRC_DRIVER_SOCK)", letter = "s"),
 		CommandParameter("timeout", ParameterKind.Integer, description = f"How many ms an answer may take, 1 to {CLIENT_MAX_TIMEOUT_MS}", fallback = JSONValue.Int(i64(CLIENT_DEFAULT_TIMEOUT_MS)), letter = "t")
 	]);
-	registerAll(commands, line.options);
+	registerAll(line);
 	return line.run(args.length > 1 ? args.slice(1, args.length) : ["--help"]);
 }
