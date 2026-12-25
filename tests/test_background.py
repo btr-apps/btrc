@@ -102,7 +102,7 @@ void main() {{
 	canceled.cancel();
 	kept.run(() => {{ Console.print("runs"); return 1; }});
 	kept.run(() => {{ Console.print("runs"); return 2; }});
-	Run.start<i64>(() => {{ Console.print("runs"); return 3; }}, (_) => {{}});
+	Run.start<i64>(() => {{ Console.print("runs"); return 3; }}, (_made) => {{}});
 	Run last = kept.run(() => 4);
 	{}
 	Console.print(kept.peek());
