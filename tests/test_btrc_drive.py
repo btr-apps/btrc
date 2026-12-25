@@ -189,8 +189,10 @@ Color? inked(UISession session, string tag) {
 	return Expect.notNull(session.inspectNode(session.tree.findByTag(tag))).foreground;
 }
 
-i64 linesWith(UISession session, string text) {
+i64 goalLinesWith(UISession session, string text) {
 	session.sync();
+	UIInspectNode list = Expect.notNull(session.inspectNode(session.tree.findByTag("goals.lines")));
+	Expect.isTrue(list.frame.height >= session.tree.viewportContentHeightOf(list.handle));
 	i64 found = 0;
 	for each in session.inspectTree() {
 		found += each.kind == ControlKind.Label && each.text.contains(text) && session.tree.isVisible(each.handle) ? 1 : 0;
@@ -284,14 +286,15 @@ void main() {
 				Image dec = PNGCodec.decode(File.readBytes(stripPath));
 				Expect.equal(dec.width, film.sheet.width);
 
-				// The panels for developers (no hardcoded "60 fps"), with a GoalReport as it is.
+				// Give the panels room for the milestone and all three goals after the monkey's last resize.
+				Expect.isTrue(ses.dispatchEvent(UISyntheticEvent.Resize(640.0, 600.0)));
 				State<TelemetryStats?> stats = State<TelemetryStats?>(null);
 				State<ProcessSnapshot?> memory = State<ProcessSnapshot?>(null);
 				State<GoalReport?> report = State<GoalReport?>(null);
 				State<Vector<MilestoneSpec>> milestones = State<Vector<MilestoneSpec>>(goals.milestones);
 				State<bool> isOpen = State(true);
 				View drawer = goalsView(report.value, milestones.value).visible(isOpen.value).grow();
-				View layers = UI.layers([UI.column([]), UI.column([telemetryView(stats.value, memory.value), drawer]).size(360, 390).align(LayoutAlign.End)]).grow();
+				View layers = UI.layers([UI.column([]), UI.column([telemetryView(stats.value, memory.value), drawer]).size(360, 480).align(LayoutAlign.End)]).grow();
 				layers.mount(ses.host, stage);
 				ses.sync();
 				Expect.equal(said(ses, "telemetry.mean"), "Mean --");
@@ -310,13 +313,13 @@ void main() {
 
 				GoalReport gr = Expect.notNull(rep.goalReport);
 				report.value = gr;
-				Expect.equal(linesWith(ses, "[passed]"), 3);
+				Expect.equal(goalLinesWith(ses, "[passed]"), 3);
 				i64 nodesBeforeRefresh = tree.nodeCount;
 				report.value = gr;
-				Expect.equal(linesWith(ses, "[passed]"), 3);
+				Expect.equal(goalLinesWith(ses, "[passed]"), 3);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
 				milestones.value = [MilestoneSpec("m1", "Renamed Core", 1)];
-				Expect.equal(linesWith(ses, "Renamed Core"), 1);
+				Expect.equal(goalLinesWith(ses, "Renamed Core"), 1);
 				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
 				Expect.isTrue(inked(ses, "goals.summary") == themeColor(ThemeMode.HighContrast, Ink.TextSecondary));
 				isOpen.value = false;
