@@ -13,19 +13,14 @@
 //! never go through a float. Such a varying isn't interpolated, so `flatVaryingMask` has to name it. The first vertex
 //! of a triangle or a line gives the flat varyings, as in Vulkan and Direct3D 12.
 
-import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Parallel;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.Device;
-import Library.GPU.FormatMath;
-import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRasterOps;
-import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareRasterShapes;
 import Library.GPU.SoftwareRasterVertices;
 import Library.GPU.SoftwareRasterWorker;
@@ -65,8 +60,8 @@ const i64 SW_SHARED_PIXELS = 1 << 17;
 /// What a vertex shader gets: the attributes of its vertex, the numbers of the vertex and the instance, and what's bound.
 public class SoftwareVertexInput {
 	SoftwareResourceTable resources;
-	MemoryRange<f32x4> attributes;
-	MemoryRange<u32x4> attributeBits;
+	MemoryRange<f32x4> attributes = MemoryRange.allocate<f32x4>(SW_MAX_VERTEX_ATTRIBS);
+	MemoryRange<u32x4> attributeBits = MemoryRange.allocate<u32x4>(SW_MAX_VERTEX_ATTRIBS);
 	/// The attributes that hold whole numbers, as bits.
 	u32 wholeAttributes = 0;
 	/// The vertex as the draw counts it, after the base vertex is added, and the instance after the first one is.
@@ -74,14 +69,11 @@ public class SoftwareVertexInput {
 	public i32 instanceId = 0;
 	/// Runs a `@gpu(vertex)` function, which leaves the position in `position`.
 	private CpuRun cpu;
-	private MemoryRange<f32x4> position;
+	private MemoryRange<f32x4> position = MemoryRange.allocate<f32x4>(1);
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
 		self.resources = resources;
 		self.cpu = CpuRun(resources);
-		self.position = MemoryRange.allocate<f32x4>(1);
-		self.attributes = MemoryRange.allocate<f32x4>(SW_MAX_VERTEX_ATTRIBS);
-		self.attributeBits = MemoryRange.allocate<u32x4>(SW_MAX_VERTEX_ATTRIBS);
 	}
 
 	/// Gives a `@gpu(vertex)` function what is bound in its slots.
@@ -92,7 +84,7 @@ public class SoftwareVertexInput {
 	/// Runs a `@gpu(vertex)` function for this vertex.
 	@send void run(CpuShader shader, SoftwareVertexOutput out) {
 		self.cpu.vertices(shader, CpuVertices(self.position, out.floats, out.bits), i64(self.vertexId), i64(self.vertexId) + 1, u32(self.instanceId));
-		out.pos = self.position[0];
+		out.position = self.position[0];
 		out.floatMask = shader.floats;
 		out.bitMask = shader.integers;
 	}
@@ -192,24 +184,14 @@ public class SoftwareVertexInput {
 
 /// What a vertex shader gives: the position, before the division by w, and up to 16 varyings.
 public class SoftwareVertexOutput {
-	f32x4 pos = f32x4(0.0, 0.0, 0.0, 1.0);
-	MemoryRange<f32x4> floats;
-	MemoryRange<u32x4> bits;
+	public f32x4 position = f32x4(0.0, 0.0, 0.0, 1.0);
+	MemoryRange<f32x4> floats = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
+	MemoryRange<u32x4> bits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 	/// The varyings that were set, as bits: as floats, and as whole numbers.
 	u32 floatMask = 0;
 	u32 bitMask = 0;
 
-	SoftwareVertexOutput() {
-		self.floats = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
-		self.bits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
-	}
-
-	@get @inline @realtime @send public f32x4 position() {
-		return self.pos;
-	}
-	@set @inline @realtime @send public void position(f32x4 p) {
-		self.pos = p;
-	}
+	SoftwareVertexOutput() {}
 
 	@inline @send public void setVarying(i32 location, f32x4 val) {
 		requireVarying(location);
@@ -234,7 +216,7 @@ public class SoftwareVertexOutput {
 	}
 
 	@inline @realtime void reset() {
-		self.pos = f32x4(0.0, 0.0, 0.0, 1.0);
+		self.position = f32x4(0.0, 0.0, 0.0, 1.0);
 		self.floatMask = 0;
 		self.bitMask = 0;
 	}
@@ -548,11 +530,11 @@ class SoftwareRasterizer {
 	SoftwareRasterWorkers workers;
 	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
 	@send Function<void(i64)> drawBands;
-	MemoryRange<Handle<GpuBuffer>> vbIds;
-	MemoryRange<i64> vbOffsets;
-	Vector<SoftwareTextureData?> colorTexs;
-	MemoryRange<i32> colorMips;
-	MemoryRange<i32> colorLayers;
+	/// The bytes of each vertex buffer, from its offset on.
+	Vector<MemoryRange<u8>?> vertexBuffers = [];
+	Vector<SoftwareTextureData?> colorTexs = [];
+	MemoryRange<i32> colorMips = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
+	MemoryRange<i32> colorLayers = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
 	i32 activeColorCount = 0;
 	SoftwareTextureData? depthTex = null;
 	i32 depthMip = 0;
@@ -576,10 +558,6 @@ class SoftwareRasterizer {
 	DepthBias? depthBias = null;
 
 	SoftwareRasterizer(SoftwareResourceTable resources) {
-		Vector<SoftwareTextureData?> ct = Vector<SoftwareTextureData?>(i64(MAX_COLOR_ATTACHMENTS));
-		for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
-			ct.push(null);
-		}
 		SoftwareDraw draw = SoftwareDraw();
 		SoftwareRasterWorkers workers = SoftwareRasterWorkers(draw, resources);
 		self.resources = resources;
@@ -589,22 +567,16 @@ class SoftwareRasterizer {
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
-		self.vbIds = MemoryRange.allocate<Handle<GpuBuffer>>(SW_MAX_VB_SLOTS);
-		self.vbOffsets = MemoryRange.allocate<i64>(SW_MAX_VB_SLOTS);
-		self.colorTexs = ct;
-		self.colorMips = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
-		self.colorLayers = MemoryRange.allocate<i32>(i64(MAX_COLOR_ATTACHMENTS));
-		self.clearVertexBuffers();
+		self.vertexBuffers.resize(SW_MAX_VB_SLOTS, null);
+		self.colorTexs.resize(i64(MAX_COLOR_ATTACHMENTS), null);
 	}
 
-	@noThrow void clearTargets() {
-		try {
-			for (i32 i = 0; i < MAX_COLOR_ATTACHMENTS; i += 1) {
-				self.colorTexs[i64(i)] = null;
-				self.colorMips[i64(i)] = 0;
-				self.colorLayers[i64(i)] = 0;
-			}
-		} catch (IError ignored) {}
+	void clearTargets() {
+		for (i64 at = 0; at < self.colorTexs.length; at += 1) {
+			self.colorTexs[at] = null;
+		}
+		self.colorMips.fill(0);
+		self.colorLayers.fill(0);
 		self.activeColorCount = 0;
 		self.depthTex = null;
 		self.depthMip = 0;
@@ -626,18 +598,9 @@ class SoftwareRasterizer {
 		self.depthLayer = layer;
 	}
 
-	@inline @realtime void clearVertexBuffers() {
-		self.vbIds.fill(Handle<GpuBuffer>());
-		self.vbOffsets.fill(0);
-	}
-
-	@inline @realtime void setVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset) {
-		i64 idx = i64(slot);
-		MemoryRange<Handle<GpuBuffer>> ids = self.vbIds;
-		MemoryRange<i64> offs = self.vbOffsets;
-		if (idx >= 0 && idx < ids.length && idx < offs.length) {
-			ids[idx] = bufferId;
-			offs[idx] = offset;
+	void clearVertexBuffers() {
+		for (i64 slot = 0; slot < self.vertexBuffers.length; slot += 1) {
+			self.vertexBuffers[slot] = null;
 		}
 	}
 
@@ -708,7 +671,7 @@ class SoftwareRasterizer {
 		shapes.setView(f64(self.vpX), f64(self.vpY), f64(self.vpW), f64(self.vpH), f64(self.vpMinD), f64(self.vpMaxD), i64(self.scX), i64(self.scY), i64(self.scW), i64(self.scH), self.passW, self.passH);
 		shapes.setBias(pipe.depthStencil.format, self.depthBias || pipe.depthStencil.depthBias || DepthBias());
 		self.vertexIn.begin(pipe.vertexAttributes);
-		self.fetch.prepare(pipe.vertexAttributes, pipe.vertexLayouts, self.resources.buffers, self.vbIds, self.vbOffsets);
+		self.fetch.prepare(pipe.vertexAttributes, pipe.vertexLayouts, self.vertexBuffers);
 		self.enterVertexStage(pipe);
 		Vector<ShaderBindingInfo>? bound = pipe.vertexBound;
 		if (bound != null) {
@@ -812,13 +775,7 @@ class SoftwareRasterizer {
 		self.draw.shapes.addTriangle(self.draw.vertices.positions, first, second, third);
 	}
 
-	void executeDraw(SoftwareRenderPipelineData pipe, SoftwareBufferData? idxBuf, i64 idxOffset, bool index32, i32 count, i32 instanceCount, i32 firstElem, i32 baseVertex, i32 firstInstance) {
-		if (idxBuf != null) {
-			i64 elemBytes = index32 ? 4 : 2;
-			if ((idxOffset & (elemBytes - 1)) != 0) {
-				throw InvalidArgumentError("indexBufferOffset must be aligned to index element size");
-			}
-		}
+	void executeDraw(SoftwareRenderPipelineData pipe, MemoryRange<u8>? indexes, bool index32, i32 count, i32 instanceCount, i32 firstElem, i32 baseVertex, i32 firstInstance) {
 		if (pipe.vertexFn == null) {
 			throw missingSoftwareShader(pipe.vertexName);
 		}
@@ -837,8 +794,8 @@ class SoftwareRasterizer {
 			i64 last = 0;
 			i32 run = 0;
 			for (i32 i = 0; i < count; i += 1) {
-				var (restart, number) = resolveSoftwareVertexIndex(idxBuf, idxOffset, index32, i, firstElem, baseVertex, strip);
-				if (restart) {
+				i64? number = drawnVertex(indexes, index32, i64(firstElem) + i64(i), baseVertex, strip);
+				if (number == null) {
 					run = 0;
 					continue;
 				}
