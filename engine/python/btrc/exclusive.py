@@ -53,6 +53,8 @@ def stores(types, name: str) -> bool:
 def joins(types, node: Core, given: list[str]) -> bool:
     """Whether what a node is given can lead to each other after it."""
     function = releases.called(node)
+    if node.feature.callable == "statements":
+        return any(stores(types, each.type) for each in node.closure["captures"])
     return not function or bool(function.get("mutating")) or any(stores(types, each) for each in given)
 
 

@@ -36,6 +36,11 @@ def read_only(types, name: str) -> str:
         f"{head}<{','.join(read_only(types, each) for each in arguments)}>")
 
 
+def writable(types, name: str) -> bool:
+    """Whether code can write to memory with a value of a type: it isn't read-only, though it could be."""
+    return read_only(types, name) != name
+
+
 def stored(types, name: str) -> str:
     """The type that a target has for a type: the type itself for a read-only one, also in a value like an optional."""
     forbids, base = qualifiers(name)

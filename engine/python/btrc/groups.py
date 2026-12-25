@@ -3,77 +3,16 @@
 from collections.abc import Callable, Iterable, Iterator
 
 from . import exclusive, layout, sharing
-from .closes import OPEN, UNCLOSED, ClosesFlow
 from .flow_analysis import every, in_order, marked, variable
 from .inference import Core
-from .loader import Language, split
-from .releases import called, changed, quiet, source, throws
+from .loader import split
+from .read_only import writable
+from .releases import called, changed, itself, quiet, source, throws
 from .symbol_table import CheckError, Local, Word
+from .tasks import Tasks, present
 
 OUTSIDE = Local("", "", True)  # stands for all that a static field, or the caller, can lead to
 HIDDEN = Local("", "", True)  # the same for what a cast finds in an object that any thread can use
-
-
-def present(language: Language, type: str | None) -> str:
-    """The type of an optional's value where there is one, or the type itself."""
-    head, arguments = split(type or "")
-    return arguments[0] if head in language.flattens else type or ""
-
-
-class Tasks(ClosesFlow):
-    """Where a variable can have a task that nothing has joined yet. A method of a task that has an effect joins it. A
-    task that nothing joins goes on when its variable ends or gets another value, and is `left` from there on."""
-
-    def __init__(self, checker):
-        super().__init__(checker, [], lambda checker, type: (self.has(type), type not in self.names), "")
-        self.names = checker.language.tasks
-        self.open: dict[Core, set[Local]] = {}  # the variables with such a task after each node
-        self.left: dict[Local, Local] = {}  # by variable, what stands for the tasks that it had and that go on
-        self.words: dict[Local, Word] = {}  # where a variable lets go of its task, the first of these places
-
-    def has(self, type: str | None) -> bool:
-        """Whether a value of a type is a task, or can be one."""
-        return split(present(self.checker.language, type))[0] in self.names
-
-    def refuse(self, word: Word, text: str) -> None:
-        pass
-
-    def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
-        for each in locs:
-            if env.get(each) in UNCLOSED and each not in self.left.values():
-                self.words.setdefault(each, word)
-                env[self.left.setdefault(each, Local(each.text, each.type, True))] = OPEN
-
-    def within(self, env: dict[Local, int], outer) -> dict[Local, int]:
-        return super().within(env, {*outer, *self.left.values()})
-
-    def join(self, envs: list[dict | None]) -> dict[Local, int] | None:
-        after = super().join(envs)
-        for each in envs if after is not None else ():
-            after.update((local, state) for local, state in (each or {}).items() if local in self.left.values())
-        return after
-
-    def closes(self, function: dict, receiver) -> bool:
-        return isinstance(receiver, Core | Local) and self.has(receiver.type) and bool(function.get("effects"))
-
-    def saw(self, node: Core, env: dict[Local, int] | None) -> None:
-        open = self.open.setdefault(node, set())
-        open.update(each for each, state in (env or {}).items() if state in UNCLOSED)
-
-    def expr(self, node: Core, env: dict[Local, int], consume) -> int | None:
-        state = None if node.closure and "captures" in node.closure else super().expr(node, env, consume)
-        self.saw(node, env)
-        return state
-
-    def assign_expr(self, node: Core, env: dict[Local, int]) -> int:
-        state = super().assign_expr(node, env)
-        self.saw(node.values[node.feature.assigns[0][0]], env)  # the place is written to after the value is there
-        return state
-
-    def stmt(self, node: Core, env: dict[Local, int], owned: list[Local]) -> dict[Local, int] | None:
-        after = super().stmt(node, env, owned)
-        self.saw(node, after)
-        return after
 
 
 class Groups:
@@ -120,6 +59,8 @@ class Groups:
         self.single: dict[Local, set[Local]] = {}  # the part of `used` that such a method changes
         self.at_risk: dict[Core, str] = {}  # the nodes with something at risk, each with a text that says so
         self.busy: dict[Core, str] = {}  # the same for those with something in use
+        self.filled: dict[Core, tuple[str, str, str]] = {}  # both for the ranges that a call can write to, and the
+        # first without those parameters of the function whose type says that it writes to them
         self.ending: dict[Local, Local] = {}  # by variable, what stands for it where only the end of a value gets to it
         self.lasts: dict[Local, set[Local]] = {}  # by variable, those of `ending` that the end of its value gets to
         self.ends: dict[Core, tuple[str, str]] = {}  # both for what only the end of a node's value gets to
@@ -188,17 +129,39 @@ class Groups:
         return what in self.suppose
 
     def alone(self, closure: Core | Local) -> set[Local]:
-        """The variables with an object that a closure for another thread changes, by a method for one at a time."""
+        """The variables with an object that a closure for another thread changes by a method for one at a time, or with
+        memory that it writes to."""
         if (held := closure if isinstance(closure, Local) else variable(closure)) is not None:
             return self.single.get(held, set())
-        found: set[Local] = set()
+        made = itself(self.language, closure)
+        found = self.fills(made) if made.closure else set()
         for each in every(closure):
             if sharing.one_at_a_time(self.language, called(each)) and self.supposed(each):
-                has = {local.source or local for node in every(each) for local in node.values
-                       if isinstance(local, Local)}
+                has = self.locals([each])
                 taken = {local.source or local for local in (closure.closure or {}).get("captures", ())} or has
                 found |= {local for local in has & taken or taken if self.shares(local.type)}
         return found
+
+    def locals(self, code: list[Core | Local]) -> set[Local]:
+        return {local.source or local for each in (code, *(node.values for node in every(code))) for local in each
+                if isinstance(local, Local)}
+
+    def inside(self, closure: Core) -> Groups:
+        """The groups of a closure's own code. What calls it gives it the ranges that it can write to."""
+        own = [each for each in closure.closure.get("param_locals", ()) if writable(self.types, each.type)]
+        found = Groups(self.checker, self.shares, self.unsafe, own, True)
+        found.reach(marked(closure, "body"))
+        return found
+
+    def fills(self, closure: Core) -> set[Local]:
+        """The variables with memory that a closure writes to, though its own code didn't make it."""
+        if "captures" not in closure.closure:  # a method of an object
+            return self.locals(sharing.filled(self.types, closure))
+        nodes, inside = every(marked(closure, "body")), self.inside(closure)
+        found = self.locals([each for node in nodes for each in sharing.filled(self.types, node)]).union(
+            *(self.fills(each) for each in nodes if "captures" in (each.closure or ())))
+        return (inside.group(found) - inside.own).intersection(
+            [*closure.closure["captures"], *closure.closure["param_locals"]])
 
     def vouched(self, closure: Core) -> set[Local]:
         """The variables that a closure has only to call methods on them that any thread can call."""
@@ -252,9 +215,15 @@ class Groups:
                     reached.add(OUTSIDE)
             if sharing.uncovers(node, self.shares):
                 reached.add(HIDDEN)
-            reached = self.follow(node, [(each, self.reach(each)) for each in values if isinstance(each, Local)
-                                         and each not in made] + operands, reached)
+            operands = [(each, self.reach(each)) for each in values if isinstance(each, Local)
+                        and each not in made] + operands
+            reached = self.follow(node, operands, reached)
             self.mark(node, reached, bool(made))
+            if filled := sharing.filled(self.types, node):
+                filled = self.group([one for each, has in operands if each in filled for one in has])
+                said = {each for each in filled if each.borrowed and writable(self.types, each.type)
+                        and each.type not in self.checker.table.own["types"]}  # what calls this function sees that
+                self.filled[node] = self.risk(filled), self.in_use(node, filled), self.risk(filled - said)
             if self.starts and function.get("module"):
                 got = self.calls.setdefault(node, set())
                 if not function.get("exclusive"):
@@ -348,8 +317,7 @@ class Groups:
         result = next(iter(split(present(self.language, closure.type))[1]), None)
         if not closure.closure or not result or not self.shares(result):
             return set()
-        inside = Groups(self.checker, self.shares, self.unsafe, (), True)
-        inside.reach(marked(closure, "body"))
+        inside = self.inside(closure)
         return {each.source or each for _, has in inside.results for each in inside.group(has) - inside.own}
 
     def follow(self, node: Core, operands: list[tuple], reached: set[Local]) -> set[Local]:
@@ -455,8 +423,8 @@ class Groups:
 
     def change(self) -> str:
         """What a method for one thread at a time does, for a message."""
-        name = next(function["name"] for function in map(called, self.suppose) if function)
-        return f"'{name}', which doesn't say {self.send.strip()}, changes"
+        name = next((function["name"] for function in map(called, self.suppose) if function), "")
+        return f"'{name}', which doesn't say {self.send.strip()}, changes" if name else "it writes to"
 
     def in_use(self, node: Core, group: set[Local]) -> str:
         """Why something in a group is in use by a thread when a node runs, or could be."""

@@ -52,6 +52,10 @@ type Parallel;
 /// looks. An annotation that includes this one, such as `@dsp`, doesn't say that: a method with only `@dsp` can run on
 /// another thread, but on one at a time, and until that thread is joined nothing else can use an object that the method
 /// changes. With `@send` beside it, as in `@dsp @send public void process()`, several threads can call it.
+///
+/// Memory is the exception: only one thread can have a `MemoryRange` that anything writes to, whatever the function says.
+/// So a function that only reads takes a `const MemoryRange<T>`, which any number of threads can have. `Parallel.forParts`
+/// gives each call of a loop a part of its own to write to.
 @irreducible("@send") @forbids(sharedMut)
 Effect sendEffect();
 
