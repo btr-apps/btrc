@@ -68,7 +68,8 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 "release": spec.get("release", "")} if _said(spec) else base
         check_bind(not said, f"resource '{name}' needs 'release', the function that ends one, or "
                              "ownership = 'borrowed' if something else ends it")
-        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""), "nullable": base.get("nullable", ""),
+        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""),
+                "nullable": base.get("nullable", ""),
                 "rawType": base.get("rawType") or "".join(numbers) or surf.part("module", "rawPtr"),
                 "cType": base.get("cType") or (
                     br.format_c_abi(*spelled[0], conv.first_token("const_tok")) if len(found) == 1 or any(numbers)

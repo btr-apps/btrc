@@ -99,7 +99,11 @@ public class EvdevGamepad {
 	bool keyLeftTrigger = true;
 	bool keyRightTrigger = true;
 	bool dropping = false;
-	GamepadState current;
+	/// Whether the kernel dropped events, so the state may be wrong. Call `beginResync`, read the device's keys and axes again,
+	/// and feed each as an ordinary event.
+	@realtime public bool needsResync { get; private set; } = false;
+	/// The state after the events fed so far.
+	@realtime public GamepadState state { get; private set; } = GamepadState();
 
 	/// Works out the layout of a device from its identity (`EVIOCGID`), its kernel driver as sysfs names it, or an empty string,
 	/// and its axes (`EVIOCGABS`). The state starts at the values the axes had.
@@ -113,7 +117,6 @@ public class EvdevGamepad {
 			triggers = EvdevTriggers.Z;
 		}
 		self.faceOrder = evdevFaceOrder(vendorId, driver == "xpad", hasRotation);
-		self.current = GamepadState();
 		self.xpadDpadKeys = !isDeck && self.faceOrder == EvdevFaceOrder.XboxLetters && !hasAxis(axes, u16(EVDEV_HAT_X));
 		for axis in axes {
 			EvdevRole role = roleOf(axis.code, isDeck, hasRotation, triggers);
@@ -123,16 +126,9 @@ public class EvdevGamepad {
 			self.uses[axis.code] = EvdevAxisUse(axis, role);
 			self.keyLeftTrigger = self.keyLeftTrigger && role != EvdevRole.LeftTrigger;
 			self.keyRightTrigger = self.keyRightTrigger && role != EvdevRole.RightTrigger;
-			self.moveAxis(axis.code, axis.value);
+			self.state = self.withAxis(axis.code, axis.value);
 		}
 	}
-
-	/// The state after the events fed so far.
-	@inline @realtime public GamepadState state { get => self.current; }
-
-	/// Whether the kernel dropped events, so the state may be wrong. Call `beginResync`, read the device's keys and axes again,
-	/// and feed each as an ordinary event.
-	@realtime public bool needsResync { get; private set; } = false;
 
 	/// Clears `needsResync` before the current values are fed.
 	@realtime public void beginResync() {
@@ -154,57 +150,63 @@ public class EvdevGamepad {
 		if (self.dropping) {
 			return;
 		}
+		GamepadState next = self.state;
 		if (type == EVDEV_TYPE_KEY) {
-			self.pressKey(code, value != 0);
+			next = self.withKey(code, value != 0);
 		} else if (type == EVDEV_TYPE_ABSOLUTE) {
-			self.moveAxis(code, value);
+			next = self.withAxis(code, value);
 		}
-		self.current.timestampNanos = timestampNanos;
+		next.timestampNanos = timestampNanos;
+		self.state = next;
 	}
 
-	@noThrow private void pressKey(u16 code, bool down) {
+	/// The state after the key with this code went down or up.
+	@noThrow private GamepadState withKey(u16 code, bool down) {
+		GamepadState next = self.state;
 		if (code == EVDEV_KEY_LEFT_TRIGGER || code == EVDEV_KEY_RIGHT_TRIGGER) {
 			bool isLeft = code == EVDEV_KEY_LEFT_TRIGGER;
 			// A trigger with an axis of its own is read from that.
 			if (isLeft ? self.keyLeftTrigger : self.keyRightTrigger) {
-				self.current[isLeft ? GamepadAxis.LeftTrigger : GamepadAxis.RightTrigger] = down ? f32(1.0) : f32(0.0);
+				next[isLeft ? GamepadAxis.LeftTrigger : GamepadAxis.RightTrigger] = down ? f32(1.0) : f32(0.0);
 			}
-			return;
+			return next;
 		}
 		GamepadButton? button = self.xpadDpadKeys ? xpadDpadButton(code) : null;
 		if (button == null) {
 			button = evdevButton(i32(code), self.faceOrder);
 		}
 		if (button != null) {
-			self.current.setButton(button, down);
+			next.setButton(button, down);
 		}
+		return next;
 	}
 
-	@realtime private void moveAxis(u16 code, i32 raw) {
-		if (code < EVDEV_AXIS_CODES) {
-			self.apply(self.uses[code], raw);
+	/// The state after the axis with this code moved to `raw`.
+	@realtime private GamepadState withAxis(u16 code, i32 raw) {
+		GamepadState next = self.state;
+		if (code >= EVDEV_AXIS_CODES) {
+			return next;
 		}
-	}
-
-	@realtime private void apply(EvdevAxisUse use, i32 raw) {
+		EvdevAxisUse use = self.uses[code];
 		switch (use.role) {
 			case EvdevRole.LeftX:
-				self.current[GamepadAxis.LeftX] = use.axis.centred(raw);
+				next[GamepadAxis.LeftX] = use.axis.centred(raw);
 			case EvdevRole.LeftY:
 				// The kernel's Y grows downward.
-				self.current[GamepadAxis.LeftY] = -use.axis.centred(raw);
+				next[GamepadAxis.LeftY] = -use.axis.centred(raw);
 			case EvdevRole.RightX:
-				self.current[GamepadAxis.RightX] = use.axis.centred(raw);
+				next[GamepadAxis.RightX] = use.axis.centred(raw);
 			case EvdevRole.RightY:
-				self.current[GamepadAxis.RightY] = -use.axis.centred(raw);
+				next[GamepadAxis.RightY] = -use.axis.centred(raw);
 			case EvdevRole.LeftTrigger:
-				self.current[GamepadAxis.LeftTrigger] = use.axis.travelled(raw);
+				next[GamepadAxis.LeftTrigger] = use.axis.travelled(raw);
 			case EvdevRole.RightTrigger:
-				self.current[GamepadAxis.RightTrigger] = use.axis.travelled(raw);
+				next[GamepadAxis.RightTrigger] = use.axis.travelled(raw);
 			case EvdevRole.Hat:
-				self.current.setHat(i32(use.axis.code), f32(raw));
+				next.setHat(i32(use.axis.code), f32(raw));
 			case EvdevRole.None:
 		}
+		return next;
 	}
 }
 

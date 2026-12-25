@@ -1,0 +1,7 @@
+# What `btrc-build bind` writes: the C declarations that a binding uses, as TOML.
+[package]
+name = "Declarations"
+stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+ToolRequests = { path = "../tool-requests" }

@@ -96,7 +96,8 @@ class PlatformMenuItems {
 		self.objs.push(NSMenuItem_separatorItem());
 	}
 
-	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
+	/// Adds a menu, or an item that chooses `id`.
+	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
 		NSMenuItem? made = NSMenuItem_alloc();
 		if (made == null) {
 			throw PlatformError("NSMenuItem.alloc", -1);
@@ -109,8 +110,6 @@ class PlatformMenuItems {
 		if (modMask != 0) {
 			NSMenuItem_setKeyEquivalentModifierMask(item, modMask);
 		}
-		NSMenuItem_setEnabled(item, enabled);
-		NSMenuItem_setState(item, checkedState ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
 		if (submenu != null) {
 			NSMenuItem_setSubmenu(item, submenu.nativeMenu);
 			self.objs.push(item);
@@ -128,7 +127,7 @@ class PlatformMenuItems {
 		NSMenuItem_setTarget(item, chosen.target);
 		NSMenuItem_setAction(item, actionSelector());
 		if (!id.isEmpty) {
-			self.places[id] = MenuPlace(self.objs.length, enabled);
+			self.places[id] = MenuPlace(self.objs.length, true);
 		}
 		self.objs.push(item);
 	}
@@ -155,8 +154,12 @@ class PlatformMenuItems {
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiActionTarget`.
 class PlatformMenuPeer {
+	const bool isNative = true;
 	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
+	/// What runs before the menu opens.
+	Function<void()>? onOpen = null;
+	private const UiMenuOpening opening;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
@@ -171,9 +174,33 @@ class PlatformMenuPeer {
 		self.nativeMenu = created;
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems(null);
+		self.opening = UiMenuOpening((u64 _menu) => {
+			try {
+				@weak(self)?.willOpen();
+			} catch (IError ignored) {}
+		});
+		NSMenu_setDelegate(created, self.opening);
 	}
 
-	@inline @realtime bool isNative { get => true; }
+	/// AppKit asks for this before the menu opens, and when it looks for the item of a shortcut.
+	private void willOpen() {
+		Function<void()>? onOpen = self.onOpen;
+		if (!self.isClosed && onOpen != null) {
+			onOpen();
+		}
+	}
+
+	/// Shows whether the item `id` can be chosen, and whether it has a mark.
+	void setState(string id, bool enabled, bool isOn) {
+		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
+		if (place == null) {
+			return;
+		}
+		NSMenuItem item = self.shown.objs[place.index];
+		NSMenuItem_setEnabled(item, enabled);
+		NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
+		self.shown.places[id] = MenuPlace(place.index, enabled);
+	}
 
 	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
 
@@ -228,6 +255,9 @@ class PlatformMenuPeer {
 		}
 		self.isClosed = true;
 		self.invokeCb = null;
+		self.onOpen = null;
+		// An `NSMenu` holds its delegate weakly, so that one can end first.
+		self.opening.close();
 		self.shown.letGo();
 	}
 
@@ -342,6 +372,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
 class PlatformTrayPeer {
+	const bool isNative = true;
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool isClosed = false;
@@ -368,8 +399,6 @@ class PlatformTrayPeer {
 			self.setSymbolIcon(symbolIcon);
 		}
 	}
-
-	@inline @realtime bool isNative { get => true; }
 
 	string nativeTitle { get {
 		NSStatusItem? st = self.item;

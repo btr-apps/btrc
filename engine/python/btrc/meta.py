@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, Reader, read
 
-META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
+META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"  # the folder spec/schema/ has more of it
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
 TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
@@ -17,12 +17,17 @@ FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "li
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
+def schema() -> list:
+    """The declarations of schema.btrd and of the files in the folder beside it."""
+    return [each for path in (META, *sorted(META.with_suffix("").glob("*.btrd"))) for each in read(path, path.name)]
+
+
 class Meta:
     """What schema.btrd declares: where each annotation may be written, the values it takes, and the
     built-in kinds of parameter."""
 
     def __init__(self, parsed: list | None = None) -> None:
-        declared = [each for each in (read(META, META.name) if parsed is None else parsed)
+        declared = [each for each in (schema() if parsed is None else parsed)
                     if isinstance(each, Declaration)]
         self.kinds = {declaration.name for declaration in declared if declaration.keyword == "node"}
         # annotation -> (where it may be written, least, most, the names of its named values, its words)
@@ -165,7 +170,9 @@ def defaults(said: dict[str, str | None]) -> list[str]:
 
 
 def files_of(directory: Path) -> list[Path]:
-    return [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
+    """A language's files, without the schema, which is beside them."""
+    return [p for p in sorted(directory.rglob("*.btrd"))
+            if p.relative_to(directory).parts[0] not in (META.name, META.stem)]
 
 
 def default_of(target: Declaration) -> str | None:

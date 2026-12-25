@@ -164,9 +164,6 @@ public class TestSuite {
 		self.name = name;
 	}
 
-	/// Number of registered test cases.
-	@inline @realtime public i64 caseCount { get => self.cases.length; }
-
 	/// Adds the test `name` and returns this suite.
 	public TestSuite add(string name, Function<void()> body, SourceLocation at = @sourceLocation()) {
 		if (name.isEmpty) {
@@ -199,9 +196,6 @@ public class TestRunner {
 	/// Creates an empty test runner.
 	public TestRunner() {}
 
-	/// Number of registered test suites.
-	@inline @realtime public i64 suiteCount { get => self.suites.length; }
-
 	/// Registers `suite` on this runner and returns `self`.
 	public TestRunner addSuite(TestSuite suite) {
 		self.suites.push(suite);
@@ -224,7 +218,8 @@ public class TestRunner {
 public class TestDir {
 	/// The absolute path of the directory.
 	public const string root;
-	private bool closed = false;
+	/// Whether this temporary directory has already been closed and cleaned up.
+	@realtime public bool isClosed { get; private set; } = false;
 
 	private TestDir(string root) {
 		self.root = root;
@@ -239,10 +234,10 @@ public class TestDir {
 	}
 
 	@noThrow private void closeInternal() {
-		if (self.closed) {
+		if (self.isClosed) {
 			return;
 		}
-		self.closed = true;
+		self.isClosed = true;
 		try {
 			if (File.exists(self.root)) {
 				Directory.removeAll(self.root);
@@ -254,12 +249,9 @@ public class TestDir {
 		self.closeInternal();
 	}
 
-	/// Whether this temporary directory has already been closed and cleaned up.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
 	/// Resolves a validated relative path strictly inside `root`, rejecting absolute paths, NULs, `.`, `..` escapes, and symlinks.
 	public string path(string rel) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TestDir is already closed");
 		}
 		if (!Path.isSafeRelative(rel)) {
@@ -283,13 +275,6 @@ public class TestDir {
 	private string pathToWrite(string rel) {
 		string full = self.path(rel);
 		Directory.createAll(Path.parent(full));
-		return full;
-	}
-
-	/// Creates subdirectory `rel` (and any missing parents) inside `root`, returning its full path.
-	public string makeDir(string rel) {
-		string full = self.path(rel);
-		Directory.createAll(full);
 		return full;
 	}
 

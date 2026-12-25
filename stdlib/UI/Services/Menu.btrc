@@ -1,46 +1,112 @@
-//! Menu: declarative `MenuItemSpec`, `Menu`, `MenuBar`, and `ContextMenu` backed on macOS by real
-//! `NSMenu` + `NSMenuItem` + `BtrcUiActionTarget` dispatching straight into `Commands`.
+//! Menu: `Menu` and `MenuBar` show an app's commands, on macOS in an `NSMenu`.
+//! ```btrc
+//! import Library.Commands.Commands;
+//! import Library.UI.Services.Menu;
+//!
+//! void main() {
+//! 	Commands commands = Commands();
+//! 	bool hasPhoto = false;
+//! 	commands.action("file.open", "Open", () => { hasPhoto = true; }, "Primary+O", "File");
+//! 	commands.action("photo.trash", "Move to Trash", () => { hasPhoto = false; }, menu = "Photo", isEnabled = () => hasPhoto);
+//! 	MenuBar bar = MenuBar(commands);
+//! 	try {
+//! 		Console.print(f"{bar.triggerItem("photo.trash")} {bar.triggerItem("file.open")} {bar.triggerItem("photo.trash")}"); // => false true true
+//! 	} finally { bar.close(); }
+//! }
+//! ```
+//!
+//! A menu has nothing of its own to say about a command. The label, the keys, the section, whether it can run and whether it is
+//! on come from `Commands`, which a button, a shortcut and MCP ask too.
 
+import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.UI.Services.PlatformServices;
 
-/// Declarative menu item specification supporting commands, shortcuts, checkmarks, separators, and submenus.
-public struct MenuItemSpec {
-	public const string id;
-	public const string label;
-	public const string shortcut;
-	public const bool isSeparator;
-	public const bool enabled;
-	public const bool checked;
-	public const Vector<MenuItemSpec> submenu;
+/// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
+struct MenuRow {
+	const Command? command;
+	/// The name of a menu in a menu. Empty for a line.
+	const string title;
+	const Vector<MenuRow> rows;
 
-	public MenuItemSpec(string id, string label, string shortcut = "", bool isSeparator = false, bool enabled = true, bool checked = false, Vector<MenuItemSpec>? submenu = null) {
-		self.id = id;
-		self.label = label;
-		self.shortcut = shortcut;
-		self.isSeparator = isSeparator;
-		self.enabled = enabled;
-		self.checked = checked;
-		self.submenu = submenu != null ? submenu.clone() : Vector<MenuItemSpec>();
-	}
-
-	/// Creates a standard clickable command menu item.
-	public static MenuItemSpec item(string id, string label, string shortcut = "", bool enabled = true, bool checked = false) {
-		return MenuItemSpec(id, label, shortcut, false, enabled, checked, null);
-	}
-
-	/// Creates a visual menu separator entry.
-	public static MenuItemSpec separator() {
-		return MenuItemSpec("", "", "", true, false, false, null);
-	}
-
-	/// Creates a nested submenu entry containing `items`.
-	public static MenuItemSpec submenuItem(string id, string label, Vector<MenuItemSpec> items, bool enabled = true) {
-		return MenuItemSpec(id, label, "", false, enabled, false, items);
+	MenuRow(Command? command, string title = "", Vector<MenuRow>? rows = null) {
+		self.command = command;
+		self.title = title;
+		self.rows = rows || Vector<MenuRow>();
 	}
 }
 
-/// A submenu that a menu closes when it no longer shows it.
+/// The rows that a menu has in one section.
+struct MenuSection {
+	const string name;
+	const Vector<MenuRow> rows = [];
+
+	MenuSection(string name) {
+		self.name = name;
+	}
+}
+
+/// The rows of a menu with these commands in it, in their order.
+Vector<MenuRow> rowsOf(Vector<Command> commands) {
+	Vector<MenuRow> rows = [];
+	string section = "";
+	for command in commands {
+		if (!rows.isEmpty && command.section != section) {
+			rows.push(MenuRow(null));
+		}
+		section = command.section;
+		rows.push(MenuRow(command));
+	}
+	return rows;
+}
+
+/// The rows of the menu `path`, from the commands whose `menu` names it or a menu in it. The menu bar has the empty path.
+///
+/// The commands of a section stand together, and the sections in the order of their first commands. A menu in this menu is in
+/// the section of the command before it.
+Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
+	i64 depth = path.isEmpty ? 0 : path.split("/").length;
+	string start = path.isEmpty ? "" : path + "/";
+	Vector<MenuSection> sections = [];
+	Vector<string> menus = [];
+	i64 last = 0;
+	for command in commands {
+		bool isHere = command.menu == path;
+		if (command.menu.isEmpty || !isHere && !command.menu.startsWith(start)) {
+			continue;
+		}
+		if (isHere || sections.isEmpty) {
+			last = 0;
+			while (last < sections.length && sections[last].name != command.section) {
+				last += 1;
+			}
+			if (last == sections.length) {
+				sections.push(MenuSection(command.section));
+			}
+		}
+		if (isHere) {
+			sections[last].rows.push(MenuRow(command));
+			continue;
+		}
+		string title = command.menu.split("/")[depth];
+		if (!menus.contains(title)) {
+			menus.push(title);
+			sections[last].rows.push(MenuRow(null, title, rowsAt(start + title, commands)));
+		}
+	}
+	Vector<MenuRow> rows = [];
+	for section in sections {
+		if (!rows.isEmpty) {
+			rows.push(MenuRow(null));
+		}
+		for row in section.rows {
+			rows.push(row);
+		}
+	}
+	return rows;
+}
+
+/// A menu in a menu, which closes it when it no longer shows it.
 struct Submenu {
 	const Menu menu;
 
@@ -49,39 +115,31 @@ struct Submenu {
 	}
 }
 
-/// Owned native or portable menu (`@closes`) dispatching item actions into `Commands`.
+/// A menu of commands. A click presses the command, as a click on a button does.
 public class Menu {
 	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
 	PlatformMenuPeer peer;
-	private Commands? dispatcher;
-	private Function<void(string)>? customHandler;
+	private const Commands commands;
+	private Vector<MenuRow> rows = [];
 	private Vector<Submenu> submenus = [];
-	/// How many times the items were set.
+	/// How many times the rows were set.
 	private i64 changes = 0;
 	public bool isClosed { get; private set; } = false;
 
-	/// Creates a menu titled `title` populated with `items`, dispatching selected ids to `commands` or `onSelect`.
-	public Menu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
-		self.dispatcher = commands;
-		self.customHandler = onSelect;
-		Commands? cmdRef = commands;
-		Function<void(string)>? cbRef = onSelect;
-		self.peer = PlatformMenuPeer(title, (string itemId) => {
-			if (cbRef != null) {
-				cbRef(itemId);
-			}
-			if (cmdRef != null && !itemId.isEmpty) {
-				cmdRef.execute(itemId);
-			}
-		});
-		self.setItems(items);
+	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
+	public Menu(string title, Vector<Command> shown, Commands commands) {
+		self.commands = commands;
+		self.peer = PlatformMenuPeer(title, (name) => { commands.press(name); });
+		self.peer.onOpen = () => { @weak(self)?.showStates(); };
+		self.setCommands(shown);
 	}
 
 	@inline @realtime public bool isNative { get => self.peer.isNative; }
 	public string title { get => self.peer.title; }
+	/// How many rows there are, with the lines.
 	public i64 itemCount { get => self.peer.nativeItemCount; }
 
-	/// Returns whether the native/portable item at `index` is a menu separator (`isSeparatorItem` on macOS).
+	/// Whether the row at `index` is a line between two sections.
 	public bool isSeparatorAt(i64 index) {
 		self.ensureOpen();
 		return self.peer.isSeparatorAt(index);
@@ -93,46 +151,69 @@ public class Menu {
 		}
 	}
 
-	/// Replaces all items in this menu in place, with new native `NSMenuItem`s and submenus. When that fails, the menu keeps
-	/// the items it has.
-	public void setItems(Vector<MenuItemSpec> items) {
+	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
+	public void setCommands(Vector<Command> shown) {
+		self.setRows(rowsOf(shown));
+	}
+
+	void setRows(Vector<MenuRow> rows) {
 		self.ensureOpen();
 		self.changes += 1;
 		i64 change = self.changes;
 		var made = self.peer.newItems();
 		Vector<Submenu> subs = [];
-		for spec in items {
-			if (spec.isSeparator) {
+		for row in rows {
+			Command? command = row.command;
+			if (command != null) {
+				made.addItem(command.name, command.label, command.shortcut, null);
+			} else if (row.title.isEmpty) {
 				made.addSeparator();
-			} else if (!spec.submenu.isEmpty) {
-				Menu sub = Menu(spec.label, spec.submenu, self.dispatcher, self.customHandler);
-				PlatformMenuPeer subPeer = sub.peer;
-				subs.push(Submenu(sub));
-				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
 			} else {
-				made.addItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, null);
+				Menu sub = Menu(row.title, [], self.commands);
+				PlatformMenuPeer subPeer = sub.peer;
+				Submenu kept = Submenu(sub);
+				subs.push(kept);
+				kept.menu.setRows(row.rows);
+				made.addItem("", row.title, "", subPeer);
 			}
 		}
-		// Making them can run a destructor that closes this menu or gives it other items. Those are newer than these.
+		// Making them can run a destructor that closes this menu or gives it other rows. Those are newer than these.
 		if (self.isClosed || self.changes != change) {
 			return;
 		}
 		Vector<Submenu> oldSubs = self.submenus;
 		self.submenus = subs;
+		self.rows = rows;
 		self.peer.show(made);
 		for old in oldSubs {
 			old.menu.close();
 		}
+		self.showStates();
 	}
 
-	/// Triggers item `itemId` through the native `NSMenu` action path (or portable fallback).
-	public bool triggerItem(string itemId) {
+	/// Shows which commands can run now and which are on. A menu does that by itself before it opens.
+	private void showStates() {
+		if (self.isClosed) {
+			return;
+		}
+		for row in self.rows {
+			Command? command = row.command;
+			if (command != null) {
+				self.peer.setState(command.name, self.commands.isEnabled(command.name), self.commands.isOn(command.name) == true);
+			}
+		}
+	}
+
+	/// Clicks the row of the command called `name`, here or in a menu in this one. False if there is none, or if the command
+	/// can't run now.
+	public bool triggerItem(string name) {
 		self.ensureOpen();
-		if (self.peer.triggerNativeItem(itemId)) {
+		self.showStates();
+		if (self.peer.triggerNativeItem(name)) {
 			return true;
 		}
 		for submenu in self.submenus {
-			if (submenu.menu.triggerItem(itemId)) {
+			if (submenu.menu.triggerItem(name)) {
 				return true;
 			}
 		}
@@ -148,8 +229,6 @@ public class Menu {
 			submenu.menu.close();
 		}
 		self.peer.close();
-		self.dispatcher = null;
-		self.customHandler = null;
 	}
 
 	@closes @noThrow public void close() {
@@ -161,45 +240,52 @@ public class Menu {
 	}
 }
 
-/// Application menu bar (`@closes`) owning top-level menus and installing onto `NSApplication.mainMenu`.
+/// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu.
 public class MenuBar {
-	private Menu rootMenu;
-	private Vector<MenuItemSpec> topSpecs;
+	private const Menu root;
+	private const Commands commands;
+	/// The `listRevision` of the commands that are shown, or -1 before the first time.
+	private i64 shownRevision = -1;
 	public bool isClosed { get; private set; } = false;
 
-	/// Creates an application `MenuBar` bound optionally to `commands` or `onSelect`.
-	public MenuBar(Commands? commands = null, Function<void(string)>? onSelect = null) {
-		Vector<MenuItemSpec> specs = Vector<MenuItemSpec>();
-		self.topSpecs = specs;
-		self.rootMenu = Menu("MainMenu", specs, commands, onSelect);
+	public MenuBar(Commands commands) {
+		self.commands = commands;
+		self.root = Menu("MainMenu", [], commands);
+		self.root.peer.onOpen = () => { @weak(self)?.update(); };
+		self.update();
 	}
 
-	@inline @realtime public bool isNative { get => self.rootMenu.isNative; }
-	public i64 menuCount { get => self.rootMenu.itemCount; }
+	@inline @realtime public bool isNative { get => self.root.isNative; }
+	public i64 menuCount { get => self.root.itemCount; }
 
-	/// Appends a top-level menu titled `title` with `items` to this menu bar.
-	public void addMenu(string title, Vector<MenuItemSpec> items) {
-		if (self.isClosed) {
-			throw StateError("MenuBar is closed");
+	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
+	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
+	public void update() {
+		Vector<Command> all = self.commands.all();
+		if (self.isClosed || self.shownRevision == self.commands.listRevision) {
+			return;
 		}
-		self.topSpecs.push(MenuItemSpec.submenuItem(title, title, items, true));
-		self.rootMenu.setItems(self.topSpecs);
+		self.root.setRows(rowsAt("", all));
+		self.shownRevision = self.commands.listRevision;
 	}
 
-	/// Installs this menu bar as the active application main menu (`NSApplication.setMainMenu:` on macOS).
+	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.
 	public void install() {
-		if (self.isClosed) {
-			throw StateError("MenuBar is closed");
-		}
-		self.rootMenu.peer.installAsMainMenu();
+		self.ensureOpen();
+		self.root.peer.installAsMainMenu();
 	}
 
-	/// Triggers item `itemId` inside any top-level menu through the native `NSMenu` action target.
-	public bool triggerItem(string itemId) {
+	/// Clicks the row of the command called `name`. False if no menu has it, or if the command can't run now.
+	public bool triggerItem(string name) {
+		self.ensureOpen();
+		self.update();
+		return self.root.triggerItem(name);
+	}
+
+	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("MenuBar is closed");
 		}
-		return self.rootMenu.triggerItem(itemId);
 	}
 
 	@noThrow private void closeInternal() {
@@ -207,7 +293,7 @@ public class MenuBar {
 			return;
 		}
 		self.isClosed = true;
-		self.rootMenu.close();
+		self.root.close();
 	}
 
 	@closes @noThrow public void close() {
@@ -215,51 +301,6 @@ public class MenuBar {
 	}
 
 	~MenuBar() {
-		self.closeInternal();
-	}
-}
-
-/// Contextual popup menu (`@closes`) backed by `NSMenu` on macOS and dispatching into `Commands`.
-public class ContextMenu {
-	private Menu backing;
-	public bool isClosed { get; private set; } = false;
-
-	public ContextMenu(string title, Vector<MenuItemSpec> items, Commands? commands = null, Function<void(string)>? onSelect = null) {
-		self.backing = Menu(title, items, commands, onSelect);
-	}
-
-	@inline @realtime public bool isNative { get => self.backing.isNative; }
-	public i64 itemCount { get => self.backing.itemCount; }
-
-	/// Updates the context menu items in place.
-	public void setItems(Vector<MenuItemSpec> items) {
-		if (self.isClosed) {
-			throw StateError("ContextMenu is closed");
-		}
-		self.backing.setItems(items);
-	}
-
-	/// Triggers context menu item `itemId` through the native `NSMenu` action target.
-	public bool triggerItem(string itemId) {
-		if (self.isClosed) {
-			throw StateError("ContextMenu is closed");
-		}
-		return self.backing.triggerItem(itemId);
-	}
-
-	@noThrow private void closeInternal() {
-		if (self.isClosed) {
-			return;
-		}
-		self.isClosed = true;
-		self.backing.close();
-	}
-
-	@closes @noThrow public void close() {
-		self.closeInternal();
-	}
-
-	~ContextMenu() {
 		self.closeInternal();
 	}
 }
