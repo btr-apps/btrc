@@ -81,9 +81,6 @@ class Graph:
                       if (each["name"], each["git"], each["version"]) == (name, url, version)), {})
         if entry and os.path.isdir(self.place(entry)):
             os.utime(self.place(entry))  # so that a sweep beside this build keeps it
-            if self.content(self.place(entry)) != entry["sha256"]:
-                raise BuildError("E0004", f"{self.place(entry)} doesn't have the files of {name} that {LOCK} says. "
-                                          "Delete it, and the next build fetches them again")
         else:
             commit, *said = asked(self.run, "fetch", name, url, version)
             files = dict(zip(map(bytes.decode, said[::2]), said[1::2]))
@@ -95,11 +92,17 @@ class Graph:
                                               f"{made[part]}, and {LOCK} says {entry[part]}")
             entry = made
             keep(self.place(entry), files)
+        if self.content(self.place(entry)) != entry["sha256"]:
+            raise BuildError("E0004", f"{self.place(entry)} doesn't have the files of {name} that {LOCK} says. "
+                                      "Delete it, and the next build fetches them again")
         self.used[name] = entry
         return self.place(entry)
 
     def content(self, place: str) -> str:
-        paths = [os.path.join(base, file) for base, _, files in os.walk(place) for file in files]
+        seen = [*os.walk(place, followlinks=False)]
+        if any(os.path.islink(os.path.join(b, n)) for b, ds, fs in seen for n in (*ds, *fs)):
+            return ""
+        paths = [os.path.join(b, file) for b, _, files in seen for file in files]
         self.run.stamp(paths)
         self.run.watched.update((path, stamp_of(path)) for path in paths)
         return hashed({os.path.relpath(path, place).replace(os.sep, "/"): self.run.digests.get(path)
@@ -145,8 +148,7 @@ def change(run, command: str, words: list[str]) -> list[str]:
     """Runs `add` with the place of a package and maybe a version, or `update` with a name or none, and maybe a version.
     It finds all packages before it writes btrc.toml, so a version that isn't there changes nothing. Returns what the
     lock says of each package that is new in it."""
-    path, known = os.path.join(run.package, MANIFEST), (run.language, run.inputs.language)
-    old = command == "update"
+    path, known, old = os.path.join(run.package, MANIFEST), (run.language, run.inputs.language), command == "update"
     mine = not old and os.path.isdir(words[0])
     if not old and not mine and errors("", {"dependencies": {"new": {"git": words[0]}}}, *known):
         raise BuildError("E0004", f"'{words[0]}' isn't a folder or the address of a git repository")
@@ -155,8 +157,7 @@ def change(run, command: str, words: list[str]) -> list[str]:
         raise BuildError("E0144", f"{MANIFEST}:{line}: {why}")
     run.loaded[path] = text.encode()
     graph = Graph(run, {name: name if old else words[0] for name in names})
-    with open(path, "w") as file:
-        file.write(text)
+    run.store.write(path, text.encode(), replace=True)
     made = [f"{each['name']} {each['version']}, commit {each['commit']}" for each in graph.used.values()
             if each not in graph.lock.get("packages", ())]
     return [note] * mine + made or [note]

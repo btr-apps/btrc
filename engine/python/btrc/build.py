@@ -4,6 +4,7 @@ and the queries on top of it), so a build that changes nothing imports nothing b
 and `marshal`.
 """
 
+import hashlib
 import marshal
 import os
 import sys
@@ -39,15 +40,9 @@ class Result:
 
     def __init__(self, steps, diagnostics, executable, files_read, lookups, seconds, in_workers=0, outputs=(),
                  why=""):
-        self.steps: list[Step] = steps
-        self.diagnostics: list[str] = diagnostics
-        self.executable: str | None = executable
-        self.files_read: int = files_read  # source files read from disk
-        self.lookups: int = lookups  # jobs looked up in the cache
-        self.seconds: float = seconds
-        self.in_workers: int = in_workers  # jobs run in subinterpreter workers
-        self.outputs: tuple[str, ...] = tuple(outputs)  # emitted target output files, or what goes with the program
-        self.why: str = why  # why there's no program, if nothing is wrong with the package
+        self.steps, self.diagnostics, self.executable = steps, diagnostics, executable
+        self.files_read, self.lookups, self.seconds = files_read, lookups, seconds
+        self.in_workers, self.outputs, self.why = in_workers, tuple(outputs), why
 
     def ran(self) -> list[str]:
         return [f"{step.stage} {step.name}" for step in self.steps if step.ran]
@@ -72,9 +67,7 @@ class Inputs:
         self.labels = {**{p: os.path.relpath(p, ENGINE) for p in (*python, *writer)},
                        **{p: os.path.relpath(p, language) for p in btrd},
                        **{p: os.path.relpath(p, os.path.dirname(META)) for p in schema}}
-        self.suffixes: tuple = ()
-        self.packages: list[tuple] = []
-        self.cc = resolve_cc()
+        self.suffixes, self.packages, self.cc = (), [], resolve_cc()
         self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
 
     def find(self, suffixes: tuple | list, roots: tuple | list | None = None) -> None:
@@ -98,8 +91,9 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     lock = None
     try:
         while True:
-            named = target or kept(os.path.join(package, "build", "default-target"))[0]
-            last = kept(state_path(package, joined(named, processor), profile))[0] if named and not check_only else None
+            named = target or read_target(os.path.join(package, "build", "default-target"))
+            st = state_path(package, joined(named, processor), profile) if named and not check_only else None
+            last = kept(st, trust=state_key(store, st))[0] if st else None
             inputs = Inputs(package, language, target, profile, check_only, processor)
             # The extension of a package's source files comes from the language, which this module doesn't
             # read: the last build recorded it, and a build that has work to do reads it again.
@@ -174,13 +168,9 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
             or any(os.path.exists(p) for p in last.get("absent_inputs", ()))
             or any(folder_of(p) != folder for p, folder in last["folders"].items())):
         return False
-    saved = last["saved"]
-    for stamps in (last["inputs"], last["outputs"], last["watched"], last["tools"][0]):
-        for path, stamp in stamps.items():
-            now = stamp_of(path)
-            if now != (stamp and stamp[:3]) or now and now[1] >= saved:
-                return False
-    return True
+    return not any((now := stamp_of(p)) != (s and s[:3]) or now and now[1] >= last["saved"]
+                   for stamps in (last["inputs"], last["outputs"], last["watched"], last["tools"][0])
+                   for p, s in stamps.items())
 
 
 def tagged(*parts: str) -> str:
@@ -196,6 +186,19 @@ def state_path(package: str, target: str = "", profile: str = "") -> str:
     return os.path.join(package, "build", tagged("state", target, profile))
 
 
+def state_key(store: str | os.PathLike, path: str | os.PathLike) -> str:
+    return os.path.join(store, "states", hashlib.sha256(os.fspath(path).encode()).hexdigest())
+
+
+def read_target(path: str) -> str | None:
+    try:
+        with open(path, "rb") as file:
+            text = file.read(65).decode("ascii").strip()
+        return text if 0 < len(text) < 64 and all(c.isalnum() or c in "_-" for c in text) else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def packed(value, more=None) -> bytes:
     """What `kept` reads: a value, and a second one that not every reader needs. In one file they are always of one
     build, when several run at once."""
@@ -203,15 +206,21 @@ def packed(value, more=None) -> bytes:
     return b"".join((FORM, *(len(part).to_bytes(8, "little") for part in parts), *parts))
 
 
-def kept(path: str | os.PathLike, whole: bool = False) -> tuple:
+def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
     """The value that this version of btrc keeps in a file, and with `whole` the second one too. Both are None if the
-    file isn't there, if another version wrote it, or if a full disk or a power cut left a part of it."""
+    file isn't there, if another version wrote it, if its digest doesn't match `trust`, or if truncated."""
     try:
         with open(path, "rb") as file:
-            if file.read(len(FORM)) == FORM:
-                first, second = (int.from_bytes(file.read(8), "little") for _ in range(2))
-                if os.stat(file.fileno()).st_size == len(FORM) + 16 + first + second:
-                    return marshal.loads(file.read(first)), marshal.loads(file.read()) if whole else None
+            raw = file.read()
+        if trust is not None:
+            with open(trust, "rb") as sig:
+                if hashlib.sha256(raw).hexdigest().encode() != sig.read():
+                    return None, None
+        off = len(FORM)
+        first, second = (int.from_bytes(raw[off + i:off + i + 8], "little") for i in (0, 8))
+        if raw.startswith(FORM) and len(raw) == off + 16 + first + second:
+            return (marshal.loads(raw[off + 16:off + 16 + first]),
+                    marshal.loads(raw[off + 16 + first:]) if whole else None)
     except (OSError, EOFError, ValueError, TypeError, MemoryError):
         pass
     return None, None
@@ -243,7 +252,7 @@ def engine_files(directory: str):
 def sources(directory: str, root: str, suffixes: tuple):
     """The files under a folder that end in one of `suffixes`, leaving out the folder's build directory."""
     for entry in os.scandir(directory):
-        if entry.is_dir():
+        if entry.is_dir(follow_symlinks=False):
             if not (directory == root and entry.name == "build"):
                 yield from sources(entry.path, root, suffixes)
         elif entry.name.endswith(suffixes):
@@ -269,11 +278,9 @@ def executable_on_path(name: str) -> str | None:
 def resolve_cc() -> str | None:
     """Resolves the active C compiler from `BTRC_CC` (path or name on PATH) or default `cc`."""
     custom = os.environ.get("BTRC_CC", "").strip()
-    if not custom:
-        return executable_on_path("cc")
-    if os.sep in custom:
-        return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
-    return executable_on_path(custom)
+    if not custom or os.sep not in custom:
+        return executable_on_path(custom or "cc")
+    return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
 
 
 if __name__ == "__main__":  # `tool` in tools.py builds with this: it prints where the program is, or what is wrong

@@ -31,7 +31,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import kept, packed, stamp_of
+from .build import kept, packed, stamp_of, state_key
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITERS = 4  # background store writer threads, started on demand as the queue grows
@@ -76,11 +76,13 @@ def keep(place: str, files: dict[str, bytes]) -> None:
     os.makedirs(os.path.dirname(place), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".", dir=os.path.dirname(place)) as folder:
         for path, data in files.items():
+            if any(part in ("", ".", "..") for part in path.split("/")):
+                raise ValueError(f"unsafe package path: {path}")
             file = os.path.join(folder, "made", *path.split("/"))
             os.makedirs(os.path.dirname(file), exist_ok=True)
             with open(file, "xb") as out:
                 out.write(data)
-        if not os.path.isdir(place):  # another build can have been faster
+        if not os.path.exists(place) and not os.path.islink(place):  # another build can have been faster
             os.rename(os.path.join(folder, "made"), place)
 
 
@@ -89,17 +91,10 @@ class Store:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         saved = kept(root / "costs")[0] or {}
-        self.costs: dict[str, float] = saved.get("costs", {})
-        self.swept: int = saved.get("swept", time.time_ns())  # a new store has nothing to sweep yet
-        self.lookups = 0  # actions looked up during this build
-        self.used: set[str] = set()  # actions this build looked up or wrote
-        self.recent: dict[str, bytes] = {}  # what this build wrote, read from here before it reaches the disk
-        self.damaged: set[str] = set()  # actions whose bytes on the disk aren't what they were
-        self.writes: queue.SimpleQueue = queue.SimpleQueue()
-        self.writers: list[threading.Thread] = []
-        self.write_error: Exception | None = None
-        self.directories: set[str] = set()  # directories this process knows exist
-        self.dir_lock = threading.Lock()
+        self.costs, self.swept = saved.get("costs", {}), saved.get("swept", time.time_ns())
+        self.lookups, self.used, self.recent, self.damaged = 0, set(), {}, set()
+        self.writes, self.writers, self.write_error = queue.SimpleQueue(), [], None
+        self.directories, self.dir_lock = set(), threading.Lock()
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
@@ -113,7 +108,7 @@ class Store:
             except FileNotFoundError:
                 continue
             name, data = entry[1:65].decode("ascii", "replace"), entry[65:]
-            if entry[:1] == b"@":
+            if entry[:1] == b"@" and len(name) == 64 and all(c in "0123456789abcdef" for c in name):
                 try:
                     with open(os.path.join(root, "blobs", name[:2], name), "rb") as file:
                         data = file.read()
@@ -141,11 +136,10 @@ class Store:
             action, data = entry
             try:
                 blob, again = digest(data), action in self.damaged
-                entry = b"=" + blob.encode() + data
                 if len(data) > INLINE:
-                    entry = b"@" + blob.encode()
                     self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=again)
-                self.write(os.path.join(self.root, "actions", action[:2], action), entry, replace=again)
+                wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
+                self.write(os.path.join(self.root, "actions", action[:2], action), wire, replace=again)
             except Exception as err:
                 self.write_error = err
 
@@ -186,9 +180,8 @@ class Store:
             entry, _ = kept(path)
             if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
-            graph, _ = kept(entry["graph"], True)[1] or ({}, [])
-            live.update(action for node in graph.values() for action in node[3])
-            live.update(node[1] for node in graph if node[0] == "package")
+            graph, _ = kept(entry["graph"], True, state_key(self.root, entry["graph"]))[1] or ({}, [])
+            live.update(a for n, v in graph.items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*")
                      for path in self.root.glob(kind)):
@@ -217,13 +210,10 @@ class Store:
                 return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
         directory, name = os.path.split(path)
         with self.dir_lock:
-            known = directory in self.directories
-        if not known:
-            os.makedirs(directory, exist_ok=True)
-            with self.dir_lock:
+            if directory not in self.directories:
+                os.makedirs(directory, exist_ok=True)
                 self.directories.add(directory)
-        temporary = os.path.join(directory, f".{name}.{os.getpid()}.{threading.get_ident()}")
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
         try:
             view = memoryview(data)
             while view:

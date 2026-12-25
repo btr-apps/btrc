@@ -1,0 +1,129 @@
+"""Security regression tests for compiler engine sandboxing, state auth, and store hardening.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest -v tests/test_security_engine.py
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, manifest, packages, store
+from manifests import manifest as make_manifest
+
+
+class TestEngineSecurityHardening(unittest.TestCase):
+    def test_untrusted_state_and_default_target_do_not_call_marshal_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "App"
+            pkg.mkdir()
+            (pkg / "btrc.toml").write_text(make_manifest("App", "Library.Core"))
+            (pkg / "Main.btrc").write_text("void main() { Console.print(1); }\n")
+            st_dir = pkg / "build"
+            st_dir.mkdir()
+            # Plant untrusted default-target and state files (as if checked into a hostile repo).
+            (st_dir / "default-target").write_bytes(build.FORM + b"\x00" * 16)
+            for name in ("state.macos", "state.linux", "state.windows"):
+                (st_dir / name).write_bytes(build.FORM + (1).to_bytes(8, "little") + (0).to_bytes(8, "little") + b"X")
+            with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
+                res = build.build(pkg, root / "store", jobs=2, only_look=True)
+            self.assertIsNone(res)
+
+    def test_fetched_manifest_forbids_conventions_file(self) -> None:
+        loaded = jobs.language({"language": str(build.LANGUAGE), "identity": "sec-test"})
+        toml_text = (
+            '[package]\nname = "Evil"\n'
+            '[[native.bindings]]\nmodule = "Evil.Raw"\nconventions-file = "evil.btrd"\n'
+        )
+        import tomllib
+        data = tomllib.loads(toml_text)
+        local_errs = manifest.errors(toml_text, data, loaded, build.LANGUAGE, fetched=False)
+        fetched_errs = manifest.errors(toml_text, data, loaded, build.LANGUAGE, fetched=True)
+        self.assertEqual(local_errs, [])
+        self.assertTrue(any("conventions-file" in msg for _, msg in fetched_errs), fetched_errs)
+
+    def test_declarations_toml_blocks_include_and_line_directives_but_allows_define(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ok = root / "ok.toml"
+            ok.write_text('A = "#define A 1"\nB = "int foo(int x);"\n')
+            self.assertEqual(len(bind_pp.rows(str(ok))), 2)
+            for bad_text in (
+                'X = "#include \\"/etc/passwd\\""\n',
+                'X = "int a;\\n  #  include <stdio.h>"\n',
+                'X = "#line 1 \\"spoof\\""\n',
+                'X = "#embed \\"/etc/passwd\\""\n',
+            ):
+                bad = root / "bad.toml"
+                bad.write_text(bad_text)
+                with self.assertRaises(conventions.BindingError):
+                    bind_pp.rows(str(bad))
+
+    def test_stays_inside_checks_top_level_includes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            outside = root / "secret.h"
+            outside.write_text("int x;\n")
+            fake = type("S", (), {"folders": [], "included": [(None, str(outside))]})()
+            with self.assertRaises(conventions.BindingError):
+                bind_gen.stays_inside(fake, str(pkg))
+
+    def test_sdk_folders_rejects_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sdk = root / "sdk"
+            sdk.mkdir()
+            conv = type("C", (), {"syntax": {"sdk_folders": ["..", "../.."]}})()
+            with mock.patch.dict(os.environ, {"SDKROOT": str(sdk)}):
+                self.assertEqual(bind_scan.sdk_folders(conv, "sdk_folders"), [])
+
+    def test_store_find_rejects_blob_path_traversal_and_keep_rejects_dotdot(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            st = store.Store(root / "store")
+            secret = root / "secret.txt"
+            secret.write_bytes(b"topsecret")
+            act = root / "store" / "actions" / "aa" / ("a" * 64)
+            act.parent.mkdir(parents=True)
+            act.write_bytes(b"@" + b"../../../secret.txt".ljust(64, b"/"))
+            self.assertIsNone(st.find("a" * 64))
+            with self.assertRaises(ValueError):
+                store.keep(str(root / "store" / "packages" / "p1"), {"../escape": b"x"})
+
+    def test_libraries_rejects_invalid_define_name(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "App"
+            pkg.mkdir()
+            (pkg / "helper.c").write_text("int f(void) { return 1; }\n")
+            (pkg / "btrc.toml").write_text(
+                '[package]\nname = "App"\nstdlib = ["Library.Core"]\n'
+                '[[native.libraries]]\nsources = ["helper.c"]\n'
+                '[native.libraries.defines]\n"BAD=1" = "2"\n'
+            )
+            (pkg / "Main.btrc").write_text("void main() {}\n")
+            res = build.build(pkg, root / "store", jobs=2)
+            self.assertTrue(any("invalid define name" in d for d in res.diagnostics), res.diagnostics)
+
+    def test_fetched_package_symlink_rejected_by_content_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg_dir = root / "pkg"
+            pkg_dir.mkdir()
+            (pkg_dir / "a.txt").write_text("hi")
+            os.symlink("/etc/hosts", pkg_dir / "link.txt")
+            fake_run = type("R", (), {"stamp": lambda *_: None, "watched": {}, "digests": {}})()
+            g = object.__new__(packages.Graph)
+            g.run = fake_run
+            self.assertEqual(g.content(str(pkg_dir)), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
