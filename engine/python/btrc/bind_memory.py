@@ -79,7 +79,7 @@ def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[di
         return ""
     what = f"length '{length}' of '{c_type}.{field['name']}'"
     check_bind(not any(f.get("name") == length and f.get("kind", "scalar") == "scalar" and f.get("type") in int_types
-                       for f in fields if isinstance(f, dict)), f"{what} is no integer field that 'fields' lists")
+                       for f in fields), f"{what} is no integer field that 'fields' lists")
     if not pointer:
         tag = c_type.split()[-1]
         known = (unit.tags if " " in c_type else unit.types).get(tag)
