@@ -277,7 +277,7 @@ class Types(dict):
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found) and not (qualifiers(found)[0] and read_only.writers(self, wanted))
+        return other in self.inherited(found) and read_only.preserves(self, one, other)
 
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
