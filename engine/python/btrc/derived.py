@@ -7,12 +7,24 @@ from .reader import LENGTH
 PROMISED = ("forbids", "promises")  # what a function says that it doesn't do
 
 
-def derivation(types, found, parts_fn) -> tuple[tuple, list[str]]:
+def value_parts(t) -> list[str]:
+    """Field and variant payload type names embedded directly by value inside `t`."""
+    if t.shape is None:
+        return []
+    skip = t.shape.get("variants") or ()
+    parts = ([ft for _, ft in t.layout_fields] if not t.heap and t.layout_fields
+             else [ft for fn, (ft, *_) in t.fields.items() if fn not in skip])
+    if t.heap:
+        return parts
+    return parts + [t.of(p) for fns in t.functions.values() for fn in fns if "tag" in fn for p in fn["parameters"]]
+
+
+def derivation(types, found) -> tuple[tuple, list[str]]:
     """What a type can derive, and the types of the values in it, which decide whether it does."""
     if found.shape is not None and found.instance_of is None:
         feat, around = types.language.by_name.get(found.feature), found.shape.get("layout")
         return (*(feat.derives if feat else ()), *(types.language.by_name[around].derives if around else ())
-                ), parts_fn(found)
+                ), value_parts(found)
     if found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
         return gen.derives, [e for n, a in found.arguments.items() for e in (a if isinstance(a, tuple) else (a,))
                              if gen.generics.get(n) != LENGTH]
@@ -47,26 +59,26 @@ def answering(types, found, function: dict) -> dict | None:
     return function | {key: all for key, all in said.items() if all} if asked else None
 
 
-def key_parts(types, found, operator: str, parts_fn) -> list[str] | None:
+def key_parts(types, found, operator: str) -> list[str] | None:
     """The types in a type that have to be keys for it to be one, or None if it is none whatever they are: a type that
     writes the operator itself has to say its hash too, and one that gets it from its fields has the hash of those."""
     category, written = types.language.operator_categories[operator], defined(types, found.name, operator)
     if types.subtype(found.name, types.language.keys[operator][1]):
         return [found.arguments[g] for each in written for g, needed in each.get("constraints", ())
                 if needed == category and g in found.arguments]
-    derives, parts = derivation(types, found, parts_fn)
+    derives, parts = derivation(types, found)
     return None if written or all(granted != category for _, granted, *_ in derives) else parts
 
 
-def lacks(types, name: str, category: str | None, parts_fn) -> str:
+def lacks(types, name: str, category: str | None) -> str:
     """Why a type is no key, as the end of an error message: whether it is the operator or the method that is missing,
     and in which of the types in it. Nothing for any other category."""
     for operator, (key, _, method) in types.language.keys.items():
         if key == category:
             found, sign = types[name], operator.rpartition(" ")[2]
-            for part in key_parts(types, found, operator, parts_fn) or ():
+            for part in key_parts(types, found, operator) or ():
                 if key not in types[part].categories:
-                    return lacks(types, part, category, parts_fn)
+                    return lacks(types, part, category)
             if defined(types, name, operator):
                 return f": '{types.language.spell(name)}' has an '{sign}' of its own, but no '{method}'"
             if types.language.operator_categories[operator] not in found.categories:
@@ -74,7 +86,7 @@ def lacks(types, name: str, category: str | None, parts_fn) -> str:
     return ""
 
 
-def resolve_derived(types, found, parts_fn) -> None:
+def resolve_derived(types, found) -> None:
     """Adds the categories that a type gets from its operators and from the values in it. That can ask for those of any
     other type first, which are worked out then. A type that is asked for its own while that goes on has none yet."""
     if found.name in types.deriving:
@@ -88,7 +100,7 @@ def resolve_derived(types, found, parts_fn) -> None:
         found.functions = {name: left for name, each in found.functions.items() if (left := [
             kept for fn in each if (kept := answering(types, found, fn) if fn.get("derived") and fn.get("accessor")
                                     else fn)])}
-    derives, parts = derivation(types, found, parts_fn)
+    derives, parts = derivation(types, found)
     operators = types.language.operator_categories
     custom_ops = {cat for op, cat in operators.items() if defined(types, found.name, op)}
 
@@ -96,7 +108,7 @@ def resolve_derived(types, found, parts_fn) -> None:
         if (t := types.get(p)) is None:
             return False
         if c not in t.categories and (t.shape is not None or t.instance_of is not None):
-            resolve_derived(types, t, parts_fn)
+            resolve_derived(types, t)
         return c in t.categories
 
     blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
@@ -109,7 +121,7 @@ def resolve_derived(types, found, parts_fn) -> None:
             found.functions = {op: each for op, each in found.functions.items()
                                if operators.get(op) != gr or not each[0].get("derived")}
     for op, (key, *_) in types.language.keys.items():
-        needed = key_parts(types, found, op, parts_fn) if operators[op] in found.categories else None
+        needed = key_parts(types, found, op) if operators[op] in found.categories else None
         if needed is not None and all(has_cat(each, key) for each in needed):
             found.categories |= {key}
     types.deriving.discard(found.name)
