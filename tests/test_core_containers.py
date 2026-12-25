@@ -311,6 +311,21 @@ void run() {
 }
 """)
 
+    def test_a_list_that_others_are_added_to_moves_seldom(self):
+        self.prints(["3000 5"], "Vector", """
+void run() {
+	Vector<Item> list = Vector<Item>(100);
+	Vector<Item> three = [Item(0), Item(1), Item(2)];
+	i64 moves = 0;
+	for (i64 round = 0; round < 1000; round += 1) {
+		i64 room = list.capacity;
+		list.extend(three);
+		moves += list.capacity == room ? 0 : 1;
+	}
+	Console.print(f"{list.length} {moves}");
+}
+""")
+
     def test_what_was_pushed_to_a_window(self):
         self.prints(["0 2 4 0", "true false 7", "0"], "Collections.RingWindow", """
 void run() {

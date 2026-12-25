@@ -185,7 +185,8 @@ public class Vector<T> implements IIterable<T> {
 		storage.shorten(0);
 	}
 
-	/// Ensures capacity for at least `minCapacity` total elements.
+	/// Makes room for `minCapacity` values in all. Where that needs new storage, it has at least twice the room of the last one,
+	/// so a list that many others are added to doesn't move its values each time.
 	public void reserve(i64 minCapacity) {
 		if (minCapacity <= self.storage.capacity) {
 			return;
@@ -193,7 +194,7 @@ public class Vector<T> implements IIterable<T> {
 		if (self.isOpen) {
 			throw RangeOpenError();
 		}
-		self.storage = self.storage.moved(minCapacity);
+		self.storage = self.storage.moved(Math.max(minCapacity, Math.min(self.storage.capacity, I64_MAX / 2) * 2));
 	}
 
 	/// Resizes to `newLength`, filling new slots with `fill` or destroying excess elements.
@@ -411,7 +412,7 @@ public class Vector<T> implements IIterable<T> {
 	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
 
 	private void grow() {
-		self.reserve(Math.max(8, self.storage.capacity * 2));
+		self.reserve(Math.max(8, self.storage.count + 1));
 	}
 }
 
