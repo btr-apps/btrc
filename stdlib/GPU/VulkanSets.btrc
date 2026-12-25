@@ -32,18 +32,14 @@ struct VkSetTable {
 	}
 
 	private void grow(VkDevice dev, VkStageLayout layout) {
-		VkDescriptorPoolSizeArray sizes = VkDescriptorPoolSizeArray(layout.bindings.length);
+		MemoryRange<VkDescriptorPoolSize> sizes = MemoryRange.allocate<VkDescriptorPoolSize>(layout.bindings.length);
 		for (i64 i = 0; i < layout.bindings.length; i += 1) {
-			VkDescriptorPoolSize size = sizes.at(i);
-			size.setType(u32(layout.types[layout.bindings[i]]));
-			size.setDescriptorCount(u32(VK_SETS_PER_POOL));
+			sizes[i] = VkDescriptorPoolSize(type = layout.types[layout.bindings[i]], descriptorCount = u32(VK_SETS_PER_POOL));
 		}
 		VkDescriptorPoolCreateInfo pci = VkDescriptorPoolCreateInfo();
-		pci.setSType(VK_STYPE_DESCRIPTOR_POOL_CREATE_INFO);
-		pci.setMaxSets(u32(VK_SETS_PER_POOL));
-		pci.setPoolSizeCount(u32(layout.bindings.length));
-		pci.setPPoolSizes(sizes);
-		VkDescriptorPool? pool = vkCreateDescriptorPool(dev, pci, null);
+		pci.maxSets = u32(VK_SETS_PER_POOL);
+		pci.pPoolSizes = sizes;
+		VkDescriptorPool? pool = vkCreateDescriptorPool(dev, pci);
 		if (pool == null) {
 			throw StateError("vkCreateDescriptorPool returned null");
 		}
@@ -53,10 +49,8 @@ struct VkSetTable {
 			layouts.set(i, layout.handle);
 		}
 		VkDescriptorSetAllocateInfo ai = VkDescriptorSetAllocateInfo();
-		ai.setSType(VK_STYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
-		ai.setDescriptorPool(pool);
-		ai.setDescriptorSetCount(u32(VK_SETS_PER_POOL));
-		ai.setPSetLayouts(layouts);
+		ai.descriptorPool = pool;
+		ai.pSetLayouts = layouts;
 		VkDescriptorSetArray made = VkDescriptorSetArray(VK_SETS_PER_POOL);
 		vkAllocateDescriptorSets(dev, ai, made);
 		Vector<VkDescriptorSet> added = Vector<VkDescriptorSet>(VK_SETS_PER_POOL);
@@ -73,7 +67,7 @@ struct VkSetTable {
 
 	void destroyAll(VkDevice dev) {
 		for p in self.pools {
-			vkDestroyDescriptorPool(dev, p, null);
+			vkDestroyDescriptorPool(dev, p);
 		}
 		self.pools.clear();
 		self.sets.clear();

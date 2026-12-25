@@ -162,6 +162,10 @@ symbols = [
 	"vkCmdBeginRendering", "vkCmdEndRendering", "vkCmdBindPipeline", "vkCmdBindDescriptorSets", "vkCmdBindVertexBuffers", "vkCmdBindIndexBuffer", "vkCmdSetViewport", "vkCmdSetScissor", "vkCmdSetDepthBias", "vkCmdSetBlendConstants", "vkCmdSetStencilReference",
 	"vkCmdDraw", "vkCmdDrawIndexed", "vkCmdDispatch", "vkCmdCopyBuffer", "vkCmdCopyBufferToImage", "vkCmdCopyImageToBuffer", "vkCmdCopyImage", "vkCmdBlitImage", "vkCmdPipelineBarrier",
 	"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
+	# what pNext goes to
+	"VkPhysicalDeviceVulkan11Features", "VkPhysicalDeviceVulkan12Features", "VkPhysicalDeviceVulkan13Features", "VkPhysicalDeviceVertexAttributeDivisorFeatures",
+	"VkPhysicalDeviceVulkan12Properties", "VkPhysicalDeviceVulkan13Properties", "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT",
+	"VkMemoryDedicatedRequirements", "VkMemoryDedicatedAllocateInfo", "VkPipelineRenderingCreateInfo", "VkPipelineVertexInputDivisorStateCreateInfo",
 ]
 handle-arrays = [
 	{ name = "VkPhysicalDeviceArray", handle = "VkPhysicalDevice", c-type = "VkPhysicalDevice" },
@@ -178,6 +182,28 @@ handle-arrays = [
 errors = { VkResult = "negative" }
 
 # VulkanBackend and VulkanSwapchain destroy them, in the opposite order of their creation.
+
+# Vulkan's habits, and the few names that don't keep to them.
+[native.bindings.fields]
+sType = "struct name"
+pNext = "struct"
+pAllocator = "null"
+"p*s" = "count:*Count"
+"p*ies" = "count:*yCount"
+"p*Indices" = "count:*IndexCount"
+"p*Formats" = "count:*Count"
+"pp*Names" = "count:*Count"
+pCode = "bytes:codeSize"
+"VkSpecializationInfo.pData" = "bytes:dataSize"
+"VkDeviceQueueCreateInfo.pQueuePriorities" = "count:queueCount"
+"VkDescriptorSetAllocateInfo.pSetLayouts" = "count:descriptorSetCount"
+"VkWriteDescriptorSet.pImageInfo" = "count:descriptorCount"
+"VkWriteDescriptorSet.pBufferInfo" = "count:descriptorCount"
+"VkSubmitInfo.pWaitDstStageMask" = "count:waitSemaphoreCount"
+"VkPresentInfoKHR.pImageIndices" = "count:swapchainCount"
+"vkCmdBindVertexBuffers.pBuffers" = "count:bindingCount"
+"vkUpdateDescriptorSets.pDescriptorCopies" = "null"
+"vkCmdPipelineBarrier.pBufferMemoryBarriers" = "null"
 
 [native.bindings.resources]
 VkInstance = { ownership = "borrowed" }
@@ -203,24 +229,25 @@ VkSemaphore = { ownership = "borrowed" }
 VkSurfaceKHR = { ownership = "borrowed" }
 VkPipelineCache = { ownership = "borrowed", nullable = true }
 VkSwapchainKHR = { ownership = "borrowed", nullable = true }
-VkAllocCallbacks = { types = ["VkAllocationCallbacks"], ownership = "borrowed", nullable = true }
-VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nullable = true }
-VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
 vkDestroySwapchainKHR.blocking = "gpuWait"
-vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
+vkEnumerateInstanceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable_raw_buffer" } }
 vkCreateInstance = { blocking = "io", parameters = { pInstance = "out" } }
-vkGetPhysicalDeviceImageFormatProperties = { status = "none" }
+vkGetPhysicalDeviceFormatProperties = { parameters = { pFormatProperties = "out" } }
+vkGetPhysicalDeviceImageFormatProperties = { status = "none", parameters = { pImageFormatProperties = "out" } }
+vkGetPhysicalDeviceMemoryProperties = { parameters = { pMemoryProperties = "out" } }
+vkGetPhysicalDeviceSurfaceCapabilitiesKHR = { parameters = { pSurfaceCapabilities = "out" } }
+vkGetBufferMemoryRequirements = { parameters = { pMemoryRequirements = "out" } }
 vkGetPhysicalDeviceSurfaceSupportKHR = { parameters = { pSupported = "out" } }
-vkGetPhysicalDeviceSurfaceFormatsKHR = { parameters = { pSurfaceFormatCount = "inout", pSurfaceFormats = "nullable" } }
+vkGetPhysicalDeviceSurfaceFormatsKHR = { parameters = { pSurfaceFormatCount = "inout", pSurfaceFormats = "nullable_raw_buffer" } }
 vkGetPhysicalDeviceSurfacePresentModesKHR = { parameters = { pPresentModeCount = "inout", pPresentModes = "nullable_raw_buffer" } }
 vkEnumeratePhysicalDevices = { blocking = "io", parameters = { pPhysicalDeviceCount = "inout", pPhysicalDevices = "nullable" } }
-vkGetPhysicalDeviceQueueFamilyProperties = { parameters = { pQueueFamilyPropertyCount = "inout", pQueueFamilyProperties = "nullable" } }
-vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable" } }
+vkGetPhysicalDeviceQueueFamilyProperties = { parameters = { pQueueFamilyPropertyCount = "inout", pQueueFamilyProperties = "nullable_raw_buffer" } }
+vkEnumerateDeviceExtensionProperties = { parameters = { pLayerName = "nullable_raw_buffer", pPropertyCount = "inout", pProperties = "nullable_raw_buffer" } }
 vkCreateDevice = { blocking = "io", parameters = { pDevice = "out" } }
 vkGetDeviceQueue = { parameters = { pQueue = "out" } }
 vkQueueSubmit = { parameters = { fence = "nullable" } }
@@ -241,418 +268,14 @@ vkWaitForFences = { blocking = "gpuWait", status = "none" }
 vkCreateQueryPool = { parameters = { pQueryPool = "out" } }
 vkGetQueryPoolResults = { status = "none", parameters = { pData = "buffer:dataSize" } }
 vkCreateSemaphore = { parameters = { pSemaphore = "out" } }
-vkCmdBindDescriptorSets = { parameters = { pDynamicOffsets = "nullable_raw_buffer" } }
 vkCmdBindVertexBuffers = { parameters = { pOffsets = "raw_buffer" } }
 vkCmdSetBlendConstants = { parameters = { blendConstants = "in_array" } }
-vkCmdPipelineBarrier = { parameters = { pMemoryBarriers = "nullable", pBufferMemoryBarriers = "nullable", pImageMemoryBarriers = "nullable" } }
+vkCmdPipelineBarrier = { parameters = { pMemoryBarriers = "nullable", pImageMemoryBarriers = "nullable" } }
 vkCreateSwapchainKHR = { parameters = { pSwapchain = "out" } }
 vkGetSwapchainImagesKHR = { parameters = { pSwapchainImageCount = "inout", pSwapchainImages = "nullable" } }
 vkAcquireNextImageKHR = { blocking = "gpuWait", status = "none", parameters = { semaphore = "nullable", fence = "nullable", pImageIndex = "out" } }
 vkQueuePresentKHR = { blocking = "gpuWait", status = "none" }
 
-[[native.bindings.records]]
-name = "VkApplicationInfo"
-c-type = "VkApplicationInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pApplicationName", kind = "cstr_ptr" }, { name = "pEngineName", kind = "cstr_ptr" }, { name = "apiVersion", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkInstanceCreateInfo"
-c-type = "VkInstanceCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pApplicationInfo", kind = "handle", handle = "VkApplicationInfo", c-type = "const VkApplicationInfo *" }, { name = "ppEnabledExtensionNames", kind = "str_array", count-field = "enabledExtensionCount", count-c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkExtensionProperties"
-c-type = "VkExtensionProperties"
-array = true
-array-handle-pattern = "^(?:const\\s+)?VkExtensionProperties\\s*\\*$"
-fields = [{ name = "extensionName", kind = "cstr" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT"
-c-type = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "maxVertexAttribDivisor", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVulkan13Properties"
-c-type = "VkPhysicalDeviceVulkan13Properties"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT", c-type = "void *" }, { name = "maxBufferSize", type = "u64", read-only = true }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVulkan12Properties"
-c-type = "VkPhysicalDeviceVulkan12Properties"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan13Properties", c-type = "void *" },
-	{ name = "shaderDenormPreserveFloat16", type = "u32", read-only = true }, { name = "shaderDenormPreserveFloat32", type = "u32", read-only = true }, { name = "shaderDenormPreserveFloat64", type = "u32", read-only = true }, { name = "shaderDenormFlushToZeroFloat16", type = "u32", read-only = true }, { name = "shaderDenormFlushToZeroFloat32", type = "u32", read-only = true }, { name = "shaderDenormFlushToZeroFloat64", type = "u32", read-only = true }, { name = "shaderSignedZeroInfNanPreserveFloat16", type = "u32", read-only = true }, { name = "shaderSignedZeroInfNanPreserveFloat32", type = "u32", read-only = true }, { name = "shaderSignedZeroInfNanPreserveFloat64", type = "u32", read-only = true },
-	{ name = "shaderRoundingModeRTEFloat16", type = "u32", read-only = true }, { name = "shaderRoundingModeRTEFloat32", type = "u32", read-only = true }, { name = "shaderRoundingModeRTEFloat64", type = "u32", read-only = true }, { name = "shaderRoundingModeRTZFloat16", type = "u32", read-only = true }, { name = "shaderRoundingModeRTZFloat32", type = "u32", read-only = true }, { name = "shaderRoundingModeRTZFloat64", type = "u32", read-only = true }
-]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceProperties2"
-c-type = "VkPhysicalDeviceProperties2"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan12Properties", c-type = "void *" }, { name = "properties.apiVersion", btrc = "apiVersion", type = "u32", read-only = true }, { name = "properties.vendorID", btrc = "vendorID", type = "u32", read-only = true }, { name = "properties.deviceType", btrc = "deviceType", type = "u32", read-only = true }, { name = "properties.deviceName", btrc = "deviceName", kind = "cstr" },
-	{ name = "properties.limits.maxImageDimension2D", btrc = "maxImageDimension2D", type = "u32", read-only = true }, { name = "properties.limits.maxImageArrayLayers", btrc = "maxImageArrayLayers", type = "u32", read-only = true }, { name = "properties.limits.maxUniformBufferRange", btrc = "maxUniformBufferRange", type = "u32", read-only = true }, { name = "properties.limits.maxStorageBufferRange", btrc = "maxStorageBufferRange", type = "u32", read-only = true }, { name = "properties.limits.maxDescriptorSetUniformBuffersDynamic", btrc = "maxDynamicUniformBuffers", type = "u32", read-only = true },
-	{ name = "properties.limits.bufferImageGranularity", btrc = "bufferImageGranularity", type = "u64", read-only = true }, { name = "properties.limits.maxMemoryAllocationCount", btrc = "maxMemoryAllocationCount", type = "u32", read-only = true },
-	{ name = "properties.limits.minUniformBufferOffsetAlignment", btrc = "minUniformBufferOffsetAlignment", type = "u64", read-only = true }, { name = "properties.limits.minStorageBufferOffsetAlignment", btrc = "minStorageBufferOffsetAlignment", type = "u64", read-only = true }, { name = "properties.limits.optimalBufferCopyRowPitchAlignment", btrc = "optimalBufferCopyRowPitchAlignment", type = "u64", read-only = true },
-	{ name = "properties.limits.timestampPeriod", btrc = "timestampPeriod", type = "f32", read-only = true }, { name = "properties.limits.maxVertexInputBindings", btrc = "maxVertexInputBindings", type = "u32", read-only = true }, { name = "properties.limits.maxColorAttachments", btrc = "maxColorAttachments", type = "u32", read-only = true }, { name = "properties.limits.maxSamplerAnisotropy", btrc = "maxSamplerAnisotropy", type = "f32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupSize[0]", btrc = "maxComputeWorkGroupSizeX", type = "u32", read-only = true },
-	{ name = "properties.limits.maxComputeWorkGroupSize[1]", btrc = "maxComputeWorkGroupSizeY", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupSize[2]", btrc = "maxComputeWorkGroupSizeZ", type = "u32", read-only = true },
-	{ name = "properties.limits.maxImageDimension3D", btrc = "maxImageDimension3D", type = "u32", read-only = true }, { name = "properties.limits.maxPerStageDescriptorStorageBuffers", btrc = "maxPerStageDescriptorStorageBuffers", type = "u32", read-only = true }, { name = "properties.limits.maxPerStageDescriptorStorageImages", btrc = "maxPerStageDescriptorStorageImages", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupInvocations", btrc = "maxComputeWorkGroupInvocations", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[0]", btrc = "maxComputeWorkGroupCountX", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[1]", btrc = "maxComputeWorkGroupCountY", type = "u32", read-only = true }, { name = "properties.limits.maxComputeWorkGroupCount[2]", btrc = "maxComputeWorkGroupCountZ", type = "u32", read-only = true },
-]
-[[native.bindings.records]]
-name = "VkFormatProperties"
-c-type = "VkFormatProperties"
-fields = [{ name = "optimalTilingFeatures", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkImageFormatProperties"
-c-type = "VkImageFormatProperties"
-fields = [{ name = "maxExtent.width", btrc = "maxWidth", type = "u32", read-only = true }, { name = "maxExtent.height", btrc = "maxHeight", type = "u32", read-only = true }, { name = "maxExtent.depth", btrc = "maxDepth", type = "u32", read-only = true }, { name = "maxMipLevels", type = "u32", read-only = true }, { name = "maxArrayLayers", type = "u32", read-only = true }, { name = "sampleCounts", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkMemoryType"
-c-type = "VkMemoryType"
-fields = [{ name = "propertyFlags", type = "u32", read-only = true }, { name = "heapIndex", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkMemoryHeap"
-c-type = "VkMemoryHeap"
-fields = [{ name = "size", type = "u64", read-only = true }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceMemoryProperties"
-c-type = "VkPhysicalDeviceMemoryProperties"
-fields = [{ name = "memoryTypeCount", type = "u32", read-only = true }, { name = "memoryTypes", kind = "bytes", max-len = 256, read-only = true }, { name = "memoryHeaps", kind = "bytes", max-len = 256, read-only = true }]
-[[native.bindings.records]]
-name = "VkQueueFamilyProperties"
-c-type = "VkQueueFamilyProperties"
-array = true
-array-handle-pattern = "^(?:const\\s+)?VkQueueFamilyProperties\\s*\\*$"
-fields = [{ name = "queueFlags", type = "u32", read-only = true }, { name = "queueCount", type = "u32", read-only = true }, { name = "timestampValidBits", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkDeviceQueueCreateInfo"
-c-type = "VkDeviceQueueCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "queueFamilyIndex", type = "u32", c-type = "uint32_t" }, { name = "queueCount", type = "u32", c-type = "uint32_t" }, { name = "pQueuePriorities", kind = "bytes_ptr", c-type = "const float *" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT"
-c-type = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "vertexAttributeInstanceRateDivisor", type = "u32", c-type = "VkBool32" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVulkan13Features"
-c-type = "VkPhysicalDeviceVulkan13Features"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT", c-type = "void *" }, { name = "dynamicRendering", type = "u32", c-type = "VkBool32" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVulkan12Features"
-c-type = "VkPhysicalDeviceVulkan12Features"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan13Features", c-type = "void *" }, { name = "storageBuffer8BitAccess", type = "u32", c-type = "VkBool32" }, { name = "uniformAndStorageBuffer8BitAccess", type = "u32", c-type = "VkBool32" }, { name = "shaderFloat16", type = "u32", c-type = "VkBool32" }, { name = "shaderInt8", type = "u32", c-type = "VkBool32" }, { name = "scalarBlockLayout", type = "u32", c-type = "VkBool32" }, { name = "uniformBufferStandardLayout", type = "u32", c-type = "VkBool32" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceVulkan11Features"
-c-type = "VkPhysicalDeviceVulkan11Features"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan12Features", c-type = "void *" }, { name = "storageBuffer16BitAccess", type = "u32", c-type = "VkBool32" }, { name = "uniformAndStorageBuffer16BitAccess", type = "u32", c-type = "VkBool32" }, { name = "variablePointersStorageBuffer", type = "u32", c-type = "VkBool32" }, { name = "variablePointers", type = "u32", c-type = "VkBool32" }]
-[[native.bindings.records]]
-name = "VkPhysicalDeviceFeatures2"
-c-type = "VkPhysicalDeviceFeatures2"
-fields = [
-    { name = "sType", type = "u32", c-type = "VkStructureType" },
-    { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceVulkan11Features", c-type = "void *" },
-    { name = "features.robustBufferAccess", btrc = "robustBufferAccess", type = "u32", c-type = "VkBool32" },
-    { name = "features.fullDrawIndexUint32", btrc = "fullDrawIndexUint32", type = "u32", c-type = "VkBool32" },
-    { name = "features.independentBlend", btrc = "independentBlend", type = "u32", c-type = "VkBool32" },
-    { name = "features.depthBiasClamp", btrc = "depthBiasClamp", type = "u32", c-type = "VkBool32" },
-    { name = "features.samplerAnisotropy", btrc = "samplerAnisotropy", type = "u32", c-type = "VkBool32" },
-    { name = "features.vertexPipelineStoresAndAtomics", btrc = "vertexPipelineStoresAndAtomics", type = "u32", c-type = "VkBool32" },
-    { name = "features.fragmentStoresAndAtomics", btrc = "fragmentStoresAndAtomics", type = "u32", c-type = "VkBool32" },
-    { name = "features.shaderInt64", btrc = "shaderInt64", type = "u32", c-type = "VkBool32" },
-    { name = "features.shaderInt16", btrc = "shaderInt16", type = "u32", c-type = "VkBool32" },
-]
-[[native.bindings.records]]
-name = "VkDeviceCreateInfo"
-c-type = "VkDeviceCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPhysicalDeviceFeatures2", c-type = "const void *" }, { name = "queueCreateInfoCount", type = "u32", c-type = "uint32_t" }, { name = "pQueueCreateInfos", kind = "handle", handle = "VkDeviceQueueCreateInfo", c-type = "const VkDeviceQueueCreateInfo *" }, { name = "ppEnabledExtensionNames", kind = "str_array", count-field = "enabledExtensionCount", count-c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkMemoryRequirements"
-c-type = "VkMemoryRequirements"
-fields = [{ name = "size", type = "u64", read-only = true }, { name = "alignment", type = "u64", read-only = true }, { name = "memoryTypeBits", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkMemoryAllocateInfo"
-c-type = "VkMemoryAllocateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkMemoryDedicatedAllocateInfo", c-type = "const void *" }, { name = "allocationSize", type = "u64", c-type = "VkDeviceSize" }, { name = "memoryTypeIndex", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkMemoryDedicatedAllocateInfo"
-c-type = "VkMemoryDedicatedAllocateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }]
-[[native.bindings.records]]
-name = "VkImageMemoryRequirementsInfo2"
-c-type = "VkImageMemoryRequirementsInfo2"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }]
-[[native.bindings.records]]
-name = "VkMemoryDedicatedRequirements"
-c-type = "VkMemoryDedicatedRequirements"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "prefersDedicatedAllocation", type = "u32", read-only = true }, { name = "requiresDedicatedAllocation", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkMemoryRequirements2"
-c-type = "VkMemoryRequirements2"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkMemoryDedicatedRequirements", c-type = "void *" }, { name = "memoryRequirements.size", btrc = "size", type = "u64", read-only = true }, { name = "memoryRequirements.alignment", btrc = "alignment", type = "u64", read-only = true }, { name = "memoryRequirements.memoryTypeBits", btrc = "memoryTypeBits", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkBufferCreateInfo"
-c-type = "VkBufferCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "size", type = "u64", c-type = "VkDeviceSize" }, { name = "usage", type = "u32", c-type = "VkBufferUsageFlags" }, { name = "sharingMode", type = "u32", c-type = "VkSharingMode" }]
-[[native.bindings.records]]
-name = "VkImageCreateInfo"
-c-type = "VkImageCreateInfo"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkImageCreateFlags" }, { name = "imageType", type = "u32", c-type = "VkImageType" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "extent.width", btrc = "extentWidth", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extentHeight", type = "u32", c-type = "uint32_t" }, { name = "extent.depth", btrc = "extentDepth", type = "u32", c-type = "uint32_t" },
-	{ name = "mipLevels", type = "u32", c-type = "uint32_t" }, { name = "arrayLayers", type = "u32", c-type = "uint32_t" }, { name = "samples", type = "u32", c-type = "VkSampleCountFlagBits" }, { name = "tiling", type = "u32", c-type = "VkImageTiling" }, { name = "usage", type = "u32", c-type = "VkImageUsageFlags" }, { name = "sharingMode", type = "u32", c-type = "VkSharingMode" }, { name = "initialLayout", type = "u32", c-type = "VkImageLayout" },
-]
-[[native.bindings.records]]
-name = "VkImageViewCreateInfo"
-c-type = "VkImageViewCreateInfo"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }, { name = "viewType", type = "u32", c-type = "VkImageViewType" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "subresourceRange.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" },
-	{ name = "subresourceRange.baseMipLevel", btrc = "baseMipLevel", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.levelCount", btrc = "levelCount", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkSamplerCreateInfo"
-c-type = "VkSamplerCreateInfo"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "magFilter", type = "u32", c-type = "VkFilter" }, { name = "minFilter", type = "u32", c-type = "VkFilter" }, { name = "mipmapMode", type = "u32", c-type = "VkSamplerMipmapMode" }, { name = "addressModeU", type = "u32", c-type = "VkSamplerAddressMode" }, { name = "addressModeV", type = "u32", c-type = "VkSamplerAddressMode" }, { name = "addressModeW", type = "u32", c-type = "VkSamplerAddressMode" },
-	{ name = "anisotropyEnable", type = "u32", c-type = "VkBool32" }, { name = "maxAnisotropy", type = "f32", c-type = "float" }, { name = "compareEnable", type = "u32", c-type = "VkBool32" }, { name = "compareOp", type = "u32", c-type = "VkCompareOp" }, { name = "minLod", type = "f32", c-type = "float" }, { name = "maxLod", type = "f32", c-type = "float" }, { name = "borderColor", type = "u32", c-type = "VkBorderColor" },
-]
-[[native.bindings.records]]
-name = "VkShaderModuleCreateInfo"
-c-type = "VkShaderModuleCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pCode", kind = "bytes_ptr", c-type = "const uint32_t *", len-field = "codeSize", len-c-type = "size_t" }]
-[[native.bindings.records]]
-name = "VkSpecializationMapEntry"
-c-type = "VkSpecializationMapEntry"
-array = true
-fields = [{ name = "constantID", type = "u32", c-type = "uint32_t" }, { name = "offset", type = "u32", c-type = "uint32_t" }, { name = "size", type = "i64", c-type = "size_t" }]
-[[native.bindings.records]]
-name = "VkSpecializationInfo"
-c-type = "VkSpecializationInfo"
-fields = [{ name = "mapEntryCount", type = "u32", c-type = "uint32_t" }, { name = "pMapEntries", kind = "handle", handle = "VkSpecializationMapEntryArray", c-type = "const VkSpecializationMapEntry *" }, { name = "pData", kind = "bytes_ptr", c-type = "const void *", len-field = "dataSize", len-c-type = "size_t" }]
-[[native.bindings.records]]
-name = "VkPipelineShaderStageCreateInfo"
-c-type = "VkPipelineShaderStageCreateInfo"
-array = true
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "stage", type = "u32", c-type = "VkShaderStageFlagBits" }, { name = "module", kind = "handle", handle = "VkShaderModule", c-type = "VkShaderModule" }, { name = "pName", kind = "cstr_ptr" }, { name = "pSpecializationInfo", kind = "handle", handle = "VkSpecializationInfo", c-type = "const VkSpecializationInfo *" }]
-[[native.bindings.records]]
-name = "VkVertexInputBindingDescription"
-c-type = "VkVertexInputBindingDescription"
-array = true
-fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "stride", type = "u32", c-type = "uint32_t" }, { name = "inputRate", type = "u32", c-type = "VkVertexInputRate" }]
-[[native.bindings.records]]
-name = "VkVertexInputAttributeDescription"
-c-type = "VkVertexInputAttributeDescription"
-array = true
-fields = [{ name = "location", type = "u32", c-type = "uint32_t" }, { name = "binding", type = "u32", c-type = "uint32_t" }, { name = "format", type = "u32", c-type = "VkFormat" }, { name = "offset", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkVertexInputBindingDivisorDescriptionEXT"
-c-type = "VkVertexInputBindingDivisorDescriptionEXT"
-array = true
-fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "divisor", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkPipelineVertexInputDivisorStateCreateInfoEXT"
-c-type = "VkPipelineVertexInputDivisorStateCreateInfoEXT"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "vertexBindingDivisorCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexBindingDivisors", kind = "handle", handle = "VkVertexInputBindingDivisorDescriptionEXTArray", c-type = "const VkVertexInputBindingDivisorDescriptionEXT *" }]
-[[native.bindings.records]]
-name = "VkPipelineVertexInputStateCreateInfo"
-c-type = "VkPipelineVertexInputStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPipelineVertexInputDivisorStateCreateInfoEXT", c-type = "const void *" }, { name = "vertexBindingDescriptionCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexBindingDescriptions", kind = "handle", handle = "VkVertexInputBindingDescriptionArray", c-type = "const VkVertexInputBindingDescription *" }, { name = "vertexAttributeDescriptionCount", type = "u32", c-type = "uint32_t" }, { name = "pVertexAttributeDescriptions", kind = "handle", handle = "VkVertexInputAttributeDescriptionArray", c-type = "const VkVertexInputAttributeDescription *" }]
-[[native.bindings.records]]
-name = "VkPipelineInputAssemblyStateCreateInfo"
-c-type = "VkPipelineInputAssemblyStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "topology", type = "u32", c-type = "VkPrimitiveTopology" }, { name = "primitiveRestartEnable", type = "u32", c-type = "VkBool32" }]
-[[native.bindings.records]]
-name = "VkPipelineViewportStateCreateInfo"
-c-type = "VkPipelineViewportStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "viewportCount", type = "u32", c-type = "uint32_t" }, { name = "scissorCount", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkPipelineRasterizationStateCreateInfo"
-c-type = "VkPipelineRasterizationStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "polygonMode", type = "u32", c-type = "VkPolygonMode" }, { name = "cullMode", type = "u32", c-type = "VkCullModeFlags" }, { name = "frontFace", type = "u32", c-type = "VkFrontFace" }, { name = "depthBiasEnable", type = "u32", c-type = "VkBool32" }, { name = "depthBiasConstantFactor", type = "f32", c-type = "float" }, { name = "depthBiasClamp", type = "f32", c-type = "float" }, { name = "depthBiasSlopeFactor", type = "f32", c-type = "float" }, { name = "lineWidth", type = "f32", c-type = "float" }]
-[[native.bindings.records]]
-name = "VkPipelineMultisampleStateCreateInfo"
-c-type = "VkPipelineMultisampleStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "rasterizationSamples", type = "u32", c-type = "VkSampleCountFlagBits" }]
-[[native.bindings.records]]
-name = "VkPipelineDepthStencilStateCreateInfo"
-c-type = "VkPipelineDepthStencilStateCreateInfo"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "depthTestEnable", type = "u32", c-type = "VkBool32" }, { name = "depthWriteEnable", type = "u32", c-type = "VkBool32" }, { name = "depthCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "stencilTestEnable", type = "u32", c-type = "VkBool32" },
-	{ name = "front.failOp", btrc = "frontFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.passOp", btrc = "frontPassOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.depthFailOp", btrc = "frontDepthFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "front.compareOp", btrc = "frontCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "front.compareMask", btrc = "frontCompareMask", type = "u32", c-type = "uint32_t" }, { name = "front.writeMask", btrc = "frontWriteMask", type = "u32", c-type = "uint32_t" },
-	{ name = "back.failOp", btrc = "backFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.passOp", btrc = "backPassOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.depthFailOp", btrc = "backDepthFailOp", type = "u32", c-type = "VkStencilOp" }, { name = "back.compareOp", btrc = "backCompareOp", type = "u32", c-type = "VkCompareOp" }, { name = "back.compareMask", btrc = "backCompareMask", type = "u32", c-type = "uint32_t" }, { name = "back.writeMask", btrc = "backWriteMask", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkPipelineColorBlendAttachmentState"
-c-type = "VkPipelineColorBlendAttachmentState"
-array = true
-fields = [{ name = "blendEnable", type = "u32", c-type = "VkBool32" }, { name = "srcColorBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "dstColorBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "colorBlendOp", type = "u32", c-type = "VkBlendOp" }, { name = "srcAlphaBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "dstAlphaBlendFactor", type = "u32", c-type = "VkBlendFactor" }, { name = "alphaBlendOp", type = "u32", c-type = "VkBlendOp" }, { name = "colorWriteMask", type = "u32", c-type = "VkColorComponentFlags" }]
-[[native.bindings.records]]
-name = "VkPipelineColorBlendStateCreateInfo"
-c-type = "VkPipelineColorBlendStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "attachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pAttachments", kind = "handle", handle = "VkPipelineColorBlendAttachmentStateArray", c-type = "const VkPipelineColorBlendAttachmentState *" }]
-[[native.bindings.records]]
-name = "VkPipelineDynamicStateCreateInfo"
-c-type = "VkPipelineDynamicStateCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "dynamicStateCount", type = "u32", c-type = "uint32_t" }, { name = "pDynamicStates", kind = "bytes_ptr", c-type = "const VkDynamicState *" }]
-[[native.bindings.records]]
-name = "VkPipelineRenderingCreateInfo"
-c-type = "VkPipelineRenderingCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "colorAttachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pColorAttachmentFormats", kind = "bytes_ptr", c-type = "const VkFormat *" }, { name = "depthAttachmentFormat", type = "u32", c-type = "VkFormat" }, { name = "stencilAttachmentFormat", type = "u32", c-type = "VkFormat" }]
-[[native.bindings.records]]
-name = "VkGraphicsPipelineCreateInfo"
-c-type = "VkGraphicsPipelineCreateInfo"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "pNext", kind = "handle", handle = "VkPipelineRenderingCreateInfo", c-type = "const void *" }, { name = "stageCount", type = "u32", c-type = "uint32_t" }, { name = "pStages", kind = "handle", handle = "VkPipelineShaderStageCreateInfoArray", c-type = "const VkPipelineShaderStageCreateInfo *" },
-	{ name = "pVertexInputState", kind = "handle", handle = "VkPipelineVertexInputStateCreateInfo", c-type = "const VkPipelineVertexInputStateCreateInfo *" }, { name = "pInputAssemblyState", kind = "handle", handle = "VkPipelineInputAssemblyStateCreateInfo", c-type = "const VkPipelineInputAssemblyStateCreateInfo *" }, { name = "pViewportState", kind = "handle", handle = "VkPipelineViewportStateCreateInfo", c-type = "const VkPipelineViewportStateCreateInfo *" },
-	{ name = "pRasterizationState", kind = "handle", handle = "VkPipelineRasterizationStateCreateInfo", c-type = "const VkPipelineRasterizationStateCreateInfo *" }, { name = "pMultisampleState", kind = "handle", handle = "VkPipelineMultisampleStateCreateInfo", c-type = "const VkPipelineMultisampleStateCreateInfo *" }, { name = "pDepthStencilState", kind = "handle", handle = "VkPipelineDepthStencilStateCreateInfo", c-type = "const VkPipelineDepthStencilStateCreateInfo *" },
-	{ name = "pColorBlendState", kind = "handle", handle = "VkPipelineColorBlendStateCreateInfo", c-type = "const VkPipelineColorBlendStateCreateInfo *" }, { name = "pDynamicState", kind = "handle", handle = "VkPipelineDynamicStateCreateInfo", c-type = "const VkPipelineDynamicStateCreateInfo *" }, { name = "layout", kind = "handle", handle = "VkPipelineLayout", c-type = "VkPipelineLayout" },
-]
-[[native.bindings.records]]
-name = "VkComputePipelineCreateInfo"
-c-type = "VkComputePipelineCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "stage.sType", btrc = "stageSType", type = "u32", c-type = "VkStructureType" }, { name = "stage.stage", btrc = "stageKind", type = "u32", c-type = "VkShaderStageFlagBits" }, { name = "stage.module", btrc = "stageModule", kind = "handle", handle = "VkShaderModule", c-type = "VkShaderModule" }, { name = "stage.pName", btrc = "stageName", kind = "cstr_ptr" }, { name = "stage.pSpecializationInfo", btrc = "stageSpecInfo", kind = "handle", handle = "VkSpecializationInfo", c-type = "const VkSpecializationInfo *" }, { name = "layout", kind = "handle", handle = "VkPipelineLayout", c-type = "VkPipelineLayout" }]
-[[native.bindings.records]]
-name = "VkPipelineLayoutCreateInfo"
-c-type = "VkPipelineLayoutCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "setLayoutCount", type = "u32", c-type = "uint32_t" }, { name = "pSetLayouts", kind = "handle", handle = "VkDescriptorSetLayoutArray", c-type = "const VkDescriptorSetLayout *" }]
-[[native.bindings.records]]
-name = "VkDescriptorSetLayoutBinding"
-c-type = "VkDescriptorSetLayoutBinding"
-array = true
-fields = [{ name = "binding", type = "u32", c-type = "uint32_t" }, { name = "descriptorType", type = "u32", c-type = "VkDescriptorType" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }, { name = "stageFlags", type = "u32", c-type = "VkShaderStageFlags" }]
-[[native.bindings.records]]
-name = "VkDescriptorSetLayoutCreateInfo"
-c-type = "VkDescriptorSetLayoutCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "bindingCount", type = "u32", c-type = "uint32_t" }, { name = "pBindings", kind = "handle", handle = "VkDescriptorSetLayoutBindingArray", c-type = "const VkDescriptorSetLayoutBinding *" }]
-[[native.bindings.records]]
-name = "VkDescriptorPoolSize"
-c-type = "VkDescriptorPoolSize"
-array = true
-fields = [{ name = "type", type = "u32", c-type = "VkDescriptorType" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkDescriptorPoolCreateInfo"
-c-type = "VkDescriptorPoolCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "maxSets", type = "u32", c-type = "uint32_t" }, { name = "poolSizeCount", type = "u32", c-type = "uint32_t" }, { name = "pPoolSizes", kind = "handle", handle = "VkDescriptorPoolSizeArray", c-type = "const VkDescriptorPoolSize *" }]
-[[native.bindings.records]]
-name = "VkDescriptorSetAllocateInfo"
-c-type = "VkDescriptorSetAllocateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "descriptorPool", kind = "handle", handle = "VkDescriptorPool", c-type = "VkDescriptorPool" }, { name = "descriptorSetCount", type = "u32", c-type = "uint32_t" }, { name = "pSetLayouts", kind = "handle", handle = "VkDescriptorSetLayoutArray", c-type = "const VkDescriptorSetLayout *" }]
-[[native.bindings.records]]
-name = "VkDescriptorBufferInfo"
-c-type = "VkDescriptorBufferInfo"
-fields = [{ name = "buffer", kind = "handle", handle = "VkBuffer", c-type = "VkBuffer" }, { name = "offset", type = "u64", c-type = "VkDeviceSize" }, { name = "range", type = "u64", c-type = "VkDeviceSize" }]
-[[native.bindings.records]]
-name = "VkDescriptorImageInfo"
-c-type = "VkDescriptorImageInfo"
-fields = [{ name = "sampler", kind = "handle", handle = "VkSampler", c-type = "VkSampler" }, { name = "imageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "imageLayout", type = "u32", c-type = "VkImageLayout" }]
-[[native.bindings.records]]
-name = "VkWriteDescriptorSet"
-c-type = "VkWriteDescriptorSet"
-array = true
-array-handle-pattern = "^(?:const\\s+)?VkWriteDescriptorSet\\s*\\*$"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "dstSet", kind = "handle", handle = "VkDescriptorSet", c-type = "VkDescriptorSet" }, { name = "dstBinding", type = "u32", c-type = "uint32_t" }, { name = "descriptorCount", type = "u32", c-type = "uint32_t" }, { name = "descriptorType", type = "u32", c-type = "VkDescriptorType" }, { name = "pImageInfo", kind = "handle", handle = "VkDescriptorImageInfo", c-type = "const VkDescriptorImageInfo *" }, { name = "pBufferInfo", kind = "handle", handle = "VkDescriptorBufferInfo", c-type = "const VkDescriptorBufferInfo *" }]
-[[native.bindings.records]]
-name = "VkCommandPoolCreateInfo"
-c-type = "VkCommandPoolCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkCommandPoolCreateFlags" }, { name = "queueFamilyIndex", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkCommandBufferAllocateInfo"
-c-type = "VkCommandBufferAllocateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "commandPool", kind = "handle", handle = "VkCommandPool", c-type = "VkCommandPool" }, { name = "level", type = "u32", c-type = "VkCommandBufferLevel" }, { name = "commandBufferCount", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkCommandBufferBeginInfo"
-c-type = "VkCommandBufferBeginInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkCommandBufferUsageFlags" }]
-[[native.bindings.records]]
-name = "VkFenceCreateInfo"
-c-type = "VkFenceCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "flags", type = "u32", c-type = "VkFenceCreateFlags" }]
-[[native.bindings.records]]
-name = "VkQueryPoolCreateInfo"
-c-type = "VkQueryPoolCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "queryType", type = "u32", c-type = "VkQueryType" }, { name = "queryCount", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkSemaphoreCreateInfo"
-c-type = "VkSemaphoreCreateInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }]
-[[native.bindings.records]]
-name = "VkSubmitInfo"
-c-type = "VkSubmitInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "waitSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pWaitSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }, { name = "pWaitDstStageMask", kind = "bytes_ptr", c-type = "const VkPipelineStageFlags *" }, { name = "commandBufferCount", type = "u32", c-type = "uint32_t" }, { name = "pCommandBuffers", kind = "handle", handle = "VkCommandBufferArray", c-type = "const VkCommandBuffer *" }, { name = "signalSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pSignalSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }]
-[[native.bindings.records]]
-name = "VkRenderingAttachmentInfo"
-c-type = "VkRenderingAttachmentInfo"
-array = true
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "imageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "imageLayout", type = "u32", c-type = "VkImageLayout" }, { name = "resolveMode", type = "u32", c-type = "VkResolveModeFlagBits" }, { name = "resolveImageView", kind = "handle", handle = "VkImageView", c-type = "VkImageView" }, { name = "resolveImageLayout", type = "u32", c-type = "VkImageLayout" }, { name = "loadOp", type = "u32", c-type = "VkAttachmentLoadOp" }, { name = "storeOp", type = "u32", c-type = "VkAttachmentStoreOp" },
-	{ name = "clearValue.color.float32[0]", btrc = "clearR", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[1]", btrc = "clearG", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[2]", btrc = "clearB", type = "f32", c-type = "float" }, { name = "clearValue.color.float32[3]", btrc = "clearA", type = "f32", c-type = "float" }, { name = "clearValue.depthStencil.depth", btrc = "clearDepth", type = "f32", c-type = "float" }, { name = "clearValue.depthStencil.stencil", btrc = "clearStencil", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkRenderingInfo"
-c-type = "VkRenderingInfo"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "renderArea.extent.width", btrc = "areaWidth", type = "u32", c-type = "uint32_t" }, { name = "renderArea.extent.height", btrc = "areaHeight", type = "u32", c-type = "uint32_t" }, { name = "layerCount", type = "u32", c-type = "uint32_t" }, { name = "colorAttachmentCount", type = "u32", c-type = "uint32_t" }, { name = "pColorAttachments", kind = "handle", handle = "VkRenderingAttachmentInfoArray", c-type = "const VkRenderingAttachmentInfo *" }, { name = "pDepthAttachment", kind = "handle", handle = "VkRenderingAttachmentInfo", c-type = "const VkRenderingAttachmentInfo *" }, { name = "pStencilAttachment", kind = "handle", handle = "VkRenderingAttachmentInfo", c-type = "const VkRenderingAttachmentInfo *" }]
-[[native.bindings.records]]
-name = "VkViewport"
-c-type = "VkViewport"
-fields = [{ name = "x", type = "f32", c-type = "float" }, { name = "y", type = "f32", c-type = "float" }, { name = "width", type = "f32", c-type = "float" }, { name = "height", type = "f32", c-type = "float" }, { name = "minDepth", type = "f32", c-type = "float" }, { name = "maxDepth", type = "f32", c-type = "float" }]
-[[native.bindings.records]]
-name = "VkRect2D"
-c-type = "VkRect2D"
-fields = [{ name = "offset.x", btrc = "offX", type = "i32", c-type = "int32_t" }, { name = "offset.y", btrc = "offY", type = "i32", c-type = "int32_t" }, { name = "extent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }]
-[[native.bindings.records]]
-name = "VkBufferCopy"
-c-type = "VkBufferCopy"
-fields = [{ name = "srcOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "dstOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "size", type = "u64", c-type = "VkDeviceSize" }]
-[[native.bindings.records]]
-name = "VkBufferImageCopy"
-c-type = "VkBufferImageCopy"
-fields = [
-	{ name = "bufferOffset", type = "u64", c-type = "VkDeviceSize" }, { name = "bufferRowLength", type = "u32", c-type = "uint32_t" }, { name = "bufferImageHeight", type = "u32", c-type = "uint32_t" }, { name = "imageSubresource.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" }, { name = "imageSubresource.mipLevel", btrc = "mipLevel", type = "u32", c-type = "uint32_t" }, { name = "imageSubresource.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" },
-	{ name = "imageSubresource.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" }, { name = "imageOffset.x", btrc = "offX", type = "i32", c-type = "int32_t" }, { name = "imageOffset.y", btrc = "offY", type = "i32", c-type = "int32_t" }, { name = "imageOffset.z", btrc = "offZ", type = "i32", c-type = "int32_t" }, { name = "imageExtent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.depth", btrc = "extD", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkImageCopy"
-c-type = "VkImageCopy"
-fields = [
-	{ name = "srcSubresource.aspectMask", btrc = "srcAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "srcSubresource.mipLevel", btrc = "srcMip", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.baseArrayLayer", btrc = "srcBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.layerCount", btrc = "srcLayerCount", type = "u32", c-type = "uint32_t" }, { name = "srcOffset.x", btrc = "srcOffX", type = "i32", c-type = "int32_t" }, { name = "srcOffset.y", btrc = "srcOffY", type = "i32", c-type = "int32_t" },
-	{ name = "srcOffset.z", btrc = "srcOffZ", type = "i32", c-type = "int32_t" }, { name = "dstSubresource.aspectMask", btrc = "dstAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "dstSubresource.mipLevel", btrc = "dstMip", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.baseArrayLayer", btrc = "dstBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.layerCount", btrc = "dstLayerCount", type = "u32", c-type = "uint32_t" },
-	{ name = "dstOffset.x", btrc = "dstOffX", type = "i32", c-type = "int32_t" }, { name = "dstOffset.y", btrc = "dstOffY", type = "i32", c-type = "int32_t" }, { name = "dstOffset.z", btrc = "dstOffZ", type = "i32", c-type = "int32_t" }, { name = "extent.width", btrc = "extW", type = "u32", c-type = "uint32_t" }, { name = "extent.height", btrc = "extH", type = "u32", c-type = "uint32_t" }, { name = "extent.depth", btrc = "extD", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkImageBlit"
-c-type = "VkImageBlit"
-fields = [
-	{ name = "srcSubresource.aspectMask", btrc = "srcAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "srcSubresource.mipLevel", btrc = "srcMip", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.baseArrayLayer", btrc = "srcBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "srcSubresource.layerCount", btrc = "srcLayerCount", type = "u32", c-type = "uint32_t" }, { name = "srcOffsets[1].x", btrc = "srcMaxX", type = "i32", c-type = "int32_t" }, { name = "srcOffsets[1].y", btrc = "srcMaxY", type = "i32", c-type = "int32_t" }, { name = "srcOffsets[1].z", btrc = "srcMaxZ", type = "i32", c-type = "int32_t" },
-	{ name = "dstSubresource.aspectMask", btrc = "dstAspect", type = "u32", c-type = "VkImageAspectFlags" }, { name = "dstSubresource.mipLevel", btrc = "dstMip", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.baseArrayLayer", btrc = "dstBaseLayer", type = "u32", c-type = "uint32_t" }, { name = "dstSubresource.layerCount", btrc = "dstLayerCount", type = "u32", c-type = "uint32_t" }, { name = "dstOffsets[1].x", btrc = "dstMaxX", type = "i32", c-type = "int32_t" }, { name = "dstOffsets[1].y", btrc = "dstMaxY", type = "i32", c-type = "int32_t" }, { name = "dstOffsets[1].z", btrc = "dstMaxZ", type = "i32", c-type = "int32_t" },
-]
-[[native.bindings.records]]
-name = "VkMemoryBarrier"
-c-type = "VkMemoryBarrier"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "srcAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "dstAccessMask", type = "u32", c-type = "VkAccessFlags" }]
-[[native.bindings.records]]
-name = "VkImageMemoryBarrier"
-c-type = "VkImageMemoryBarrier"
-array = true
-array-handle-pattern = "^(?:const\\s+)?VkImageMemoryBarrier\\s*\\*$"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "srcAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "dstAccessMask", type = "u32", c-type = "VkAccessFlags" }, { name = "oldLayout", type = "u32", c-type = "VkImageLayout" }, { name = "newLayout", type = "u32", c-type = "VkImageLayout" }, { name = "srcQueueFamilyIndex", type = "u32", c-type = "uint32_t" }, { name = "dstQueueFamilyIndex", type = "u32", c-type = "uint32_t" },
-	{ name = "image", kind = "handle", handle = "VkImage", c-type = "VkImage" }, { name = "subresourceRange.aspectMask", btrc = "aspectMask", type = "u32", c-type = "VkImageAspectFlags" }, { name = "subresourceRange.baseMipLevel", btrc = "baseMipLevel", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.levelCount", btrc = "levelCount", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.baseArrayLayer", btrc = "baseArrayLayer", type = "u32", c-type = "uint32_t" }, { name = "subresourceRange.layerCount", btrc = "layerCount", type = "u32", c-type = "uint32_t" },
-]
-[[native.bindings.records]]
-name = "VkSurfaceCapabilitiesKHR"
-c-type = "VkSurfaceCapabilitiesKHR"
-fields = [
-	{ name = "minImageCount", type = "u32", read-only = true }, { name = "maxImageCount", type = "u32", read-only = true }, { name = "currentExtent.width", btrc = "currentWidth", type = "u32", read-only = true }, { name = "currentExtent.height", btrc = "currentHeight", type = "u32", read-only = true }, { name = "minImageExtent.width", btrc = "minWidth", type = "u32", read-only = true }, { name = "minImageExtent.height", btrc = "minHeight", type = "u32", read-only = true },
-	{ name = "maxImageExtent.width", btrc = "maxWidth", type = "u32", read-only = true }, { name = "maxImageExtent.height", btrc = "maxHeight", type = "u32", read-only = true }, { name = "supportedTransforms", type = "u32", read-only = true }, { name = "currentTransform", type = "u32", read-only = true }, { name = "supportedCompositeAlpha", type = "u32", read-only = true }, { name = "supportedUsageFlags", type = "u32", read-only = true },
-]
-[[native.bindings.records]]
-name = "VkSurfaceFormatKHR"
-c-type = "VkSurfaceFormatKHR"
-array = true
-array-handle-pattern = "^(?:const\\s+)?VkSurfaceFormatKHR\\s*\\*$"
-fields = [{ name = "format", type = "u32", read-only = true }, { name = "colorSpace", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "VkSwapchainCreateInfoKHR"
-c-type = "VkSwapchainCreateInfoKHR"
-fields = [
-	{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "surface", kind = "handle", handle = "VkSurfaceKHR", c-type = "VkSurfaceKHR" }, { name = "minImageCount", type = "u32", c-type = "uint32_t" }, { name = "imageFormat", type = "u32", c-type = "VkFormat" }, { name = "imageColorSpace", type = "u32", c-type = "VkColorSpaceKHR" }, { name = "imageExtent.width", btrc = "extentWidth", type = "u32", c-type = "uint32_t" }, { name = "imageExtent.height", btrc = "extentHeight", type = "u32", c-type = "uint32_t" },
-	{ name = "imageArrayLayers", type = "u32", c-type = "uint32_t" }, { name = "imageUsage", type = "u32", c-type = "VkImageUsageFlags" }, { name = "imageSharingMode", type = "u32", c-type = "VkSharingMode" }, { name = "preTransform", type = "u32", c-type = "VkSurfaceTransformFlagBitsKHR" }, { name = "compositeAlpha", type = "u32", c-type = "VkCompositeAlphaFlagBitsKHR" }, { name = "presentMode", type = "u32", c-type = "VkPresentModeKHR" }, { name = "clipped", type = "u32", c-type = "VkBool32" }, { name = "oldSwapchain", kind = "handle", handle = "VkSwapchainKHR", c-type = "VkSwapchainKHR" },
-]
-[[native.bindings.records]]
-name = "VkPresentInfoKHR"
-c-type = "VkPresentInfoKHR"
-fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }, { name = "waitSemaphoreCount", type = "u32", c-type = "uint32_t" }, { name = "pWaitSemaphores", kind = "handle", handle = "VkSemaphoreArray", c-type = "const VkSemaphore *" }, { name = "swapchainCount", type = "u32", c-type = "uint32_t" }, { name = "pSwapchains", kind = "handle", handle = "VkSwapchainKHRArray", c-type = "const VkSwapchainKHR *" }, { name = "pImageIndices", kind = "bytes_ptr", c-type = "const uint32_t *" }]
 
 [[native.bindings]]
 module = "Library.GPU.RawD3d12"

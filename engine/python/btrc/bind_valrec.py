@@ -6,8 +6,10 @@ templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvo
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from . import bind_handles as bhand, bind_report as brep, bind_rules as br
-from .bind_rec import C_FIELD_RE, _reverse_c_type, check_scalar_type, is_id, norm_c_abi
+from .bind_rec import _reverse_c_type, check_scalar_type, is_id, norm_c_abi
 from .bind_report import check_bind
 from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
                           Surface)
@@ -166,7 +168,7 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
     check_bind(not raw_fields, f"by-value record '{name}' requires a non-empty 'fields' list")
     f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
     for f in raw_fields:
-        check_bind(not C_FIELD_RE.match(f["name"]) or bool(set(f) - VALREC_FIELD_KEYS),
+        check_bind(not rec.get("whole") and bool(set(f) - VALREC_FIELD_KEYS),
                    f"by-value record '{name}' has invalid field entry")
         fname, bt = f["name"], f.get("type", "")
         check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
@@ -189,7 +191,10 @@ def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict
             raise BindingError("E0144", f"by-value record '{name}.{fname}' does not support kind '{kind}'")
         fct = norm_c_abi(raw_fc, "field type") if raw_fc else ""
         check_bind(not fct or "*" in fct or fct == raw_void, f"invalid C type '{fct}' on '{name}.{fname}'")
-        f_lines.append(surf.part("cb", "valRecField").format(type=bt, name=btrc, init=init))
+        for length in reversed(dims := f.get("dims", ())):
+            init = surf.part("struct_class", "filled").format(value=init, length=length)
+        f_lines.append(surf.part("cb", "valRecField").format(
+            type=bt + "".join(f"[{length}]" for length in dims), name=btrc, init=init))
         m_lines.append(surf.part("cb", "valRecMapField").format(
             c_field=fname, c_field_type=fct, owner=name, field=btrc))
         rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
@@ -218,7 +223,7 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
             continue
         okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
         po = p_ov.get(okey, "")
-        if not po.startswith(("buffer:", "inout_buffer:", "nullable_inout_buffer:")):
+        if not po.startswith(("buffer:", "nullable_buffer:", "inout_buffer:", "nullable_inout_buffer:")):
             continue
         if p.type.sal_count:
             raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
@@ -228,7 +233,7 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
         lidx = by_name[lname]
         if lidx == i or lidx in skip:
             raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
-        if mode == "buffer":
+        if mode in ("buffer", "nullable_buffer"):
             if not cls._int_len_type(raw_params[lidx]):
                 raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
         elif not inout_len_type(cls, raw_params[lidx]):
@@ -238,6 +243,12 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
     return pairs
 
 
+def buffer_elem(cls, ref: RawTypeRef) -> str | None:
+    """What a pointer can go to several of: numbers, or structs that are values."""
+    rec = _valrec_lookup(cls.conv, ref)
+    return rec["to"] if rec else cls._buf_elem(ref)
+
+
 def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str, idx: int,
                          raw_void: str, ov_buf_pairs: dict[int, tuple[str, int]],
                          raw_params: list[RawParam]) -> BoundParam | None:
@@ -245,11 +256,17 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if idx in ov_buf_pairs:
         mode, lidx = ov_buf_pairs[idx]
         len_p = raw_params[lidx]
-        elem = cls._buf_elem(ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
+        elem = buffer_elem(cls, ref) if (ref.pointers == 1 and ref.array_len is None and ref.fn_ptr is None) else None
+        if elem is None and "inout" not in mode and (h := cls._match_handle(ref.raw, ref.c_tag)) is not None:
+            is_null = mode.startswith("nullable_")  # several structs or handles in one object, which knows how many
+            return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), ref.raw,
+                              "manifest", is_null, "borrowed", h.name, paired_idx=lidx, orig_idx=idx,
+                              len_type=cls._int_len_type(len_p), len_c_type=cls._c_abi(len_p.type))
         if elem is None or (mode != "buffer" and ref.is_const):
             raise cls._err(f"{mode} override on incompatible '{p.name or pname}' of '{sym_key}'")
         if mode == "buffer":
-            return cls._buf_param(pname, ref, elem, "manifest", idx, lidx, len_p)
+            made = cls._buf_param(pname, ref, elem, "manifest", idx, lidx, len_p)
+            return made if elem == cls._buf_elem(ref) else replace(made, check="")  # a struct has its own checks
         is_null = mode.startswith("nullable_")
         rt = cls._opt(cls._mp("rangeType").format(elem=elem), is_null)
         at = cls._mp("addrType").format(elem=elem)
@@ -321,14 +338,14 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
     if po in ("raw_buffer", "nullable_raw_buffer"):
-        rec = _valrec_lookup(cls.conv, ref)
-        elem = rec["to"] if rec else cls._buf_elem(ref)
+        elem = buffer_elem(cls, ref)
         if elem is None or ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
+        check = cls._buf_elem_check(ref) if elem == cls._buf_elem(ref) else ""
         return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
                           cls._mp("addrType").format(elem=elem), cls._c_abi(ref), ref.raw, "manifest",
-                          is_null, elem_type=elem, check="" if rec else cls._buf_elem_check(ref), orig_idx=idx)
+                          is_null, elem_type=elem, check=check, orig_idx=idx)
     return None
 
 

@@ -92,6 +92,8 @@ class Header {
 	/// The function that a name stands for, and the value of a constant.
 	private const JSONNode functions;
 	private const JSONNode constants;
+	/// The value of an enum that says which struct it is, for each struct that begins with one.
+	private const JSONNode own;
 	private const string constant;
 
 	Header(JSONNode binding) {
@@ -102,6 +104,7 @@ class Header {
 		self.sized = names(binding["sized"]);
 		self.functions = binding["functions"];
 		self.constants = binding["constants"];
+		self.own = binding["own"];
 		self.constant = binding["constant"].text;
 		Map<string, Statement> known = Map<string, Statement>();
 		for each in binding["stated"].fields {
@@ -137,6 +140,9 @@ class Header {
 			if (each.isChosen && !each.begins(self.enums)) {
 				for word in each.tokens {
 					used.add(word);
+				}
+				for name in each.names {
+					used.add(self.own[name].textOr(""));
 				}
 			}
 		}

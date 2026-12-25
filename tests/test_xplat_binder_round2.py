@@ -509,11 +509,11 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "typedef struct { const void *ro_p; void *rw_p; void_cb_t cb; } rec2_t;\n"
             "enum Foo { FOO_A = 1 };\n"
             "typedef struct { int32_t v; } Foo;\n"
-            "enum SmallE { SE_A = 1 };\n"
+            "typedef enum { SE_A = 1 } small_t;\n"
             "typedef unsigned long my_ulong_t;\n"
             "static inline void take_erased(void *opaque, void_cb_t fn, void *ctx) { (void)opaque; (void)fn; (void)ctx; }\n"
             "static inline int32_t take_foo_struct(Foo f) { return f.v; }\n"
-            "static inline void fill_small(enum SmallE *arr, uint32_t n) { (void)arr; (void)n; }\n"
+            "static inline void fill_small(small_t *arr, uint32_t n) { (void)arr; (void)n; }\n"
             "static inline int32_t out_ulong(my_ulong_t *out) { *out = 42UL; return 0; }\n"
             "static inline int32_t vt_out_ulong(com_o_t *self, my_ulong_t *out) { (void)self; *out = 99UL; return 0; }\n"
             "typedef struct {\n"
@@ -536,8 +536,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
         conv = (
             "@extends(c) @reader(c)\nconvention r2conv;\n"
             '@map(foreign = "my_ulong_t", to = "u64")\ntypeMap tm_ul;\n'
-            '@map(kind = "enum_scalar", foreign = "Foo", to = "i32")\nrule r_foo_enum;\n'
-            '@map(kind = "enum_scalar", foreign = "enum SmallE", to = "i64")\nrule r_small_enum;\n'
+            '@map(foreign = "small_t", to = "i64")\ntypeMap tm_small;\n'
             '@map(pattern = "^Gtk[A-Za-z0-9_]*\\\\s*\\\\*$", name = "GtkObj", ownership = "borrowed", '
             'cType = "void *", unify = "true")\nhandle h_gtk;\n'
             '@map(pattern = "^com_o_t\\\\s*\\\\*$", name = "ComO", ownership = "unique", '
@@ -602,8 +601,8 @@ class XplatBinderRound2Tests(unittest.TestCase):
                  "E0900", ""),
                 # B11: untagged `Foo` struct MUST NOT match `enum Foo` in unit.tags!
                 (base_hdr + 'symbols = ["take_foo_struct"]\n', "E0144", "cannot classify"),
-                # B11: 32-bit C enum mapped to i64 in buffer caught by C11 _Static_assert!
-                (base_hdr + 'symbols = ["fill_small"]\n', "E0900", "width mismatch"),
+                # B11: a type map that gives a 32-bit C enum 64 bits is refused
+                (base_hdr + 'symbols = ["fill_small"]\n', "E0144", "cannot classify"),
             ]
             for toml_s, code, substr in reject_cases:
                 tables(pkg, toml_s)

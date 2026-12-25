@@ -48,7 +48,7 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
         (p.orig_idx, p, p.c_type, "", False) for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
-        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0:
+        if p.role in ("buffer", "inout_buffer", "handle") and p.paired_idx >= 0:
             lc = p.len_c_type or (orig.params[p.paired_idx].type.raw
                                   if orig and p.paired_idx < len(orig.params) else "")
             if lc:
