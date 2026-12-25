@@ -100,7 +100,7 @@ class Rings(Programs):
             try { many.takeReader(); } catch (IError error) { Console.print(error.message()); }""", before=IMPORTS)
 
     def test_every_item_comes_once_and_in_order(self):
-        self.prints(["true", "true", "0", "4950000", "true"], """
+        self.prints(["true", "true", "0", "true", "true"], """
             SPSCRing<i64> ring = SPSCRing<i64>(8);
             SPSCWriter<i64> writer = ring.takeWriter();
             SPSCReader<i64> reader = ring.takeReader();
@@ -119,21 +119,35 @@ class Rings(Programs):
             pushing.join();
             Console.print(reader.isEmpty && writer.availableWrite == 8);
             Console.print(wrong);
+            // Each producer has its own sequence. A repeated item must not hide a missing one.
+            i64 producers = 1000;
+            i64 perProducer = 100;
             MPSCRing<i64> many = MPSCRing<i64>(8);
             MPSCReader<i64> taken = many.takeReader();
-            Task<i64> adding = spawn(() => {
+            Task<bool> reading = spawn(() => {
+                MemoryRange<i64> received = MemoryRange.allocate<i64>(producers);
+                received.fill(0);
+                i64 total = producers * perProducer;
                 i64 sum = 0;
-                for (i64 got = 0; got < 100000; got += 1) {
+                bool ordered = true;
+                for (i64 got = 0; got < total; got += 1) {
                     i64? item = taken.tryPop();
                     while (item == null) { item = taken.tryPop(); }
-                    sum += item || 0;
+                    i64 value = item || 0;
+                    i64 worker = value / perProducer;
+                    if (value < 0 || worker >= producers || value % perProducer != received[worker]) {
+                        ordered = false;
+                    } else {
+                        received[worker] += 1;
+                    }
+                    sum += value;
                 }
-                return sum;
+                return ordered && sum == total * (total - 1) / 2;
             });
-            Parallel.forRange(0, 1000, (i64 worker) => {
-                for (i64 i = 0; i < 100; i += 1) { while (!many.tryPush(i)) {} }
+            Parallel.forRange(0, producers, (i64 worker) => {
+                for (i64 i = 0; i < perProducer; i += 1) { while (!many.tryPush(worker * perProducer + i)) {} }
             });
-            Console.print(adding.join());
+            Console.print(reading.join());
             Console.print(taken.isEmpty && taken.availableRead == 0);""", before=IMPORTS)
 
 

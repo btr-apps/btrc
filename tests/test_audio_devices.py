@@ -204,16 +204,6 @@ void main() {
 
     def test_what_a_device_does_not_give_is_converted_and_said(self):
         lines = self.run_lines(THROUGH + NOISE + """
-class Hears implements IAudioCallback {
-	private const AudioRingWriter into;
-	public Hears(AudioRingWriter into) {
-		self.into = into;
-	}
-	@dsp public void process(AudioBlock block) {
-		self.into.put(block.inputs, block.frames);
-	}
-}
-
 void main() {
 	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 480, 1, 2);
 	backend.setSound("virtual", (channel, seconds) => f32(0.5 * Math.sin(Math.tau() * 1000.0 * seconds)));
@@ -228,7 +218,7 @@ void main() {
 
 	AudioRing ring = AudioRing(1, 131072);
 	AudioRingReader heard = ring.takeReader();
-	Hears hears = Hears(ring.takeWriter());
+	RingCallback hears = RingCallback(recording = ring.takeWriter());
 	AudioStream input = host.open(AudioStreamConfig(input = AudioEndpoint(), sampleRate = 44100.0), hears);
 	try {
 		Console.print(f"{input.sampleRate} {input.bufferFrames}");
@@ -245,10 +235,10 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines[:6], [
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(lines[:4], [
             "44100 441", "the output runs at 48000 Hz and is converted from 44100 Hz",
-            "44100 441", "the input runs at 48000 Hz and is converted to 44100 Hz",
-            *lines[4:6]])
+            "44100 441", "the input runs at 48000 Hz and is converted to 44100 Hz"])
         count, noise, xruns = lines[4].split()
         self.assertEqual(xruns, "0")
         # Two seconds, less the block that is still being heard.
