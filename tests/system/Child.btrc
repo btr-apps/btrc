@@ -73,9 +73,11 @@ public i32 child(string mode, Vector<string> args, string own) {
 			}
 		}
 	} else if (mode == "env") {
-		Console.print(Env.getOr(args[0], "none"));
+		for name in args {
+			Console.print(Env.getOr(name, "none"));
+		}
 	} else if (mode == "folder") {
-		Console.print(Path.fileName(Directory.current()));
+		Console.print(Directory.current());
 	} else if (mode == "beneath") {
 		Console.print(Directory.walk(args[0]).length);
 	} else if (mode == "removeAll") {
@@ -132,7 +134,9 @@ public i32 child(string mode, Vector<string> args, string own) {
 	} else if (mode == "window") {
 		Console.print(hasConsoleWindow() ? "a window" : "no window");
 	} else if (mode == "sharer") {
-		Console.print(Process.run(own, ["cat"], shareStdin = true).stdout);
+		ProcessOutput copied = Process.run(own, ["cat"], shareStdin = true);
+		Stdio.writeStdout(copied.stdout);
+		return copied.isSuccess ? 0 : 1;
 	}
 	return 0;
 }

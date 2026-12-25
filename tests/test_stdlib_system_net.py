@@ -323,6 +323,8 @@ void main() {
 	ProcessOutput unsetOut = Process.run("/bin/sh", ["-c", "printf '%s' \\"$BTRC_FULL_ENV_INHERIT\\""]);
 	Console.print(parentEnvOut.isSuccess && parentEnvOut.stdout == "from_parent_99" && envOut.isSuccess && envOut.stdout == "preserved_42" && unsetOut.isSuccess && unsetOut.stdout.isEmpty);
 
+	ProcessOutput noArgs = Process.run("true");
+	Console.print(noArgs.isSuccess && noArgs.exitCode == 0);
 	ProcessOutput out = Process.run("/bin/sh", ["-c", "printf 'out-ok'; printf 'err-ok' >&2; exit 7"]);
 	Console.print(out.exitCode == 7 && !out.isSuccess && out.stdout == "out-ok" && out.stderr == "err-ok" && Process.runStatus("/bin/sh", ["-c", "exit 3"]) == 3);
 
@@ -354,7 +356,7 @@ void main() {
 	Console.print((!ps.isSupported && pct == null) || (ps.isSupported && (pct == null || pct <= 100)));
 }
 """, extra_env={"BTRC_PARENT_ENV_INHERIT": "from_parent_99"})
-        self.assertEqual(lines, ["true"] * 11)
+        self.assertEqual(lines, ["true"] * 12)
 
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
