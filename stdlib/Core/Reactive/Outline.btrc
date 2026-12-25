@@ -2,7 +2,6 @@
 
 import Library.Core.Collections.{FlatIntMap, Handle};
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Core.Set;
 import Library.Core.Vector;
 
 /// Who belongs to whom. Each number is a place in the list of nodes, or -1 for none.
@@ -74,7 +73,7 @@ public class Outline<T> implements IItems<T> {
 
 	/// Goes from the first root down and to the side. Nodes that are in each other are never reached.
 	private static OutlineRows rowsOf(StateList<T> nodes, Branches tree, Selection opened) {
-		Set<u64> open = opened.followed();
+		opened.followed();
 		OutlineRows made = OutlineRows();
 		made.rowOf.resize(tree.next.length, -1);
 		i64 at = tree.firstRoot;
@@ -83,7 +82,7 @@ public class Outline<T> implements IItems<T> {
 			made.rowOf[at] = made.places.length;
 			made.places.push(at);
 			made.depths.push(depth);
-			if (tree.firstChild[at] >= 0 && open.has(nodes.keys[at].bits)) {
+			if (tree.firstChild[at] >= 0 && opened.holds(nodes.keys[at].bits)) {
 				at = tree.firstChild[at];
 				depth += 1;
 				continue;

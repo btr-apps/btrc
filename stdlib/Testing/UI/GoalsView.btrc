@@ -77,6 +77,6 @@ public View goalsView(@lazy @ui Function<GoalReport?()> report, @lazy @ui Functi
 	return UI.surface(UI.column([
 		UI.label("Goals").font(Font.Headline), UI.label(summaryText(report())).font(Font.Caption).color(Ink.TextSecondary).id("goals.summary"),
 		UI.progress((report().progressPercent || 0.0) / 100.0).id("goals.progress"),
-		UI.items<GoalLine>(lines.value, goalCell, ItemLayout.Rows(LINE_HEIGHT)).id("goals.lines"),
+		UI.items<GoalLine>(lines.value, (line) => goalCell(line), ItemLayout.Rows(LINE_HEIGHT)).id("goals.lines"),
 	]).pad(), MaterialKind.Popover).corner(Corner.Medium);
 }
