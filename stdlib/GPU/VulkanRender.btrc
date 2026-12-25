@@ -188,23 +188,9 @@ class VkEncoder {
 				case GPUCommand.GenerateMipmaps(textureId):
 					self.copy.generateMipmaps(cb, self.objects.texture(textureId));
 					self.counts.copies += 1;
-				case GPUCommand.BufferBarrier(bufferId, _, toState):
-					self.sync.useBuffer(self.objects.buffer(bufferId).sync, VkUse.forState(toState, GPUFormat.RGBA8Unorm));
-					self.counts.barriers += 1;
-				case GPUCommand.TextureBarrier(textureId, _, toState):
-					self.textureBarrier(cb, textureId, toState);
-					self.counts.barriers += 1;
 			}
 		}
 		return self.counts;
-	}
-
-	private void textureBarrier(VkCommandBuffer cb, Handle<GPUTexture> textureId, GPUResourceState toState) {
-		VkTextureEntry tex = self.objects.texture(textureId);
-		// Only a swapchain image has a present layout.
-		if (toState != GPUResourceState.Present || tex.presentable) {
-			tex.useWhole(self.sync, cb, VkUse.forState(toState, tex.format));
-		}
 	}
 
 	private void resetBindings() {

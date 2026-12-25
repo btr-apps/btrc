@@ -1,6 +1,6 @@
 //! Format: the pixel formats of textures and render targets, and the number that each GPU interface has for them.
 
-import Library.GPU.FormatMath;
+import Library.Core.Math;
 
 /// How the pixels of a texture or a render target are stored.
 public enum GPUFormat : u8 { R8Unorm = 1, RG8Unorm = 2, RGBA8Unorm = 3, RGBA8UnormSRGB = 4, BGRA8Unorm = 5, BGRA8UnormSRGB = 6, R16Float = 7, RG16Float = 8, RGBA16Float = 9, R32Float = 10, RG32Float = 11, RGBA32Float = 12, R32Uint = 13, RG32Uint = 14, RGBA32Uint = 15, RGB10A2Unorm = 16, D32Float = 17, D24PlusStencil8 = 18, D32FloatStencil8 = 19, R16Unorm = 20, RGBA16Unorm = 21, R16Uint = 22, R32Sint = 23 }
@@ -121,7 +121,14 @@ struct FormatFacts {
 /// How many bytes lie between two rows of `width` pixels when each row starts at a multiple of `align`: `null` when
 /// `align <= 0` or when the number is larger than an `i64`, and `0` when `width <= 0`.
 @inline @realtime public i64? rowPitch(GPUFormat fmt, i64 width, i64 align = 256) {
-	return alignedRowPitch(bytesPerPixel(fmt), width, align);
+	i64 pixel = bytesPerPixel(fmt);
+	if (align <= 0 || pixel <= 0) {
+		return null;
+	}
+	if (width > (I64_MAX - (align - 1)) / pixel) {
+		return null;
+	}
+	return (Math.max(width, 0) * pixel + align - 1) / align * align;
 }
 
 /// The `MTLPixelFormat` of `fmt`.

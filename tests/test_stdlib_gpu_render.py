@@ -583,7 +583,7 @@ import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Format;
+import Library.GPU.{Format, FormatMath};
 import Library.GPU.MetalBackend;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
@@ -612,7 +612,7 @@ void writePackedV(MemoryRange<u8> dst, i64 idx, u16 ux, u16 uy, u32 r10, u32 g10
 
 MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 	MemoryRange<u8> raw = t.readMipBytes(mip, layer);
-	i32 w = GPUTexture.mipExtent(t.width, mip); i32 h = GPUTexture.mipExtent(t.height, mip);
+	i32 w = textureMipExtent(t.width, mip); i32 h = textureMipExtent(t.height, mip);
 	i64 rowB = i64(w) * bytesPerPixel(t.format); i64 pitch = t.mipRowPitch(mip);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(rowB * i64(h));
 	for (i32 y = 0; y < h; y += 1) {{ out.copyRange(i64(y) * rowB, raw, i64(y) * pitch, rowB); }}

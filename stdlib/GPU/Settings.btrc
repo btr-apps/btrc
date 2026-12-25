@@ -1,4 +1,4 @@
-//! Settings: what a pipeline, a sampler, a pass, a barrier and a swapchain can be set to, the number that each GPU
+//! Settings: what a pipeline, a sampler, a pass and a swapchain can be set to, the number that each GPU
 //! interface has for it, and what each backend can do.
 
 import Library.GPU.ShaderModule;
@@ -289,53 +289,6 @@ public enum GPUAddressMode : u8 { ClampToEdge = 0, Repeat = 1, MirrorRepeat = 2,
 
 /// The stages that a shader can run in.
 public enum GPUShaderStage : u8 { Vertex = 0, Pixel = 1, Compute = 2 }
-
-/// `VkShaderStageFlagBits`.
-@inline @realtime public u32 vulkanShaderStage(GPUShaderStage value) {
-	switch (value) {
-		case GPUShaderStage.Vertex:
-			return 1;
-		case GPUShaderStage.Pixel:
-			return 16;
-		case GPUShaderStage.Compute:
-			return 32;
-	}
-}
-
-/// What a texture or a buffer is used for, which a barrier changes.
-public enum GPUResourceState : u8 { Undefined = 0, CopySrc = 1, CopyDst = 2, ShaderRead = 3, ShaderWrite = 4, RenderTarget = 5, Present = 6 }
-
-/// `MTLResourceUsage`, `VkImageLayout` and `D3D12_RESOURCE_STATES`.
-@inline @realtime GPUNumbers resourceStateNumbers(GPUResourceState value) {
-	switch (value) {
-		case GPUResourceState.Undefined:
-			return GPUNumbers(metal = 0, vulkan = 0, d3d12 = 0);
-		case GPUResourceState.CopySrc:
-			return GPUNumbers(metal = 1, vulkan = 6, d3d12 = 2048);
-		case GPUResourceState.CopyDst:
-			return GPUNumbers(metal = 2, vulkan = 7, d3d12 = 1024);
-		case GPUResourceState.ShaderRead:
-			return GPUNumbers(metal = 1, vulkan = 5, d3d12 = 192);
-		case GPUResourceState.ShaderWrite:
-			return GPUNumbers(metal = 2, vulkan = 1, d3d12 = 8);
-		case GPUResourceState.RenderTarget:
-			return GPUNumbers(metal = 3, vulkan = 2, d3d12 = 4);
-		case GPUResourceState.Present:
-			return GPUNumbers(metal = 1, vulkan = 1000001002, d3d12 = 0);
-	}
-}
-
-@inline @realtime public u32 metalResourceState(GPUResourceState value) {
-	return resourceStateNumbers(value).metal;
-}
-
-@inline @realtime public u32 vulkanResourceState(GPUResourceState value) {
-	return resourceStateNumbers(value).vulkan;
-}
-
-@inline @realtime public i32 d3d12ResourceState(GPUResourceState value) {
-	return i32(resourceStateNumbers(value).d3d12);
-}
 
 /// How an attribute of a vertex is stored.
 public enum VertexFormat : u8 { Float = 0, Float2 = 1, Float3 = 2, Float4 = 3, Int = 4, Int2 = 5, Int3 = 6, Int4 = 7, Uint = 8, Uint2 = 9, Uint3 = 10, Uint4 = 11, Uchar4Unorm = 12, Half2 = 13, Half4 = 14, Ushort2Unorm = 15, Ushort4Unorm = 16, Snorm8x4 = 17, Unorm10_10_10_2 = 18 }

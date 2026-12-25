@@ -621,21 +621,15 @@ void wrongBufferCalls(GPUDevice dev, GPUComputePipeline copy, Kernels k, GPUBuff
 	wrong("buffer not bound", () => copyWords(dev, copy, a, null, 1));
 	wrong("too many workgroups", () => copyWords(dev, copy, a, b, 70000));
 	wrong("too many invocations", () => dev.createComputePipeline(k.wide).close());
-	wrong("wrong state before", () => {
-		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.bufferBarrier(a.id, GPUResourceState.CopyDst, GPUResourceState.CopySrc);
-		dev.queue.submit(enc.finish());
-	});
 	wrong("refused after a copy", () => {
 		a.writeBytes(0, floats([1.0]));
 		b.writeBytes(0, floats([0.0]));
 		GPUCommandEncoder enc = dev.createCommandEncoder();
 		enc.copyBufferToBuffer(a.id, 0, b.id, 0, 4);
-		enc.bufferBarrier(a.id, GPUResourceState.Undefined, GPUResourceState.CopySrc);
 		enc.copyBufferToBuffer(a.id, 128, b.id, 0, 256);
 		dev.queue.submit(enc.finish());
 	});
-	Console.print(f"after it: {Bytes.readF32LE(b.readBytes(0, 4), 0)}, {dev.bufferState(a.id) == GPUResourceState.Undefined}");
+	Console.print(f"after it: {Bytes.readF32LE(b.readBytes(0, 4), 0)}");
 }
 
 void wrongTextures(GPUDevice dev, Kernels k) {

@@ -1,43 +1,9 @@
-//! FormatMath: overflow-safe aligned row byte pitch, alignment, checked multiplication,
+//! FormatMath: overflow-safe alignment, checked multiplication,
 //! scalar clamping/compare helpers, and backend-neutral texture mip layout helpers shared across all GPU backends.
 
 import Library.Core.Bytes.Bytes;
 import Library.GPU.Format;
 import Library.GPU.Settings;
-
-/// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
-/// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
-@inline @realtime i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
-	if (bytesPerPixel <= 0 || align <= 0) {
-		return null;
-	}
-	if (width <= 0) {
-		return 0;
-	}
-	if (width > I64_MAX / bytesPerPixel) {
-		return null;
-	}
-	i64 raw = width * bytesPerPixel;
-	if (align == 1) {
-		return raw;
-	}
-	if ((align & (align - 1)) == 0) {
-		i64 mask = align - 1;
-		if (raw > I64_MAX - mask) {
-			return null;
-		}
-		return (raw + mask) & ~mask;
-	}
-	i64 rem = raw % align;
-	if (rem == 0) {
-		return raw;
-	}
-	i64 pad = align - rem;
-	if (raw > I64_MAX - pad) {
-		return null;
-	}
-	return raw + pad;
-}
 
 /// The format with the same channels that stores colors without the sRGB curve.
 @realtime GPUFormat linearFormat(GPUFormat format) {
@@ -76,8 +42,8 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 	return a * b;
 }
 
-/// Extent along one texture axis at `mipLevel`, clamped to at least `1`.
-@inline @realtime @range(min = 1) i32 textureMipExtent(i32 baseExtent, i32 mipLevel) {
+/// The width, the height or the depth of a mip level, from that of level 0.
+@inline @realtime @range(min = 1) public i32 textureMipExtent(i32 baseExtent, i32 mipLevel) {
 	if (baseExtent <= 1 || mipLevel <= 0) {
 		return baseExtent > 0 ? baseExtent : 1;
 	}
@@ -88,8 +54,8 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 	return shifted > 0 ? shifted : 1;
 }
 
-/// Maximum valid mip count for a 1D/2D/3D texture of extents `(width, height, depth)`.
-@inline @realtime i32 calculateTextureMipLevels(i32 width, i32 height, i32 depth = 1) {
+/// How many mip levels a texture of this size has down to a single texel.
+@inline @realtime public i32 calculateTextureMipLevels(i32 width, i32 height, i32 depth = 1) {
 	if (width <= 0 || height <= 0 || depth <= 0) {
 		return 0;
 	}

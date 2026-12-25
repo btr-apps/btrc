@@ -100,8 +100,7 @@ void main() {
 		&& webgpuFormatName(GPUFormat.D24PlusStencil8) == "depth24plus-stencil8";
 
 	// The numbers for each system that no header has. test_gpu_codes compares the others.
-	bool pipeOk = metalResourceState(GPUResourceState.RenderTarget) == 3
-		&& shaderTarget(GPUBackendKind.CUDA) == "ptx" && shaderTarget(GPUBackendKind.Metal) == "metal";
+	bool pipeOk = shaderTarget(GPUBackendKind.CUDA) == "ptx" && shaderTarget(GPUBackendKind.Metal) == "metal";
 
 	Console.print(fmtOk && pitchOk && namesOk);
 	Console.print(pipeOk);
@@ -287,10 +286,8 @@ void main() {
 					MemoryRange<u8> r8Px = r8Tex.readMipBytes(0, 0);
 					bool clearOk = clearPx[0] == 0 && clearPx[1] == 0 && clearPx[2] == 255 && clearPx[3] == 255 && r8Px[0] == 128 && r8Px[3] == 128;
 
-					// Full render + indexed draw + compute + mip upload + readback + typed barriers.
+					// Full render + indexed draw + compute + mip upload + readback.
 					GPUCommandEncoder enc = dev.createCommandEncoder("frame");
-					enc.bufferBarrier(padBuf.id, GPUResourceState.Undefined, GPUResourceState.CopySrc);
-					enc.textureBarrier(tex.id, GPUResourceState.Undefined, GPUResourceState.RenderTarget);
 					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(1.0, 0.5, 0.0, 1.0)));
 					enc.setRenderPipeline(rp.id);
 					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
@@ -300,9 +297,7 @@ void main() {
 					enc.draw(3);
 					enc.drawIndexed(6);
 					enc.endRenderPass();
-					enc.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.CopySrc);
 					enc.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 4, 4), BufferRows(dstBuf.id, 0, 256));
-					enc.textureBarrier(tex.id, GPUResourceState.CopySrc, GPUResourceState.CopyDst);
 					enc.copyBufferToTexture(BufferRows(padBuf.id, 0, 16), TextureRegion(tex.id, 0, 0, 2, 2, 1));
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
@@ -318,18 +313,11 @@ void main() {
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
-						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2 && built.counts.barriers == 4
+						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2
 						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
-						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
-						&& dev.textureState(tex.id) == GPUResourceState.CopyDst
-						&& dev.bufferState(padBuf.id) == GPUResourceState.CopySrc
-						&& dev.bufferState(Handle<GPUBuffer>()) == null;
+						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255;
 
-					// Mismatched barrier, bindGroup/vertexSlot limit OOB, huge rowPitch.
-					GPUCommandEncoder badB = dev.createCommandEncoder("badB");
-					badB.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.ShaderRead);
-					try { dev.queue.submit(badB.finish()); guardsOk = false; } catch (StateError e) {}
-
+					// bindGroup/vertexSlot limit OOB, huge rowPitch.
 					GPUCommandEncoder badSlot = dev.createCommandEncoder("badSlot");
 					badSlot.beginRenderPass(ColorAttachmentDesc(tex.id, GPULoadOp.Load));
 					badSlot.setVertexBuffer(dev.limits.maxVertexBuffers, padBuf.id, 0);
@@ -521,17 +509,17 @@ void main() {
 	} finally { dev.close(); }
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
-	bool fsBoundsOk = FrameStream.frameBudgetNs(60) == 16666666
-		&& FrameStream.frameBudgetNs(120) == 8333333
-		&& FrameStream.frameBudgetNs(0) == 0;
-	try { FrameStream(1000000001, 3); fsBoundsOk = false; } catch (InvalidArgumentError e) {}
+	bool fsBoundsOk = FrameStream(null).refreshPeriodNs == 0.0;
+	for rate in [0.0, -60.0, 1000000001.0, Math.nan()] {
+		try { FrameStream(rate); fsBoundsOk = false; } catch (InvalidArgumentError e) {}
+	}
 
-	FrameStream fs = FrameStream(120, 3, 16);
+	FrameStream fs = FrameStream(120.0, 3, 16);
 	// Negative timestamps must be rejected BEFORE mutating slot/counter state in acquireNextFrame and present.
 	bool negTsOk = true;
 	try { fs.acquireNextFrame(0, -1); negTsOk = false; } catch (InvalidArgumentError e) {}
 	if (fs.inFlightCount != 0 || fs.retireAndCountInFlight(0) != 0 || fs.droppedFrameCount != 0) { negTsOk = false; }
-	FrameStream otherFs = FrameStream(120, 3, 16);
+	FrameStream otherFs = FrameStream(120.0, 3, 16);
 	FrameSlot? s1 = fs.acquireNextFrame(0, 1000000);
 	if (s1 != null) {
 		try { fs.present(s1, 1, -50); negTsOk = false; } catch (InvalidArgumentError e) {}
@@ -559,15 +547,15 @@ void main() {
 		FrameTiming? tLatest = fs.latestTiming();
 		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
 		FrameSlot? s4 = fs.acquireNextFrame(1, 13000000);
-		fs.refreshRateHz = 60;
+		fs.displayRateHz = 60.0;
 		fsOk = p1Ok && p2Ok && p3Ok && pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
 			&& tLatest != null && tLatest.frameDurationNs == 3000000
 			&& fs.historyLength == 3 && fs.presentedCount == 3 && fs.missedDeadlineCount == 1
-			&& s4 != null && s4.slotIndex == 0 && fs.refreshRateHz == 60 && fs.targetBudgetNs == 16666666
+			&& s4 != null && s4.slotIndex == 0 && fs.displayRateHz == 60.0 && i64(fs.refreshPeriodNs) == 16666666
 			&& fs.averageFrameNs == 5666666 && fs.maxFrameNs == 10000000;
 	}
 	// Overflow-safe averageFrameNs across huge durations (~I64_MAX/2 each).
-	FrameStream bigFs = FrameStream(60, 2, 8);
+	FrameStream bigFs = FrameStream(60.0, 2, 8);
 	i64 hugeDur = 4000000000000000000;
 	FrameSlot? b1 = bigFs.acquireNextFrame(0, 0);
 	FrameSlot? b2 = bigFs.acquireNextFrame(0, 0);

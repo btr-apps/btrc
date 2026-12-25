@@ -160,7 +160,7 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 }
 
 /// Records commands in the order in which the GPU runs them. Draws stand in a render pass, dispatches in a compute pass,
-/// and copies and barriers outside of both:
+/// and copies outside of both:
 ///
 ///     encoder.beginRenderPass(ColorAttachmentDesc(picture.id));
 ///     encoder.setRenderPipeline(pipeline.id);
@@ -488,7 +488,7 @@ public class GPUCommandEncoder {
 		self.list.counts += GPUCounts(dispatches = 1);
 	}
 
-	// Copies and barriers
+	// Copies
 
 	/// Copies `byteCount` bytes from one buffer to another. The offsets and the count are multiples of 4.
 	public void copyBufferToBuffer(Handle<GPUBuffer> srcBufferId, i64 srcOffset, Handle<GPUBuffer> dstBufferId, i64 dstOffset, i64 byteCount) {
@@ -546,27 +546,6 @@ public class GPUCommandEncoder {
 
 	private void countCopy() {
 		self.list.counts += GPUCounts(copies = 1);
-	}
-
-	/// Says that a texture is used for something else from here on. The device adds the barriers that it needs by itself. This
-	/// one is checked: `beforeState` has to be the state that the texture is in, or `Undefined`.
-	public void textureBarrier(Handle<GPUTexture> textureId, GPUResourceState beforeState, GPUResourceState afterState) {
-		self.requireOutside("textureBarrier");
-		if (textureId.isNone) {
-			throw InvalidArgumentError("textureBarrier got an empty ID: give it the `id` of an open texture");
-		}
-		self.list.commands.push(GPUCommand.TextureBarrier(textureId, beforeState, afterState));
-		self.list.counts += GPUCounts(barriers = 1);
-	}
-
-	/// Says that a buffer is used for something else from here on, like `textureBarrier`.
-	public void bufferBarrier(Handle<GPUBuffer> bufferId, GPUResourceState beforeState, GPUResourceState afterState) {
-		self.requireOutside("bufferBarrier");
-		if (bufferId.isNone) {
-			throw InvalidArgumentError("bufferBarrier got an empty ID: give it the `id` of an open buffer");
-		}
-		self.list.commands.push(GPUCommand.BufferBarrier(bufferId, beforeState, afterState));
-		self.list.counts += GPUCounts(barriers = 1);
 	}
 
 	// The end

@@ -216,16 +216,6 @@ public class GPUTexture {
 		return GPUArguments.texture(self.id);
 	}
 
-	/// How many mip levels a texture of this size has down to a single texel.
-	@inline @realtime public static i32 calculateMipLevels(i32 width, i32 height, i32 depth = 1) {
-		return calculateTextureMipLevels(width, height, depth);
-	}
-
-	/// The width or height of a mip level, from that of level 0.
-	@inline @realtime @range(min = 1) public static i32 mipExtent(i32 baseExtent, i32 mipLevel) {
-		return textureMipExtent(baseExtent, mipLevel);
-	}
-
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
 	/// From the first byte of a row in what `readMipBytes` returns to that of the next.
@@ -598,16 +588,6 @@ public class GPUDevice {
 	public GPUCommandEncoder createCommandEncoder(string label = "") {
 		self.requireOpen();
 		return GPUCommandEncoder(label);
-	}
-
-	/// The state that the last submitted barrier left the buffer in, or null if it isn't open on this device.
-	public GPUResourceState? bufferState(Handle<GPUBuffer> id) {
-		return self.gpuImpl.resources.bufferState(id);
-	}
-
-	/// The state that the last submitted barrier left the texture in, or null if it isn't open on this device.
-	public GPUResourceState? textureState(Handle<GPUTexture> id) {
-		return self.gpuImpl.resources.textureState(id);
 	}
 
 	/// Closes the device, and with it all that it made.
