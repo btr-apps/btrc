@@ -211,16 +211,16 @@ public class SoftwareBackend implements IGPUBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
-		self.requireBuffer(bufferId).copyRange(dstOffset, src, srcOffset, byteCount);
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
+		self.requireBuffer(bufferId).copyRange(at, src, 0, src.length);
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		return self.requireBuffer(bufferId);
 	}
 
-	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-		dst.copyRange(dstOffset, self.requireBuffer(bufferId), srcOffset, byteCount);
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		dst.copyRange(0, self.requireBuffer(bufferId), at, dst.length);
 	}
 
 	@noThrow public void destroyBuffer(Handle<GPUBuffer> bufferId) {
@@ -303,7 +303,7 @@ public class SoftwareBackend implements IGPUBackend {
 	private Handle<GPUComputePipeline> addCompute(ShaderReflection shader, CPUShader? cpu, Vector<ShaderSpecConstant>? specializationConstants) {
 		Function<void(SoftwareComputeContext)>? kernel = self.computeShaders[shader.entryPoint];
 		GPUPipelineFacts facts = GPUPipelineFacts();
-		facts.addNeeds(shader, STAGE_FIRST);
+		facts.addNeeds(shader, BindingStage.First);
 		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
@@ -326,7 +326,7 @@ public class SoftwareBackend implements IGPUBackend {
 		return SoftwareSwapchain(self, desc);
 	}
 
-	public i64 finishedNs(i64 ticket) {
+	public i64? finishedNs(i64 ticket) {
 		return self.finishTimes.finishedNs(ticket);
 	}
 
@@ -411,8 +411,7 @@ public class SoftwareBackend implements IGPUBackend {
 					case GPUCommand.BindBuffer(slot, id, offset, stages):
 						self.bindings.bindBytes(slot, self.bindings.bytesFrom(id, offset), stages);
 					case GPUCommand.SetPushConstants(slot, stages, index):
-						PushPayload payload = cmdBuf.pushPayloadAt(index);
-						self.bindings.bindBytes(slot, payload.bytes.subrange(payload.offset, payload.length), stages);
+						self.bindings.bindBytes(slot, cmdBuf.pushConstantsAt(index), stages);
 					case GPUCommand.BindTexture(slot, id, stages):
 						self.bindings.bindTexture(slot, id, stages);
 					case GPUCommand.BindSampler(slot, id, stages):

@@ -235,12 +235,12 @@ public class Process {
 	///
 	/// On Windows a `.bat` or `.cmd` program throws `InvalidArgumentError` for an argument that contains `"`, `%` or a line
 	/// break, and for a path that contains `%`, because `cmd.exe` would take part of it for a variable or a command.
-	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, const MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, i64 maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, bool inheritEnv = true) {
 		return platformRunProcess(ProcessRun(program, args || [], env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, maxOutputBytes));
 	}
 
 	/// Like `run`, but returns only the exit code. What the child writes is dropped, however much it is.
-	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, const MemoryRange<u8>? stdinData = null, i32? timeoutMs = null, bool shareStdin = false, bool inheritEnv = true) {
 		return platformRunProcess(ProcessRun(program, args || [], env, inheritEnv, cwd, stdinData, timeoutMs, shareStdin, null)).exitCode;
 	}
 }

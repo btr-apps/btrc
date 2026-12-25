@@ -118,7 +118,7 @@ class CurveMultiple<N : Number> {
 	private CurvePoint<N> sum;
 
 	/// Null leaves out either product: `a`, or `b` and `p`.
-	CurveMultiple(ShortWeierstrass<N> curve, MemoryRange<u64>? a, MemoryRange<u64>? b, CurvePoint<N>? p) {
+	CurveMultiple(ShortWeierstrass<N> curve, const MemoryRange<u64>? a, const MemoryRange<u64>? b, CurvePoint<N>? p) {
 		self.sum = curve.infinity;
 		if (p != null) {
 			self.multiples[0] = curve.infinity;

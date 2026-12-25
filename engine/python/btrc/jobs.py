@@ -226,9 +226,20 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                               if any(each.name in named_feat for each in overloads)}
     foreign = {*language.generic, *known}  # code that names only numbers has none of these, unless a pattern makes one
     names = lambda *types: not foreign.isdisjoint(loader.TYPE_NAME.findall(" ".join(filter(None, types))))
+    numbers = {each for type in language.types.values() if not (
+        type.reference_counted or type.heap or type.native or type.abstract) for each in type.categories}
+
+    def takes(each: loader.Feature) -> bool:
+        """Whether code of numbers can use a feature: it takes nothing that a number can't be, and names no function or
+        member, since fields.mark looks at those by their names."""
+        return not any(
+            p.takes == "Function" or p.has("memberOf")
+            or names(p.kind, p.of if p.takes in ("Variable", "TypeName") else None)
+            or not numbers >= {category for one in (p.kind, p.of) if (category := each.generics.get(one))}
+            for p in each.parameters)
+
     language.pattern_library = {i for i, overloads in enumerate(language.grammar.patterns) if any(
-        (possible[each.name] or names(each.result)) and not any(
-            names(p.kind, p.of if p.takes == "Variable" else None) for p in each.parameters) for each in overloads)}
+        (possible[each.name] or names(each.result)) and takes(each) for each in overloads)}
     language.pattern_members = [
         tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
                       *(op for feature in overloads for op in ops[feature.name])}))
@@ -432,7 +443,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
-            writer.only_called, writer.reached = closure_emit.only_called(checked), checker.reached
+            writer.only_called, writer.reached = closure_emit.only_called(checker, checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:

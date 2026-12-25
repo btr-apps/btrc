@@ -103,7 +103,8 @@ def written(language: Language, node: list, leaf: Callable = name, context=None,
         for each in lengths:
             made = f"{split(feature.of)[0]}<{made},{each}>"
         return made
-    forbids, found = [], {}  # what each effect of the type forbids, and the type that each parameter writes
+    # What the type and each of its effects forbid, and the type that each parameter writes.
+    forbids, found = [[*feature.forbids]] if feature.forbids else [], {}
     for index, child in zip(feature.order, node[4]):
         if feature.parameters[index].kind in language.effect_kinds:
             for each in [one for one in nodes(child) if one[0] == NODE]:
@@ -156,6 +157,13 @@ class TypeCode:
         """The type that type code writes, as a word at its first token."""
         text = settled(written(self.language, node, self.leaf, expansion, self.length), self.table.annotations)
         return self.named(Word(text, node[2], expansion))
+
+    def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
+        """The error for the first @prelude type that a feature needs and that this package has no prelude for."""
+        name = next((each for each in needed if each not in self.types and each not in self.types.generic), None)
+        return None if name is None else CheckError(
+            word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and no prelude of this package declares it: "
+                           f"{'.'.join(name.split('.')[:2])} does")
 
     def length(self, child: list, expansion: Expansion) -> str:
         """The number of a constant in type code, or the name of a type parameter that stands for a number."""

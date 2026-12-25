@@ -279,7 +279,8 @@ def run_bind_job(job: dict) -> bytes:
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
             valid_views = bind_cb.collect_views(extras_cfg, surf)
             clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
-                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts)
+                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()), facts,
+                             {name: t.layout[:2] for name, t in loaded.types.items() if t.layout is not None})
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))
@@ -349,7 +350,7 @@ def job_of(run, root: str, entry: dict, target: str, inputs: tuple[list, list, s
             "inside": root if run.fetched(root) else ""}
 
 
-def bind_entry(run, root: str, host: str, entry_json: str):
+def bind_entry(run, root: str, _, host: str, entry_json: str):
     """Query generator executing one `[[native.bindings]]` entry in parallel on `Pool`."""
     entry = json.loads(entry_json)
     mod_name = entry["module"]
@@ -473,3 +474,6 @@ def link_flags(run):
     made = yield [("bind entry", root, *each) for root, one in (own, *others)
                   for path, each in one["entries"].items() if root == run.package or path in reach]
     return dedup_link_flags(each.get("link_flags", ()) for each in made)
+
+
+RULES = {"bindings": bindings, "bind entry": bind_entry, "link flags": link_flags}
