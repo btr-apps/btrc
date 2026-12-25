@@ -12,26 +12,24 @@ const i64 HID_STRING_BYTES = 254;
 const u32 HID_WRITE_TIMEOUT_MS = 1000;
 
 /// What the device is and the lengths of its reports, each with the leading report ID.
-HidpCaps readHIDCaps(WinHandle device) {
+HIDP_CAPS readHIDCaps(WinHandle device) {
 	var (ok, preparsed) = HidD_GetPreparsedData(device);
 	if (!ok || preparsed == null) {
 		throw PlatformError("HidD_GetPreparsedData", i32(GetLastError()));
 	}
-	HidpCaps caps = HidpCaps();
-	HidP_GetCaps(preparsed, caps);
-	return caps;
+	return HidP_GetCaps(preparsed);
 }
 
 /// One overlapped operation at a time, with the event Windows signals when it ends.
 class HIDOperation {
-	Overlapped state;
+	OVERLAPPED state;
 	WinHandle event;
 	bool pending = false;
 
 	HIDOperation() {
-		self.state = Overlapped();
-		self.event = CreateEventW(null, 1, 0, null);
-		self.state.setEvent(self.event);
+		self.state = OVERLAPPED();
+		self.event = CreateEventW(1, 0, null);
+		self.state.hEvent = self.event;
 	}
 
 	/// Prepares the event for the next operation.
@@ -92,10 +90,10 @@ class WinHIDTransport implements IHIDTransport {
 		self.writing = HIDOperation();
 		self.incoming = MemoryRange.allocate<u8>(0);
 		self.device = openDevicePath(path, GENERIC_READ() | GENERIC_WRITE());
-		HidpCaps caps = readHIDCaps(self.device);
-		self.incoming = MemoryRange.allocate<u8>(i64(caps.inputReportByteLength()));
-		self.outputBytes = i64(caps.outputReportByteLength());
-		self.featureBytes = i64(caps.featureReportByteLength());
+		HIDP_CAPS caps = readHIDCaps(self.device);
+		self.incoming = MemoryRange.allocate<u8>(i64(caps.InputReportByteLength));
+		self.outputBytes = i64(caps.OutputReportByteLength);
+		self.featureBytes = i64(caps.FeatureReportByteLength);
 	}
 
 	~WinHIDTransport() {
@@ -204,24 +202,21 @@ class WinHIDProvider implements IHIDProvider {
 	}
 
 	private static HIDDeviceInfo describeOpen(string path, WinHandle device) {
-		HiddAttributes attributes = HiddAttributes();
-		attributes.setSize(u32(HiddAttributes.byteSize()));
+		HIDD_ATTRIBUTES attributes = HIDD_ATTRIBUTES();
 		if (!HidD_GetAttributes(device, attributes)) {
 			throw PlatformError("HidD_GetAttributes", i32(GetLastError()));
 		}
-		HidpCaps caps = readHIDCaps(device);
+		HIDP_CAPS caps = readHIDCaps(device);
 		MemoryRange<u8> text = MemoryRange.allocate<u8>(HID_STRING_BYTES);
 		string manufacturer = HidD_GetManufacturerString(device, text) ? decodeWideText(text) : "";
 		string product = HidD_GetProductString(device, text) ? decodeWideText(text) : "";
 		string serial = HidD_GetSerialNumberString(device, text) ? decodeWideText(text) : "";
-		return HIDDeviceInfo(path, attributes.vendorId(), attributes.productId(), caps.usagePage(), caps.usage(), manufacturer, product, serial);
+		return HIDDeviceInfo(path, attributes.VendorID, attributes.ProductID, caps.UsagePage, caps.Usage, manufacturer, product, serial);
 	}
 
 	public Vector<HIDDeviceInfo> enumerateDevices() {
 		Vector<HIDDeviceInfo> found = Vector<HIDDeviceInfo>();
-		WinGUID kind = WinGUID();
-		HidD_GetHidGuid(kind);
-		for path in presentDevicePaths(kind) {
+		for path in presentDevicePaths(HidD_GetHidGuid()) {
 			HIDDeviceInfo? info = WinHIDProvider.describe(path);
 			if (info != null) {
 				found.push(info);

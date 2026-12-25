@@ -7,15 +7,15 @@ import Library.Hardware.Backends.RawWinHw;
 const i64 DETAIL_PATH_OFFSET = 4;
 
 /// Reads the path of `entry`.
-string devicePath(SetupDevInfo devices, SpDeviceInterfaceData entry) {
-	var (_sized, bytes) = SetupDiGetDeviceInterfaceDetailW(devices, entry, null, 0, null);
+string devicePath(SetupDevInfo devices, SP_DEVICE_INTERFACE_DATA entry) {
+	var (_sized, bytes) = SetupDiGetDeviceInterfaceDetailW(devices, entry, null, 0);
 	if (i64(bytes) <= DETAIL_PATH_OFFSET) {
 		throw PlatformError("SetupDiGetDeviceInterfaceDetailW", i32(GetLastError()));
 	}
 	WinDetailBuf detail = LocalAlloc(u32(LPTR()), i64(bytes));
 	try {
-		detail.writeU32At(0, u32(SpDeviceInterfaceDetail.byteSize()));
-		var (read, _written) = SetupDiGetDeviceInterfaceDetailW(devices, entry, detail, bytes, null);
+		detail.writeU32At(0, u32(SP_DEVICE_INTERFACE_DETAIL_DATA_W.byteSize()));
+		var (read, _written) = SetupDiGetDeviceInterfaceDetailW(devices, entry, detail, bytes);
 		if (read == 0) {
 			throw PlatformError("SetupDiGetDeviceInterfaceDetailW", i32(GetLastError()));
 		}
@@ -26,15 +26,14 @@ string devicePath(SetupDevInfo devices, SpDeviceInterfaceData entry) {
 }
 
 /// Paths of the attached devices that offer the interface `kind`.
-Vector<string> presentDevicePaths(WinGUID kind) {
+Vector<string> presentDevicePaths(GUID kind) {
 	Vector<string> paths = Vector<string>();
 	SetupDevInfo devices = SetupDiGetClassDevsW(kind, null, null, u32(DIGCF_PRESENT() | DIGCF_DEVICEINTERFACE()));
 	try {
 		u32 index = 0;
 		while (true) {
-			SpDeviceInterfaceData entry = SpDeviceInterfaceData();
-			entry.setCbSize(u32(SpDeviceInterfaceData.byteSize()));
-			SetupDiEnumDeviceInterfaces(devices, null, kind, index, entry);
+			SP_DEVICE_INTERFACE_DATA entry = SP_DEVICE_INTERFACE_DATA();
+			SetupDiEnumDeviceInterfaces(devices, kind, index, entry);
 			paths.push(devicePath(devices, entry));
 			index += 1;
 		}
@@ -50,7 +49,7 @@ Vector<string> presentDevicePaths(WinGUID kind) {
 
 /// Opens the device at `path` for overlapped I/O with `access`, where `0` only asks about the device.
 WinHandle openDevicePath(string path, i64 access) {
-	return CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(path), u32(access), u32(FILE_SHARE_READ() | FILE_SHARE_WRITE()), null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL() | FILE_FLAG_OVERLAPPED()), null);
+	return CreateFileW(UTF8.encodeUTF16UnitsNullTerminated(path), u32(access), u32(FILE_SHARE_READ() | FILE_SHARE_WRITE()), u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL() | FILE_FLAG_OVERLAPPED()), null);
 }
 
 /// Decodes UTF-16 text up to its first zero unit.
