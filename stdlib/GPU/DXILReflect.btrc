@@ -159,7 +159,7 @@ InvalidArgumentError dxilError(string entry, string problem) {
 }
 
 /// Reads the shader in container `bytes`.
-DXILShader reflectDXIL(MemoryRange<u8> bytes, string entryPoint) {
+DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
 	DXILCode code = DXILCode(bytes, entryPoint);
 	i64 headerBytes = Bytes.sizeOf<DXBCHeader>();
 	DXBCHeader header = bytes.length < headerBytes ? DXBCHeader(magic = 0) : bytes.read<DXBCHeader>();

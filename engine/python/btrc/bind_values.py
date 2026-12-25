@@ -1,42 +1,33 @@
-"""By-value C/ObjC foreign record bindings (`by-value = true` on `[[native.bindings.records]]`).
-
-Emits value type declarations and field-mapping converter blocks exclusively via `@surface`
-templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvocation`.
-"""
+"""C structs that btrc has as values: their declarations, and the parameters and results of their types."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 from . import bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br
-from .bind_rec import _reverse_c_type, check_scalar_type, is_id, norm_c_abi
+from .bind_params import is_id
 from .bind_report import check_bind
-from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
-                          Surface)
-
-VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
-                 "view", "array", "array-handle-pattern", "array-handle-c-type")
-VALREC_FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type"})
+from .conventions import ANON_TAG, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
 
 
-def _valrec_lookup(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
+def value_rule(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
     key = f"{ref.c_tag} {ref.base}" if ref.c_tag else ref.base
     tm = conv.type_maps.get(key)
-    return tm if tm and tm.get("valueRecord") else None
+    return tm if tm and tm.get("struct") else None
 
 
 def type_map_for(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
-    """Looks up a scalar or `by-value` struct `typeMap` entry, including `const` and tagged structs."""
+    """Looks up the `typeMap` entry of a number or of a struct that is a value, including `const` and tagged structs."""
     if ref.pointers != 0:
         return None
     if not ref.c_tag and (tm := conv.type_maps.get(ref.raw)) is not None:
         return tm
-    return _valrec_lookup(conv, ref)
+    return value_rule(conv, ref)
 
 
-def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sym_key: str,
+def _check_value_pointer(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sym_key: str,
                       nxt: RawParam | None) -> None:
-    """Rejects `_Nullable` and `(T*, count)` array-pair patterns on by-value foreign record pointers."""
+    """Rejects `_Nullable` and `(T*, count)` array-pair patterns on a pointer to a struct that is a value."""
     if po == "nullable" or (po != "out" and (ref.nullable is True or p.optional)):
         raise cls._err(f"'{p.name or pname}' of '{sym_key}' can be null, and '{ref.base}' is a value: with "
                        f"'nullable_handle:{ref.base}' it's an object")
@@ -45,21 +36,21 @@ def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sy
                    for x in r.get("lenTypes", "").split(",") if x.strip()}
         is_size_t = not nxt.name and cls.conv.type_maps.get(nxt.type.raw, {}).get("check") == "nonNegative"
         if (nxt.name and nxt.name.lower() in cls._len_names) or nxt.type.raw in unnamed or is_size_t:
-            raise cls._err(f"array of by-value records '{p.name or pname}' of '{sym_key}' is not supported")
+            raise cls._err(f"array of structs '{p.name or pname}' of '{sym_key}' is not supported")
 
 
 def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
                        sym_key: str, orig_idx: int, nxt: RawParam | None) -> BoundParam | None:
-    """Classifies a non-const `T *` out-parameter targeting a `by-value` foreign record or scalar."""
+    """Classifies a non-const `T *` out-parameter for a number or a struct that is a value."""
     if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
         return None
-    if (tm := _valrec_lookup(cls.conv, ref)) is not None:
-        _check_valrec_ptr(cls, ref, p, pname, "out" if tier == "manifest" else "", sym_key, nxt)
+    if (tm := value_rule(cls.conv, ref)) is not None:
+        _check_value_pointer(cls, ref, p, pname, "out" if tier == "manifest" else "", sym_key, nxt)
         to_t = tm["to"]
         return BoundParam(pname, "out_scalar", to_t, cls._mp("addrType").format(elem=to_t),
-                          tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_valrec", orig_idx=orig_idx)
+                          tm["foreign"], ref.raw, tier, elem_type=to_t, check="out_struct", orig_idx=orig_idx)
     if (not ref.c_tag and (tm := cls.conv.type_maps.get(ref.base))
-            and not tm.get("valueRecord") and (sc := tm["to"]) != cls._mp("rawVoid")):
+            and not tm.get("struct") and (sc := tm["to"]) != cls._mp("rawVoid")):
         inner_c = cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
         return BoundParam(pname, "out_scalar", sc, cls._mp("addrType").format(elem=sc),
                           inner_c, ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
@@ -71,11 +62,11 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
                          nxt: RawParam | None = None) -> BoundParam | None:
     """Classifies a scalar, enum, by-value struct (`T` / `const T`), or `const T *` struct parameter."""
     if (ref.pointers == 1 and ref.is_const and ref.array_len is None and ref.fn_ptr is None
-            and fn_kind in ("c_fn", "objc_msg") and (ptm := _valrec_lookup(cls.conv, ref)) is not None
+            and fn_kind in ("c_fn", "objc_msg") and (ptm := value_rule(cls.conv, ref)) is not None
             and not cls.has_handle(ref)):
-        _check_valrec_ptr(cls, ref, p, pname, po, sym_key, nxt)
+        _check_value_pointer(cls, ref, p, pname, po, sym_key, nxt)
         if po:
-            raise cls._err(f"incompatible override '{po}' on by-value pointer '{p.name or pname}' of '{sym_key}'")
+            raise cls._err(f"incompatible override '{po}' on the pointer '{p.name or pname}' of '{sym_key}'")
         to_t = ptm["to"]
         return BoundParam(pname, "scalar", to_t, to_t, ptm["foreign"], ref.raw,
                           "convention", check="const_ptr", orig_idx=idx)
@@ -89,31 +80,13 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
     if to_t == raw_void or (po and po != "nullable") or (is_null and fn_kind in ("c_fn", "objc_msg")):
         raise cls._err(f"invalid scalar parameter '{p.name or pname}' of '{sym_key}'")
     bt = cls._opt(to_t, is_null)
-    c_abi = tm["foreign"] if (tm and tm.get("valueRecord")) else cls._c_abi(ref)
+    c_abi = tm["foreign"] if (tm and tm.get("struct")) else cls._c_abi(ref)
     return BoundParam(pname, "scalar", bt, bt if fn_kind in ("jvm_fn", "idl_fn") else to_t,
                       c_abi, ref.raw, "manifest" if po else "convention", is_null, check=chk_s, orig_idx=idx)
 
 
-def order_records(records: list[dict]) -> list[dict]:
-    """Validates `by-value` record dependency cycles (`E0144`) and orders nested records cleanly."""
-    val_map = {r["name"]: r for r in records if r.get("by-value")}
-    ordered: dict[str, dict] = {}
-
-    def visit(name: str, inside: tuple[str, ...]) -> None:
-        check_bind(name in inside, f"by-value record '{name}' has a cyclic dependency")
-        if name not in ordered:
-            for field in val_map[name].get("fields", ()):
-                if field.get("type") in val_map:
-                    visit(field["type"], (*inside, name))
-            ordered[name] = val_map[name]
-
-    for name in val_map:
-        visit(name, ())
-    return [*ordered.values(), *(r for r in records if not r.get("by-value"))]
-
-
-def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
-    """Follows typedef `name` to the record it names: `(typedef names, (keyword, tag) or None)`.
+def tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
+    """Follows typedef `name` to the struct it names: `(typedef names, (keyword, tag) or None)`.
 
     A tag is in a namespace of its own (C11 6.2.3), so it is never one of the typedef names.
     """
@@ -135,80 +108,40 @@ def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[
     return names, None
 
 
-def register_value_records(conv: Convention, entry: dict,
-                           unit: RawUnit | None = None) -> tuple[dict[str, dict[str, str]], bool]:
-    """Validates `by-value` records and registers each C type in `type_maps` with `valueRecord`."""
-    tmaps, has_valrec = dict(conv.type_maps), False
-    recs = entry.get("records", ())
-    for rec in recs:
-        check_bind("by-value" in rec and type(rec["by-value"]) is not bool,
-                   f"record '{rec['name']}' field 'by-value' must be boolean")
-        if not rec.get("by-value"):
-            continue
-        check_bind(conv.reader != "c", f"by-value record '{rec['name']}' is only supported for C/ObjC conventions")
-        name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-        bad = next((k for k in VALREC_FORBID if k in rec), "")
-        check_bind(bool(bad) or ct in tmaps, (f"by-value record '{name}' cannot specify '{bad}'" if bad
-                                              else f"by-value record '{name}' collides with C type '{ct}'"))
-        vr_ent = {"foreign": ct, "to": name, "valueRecord": "t"}
-        tmaps[ct] = vr_ent
-        names, tag = rec_tag_aliases(ct, conv, unit)
+def register_values(conv: Convention, structs: list[dict], unit: RawUnit) -> dict[str, dict[str, str]]:
+    """The C types that are numbers to the conventions, and those of the structs that are values."""
+    known = dict(conv.type_maps)
+    for c_type, name in [(each["c-type"], each["name"]) for each in structs if each.get("value")]:
+        entry = known[c_type] = {"foreign": c_type, "to": name, "struct": "t"}
+        names, tag = tag_aliases(c_type, conv, unit)
         for alias in (*names[1:], *((" ".join(tag),) if tag else ())):
-            tmaps.setdefault(alias, vr_ent)
-        has_valrec = True
-    if has_valrec:
-        order_records(list(recs))
-    return tmaps, has_valrec
+            known.setdefault(alias, entry)
+    return known
 
 
-def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict[str, str],
-                      scalar_types: frozenset[str], int_types: frozenset[str],
-                      reserved: frozenset[str]) -> tuple[list[str], dict]:
-    """Emits a by-value record declaration and field-mapping block via `@surface` templates."""
-    name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-    raw_void, raw_bool, raw_fields = surf.part("module", "rawVoid"), surf.part("module", "rawBool"), rec.get("fields")
-    check_bind(not raw_fields, f"by-value record '{name}' requires a non-empty 'fields' list")
-    f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
-    for f in raw_fields:
-        check_bind(not rec.get("whole") and bool(set(f) - VALREC_FIELD_KEYS),
-                   f"by-value record '{name}' has invalid field entry")
-        fname, bt = f["name"], f.get("type", "")
-        check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
-        seen_c.add(fname)
-        btrc = f.get("btrc", fname.split(".")[-1])
-        check_bind(not is_id(btrc) or btrc in reserved or btrc in used_f,
-                   f"by-value record '{name}.{fname}' has invalid or colliding name '{btrc}'")
-        used_f.add(btrc)
-        kind = f.get("kind", "record" if bt in val_recs else "scalar")
-        if kind == "record":
-            check_bind(bt not in val_recs or bt == name,
-                       f"by-value record '{name}.{fname}' references unknown record '{bt}'")
-            raw_fc, init = f.get("c-type", "") or val_recs[bt], surf.part("cb", "valRecZeroStruct").format(type=bt)
-        elif kind == "scalar":
-            check_scalar_type(bt, scalar_types, raw_void, False, f"by-value record '{name}.{fname}'")
-            raw_fc = f.get("c-type", "") or _reverse_c_type(bt, conv)
-            zk = "zeroBool" if bt == raw_bool else ("zeroInt" if bt in int_types else "zeroFloat")
-            init = surf.part("wrapper", zk)
-        else:
-            raise BindingError("E0144", f"by-value record '{name}.{fname}' does not support kind '{kind}'")
-        fct = norm_c_abi(raw_fc, "field type") if raw_fc else ""
-        check_bind(not fct or "*" in fct or fct == raw_void, f"invalid C type '{fct}' on '{name}.{fname}'")
-        for length in reversed(dims := f.get("dims", ())):
-            init = surf.part("struct_class", "filled").format(value=init, length=length)
-        f_lines.append(surf.part("cb", "valRecField").format(
-            type=bt + "".join(f"[{length}]" for length in dims), name=btrc, init=init))
-        m_lines.append(surf.part("cb", "valRecMapField").format(
-            c_field=fname, c_field_type=fct, owner=name, field=btrc))
-        rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
-    return ([surf.part("cb", "valRecStruct").format(name=name, c_type=ct, fields="\n".join(f_lines)),
-             surf.part("cb", "structMap" if rec.get("whole") else "valRecMap").format(
-                 c_type=ct, name=name, fields="\n".join(m_lines))],
-            {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
+def emit_value(surf: Surface, made: dict, values: set[str], int_types: frozenset[str]) -> list[str]:
+    """The struct that btrc has for one of C, and what says that both are laid out the same."""
+    fields, checks, used, raw_bool = [], [], set(), surf.part("module", "rawBool")
+    for each in made["fields"]:
+        name, of = each["btrc"], each["type"]
+        check_bind(not is_id(name) or name in used, f"'{name}' can't be the name of a field of '{made['name']}'")
+        used.add(name)
+        first = surf.part("cb", "valueZero").format(type=of) if of in values else surf.part(
+            "wrapper", "zeroBool" if of == raw_bool else "zeroInt" if of in int_types else "zeroFloat")
+        for length in reversed(each["dims"]):
+            first = surf.part("struct_class", "filled").format(value=first, length=length)
+        fields.append(surf.part("cb", "valueField").format(
+            type=of + "".join(f"[{length}]" for length in each["dims"]), name=name, init=first))
+        checks.append(surf.part("cb", "structMapField").format(
+            c_field=each["name"], owner=made["name"], field=name))
+    named = {"name": made["name"], "c_type": made["c-type"]}
+    return [surf.part("cb", "valueStruct").format(**named, fields="\n".join(fields)),
+            surf.part("cb", "structMap").format(**named, fields="\n".join(checks))]
 
 
 def buffer_elem(cls, ref: RawTypeRef) -> str | None:
     """What a pointer can go to several of: numbers, or structs that are values."""
-    rec = _valrec_lookup(cls.conv, ref)
+    rec = value_rule(cls.conv, ref)
     return rec["to"] if rec else cls._buf_elem(ref)
 
 
@@ -256,7 +189,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"inout override on incompatible '{p.name or pname}' of '{sym_key}'")
         tm = {} if ref.c_tag else cls.conv.type_maps.get(ref.base, {})
-        sc = "" if tm.get("valueRecord") else tm.get("to", "")
+        sc = "" if tm.get("struct") else tm.get("to", "")
         chk_s = tm.get("check", "") if sc else ""
         if not sc:
             es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), cls.conv, cls.unit)
@@ -289,7 +222,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) or (
             ref.pointers == 2 and cls.stands_for(hn, inner)) else (
             cls._match_handle(inner.raw, ref.c_tag) if ref.pointers == 2 else None)
-        if bh is None or bh.name != hn or bh.ownership == "rec_alloc" or bh.raw_type != cls._mp("rawPtr"):
+        if bh is None or bh.name != hn or bh.ownership == "allocated" or bh.raw_type != cls._mp("rawPtr"):
             raise cls._err(f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         at = cls._mp("addrType").format(elem=bh.raw_type)
         return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), ref.raw,
@@ -321,10 +254,10 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
 def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,
                          idx: int, raw_void: str) -> BoundParam:
     """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
-    if (rec := _valrec_lookup(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
+    if (rec := value_rule(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
         return BoundParam(pname, "in_array", cls._range(rec["to"], ref),
                           cls._mp("addrType").format(elem=rec["to"]), rec["foreign"], ref.raw, "convention",
-                          count=ref.array_len, check="in_records" if ref.is_const else "inout_records", orig_idx=idx)
+                          count=ref.array_len, check="in_structs" if ref.is_const else "inout_structs", orig_idx=idx)
     if br.is_valid_in_array(ref, po, cls.conv, raw_void):
         elem = cls.conv.element_type(ref.base)
         ctok = cls.conv.first_token("const_tok")
@@ -378,7 +311,7 @@ def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, of: str = "resul
         _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     if h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (
-            h.ownership == "rec_alloc" and of):
+            h.ownership == "allocated" and of):
         raise cls._err(f"{of}override '{said}' is incompatible with '{sym_key}'")
     return h
 
@@ -435,7 +368,7 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, s
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (
         (cls._mp("textType"), rp, "") if kind == "text" else
-        (cls._mp("rangeType").format(elem=u16), cls._mp("addrType").format(elem=u16), u16)
+        (cls._range(u16, ref), cls._mp("addrType").format(elem=u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
     return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, ref.raw,
                       "manifest" if po else "convention", is_null, elem_type=elem, orig_idx=idx)

@@ -238,12 +238,8 @@ class Target:
                      if not (w[0].all("partial") and not w[0].all("when"))}
         raw_generic = {name: (type, types[name], OF_TYPE) for name, type in language.generic.items()
                        if name in types and not (types[name][0].all("partial") and not types[name][0].all("when"))}
-        if lazy:
-            self.emits = LazyMap(raw_emits, self.templates)
-            self.generic = LazyMap(raw_generic, self.templates)
-        else:
-            self.emits = {name: self.templates(*spec) for name, spec in raw_emits.items()}
-            self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
+        self.emits, self.generic = (LazyMap(raw, self.templates) if lazy else {
+            name: self.templates(*spec) for name, spec in raw.items()} for raw in (raw_emits, raw_generic))
         self.escaped = byte_escapes(declaration, name, raw_emits)
         self.sized = [name for name, (_, written) in raw_emits.items() if any(
             isinstance(each.values[1], int) for one in written for each in one.all("when"))]

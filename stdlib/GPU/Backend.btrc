@@ -103,7 +103,7 @@ public interface IGPUBackend {
 
 	/// Copies `src` into the buffer from byte `at` on without waiting: the caller makes sure that the GPU isn't using
 	/// those bytes.
-	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src);
+	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src);
 
 	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.

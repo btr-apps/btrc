@@ -1,0 +1,3 @@
+//! Whether the system runs threads beside the first one.
+
+const bool HAS_THREADS = true;

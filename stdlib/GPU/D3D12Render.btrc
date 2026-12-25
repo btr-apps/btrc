@@ -491,12 +491,12 @@ class D3D12Encoder {
 
 	/// Tells a shader that asks for it where the draw starts.
 	@inline private void setStart(ID3D12GraphicsCommandList cl, u32 vertex, u32 instance) {
-		D3D12Layout? layout = self.boundLayout;
-		if (layout == null || !layout.first.readsStart || (self.startKnown && vertex == self.startVertex && instance == self.startInstance)) {
+		u32? parameter = self.boundLayout.first.startRoot;
+		if (parameter == null || (self.startKnown && vertex == self.startVertex && instance == self.startInstance)) {
 			return;
 		}
-		ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, layout.first.startRoot, vertex, 0);
-		ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, layout.first.startRoot, instance, 1);
+		ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, parameter, vertex, 0);
+		ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, parameter, instance, 1);
 		self.startKnown = true;
 		self.startVertex = vertex;
 		self.startInstance = instance;
@@ -557,36 +557,33 @@ class D3D12Encoder {
 				}
 			}
 		}
-		if ((changed & stage.viewTables.reads) != 0) {
-			setD3D12Table(cl, compute, stage.viewTables.parameter, self.findViews(slot, binds, stage));
+		if ((changed & stage.views.reads) != 0) {
+			setD3D12Table(cl, compute, stage.views.parameter, self.findViews(slot, binds, stage.views));
 		}
-		if ((changed & stage.samplerTables.reads) != 0) {
-			setD3D12Table(cl, compute, stage.samplerTables.parameter, self.findSamplers(binds, stage));
+		if ((changed & stage.samplers.reads) != 0) {
+			setD3D12Table(cl, compute, stage.samplers.parameter, self.findSamplers(binds, stage.samplers));
 		}
 		binds.bound(stage.reads);
 	}
 
-	/// The table with the views that `binds` names for `stage`. It writes one if there is none.
-	private D3D12_GPU_DESCRIPTOR_HANDLE findViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12StageLayout stage) {
-		D3D12TableSet tables = stage.viewTables;
+	/// The table with the views that `binds` names. It writes one if there is none.
+	private D3D12_GPU_DESCRIPTOR_HANDLE findViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12TableSet tables) {
 		binds.fillKey(tables.bindings, 0, self.key);
-		i64 at = tables.find(self.views, self.key) || self.makeViews(slot, binds, stage);
+		i64 at = tables.find(self.views, self.key) || self.makeViews(slot, binds, tables);
 		tables.table.use(at, self.submits.nextSerial);
 		return self.views.gpuAt(tables.starts[at]);
 	}
 
-	private i64 makeViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12StageLayout stage) {
-		D3D12TableSet tables = stage.viewTables;
+	private i64 makeViews(D3D12SubmitSlot slot, GPUStageBinds binds, D3D12TableSet tables) {
 		i64 at = tables.take(self.views, self.submits.finishedSerial, self.submits.nextSerial);
-		for (i64 i = 0; i < stage.views.length; i += 1) {
-			self.describe(slot, binds, stage.views[i], self.views.cpuAt(tables.starts[at] + i));
+		for (i64 i = 0; i < tables.length; i += 1) {
+			self.describe(slot, binds, tables.registers[i], self.views.cpuAt(tables.starts[at] + i));
 		}
 		tables.table.keep(at, self.key);
 		return at;
 	}
 
-	private D3D12_GPU_DESCRIPTOR_HANDLE findSamplers(GPUStageBinds binds, D3D12StageLayout stage) {
-		D3D12TableSet tables = stage.samplerTables;
+	private D3D12_GPU_DESCRIPTOR_HANDLE findSamplers(GPUStageBinds binds, D3D12TableSet tables) {
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.samplers, self.key) || self.makeSamplers(binds, tables);
 		tables.table.use(at, self.submits.nextSerial);
@@ -595,7 +592,7 @@ class D3D12Encoder {
 
 	private i64 makeSamplers(GPUStageBinds binds, D3D12TableSet tables) {
 		i64 at = tables.take(self.samplers, self.submits.finishedSerial, self.submits.nextSerial);
-		for (i64 i = 0; i < tables.bindings.length; i += 1) {
+		for (i64 i = 0; i < tables.length; i += 1) {
 			i32? sampler = self.entries.samplers[Handle<GPUSampler>(binds.ids[tables.bindings[i]])];
 			if (sampler == null) {
 				throw StateError("the shader's sampler is closed");

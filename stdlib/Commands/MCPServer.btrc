@@ -56,7 +56,7 @@ public class MCPServer {
 	/// Answers one message: gives the answer to `reply`, at once or when a command that works in the background is done. A
 	/// message that wants no answer gets none, and this returns false. What goes wrong with the message or its command is the
 	/// answer, and only what `reply` throws is thrown.
-	public bool answer(string message, Function<void(string)> reply) {
+	public bool answer(string message, @ui Function<void(string)> reply) {
 		JSONValue id = JSONValue.Null;
 		string said = "";
 		CommandRun? run = null;

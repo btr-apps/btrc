@@ -179,10 +179,10 @@ Then, in this order:
 3. Fenced doc samples checked via `btrc-build docs-test` / `btrc-build test` remain green across spec and packages.
 4. New btrc features, in the order the owner gives.
 
-The agreed language is outside this repo, because a plan can't live in one:
-`~/Projects/btr-apps/btrc-next-design/spec.md` and `~/Projects/btr-apps/btrc-next-design/types.md`.
-Read them and never edit them. `~/Projects/btr-apps/btrc-next-design/plan.md` holds the current
-status, roadmap, step plans, and decisions. Read it before you start, and update it before you stop.
+The plan, the status, the open work and the agreed language are in one file outside this repo,
+`~/Projects/btr-apps/btrc-next-design/plan.md`. Read its Part 1 before you start, search the rest for your topic,
+and update it before you stop. Never edit its Part 5, the agreed language. `soul.md` beside it says what the work is for.
+Write no other .md file for a plan, status, review, brief or handoff, here or anywhere else.
 
 ## The owner's calls
 

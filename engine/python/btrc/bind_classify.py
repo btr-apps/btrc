@@ -10,7 +10,7 @@ import re
 from dataclasses import replace
 
 from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br,
-               bind_valrec as bv, bind_waits)
+               bind_values as bv, bind_waits)
 from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
 from .bind_eval import parse_const_int
@@ -144,7 +144,7 @@ class Classifier:
 
     def _buf_elem_check(self, ref: RawTypeRef) -> str:
         tm = {} if ref.c_tag else self.conv.type_maps.get(ref.base, {})
-        if tm and not tm.get("valueRecord") and tm.get("to"):
+        if tm and not tm.get("struct") and tm.get("to"):
             return ""
         return f"choice_elem:{self._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))}"
 
@@ -161,7 +161,7 @@ class Classifier:
         if ref.pointers < 1 or not written or ref.array_len is not None or ref.fn_ptr is not None:
             return None
         inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
-        if (bh := self._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "rec_alloc" and not (
+        if (bh := self._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "allocated" and not (
                 self.conv.reader == "c" and ref.pointers == 1 and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit)):
             nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
             at = self._mp("addrType").format(elem=bh.raw_type)
@@ -317,9 +317,9 @@ class Classifier:
             ret_null = not no_null_chk and rref.can_be_null
             ret_role, raw_res, ret_type = known[0], self._mp("rawPtr"), self._opt(known[1], ret_null)
         elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
-            if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
+            if h.ownership == "allocated" or (self.conv.reader == "c" and rref.pointers == 0
                                               and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)):
-                raise self._err(f"record/union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
+                raise self._err(f"struct or union result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
             ret_own, ret_tier = br.ret_ownership(fn, h, ov, self.conv)
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
@@ -343,7 +343,7 @@ class Classifier:
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
         c_res = ((self.handles[ret_h].abi_type if ret_role == "handle" else "")
-                 or (rtm["foreign"] if (rtm and rtm.get("valueRecord")) else self._c_abi(rref)))
+                 or (rtm["foreign"] if (rtm and rtm.get("struct")) else self._c_abi(rref)))
         promised = self.surf.part("host", "defaultBlocking") if rref.is_promise else ""
         blocking = bind_waits.blocking_kind(fn, ov, self.unit, self._waits, promised)
         is_rt = bool(ov.get("realtime", False))

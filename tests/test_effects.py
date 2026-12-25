@@ -11,7 +11,7 @@ from test_language import Case
 
 
 class Effects(Case):
-    """@noThrow, @realtime, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures."""
+    """@noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures."""
 
     def run_program(self, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         workspace = self.program(lines, before, corpus, modules)
@@ -103,6 +103,16 @@ class Effects(Case):
             "Program.btrc:3:2: error E0136: 'Console.print' has effect 'blocks', forbidden here (blocks)",
             "bad();",
             before="@realtime\nvoid bad() {\n\tConsole.print(i64(1));\n}\n\n", corpus="Gallery")
+        # @dsp: direct throw, constructor (allocates).
+        self.reports(
+            "Program.btrc:3:2: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
+            "bad();",
+            before='@dsp\nvoid bad() {\n\tthrow Error("x");\n}\n\n', corpus="Gallery")
+        self.reports(
+            "Program.btrc:6:10: error E0136: 'Box.Box' has effect 'allocates', forbidden here (allocates)",
+            "bad();",
+            before="class Box {\n\tpublic i64 x = 1;\n}\n@dsp\nvoid bad() {\n\tBox b = Box();\n}\n\n",
+            corpus="Gallery")
         # @alloc(none) vs @alloc(arena).
         self.reports(
             "Program.btrc:5:2: error E0136: 'scratch' has effect 'arena', forbidden here (arena)",

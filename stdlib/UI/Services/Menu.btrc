@@ -120,7 +120,7 @@ public class Menu {
 	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
 	PlatformMenuPeer peer;
 	private const Commands commands;
-	private const Function<Vector<Command>()>? refresh;
+	private const @ui Function<Vector<Command>()>? refresh;
 	private Vector<KeptMenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
@@ -129,7 +129,7 @@ public class Menu {
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
 	///
 	/// `refresh` gives the commands anew each time, right before the menu opens. A menu without any doesn't open.
-	public Menu(string title, Vector<Command> shown, Commands commands, Function<Vector<Command>()>? refresh = null) {
+	public Menu(string title, Vector<Command> shown, Commands commands, @ui Function<Vector<Command>()>? refresh = null) {
 		self.commands = commands;
 		self.refresh = refresh;
 		self.peer = PlatformMenuPeer(title, (name) => {
@@ -164,7 +164,7 @@ public class Menu {
 
 	/// Gets the commands from `refresh`. When that fails, the menu shows none, since the old ones can be about something else.
 	private void update() {
-		Function<Vector<Command>()>? refresh = self.refresh;
+		@ui Function<Vector<Command>()>? refresh = self.refresh;
 		if (refresh == null || self.isClosed) {
 			return;
 		}
