@@ -172,10 +172,14 @@ def dedup_link_flags(flag_lists) -> list[str]:
     return out
 
 
+def listed(rule: dict[str, str], key: str) -> list[str]:
+    """The words of a rule's field that has several, with commas between them."""
+    return [word for each in rule.get(key, "").split(",") if (word := each.strip())]
+
+
 def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> list[str]:
     """Derives deduplicated linker flags from declarative `link_flags` convention rules."""
-    return dedup_link_flags([x.strip() for x in r.get("flags", "").split(",") if x.strip()]
-                            for h_name, _ in headers for r in conv.rules_of("link_flags")
+    return dedup_link_flags(listed(r, "flags") for h_name, _ in headers for r in conv.rules_of("link_flags")
                             if h_name.startswith(r.get("prefix", "")))
 
 

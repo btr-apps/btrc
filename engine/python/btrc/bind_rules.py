@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_report import STATUS, check_bind
+from .bind_report import STATUS, check_bind, listed
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
@@ -44,7 +44,7 @@ def safe_name(name: str, idx: int, used: set[str], reserved: frozenset[str]) -> 
     return cand
 
 
-def prefix_hit(name: str, words: set[str]) -> bool:
+def prefix_hit(name: str, words: Iterable[str]) -> bool:
     """True when `name` starts with a word in `words` at an ObjC selector/camelCase boundary."""
     return any(name.startswith(w) and (len(name) == len(w) or name[len(w)] in (":", "_")
                                        or name[len(w)].isupper()) for w in words)
@@ -52,8 +52,7 @@ def prefix_hit(name: str, words: set[str]) -> bool:
 
 def consumes_self(fn: RawFunc, conv: Convention) -> bool:
     """True when a convention `ownership_name` rule marks `fn` as consuming its receiver."""
-    return any(r.get("target") == fn.kind
-               and prefix_hit(fn.name, {w for w in r.get("consumesSelf", "").split(",") if w})
+    return any(r.get("target") == fn.kind and prefix_hit(fn.name, listed(r, "consumesSelf"))
                for r in conv.rules_of("ownership_name"))
 
 
@@ -218,14 +217,13 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     if "status" in ov:
         st = ov["status"]
         check_bind(st not in STATUS, f"override for '{fn.name}' has unknown status '{st}'")
-        res_ts = {fn.result.base, fn.result.raw}
         fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
-                     and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")
+                     and not {fn.result.base, fn.result.raw}.isdisjoint(listed(r, "types"))), "-1")
         return checked(st, fval)
     if fn.name in infallible:
         return {}
     for r in rules:
-        types = {t.strip() for t in r.get("types", "").split(",") if t.strip()}
+        types = listed(r, "types")
         if "*" in types or (not fn.result.c_tag and (fn.result.base in types or fn.result.raw in types)):
             return {"tier": "convention", **r} if r.get("check") else {}
     return {}
@@ -244,8 +242,8 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
         if r.get("target") and r["target"] != fn.kind:
             continue
         for tag, key in (("retained", "owned"), ("borrowed", "borrowed")):
-            ws = {w for w in r.get(key, "").split(",") if w}
-            if prefix_hit(fn.name, ws) if r.get("match") == "prefix" else bool(words & ws):
+            ws = listed(r, key)
+            if prefix_hit(fn.name, ws) if r.get("match") == "prefix" else not words.isdisjoint(ws):
                 return tag, "convention"
     return "borrowed", "convention"
 
@@ -412,7 +410,7 @@ def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
 
 def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: RawUnit) -> None:
     """Refuses a class whose retain or release function no header of the C file has, nor a prelude of the runtime."""
-    known = {"", *(s.strip() for r in conv.rules_of("runtime_prelude") for s in r["symbols"].split(","))}
+    known = {"", *(s for r in conv.rules_of("runtime_prelude") for s in listed(r, "symbols"))}
     for h in handles:
         for sym in (h.retain, "" if h.module else h.release):
             fn = unit.functions.get(sym)

@@ -84,8 +84,7 @@ class Classifier:
         return ("jni_bytes", self._mp("rangeType").format(elem=self._mp("rawByte"))) if is_bytes else None
 
     def _rule_words(self, kind: str, key: str, lower: bool) -> set[str]:
-        return {t.lower() if lower else t for r in self.conv.rules_of(kind)
-                for s in r.get(key, "").split(",") if (t := s.strip())}
+        return {t.lower() if lower else t for r in self.conv.rules_of(kind) for t in brep.listed(r, key)}
 
     def _alloc_top_name(self, raw: str, fallback: str = "fn", reserve_raw: bool = False) -> str:
         cand, suf = (base := br.safe_ident(raw, self.reserved, fallback)), 1
@@ -149,8 +148,7 @@ class Classifier:
         if self._has_rule("text", ref, "inp") or self._buf_elem(ref) is None or not self._int_len_type(nxt):
             return False
         return bool((nxt.name and nxt.name.lower() in self._len_names) or any(
-            ref.raw in {x.strip() for x in r.get("ptrTypes", "").split(",")}
-            and nxt.type.raw in {x.strip() for x in r.get("lenTypes", "").split(",")}
+            ref.raw in brep.listed(r, "ptrTypes") and nxt.type.raw in brep.listed(r, "lenTypes")
             for r in self.conv.rules_of("buffer_unnamed")))
 
     def _classify_out(self, pname: str, ref: RawTypeRef, tier: str, orig_idx: int,

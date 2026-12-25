@@ -308,7 +308,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
              if '"' not in each or not each.startswith("#")]  # a constant text is in the module itself
     blocks, emitted_hlp, preludes = [], set(), set()
     raw_void = surf.part("module", "rawVoid")
-    given = {name.strip(): rule for rule in conv.rules_of("runtime_prelude") for name in rule["symbols"].split(",")}
+    given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in brep.listed(rule, "symbols")}
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
