@@ -183,14 +183,6 @@ struct PipeWirePort {
 	string channel;
 	/// Whether sound goes into the node here.
 	bool takesSound;
-
-	PipeWirePort(u32 number, u32 node, i64 index, string channel, bool takesSound) {
-		self.number = number;
-		self.node = node;
-		self.index = index;
-		self.channel = channel;
-		self.takesSound = takesSound;
-	}
 }
 
 /// A sound card's output or input, or a program that acts like one.

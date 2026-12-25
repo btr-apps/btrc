@@ -8,16 +8,10 @@ const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
 public struct UDPDatagram {
-	public SocketAddr sender;
-	public MemoryRange<u8> data;
+	public const MemoryRange<u8> data;
+	public const SocketAddr sender;
 	/// Whether the datagram was longer than the receiver allowed: `data` is its start, and the rest is lost.
-	public bool truncated;
-
-	@inline @noThrow public UDPDatagram(MemoryRange<u8> data, SocketAddr sender, bool truncated = false) {
-		self.sender = sender;
-		self.data = data;
-		self.truncated = truncated;
-	}
+	public const bool truncated = false;
 
 	/// The payload as text. What isn't UTF-8 becomes U+FFFD, since anyone can send anything.
 	public string bodyText() {

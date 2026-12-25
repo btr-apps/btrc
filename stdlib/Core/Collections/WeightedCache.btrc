@@ -13,17 +13,13 @@ struct CacheEntry<K, V> {
 	V value;
 }
 
-/// The weight of an entry, the hash of its key, and the entries next to it in the order of use. For an entry that is
+/// The hash of an entry's key, its weight, and the entries next to it in the order of use. For an entry that is
 /// free, `next` is another free one. -1 is the end of either list.
 struct CacheLink {
-	i64 weight = 0;
 	u64 hash;
+	i64 weight = 0;
 	i64 prev = -1;
 	i64 next = -1;
-
-	CacheLink(u64 hash) {
-		self.hash = hash;
-	}
 }
 
 /// Least-recently-used cache bounded by total weight.

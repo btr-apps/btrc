@@ -16,17 +16,10 @@ const i64 MAX_CHAIN_BRANCHES = 100;
 
 /// One typed VM bytecode instruction with up to two operands and source line metadata (32B `plain` POD).
 public struct ScriptInstruction {
-	public i64 a;
-	public i64 b;
-	public i64 line;
 	public ScriptOpcode op;
-
-	@inline @noThrow public ScriptInstruction(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
-		self.a = a;
-		self.b = b;
-		self.line = line;
-		self.op = op;
-	}
+	public i64 a = 0;
+	public i64 b = 0;
+	public i64 line = 0;
 }
 
 /// Where a chunk has each of its numbers and texts. Floating-point numbers go by their bits.

@@ -12,15 +12,10 @@ const i64 X509_MAX_NAME_COMPARISONS = 250000;
 
 /// Structured result returned by `X509Chain.verify`.
 public struct X509VerifyResult {
-	/// Human-readable diagnostic message.
-	public string detail;
 	/// Verification status (`X509VerifyStatus.Valid` on success).
-	public X509VerifyStatus status;
-
-	@inline @noThrow public X509VerifyResult(X509VerifyStatus status, string detail) {
-		self.detail = detail;
-		self.status = status;
-	}
+	public const X509VerifyStatus status;
+	/// Human-readable diagnostic message.
+	public const string detail;
 
 	/// Whether verification succeeded (`status == X509VerifyStatus.Valid`).
 	@inline @realtime public bool isValid { get => self.status == X509VerifyStatus.Valid; }
