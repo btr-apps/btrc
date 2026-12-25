@@ -1,4 +1,4 @@
-//! PacketHeaders: the descriptors of USB, and the headers of HID reports and Bluetooth LE advertisements, as they are in the bytes.
+//! PacketHeaders: the descriptors of USB, and the header of a Bluetooth LE advertisement, as they are in the bytes.
 
 /// What every USB descriptor starts with: how many bytes it has, and which one it is.
 @layout(little) public struct USBDescriptorHeader {
@@ -63,14 +63,6 @@
 	public u8 attributes = 0;
 	public u16 maxPacketSize = 0;
 	public u8 interval = 0;
-}
-
-/// What stands in front of a HID report in the frames of `HIDDevice.encodeReportFrame`.
-@layout(little) public struct HIDReportHeader {
-	public u8 reportId = 0;
-	/// The number of a `HIDReportKind`.
-	public u8 reportType = 0;
-	public u16 payloadLength = 0;
 }
 
 /// What a Bluetooth LE advertisement starts with (Core Specification, volume 6, part B, 2.3).
