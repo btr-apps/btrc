@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
+from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived
 from .reader import LENGTH, Feature, covers, qualifiers
 
@@ -299,20 +300,6 @@ class Types(dict):
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
         return other in self.inherited(found)
 
-    def add_protocols(self, user: UserType) -> None:
-        """Adds categories declared via `@overload(..., category = ...)` to a user type when it
-        or a type it inherits from defines a non-private instance operator taking that type."""
-        extra = set()
-        for owner in [user, *self.inherited(user.name)]:
-            for op_name, category in self.language.operator_categories.items():
-                if any(fn["object"] and fn["access"] != "private" and not fn.get("derived")
-                       and len(fn["generics"]) == len(owner.shape["generics"])
-                       and [owner.of(p) for p in fn["parameters"]] == [owner.name]
-                       for fn in owner.functions.get(op_name, [])):
-                    extra.add(category)
-        if extra:
-            user.categories |= extra
-
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
         the ones it extends first and the ones it implements last."""
@@ -350,6 +337,7 @@ class SymbolTable:
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
         self.annotations: dict[str, list] = job.get("annotations", {})
+        self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
@@ -487,6 +475,13 @@ class SymbolTable:
                          else f"unknown name '{word.text}'", False)
 
 
+def resolved(child: list, expansion: Expansion) -> tuple:
+    """The nodes that repeat somewhere, and what they stand in. In a shorthand's body a parameter of its own can stand
+    there, and then they are the ones that it has."""
+    [each, *more] = child[1] if child[0] == MANY and child[1] else [child]
+    return expansion.arguments[each[1]] if not more and each[0] == PARAMETER else (child, expansion)
+
+
 def full(visible: dict, written: str, generic: dict | None = None) -> str:
     """A type as a module writes it, with every name in it qualified, and each of `generic` in its
     other spelling."""
@@ -509,7 +504,7 @@ def qualified(module: str, visible: dict, signature: dict, named: bool = False) 
            "generics": {generic[name]: category for name, category in signature["generics"]}}
     if "constraints" in signature:
         out["constraints"] = [[generic.get(n, f"${n}"), cat] for n, cat in signature["constraints"]]
-    if not named:
+    if not named and "tag" not in signature:  # an enum's case names its values in a text
         out.pop("labels", None)
     return out
 

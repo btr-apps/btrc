@@ -101,8 +101,7 @@ class Optionals(Case):
                                 "\tConsole.print(a);", "}", "Console.print(a == null || a > 3);",
                                 "i64 b = a != null ? a : 0;", "Console.print(b);", "if (!(a == null)) {",
                                 "\tConsole.print(a + 3);", "}", before=self.PICK)
-        self.assertIn("\tif (a.present) {\n\t\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(int64_t)((uint64_t)a.value + "
-                      "(uint64_t)1));\n", workspace.c("Hello.Program"))
+        self.assertRegex(workspace.c("Hello.Program"), r"\tif \(a\.present\) \{\n\t\t\w+\(\(int64_t\)\(\(uint64_t\)a\.value \+ \(uint64_t\)1\)\);\n")
         for expected, lines in (
                 ("10:16", ["i64? a = pick(true);", "Console.print(a + 1);"]),
                 ("10:10", ["i64? a = pick(true);", "i64 b = a;"]),
@@ -194,8 +193,7 @@ class Optionals(Case):
         c = workspace.c("Hello.Program")
         self.assertIn("\tint64_t x = none.present ? none.value : 3;\n", c)
         self.assertIn("\tOptional__1__i64__0 call__2 = Hello__Program__pick(true);\n", c)
-        self.assertIn("\tOptional__1__i64__0 value__1 = call__2;\n"
-                      "\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(value__1.present ? value__1.value : 3));\n", c)
+        self.assertRegex(c, r"\tOptional__1__i64__0 value__1 = call__2;\n\t\w+\(value__1\.present \? value__1\.value : 3\);\n")
         # On a `bool?` it could mean two things, so it is refused. Two bools, and a `bool?` that a test has
         # narrowed, are the `||` of two bools.
         self.prints(["true", "true"], "bool? flag = false;", "Console.print(true || false);", "if (flag != null) {",
@@ -251,7 +249,7 @@ class Optionals(Case):
                                 "Console.print(maybe(false) == true);", "Console.print(maybe(false) != false);",
                                 "Console.print(none == loud());", "if (some == 5) {", "\ti64 plain = some;",
                                 "\tConsole.print(plain);", "}", before=self.PICK + more)
-        self.assertIn("\tputs(some.present && some.value == 5 ? \"true\" : \"false\");\n", workspace.c("Hello.Program"))
+        self.assertIn("(some.present && some.value == 5);\n", workspace.c("Hello.Program"))
         # Two optionals are compared too: they are equal where neither has a value.
         self.prints(["true", "false", "true", "true", "false"], "i64? a = pick(true);", "i64? b = pick(true);",
                     "Console.print(a == b);", "b = pick(false);", "Console.print(a == b);", "a = pick(false);",

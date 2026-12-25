@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv, bind_waits
+from . import (bind_com as bcom, bind_handles as bhand, bind_report as brep, bind_rules as br, bind_valrec as bv,
+               bind_waits)
 from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
 from .bind_eval import parse_const_int
@@ -63,6 +64,9 @@ class Classifier:
     def _has_handle(self, raw: str, inc: bool = True, c_tag: str = "") -> bool:
         return any((inc or not rule.get("catchAll", "").startswith("t")) and self._handle_hit(rx, rule, raw, c_tag)
                    for rx, rule in self._rx_handles)
+
+    def has_handle(self, ref: RawTypeRef) -> bool:
+        return self._has_handle(ref.raw, c_tag=ref.c_tag)
 
     def _resolve_alias(self, ref: RawTypeRef) -> RawTypeRef:
         return br.resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct),
@@ -352,7 +356,7 @@ class Classifier:
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in br.OUT_ROLES]
-        if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
+        if outs and brep.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
@@ -367,7 +371,7 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
+                         brep.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
                          fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
@@ -375,7 +379,7 @@ class Classifier:
         for sym in symbols:
             of = self.overrides.get(sym, {}).get("of", sym)
             if (fn := bcom.find_method(self, of, True) or self.unit.functions.get(of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
@@ -392,7 +396,7 @@ class Classifier:
                 self.used_fns.add(ename)
                 enums.append((ename, under, safe_vs))
             elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]

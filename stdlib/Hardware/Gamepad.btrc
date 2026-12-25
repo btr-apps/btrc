@@ -261,16 +261,28 @@ public struct GamepadState {
 	}
 }
 
+/// What has changed about a gamepad, for `GamepadDevice.apply`.
+enum GamepadChange {
+	/// Its provider connected it and knows it by `id`.
+	Connected(Handle<GamepadDevice> id),
+	Disconnected,
+	/// Its buttons and axes.
+	State(GamepadState state),
+	Rumble(RumbleCommand command),
+}
+
 /// A game controller that a provider found. Its state goes on changing while it is connected.
 public class GamepadDevice {
-	Handle<GamepadDevice> handle = Handle();
+	/// What the provider knows it by. After it is disconnected this finds nothing.
+	@realtime public Handle<GamepadDevice> id { get; private set; } = Handle();
 	public const string name;
 	public const u16 vendorId;
 	public const u16 productId;
 	public const GamepadBackend backend;
-	bool connectedFlag = true;
-	GamepadState liveState = GamepadState();
-	RumbleCommand? rumbleCmd = null;
+	@realtime public bool isConnected { get; private set; } = false;
+	/// Its buttons and axes as they are now.
+	@realtime public GamepadState state { get; private set; } = GamepadState();
+	@realtime public RumbleCommand? activeRumble { get; private set; } = null;
 
 	public GamepadDevice(string name, u16 vendorId, u16 productId, GamepadBackend backend) {
 		self.name = name;
@@ -279,12 +291,22 @@ public class GamepadDevice {
 		self.backend = backend;
 	}
 
-	/// What the provider knows it by. After it is disconnected this finds nothing.
-	@inline @realtime public Handle<GamepadDevice> id { get => self.handle; }
-	@inline @realtime public bool isConnected { get => self.connectedFlag; }
-	@inline @realtime public RumbleCommand? activeRumble { get => self.rumbleCmd; }
-	/// Its buttons and axes as they are now.
-	@inline @realtime public GamepadState state { get => self.liveState; }
+	/// Takes over what its provider says has changed. A device that was unplugged has no button down and doesn't rumble.
+	void apply(GamepadChange change) {
+		switch (change) {
+			case GamepadChange.Connected(id):
+				self.id = id;
+				self.isConnected = true;
+			case GamepadChange.Disconnected:
+				self.isConnected = false;
+				self.state = GamepadState();
+				self.activeRumble = null;
+			case GamepadChange.State(state):
+				self.state = state;
+			case GamepadChange.Rumble(command):
+				self.activeRumble = command;
+		}
+	}
 
 	/// Identifies this controller by its vendor and product number, or `null`.
 	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vendorId, self.productId); }

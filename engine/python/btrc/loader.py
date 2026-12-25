@@ -13,7 +13,7 @@ from pathlib import Path
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        collect_variant_categories, part_literals, part_parameters, resolve)
 from .lexer import ALONE
-from .meta import (META, Meta, declare_alias, declare_extra, read_type_meta, register_categories,
+from .meta import (Meta, declare_alias, declare_extra, files_of, read_type_meta, register_categories,
                    type_components, validate_aliases)
 from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
 from .type_text import Spelling, worked_out
@@ -259,8 +259,8 @@ class Language(Spelling):
 def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list]] | None = None) -> Language:
     """A language folder's files, read and checked: every btrd file under it."""
     language, names, target_dirs = Language(meta or Meta()), set(), {}
-    files = ([(rel, read(path, rel)) for path in sorted(directory.rglob("*.btrd"))
-              if (rel := str(path.relative_to(directory))) != META.name] if parsed is None else parsed)
+    files = [(rel := str(path.relative_to(directory)), read(path, rel)) for path in files_of(directory)
+             ] if parsed is None else parsed
     files = sorted(files, key=lambda item: (len(Path(item[0]).parts), item[0]))
     for rel, declarations in files:
         targets = [each.name for each in declarations if isinstance(each, Declaration) and each.keyword == "target"]

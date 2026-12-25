@@ -311,7 +311,7 @@ class JpegDecoder {
 
 	/// Keeps EXIF, the color profile and what says how the colors are stored. Other application data and comments are skipped.
 	private void parseApplicationData(u8 marker, i64 start, i64 length) {
-		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes, start, length)) {
+		if (marker == JPEG_APP1 && self.exifPayload == null && jpegHasExifPrefix(self.bytes.slice(start, length))) {
 			self.exifPayload = self.bytes.slice(start + JPEG_EXIF_HEADER_LEN, length - JPEG_EXIF_HEADER_LEN).clone();
 		} else if (marker == JPEG_APP2 && length + 2 >= Bytes.sizeOf<JpegIccHeader>() && self.startsWith(start, length, "ICC_PROFILE")) {
 			JpegIccHeader header = self.bytes.read<JpegIccHeader>(start - 2);

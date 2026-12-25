@@ -17,11 +17,6 @@ public enum StorageArea : i32 { Local = 0, Session = 1 }
 public struct WebPowerState {
 	public bool charging;
 	public u8? levelPercent;
-
-	@inline @noThrow public WebPowerState(bool charging, u8? levelPercent) {
-		self.charging = charging;
-		self.levelPercent = levelPercent;
-	}
 }
 
 bool isValidPortTail(string text, i64 start) {
