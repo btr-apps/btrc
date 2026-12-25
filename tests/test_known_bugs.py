@@ -18,19 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # A negative reading starts the clock and the first valid reading advances it.
-    def test_only_the_first_valid_reading_sets_the_clock(self):
-        from test_stdlib_game import _run_game_prog
-        lines = _run_game_prog("""import Library.Game.FixedTimestepClock;
-void main() {
-	FixedTimestepClock clock = FixedTimestepClock(60.0);
-	clock.advanceTo(-1);
-	clock.advanceTo(1000000000);
-	Console.print(f"{clock.rejectedDeltas} {clock.totalFrames} {clock.totalSteps}");
-}
-""")
-        self.assertEqual(lines, ["1 0 0"])
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

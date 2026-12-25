@@ -153,15 +153,19 @@ void main() {
 	clk.paused = false;
 	bool pauseOk = pausedState && !clk.paused && sPaused == 0 && clk.totalSteps == 5;
 
-	// The time of another clock: where it begins, 16.67 ms later, a time before that, and again from the start.
 	FixedTimestepClock timed = FixedTimestepClock(120.0);
+	i64 negative = timed.advanceTo(-1);
 	i64 atStart = timed.advanceTo(1000000000);
+	bool timeOk = negative == 0 && atStart == 0 && timed.rejectedDeltas == 1 && timed.totalFrames == 0 && timed.totalSteps == 0;
 	i64 later = timed.advanceTo(1016666667);
 	i64 back = timed.advanceTo(1000000000);
-	bool timeOk = atStart == 0 && later == 2 && back == 0 && timed.rejectedDeltas == 1 && timed.totalSteps == 2;
+	i64 earliest = timed.advanceTo(I64_MIN);
+	timeOk = timeOk && later == 2 && back == 0 && earliest == 0 && timed.rejectedDeltas == 3
+		&& timed.totalFrames == 1 && timed.totalSteps == 2;
 	i64 afterBack = timed.advanceTo(1025000001);
 	timed.reset();
-	timeOk = timeOk && afterBack == 1 && timed.advanceTo(5000000000) == 0 && timed.totalSteps == 0 && timed.rejectedDeltas == 0;
+	i64 restarted = timed.advanceTo(5000000000);
+	timeOk = timeOk && afterBack == 1 && restarted == 0 && timed.totalFrames == 0 && timed.totalSteps == 0 && timed.rejectedDeltas == 0;
 
 	Console.print(argErrs && halfOk && stepOk && rejectOk);
 	Console.print(clampOk && pauseOk && timeOk);

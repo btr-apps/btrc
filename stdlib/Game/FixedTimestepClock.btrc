@@ -28,7 +28,7 @@ const i64 MAX_ALLOWED_STEPS = 1024;
 ///     device.queue.drawFrame(swapchain, (encoder, shown) => { game.draw(encoder, shown, clock.alpha); });
 public struct FixedTimestepClock {
 	f64 hz;
-	// The time that the last `advanceTo` got.
+	// The last time that `advanceTo` accepted.
 	i64? lastNanos = null;
 
 	/// How long a step is.
@@ -158,12 +158,15 @@ public struct FixedTimestepClock {
 		return self.advance(f64(deltaNanos) / f64(NANOS_PER_SECOND));
 	}
 
-	/// Lets the time pass until `nowNanos` of a clock that never goes back, such as `Clock.monotonicNanos()`, and returns how
-	/// many steps the simulation has to make. The first call only says where the time begins. A time before the last one is
-	/// refused like a negative one in `advance`.
+	/// Returns the number of simulation steps due at `nowNanos` on a monotonic clock.
+	/// The first valid time sets the starting point without counting a frame. Negative times and times before the
+	/// last accepted one count as rejected deltas and leave that starting point alone.
 	@mut @realtime @range(min = 0) public i64 advanceTo(i64 nowNanos) {
-		i64 last = self.lastNanos || nowNanos;
-		self.lastNanos = Math.max(last, nowNanos);
-		return self.advanceNanos(nowNanos - last);
+		i64? last = self.lastNanos;
+		if (nowNanos < 0 || (last != null && nowNanos < last)) {
+			return self.advanceNanos(-1);
+		}
+		self.lastNanos = nowNanos;
+		return last == null ? 0 : self.advanceNanos(nowNanos - last);
 	}
 }
