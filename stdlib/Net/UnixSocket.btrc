@@ -82,7 +82,18 @@ public class UnixStream extends ByteStream {
 
 	/// Writes every byte in `data` to the peer (`@send`). Each time the system takes only a part, the rest needs a new view, which allocates.
 	@send public override void writeAll(MemoryRange<u8> data) {
-		self.backend.writeAll(data);
+		self.sendAll(data);
+	}
+
+	@send private void sendAll(MemoryRange<u8> data) {
+		i64 done = 0;
+		while (done < data.length) {
+			i64 wrote = self.backend.write(done == 0 ? data : data.sliceFrom(done));
+			if (wrote <= 0) {
+				throw PlatformError("UnixStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "short zero write on UnixStream");
+			}
+			done += wrote;
+		}
 	}
 
 	/// Reads up to `buffer.length` bytes, first those that a line or frame has left, and waits for the first as long as it takes (`@send`).
@@ -112,7 +123,7 @@ public class UnixStream extends ByteStream {
 			out[i] = ch;
 		}
 		out[line.length] = '\n';
-		self.backend.writeAll(out);
+		self.sendAll(out);
 	}
 
 	/// Takes in what a read brings, and waits for it as long as it takes. Returns whether anything came.
@@ -222,7 +233,7 @@ public class UnixStream extends ByteStream {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(UNIX_FRAME_LENGTH_BYTES + payload.length);
 		Bytes.writeU32BE(out, 0, u32(payload.length));
 		out.sliceFrom(UNIX_FRAME_LENGTH_BYTES).copyFrom(payload);
-		self.backend.writeAll(out);
+		self.sendAll(out);
 	}
 
 	/// Receives one length-prefixed binary frame, blocking until complete or EOF (`@send`).

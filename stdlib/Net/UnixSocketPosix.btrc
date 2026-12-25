@@ -290,18 +290,6 @@ class PlatformUnixStream {
 		return 0;
 	}
 
-	/// Writes every byte in `data`, looping across partial writes and `EINTR` (`@send`).
-	@send void writeAll(MemoryRange<u8> data) {
-		i64 offset = 0;
-		while (offset < data.length) {
-			i64 wrote = self.write(offset == 0 ? data : data.sliceFrom(offset));
-			if (wrote <= 0) {
-				throw PlatformError("UnixStream.writeAll", kind = ErrorKind.BrokenPipe, detail = "short zero write on UnixStream");
-			}
-			offset += wrote;
-		}
-	}
-
 	/// Closes the underlying socket descriptor. Safe to call more than once.
 	@closes @noThrow @send void close() {
 		self.closeInternal();

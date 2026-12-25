@@ -46,10 +46,6 @@ class PlatformUnixStream {
 		throw StateError("AF_UNIX sockets are not supported on this target");
 	}
 
-	@send void writeAll(MemoryRange<u8> data) {
-		throw StateError("AF_UNIX sockets are not supported on this target");
-	}
-
 	@closes @noThrow @send void close() {
 		self.isClosed = true;
 	}
