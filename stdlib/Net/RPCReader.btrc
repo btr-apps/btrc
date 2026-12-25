@@ -9,8 +9,7 @@ const i64 RPC_READ_BYTES = 65536;
 const i64 RPC_MAX_HEADER_BYTES = 16384;
 const string RPC_LENGTH_HEADER = "content-length";
 
-/// Reads the messages of a client or a server. One thread at a time can read, and it can be another one than the thread that
-/// writes, if the stream allows that.
+/// Reads the messages of a client or a server, for one thread.
 ///
 /// A message is a line, as MCP has it, or comes behind a header with its length, as in the language server protocol:
 /// `Content-Length: 52`, an empty line, then 52 bytes. A stream can have both.
@@ -81,7 +80,7 @@ public class RPCReader {
 
 	/// The next message, or null at the end of the stream. Throws a `FormatError` for a header that can't be read, and for a
 	/// message that is too long or cut off. Throws an `EncodingError` for a message that is no UTF-8, and then reads the next one.
-	@send public string? next() {
+	public string? next() {
 		while (true) {
 			MemoryRange<u8>? line = self.line(self.maxBytes);
 			if (line == null) {
@@ -100,7 +99,7 @@ public class RPCReader {
 	}
 
 	/// The length that a header gives whose first line is `first`. This reads up to the empty line behind it.
-	@send private i64 lengthFrom(MemoryRange<u8> first) {
+	private i64 lengthFrom(MemoryRange<u8> first) {
 		i64? length = null;
 		i64 size = 0;
 		MemoryRange<u8>? line = first;
@@ -130,7 +129,7 @@ public class RPCReader {
 		return length;
 	}
 
-	@send private string body(i64 length) {
+	private string body(i64 length) {
 		while (self.incoming.length < length) {
 			if (!self.fill(length - self.incoming.length)) {
 				throw FormatError(f"the stream ended after {self.incoming.length} of the {length} bytes of a message");
@@ -140,7 +139,7 @@ public class RPCReader {
 	}
 
 	/// The next line without its end. What stands behind the last line end is a line too. It holds until the next one is read.
-	@send private MemoryRange<u8>? line(i64 most) {
+	private MemoryRange<u8>? line(i64 most) {
 		i64 length = self.incoming.find("\n");
 		while (length < 0 && self.incoming.length <= most) {
 			if (!self.fill(1)) {
@@ -155,7 +154,7 @@ public class RPCReader {
 	}
 
 	/// Reads what is there, and makes room for `wanted` bytes at least. Returns false at the end.
-	@send private bool fill(i64 wanted) {
+	private bool fill(i64 wanted) {
 		i64 count = self.source.read(self.incoming.room(Math.max(wanted, RPC_READ_BYTES / 2)));
 		self.incoming.add(count);
 		return count > 0;
