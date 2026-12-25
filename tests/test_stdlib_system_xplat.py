@@ -10,7 +10,6 @@ From the repository root:
 from __future__ import annotations
 
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -208,7 +207,7 @@ void main() {
 
                     windows.compile(r_app.outputs, td)
 
-    def test_web_native_system_and_interop_wasm32_and_host_c11_oracle(self):
+    def test_web_system_with_browser_imports_and_without_them_on_wasi(self):
         with tempfile.TemporaryDirectory(prefix="btrc-sys-web-") as raw:
             td = Path(raw)
             sys_copy = td / "SystemCopy"
@@ -350,7 +349,6 @@ void main() {
             joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
                 'import_module("Performance"), import_name("now")',
-                'import_module("Performance"), import_name("timeOrigin")',
                 'import_module("Date"), import_name("now")',
                 'import_module("Navigator"), import_name("hardwareConcurrency")',
                 'import_module("Navigator"), import_name("userAgent")',
@@ -359,19 +357,20 @@ void main() {
                 'import_module("Storage"), import_name("getItem")',
             ):
                 self.assertIn(marker, joined_c, f"Expected W3C WebIDL WASM import `{marker}` in emitted C")
+            self.assertIn("__wasi_clock_time_get(", joined_c)
+            self.assertNotIn('import_module("Performance"), import_name("timeOrigin")', joined_c)
             # What a page keeps in localStorage is not an environment variable.
             env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))
             self.assertNotIn("Interop__Web", env_c)
 
-            cc = build.executable_on_path("cc")
-            exe = td / "web_sys_oracle"
-            comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *r_app.outputs, "-o", str(exe)],
-                                  capture_output=True, text=True)
-            self.assertEqual(comp.returncode, 0, comp.stderr)
-            out = subprocess.check_output([str(exe)], text=True).strip()
-            self.assertEqual(out, ":".join(["true"] * 30))
             with real_headers.system("web", self) as web:
                 web.compile(r_app.outputs, td)
+                # WASI has the clocks but no page. Select the same fallback for browser imports
+                # that the C target uses on a host, keeping WASI's headers and runtime.
+                program = web.link(["-U__wasm__", *r_app.outputs], td, "system.wasm")
+                ran = real_headers.run_wasi(program)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout.strip(), ":".join(["true"] * 30))
 
     @native_macos.live_macos
     def test_apple_systems_bind_against_the_apple_sdk(self):
