@@ -18,6 +18,20 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # each virtual table checks nested for a bigger type even if no call reaches it
+    def test_only_a_call_needs_the_method_that_wraps_a_value_again(self):
+        self.prints(["5"], "Plain<i64> plain = Plain(5);", "Console.print(plain.nested().nested().value.value.value);",
+                    before="class Plain<T> {\n\tpublic T value;\n\tpublic Plain(T a) { self.value = a; }\n"
+                           "\tpublic Plain<Plain<T>> nested() { return Plain<Plain<T>>(self); }\n}\n\n")
+
+    @unittest.expectedFailure  # the compiler checks a concrete instance after reporting the declaration's error
+    def test_a_broken_declaration_is_not_specialized(self):
+        workspace = self.workspace()
+        workspace.main("Console.print(broken<i32>(1));", before="i32 broken<T>(T a) { return a; }\n\n")
+        result = workspace.build()
+        self.assertTrue(result.diagnostics)
+        self.assertFalse(any("broken<i32>" in step for step in result.ran()))
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
