@@ -421,6 +421,23 @@ class Inheritance(Case):
             with self.subTest(text):
                 self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
 
+    def test_what_is_public_has_public_types(self):
+        hidden = "class Ledger {\n\tpublic i64 total = 3;\n}\n\nclass Holds<T> {\n\tpublic T? one = null;\n}\n\n"
+        for text, name, type in (
+                ("public interface IStore { Ledger ledger { get; } }", "ledger", "Ledger"),
+                ("public class Shelf { public Ledger open() { return Ledger(); } }", "open", "Ledger"),
+                ("public class Shelf { public Holds<i64>? held = null; }", "held", "Holds"),
+                ("public struct Row { public Vector<Ledger> all; }", "all", "Ledger"),
+                ("public enum Made { None, One(Ledger given) }", "given", "Ledger"),
+                ("public void count(Function<void(Ledger)> each) {}", "each", "Ledger")):
+            with self.subTest(text):
+                found = self.program(["Console.print(true);"], hidden + text + "\n", "Hello", {}).build().diagnostics
+                self.assertEqual(1, len(found), found)
+                self.assertIn(f"error E0131: every package can use '{name}', but only this one can use its type '{type}'", found[0])
+        self.prints(["3"], "Console.print(open().total);", before=hidden + (
+            "public class Book extends Ledger {}\nclass Shelf { public Ledger one = Ledger(); }\n"
+            "public i64 read() { return Shelf().one.total; }\nLedger open() { return Shelf().one; }\n"))
+
     def test_generic_classes_and_interfaces_inherit(self):
         # A generic class can extend an instance of another and implement an instance of a generic interface.
         # A type parameter takes its type from a type that the argument inherits from.

@@ -67,7 +67,7 @@ class Concurrency(Case):
         class WorkerError implements IError {
             public string detail;
             public WorkerError(string detail) { self.detail = detail; }
-            public string message() { return self.detail; }
+            @send public string message() { return self.detail; }
         }
         i64 failInt() {
             throw WorkerError("bad-worker");

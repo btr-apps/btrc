@@ -101,8 +101,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
     are those that this declaration alone can describe, `inner` the closures with a restriction, each
     with a text that says what it takes that other threads could change, and `under` pairs of one of
-    those labels and one of the methods or types that it is. `fields` are the facts of sharing.py, and
-    `when` what is an error only if other code can change what a type's @send methods use, or if a
+    those labels and one of the methods or types that it is. `lends` has each closure that the declaration gets and
+    only calls or gives to other calls, as its place among the parameters and those calls. `fields` are the facts of
+    sharing.py, and `when` what is an error only if other code can change what a type's @send methods use, or if a
     function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
     list of all that has to be so. `sets` are the fields that it assigns, or [""] for code that nobody can see, and
     the checker's `reached` gets what each node calls: effect_graph.keeps."""
@@ -429,6 +430,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     fields = sharing.Fields(checker, declaration, release, callee, (outer[0].at_risk if outer else {}).__contains__)
     when += [[[list(each) for each in all], *row] for what, *row in supposed(checker, declaration, asked, inners)
              for all in reduce(lambda done, one: [(*has, way) for has in done for way in conditions(one)], what, [()])]
+    when += [[[[callee(call, releases.called(call)), at]], origin(word), "E0141", text]
+             for call, at, word, text in checker.lent]
+    receivers = cache(lambda: releases.receivers(checker, declaration))
+    lends = [[at, [[callee(call, releases.called(call)), place] for call, place in found]]
+             for at, each in enumerate(given(inner) if own["parameters"] else ())
+             if checker.language.closure_category in types[each.type].categories
+             and (found := receivers()(each)) is not None]
     under = {(release(to), release(each)) for to, each in moved}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
@@ -441,7 +449,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
-        ("vouches", sharing.vouches(checker.language, own)),
+        ("lends", lends), ("vouches", sharing.vouches(checker.language, own)),
         ("late", any(ends_later(checker.language, checker.language.by_name[each].forbids)
                      for each in own.get("promises", ()))),
         ("statics", sorted(map(list, statics), key=str)),

@@ -19,6 +19,7 @@
 //! ```
 
 import Library.Core.Collections.Handle;
+import Library.Core.Memory.Reusable;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
@@ -36,7 +37,7 @@ public const i32 SCENE_INSTANCE_SLOT = 1;
 /// Bytes of one instance: a column-major `f32x4x4`.
 public const i64 SCENE_INSTANCE_BYTES = 64;
 
-/// The most command buffers that can wait to be submitted at once.
+/// How many views' command buffers a program can keep at once.
 public const i64 SCENE_MAX_WAITING_VIEWS = 256;
 
 const i64 MATRIX_COLUMN_BYTES = 16;
@@ -52,10 +53,10 @@ public struct SceneCamera {
 
 /// World matrices of the visible entities, in draw order. Several views can draw from the same ones.
 class InstanceBlock {
-	GpuBuffer buffer;
-	GpuDevice device;
-	/// How many views draw from it that aren't finished.
-	i64 views = 0;
+	const GpuBuffer buffer;
+	const GpuDevice device;
+	/// Whether a view that is still needed draws from it, as of the latest `reclaim`.
+	bool isDrawn = false;
 
 	InstanceBlock(GpuDevice device, i64 bytes) {
 		self.device = device;
@@ -63,56 +64,19 @@ class InstanceBlock {
 	}
 }
 
-/// A command buffer, which can be recorded again when its view is finished.
+/// The commands of a view, which are recorded again for another view once nobody needs them.
 class ViewBlock {
-	GpuCommandBuffer commands = GpuCommandBuffer.empty("SceneRenderer");
-	GpuDevice device;
+	const Reusable<GpuCommandBuffer> commands = Reusable(GpuCommandBuffer.empty("SceneRenderer"));
+	const GpuDevice device;
+	/// What the commands draw from, until they aren't needed any more.
 	InstanceBlock? instances = null;
-	/// How many callers still have to submit it or discard it, counting those whose submission the GPU is drawing.
-	i64 returned = 0;
-	/// How often it had been submitted when the first of them got it.
-	i64 submittedBefore = 0;
 
 	ViewBlock(GpuDevice device) {
 		self.device = device;
 	}
 
-	@inline bool isFree { get => self.returned == 0; }
-	@inline i64 submitted { get => self.commands.submissionCount - self.submittedBefore; }
-
-	/// Whether every caller has submitted it and the GPU has drawn it.
-	bool isFinished { get => self.device.isClosed || (self.submitted >= self.returned && self.commands.submittedTicket <= self.device.queue.completedFence); }
-
-	/// A caller gets it, to draw from `instances`.
-	void giveOut(InstanceBlock? instances) {
-		if (self.isFree) {
-			self.submittedBefore = self.commands.submissionCount;
-			self.instances = instances;
-			if (instances != null) {
-				instances.views += 1;
-			}
-		}
-		self.returned += 1;
-	}
-
-	/// `count` callers won't submit it. Those that already did still wait for the GPU.
-	void discard(i64 count) {
-		i64 left = Math.max(self.returned - count, self.submitted);
-		if (left == 0) {
-			self.free();
-		} else {
-			self.returned = left;
-		}
-	}
-
-	void free() {
-		InstanceBlock? used = self.instances;
-		if (used != null) {
-			used.views -= 1;
-		}
-		self.instances = null;
-		self.returned = 0;
-	}
+	/// Whether the program has let go of the commands, and the GPU has drawn them as often as they were submitted.
+	bool isFree { get => self.commands.isUnused && self.commands.value.submittedTicket <= self.device.queue.completedFence; }
 }
 
 /// An entity that is drawn when it is in view: its row in the scene, and what draws it.
@@ -154,9 +118,10 @@ struct DrawBatch {
 /// It records into the same few command and instance buffers again once the GPU has finished with them, so a frame
 /// allocates nothing after the first ones.
 ///
-/// A command buffer that it returns stays valid until it has been submitted, so a caller with several views can build
-/// all of them and then submit all of them. One that won't be submitted goes to `discard`. At most
-/// `SCENE_MAX_WAITING_VIEWS` can wait: building one more is an error.
+/// A command buffer that it returns stays as it is for as long as the program keeps it, and can be submitted more than
+/// once. A caller with several views can build all of them and then submit all of them. The renderer records into it again
+/// when the program has let go of it and the GPU has drawn it. A program that keeps `SCENE_MAX_WAITING_VIEWS` of them gets
+/// an error for the next one.
 public class SceneRenderer {
 	private Vector<RenderSlot> slots = Vector<RenderSlot>();
 
@@ -232,6 +197,9 @@ public class SceneRenderer {
 
 	/// How many draws the last command buffer has.
 	@inline @realtime @range(min = 0) public i64 batchedDrawCount { get => self.batches.length; }
+
+	/// How many command buffers it has, for the views that are drawn or that the program keeps.
+	public i64 commandBufferCount { get => self.viewBlocks.length; }
 
 	/// Instance buffers that exist: one for each set of world matrices that a view still needs.
 	@inline @realtime @range(min = 0) public i64 instanceBufferCount { get => self.instanceBlocks.length; }
@@ -404,27 +372,34 @@ public class SceneRenderer {
 		}
 	}
 
-	/// Takes back what the GPU has finished with, and lets go of what belongs to a device that isn't in use any more.
+	/// Takes back the matrices that no view needs any more, and lets go of what belongs to a device that isn't in use.
 	private void reclaim(GpuDevice device) {
+		for block in self.instanceBlocks {
+			block.isDrawn = false;
+		}
 		i64 i = 0;
 		while (i < self.viewBlocks.length) {
-			ViewBlock block = self.viewBlocks[i];
-			if (block.device !== device) {
-				block.device.queue.poll();
+			ViewBlock view = self.viewBlocks[i];
+			if (view.device !== device) {
+				view.device.queue.poll();
 			}
-			if (!block.isFree && block.isFinished) {
-				block.free();
+			if (view.device.isClosed || view.isFree) {
+				view.instances = null;
+				if (view.device !== device) {
+					self.viewBlocks.removeAt(i);
+					continue;
+				}
 			}
-			if (block.isFree && block.device !== device) {
-				self.viewBlocks.removeAt(i);
-				continue;
+			InstanceBlock? drawn = view.instances;
+			if (drawn != null) {
+				drawn.isDrawn = true;
 			}
 			i += 1;
 		}
 		i = 0;
 		while (i < self.instanceBlocks.length) {
 			InstanceBlock block = self.instanceBlocks[i];
-			if (block.views == 0 && block.device !== device) {
+			if (block.device !== device && !block.isDrawn) {
 				self.instanceBlocks.removeAt(i);
 				continue;
 			}
@@ -438,7 +413,7 @@ public class SceneRenderer {
 		i64 i = 0;
 		while (i < self.instanceBlocks.length) {
 			InstanceBlock block = self.instanceBlocks[i];
-			if (block.views == 0) {
+			if (!block.isDrawn) {
 				if (block.buffer.byteLength >= bytes) {
 					return block;
 				}
@@ -488,7 +463,7 @@ public class SceneRenderer {
 		self.instanceUploadCount += 1;
 	}
 
-	/// A command buffer that no caller still has to submit.
+	/// A command buffer that nobody needs any more.
 	private ViewBlock freeViewBlock(GpuDevice device) {
 		for block in self.viewBlocks {
 			if (block.isFree) {
@@ -496,31 +471,11 @@ public class SceneRenderer {
 			}
 		}
 		if (self.viewBlocks.length >= SCENE_MAX_WAITING_VIEWS) {
-			throw StateError(f"SceneRenderer: {SCENE_MAX_WAITING_VIEWS} views wait to be submitted; submit each command buffer that buildCommandBuffer returns, or give it to discard");
+			throw StateError(f"SceneRenderer: the program keeps the command buffers of {SCENE_MAX_WAITING_VIEWS} views: let go of each one after its last submission");
 		}
 		ViewBlock block = ViewBlock(device);
 		self.viewBlocks.push(block);
 		return block;
-	}
-
-	/// Takes back a command buffer that `buildCommandBuffer` returned and that won't be submitted. If it was returned
-	/// several times, this takes back one of them.
-	public void discard(GpuCommandBuffer commands) {
-		for block in self.viewBlocks {
-			if (block.commands === commands && !block.isFree) {
-				block.discard(1);
-				return;
-			}
-		}
-	}
-
-	/// Takes back every command buffer that hasn't been submitted.
-	public void discardAll() {
-		for block in self.viewBlocks {
-			if (!block.isFree) {
-				block.discard(block.returned);
-			}
-		}
 	}
 
 	/// Starts over with the world matrices when the device changes.
@@ -559,8 +514,8 @@ public class SceneRenderer {
 		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearColor == clearColor;
 		if (cached != null && sameScene && sameCam && sameTarget) {
 			self.cacheHitCount += 1;
-			cached.giveOut(self.instances);
-			return cached.commands;
+			cached.instances = self.instances;
+			return cached.commands.value;
 		}
 		self.cached = null;
 		self.syncSlots(scene);
@@ -610,8 +565,8 @@ public class SceneRenderer {
 		}
 		enc.endRenderPass();
 		ViewBlock view = self.freeViewBlock(device);
-		enc.finishInto(view.commands);
-		view.giveOut(block);
+		enc.finishInto(view.commands.value);
+		view.instances = block;
 		self.cached = view;
 		self.boundCamera = camera;
 		self.boundTarget = colorTarget;
@@ -619,7 +574,7 @@ public class SceneRenderer {
 		self.lastLoadOp = loadOp;
 		self.lastClearColor = clearColor;
 		self.commandRebuildCount += 1;
-		return view.commands;
+		return view.commands.value;
 	}
 
 	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
@@ -635,16 +590,10 @@ public class SceneRenderer {
 		i64 fence = 0;
 		// A slot can't be given back to the stream, so the commands are submitted before the frame takes one.
 		if (stream.retireAndCountInFlight(completed) < i64(stream.bufferCount)) {
-			try {
-				fence = device.queue.submit(cmd);
-			} catch (IError e) {
-				self.discard(cmd);
-				throw e;
-			}
+			fence = device.queue.submit(cmd);
 		}
 		FrameSlot? slot = stream.acquireNextFrame(completed, startNs);
 		if (slot == null) {
-			self.discard(cmd);
 			return null;
 		}
 		stream.present(slot, fence, nowNs);

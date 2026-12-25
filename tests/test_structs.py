@@ -97,7 +97,7 @@ class Tracker {
 class BoomError implements IError {
 	public string text;
 	public BoomError(string msg) { self.text = msg; }
-	public string message() { return self.text; }
+	@send public string message() { return self.text; }
 }
 
 struct RcNode {
