@@ -146,7 +146,8 @@ Declaration import(Module module);
 @irreducible("import prefix.{modules, ...};")
 Declaration importSeveral(Module prefix, @inside(prefix) Module modules);
 
-/// A function. Only its own package can call it, unless it is `public`.
+/// A function. Only its own package can call it, unless it is `public`. The types of what's public are public too, since
+/// another package could not use it otherwise: a function's result and parameters, and a field's type.
 ///
 /// With type parameters it is a generic function: written once for every type in a category. It
 /// is checked once, for all of them, and instantiated for each type a program calls it with.

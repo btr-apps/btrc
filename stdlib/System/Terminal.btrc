@@ -50,7 +50,7 @@ public class Terminal {
 	}
 
 	/// Builds a CSI sequence for a typed `CsiCommand` with optional parameters.
-	public static string csi(CsiCommand command, string params = "") {
+	static string csi(CsiCommand command, string params = "") {
 		return f"{Terminal.csiPrefix()}{params}{csiCode(command)}";
 	}
 
