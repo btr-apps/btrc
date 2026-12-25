@@ -18,7 +18,7 @@ class WinCertStoreGuard {
 	}
 
 	~WinCertStoreGuard() {
-		self.close();
+		self.release();
 	}
 
 	CertStore handle() {
@@ -29,7 +29,7 @@ class WinCertStoreGuard {
 		return store;
 	}
 
-	@closes @noThrow void close() {
+	private @noThrow void release() {
 		CertStore? store = self.store;
 		if (store != null) {
 			self.store = null;
@@ -37,6 +37,10 @@ class WinCertStoreGuard {
 				CertCloseStore(store, 0);
 			} catch (IError ignored) {}
 		}
+	}
+
+	@closes @noThrow void close() {
+		self.release();
 	}
 }
 
