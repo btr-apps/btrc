@@ -182,7 +182,7 @@ import Library.UI.View.View;
 
 /// Shows nothing, and keeps the function of each menu.
 class Menus implements IUIBackend {
-	public Vector<Function<Vector<Command>()>> shown = [];
+	public Vector<@ui Function<Vector<Command>()>> shown = [];
 	public i64 updates = 0;
 	public Menus() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
@@ -190,7 +190,7 @@ class Menus implements IUIBackend {
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? shown, Commands _commands) {
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? shown, Commands _commands) {
 		if (shown != null) { self.shown.push(shown); }
 	}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.updates += 1; }
