@@ -23,10 +23,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gpu_software_scenes import (
-    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
+    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEW_PAIRS, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
+from gpu_software_shaders import HLSL
 from test_stdlib_gpu_faults import find_lavapipe
 from test_stdlib_gpu_rules import find_glslang
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
