@@ -269,10 +269,6 @@ irreducible readStatic;
 helper taken<T>;
 @emit("{T} ")
 helper taken<T>;
-@when(T, struct, above = 16) @emit("&")
-helper given<T>;
-@emit("")
-helper given<T>;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("void {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",

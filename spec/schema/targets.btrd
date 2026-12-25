@@ -221,10 +221,10 @@ annotation include;
 /// counted. With more than one @when, where each of them holds. Of two that hold, the first in
 /// the file is used. One template of the feature has no @when, and is for the rest.
 /// With `above = 16` it is only for types whose values take more than 16 bytes. A template of a parameter for those
-/// can have a function get the address of the value instead of the value: then it has four templates more, `read`,
+/// can have a function get the address of the value instead of the value: then it has five templates more, `read`,
 /// which reads the value in the function, and what a call gives: `address` of a place that nothing changes before
 /// the function returns, or of a copy that is `made` for the call, or `either`, by whether `{check}` is 1, where only
 /// the whole program says whether something changes the place. `{name}` in them is the parameter, or the value, and
-/// `{ret}` the value if it has to be a copy.
+/// `{ret}` the value if it has to be a copy. `variable` declares a variable that is another name for such a place.
 @on(template) @takes(2, any) @named(above)
 annotation when;

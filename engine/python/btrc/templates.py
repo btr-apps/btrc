@@ -15,6 +15,7 @@ floating-point addition differs from integer addition, and the one without is fo
 
 import re
 from collections.abc import Callable
+from functools import cached_property
 
 from . import layout, meta
 from .inference import Core
@@ -421,10 +422,14 @@ class Target:
             not emit.when or emit.suits(types, lambda each: core.resolve(each)[1])),
             core.word, lambda: f"'{core.feature.label}'" + " for these types" * bool(emits))
 
+    @cached_property
+    def large(self) -> list[Emit]:
+        """The templates of a parameter whose address a function gets."""
+        return [each for name in self.sized for each in self.emits[name] if each.above and "address" in each.named]
+
     def by_address(self, types: dict[str, Type], type: str) -> Emit | None:
         """The template of a parameter of this type, if a function gets the address of its value."""
-        return next((each for name in self.sized for each in self.emits[name]
-                     if "address" in each.named and each.above and each.suits(types, lambda _: type)), None)
+        return next((each for each in self.large if each.suits(types, lambda _: type)), None)
 
     def type_emit(self, type: Type, types: dict[str, Type], word: Word) -> Emit:
         """Resolves the Emit template for a user-declared or generic type, raising E0143 if unsupported."""

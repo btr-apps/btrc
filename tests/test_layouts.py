@@ -346,6 +346,34 @@ void main() {
 }
 """, ["21 343 IntroOutro0Outro0Outro5"])
 
+    def test_a_variable_that_never_changes_is_another_name(self):
+        """It has no copy of the field, unless something changes the field while the variable is used."""
+        self.prints("""struct Matrix { public f32[16] at = [0.0; 16]; public f32 first() { return self.at[0]; } }
+class Scene {
+	public Matrix camera = Matrix();
+	public i32[64] marks = [1; 64];
+	public i32[8][8] rows = [[2; 8]; 8];
+	public i64 seen = 0;
+	public Scene() { self.camera.at[0] = 3.0; self.marks[63] = 5; }
+	void note(i32 mark) { self.seen += i64(mark); }
+	void spoil() { self.marks[1] += 100; self.camera.at[0] += 50.0; }
+	public i64 quiet() { for each in self.marks { self.note(each); } return self.seen; }
+	public i64 noisy() { i64 sum = 0; for each in self.marks { self.spoil(); sum += i64(each); } return sum; }
+	public i64 row(i32 y) { i64 sum = 0; for each in self.rows[y & 7] { self.note(each); sum += i64(each); } return sum; }
+	public f32 kept() { Matrix was = self.camera; self.note(1); return was.first(); }
+	public f32 before() { Matrix was = self.camera; self.spoil(); return was.first() + self.camera.first(); }
+	public f32 changed() { Matrix was = self.camera; was.at[0] += 1.0; return was.first() + self.camera.first(); }
+	public Function<f32()> later() { Matrix was = self.camera; return () => was.first(); }
+}
+f32 local(Matrix m) { Matrix was = m; Matrix other = was; other.at[0] = 9.0; return was.first() + other.first(); }
+void main() {
+	Scene scene = Scene();
+	Console.print(f"{scene.quiet()} {scene.row(3)} {scene.kept()} {scene.changed()} {local(scene.camera)}");
+	Function<f32()> later = scene.later();
+	Console.print(f"{scene.noisy()} {scene.before()} {later()}");
+}
+""", ["68 16 3 7 12", "68 6456 3"])
+
     def test_members_that_generated_code_calls(self):
         self.prints("""import Library.Core.Collections.Array;
 interface INamed { string named(i32 times); }
@@ -353,7 +381,6 @@ struct Person implements INamed, IHashable {
 	public string name = ""; public i64 age = 0; public i64 height = 0; public string city = "";
 	public bool operator ==(Person other) { return self.age == other.age; }
 	public u64 hashCode() { return u64(self.age); }
-	public string toString() { return f"<{self.name}>"; }
 	public string named(i32 times) { return self.name + f"{times}"; }
 	public i64 operator [](i64 index) { return self.age * index; }
 	public i64 double { get { return self.age * 2; } }
@@ -377,7 +404,7 @@ void main() {
 	Console.print(f"{set.length} {all[0].name} {names[0]} {names[2]}");
 }
 """, [
-            "true 1 false true 71", "true <Ann> 120 60 Ann3", "Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1"])
+            "true 1 false true 71", 'true Person(name = "Ann", age = 30, height = 170, city = "Bern") 120 60 Ann3', "Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1"])
 
 
 if __name__ == "__main__":

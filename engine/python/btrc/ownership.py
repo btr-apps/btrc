@@ -311,7 +311,7 @@ def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None
     call doesn't change, or a field that nothing in the program changes meanwhile. `kept` says it of a value that isn't
     where the program has it any more, and `place` is where the value of a field is, if `text` is a copy of it."""
     large = writer.target.by_address(writer.types, value.type) if value.type else None
-    if large is None or (parts := call_parts(core)) is None or "names" in parts[1] or not any(
+    if large is None or core.feature.callable or (parts := call_parts(core)) is None or "names" in parts[1] or not any(
             value is each for each in (*parts[3], None if parts[1].get("mutating") else parts[2])):
         return ""
     if kept is None:
