@@ -5,11 +5,15 @@ import Library.Audio.DSP.AudioMath;
 
 /// What a `LevelMeterProcessor` shows of one side. The audio thread sets it after each block; any thread reads it.
 class MeterLevels {
-	const Atomic<f32> peak = Atomic<f32>(0.0);
-	const Atomic<f32> hold = Atomic<f32>(0.0);
-	const Atomic<f32> rms = Atomic<f32>(0.0);
+	private const Atomic<f32> peakLevel = Atomic<f32>(0.0);
+	private const Atomic<f32> holdLevel = Atomic<f32>(0.0);
+	private const Atomic<f32> rmsLevel = Atomic<f32>(0.0);
 
 	MeterLevels() {}
+
+	@inline @dsp @send Atomic<f32> peak { get => self.peakLevel; }
+	@inline @dsp @send Atomic<f32> hold { get => self.holdLevel; }
+	@inline @dsp @send Atomic<f32> rms { get => self.rmsLevel; }
 }
 
 /// The envelopes of one side in one place that plays the meter. They belong to its audio thread.
@@ -18,7 +22,7 @@ class MeterChannel {
 	f32 hold = 0.0;
 	i64 holdSamplesLeft = 0;
 	f64 meanSquare = 0.0;
-	MeterLevels shown;
+	private const MeterLevels shown;
 
 	MeterChannel(MeterLevels shown) {
 		self.shown = shown;

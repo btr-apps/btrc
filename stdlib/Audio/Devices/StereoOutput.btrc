@@ -1,4 +1,29 @@
 //! StereoOutput: the callback that plays a stereo source on any device.
+//!
+//! The stream takes the source over with the callback, so what an app goes on editing hands over its player.
+//! ```btrc
+//! import Library.Audio.DSP.SignalGraph;
+//! import Library.Audio.Devices.AudioDeviceHost;
+//! import Library.Audio.Devices.AudioStream;
+//! import Library.Audio.Devices.StereoOutput;
+//! import Library.Audio.Devices.VirtualAudioBackend;
+//!
+//! void main() {
+//! 	SignalGraph graph = SignalGraph(48000.0);
+//! 	graph.connect(graph.addSineOsc(440.0, 0.25), graph.addOutput());
+//! 	graph.prepare(256);
+//! 	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
+//! 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(graph.takePlayer()));
+//! 	try {
+//! 		stream.start();
+//! 		graph.addSineOsc(660.0, 0.25); // The stream goes on with the plan that was published last.
+//! 		stream.stop();
+//! 	} finally {
+//! 		stream.close();
+//! 	}
+//! 	Console.print(graph.nodeCount); // => 3
+//! }
+//! ```
 
 import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Devices.AudioBlock;
@@ -9,11 +34,11 @@ const i64 MONO_FRAMES = 256;
 /// Plays a stereo source through a stream of any channel count: on the two channels that the block names for stereo sound,
 /// while the others stay silent. A mono output gets the mean of both sides.
 public class StereoOutput implements IAudioCallback {
-	IStereoSource source;
-	MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
-	MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
+	private const IStereoSource source;
+	private const MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
+	private const MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
 
-	public StereoOutput(IStereoSource source) {
+	public StereoOutput(@exclusive IStereoSource source) {
 		self.source = source;
 	}
 
