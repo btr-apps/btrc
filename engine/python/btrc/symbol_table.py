@@ -169,12 +169,7 @@ class Types(dict):
         visiting.add(name)
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
             return found.reference_counted
-        skip = found.shape.get("variants") or ()
-        nested = ([ft for _, ft in found.layout_fields] if found.layout_fields
-                  else [ft for fname, (ft, *_) in found.fields.items() if fname not in skip])
-        nested += [found.of(p) for fns in found.functions.values() for fn in fns
-                   if "tag" in fn for p in fn["parameters"]]
-        return any(self.resolve_rc(each, visiting) for each in nested)
+        return any(self.resolve_rc(each, visiting) for each in value_parts(found))
 
     def __missing__(self, name: str | None) -> Type:
         found = self.instance(name)
@@ -475,10 +470,13 @@ class SymbolTable:
         self.scopes[-1][named] = Local(word.text, type, borrowed, token=tok)
         return self.scopes[-1][named]
 
+    def local(self, word: Word) -> Local | None:
+        named = word.text, word.expansion.number
+        return next((scope[named] for scope in reversed(self.scopes) if named in scope), None)
+
     def variable(self, word: Word) -> Local:
-        for scope in reversed(self.scopes):
-            if (word.text, word.expansion.number) in scope:
-                return scope[word.text, word.expansion.number]
+        if (local := self.local(word)) is not None:
+            return local
         if word.text in self.variables:
             return self.variables[word.text]
         a_type = word.text in self.type_names or word.text in self.types or word.text in self.types.language.aliases
@@ -552,10 +550,7 @@ def merge_generics(base: dict, function: dict, types: dict) -> dict:
 def shadows_callee(checker, callee: Word) -> bool:
     """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
     cat = checker.language.closure_category
-    if not cat:
-        return False
-    loc = next((s[(callee.text, callee.expansion.number)]
-                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
+    loc = checker.table.local(callee) if cat else None
     if loc is None:
         return False
     lt = checker.types[loc.type]
