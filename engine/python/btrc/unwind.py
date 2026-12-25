@@ -415,7 +415,7 @@ class Control(TypeWriter):
         return [*first], [*last]
 
     def visit_slot(self, core: Core) -> str:
-        """Fills `{visit}` on a type declaration from `visitSlot` (cyclic) or `noVisitSlot` (acyclic)."""
+        """Fills `{visit}` on a type declaration from `visitSlot`, or `noVisitSlot` if its objects hold no reference."""
         emit = self.target.emit(core, self.types)
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
         owner = core.types.get(tp.of) if tp is not None else None

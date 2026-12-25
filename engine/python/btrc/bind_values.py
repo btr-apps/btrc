@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from . import bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br
+from . import bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br
 from .bind_params import is_id
 from .bind_shared import check_bind
 from .conventions import ANON_TAG, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
@@ -216,7 +216,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
         inner = RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)
         bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) or (
-            ref.pointers == 2 and cls.stands_for(hn, inner)) else (
+            ref.pointers == 2 and bcom.stands_for(cls, hn, inner)) else (
             cls._match_handle(inner.raw, ref.c_tag) if ref.pointers == 2 else None)
         check_bind(bh is None or bh.name != hn or bh.ownership == "allocated" or bh.raw_type != cls._mp("rawPtr"),
                    f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
@@ -304,7 +304,7 @@ def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, of: str = "resul
     if not (name := said.partition("handle:")[2]):
         return None
     any_object = ref.raw == cls.conv.first_token("objc_id") or (
-        _void_stars(cls, ref) == 1 and not ref.is_const or cls.stands_for(name, ref))
+        _void_stars(cls, ref) == 1 and not ref.is_const or bcom.stands_for(cls, name, ref))
     h = bhand.materialize_in_classifier(cls, name) if any_object else cls._match_handle(ref.raw, ref.c_tag)
     check_bind(h is None or h.name != name or h.raw_type != cls._mp("rawPtr") or (h.ownership == "allocated" and of),
                f"{of}override '{said}' is incompatible with '{sym_key}'")

@@ -357,7 +357,8 @@ def may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
 
 
 def private_rc(language, shape_raw: dict, qualify) -> list[str]:
-    """Qualified non-weak/traced private field types that may hold RC edges (for subclass cycle tracing)."""
+    """The types of a type's private fields that can hold references, those in memory that it owns (@trace) too: a
+    type of another package that extends it ends them, and can't see the fields."""
     traced = set(shape_raw.get("traced", ()))
     ltypes = language.types
     return sorted({ft for name, written, acc, _, wk in shape_raw["fields"]
