@@ -24,11 +24,11 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 @align(64) public struct SmoothParam {
 	f64 current;
 	f64 target;
-	f64 stepDelta;
-	f64 expCoeff;
+	f64 stepDelta = 0.0;
+	f64 expCoeff = 1.0;
 	f64 sampleRate;
-	i64 remainingSteps;
-	i64 rampLength;
+	i64 remainingSteps = 0;
+	i64 rampLength = 1;
 	f32 timeMs;
 	SmoothingMode mode;
 
@@ -38,11 +38,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 		f64 init = Math.isFinite(f64(initialValue)) ? f64(initialValue) : 0.0;
 		self.current = init;
 		self.target = init;
-		self.stepDelta = 0.0;
-		self.expCoeff = 1.0;
-		self.remainingSteps = 0;
-		self.rampLength = 1;
-		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		self.timeMs = SmoothParam.usableTime(smoothMs);
 		self.sampleRate = sampleRate;
 		self.mode = mode;
 		self.recomputeCoeff();
@@ -51,39 +47,13 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	/// Current smoothed output value.
 	@inline @dsp public f32 currentValue { get => f32(self.current); }
 
-	/// Destination target value (`@inline @dsp` read; assigning starts a ramp from the current value and ignores non-finite inputs, `@dsp`).
-	@get @inline @dsp public f32 targetValue() {
-		return f32(self.target);
-	}
-
-	@set @dsp public void targetValue(f32 value) {
-		if (!Math.isFinite(f64(value))) {
-			return;
+	/// Where the value goes. Setting it starts from the current value; what isn't a finite number is ignored.
+	@dsp public f32 targetValue { get => f32(self.target); set {
+		if (Math.isFinite(f64(value))) {
+			self.target = f64(value);
+			self.begin();
 		}
-		f64 tgt = f64(value);
-		self.target = tgt;
-		if (self.timeMs <= 0.0 || self.current == tgt) {
-			self.current = tgt;
-			self.stepDelta = 0.0;
-			self.remainingSteps = 0;
-			return;
-		}
-		switch (self.mode) {
-			case SmoothingMode.Exponential:
-				self.remainingSteps = 0;
-				self.stepDelta = 0.0;
-			case SmoothingMode.Linear:
-				f64 step = (tgt - self.current) / f64(self.rampLength);
-				if (!Math.isFinite(step)) {
-					self.current = tgt;
-					self.stepDelta = 0.0;
-					self.remainingSteps = 0;
-				} else {
-					self.remainingSteps = self.rampLength;
-					self.stepDelta = step;
-				}
-		}
-	}
+	} }
 
 	/// Whether the smoother is still moving toward `targetValue`.
 	@inline @dsp public bool isSmoothing { get => self.current != self.target; }
@@ -91,31 +61,32 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	/// Updates smoothing time and sample rate without allocating (ignores non-finite/non-positive `sampleRate`).
 	/// Snaps immediately when `smoothMs <= 0.0` and recomputes active `Linear` ramp steps cleanly.
 	@mut @dsp public void setTimeMs(f32 smoothMs, f64 sampleRate) {
-		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		self.timeMs = SmoothParam.usableTime(smoothMs);
 		if (Math.isFinite(sampleRate) && sampleRate >= AUDIO_MIN_SAMPLE_RATE && sampleRate <= AUDIO_MAX_SAMPLE_RATE) {
 			self.sampleRate = sampleRate;
 		}
 		self.recomputeCoeff();
-		if (self.current == self.target) {
-			self.remainingSteps = 0;
-			self.stepDelta = 0.0;
-			return;
-		}
-		if (self.timeMs <= 0.0) {
+		self.begin();
+	}
+
+	/// The milliseconds to smooth over, or 0 for what is no length of time.
+	@dsp private static f32 usableTime(f32 smoothMs) {
+		return Math.isFinite(f64(smoothMs)) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+	}
+
+	/// Starts on the way from the current value to the target, or goes there at once.
+	@mut @dsp private void begin() {
+		self.stepDelta = 0.0;
+		self.remainingSteps = 0;
+		if (self.timeMs <= 0.0 || self.current == self.target) {
 			self.current = self.target;
-			self.remainingSteps = 0;
-			self.stepDelta = 0.0;
-			return;
-		}
-		if (self.mode == SmoothingMode.Linear) {
+		} else if (self.mode == SmoothingMode.Linear) {
 			f64 step = (self.target - self.current) / f64(self.rampLength);
-			if (!Math.isFinite(step)) {
-				self.current = self.target;
-				self.remainingSteps = 0;
-				self.stepDelta = 0.0;
-			} else {
-				self.remainingSteps = self.rampLength;
+			if (Math.isFinite(step)) {
 				self.stepDelta = step;
+				self.remainingSteps = self.rampLength;
+			} else {
+				self.current = self.target;
 			}
 		}
 	}
@@ -163,15 +134,8 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 
 	/// Renders `frames` smoothed samples into `out[0..frames-1]` (`@dsp`, zero allocations).
 	@mut @dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
-		i64 n = frames < out.length ? frames : out.length;
-		if (n <= 0) {
-			return;
-		}
-		for (i64 i = 0; i < n; i += 1) {
-			f32 v = self.nextSample();
-			if (i < out.length) {
-				out[i] = v;
-			}
+		for (i64 i = 0; i < frames && i < out.length; i += 1) {
+			out[i] = self.nextSample();
 		}
 	}
 

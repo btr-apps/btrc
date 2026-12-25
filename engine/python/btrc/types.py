@@ -52,12 +52,13 @@ class Checker(Flow):
         # What a declaration has, so that rules.py can leave out what doesn't concern it.
         self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
         self.has_places = self.has_workgroup = False
+        self.reached: dict[Core, set[tuple]] = {}  # what each node calls: effects.summarize
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that
         # it relied on as ones that no closure assigns
         self.lasting: list = []  # the errors of lambdas that keep an object, unless another function clears a field
-        self.lent: list[tuple] = []  # each open resource in a closure that is given to a call, as the error if it's kept
+        self.lent: list[tuple] = []  # each open resource in a closure that a call is given, as the error if it's kept
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type

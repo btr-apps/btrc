@@ -17,26 +17,6 @@ import Library.Audio.DSP.AudioMath;
 /// Audio EQ Cookbook biquad filter response shapes.
 public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3, Peak = 4, LowShelf = 5, HighShelf = 6 }
 
-/// The shape with the value `value`: atomics hold numbers, so a shape crosses threads as one.
-@dsp BiquadType biquadTypeOf(u8 value) {
-	switch (value) {
-		case 1:
-			return BiquadType.HighPass;
-		case 2:
-			return BiquadType.BandPass;
-		case 3:
-			return BiquadType.Notch;
-		case 4:
-			return BiquadType.Peak;
-		case 5:
-			return BiquadType.LowShelf;
-		case 6:
-			return BiquadType.HighShelf;
-		default:
-			return BiquadType.LowPass;
-	}
-}
-
 /// Direct Form II Transposed biquad filter with finite/denormal sanitization and `f32x4` SIMD support (64B cache-line aligned).
 @align(64) public struct BiquadFilter {
 	f32x4 vz1 = f32x4(0.0);
@@ -183,10 +163,6 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 
 	/// Processes `frames` samples in-place (`@dsp`, zero allocations).
 	@mut @dsp public void processBlock(MemoryRange<f32> samples, i64 frames) {
-		i64 n = frames < samples.length ? frames : samples.length;
-		if (n <= 0) {
-			return;
-		}
 		f32 b0 = self.b0;
 		f32 b1 = self.b1;
 		f32 b2 = self.b2;
@@ -194,14 +170,12 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 		f32 a2 = self.a2;
 		f32 z1 = self.z1;
 		f32 z2 = self.z2;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < samples.length) {
-				f32 x = sanitizeSample(samples[i]);
-				f32 y = sanitizeSample(b0 * x + z1);
-				z1 = sanitizeSample(b1 * x - a1 * y + z2);
-				z2 = sanitizeSample(b2 * x - a2 * y);
-				samples[i] = y;
-			}
+		for (i64 i = 0; i < frames && i < samples.length; i += 1) {
+			f32 x = sanitizeSample(samples[i]);
+			f32 y = sanitizeSample(b0 * x + z1);
+			z1 = sanitizeSample(b1 * x - a1 * y + z2);
+			z2 = sanitizeSample(b2 * x - a2 * y);
+			samples[i] = y;
 		}
 		self.z1 = z1;
 		self.z2 = z2;
@@ -231,12 +205,10 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 			if (i0 >= 0 && i0 < samples.length && i1 >= 0 && i1 < samples.length && i2 >= 0 && i2 < samples.length && i3 >= 0 && i3 < samples.length) {
 				f32x4 inVec = f32x4(samples[i0], samples[i1], samples[i2], samples[i3]);
 				f32x4 outVec = self.processSimd4(inVec);
-				if (i0 < samples.length && i1 < samples.length && i2 < samples.length && i3 < samples.length) {
-					samples[i0] = outVec.x;
-					samples[i1] = outVec.y;
-					samples[i2] = outVec.z;
-					samples[i3] = outVec.w;
-				}
+				samples[i0] = outVec.x;
+				samples[i1] = outVec.y;
+				samples[i2] = outVec.z;
+				samples[i3] = outVec.w;
 			}
 		}
 	}

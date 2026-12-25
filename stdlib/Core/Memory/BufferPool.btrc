@@ -1,4 +1,5 @@
-//! BufferPool: power-of-two bucketed reusable `MemoryRange<u8>` buffer pool.
+//! BufferPool: keeps buffers that are done, and gives them out again, for work that needs a buffer of another size each time.
+//! Give one back with `release`.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;

@@ -101,7 +101,7 @@ i64 largestGap(Blocks blocks, Vector<Live> live, i32 kind, i64 except) {
 }
 
 /// The sizes of buffers and textures: as many small ones as large ones, and half of them the same as others.
-i64 anySize(RandomGenerator random) {
+i64 anySize(Random random) {
 	i64 most = i64(1) << random.nextRange(8, 28);
 	return random.nextBool() ? most / 2 : random.nextRange(1, most);
 }
@@ -109,7 +109,7 @@ i64 anySize(RandomGenerator random) {
 void main() {
 	Blocks blocks = Blocks(64, 1500 << 20);
 	GpuMemoryAllocator memory = GpuMemoryAllocator(blocks, [MOST, 0, MOST / 4], PAGE, 64, MAX_LIVE);
-	RandomGenerator random = SplitMix64(20261224);
+	Random random = Random(20261224);
 	Vector<Live> live = Vector<Live>(MAX_LIVE);
 	i64 overlaps = 0;
 	i64 misaligned = 0;
