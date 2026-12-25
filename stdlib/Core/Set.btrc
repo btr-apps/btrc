@@ -1,4 +1,4 @@
-//! Set: unique values in insertion order.
+//! Set: values that are there once, in the order in which they were added.
 
 import Library.Core.IIterable;
 import Library.Core.Collections.KeyTable;

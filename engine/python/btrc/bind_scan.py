@@ -1,5 +1,4 @@
-"""Where the headers of a system are, and what the readers need to go through a list of tokens: the end of a bracket,
-and the parts between commas."""
+"""Where the headers of a system are, and what the readers need to find the end of a bracket in a list of tokens."""
 
 import os
 import re
@@ -37,13 +36,6 @@ def system_of_headers(conv: Convention, target: str, host: str) -> str:
     return target if not found or any(target in each for each in found) else found[0][0]
 
 
-def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
-    """Advances past a balanced bracket group starting at `pos`."""
-    if pos < len(toks) and toks[pos] != open_ch:
-        return pos + 1
-    return len(toks) if (end := matched_close(toks, pos, open_ch, close_ch)) < 0 else end
-
-
 def matched_close(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
     """Returns index after a matched, properly nested `open_ch..close_ch` group at `pos`, or `-1`."""
     if pos >= len(toks) or toks[pos] != open_ch:
@@ -61,32 +53,6 @@ def matched_close(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
                 return pos + 1
         pos += 1
     return -1
-
-
-def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = ")]}",
-                allow_angle: bool = False) -> list[list[str]]:
-    """Splits `toks` on top-level occurrences of `delim`, optionally balancing ObjC `<...>`."""
-    chunks, cur, depth, adep = [], [], 0, 0
-    for t in [*toks, delim]:
-        if t in opens:
-            depth += 1
-        elif t in closes and depth > 0:
-            depth -= 1
-        elif allow_angle and depth == 0 and t == "<":
-            adep += 1
-        elif allow_angle and depth == 0 and t == ">" and adep > 0:
-            adep -= 1
-        elif allow_angle and depth == 0 and t == ">>" and adep > 0:
-            adep = max(0, adep - 2)
-        if t == delim and depth == 0 and adep == 0:
-            if cur:
-                chunks.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    if cur:
-        chunks.append(cur[:-1] if cur[-1] == delim else cur)
-    return chunks
 
 
 def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:

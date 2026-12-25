@@ -134,7 +134,7 @@ void main() {
 		m[f"k{i}"] = i * 3;
 	}
 	Console.print(m.length);
-	Console.print(m.getOr("k500", -1));
+	Console.print(m["k500"] || -1);
 	Console.print(m.has("k999"));
 	// Delete 600 keys to trigger compaction, check insertion order preserved!
 	for (i64 i = 0; i < 600; i += 1) {
@@ -145,7 +145,7 @@ void main() {
 	Console.print(m.valueAt(0));
 	Map<Point, string> pm = Map<Point, string>();
 	pm[Point(3, 4)] = "hit";
-	Console.print(pm.getOr(Point(3, 4), "miss"));
+	Console.print(pm[Point(3, 4)] || "miss");
 	Set<i64> a = Set<i64>();
 	a.add(1); a.add(2); a.add(3);
 	Set<i64> b = Set<i64>();
@@ -254,13 +254,13 @@ void main() {
 		Console.print(aliasSum(r, fr) == 3.0);
 	}
 
-	// string.repeat mul overflow and StringBuilder.reserveCapacity overflow / > 2^62.
+	// string.repeat mul overflow and StringBuilder.reserve overflow / > 2^62.
 	bool repOvf = false;
 	try { "abcd".repeat(4611686018427387905); } catch (OutOfMemory e) { repOvf = true; }
 	bool sbWrap = false;
-	try { StringBuilder sb = StringBuilder(); sb.append("hi"); sb.reserveCapacity(9223372036854775806); } catch (OutOfMemory e) { sbWrap = true; }
+	try { StringBuilder sb = StringBuilder(); sb.append("hi"); sb.reserve(9223372036854775806); } catch (OutOfMemory e) { sbWrap = true; }
 	bool sbHuge = false;
-	try { StringBuilder sb2 = StringBuilder(); sb2.reserveCapacity(4611686018427387905); } catch (OutOfMemory e) { sbHuge = true; }
+	try { StringBuilder sb2 = StringBuilder(); sb2.reserve(4611686018427387905); } catch (OutOfMemory e) { sbHuge = true; }
 	Console.print(repOvf && sbWrap && sbHuge);
 
 	// Vector.sortBy re-entrancy rejection (no UAF/SIGSEGV) and exception safety (no lost element).

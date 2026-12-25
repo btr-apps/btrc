@@ -106,7 +106,7 @@ i64 run(string name, i64 items, i64 rounds) {
 			sum += words.indexOf(words[items - 1]);
 		} else if (name == "FlatIntMap set") {
 			for (i64 i = 0; i < items; i += 1) { flat[i] = round; }
-			sum += flat.getOr(round % items, 0);
+			sum += flat[round % items] || 0;
 		} else if (name == "Deque turn") {
 			for (i64 i = 0; i < items; i += 1) { queue.pushBack(i); }
 			for (i64 i = 0; i < items; i += 1) { sum += queue.popFront() || 0; }

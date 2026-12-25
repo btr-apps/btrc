@@ -65,11 +65,9 @@ class GainState implements IAudioProcessorState {
 		f32 lin = dbToLinear(self.parameters[GAIN_PARAM_GAIN_DB]);
 		f32 sign = self.parameters[GAIN_PARAM_PHASE_INVERT] >= 0.5 ? -1.0 : 1.0;
 		f32 g = lin * sign;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				left[i] = sanitizeSample(sanitizeSample(left[i]) * g);
-				right[i] = sanitizeSample(sanitizeSample(right[i]) * g);
-			}
+		for (i64 i = 0; i < n && i < left.length && i < right.length; i += 1) {
+			left[i] = sanitizeSample(sanitizeSample(left[i]) * g);
+			right[i] = sanitizeSample(sanitizeSample(right[i]) * g);
 		}
 	}
 }
@@ -111,15 +109,13 @@ class StereoPannerState implements IAudioProcessorState {
 		}
 		var (gL, gR) = equalPowerStereoGains(self.parameters[PANNER_PARAM_PAN]);
 		f64 w = f64(self.parameters[PANNER_PARAM_WIDTH]);
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				f64 xL = f64(sanitizeSample(left[i]));
-				f64 xR = f64(sanitizeSample(right[i]));
-				f64 mid = (xL + xR) * 0.5;
-				f64 side = (xL - xR) * 0.5 * w;
-				left[i] = sanitizeSample(f32((mid + side) * f64(gL)));
-				right[i] = sanitizeSample(f32((mid - side) * f64(gR)));
-			}
+		for (i64 i = 0; i < n && i < left.length && i < right.length; i += 1) {
+			f64 xL = f64(sanitizeSample(left[i]));
+			f64 xR = f64(sanitizeSample(right[i]));
+			f64 mid = (xL + xR) * 0.5;
+			f64 side = (xL - xR) * 0.5 * w;
+			left[i] = sanitizeSample(f32((mid + side) * f64(gL)));
+			right[i] = sanitizeSample(f32((mid - side) * f64(gR)));
 		}
 	}
 }
@@ -131,7 +127,7 @@ public const i64 BIQUAD_PARAM_GAIN_DB = 2;
 
 /// Stereo RBJ biquad filter processor wrapping `BiquadFilter`.
 public class BiquadProcessor extends AudioProcessorBase {
-	Atomic<u8> filterType;
+	private const Atomic<u8> filterType;
 
 	public BiquadProcessor(BiquadType kind = BiquadType.LowPass, f32 freqHz = 1000.0, f32 q = 0.70710678, f32 gainDb = 0.0) {
 		super([
@@ -146,14 +142,10 @@ public class BiquadProcessor extends AudioProcessorBase {
 	}
 
 	/// Biquad response shape. Like a parameter, a new one is taken up with the next block (`@dsp`).
-	@get @inline @dsp public BiquadType kind() {
-		return biquadTypeOf(self.filterType.get());
-	}
-
-	@set @dsp public void kind(BiquadType value) {
+	@dsp public BiquadType kind { get => BiquadType.of(self.filterType.get()) || BiquadType.LowPass; set {
 		self.filterType.set(u8(value));
 		self.parameters.noteChange();
-	}
+	} }
 
 	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		return BiquadState(self.parameters, self.filterType, sampleRate);
@@ -162,26 +154,24 @@ public class BiquadProcessor extends AudioProcessorBase {
 
 /// The two filters of a `BiquadProcessor` in one place.
 class BiquadState implements IAudioProcessorState {
-	AudioParameters parameters;
-	Atomic<u8> filterType;
+	private const AudioParameters parameters;
+	private const Atomic<u8> filterType;
 	f64 rate;
 	i64 seenVersion = -1;
-	BiquadFilter leftFilter;
-	BiquadFilter rightFilter;
+	BiquadFilter leftFilter = BiquadFilter();
+	BiquadFilter rightFilter = BiquadFilter();
 
 	BiquadState(AudioParameters parameters, Atomic<u8> filterType, f64 rate) {
 		self.parameters = parameters;
 		self.filterType = filterType;
 		self.rate = rate;
-		self.leftFilter = BiquadFilter();
-		self.rightFilter = BiquadFilter();
 	}
 
 	@dsp private void reconfigure() {
 		f64 freq = f64(self.parameters[BIQUAD_PARAM_FREQ_HZ]);
 		f64 q = f64(self.parameters[BIQUAD_PARAM_Q]);
 		f64 gain = f64(self.parameters[BIQUAD_PARAM_GAIN_DB]);
-		BiquadType shape = biquadTypeOf(self.filterType.get());
+		BiquadType shape = BiquadType.of(self.filterType.get()) || BiquadType.LowPass;
 		self.leftFilter.configure(shape, freq, q, gain, self.rate);
 		self.rightFilter.configure(shape, freq, q, gain, self.rate);
 	}
@@ -245,7 +235,7 @@ public class DelayProcessor extends AudioProcessorBase {
 
 /// The two delay lines of a `DelayProcessor` in one place.
 class DelayState implements IAudioProcessorState {
-	AudioParameters parameters;
+	private const AudioParameters parameters;
 	f64 rate;
 	DelayLine delayL;
 	DelayLine delayR;
@@ -308,7 +298,7 @@ public class ReverbProcessor extends AudioProcessorBase {
 
 /// The tank of a `ReverbProcessor` in one place.
 class ReverbState implements IAudioProcessorState {
-	AudioParameters parameters;
+	private const AudioParameters parameters;
 	f64 rate;
 	ReverbTank tank;
 
@@ -347,7 +337,7 @@ public const i64 DYNAMICS_PARAM_MAKEUP_DB = 5;
 /// Stereo dynamics compressor/limiter primitive with peak envelope follower and soft-knee transfer curve.
 public class DynamicsProcessor extends AudioProcessorBase {
 	/// Set by the audio thread at the end of each block, read by any.
-	Atomic<f32> lastGrDb;
+	private const Atomic<f32> lastGrDb = Atomic<f32>(0.0);
 
 	public DynamicsProcessor(f32 thresholdDb = -12.0, f32 ratio = 4.0, f32 attackMs = 5.0, f32 releaseMs = 80.0, f32 kneeDb = 0.0, f32 makeupDb = 0.0) {
 		super([
@@ -358,7 +348,6 @@ public class DynamicsProcessor extends AudioProcessorBase {
 			AudioParameter("knee_db", "dB", ParameterRange(0.0, 24.0, 0.0)),
 			AudioParameter("makeup_db", "dB", ParameterRange(-24.0, 36.0, 0.0))
 		]);
-		self.lastGrDb = Atomic<f32>(0.0);
 		self.parameters[DYNAMICS_PARAM_THRESHOLD_DB] = thresholdDb;
 		self.parameters[DYNAMICS_PARAM_RATIO] = ratio;
 		self.parameters[DYNAMICS_PARAM_ATTACK_MS] = attackMs;
@@ -377,9 +366,9 @@ public class DynamicsProcessor extends AudioProcessorBase {
 
 /// The envelope of a `DynamicsProcessor` in one place.
 class DynamicsState implements IAudioProcessorState {
-	AudioParameters parameters;
+	private const AudioParameters parameters;
 	f64 rate;
-	Atomic<f32> lastGrDb;
+	private const Atomic<f32> lastGrDb;
 	f64 envState = 0.0;
 
 	DynamicsState(AudioParameters parameters, f64 rate, Atomic<f32> lastGrDb) {
@@ -407,32 +396,28 @@ class DynamicsState implements IAudioProcessorState {
 		f64 makeup = f64(dbToLinear(self.parameters[DYNAMICS_PARAM_MAKEUP_DB]));
 		f64 slope = 1.0 - (1.0 / ratio);
 		f64 grDb = 0.0;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				f64 xL = f64(sanitizeSample(left[i]));
-				f64 xR = f64(sanitizeSample(right[i]));
-				f64 peak = Math.max(Math.absFloat(xL), Math.absFloat(xR));
-				f64 c = peak > self.envState ? atkC : relC;
-				f64 env = peak + c * (self.envState - peak);
-				if (!Math.isFinite(env) || env < 0.0) {
-					env = 0.0;
-				}
-				self.envState = Math.min(env, 1.0e38);
-				f64 levelDb = env > 1.0e-9 ? (20.0 * Math.log10(env)) : f64(AUDIO_MIN_DB);
-				f64 over = levelDb - thresh;
-				grDb = 0.0;
-				if (knee > 0.0 && over > -halfKnee && over < halfKnee) {
-					f64 k = over + halfKnee;
-					grDb = slope * (k * k) / (2.0 * knee);
-				} else if (over > 0.0) {
-					grDb = over * slope;
-				}
-				f64 g = Math.pow(10.0, -grDb * 0.05) * makeup;
-				if (i < left.length && i < right.length) {
-					left[i] = sanitizeSample(f32(xL * g));
-					right[i] = sanitizeSample(f32(xR * g));
-				}
+		for (i64 i = 0; i < n && i < left.length && i < right.length; i += 1) {
+			f64 xL = f64(sanitizeSample(left[i]));
+			f64 xR = f64(sanitizeSample(right[i]));
+			f64 peak = Math.max(Math.absFloat(xL), Math.absFloat(xR));
+			f64 c = peak > self.envState ? atkC : relC;
+			f64 env = peak + c * (self.envState - peak);
+			if (!Math.isFinite(env) || env < 0.0) {
+				env = 0.0;
 			}
+			self.envState = Math.min(env, 1.0e38);
+			f64 levelDb = env > 1.0e-9 ? (20.0 * Math.log10(env)) : f64(AUDIO_MIN_DB);
+			f64 over = levelDb - thresh;
+			grDb = 0.0;
+			if (knee > 0.0 && over > -halfKnee && over < halfKnee) {
+				f64 k = over + halfKnee;
+				grDb = slope * (k * k) / (2.0 * knee);
+			} else if (over > 0.0) {
+				grDb = over * slope;
+			}
+			f64 g = Math.pow(10.0, -grDb * 0.05) * makeup;
+			left[i] = sanitizeSample(f32(xL * g));
+			right[i] = sanitizeSample(f32(xR * g));
 		}
 		self.lastGrDb.set(f32(grDb));
 	}
@@ -447,7 +432,7 @@ public const i64 WAVESHAPER_PARAM_OVERSAMPLE_2X = 4;
 
 /// Generic waveshaper transfer-curve saturation processor with optional 2x linear oversampling.
 public class WaveshaperProcessor extends AudioProcessorBase {
-	Atomic<u8> curveKind;
+	private const Atomic<u8> curveKind;
 
 	public WaveshaperProcessor(WaveshaperCurve curve = WaveshaperCurve.SoftTanh, f32 drive = 1.0) {
 		super([
@@ -462,7 +447,7 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 	}
 
 	/// Nonlinear transfer curve applied to input samples, from the next block on (`@dsp`).
-	@dsp public WaveshaperCurve curve { get => waveshaperCurveOf(self.curveKind.get()); set {
+	@dsp public WaveshaperCurve curve { get => WaveshaperCurve.of(self.curveKind.get()) || WaveshaperCurve.SoftTanh; set {
 		self.curveKind.set(u8(value));
 	} }
 
@@ -471,21 +456,10 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 	}
 }
 
-@dsp WaveshaperCurve waveshaperCurveOf(u8 kind) {
-	switch (kind) {
-		case 1:
-			return WaveshaperCurve.HardClip;
-		case 2:
-			return WaveshaperCurve.Asymmetric;
-		default:
-			return WaveshaperCurve.SoftTanh;
-	}
-}
-
 /// The last sample of each side, from which a `WaveshaperProcessor` interpolates in one place.
 class WaveshaperState implements IAudioProcessorState {
-	AudioParameters parameters;
-	Atomic<u8> curveKind;
+	private const AudioParameters parameters;
+	private const Atomic<u8> curveKind;
 	f32 prevL = 0.0;
 	f32 prevR = 0.0;
 
@@ -517,36 +491,32 @@ class WaveshaperState implements IAudioProcessorState {
 		if (n <= 0) {
 			return;
 		}
-		WaveshaperCurve curve = waveshaperCurveOf(self.curveKind.get());
+		WaveshaperCurve curve = WaveshaperCurve.of(self.curveKind.get()) || WaveshaperCurve.SoftTanh;
 		f32 drive = self.parameters[WAVESHAPER_PARAM_DRIVE];
 		f32 bias = self.parameters[WAVESHAPER_PARAM_BIAS];
 		f32 outGain = dbToLinear(self.parameters[WAVESHAPER_PARAM_OUTPUT_DB]);
 		f32 mix = self.parameters[WAVESHAPER_PARAM_MIX];
 		bool os2x = self.parameters[WAVESHAPER_PARAM_OVERSAMPLE_2X] >= 0.5;
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < left.length && i < right.length) {
-				f32 xL = sanitizeSample(left[i]);
-				f32 xR = sanitizeSample(right[i]);
-				f32 wL = 0.0;
-				f32 wR = 0.0;
-				if (os2x) {
-					f32 midL = 0.5 * (self.prevL + xL);
-					f32 midR = 0.5 * (self.prevR + xR);
-					wL = 0.5 * (WaveshaperState.shapeSample(curve, midL, drive, bias) + WaveshaperState.shapeSample(curve, xL, drive, bias));
-					wR = 0.5 * (WaveshaperState.shapeSample(curve, midR, drive, bias) + WaveshaperState.shapeSample(curve, xR, drive, bias));
-				} else {
-					wL = WaveshaperState.shapeSample(curve, xL, drive, bias);
-					wR = WaveshaperState.shapeSample(curve, xR, drive, bias);
-				}
-				self.prevL = xL;
-				self.prevR = xR;
-				f32 wetL = sanitizeSample(wL * outGain);
-				f32 wetR = sanitizeSample(wR * outGain);
-				if (i < left.length && i < right.length) {
-					left[i] = sanitizeSample(xL * (1.0 - mix) + wetL * mix);
-					right[i] = sanitizeSample(xR * (1.0 - mix) + wetR * mix);
-				}
+		for (i64 i = 0; i < n && i < left.length && i < right.length; i += 1) {
+			f32 xL = sanitizeSample(left[i]);
+			f32 xR = sanitizeSample(right[i]);
+			f32 wL = 0.0;
+			f32 wR = 0.0;
+			if (os2x) {
+				f32 midL = 0.5 * (self.prevL + xL);
+				f32 midR = 0.5 * (self.prevR + xR);
+				wL = 0.5 * (WaveshaperState.shapeSample(curve, midL, drive, bias) + WaveshaperState.shapeSample(curve, xL, drive, bias));
+				wR = 0.5 * (WaveshaperState.shapeSample(curve, midR, drive, bias) + WaveshaperState.shapeSample(curve, xR, drive, bias));
+			} else {
+				wL = WaveshaperState.shapeSample(curve, xL, drive, bias);
+				wR = WaveshaperState.shapeSample(curve, xR, drive, bias);
 			}
+			self.prevL = xL;
+			self.prevR = xR;
+			f32 wetL = sanitizeSample(wL * outGain);
+			f32 wetR = sanitizeSample(wR * outGain);
+			left[i] = sanitizeSample(xL * (1.0 - mix) + wetL * mix);
+			right[i] = sanitizeSample(xR * (1.0 - mix) + wetR * mix);
 		}
 	}
 }
@@ -559,11 +529,11 @@ public const i64 METER_PARAM_PEAK_HOLD_MS = 2;
 /// Reusable pass-through ballistic stereo peak, peak-hold, and RMS level meter DSP processor. Any thread may read the levels,
 /// which stand as they were at the end of the last block.
 public class LevelMeterProcessor extends AudioProcessorBase {
-	MeterLevels leftSide;
-	MeterLevels rightSide;
-	Atomic<bool> clippedFlag;
+	private const MeterLevels leftSide = MeterLevels();
+	private const MeterLevels rightSide = MeterLevels();
+	private const Atomic<bool> clippedFlag = Atomic<bool>(false);
 	/// How often `resetPeakHold` was called.
-	Atomic<i64> holdDrops;
+	private const Atomic<i64> holdDrops = Atomic<i64>(0);
 
 	public LevelMeterProcessor(f32 releaseMs = 300.0, f32 rmsWindowMs = 50.0, f32 peakHoldMs = 1000.0) {
 		super([
@@ -571,10 +541,6 @@ public class LevelMeterProcessor extends AudioProcessorBase {
 			AudioParameter("rms_window_ms", "ms", ParameterRange(1.0, 1000.0, 50.0, Taper.Logarithmic)),
 			AudioParameter("peak_hold_ms", "ms", ParameterRange(0.0, 10000.0, 1000.0))
 		]);
-		self.leftSide = MeterLevels();
-		self.rightSide = MeterLevels();
-		self.clippedFlag = Atomic<bool>(false);
-		self.holdDrops = Atomic<i64>(0);
 		self.parameters[METER_PARAM_RELEASE_MS] = releaseMs;
 		self.parameters[METER_PARAM_RMS_WINDOW_MS] = rmsWindowMs;
 		self.parameters[METER_PARAM_PEAK_HOLD_MS] = peakHoldMs;
@@ -613,12 +579,12 @@ public class LevelMeterProcessor extends AudioProcessorBase {
 
 /// The envelopes of a `LevelMeterProcessor` in one place. A meter that is in several places shows the one that ran last.
 class MeterState implements IAudioProcessorState {
-	AudioParameters parameters;
+	private const AudioParameters parameters;
 	f64 rate;
 	MeterChannel leftSide;
 	MeterChannel rightSide;
-	Atomic<bool> clippedFlag;
-	Atomic<i64> holdDrops;
+	private const Atomic<bool> clippedFlag;
+	private const Atomic<i64> holdDrops;
 	i64 seenDrops;
 
 	MeterState(AudioParameters parameters, f64 rate, MeterChannel leftSide, MeterChannel rightSide, Atomic<bool> clippedFlag, Atomic<i64> holdDrops) {

@@ -1,26 +1,19 @@
 //! Extension: puts the language's words into the grammar of the VS Code extension, and packs the extension.
 
-import BtrcEditor.Engine;
+import EngineClient.EngineClient;
 import Library.Core.Compression.Zip;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{Directory, File, Path};
 
-const string EMPTY_PACKAGE = "[package]\nname = \"Words\"\nstdlib = [\"Library.Core\"]\n";
 const string CONTENT_TYPES = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\".json\" ContentType=\"application/json\"/><Default Extension=\".js\" ContentType=\"application/javascript\"/><Default Extension=\".md\" ContentType=\"text/markdown\"/><Default Extension=\".txt\" ContentType=\"text/plain\"/><Default Extension=\".png\" ContentType=\"image/png\"/><Default Extension=\".vsixmanifest\" ContentType=\"text/xml\"/></Types>\n";
 
 /// Asks the engine for the language's keywords and the names of its own types.
 JSONNode languageWords() {
-	string package = Directory.makeTempDir("btrc_words_");
+	EngineClient engine = EngineClient();
 	try {
-		File.writeText(Path.join(package, "btrc.toml"), EMPTY_PACKAGE);
-		Vector<string> command = Engine.command(package);
-		ProcessOutput said = Process.run(command[0], command.slice(1, command.length), stdinData = "{\"query\":\"words\"}\n".toBytes());
-		if (said.exitCode != 0) {
-			throw StateError(f"the engine ended with {said.exitCode}: {said.stderr}");
-		}
-		return JSON.read(said.stdout)["result"];
+		return engine.ask("language");
 	} finally {
-		Directory.removeAll(package);
+		engine.close();
 	}
 }
 

@@ -106,7 +106,7 @@ public class AudioBus {
 
 	/// The node whose output reaches the fader.
 	SignalNode lastNode() {
-		return self.processors.isEmpty ? self.sum : self.processors[self.processors.length - 1];
+		return self.processors.last() || self.sum;
 	}
 }
 

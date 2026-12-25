@@ -1,4 +1,4 @@
-//! Hex: RFC 4648 base16 encoding and decoding with branchless constant-time nibble conversion.
+//! Hex: bytes as hexadecimal text and back. The time it takes says nothing about the bytes, so it can take keys.
 
 import Library.Core.Bytes.{ASCII, Bits};
 import Library.Core.Error;
@@ -23,7 +23,7 @@ public class Hex {
 	}
 
 	/// Decodes one ASCII hex byte branchlessly, returning `(nibble, validFlag)` where `validFlag` is `1` or `0`.
-	@inline @realtime public static (u8, u8) decodeNibble(u8 ch) {
+	@inline @realtime private static (u8, u8) decodeNibble(u8 ch) {
 		u8 isDigit = ASCII.inRangeU8(ch, '0', '9');
 		u8 isLower = ASCII.inRangeU8(ch, 'a', 'f');
 		u8 isUpper = ASCII.inRangeU8(ch, 'A', 'F');
@@ -52,11 +52,6 @@ public class Hex {
 			}
 		}
 		return string.fromBytes(out);
-	}
-
-	/// Encodes `data` into an uppercase hexadecimal string.
-	public static string encodeUpper(MemoryRange<u8> data) {
-		return Hex.encode(data, true);
 	}
 
 	/// `value` as a hexadecimal number in lowercase, without zeros before it: 255 is `ff`, and 0 is `0`.

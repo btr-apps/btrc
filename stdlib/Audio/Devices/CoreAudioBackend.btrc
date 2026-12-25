@@ -299,6 +299,7 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 
 /// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
 public class CoreAudioBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.CoreAudio;
 	CoreAudioPlatformDevices system;
 
 	/// `records` says that the app also uses inputs, which iOS lists only for such an app.
@@ -306,7 +307,6 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 		self.system = CoreAudioPlatformDevices(records);
 	}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.CoreAudio; }
 	public string name { get => "CoreAudio"; }
 
 	public Vector<AudioDevice> devices() {

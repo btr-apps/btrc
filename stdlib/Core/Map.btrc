@@ -1,4 +1,4 @@
-//! Map: keys with their values, in insertion order.
+//! Map: keys with their values, in the order in which the keys were added. It's what `{"a": 1}` gives.
 
 import Library.Core.Error;
 import Library.Core.Collections.KeyTable;
@@ -72,12 +72,6 @@ public class Map<K : IKey, V> extends KeyTable<K> {
 			return null;
 		}
 		return Memory.read(self.valueStorage.start, index);
-	}
-
-	/// Retrieves the value for `key`, or `fallback` when absent.
-	@inline public V getOr(K key, V fallback) {
-		i64 index = self.indexOf(key);
-		return index < 0 ? fallback : Memory.read(self.valueStorage.start, index);
 	}
 
 	/// Reads the value for `key`, or `null` when absent: `map[key]`.

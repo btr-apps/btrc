@@ -84,7 +84,7 @@ public class ClassPath {
 
 	void place(string type, ClassPlace place) {
 		for name in [type, shortName(type)] {
-			Vector<ClassPlace> all = self.places.getOr(name, []);
+			Vector<ClassPlace> all = self.places[name] || [];
 			all.push(place);
 			self.places[name] = all;
 		}
@@ -94,14 +94,14 @@ public class ClassPath {
 	public void read() {
 		Set<string> mentioned = Set<string>();
 		for owner in self.wanted.owners {
-			for place in self.places.getOr(owner, []) {
+			for place in self.places[owner] || [] {
 				ClassFile file = place.open(self.wanted);
 				file.typeInto(self.found);
 				file.membersInto(self.found, mentioned);
 			}
 		}
 		for name in mentioned {
-			Vector<ClassPlace> all = self.places.getOr(name, []);
+			Vector<ClassPlace> all = self.places[name] || [];
 			if (all.length > 0) {
 				all[0].open(self.wanted).typeInto(self.found);
 			}
