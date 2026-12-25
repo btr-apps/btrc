@@ -63,8 +63,8 @@ class BlockRunner extends DeviceCallback {
 	private const IAudioCallback callback;
 	private const AudioBlock block;
 	/// The device's channel for each channel of the block.
-	private const MemoryRange<i64> inputMap;
-	private const MemoryRange<i64> outputMap;
+	private MemoryRange<i64> inputMap;
+	private MemoryRange<i64> outputMap;
 	private const i64 inputStride;
 	private const i64 outputStride;
 	private const f64 frameNanoseconds;

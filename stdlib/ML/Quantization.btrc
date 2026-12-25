@@ -57,7 +57,7 @@ public class Quantization {
 	}
 
 	/// Dequantizes GGUF `Q8_0` blocks into a dense `f32` `Tensor` of `shape`.
-	public static Tensor dequantizeQ8_0(const MemoryRange<u8> bytes, Vector<i64> shape) {
+	public static Tensor dequantizeQ8_0(MemoryRange<u8> bytes, Vector<i64> shape) {
 		var (n, _) = Tensor.checkedLayout(shape);
 		i64 expectedBytes = dtypeStorageBytes(DType.Q8_0, n);
 		if (bytes.length < expectedBytes) {
@@ -101,7 +101,7 @@ public class Quantization {
 	}
 
 	/// Dequantizes GGUF `Q4_0` blocks into a dense `f32` `Tensor` of `shape`.
-	public static Tensor dequantizeQ4_0(const MemoryRange<u8> bytes, Vector<i64> shape) {
+	public static Tensor dequantizeQ4_0(MemoryRange<u8> bytes, Vector<i64> shape) {
 		var (n, _) = Tensor.checkedLayout(shape);
 		i64 expectedBytes = dtypeStorageBytes(DType.Q4_0, n);
 		if (bytes.length < expectedBytes) {

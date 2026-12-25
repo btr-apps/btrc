@@ -14,7 +14,7 @@ public struct JpegSamples {
 	public const i64 precision;
 
 	/// Sample `c` of the pixel at (x, y) is at `(y * width + x) * components + c`.
-	public const MemoryRange<u16> samples;
+	public MemoryRange<u16> samples { get; private set; }
 
 	JpegSamples(i64 width, i64 height, i64 components, i64 precision) {
 		self.width = width;

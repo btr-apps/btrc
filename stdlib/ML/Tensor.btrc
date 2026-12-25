@@ -33,10 +33,10 @@ public class Tensor implements IFormattable {
 	private const Vector<i64> steps;
 
 	/// The numbers. The last index of `at` is the one that goes from one to the next.
-	public const MemoryRange<f32> data;
+	public MemoryRange<f32> data { get; private set; }
 
 	/// A tensor with these numbers, which it doesn't copy. There have to be as many as `shape` takes.
-	public Tensor(Vector<i64> shape, const MemoryRange<f32> data) {
+	public Tensor(Vector<i64> shape, MemoryRange<f32> data) {
 		var (count, strides) = Tensor.checkedLayout(shape);
 		if (data.length != count) {
 			throw InvalidArgumentError(f"a tensor of this shape has {count} numbers, not {data.length}");
@@ -92,7 +92,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// Creates a tensor of `shape` copying elements from `src`.
-	public static Tensor fromData(Vector<i64> shape, const MemoryRange<f32> src) {
+	public static Tensor fromData(Vector<i64> shape, MemoryRange<f32> src) {
 		return Tensor(shape, src.clone());
 	}
 
@@ -382,7 +382,7 @@ public class Tensor implements IFormattable {
 	}
 
 	/// Adds `factor` times the `count` elements of `rows` from `from` on to those of `out` from `to` on.
-	private static void addRow(MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 count, f32 factor) {
+	private static void addRow(MemoryRange<f32> out, i64 to, MemoryRange<f32> rows, i64 from, i64 count, f32 factor) {
 		if (count < 0 || to < 0 || to > out.length - count || from < 0 || from > rows.length - count) {
 			throw IndexError(from, rows.length);
 		}
@@ -393,7 +393,7 @@ public class Tensor implements IFormattable {
 
 	/// Does the same as `addRow` for four rows, whose starts are `stride` apart, and reads and writes `out` once for all of them.
 	/// The conditions name each row, so that the compiler can leave out the checks in the loop.
-	private static void addFourRows(MemoryRange<f32> out, i64 to, const MemoryRange<f32> rows, i64 from, i64 stride, i64 count, f32x4 factors) {
+	private static void addFourRows(MemoryRange<f32> out, i64 to, MemoryRange<f32> rows, i64 from, i64 stride, i64 count, f32x4 factors) {
 		i64 second = from + stride;
 		i64 third = second + stride;
 		i64 fourth = third + stride;

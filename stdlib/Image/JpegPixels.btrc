@@ -44,7 +44,7 @@ class JpegPlane {
 	MemoryRange<u8> wide;
 	MemoryRange<i32> sums;
 
-	JpegPlane(JpegFrame frame, JpegComponent component, const MemoryRange<i32> quant, i64 dim) {
+	JpegPlane(JpegFrame frame, JpegComponent component, MemoryRange<i32> quant, i64 dim) {
 		i64 blockWidth = JpegPlane.sideOfBlock(frame.maxH, component.hSamp, dim);
 		i64 blockHeight = JpegPlane.sideOfBlock(frame.maxV, component.vSamp, dim);
 		i64 mcuWidth = component.hSamp * blockWidth;

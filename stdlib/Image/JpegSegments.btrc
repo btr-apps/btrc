@@ -6,7 +6,7 @@ import Library.Image.{ImageHeaders, JpegBits};
 /// One part of a JPEG: what its marker says that it is, and its bytes. The first two are its length.
 struct JpegSegment {
 	const u8 marker;
-	const MemoryRange<u8> bytes;
+	MemoryRange<u8> bytes { get; private set; }
 
 	/// Its bytes without its length.
 	MemoryRange<u8> content { get => self.bytes.sliceFrom(2); }
@@ -21,7 +21,7 @@ class JpegSegments {
 	/// Where the next segment begins or, after the header of a scan, the data of that scan.
 	i64 pos = 2;
 
-	JpegSegments(const MemoryRange<u8> bytes) {
+	JpegSegments(MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}

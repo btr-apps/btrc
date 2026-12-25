@@ -45,7 +45,7 @@ class JpegTransform {
 	MemoryRange<i32> across;
 	MemoryRange<i32> down;
 
-	JpegTransform(i64 width, i64 height, const MemoryRange<i32> quant) {
+	JpegTransform(i64 width, i64 height, MemoryRange<i32> quant) {
 		self.width = width;
 		self.height = height;
 		self.quant = quant;
@@ -71,7 +71,7 @@ class JpegTransform {
 
 	/// Transforms the 64 coefficients of a block into the samples at the start of `out`, in rows that are `stride` apart. If it
 	/// `isFlat`, all but the first are 0.
-	@send void inverse(const MemoryRange<i16> coeffs, bool isFlat, MemoryRange<u8> out, i64 stride) {
+	@send void inverse(MemoryRange<i16> coeffs, bool isFlat, MemoryRange<u8> out, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
 		if (width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || (height - 1) * stride + width > out.length) {
@@ -110,7 +110,7 @@ class JpegTransform {
 		}
 	}
 
-	@send private void dequantize(const MemoryRange<i16> coeffs) {
+	@send private void dequantize(MemoryRange<i16> coeffs) {
 		MemoryRange<i32> quant = self.quant;
 		MemoryRange<i32> work = self.work;
 		if (coeffs.length < JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
@@ -122,7 +122,7 @@ class JpegTransform {
 	}
 
 	/// Transforms each of the 8 columns in place, and divides by 2 to the power of `shift`.
-	private static void pass(const MemoryRange<i32> work, i32 shift) {
+	private static void pass(MemoryRange<i32> work, i32 shift) {
 		if (work.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(JPEG_BLOCK_SIZE, work.length);
 		}
@@ -169,7 +169,7 @@ class JpegTransform {
 	}
 
 	/// Makes the rows of `from` the columns of `to`.
-	private static void turn(const MemoryRange<i32> from, const MemoryRange<i32> to) {
+	private static void turn(MemoryRange<i32> from, MemoryRange<i32> to) {
 		if (from.length < JPEG_BLOCK_SIZE || to.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(JPEG_BLOCK_SIZE, from.length);
 		}

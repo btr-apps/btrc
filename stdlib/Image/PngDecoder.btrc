@@ -41,7 +41,7 @@ const PngPass PNG_WHOLE = PngPass(0, 0, 1, 1);
 
 /// One PNG being read. `readHeader` reads up to the image data, and `decode` all of the image.
 class PngDecoder {
-	const MemoryRange<u8> bytes;
+	MemoryRange<u8> bytes;
 	i64 pos;
 	i64 width = 0;
 	i64 height = 0;
@@ -51,7 +51,7 @@ class PngDecoder {
 	PngColor color = PngColor();
 	MemoryRange<u8> palette = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> transparency = MemoryRange.allocate<u8>(0);
-	Optional<const MemoryRange<u8>> exifPayload = null;
+	MemoryRange<u8>? exifPayload = null;
 	/// What is known about the rows, and what is wrong with the file.
 	DecodedRows known = DecodedRows(0);
 	/// Whether the file ends before its end chunk.
@@ -61,7 +61,7 @@ class PngDecoder {
 	/// How many bytes of the compressed image come before the first chunk whose checksum is wrong or missing.
 	i64 confirmedBytes = 0;
 
-	PngDecoder(const MemoryRange<u8> bytes) {
+	PngDecoder(MemoryRange<u8> bytes) {
 		if (bytes.length < Bytes.sizeOf<PngSignature>() || !bytes.read<PngSignature>().isValid) {
 			throw FormatError("PNG: the file doesn't start with PNG's signature");
 		}
@@ -245,8 +245,8 @@ class PngDecoder {
 	/// The parts of the compressed image, from the data chunks at the reader's position. Reads on to the end of the file, or to
 	/// the place from which on nothing can be used. The parts after `confirmedBytes` bytes have no right checksum, or come after one
 	/// that has none.
-	private Vector<const MemoryRange<u8>> takeImageData() {
-		Vector<const MemoryRange<u8>> parts = [];
+	private Vector<MemoryRange<u8>> takeImageData() {
+		Vector<MemoryRange<u8>> parts = [];
 		// Whether all data chunks so far are right, whether other chunks follow them, and whether one of those isn't.
 		bool isRightSoFar = true;
 		bool hasEnded = false;
@@ -317,7 +317,7 @@ class PngDecoder {
 
 	/// Starts to read the rows of the compressed image, which has `total` bytes.
 	private PngRows openRows(i64 total) {
-		Vector<const MemoryRange<u8>> parts = self.takeImageData();
+		Vector<MemoryRange<u8>> parts = self.takeImageData();
 		i64 length = 0;
 		for part in parts {
 			length += part.length;
@@ -470,7 +470,7 @@ class PngDecoder {
 		}
 	}
 
-	private i32 sample(const MemoryRange<u8> row, i64 index) {
+	private i32 sample(MemoryRange<u8> row, i64 index) {
 		if (self.depth == 8) {
 			return i32(row[index]);
 		}
@@ -482,7 +482,7 @@ class PngDecoder {
 	}
 
 	/// Writes a row of a pass into the image's row `y`.
-	private void putRow(const MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
+	private void putRow(MemoryRange<u8> row, i64 columns, PngPass pass, i64 y, Image image) {
 		MemoryRange<u8> out = image.bytes;
 		i64 bpp = image.format.bytesPerPixel;
 		i64 to = (y * self.width + pass.x) * bpp;

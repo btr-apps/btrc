@@ -7,7 +7,7 @@ import Library.Image.{ColorSpace, Exif, Image, ImageHeaders, JpegDecoder, JpegFr
 /// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
 public struct JpegMetadata {
 	/// The EXIF data from `APP1` (`Exif\0\0`) without these 6 bytes, or `null` if there is none.
-	public Optional<const MemoryRange<u8>> exifPayload = null;
+	public MemoryRange<u8>? exifPayload = null;
 	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
 	public MemoryRange<u8>? iccProfile = null;
 }
@@ -25,7 +25,7 @@ public class JpegCodec {
 	///
 	/// A decoded image that is stored sideways stays so if there is an `exifPayload` that can say it, which then does. Else it
 	/// is turned first.
-	public static MemoryRange<u8> encode(Image image, i64 quality = 85, bool subsample420 = false, const MemoryRange<u8>? exifPayload = null, const MemoryRange<u8>? iccProfile = null) {
+	public static MemoryRange<u8> encode(Image image, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
 		bool canSay = exifPayload != null && ExifReader.withOrientation(exifPayload, image.orientation) != null;
 		Image stored = canSay ? image : image.upright();
 		JpegWriter writer = JpegWriter(stored.width, stored.height, quality, subsample420, exifPayload, iccProfile);
@@ -34,12 +34,12 @@ public class JpegCodec {
 	}
 
 	/// Whether `bytes` start like a JPEG.
-	static bool matches(const MemoryRange<u8> bytes) {
+	static bool matches(MemoryRange<u8> bytes) {
 		return Bytes.tryReadU16BE(bytes, 0) == JPEG_START;
 	}
 
 	/// Reads the size, colors and EXIF of a JPEG. The start of the file is enough, up to its first scan.
-	public static ImageInfo readInfo(const MemoryRange<u8> bytes) {
+	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		JpegDecoder decoder = JpegDecoder(bytes);
 		JpegFrame frame = decoder.requireImage();
 		return ImageInfo(frame.width, frame.height, ExifReader.orientationOf(decoder.exifPayload), PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(frame), decoder.exifPayload);
@@ -61,24 +61,24 @@ public class JpegCodec {
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
 	///
 	/// All processors work on it, unless the file's image has fewer than 65536 pixels (256 x 256).
-	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes);
 	}
 
 	/// Decodes a JPEG at the smallest of its full size, a half, a quarter and an eighth that is at least `minWidth` x `minHeight`
 	/// pixels, for a thumbnail that is then resized to its exact size. The smaller sizes skip most of the work and the memory.
-	public static Image decodeScaled(const MemoryRange<u8> bytes, i64 minWidth, i64 minHeight, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decodeScaled(MemoryRange<u8> bytes, i64 minWidth, i64 minHeight, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decode(minWidth, minHeight, maxBytes);
 	}
 
 	/// Decodes a lossless JPEG (`SOF3`), as the raw files of cameras have them in their tiles, to its samples of 2 to 16 bits.
 	/// They take at most `maxBytes` bytes.
-	public static JpegSamples decodeLossless(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static JpegSamples decodeLossless(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return JpegDecoder(bytes).decodeLossless(maxBytes);
 	}
 
 	/// Decodes a JPEG as `decode` does, and gives its `APP1` EXIF and its `APP2` ICC profile with it.
-	public static (Image, JpegMetadata) decodeWithMetadata(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static (Image, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		JpegDecoder decoder = JpegDecoder(bytes);
 		Image img = decoder.decode(I64_MAX, I64_MAX, maxBytes);
 		return (img, JpegMetadata(decoder.exifPayload, decoder.iccProfile()));

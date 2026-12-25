@@ -11,8 +11,8 @@ import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot};
 /// What plays one node: the buffers that its sound is in, and all that it keeps from block to block. This one passes on the sum
 /// of what feeds it.
 class NodePlayer {
-	const MemoryRange<f32> left;
-	const MemoryRange<f32> right;
+	MemoryRange<f32> left { get; private set; }
+	MemoryRange<f32> right { get; private set; }
 
 	/// Room for blocks of up to `blockFrames`.
 	NodePlayer(i64 blockFrames) {
@@ -62,8 +62,8 @@ class SinePlayer extends NodePlayer {
 
 /// The samples of a buffer input. Nothing changes them any more, so any thread can read them.
 class StereoSamples {
-	private const MemoryRange<f32> left;
-	private const MemoryRange<f32> right;
+	private MemoryRange<f32> left;
+	private MemoryRange<f32> right;
 	/// How many samples both sides have.
 	private const i64 count;
 
@@ -221,8 +221,8 @@ class GraphPlan {
 	/// The step of the live input that was added first, or -1.
 	const i64 input;
 	/// The sound of the last block.
-	const MemoryRange<f32> left;
-	const MemoryRange<f32> right;
+	MemoryRange<f32> left { get; private set; }
+	MemoryRange<f32> right { get; private set; }
 
 	GraphPlan(i64 blockFrames, Vector<PlanStep> steps, Vector<PlanInput> inputs, i64 input, i64 output) {
 		self.blockFrames = blockFrames;

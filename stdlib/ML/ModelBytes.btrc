@@ -21,11 +21,11 @@ i64? elementCountOf(Vector<i64> shape) {
 
 /// The bytes of one model file. Of a mapped file, only the parts that are asked for are copied into memory.
 struct ModelBytes {
-	const MemoryRange<u8> memory;
+	MemoryRange<u8> memory { get; private set; }
 	const MappedFile? file;
 	const i64 byteLength;
 
-	static ModelBytes inMemory(const MemoryRange<u8> bytes) {
+	static ModelBytes inMemory(MemoryRange<u8> bytes) {
 		return ModelBytes(bytes, null, bytes.length);
 	}
 
@@ -34,7 +34,7 @@ struct ModelBytes {
 	}
 
 	/// `count` bytes from `offset`: a slice of the bytes in memory, or a copy of that part of the file.
-	const MemoryRange<u8> read(i64 offset, i64 count) {
+	MemoryRange<u8> read(i64 offset, i64 count) {
 		MappedFile? source = self.file;
 		return source == null ? self.memory.slice(offset, count) : source.readSlice(offset, count);
 	}
@@ -44,12 +44,11 @@ struct ModelBytes {
 		i64 width = dtypeBlockBytes(dtype);
 		MappedFile? source = self.file;
 		i64 piece = source == null ? out.length : Math.min(out.length, VALUES_PER_PIECE);
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(source == null ? 0 : piece * width);
-		const MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : copy;
+		MemoryRange<u8> raw = source == null ? self.memory.slice(offset, out.length * width) : MemoryRange.allocate<u8>(piece * width);
 		for (i64 done = 0; done < out.length; done += piece) {
 			i64 count = Math.min(piece, out.length - done);
 			if (source != null) {
-				source.copyInto(offset + done * width, copy, 0, count * width);
+				source.copyInto(offset + done * width, raw, 0, count * width);
 			}
 			switch (dtype) {
 				case DType.F32:

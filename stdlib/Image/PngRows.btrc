@@ -73,7 +73,7 @@ class PngRows {
 	}
 
 	/// Reads the next row, which has as many bytes as `out`. `above` is the row before it, or `null` for the first one.
-	void read(MemoryRange<u8> out, const MemoryRange<u8>? above) {
+	void read(MemoryRange<u8> out, MemoryRange<u8>? above) {
 		self.inflate(out.length + 1);
 		self.undo(self.stored.subrange(1, out.length), out, above || self.nothing);
 	}
@@ -96,7 +96,7 @@ class PngRows {
 
 	/// Undoes the filter of the current row from its second pixel on, as far as words reach, and returns where the rest begins. The
 	/// filter is the one that takes the pixel to the left, or if it `isAverage`, the average of that and the one above.
-	private i64 undoWords(const MemoryRange<u8> stored, MemoryRange<u8> out, const MemoryRange<u8> above, bool isAverage) {
+	private i64 undoWords(MemoryRange<u8> stored, MemoryRange<u8> out, MemoryRange<u8> above, bool isAverage) {
 		i64 step = self.step;
 		i64 at = step;
 		if (step < PNG_LEAST_WORD_STEP || out.length < PNG_WORD_BYTES) {
@@ -114,7 +114,7 @@ class PngRows {
 	}
 
 	/// Undoes the filter of the current row, whose bytes are in `stored`, into `out`.
-	private void undo(const MemoryRange<u8> stored, MemoryRange<u8> out, const MemoryRange<u8> above) {
+	private void undo(MemoryRange<u8> stored, MemoryRange<u8> out, MemoryRange<u8> above) {
 		PngWireFilter? filter = PngWireFilter.of(self.stored[0]);
 		if (filter == null) {
 			throw FormatError("PNG: unsupported scanline filter type");

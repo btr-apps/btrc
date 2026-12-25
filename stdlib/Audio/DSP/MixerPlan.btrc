@@ -32,8 +32,8 @@ class PlanBus {
 	/// The bus's gain, after its processors.
 	private const Atomic<f32> fader;
 	/// The sum of the bus and its children, before any processor.
-	const MemoryRange<f32> meterL;
-	const MemoryRange<f32> meterR;
+	MemoryRange<f32> meterL { get; private set; }
+	MemoryRange<f32> meterR { get; private set; }
 	f32 peakLevel = 0.0;
 	/// Whether this bus or one above it is soloed, or none is.
 	bool soloFromAbove = true;
@@ -74,7 +74,7 @@ class MixerPlan {
 	/// Parents before their children.
 	private const Vector<PlanBus> buses;
 	/// The place in `buses` of each slot of the bus table, or -1.
-	private const MemoryRange<i64> places;
+	private MemoryRange<i64> places;
 	private const Vector<PlanRule> rules;
 	const GraphPlan graph;
 

@@ -10,7 +10,7 @@ public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth =
 /// Pure-btrc PNG encoder and decoder.
 public class PngCodec {
 	/// Filters the row `cur` into `out`. `above` is the row before it, or zeros for the first one.
-	private static void filterRow(PngWireFilter filter, const MemoryRange<u8> cur, const MemoryRange<u8> above, i64 bpp, MemoryRange<u8> out) {
+	private static void filterRow(PngWireFilter filter, MemoryRange<u8> cur, MemoryRange<u8> above, i64 bpp, MemoryRange<u8> out) {
 		switch (filter) {
 			case PngWireFilter.None:
 				out.copyFrom(cur);
@@ -38,7 +38,7 @@ public class PngCodec {
 	}
 
 	/// How large the values of a filtered row are, as signed bytes. A row with small ones is compressed better.
-	private static i64 scoreFiltered(const MemoryRange<u8> filtered) {
+	private static i64 scoreFiltered(MemoryRange<u8> filtered) {
 		i64 score = 0;
 		for value in filtered {
 			i32 b = i32(value);
@@ -119,12 +119,12 @@ public class PngCodec {
 
 	/// Whether `bytes` start like a PNG. The rest of its signature shows whether the file was changed on the way, as text is, and
 	/// `decode` says so.
-	static bool matches(const MemoryRange<u8> bytes) {
+	static bool matches(MemoryRange<u8> bytes) {
 		return Bytes.tryReadU32BE(bytes, 0) == PNG_START;
 	}
 
 	/// Reads the size, colors and EXIF of a PNG. The start of the file is enough, up to its first image data chunk.
-	public static ImageInfo readInfo(const MemoryRange<u8> bytes) {
+	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		return PngDecoder(bytes).info();
 	}
 
@@ -139,7 +139,7 @@ public class PngCodec {
 	/// as in a chunk with text, is a `problem` too, and costs no rows.
 	///
 	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
-	public static Image decode(const MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
 		return PngDecoder(bytes).decode(maxBytes);
 	}
 }

@@ -24,8 +24,8 @@ public class JpegWriter {
 	i64 width;
 	i64 height;
 	bool isSubsampled;
-	const MemoryRange<u8>? exifPayload;
-	const MemoryRange<u8>? givenProfile;
+	MemoryRange<u8>? exifPayload;
+	MemoryRange<u8>? givenProfile;
 	/// The profile that the file got, or `null` for sRGB and for unknown colors.
 	MemoryRange<u8>? profileBytes = null;
 	/// How the rows are to be turned to show the image, as `Image.orientation` has it.
@@ -45,7 +45,7 @@ public class JpegWriter {
 	MemoryRange<f64> blockCr = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
 
 	/// Starts an image of `width` x `height` pixels.
-	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, const MemoryRange<u8>? exifPayload = null, const MemoryRange<u8>? iccProfile = null) {
+	public JpegWriter(i64 width, i64 height, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JPEG: quality must be between 1 and 100");
 		}
@@ -70,7 +70,7 @@ public class JpegWriter {
 		out.write(JpegJfifHeader());
 	}
 
-	private static void writeApp1Exif(ByteWriter out, const MemoryRange<u8> exifPayload) {
+	private static void writeApp1Exif(ByteWriter out, MemoryRange<u8> exifPayload) {
 		if (exifPayload.isEmpty) {
 			return;
 		}
@@ -84,7 +84,7 @@ public class JpegWriter {
 		out.writeBytes(tiff);
 	}
 
-	private static void writeApp2Icc(ByteWriter out, const MemoryRange<u8> iccProfile) {
+	private static void writeApp2Icc(ByteWriter out, MemoryRange<u8> iccProfile) {
 		if (iccProfile.isEmpty) {
 			return;
 		}
@@ -101,7 +101,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDqt(ByteWriter out, u8 tableId, const MemoryRange<i32> quantNat) {
+	private static void writeDqt(ByteWriter out, u8 tableId, MemoryRange<i32> quantNat) {
 		JpegWriter.writeMarker(out, JPEG_DQT);
 		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
 		out.writeU8(tableId);
@@ -110,7 +110,7 @@ public class JpegWriter {
 		}
 	}
 
-	private static void writeDht(ByteWriter out, u8 tableClass, u8 tableId, const MemoryRange<u8> bits, const MemoryRange<u8> vals) {
+	private static void writeDht(ByteWriter out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
 		JpegWriter.writeMarker(out, JPEG_DHT);
 		out.writeU16BE(u16(2 + 1 + JPEG_MAX_HUFF_BITS + vals.length));
 		out.writeU8(u8((tableClass << 4) | tableId));
@@ -119,8 +119,8 @@ public class JpegWriter {
 	}
 
 	/// The EXIF for rows that are to be turned as `orientation` says, or as the caller's EXIF does if that is `null`.
-	private const MemoryRange<u8>? exifFor(i64? orientation) {
-		const MemoryRange<u8>? given = self.exifPayload;
+	private MemoryRange<u8>? exifFor(i64? orientation) {
+		MemoryRange<u8>? given = self.exifPayload;
 		if (orientation == null || (orientation == 1 && given == null)) {
 			return given;
 		}
@@ -132,7 +132,7 @@ public class JpegWriter {
 	}
 
 	/// The profile of `img`. A JPEG without one is sRGB.
-	private static const MemoryRange<u8>? profileOf(Image img, bool isGray) {
+	private static MemoryRange<u8>? profileOf(Image img, bool isGray) {
 		return img.colorSpace == ColorSpace.SRGB ? null : img.profileFor("JPEG", isGray);
 	}
 
@@ -141,7 +141,7 @@ public class JpegWriter {
 		ByteWriter out = self.out;
 		JpegWriter.writeMarker(out, JPEG_SOI);
 		JpegWriter.writeApp0Jfif(out);
-		const MemoryRange<u8>? exif = self.exifPayload;
+		MemoryRange<u8>? exif = self.exifPayload;
 		if (exif != null) {
 			JpegWriter.writeApp1Exif(out, exif);
 		}
@@ -224,7 +224,7 @@ public class JpegWriter {
 	}
 
 	/// Adds bytes of the scan to the file. A zero follows each 0xFF, which would otherwise begin a marker.
-	private void putScan(const MemoryRange<u8> data) {
+	private void putScan(MemoryRange<u8> data) {
 		i64 from = 0;
 		for (i64 i = 0; i < data.length; i += 1) {
 			if (data[i] == JPEG_MARKER_PREFIX) {
@@ -287,7 +287,7 @@ public class JpegWriter {
 			throw InvalidArgumentError(f"JPEG: {rows.width} x {rows.height} pixels don't fit into the {self.width} x {self.height - self.rowsTaken} that are left of the image");
 		}
 		bool gray = rows.format == PixelFormat.Gray8;
-		const MemoryRange<u8>? given = self.givenProfile;
+		MemoryRange<u8>? given = self.givenProfile;
 		Image img = given == null ? rows.forFile() : rows;
 		MemoryRange<u8>? icc = given == null ? JpegWriter.profileOf(img, gray) : given;
 		if (self.rowsTaken == 0) {

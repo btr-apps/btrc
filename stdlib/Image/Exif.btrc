@@ -329,7 +329,7 @@ class ExifDirectories {
 	/// Where the main directory's entry for the orientation is.
 	i64? orientationEntry = null;
 
-	ExifDirectories(const MemoryRange<u8> tiff) {
+	ExifDirectories(MemoryRange<u8> tiff) {
 		TiffBytes file = TiffBytes(tiff, "EXIF");
 		self.tiff = file;
 		self.queue.push((file.directory, ExifDirectory.Main));
@@ -495,7 +495,7 @@ public class ExifReader {
 	}
 
 	/// How the picture of a file with the EXIF block `bytes` is stored, 1 to 8: 1 without a block, or if it doesn't say.
-	static i64 orientationOf(const MemoryRange<u8>? bytes) {
+	static i64 orientationOf(MemoryRange<u8>? bytes) {
 		if (bytes == null) {
 			return 1;
 		}
@@ -508,7 +508,7 @@ public class ExifReader {
 
 	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
 	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
-	public static ExifDocument parse(const MemoryRange<u8> bytes) {
+	public static ExifDocument parse(MemoryRange<u8> bytes) {
 		return ExifDirectories(jpegExifWithoutPrefix(bytes)).read();
 	}
 
@@ -529,7 +529,7 @@ public class ExifReader {
 	}
 
 	/// The EXIF block `bytes` with its orientation set to `orientation`, or `null` if it doesn't have one.
-	public static MemoryRange<u8>? withOrientation(const MemoryRange<u8> bytes, i64 orientation) {
+	public static MemoryRange<u8>? withOrientation(MemoryRange<u8> bytes, i64 orientation) {
 		if (orientation < 1 || orientation > 8) {
 			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
@@ -554,7 +554,7 @@ public class ExifReader {
 
 	/// The EXIF data of a JPEG file, or `null` if it has none before its first scan. Throws `FormatError` if the segments before that
 	/// are damaged.
-	public static ExifDocument? parseJpeg(const MemoryRange<u8> jpegBytes) {
+	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
 		JpegSegments segments = JpegSegments(jpegBytes);
 		JpegSegment? segment = segments.next();
 		while (segment != null && segment.marker != JPEG_SOS) {

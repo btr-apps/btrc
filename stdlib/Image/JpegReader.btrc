@@ -36,7 +36,7 @@ class JpegHuffDecTable {
 
 	/// The code with `counts[n]` codes of `n + 1` bits, whose symbols are in order in `symbols`. If `isAc`, a symbol is a run of
 	/// zeros and the size of the number after it, otherwise just a size.
-	JpegHuffDecTable(const MemoryRange<u8> counts, const MemoryRange<u8> symbols, bool isAc) {
+	JpegHuffDecTable(MemoryRange<u8> counts, MemoryRange<u8> symbols, bool isAc) {
 		self.symbols = symbols.clone();
 		i64 code = 0;
 		i64 place = 0;
@@ -97,7 +97,7 @@ struct JpegBitWindow {
 	i64 count = 0;
 
 	/// Takes bytes until more than 56 bits are there or the data ends.
-	@mut @inline @noThrow void refill(const MemoryRange<u8> data) {
+	@mut @inline @noThrow void refill(MemoryRange<u8> data) {
 		u64 bits = self.bits;
 		i64 count = self.count;
 		i64 at = self.pos;
@@ -133,12 +133,12 @@ struct JpegBitWindow {
 
 /// Reads the data of one scan.
 class JpegBitReader {
-	const MemoryRange<u8> data;
+	MemoryRange<u8> data;
 	JpegBitWindow window;
 	/// How many restart markers it has passed.
 	i64 restarts = 0;
 
-	JpegBitReader(const MemoryRange<u8> data, i64 pos) {
+	JpegBitReader(MemoryRange<u8> data, i64 pos) {
 		self.data = data;
 		self.window = JpegBitWindow(pos);
 	}
@@ -262,7 +262,7 @@ class JpegBitReader {
 	}
 
 	/// The position of the first marker from `pos` on that isn't a restart marker, or the end of the file if there is none.
-	static i64 nextSegment(const MemoryRange<u8> data, i64 pos) {
+	static i64 nextSegment(MemoryRange<u8> data, i64 pos) {
 		i64 at = JpegBitReader.nextMarker(data, pos);
 		while (at < data.length - 1 && data[at + 1] >= JPEG_RST0 && data[at + 1] <= JPEG_RST7) {
 			at = JpegBitReader.nextMarker(data, at + 2);
@@ -271,7 +271,7 @@ class JpegBitReader {
 	}
 
 	/// The position of the first marker from `pos` on, or the end of the file if there is none.
-	@send static i64 nextMarker(const MemoryRange<u8> data, i64 pos) {
+	@send static i64 nextMarker(MemoryRange<u8> data, i64 pos) {
 		for (i64 at = pos; at < data.length - 1; at += 1) {
 			if (data[at] == JPEG_MARKER_PREFIX && data[at + 1] != JPEG_STUFF_ZERO) {
 				return at;

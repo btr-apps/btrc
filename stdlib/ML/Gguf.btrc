@@ -56,7 +56,7 @@ public struct GgufNumbers {
 	public const GgufValueType type;
 
 	/// All of them, with the low byte first.
-	public const MemoryRange<u8> bytes;
+	public MemoryRange<u8> bytes { get; private set; }
 
 	/// How many bytes one takes.
 	@inline @realtime @range(min = 1) private i64 width { get {
@@ -76,7 +76,7 @@ public struct GgufNumbers {
 	}
 
 	/// The number of `type` from byte `at` on.
-	static GgufValue read(GgufValueType type, const MemoryRange<u8> bytes, i64 at) {
+	static GgufValue read(GgufValueType type, MemoryRange<u8> bytes, i64 at) {
 		switch (type) {
 			case GgufValueType.UInt8:
 				return GgufValue.UInt8(bytes[at]);
@@ -109,8 +109,8 @@ public struct GgufNumbers {
 /// The texts of an array in a GGUF header, such as a vocabulary, as the file has them.
 public struct GgufTexts {
 	/// Each text's length and then its bytes, and where the length is.
-	const MemoryRange<u8> bytes;
-	const MemoryRange<i64> starts;
+	MemoryRange<u8> bytes { get; private set; }
+	MemoryRange<i64> starts { get; private set; }
 
 	/// How many texts there are.
 	@inline @realtime public i64 length { get => self.starts.length; }
@@ -228,7 +228,7 @@ public class GgufFile {
 	}
 
 	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
-	public const MemoryRange<u8> tensorBytes(string name) {
+	public MemoryRange<u8> tensorBytes(string name) {
 		GgufTensorInfo info = self.info(name);
 		return self.source.read(self.dataOffset + i64(info.offset), info.byteSize);
 	}
@@ -448,7 +448,7 @@ class HeaderReader {
 	/// A length and that many bytes of text. `what` names it in errors.
 	string text(string what) {
 		i64 count = self.textLength();
-		const MemoryRange<u8> bytes = self.next(count).readBytes(count);
+		MemoryRange<u8> bytes = self.next(count).readBytes(count);
 		if (!UTF8.isValid(bytes)) {
 			throw FormatError(f"GGUF: {what} isn't UTF-8");
 		}
@@ -577,7 +577,7 @@ class HeaderReader {
 /// proportion to its bytes.
 public class GgufCodec {
 	/// Reads a GGUF file whose bytes are in memory. The tensors are slices of `bytes`.
-	public static GgufFile decode(const MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
+	public static GgufFile decode(MemoryRange<u8> bytes, i64 maxHeaderBytes = GGUF_MAX_HEADER_BYTES) {
 		return GgufCodec.decodeSource(ModelBytes.inMemory(bytes), maxHeaderBytes);
 	}
 

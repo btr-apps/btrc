@@ -136,7 +136,7 @@ class TLSRecordEngine {
 	@realtime public X509Certificate? unverifiedPeerCertificate { get; private set; } = null;
 
 	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
-	@realtime public MemoryRange<u8>? peerOCSPResponse { get; private set; } = null;
+	@realtime public Optional<const MemoryRange<u8>> peerOCSPResponse { get; private set; } = null;
 
 	/// Whether this connection completed a HelloRetryRequest round trip.
 	@realtime public bool usedHelloRetryRequest { get; private set; } = false;

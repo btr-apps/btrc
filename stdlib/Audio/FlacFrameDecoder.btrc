@@ -15,8 +15,8 @@ const i64 FLAC_MD5_SIZE = 16;
 
 /// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
 struct FlacChecksums {
-	private const MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
-	private const MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
+	private MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
+	private MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
 
 	public FlacChecksums() {
 		for (i64 value = 0; value < 256; value += 1) {
@@ -61,7 +61,7 @@ struct FlacStreamInfo {
 	/// Samples of each channel, or 0 when the encoder didn't know.
 	const i64 sampleCount;
 	/// The MD5 sum of the samples, or zeros when the encoder didn't work it out.
-	const MemoryRange<u8> md5;
+	MemoryRange<u8> md5 { get; private set; }
 
 	FlacStreamInfo(MemoryRange<u8> block) {
 		i64 headerBytes = Bytes.sizeOf<FlacStreamInfoHeader>();

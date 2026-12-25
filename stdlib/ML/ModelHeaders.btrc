@@ -18,7 +18,7 @@ public struct GgufHeader {
 	}
 
 	/// Reads the header at `baseOffset`, and throws `FormatError` if it is cut off or no GGUF header.
-	public static GgufHeader decode(const MemoryRange<u8> buf, i64 baseOffset = 0) {
+	public static GgufHeader decode(MemoryRange<u8> buf, i64 baseOffset = 0) {
 		ByteReader bytes = ByteReader(buf, "GGUF: the file ends inside its header");
 		bytes.skip(baseOffset);
 		GgufHeader header = GgufHeader(0x46554747, 0, 0, 0);
@@ -50,7 +50,7 @@ public struct SafetensorsHeaderLen {
 	}
 
 	/// Reads the length at `baseOffset`, and throws `FormatError` if it is cut off.
-	public static SafetensorsHeaderLen decode(const MemoryRange<u8> buf, i64 baseOffset = 0) {
+	public static SafetensorsHeaderLen decode(MemoryRange<u8> buf, i64 baseOffset = 0) {
 		ByteReader bytes = ByteReader(buf, "Safetensors: the file ends inside its header");
 		bytes.skip(baseOffset);
 		return SafetensorsHeaderLen(bytes.readU64LE());

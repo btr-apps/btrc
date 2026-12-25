@@ -31,7 +31,7 @@ class JpegBlockWriter {
 	}
 
 	/// Writes the block of samples `block`, which are around 0.
-	void write(BitWriter bits, const MemoryRange<f64> block) {
+	void write(BitWriter bits, MemoryRange<f64> block) {
 		self.dct.forward(block, self.work, self.frequencies);
 		// The quantized coefficients in zigzag order.
 		i32[64] quantized = [0; 64];

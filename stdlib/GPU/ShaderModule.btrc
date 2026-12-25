@@ -121,7 +121,7 @@ public struct ShaderModule {
 	public const ShaderFormat format;
 	public const ShaderReflection reflection;
 	public const string? sourceText = null;
-	public const MemoryRange<u8>? binaryBytes = null;
+	public MemoryRange<u8>? binaryBytes { get; private set; } = null;
 	public const string label = "";
 	/// The function itself, for the software device.
 	public const CpuShader? cpu = null;

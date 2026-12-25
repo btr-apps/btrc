@@ -13,16 +13,16 @@ const u32 ICC_SPACE_LAB = 0x4C616220;
 public class IccProfile {
 	public const IccProfileHeader header;
 	private const Vector<IccTagRecord> tags;
-	const MemoryRange<u8> fileBytes;
+	MemoryRange<u8> fileBytes { get; private set; }
 	/// What the profile calls itself, or an empty text.
 	public const string description;
 
-	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, const MemoryRange<u8> bytes) {
+	IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, MemoryRange<u8> bytes) {
 		self.header = header;
 		self.tags = tags;
 		self.fileBytes = bytes;
 		self.description = "";
-		const MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
+		MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
 		if (text != null && text.length >= 12) {
 			self.description = IccProfile.descriptionOf(text);
 		}
@@ -55,7 +55,7 @@ public class IccProfile {
 	} }
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
-	public static IccProfile parse(const MemoryRange<u8> bytes) {
+	public static IccProfile parse(MemoryRange<u8> bytes) {
 		i64 tagsAt = Bytes.sizeOf<IccProfileHeader>();
 		if (bytes.length < tagsAt) {
 			throw FormatError("ICC profile shorter than 132 bytes");
@@ -91,7 +91,7 @@ public class IccProfile {
 	}
 
 	/// The text of a version 2 description, or the English or else the first text of a version 4 one.
-	private static string descriptionOf(const MemoryRange<u8> tag) {
+	private static string descriptionOf(MemoryRange<u8> tag) {
 		u32 type = Bytes.readU32BE(tag, 0);
 		i64 count = i64(Bytes.readU32BE(tag, 8));
 		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {
@@ -127,7 +127,7 @@ public class IccProfile {
 	}
 
 	/// The bytes of the tag with a 32-bit big-endian FourCC `signature`, or `null` if the profile has none.
-	public const MemoryRange<u8>? tagBytes(u32 signature) {
+	public MemoryRange<u8>? tagBytes(u32 signature) {
 		IccTagRecord? tag = self.findTag(signature);
 		return tag == null ? null : self.fileBytes.subrange(i64(tag.offset), i64(tag.size));
 	}

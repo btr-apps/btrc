@@ -274,7 +274,7 @@ class Inference(TypeCode):
     def other(self, value: Core, type: str) -> list | None:
         """How to make an expression of the type its context expects from an overload that wasn't chosen for
         it: that overload, and then @coercion features. A list literal is a `Vector`, and a fixed array where
-        one is expected. The chosen one fits again if each of its expressions converts: `[square]` as a `Vector<IShape>`."""
+        one is expected. The chosen one fits again if each expression in it converts: `[square]` as `Vector<IShape>`."""
         for feature, order, given in value.others:
             made = Core(feature, [], value.word)
             if self.binds(made, feature.result, type, value.word):

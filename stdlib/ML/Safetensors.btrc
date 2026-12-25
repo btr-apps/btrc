@@ -101,7 +101,7 @@ public class SafetensorsFile {
 	}
 
 	/// The stored bytes of tensor `name`, of any type: a slice of the bytes this was decoded from, or a copy from a mapped file.
-	public const MemoryRange<u8> tensorBytes(string name) {
+	public MemoryRange<u8> tensorBytes(string name) {
 		SafetensorsEntry e = self.entry(name);
 		return self.source.read(self.dataOffset + e.dataStart, e.byteSize);
 	}
@@ -281,7 +281,7 @@ public class SafetensorsFile {
 /// A header may have at most 262,144 tensors and metadata keys together, and no choice of names makes reading it slow.
 public class SafetensorsCodec {
 	/// Reads a Safetensors file whose bytes are in memory. The tensors are slices of `bytes`.
-	public static SafetensorsFile decode(const MemoryRange<u8> bytes) {
+	public static SafetensorsFile decode(MemoryRange<u8> bytes) {
 		return SafetensorsCodec.decodeSource(ModelBytes.inMemory(bytes));
 	}
 

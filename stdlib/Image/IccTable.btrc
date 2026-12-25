@@ -36,7 +36,7 @@ class IccTable {
 	/// The light of the darkest black, which becomes 0.
 	f32 black;
 
-	private IccTable(const MemoryRange<u8> tag, i64 inputs, bool isLab, f64 black, DecodeLimit? limit) {
+	private IccTable(MemoryRange<u8> tag, i64 inputs, bool isLab, f64 black, DecodeLimit? limit) {
 		self.inputs = inputs;
 		self.isLab = isLab;
 		self.scale = isLab ? 1.0 : f32(ICC_MOST_XYZ);
@@ -57,7 +57,7 @@ class IccTable {
 	}
 
 	/// Reads a `mft1` or `mft2` tag, whose curves are tables too. Its matrix is for tables that begin with XYZ.
-	private void readTable(const MemoryRange<u8> tag, bool isWide, DecodeLimit? limit) {
+	private void readTable(MemoryRange<u8> tag, bool isWide, DecodeLimit? limit) {
 		i64 at = Bytes.sizeOf<IccTableHeader>();
 		i64 places = i64(tag.read<IccTableHeader>().places);
 		IccCurveSizes sizes = isWide ? tag.read<IccCurveSizes>(at) : IccCurveSizes();
@@ -88,7 +88,7 @@ class IccTable {
 	}
 
 	/// The curve with these entries, of two bytes each if it `isWide`, or else of one.
-	private static MemoryRange<u16> curveOf(const MemoryRange<u8> entries, bool isWide) {
+	private static MemoryRange<u16> curveOf(MemoryRange<u8> entries, bool isWide) {
 		MemoryRange<u16> table = MemoryRange.allocate<u16>(isWide ? entries.length / 2 : entries.length);
 		for (i64 i = 0; i < table.length; i += 1) {
 			table[i] = isWide ? Bytes.readU16BE(entries, i * 2) : (u16(entries[i]) * 257);
@@ -97,7 +97,7 @@ class IccTable {
 	}
 
 	/// Reads the colors of the grid, whose memory counts against `limit`, and returns where they end.
-	private i64 readGrid(const MemoryRange<u8> tag, i64 at, bool isWide, DecodeLimit? limit) {
+	private i64 readGrid(MemoryRange<u8> tag, i64 at, bool isWide, DecodeLimit? limit) {
 		i64 count = 3;
 		i64 most = (tag.length - at) / (isWide ? 2 : 1);
 		for size in self.sizes {
@@ -117,7 +117,7 @@ class IccTable {
 	}
 
 	/// Reads a `mAB ` tag, whose parts are where it says.
-	private void readParts(const MemoryRange<u8> tag, IccPartsHeader header, DecodeLimit? limit) {
+	private void readParts(MemoryRange<u8> tag, IccPartsHeader header, DecodeLimit? limit) {
 		i64 matrixAt = i64(header.matrix);
 		i64 gridAt = i64(header.grid);
 		i64 gridSize = Bytes.sizeOf<IccGridHeader>();
@@ -150,14 +150,14 @@ class IccTable {
 	}
 
 	/// The `count` curves that follow each other at `at`, or none if that is 0.
-	private static Vector<MemoryRange<u16>> curvesAt(const MemoryRange<u8> tag, i64 at, i64 count) {
+	private static Vector<MemoryRange<u16>> curvesAt(MemoryRange<u8> tag, i64 at, i64 count) {
 		Vector<MemoryRange<u16>> curves = Vector<MemoryRange<u16>>(count);
 		i64 start = at;
 		for (i64 i = 0; i < count && at != 0; i += 1) {
 			if (start > tag.length) {
 				throw FormatError("the curves of its table are cut off");
 			}
-			const MemoryRange<u8> rest = tag.sliceFrom(start);
+			MemoryRange<u8> rest = tag.sliceFrom(start);
 			curves.push(ToneCurve.parse(rest).asTable());
 			start += (ToneCurve.sizeOf(rest) + 3) / 4 * 4;
 		}
@@ -165,7 +165,7 @@ class IccTable {
 	}
 
 	/// The value of a curve for `v`, which counts as one from 0 to 1.
-	@inline @send private static f32 through(const MemoryRange<u16> curve, f32 v) {
+	@inline @send private static f32 through(MemoryRange<u16> curve, f32 v) {
 		i64 last = curve.length - 1;
 		f32 place = Math.clamp(v, f32(0.0), f32(1.0)) * f32(last);
 		i64 low = Math.min(i64(place), last - 1);
@@ -217,7 +217,7 @@ class IccTable {
 	}
 
 	/// The mix of the grid's values around a color, which are at `at` and one place further for each input up to `input`.
-	private f32x3 mix(i64 at, i64 input, const MemoryRange<i64> steps, const MemoryRange<f32> shares, const MemoryRange<i64> chosen) {
+	private f32x3 mix(i64 at, i64 input, MemoryRange<i64> steps, MemoryRange<f32> shares, MemoryRange<i64> chosen) {
 		if (input < 0) {
 			return self.node(at);
 		}
@@ -311,7 +311,7 @@ class IccTable {
 	/// colors as they measure. That is the order in which ICC.1:2010, 8.10, uses them. `null` if there is no table to use. The
 	/// memory for the grid counts against `limit`.
 	static IccTable? of(IccProfile icc, i64 inputs, bool hasCurves, DecodeLimit? limit = null) {
-		const MemoryRange<u8>? perceptual = icc.tagBytes(ICC_TAG_PERCEPTUAL);
+		MemoryRange<u8>? perceptual = icc.tagBytes(ICC_TAG_PERCEPTUAL);
 		MemoryRange<u8>? tag = perceptual == null && !hasCurves ? icc.tagBytes(ICC_TAG_COLORIMETRIC) : perceptual;
 		if (tag == null) {
 			return null;

@@ -120,10 +120,10 @@ Type<Optional<T>> optionalType<T>(Type<T> type);
 ///
 ///     @realtime f32 peak(const MemoryRange<f32> block) { ... }
 ///
-/// It is for a type whose methods say with `@writes` which of them write. Calling one of those is an error, and what the
-/// others and the fields give is read-only too, so `block.slice(0, 64)` is a `const MemoryRange<f32>`. A
-/// `MemoryRange<f32>` goes wherever a `const` one is expected, and never the other way round. A variable and a field that
-/// are declared `const` have this type.
+/// It is for a type whose methods say with `@writes` which of them write. Calling one of those is an error, and what
+/// the others and the fields give is read-only too, so `block.slice(0, 64)` is a `const MemoryRange<f32>`. A
+/// `MemoryRange<f32>` goes wherever a `const` one is expected, and never the other way round. A variable and a field
+/// that are declared `const` have this type.
 ///
 /// It says that this code writes nothing there. Whoever has the range itself still can.
 @irreducible("const type", precedence = 2) @forbids(writes)

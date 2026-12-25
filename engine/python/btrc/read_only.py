@@ -40,7 +40,8 @@ def restricted(types, name: str, inner: Type) -> Type | str:
     language, forbids = types.language, qualifiers(name)[0]
     limits, category = forbids & language.restrictions, language.closure_category
     if limits and not (forbids == limits and writers(types, inner.name)):
-        return f"'{language.spell(name)}' is no type: {inner.described} has no method that {' or '.join(sorted(limits))}"
+        return (f"'{language.spell(name)}' is no type: {inner.described} has no method that "
+                f"{' or '.join(sorted(limits))}")
     if not limits and category and category not in inner.categories:
         return f"'{language.spell(name)}' is no type: effect qualifiers only go on {a(category)}"
     made = object.__new__(type(inner)) if limits else Type(name, inner.categories)

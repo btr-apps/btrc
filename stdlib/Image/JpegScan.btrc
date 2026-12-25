@@ -159,7 +159,7 @@ class JpegScan {
 		if (interval == 0 || step > mostRows) {
 			return false;
 		}
-		const MemoryRange<u8> data = self.reader.data;
+		MemoryRange<u8> data = self.reader.data;
 		MemoryRange<i64> places = MemoryRange.allocate<i64>(JpegFrame.unitsFor(self.rows, step));
 		i64 at = self.reader.window.pos;
 		places[0] = at;
@@ -392,7 +392,7 @@ class JpegScan {
 		i64 at = block * JPEG_BLOCK_SIZE;
 		u64 found = 0;
 		MemoryRange<i32> lookup = table.lookup;
-		const MemoryRange<u8> data = self.reader.data;
+		MemoryRange<u8> data = self.reader.data;
 		i64 k = self.first;
 		i64 end = self.end;
 		if (at < 0 || at > coeffs.length - JPEG_BLOCK_SIZE || k < 0 || end > JPEG_BLOCK_SIZE || lookup.length < JPEG_LOOKUP_SIZE) {
