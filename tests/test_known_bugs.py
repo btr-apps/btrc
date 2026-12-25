@@ -11,6 +11,7 @@ import unittest
 
 from test_build import ROOT, Workspace
 from test_language import Case
+from test_testing_tools import UI, Programs
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
@@ -37,6 +38,35 @@ class KnownBugs(Case):
     return all;
 }
 """, corpus="Gallery")
+
+
+class Shortcuts(Programs):
+    @unittest.expectedFailure  # The first key after binding or changing commands allocates the shortcut list.
+    def test_the_first_key_after_a_change_of_commands_allocates_nothing(self):
+        self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+
+void check(Keymap keys, Commands commands) {
+	i64 before = Measure.allocations();
+	KeyDispatchOutcome outcome = keys.dispatch("Space", commands, false);
+	i64 made = Measure.allocations() - before;
+	Console.print(f"{outcome == KeyDispatchOutcome.Activate} {made} {keys.lookupCommand("Ctrl+K", false) || "none"}");
+}
+
+void main() {
+	Commands commands = Commands();
+	Keymap keys = Keymap();
+	keys.bindShortcuts(commands);
+	check(keys, commands);
+	commands.action("clear", "Clear", () => {}, shortcut = "Primary+K");
+	check(keys, commands);
+	commands.action("clear", "Clear", () => {}, shortcut = "Primary+L");
+	check(keys, commands);
+	commands.unregister("clear");
+	check(keys, commands);
+}
+""", UI), ["true 0 none", "true 0 clear", "true 0 none", "true 0 none"])
 
 
 if __name__ == "__main__":
