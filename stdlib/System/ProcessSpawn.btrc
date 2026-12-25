@@ -7,25 +7,24 @@ import Library.System.RawPosix;
 import Library.System.RawSpawn;
 import Library.System.SpawnTarget;
 
-/// For a stream that the child shares with this program.
-const i32 SHARED_STREAM = -1;
-/// For an input with nothing in it.
-const i32 NO_INPUT = -2;
+/// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.
+enum ChildStream { Shared, Empty, Descriptor(i32 fd) }
 
-/// Where the three standard streams of a child lead: to a descriptor of this program, `SHARED_STREAM` or `NO_INPUT`.
+/// The three standard streams of a child.
 struct ChildStreams {
-	i32 input;
-	i32 output;
-	i32 errors;
+	const ChildStream input;
+	const ChildStream output;
+	const ChildStream errors;
 }
 
-void addStream(SpawnFileActions actions, i32 from, i32 to) {
-	if (from == SHARED_STREAM) {
-		shareDescriptor(actions, to);
-	} else if (from == NO_INPUT) {
-		posix_spawn_file_actions_addopen(actions, to, "/dev/null", i32(O_RDONLY()), 0);
-	} else {
-		posix_spawn_file_actions_adddup2(actions, from, to);
+void addStream(SpawnFileActions actions, ChildStream from, i32 to) {
+	switch (from) {
+		case ChildStream.Shared:
+			shareDescriptor(actions, to);
+		case ChildStream.Empty:
+			posix_spawn_file_actions_addopen(actions, to, "/dev/null", i32(O_RDONLY()), 0);
+		case ChildStream.Descriptor(fd):
+			posix_spawn_file_actions_adddup2(actions, fd, to);
 	}
 }
 
