@@ -41,8 +41,8 @@ public const i64 SCENE_INSTANCE_BYTES = 64;
 public const i64 SCENE_MAX_WAITING_VIEWS = 256;
 
 const i64 MATRIX_COLUMN_BYTES = 16;
-/// World matrices go to the GPU in parts of this many.
-const i64 MATRICES_PER_PART = 256;
+/// There is room for this many world matrices at least.
+const i64 FEWEST_MATRICES = 256;
 
 /// What the renderer tells every shader about the camera: 80 bytes, as a uniform block lays them out.
 public struct SceneCamera {
@@ -137,8 +137,6 @@ public class SceneRenderer {
 	private ViewBlock? cached = null;
 	private InstanceBlock? instances = null;
 	private MemoryRange<f32x4x4> matrices = MemoryRange.allocate<f32x4x4>(0);
-	/// The bytes of `matrices`, `MATRICES_PER_PART` at a time.
-	private Vector<MemoryRange<u8>> matrixParts = Vector<MemoryRange<u8>>();
 	private MemoryRange<SceneCamera> cameraBlock;
 	private MemoryRange<u8> cameraBytes;
 	private bool instancesStale = true;
@@ -427,17 +425,6 @@ public class SceneRenderer {
 		return block;
 	}
 
-	private void growMatrices(i64 count) {
-		i64 parts = Math.max((count + MATRICES_PER_PART - 1) / MATRICES_PER_PART, self.matrixParts.length * 2);
-		MemoryRange<f32x4x4> matrices = MemoryRange.allocate<f32x4x4>(parts * MATRICES_PER_PART);
-		Vector<MemoryRange<u8>> matrixParts = Vector<MemoryRange<u8>>(parts);
-		for (i64 part = 0; part < parts; part += 1) {
-			matrixParts.push(matrices.slice(part * MATRICES_PER_PART, MATRICES_PER_PART).asBytes());
-		}
-		self.matrices = matrices;
-		self.matrixParts = matrixParts;
-	}
-
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
 	private void uploadInstances(Scene scene, GpuDevice device) {
 		i64 count = self.visibleSlotCount;
@@ -445,7 +432,7 @@ public class SceneRenderer {
 			return;
 		}
 		if (count > self.matrices.length) {
-			self.growMatrices(count);
+			self.matrices = MemoryRange.allocate<f32x4x4>(Math.max(count, Math.max(self.matrices.length * 2, FEWEST_MATRICES)));
 		}
 		i64 next = 0;
 		for (i64 i = 0; i < self.slots.length; i += 1) {
@@ -455,9 +442,7 @@ public class SceneRenderer {
 			}
 		}
 		InstanceBlock block = self.freeInstanceBlock(device);
-		for (i64 part = 0; part * MATRICES_PER_PART < count; part += 1) {
-			block.buffer.writeBytes(part * MATRICES_PER_PART * SCENE_INSTANCE_BYTES, self.matrixParts[part]);
-		}
+		block.buffer.writeBytes(0, self.matrices.sliceTo(count).asBytes());
 		self.instances = block;
 		self.instancesStale = false;
 		self.instanceUploadCount += 1;
