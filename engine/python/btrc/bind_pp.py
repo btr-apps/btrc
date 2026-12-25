@@ -16,6 +16,7 @@ DIRECTIVE = re.compile(r"^[ \t]*#(.*)\n", re.MULTILINE)
 PLACE = re.compile(r' (\d+) "((?:\\.|[^"\\])*)"((?: \d)*)')
 INCLUDE = re.compile(r'(?:include|include_next|import) *[<"]([^>"]+)[>"]')
 DEFINITION = re.compile(r"define (\w+)(?:\(([^)]*)\))? ?(.*)")
+PACK = re.compile(r"pragma pack *\(([^)]*)\)")
 MARK = re.compile(r"^#.*", re.MULTILINE)  # gcc writes them around a value that a header of the system gives
 ASKED = re.compile(rb'__has_include(?:_next)?\s*\(\s*[<"]([^>"\n]+)[>"]')
 NAMED = re.compile(rb'(?:__has_)?(?:include|include_next|import)\s*\(?\s*[<"]([^>"\n]+)[>"]')
@@ -38,6 +39,21 @@ def words(conv: Convention) -> str:
     first = [*(f"#undef {name}\n" for name in only_here),
              *(conv.syntax["include_if_there"][0].format(name=name) for name in header)]
     return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
+
+
+def packing(said: str, now: int, before: list[tuple[str, int]]) -> int:
+    """What the address of a field is at most a multiple of after `#pragma pack(said)`, or 0 for no limit. `before` has
+    the limits that a later `pop` goes back to, each with the name it was given."""
+    first, *more = said.replace(" ", "").split(",")
+    name, number = next((each for each in more if not each.isdecimal()), ""), [first, *more][-1]
+    if first == "push":
+        before.append((name, now))
+    elif first == "pop":
+        at = max((at for at, each in enumerate(before) if name in ("", each[0])), default=None)
+        if at is not None:
+            now = before[at][1]
+            del before[at:]
+    return int(number) if number.isdecimal() else now if first else 0
 
 
 def rows(path: str) -> list[str]:
@@ -63,15 +79,16 @@ class Source:
     """What the compiler makes of `text`, the start of a C file.
 
     `toks` are its tokens. `marks` say where a header starts ("enter") and ends ("leave"), and `parts` have the first
-    and the last token of each line of `text` that includes one, and its number. `macros` has the parameters
-    and the body of each macro at the end, and the header that defines it by name and by path. `values` has what each
-    macro of `names` stands for there. `folders` are where the compiler looks for a header, each with whether it has
-    frameworks. `included` has each header as the compiler names it, after the one that includes it. `error` is the
-    first one of the compiler.
+    and the last token of each line of `text` that includes one, and its number. `packs` has the limits that
+    `#pragma pack` sets, each after the number of the first token that it is for. `macros` has the parameters and the
+    body of each macro at the end, and the header that defines it by name and by path. `values` has what each macro of
+    `names` stands for there. `folders` are where the compiler looks for a header, each with whether it has frameworks.
+    `included` has each header as the compiler names it, after the one that includes it. `error` is the first one of
+    the compiler.
     """
 
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c", logical: str = ""):
-        self.toks, self.marks, self.parts, self.macros, self.included = [], [], [], {}, []
+        self.toks, self.marks, self.parts, self.macros, self.included, self.packs = [], [], [], {}, [], [(0, 0)]
         ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n#line 1 "{VALUES}"\n{ends}'
         ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
@@ -87,6 +104,7 @@ class Source:
         known = conv.syntax_union("assume_nonnull_begin", "assume_nonnull_end")
         parts, outer, place, name = DIRECTIVE.split(output), [], (logical, None), logical
         counted = level = first = 0
+        before = []
         for code, line in zip(parts[::2], [*parts[1::2], ""]):
             self.toks += C_TOKEN.findall(code)
             if (at := PLACE.match(line)) is not None and at[3] not in ("", " 3", " 3 4"):
@@ -109,6 +127,8 @@ class Source:
                 name = at[1]
             elif (at := DEFINITION.match(line)) is not None:
                 self.macros[at[1]] = None if at[2] is None else at[2].split(","), at[3], *place
+            elif (at := PACK.match(line)) is not None:
+                self.packs.append((len(self.toks), packing(at[1], self.packs[-1][1], before)))
             elif line.startswith("undef "):
                 self.macros.pop(line[6:].strip(), None)
             elif "#" + line.rstrip() in known:

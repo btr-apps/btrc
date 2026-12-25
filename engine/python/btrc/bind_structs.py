@@ -1,9 +1,10 @@
 """C structs as the header has them, for the functions that a binding has.
 
-A struct of numbers, `bool`, arrays of them and such structs is a btrc `struct` with the same fields. Any other struct,
-and every union, is a class that has the C memory, with a property for each field. A struct that C lends, which a
-function gives or a callback gets by its address, has a view instead (bind_views.py). What a header can't say, such as
-which field counts what a pointer goes to, stands in `[native.bindings.fields]` of the manifest."""
+A struct of numbers, `bool`, arrays of them and such structs is a btrc `struct` with the same fields, if C and btrc put
+them at the same places. Any other struct, and every union, is a class that has the C memory, with a property for each
+field. A struct that C lends, which a function gives or a callback gets by its address, has a view instead
+(bind_views.py). What a header can't say, such as which field counts what a pointer goes to, stands in
+`[native.bindings.fields]` of the manifest."""
 
 from __future__ import annotations
 
@@ -21,6 +22,11 @@ from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 # What a manifest may say of a parameter whose struct comes from the header.
 LEFT_TO_C = re.compile(r"(nullable_)?(raw_buffer|buffer:\w+)|nullable|out|")
 STRUCTS = ("aggregate", "union_agg")
+
+
+def elements(dims: tuple[int, ...]) -> int:
+    """How many elements an array with these dimensions has, and 1 for what is no array."""
+    return reduce(lambda a, b: a * b, dims, 1)
 
 
 class Facts:
@@ -78,6 +84,8 @@ class Structs:
     def __init__(self, cls):
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
         self.made: dict[str, dict | None] = {}
+        # the size of each type of a field, and what its address is a multiple of in btrc and in C
+        self.layouts = {name: (size, align, align) for name, (size, align) in cls.layouts.items()}
         self.classes: dict[str, str] = {}
         self.lent: dict[str, bool] = {}  # the structs that C lends, and whether btrc can write into all of them
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
@@ -132,11 +140,27 @@ class Structs:
                 member = self.cls.facts.of("", c_type.rpartition(" ")[2], [each.name for each in kept if each.name])[1]
                 kept = [each for each in kept if each.name == member] or [None]
             fields = [None] if self.said("memory", ref, kept) else [each and self._field(each) for each in kept]
-            if all(fields) and self.name(c_type) not in self.objects:
+            if all(fields) and self.name(c_type) not in self.objects and self.as_in_c(
+                    self.name(c_type), fields, known.pack):
                 del self.made[c_type]  # a struct comes after those that it has as fields
                 self.made[c_type] = {"name": self.name(c_type), "c-type": c_type,
                                      "by-value": True, "whole": True, "fields": fields}
         return self.made.get(c_type)
+
+    def as_in_c(self, name: str, fields: list[dict], pack: int) -> bool:
+        """Whether a struct has the same size in btrc and in C, and each field at the same place. `pack` is the limit
+        that the header has for the alignment of its fields, or 0."""
+        end, most, c_most = 0, 1, 1
+        for each in fields:
+            size, align, c_align = self.layouts[each["type"]]
+            c_align = min(c_align, pack or c_align)
+            start = -(-end // align) * align
+            if start != -(-end // c_align) * c_align:
+                return False
+            end, most, c_most = start + size * elements(each["dims"]), max(most, align), max(c_most, c_align)
+        size = -(-end // most) * most
+        self.layouts[name] = size, most, c_most
+        return size == -(-end // c_most) * c_most
 
     def make(self, ref: RawTypeRef) -> None:
         """Makes a struct for a program, with all that its fields need: a value, or a class."""
@@ -350,7 +374,7 @@ class ClassWriter:
             self.counts[count].append(write("least", type=kept))
         elif inner:
             self.kept.append(write("inner", type=inner))
-            self.made.append(write("make", type=inner, count=reduce(lambda a, b: a * b, ref.dims, 1)))
+            self.made.append(write("make", type=inner, count=elements(ref.dims)))
         elif goes := self.pointer(ref, kind, count):
             self.kept.append(write("kept", type=goes["type"]))
             if goes["given"]:

@@ -80,7 +80,7 @@ class Grammar:
     def __init__(self, conv: Convention):
         role = conv.syntax_set
         self.conv, self.unit, self.toks, self.pos, self.nonnull = conv, RawUnit(), [], 0, False
-        self.header, self.real = "", None
+        self.header, self.real, self.packs = "", None, [(0, 0)]  # the limits of `#pragma pack`
         self.facts, self.dropped = facts(conv), set()  # and the places of the tokens that aren't part of a type
         self.pointers, self.objc_types = {"*"} | role("block_op"), set(conv.syntax_union("objc_id", "objc_sel",
                                                                                       "objc_instancetype"))
@@ -102,6 +102,7 @@ class Grammar:
             **{word: ("mode", "") for word in role("attribute_mode")},
             **{word: ("kind", word) for word in role("attribute_type")},
             **{word: ("first", True) for word in role("transparent_union_attr")},
+            **{word: ("pack", 1) for word in role("packed_attr")},
             **{word: ("never", "") for word in role("never_null")}}
         self.grouped = conv.syntax_union("ignored", "sal_in_reads", "sal_out_writes")
         self.spelled = {tuple(sorted(name.split())): name for name in conv.type_maps if " " in name}
@@ -246,13 +247,23 @@ class Grammar:
         tag = name or f"{ANON_TAG}{self.anonymous}"
         found.words.append(tag)
         if self.toks[self.pos] == "{":
-            made = self.variants(name, under) if is_enum else RawType(
-                name, "union_agg" if is_union else "aggregate", fields=self._fields(), header=self.header, c_tag=name)
+            made = self.variants(name, under) if is_enum else self._struct(name, is_union, inner, said)
             found.made, named = replace(made, name=tag), self.unit.types.get(name)
             self.know(self.unit.tags, tag, found.made, found.tag)
             if under is not None and named is not None and named.target is not None and named.target.c_tag == word:
                 self.know(self.unit.types, name, made)  # `typedef enum E : T E;` came before
         said.update({key: inner[key] for key in ("first",) if key in inner})
+
+    def _struct(self, name: str, is_union: bool, before: dict, said: dict) -> RawType:
+        """The body of a struct or union. What the words after it say of the declaration goes into `said`."""
+        limit, after = next(limit for at, limit in reversed(self.packs) if at <= self.pos), {}
+        fields = self._fields()
+        while self.says(after):
+            pass
+        limit = after.pop("pack", before.get("pack", limit))
+        said.update(after)
+        return RawType(name, "union_agg" if is_union else "aggregate", fields=fields, header=self.header, c_tag=name,
+                       pack=limit)
 
     def _named_enum(self, found: Base) -> None:
         """What Apple's `CF_ENUM(type, name) { ... }` declares: an enum of that type, by that name if it has one."""

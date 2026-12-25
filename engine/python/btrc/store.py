@@ -25,15 +25,18 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from .build import kept, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITERS = 4  # background store writer threads, started on demand as the queue grows
+WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
 
 
 def digest(data: bytes) -> str:
@@ -171,7 +174,8 @@ class Store:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than
         `keep_seconds`, then the blobs nothing points to. `using` is the actions and packages of this build,
         which stay whatever their age. It runs at most once per `keep_seconds` and returns how many entries
-        it deleted. Other packages not built within that time stop protecting theirs."""
+        it deleted. Other packages not built within that time stop protecting theirs. Builds beside it can go on
+        writing: it passes over what they rename or delete, and over their temporary files."""
         now = time.time_ns()
         age = int(keep_seconds * 1e9)
         if now - self.swept < age:
@@ -181,35 +185,25 @@ class Store:
         live = self.used | using
         for path in (self.root / "live").glob("*"):
             entry, _ = kept(path)
-            if entry is None or path.stat().st_mtime_ns < cutoff:
+            if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
             graph, _ = kept(entry["graph"], True)[1] or ({}, [])
             live.update(action for node in graph.values() for action in node[3])
             live.update(node[1] for node in graph if node[0] == "package")
-        deleted, pointed = 0, set()
-        for path in (*(self.root / "packages").glob("*"), *(self.root / "tools").glob("*")):
-            if str(path) not in live and path.stat().st_mtime_ns < cutoff:
-                for each in sorted(path.rglob("*"), reverse=True):  # what is in a folder comes before it
-                    each.rmdir() if each.is_dir(follow_symlinks=False) else each.unlink()
-                path.rmdir()
-                deleted += 1
-        for path in (self.root / "actions").glob("*/*"):
-            if path.name not in live and path.stat().st_mtime_ns < cutoff:
-                path.unlink()
-                deleted += 1
-            else:
-                with open(path, "rb") as file:
-                    entry = file.read(65)
-                if entry[:1] == b"@":
-                    pointed.add(entry[1:].decode("ascii", "replace"))
-        for path in (self.root / "blobs").glob("*/*"):
-            if path.name not in pointed and path.stat().st_mtime_ns < cutoff:
-                path.unlink()
-                deleted += 1
-        for path in (*(self.root / "lang").glob("*"), *(self.root / "compilers").glob("*")):
-            if not path.name.startswith(".") and path.stat().st_mtime_ns < cutoff:
-                path.unlink()
-                deleted += 1
+        deleted = 0
+        for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*")
+                     for path in self.root.glob(kind)):
+            with suppress(OSError):  # another build has just renamed or deleted it
+                limit = cutoff - WRITING if path.name.startswith(".") else cutoff
+                if live.isdisjoint((path.name, str(path))) and path.stat().st_mtime_ns < limit:
+                    # A folder loses its name first, so that no build finds a part of it.
+                    shutil.rmtree(path.rename(path.with_name(f".{path.name}"))) if path.is_dir() else path.unlink()
+                    deleted += 1
+                elif path.parts[-3] == "actions":
+                    with open(path, "rb") as file:
+                        entry = file.read(65)
+                    if entry[:1] == b"@":
+                        live.add(entry[1:].decode("ascii", "replace"))  # its blob, and blobs come after actions
         self.save()
         return deleted
 
@@ -217,8 +211,9 @@ class Store:
         """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
         already be another build's when this returns."""
         path = os.fspath(path)
-        if not replace and os.path.exists(path):
-            return
+        if not replace:
+            with suppress(OSError):
+                return os.utime(path)  # it's there already, and now a sweep beside this build doesn't delete it
         directory, name = os.path.split(path)
         with self.dir_lock:
             known = directory in self.directories
