@@ -22,7 +22,7 @@ import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 import Library.GPU.ReadbackRing;
 import Library.GPU.SoftwareBackend;
-import Library.GPU.Swapchain;
+import Library.GPU.PipelineDesc;
 import Library.GPU.Tile;
 import Library.GPU.TilePyramid;
 import Library.GPU.TileStore;
