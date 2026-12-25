@@ -45,7 +45,7 @@ struct Question {
 			case QuestionKind.Completion:
 				return "completions";
 			case QuestionKind.Format:
-				return "format";
+				return "syntax";
 		}
 	} }
 }
