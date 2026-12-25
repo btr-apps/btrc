@@ -463,15 +463,19 @@ public void checkProcesses(Checks check, string own, string top) {
 		}
 		check.that(isGone, "what the child started has ended");
 		checkWindowsRuns(check, own, inner);
-		string deep = Path.join(Path.join(top, "a long name ".repeat(12).trim()), "another long name ".repeat(9).trim());
-		Directory.createAll(deep);
-		File.copy(own, Path.join(deep, "far.exe"));
-		try {
-			check.that(Process.run(Path.join(deep, "far"), ["code", "9"]).exitCode == 9, "a program with a long path");
-		} catch (PlatformError e) {
-			check.that(false, f"a program with a long path: {e.message()}");
-		}
 	}
+
+	string deep = Path.join(top, "deep");
+	for (i32 i = 0; i < 4; i += 1) {
+		deep = Path.join(deep, "a long name ".repeat(12).trim());
+	}
+	Directory.createAll(deep);
+	string far = Path.join(deep, f"far{windows ? ".exe" : ""}");
+	File.copy(own, far);
+	check.works("a program with a long path", () => {
+		string said = Process.run(Path.join(deep, "far"), ["own"]).stdout.trim();
+		check.that(said == far || said == File.realPath(far), f"what a program with a long path says of it: {said}");
+	});
 
 	checkBytesAndKinds(check, own, inner);
 	checkLeftBehind(check, own, inner);

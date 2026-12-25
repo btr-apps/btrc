@@ -112,6 +112,8 @@ public i32 child(string mode, Vector<string> args, string own) {
 		} catch (PlatformError e) {
 			Console.print(e.kind == ErrorKind.NotFound ? "NotFound" : e.message());
 		}
+	} else if (mode == "own") {
+		Console.print(own);
 	} else if (mode == "place") {
 		string folder = Path.parent(Path.normalize(Process.executablePath()));
 		Console.print(f"{Path.fileName(folder)} in {Path.fileName(Directory.current())}");
