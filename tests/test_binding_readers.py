@@ -1,5 +1,6 @@
 """Tests for Step 14 declaration readers: C, Objective-C, Windows SAL, JVM .class/.jar, Web IDL."""
 
+import io
 import sys
 import tempfile
 import unittest
@@ -9,14 +10,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, bind_eval, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
+from btrc import bind_classify, bind_emit, bind_eval, bind_scan, conventions, jobs  # noqa: E402
+from foreign_files import found  # noqa: E402
 from header_text import HeaderReader, compiles  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
 
-def build_synthetic_classfile() -> bytes:
-    """Synthesizes a valid JVMS §4 `.class` binary for `android/os/PowerManager` with annotations."""
+def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str = "PARTIAL_WAKE_LOCK",
+                              descriptor: str = "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
+                              text: str = 'hi\n"ok" café') -> bytes:
+    """Synthesizes a JVMS §4 `.class` binary with annotations. As it stands it's a valid one, and a test can give it
+    a name, a descriptor or a text that isn't."""
     pool: list[bytes] = []
 
     def add(entry: bytes) -> int:
@@ -36,10 +41,10 @@ def build_synthetic_classfile() -> bytes:
     def cstr(s: str) -> int:
         return add(b"\x08" + utf8(s).to_bytes(2, "big"))
 
-    this_c = cls("android/os/PowerManager")
+    this_c = cls(owner)
     super_c = cls("java/lang/Object")
     closeable_c = cls("java/lang/AutoCloseable")
-    f_name = utf8("PARTIAL_WAKE_LOCK")
+    f_name = utf8(field)
     f_desc = utf8("I")
     cv_attr = utf8("ConstantValue")
     f_val = cint(1)
@@ -47,9 +52,9 @@ def build_synthetic_classfile() -> bytes:
     bf_desc = utf8("Z")
     sf_name = utf8("GREET")
     sf_desc = utf8("Ljava/lang/String;")
-    sf_val = cstr('hi\n"ok" café')
+    sf_val = cstr(text)
     m_name = utf8("newWakeLock")
-    m_desc = utf8("(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;")
+    m_desc = utf8(descriptor)
     mp_attr = utf8("MethodParameters")
     p0_name = utf8("levelAndFlags")
     p1_name = utf8("tag")
@@ -337,8 +342,8 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.P2D", self.convs["posix"], surf, rp_2d.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("p.h", False)])
-        u_oct = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
-            "interface Oct { const unsigned long OK = 010; const unsigned long BAD = 08; };", "oct.idl")
+        u_oct = found(self.convs["web"], {"oct.idl": (
+            "interface Oct { const unsigned long OK = 010; const unsigned long BAD = 08; };")})
         m_oct = bind_classify.Classifier("Mod.Oct", self.convs["web"], surf, u_oct, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all(["Oct.OK"], [("oct.idl", False)])
         self.assertIn("return 8;", bind_emit.emit_module(surf, self.convs["web"], m_oct, u_oct))
@@ -542,10 +547,11 @@ class BindingReaderTests(unittest.TestCase):
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r18p.h", False)])
         # JVM descriptor & class-name injection rejection (no @extern breakout!).
         for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V", "(Lcom/example/Foo\n;)V"):
-            with self.assertRaises(ValueError, msg=bad_desc):
-                bind_foreign.parse_jvm_descriptor(bad_desc)
-        self.assertIsNone(bind_foreign.JVM_CLS_RE.match("com/example/Foo\n"))
-        self.assertIsNone(bind_foreign.JVM_ID_RE.match("FOO\n"))
+            with self.assertRaisesRegex(conventions.BindingError, "describes no method|is no type", msg=bad_desc):
+                self.power_manager(build_synthetic_classfile(descriptor=bad_desc))
+        for bad_class in ({"owner": "com/example/Foo\n"}, {"field": "FOO\n"}):
+            with self.assertRaisesRegex(conventions.BindingError, "can't be the name of a", msg=bad_class):
+                self.power_manager(build_synthetic_classfile(**bad_class))
         with self.assertRaises(conventions.BindingError):
             bind_emit._check_lit('a", "b") @externFn("x","y")', "owner")
         # 12. Round-19: <cstr>/<int_lit> sentinels, _has_bad_alias non-scalars, failed_decl_name, union/struct tag spoofing, pascal_handle.
@@ -554,8 +560,8 @@ class BindingReaderTests(unittest.TestCase):
         m9c = bind_classify.Classifier("Mod.R9C", self.convs["c"], surf, mr9c.unit, reserved, {},
                                        byt_ts, int_ts, sig_ts, tr_full).classify_all(["MY_NUM", "N"], [("r19.h", False)])
         self.assertEqual([c.btrc_type for c in m9c.consts], ["i32", "i32"])
-        u_ev = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
-            'interface Evil { const cstr PWN = true ? "x" : "y"; const cstr NL = "a\nb"; };', "ev.idl")
+        u_ev = found(self.convs["web"], {"ev.idl": (
+            'interface Evil { const cstr PWN = true ? "x" : "y"; const cstr NL = "a\nb"; };')})
         for sym in ("Evil.PWN", "Evil.NL"):
             with self.assertRaises(bind_classify.BindingError, msg=sym):
                 bind_classify.Classifier("Mod.Ev", self.convs["web"], surf, u_ev, reserved, {},
@@ -664,9 +670,9 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr0e.unit.consts["EW_X"].value, "65536")
         self.assertTrue(mr0e.unit.tags["E_Ptr"].eval_failed)
         self.assertTrue(mr0e.unit.tags["E_BadU"].eval_failed)
-        u_w20 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+        u_w20 = found(self.convs["web"], {"w20.idl": (
             'interface ArrayBuffer { readonly attribute unsigned long byteLength; };\n'
-            'interface Api { const DOMString K = "hi"; };', "w20.idl")
+            'interface Api { const DOMString K = "hi"; };')})
         for sym in ("ArrayBuffer.byteLength", "Api.K"):
             with self.assertRaises(bind_classify.BindingError, msg=sym):
                 bind_classify.Classifier("Mod.W20", self.convs["web"], surf, u_w20, reserved, {},
@@ -726,8 +732,8 @@ class BindingReaderTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             bind_classify.Classifier("Mod.R21WB", self.convs["windows"], surf, mr1w.unit, reserved, {},
                                      byt_ts, int_ts, sig_ts, tr_full).classify_all(["bad_w"], [("w21.h", False)])
-        u_w21 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
-            "typedef ArrayBuffer MyBuf;\ninterface MyBuf { readonly attribute unsigned long byteLength; };", "w21.idl")
+        u_w21 = found(self.convs["web"], {"w21.idl": (
+            "typedef ArrayBuffer MyBuf;\ninterface MyBuf { readonly attribute unsigned long byteLength; };")})
         with self.assertRaises(bind_classify.BindingError):
             bind_classify.Classifier("Mod.W21", self.convs["web"], surf, u_w21, reserved, {},
                                      byt_ts, int_ts, sig_ts, tr_full).classify_all(["MyBuf.byteLength"], [("w21.idl", False)])
@@ -811,11 +817,11 @@ class BindingReaderTests(unittest.TestCase):
             mr_if = HeaderReader(self.mac)
             mr_if.read_text(f"#if {expr}\nint yes(void);\n#endif\n")
             self.assertEqual("yes" in mr_if.unit.functions, exp, expr)
-        u_w22 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+        u_w22 = found(self.convs["web"], {"w22.idl": (
             "typedef sequence<unsigned long> MySeq;\ninterface MySeq { void f(); };\n"
             "typedef Promise<HTMLElement> MyProm;\ntypedef (DOMString or long) MyUnion;\n"
             "typedef HTMLElement? MyOpt;\ninterface MyOpt { void f(); };\n"
-            "interface Api22 { void use_p(MyProm p); void use_u(MyUnion u); MyOpt get(); };\n", "w22.idl")
+            "interface Api22 { void use_p(MyProm p); void use_u(MyUnion u); MyOpt get(); };\n")})
         for sym in ("MySeq.f", "MyOpt.f", "Api22.use_p", "Api22.use_u"):
             with self.assertRaises(bind_classify.BindingError, msg=sym):
                 bind_classify.Classifier("Mod.W22", self.convs["web"], surf, u_w22, reserved, {},
@@ -853,13 +859,17 @@ class BindingReaderTests(unittest.TestCase):
                                              byt_ts, int_ts, sig_ts, tr_full).classify_all(["dispatch_resume"], [("u22.h", False)])
             self.assertEqual(m_uok.functions[0].params[0].c_type, "void *")
 
+    def power_manager(self, data: bytes, file: str = "PowerManager.class"):
+        """What the binder gets of the class PowerManager in a file."""
+        return found(self.convs["android"], {file: data}, tuple(f"PowerManager.{name}" for name in (
+            "PARTIAL_WAKE_LOCK", "FLAG_ON", "GREET", "newWakeLock")))
+
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()
-        with tempfile.TemporaryDirectory(prefix="btrc-jvm-") as tmp:
-            jar = Path(tmp) / "android.jar"
-            with zipfile.ZipFile(jar, "w") as zf:
-                zf.writestr("android/os/PowerManager.class", class_bytes)
-            u = bind_foreign.read_java_files(self.convs["android"], [jar])
+        jar = io.BytesIO()
+        with zipfile.ZipFile(jar, "w") as zf:
+            zf.writestr("android/os/PowerManager.class", class_bytes)
+        u = self.power_manager(jar.getvalue(), "android.jar")
         self.assertTrue(u.types["PowerManager"].closeable)
         self.assertEqual(u.consts["PowerManager.PARTIAL_WAKE_LOCK"].value, "1")
         self.assertEqual(u.consts["PowerManager.FLAG_ON"].type_hint, "Z")
@@ -870,34 +880,32 @@ class BindingReaderTests(unittest.TestCase):
         self.assertFalse(fn.params[1].type.nullable)
         self.assertEqual(fn.thread, "ui")
         self.assertEqual(fn.availability, "api 29")
-        # 1. Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) MUST raise ValueError.
+        # 1. Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) is an error.
         corrupt = bytearray(class_bytes)
         mp_sig = bytes([2]) + (20).to_bytes(2, "big") + b"\x00\x00"
         idx = corrupt.find(mp_sig)
         self.assertGreater(idx, 0)
         corrupt[idx + 1:idx + 3] = (10).to_bytes(2, "big")
-        with self.assertRaises(ValueError):
-            bind_foreign.parse_class_bytes(bytes(corrupt), self.convs["android"], conventions.RawUnit(), "corrupt.class")
-        # 2. Corrupt ConstantValue pointing at CONSTANT_Class (slot 2 = this_c) MUST raise ValueError (not bogus int!).
+        with self.assertRaisesRegex(conventions.BindingError, "is no text"):
+            self.power_manager(bytes(corrupt), "corrupt.class")
+        # 2. Corrupt ConstantValue pointing at CONSTANT_Class (slot 2 = this_c) is an error (not bogus int!).
         corrupt_cv = bytearray(class_bytes)
         cv_sig = (9).to_bytes(2, "big") + (2).to_bytes(4, "big") + (10).to_bytes(2, "big")
         cv_idx = corrupt_cv.find(cv_sig)
         self.assertGreater(cv_idx, 0)
         corrupt_cv[cv_idx + 6:cv_idx + 8] = (2).to_bytes(2, "big")
-        with self.assertRaises(ValueError):
-            bind_foreign.parse_class_bytes(bytes(corrupt_cv), self.convs["android"], conventions.RawUnit(), "cv.class")
-        # 3. Unsupported control byte (< 0x20, e.g. \x07) in JVM string constant MUST raise ValueError.
-        with self.assertRaises(ValueError):
-            bind_foreign._btrc_str_lit("bad\x07bell", "ctrl.class")
-        # 4. Truncated 8-byte JVM binary MUST raise ValueError (never silently register empty type!).
-        with self.assertRaises(ValueError):
-            bind_foreign.parse_class_bytes(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37",
-                                           self.convs["android"], conventions.RawUnit(), "trunc8.class")
-        # 5. Mismatched ConstantValue (int field `I` pointing at CONSTANT_String) MUST raise ValueError.
+        with self.assertRaisesRegex(conventions.BindingError, "a value that is no constant"):
+            self.power_manager(bytes(corrupt_cv), "cv.class")
+        # 3. A string constant with a control byte that no literal can have (< 0x20, e.g. \x07) isn't there to bind.
+        self.assertNotIn("PowerManager.GREET", self.power_manager(build_synthetic_classfile(text="bad\x07bell")).consts)
+        # 4. Truncated 8-byte JVM binary is an error (never silently register empty type!).
+        with self.assertRaisesRegex(conventions.BindingError, "ends too early"):
+            self.power_manager(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37", "trunc8.class")
+        # 5. Mismatched ConstantValue (int field `I` pointing at CONSTANT_String) is an error.
         bad_str_cv = bytearray(class_bytes)
         bad_str_cv[cv_idx + 6:cv_idx + 8] = (16).to_bytes(2, "big")  # slot 16 = sf_val (CONSTANT_String)
-        with self.assertRaises(ValueError):
-            bind_foreign.parse_class_bytes(bytes(bad_str_cv), self.convs["android"], conventions.RawUnit(), "badcv.class")
+        with self.assertRaisesRegex(conventions.BindingError, "its value is a text"):
+            self.power_manager(bytes(bad_str_cv), "badcv.class")
 
     def test_webidl_reader(self):
         idl = (
@@ -909,7 +917,7 @@ class BindingReaderTests(unittest.TestCase):
             "};\n"
             'enum WakeLockType { "screen", "system" };\n'
         )
-        u = bind_foreign.WebIdlReader(self.convs["web"]).read_text(idl, "battery.idl")
+        u = found(self.convs["web"], {"battery.idl": idl})
         self.assertIn("BatteryManager.charging", u.functions)
         self.assertEqual(u.functions["BatteryManager.charging"].thread, "ui")
         disc = u.functions["BatteryManager.disconnect"]

@@ -6,11 +6,12 @@ from . import bind_load, bind_memory as bmem, bind_report as brep
 from .bind_const import check_c_sym, emit_const
 from .bind_report import check_lit as _check_lit
 from .bind_rec import valid_fnptr
-from .bind_rules import format_c_abi
+from .bind_rules import OUT_ROLES, format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
+SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valrec": "abiOutStructParam",
               "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
 
@@ -102,101 +103,46 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
                  and handles[p.handle].closes and handles[p.handle].ownership == "unique"]
     has_c = bool(closes_ps)
-    safe_params, decls, preps, commits, outs, arg_by_idx = [], [], [], [], [], {}
-    str_arrs, jni_refs, rt_guards, objc_recv = [], [], [], ""
+    outs = [p for p in fn.params if p.role in OUT_ROLES]
+    safe_params, decls, preps, commits, arg_by_idx, frees, rt_guards, objc_recv = [], [], [], [], {}, [], [], ""
     for p in fn.params:
-        if p.role == "left_out":
-            arg_by_idx[p.orig_idx] = wp("zeroPtr")
-            continue
-        if p.role in ("out_scalar", "out_handle", "out_view"):
-            zero = (surf.part("cb", "valRecZeroStruct").format(type=p.elem_type) if p.check == "out_valrec"
-                    else brep.zero_literal(surf, p.elem_type, float_types))
-            decls.append(wp("outInit").format(raw_type=p.elem_type, name=p.name, zero=zero))
-            arg_by_idx[p.orig_idx] = wp("outArg").format(name=p.name)
-            outs.append(p)
-            continue
-        if p.role == "out_array":
-            if has_c:
-                decls.append(wp("outArrDecl").format(elem=p.elem_type, name=p.name))
-                preps.append(wp("outArrFill").format(elem=p.elem_type, name=p.name, count=p.count))
-                arg_by_idx[p.orig_idx] = wp("outArrRawArg").format(name=p.name)
-            else:
-                preps.append(wp("outArrInit").format(elem=p.elem_type, name=p.name, count=p.count))
-                arg_by_idx[p.orig_idx] = wp("outArrArg").format(name=p.name)
-            outs.append(p)
-            continue
-        if p.role != "callback_fn" or not p.elem_type:  # else its context is the parameter that takes it
+        shape = SHAPES.get(p.role, p.role)
+        if not (shape in ("left_out", "out", "out_array") or p.role == "callback_fn" and p.elem_type):
             safe_params.append(wp("paramCloses" if p in closes_ps else "param").format(type=p.btrc_type, name=p.name))
-        if p.check == "nonNegative":
-            preps.append(wp("nonNegCheck").format(name=p.name, op=fn.name))
-        elif p.check.startswith("choice_elem:"):
-            preps.append(wp("choiceElemCheck").format(c_elem=_check_c_abi(p.check[12:]), elem=p.elem_type))
-        if p.role == "text":
-            if fn.kind == "jvm_fn":
-                decls.append(wp("jniRefDecl").format(name=p.name))
-                preps.append(wp("jniOptStrFill" if p.nullable else "jniStrFill").format(name=p.name, op=fn.name))
-                arg_by_idx[p.orig_idx] = wp("jniRefArg").format(name=p.name)
-                jni_refs.append(p.name)
-            elif has_c or p.nullable:
-                decls.append(wp("strDecl").format(name=p.name))
-                preps.append(wp("optStrFill" if p.nullable else "strFill").format(name=p.name))
-                arg_by_idx[p.orig_idx] = wp("optStrArg").format(name=p.name)
-            else:
-                preps.append(wp("strPrep").format(name=p.name))
-                arg_by_idx[p.orig_idx] = wp("strArg").format(name=p.name)
-        elif p.role == "jni_bytes":
-            decls.append(wp("jniRefDecl").format(name=p.name))
-            preps.append(wp("jniOptBytesFill" if p.nullable else "jniBytesFill").format(name=p.name, op=fn.name))
-            arg_by_idx[p.orig_idx] = wp("jniRefArg").format(name=p.name)
-            jni_refs.append(p.name)
-        elif p.role == "wide_text":
-            if p.nullable:
-                decls.append(wp("optWideDecl").format(name=p.name))
-                preps.append(wp("optWideFill").format(name=p.name, op=fn.name))
-                arg_by_idx[p.orig_idx] = wp("optWideArg").format(name=p.name)
-            else:
-                preps.append(wp("wideCheck").format(name=p.name, op=fn.name))
-                arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
-        elif p.role == "str_array":
-            decls.append(wp("strArrDecl").format(name=p.name))
-            preps.append(wp("optStrArrFill" if p.nullable else "strArrFill").format(name=p.name))
-            arg_by_idx[p.orig_idx] = wp("strArrArg").format(name=p.name)
-            str_arrs.append(p.name)
-        elif brep.emit_xplat_param(surf, fn, p, decls, preps, outs, arg_by_idx, type_ranges, rt_guards):
-            pass
-        elif p.role == "buffer":
-            arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
-            if p.paired_idx >= 0:
-                if type_ranges and p.len_type:
-                    lr = type_ranges.get(p.len_type)
-                    if lr is not None and lr[1] < (1 << 63) - 1:
-                        preps.append(wp("lenMaxCheck").format(name=p.name, max_val=lr[1], op=fn.name))
-                len_t = (p.len_type or raw_i64) if fn.kind == "objc_msg" else raw_i64
-                arg_by_idx[p.paired_idx] = (wp("rangeLenCast").format(len_type=len_t, name=p.name)
-                                            if len_t != raw_i64 else wp("rangeLen").format(name=p.name))
-        elif p.role in ("handle", "objc_self"):
-            h = handles[p.handle]
-            decls.append(wp("handleDecl").format(raw_type=h.raw_type, name=p.name,
-                                                 zero=brep.zero_literal(surf, h.raw_type, float_types)))
-            hk = ("optHandleValRt" if p.nullable else "handleValRt") if fn.realtime else (
-                "optHandleVal" if p.nullable else "handleVal")
-            preps.append(wp(hk).format(name=p.name))
-            if fn.realtime and not p.nullable and h.raw_type == raw_ptr:
-                rt_guards.append(wp("nullArg").format(name=p.name))
-            if p.role == "objc_self":
-                if p.ownership == "consumed" and h.ownership == "rc" and h.retain:
-                    commits.append(wp("handleRetain").format(name=p.name, retain_fn=brep.hlp_name(h.retain)))
-                objc_recv = wp("handleArg").format(name=p.name)
-            else:
-                if p.ownership == "consumed":
-                    if h.ownership == "rc" and h.retain:
-                        tpl = "optHandleRetain" if p.nullable else "handleRetain"
-                        commits.append(wp(tpl).format(name=p.name, retain_fn=brep.hlp_name(h.retain)))
-                    else:
-                        commits.append(wp("optHandleTake" if p.nullable else "handleTake").format(name=p.name))
-                arg_by_idx[p.orig_idx] = wp("handleArg").format(name=p.name)
+            if p.check == "nonNegative":
+                preps.append(wp("nonNegCheck").format(name=p.name, op=fn.name))
+            elif p.check.startswith("choice_elem:"):
+                preps.append(wp("choiceElemCheck").format(c_elem=_check_c_abi(p.check[12:]), elem=p.elem_type))
+        most = (type_ranges or {}).get(p.len_type, (0, 1 << 63))[1]
+        cast = p.len_type != raw_i64 and (p.role == "inout_buffer" or bool(p.len_type) and fn.kind == "objc_msg")
+        given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
+                 "max_val": most, "len_type": p.len_type,
+                 "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
+                 "zero": surf.part("cb", "valRecZeroStruct").format(type=p.elem_type) if p.check == "out_valrec"
+                 else brep.zero_literal(surf, p.elem_type or p.raw_type, float_types)}
+        flags = [flag for flag, on in (("Kept", has_c or p.nullable), ("Most", most < (1 << 63) - 1),
+                                       ("Opt", p.nullable), ("Rt", fn.realtime), ("Jvm", fn.kind == "jvm_fn")) if on]
+        decl, prep, arg, paired, free = (brep.piece(surf, shape, flags, each).format(**given)
+                                         for each in ("Decl", "Prep", "Arg", "Paired", "Free"))
+        for lines, line in ((decls, decl), (preps, prep), (frees, free)):
+            lines.extend([line] * bool(line))
+        if paired and p.paired_idx >= 0:
+            arg_by_idx[p.paired_idx] = paired
+        if p.role == "callback_fn":
+            k = "tokRawArg" if p.raw_type == raw_ptr else "tokFnArg"
+            arg = p.check or surf.part("cb", k).format(name=p.elem_type or p.name)
+        if p.role == "objc_self":
+            objc_recv = arg
         else:
-            arg_by_idx[p.orig_idx] = p.name
+            arg_by_idx[p.orig_idx] = arg or p.name
+        if fn.realtime and not p.nullable and p.raw_type == raw_ptr and shape in ("handle", "callback_ctx"):
+            rt_guards.append(wp("nullArg").format(name=p.name))
+        if p.ownership == "consumed":
+            h, opt = handles[p.handle], "optHandle" if p.nullable else "handle"
+            if h.ownership == "rc" and h.retain:
+                commits.append(wp(f"{opt}Retain").format(name=p.name, retain_fn=brep.hlp_name(h.retain)))
+            elif p.role != "objc_self":
+                commits.append(wp(f"{opt}Take").format(name=p.name))
     if fn.table or loaded is not None and fn.kind == "c_fn" and not fn.method:
         preps.insert(0, bind_load.check(surf, loaded, fn, outs, float_types, valrec_types))
     u_handles = [p for p in fn.params if p.role == "handle" and handles[p.handle].ownership == "unique"]
@@ -261,11 +207,9 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
         body_lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
     ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
     body_lines.extend(ret_lines)
-    if str_arrs or jni_refs:
+    if frees:
         ind = "\n".join("\t" + ln for blk in body_lines for ln in blk.splitlines())
-        frees = "\n".join([*(wp("strArrFree").format(name=nm) for nm in str_arrs),
-                           *(wp("jniRefFree").format(name=nm) for nm in jni_refs)])
-        lines.append(wp("finallyBlock").format(body=ind, cleanups=frees))
+        lines.append(wp("finallyBlock").format(body=ind, cleanups="\n".join(frees)))
     else:
         lines.extend(body_lines)
     attrs = ((wp("attrRealtime") if fn.realtime else "")
@@ -289,7 +233,7 @@ def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bo
 
 
 def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
-                  force_local: bool = False) -> tuple[str, list[str], str]:
+                  force_local: bool = False) -> tuple[list[str], str]:
     wp = lambda k: surf.part("wrapper", k)
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
@@ -298,44 +242,32 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
                 and (fn.kind == "jvm_fn" or (fn.ret_tier == "manifest" and not fn.status))):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
-        return fn.ret_type, pl, pe
-    if fn.ret_role == "view":
-        return fn.ret_type, [], wp("wrapHandle").format(type=fn.ret_handle, expr="raw_res" + fn.length)
-    if fn.ret_role == "copy":
-        return fn.ret_type, [wp("wrapCopy").format(length=fn.length, op=fn.name)], "res_out"
-    if fn.ret_role == "str_array":
-        listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
-        return fn.ret_type, [wp("wrapStrArray").format(list=listed)], "res_out"
-    if fn.ret_role == "text":
-        k = (("wrapOptJniText" if fn.ret_nullable else "wrapJniText") if fn.kind == "jvm_fn"
-             else ("wrapOptText" if fn.ret_nullable else "wrapText"))
-        return fn.ret_type, [wp(k).format(out="str_out", expr="raw_res", op=fn.name)], "str_out"
-    if fn.ret_role == "jni_bytes":
-        k = "wrapOptJniBytes" if fn.ret_nullable else "wrapJniBytes"
-        return fn.ret_type, [wp(k).format(out="str_out", expr="raw_res", op=fn.name)], "str_out"
-    return fn.ret_type, [], "raw_res"
+        return pl, pe
+    listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
+    given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
+             "out": "str_out", "expr": "raw_res"}
+    flags = [flag for flag, on in (("Opt", fn.ret_nullable), ("Jvm", fn.kind == "jvm_fn")) if on]
+    pre, expr = (brep.piece(surf, f"{fn.ret_role}Result", flags, each).format(**given) for each in ("Pre", "Expr"))
+    return [pre] * bool(pre), expr or "raw_res"
 
 
 def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                  handles: dict[str, HandleSpec], pre_wrapped: set[str] = frozenset()) -> tuple[str, list[str]]:
     wp, raw_ptr = lambda k: surf.part("wrapper", k), surf.part("module", "rawPtr")
-    status_consumes = brep.consumes_result(fn.status, bool(outs))
+    ret_type, status_consumes = fn.emitted_result, brep.consumes_result(fn.status, bool(outs))
     if outs:
-        r_types, r_exprs, handle_pre, guard_pre, text_pre = [], [], [], [], []
+        r_exprs, handle_pre, guard_pre, text_pre = [], [], [], []
         has_throw_after = any(o.role == "out_handle" and not o.nullable
                               and (o.name in pre_wrapped or handles[o.handle].raw_type == raw_ptr) for o in outs)
         if fn.ret_role != "unit" and not status_consumes:
             has_throw_after = has_throw_after or fn.ret_role in COPIES
-            pt, pl, pe = _wrap_primary(surf, fn, handles, force_local=has_throw_after)
-            r_types.append(pt)
+            pl, pe = _wrap_primary(surf, fn, handles, force_local=has_throw_after)
             (text_pre if fn.ret_role in COPIES else handle_pre).extend(pl)
             r_exprs.append(pe)
         for o in outs:
             if o.role == "out_array":
-                r_types.extend([o.elem_type] * o.count)
                 r_exprs.extend(wp("outArrElem").format(name=o.name, idx=k) for k in range(o.count))
             elif o.role == "out_handle":
-                r_types.append(o.btrc_type)
                 oh, out_v = handles[o.handle], f"{o.name}_wrap"
                 is_opt = o.nullable or oh.raw_type == raw_ptr
                 if o.name not in pre_wrapped:
@@ -346,24 +278,16 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                     guard_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
                 r_exprs.append(out_v)
             elif o.role == "out_view":
-                r_types.append(o.handle)
                 r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out{fn.length}"))
-            elif o.role == "inout_buffer":
-                r_types.append(o.len_type)
-                r_exprs.append(f"{o.name}_out")
             else:
-                r_types.append(o.btrc_type)
                 r_exprs.append(f"{o.name}_out")
         pre_lines = [*handle_pre, *guard_pre, *text_pre]
-        if len(r_types) == 1:
-            return r_types[0], [*pre_lines, wp("retStmt").format(expr=r_exprs[0])]
-        pt = surf.part("module", "pairType")
-        return pt.format(elems=", ".join(r_types)), [*pre_lines, wp("retStmt").format(
-            expr=pt.format(elems=", ".join(r_exprs)))]
+        expr = r_exprs[0] if len(r_exprs) == 1 else surf.part("module", "pairType").format(elems=", ".join(r_exprs))
+        return ret_type, [*pre_lines, wp("retStmt").format(expr=expr)]
     if fn.ret_role == "unit" or status_consumes:
-        return surf.part("module", "rawVoid"), []
-    pt, pl, pe = _wrap_primary(surf, fn, handles)
-    return pt, [*pl, wp("retStmt").format(expr=pe)]
+        return ret_type, []
+    pl, pe = _wrap_primary(surf, fn, handles)
+    return ret_type, [*pl, wp("retStmt").format(expr=pe)]
 
 
 def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,

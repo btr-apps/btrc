@@ -10,8 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import bind_classify, conventions, jobs as bjobs
+from foreign_files import found
 from header_text import HeaderReader, compiles
-from btrc import bind_classify, bind_webidl, conventions, jobs as bjobs
 from test_preprocessor import read_c_headers
 
 
@@ -414,7 +415,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         for idl in ('enum Bad { "a\\"\n, "ok" };\n', 'enum Bad { "ok", "a\\"\n };\n', 'enum Bad { "a\\"\n "ok" };\n',
                     'enum Bad { "ok", "a\\" };\n', 'enum Bad { "a\\" };\n', 'enum Bad { "ok", "bad"\n',
                     'enum Bad { "ok" "bad" };\n', 'enum Bad { , "ok" };\n', 'enum Bad { "ok", , "bad" };\n'):
-            u_idl = bind_webidl.WebIdlReader(self.convs["web"]).read_text(idl)
+            u_idl = found(self.convs["web"], {"bad.idl": idl})
             self.assertTrue(u_idl.types["Bad"].eval_failed, idl)
         # Unclosed CFSTR / C enum / CF_ENUM / transparent union / standalone tag theft must all fail closed.
         r_uc = HeaderReader(self.convs["apple"], type_ranges=self.tr)

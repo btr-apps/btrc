@@ -10,22 +10,22 @@ import json
 import os
 import re
 import sys
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_foreign, bind_load, bind_pp, bind_scan, conventions,
-               jobs, reader, templates)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, conventions, jobs, reader,
+               templates, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name, type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import dedup_link_flags, finalize_report
-from .conventions import BindingError
+from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "tables")
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
+          "tables")
+FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 
 def bind_dir(run, root: str) -> str:
@@ -216,6 +216,27 @@ def _int_ranges(loaded) -> dict[str, tuple[int, int]]:
             if t.lowest is not None and t.highest is not None and t.mantissa is None}
 
 
+def declared(each: dict):
+    """One object of a tool's answer, which says of which kind it is."""
+    kind = FOUND.get(each.pop("is", ""), dict)
+    if kind is RawType and "variants" in each:
+        each["variants"] = [(name, value) for value, name in enumerate(each["variants"])]
+    return kind(**each)
+
+
+def read_foreign(conv: conventions.Convention, store: str, names: list[str], paths: list[str]) -> RawUnit:
+    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
+    names, and the types that they need. No package that a tool is built from has a binding of such a file."""
+    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+              "threads": conv.rules_of("thread")}
+    try:
+        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *map(os.fsencode, paths))
+    except tools.Refused as error:
+        raise BindingError("E0144", ": ".join(error.args)) from None
+    found = json.loads(said, object_hook=declared)
+    return RawUnit(**{kind: dict(rows) for kind, rows in found.items()})
+
+
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
               statements: dict | None = None) -> tuple[conventions.Convention, conventions.RawUnit]:
     """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
@@ -224,8 +245,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     if (conv := all_convs.get(job["conventions"])) is None:
         raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
     if conv.reader != "c":
-        reads = bind_foreign.read_java_files if conv.reader == "java" else bind_foreign.read_webidl_files
-        return conv, reads(conv, [Path(real) for _, _, real in job["files"]])
+        paths = [real for _, _, real in job["files"]]
+        return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
     c_reader = read_c(job, conv, _int_ranges(loaded), surf.part("module", "rawBool"), seen, statements)
     c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
     return c_reader.conv, c_reader.unit
@@ -273,7 +294,7 @@ def run_bind_job(job: dict) -> bytes:
                             for h in classified.handles.values()},
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
-    except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
+    except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
         made = {"diagnostics": [["btrc.toml", 0, 0, code, str(err) + note]]}
@@ -324,13 +345,14 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target.name
     files, convs, absent, wrong, other = resolve_inputs(root, entry, run.language, target)
-    paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files])
+    asks = any(entry.get(each) for each in ("idl", "jar", "sdk-jar"))  # a tool, which is one of the inputs then
+    paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files]) + asks * tools.tool_files()
     run.stamp(paths)
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
         return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
-    [tools] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
-    native = tools.get("ok", not run.foreign)
+    [compiler] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
+    native = compiler.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
     custom_inc, quote_dirs = job["search_dirs"], job["quote_dirs"]
     bkey = key("bind", run.identity, run.compiler, native, host, run.inputs.processor, run.flags, mod_name, entry_json,
@@ -338,7 +360,7 @@ def bind_entry(run, root: str, host: str, entry_json: str):
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
-        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey, reads=reads)))
+        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey, process=asks, reads=reads)))
         run.stamp([*res["files"], *res["absent"]])
         last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
         if found == [*res["files"].values(), *(None for _ in res["absent"])]:
