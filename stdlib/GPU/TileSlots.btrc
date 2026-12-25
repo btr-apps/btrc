@@ -66,14 +66,12 @@ class TileSlots {
 		if (newer == null) {
 			self.pools[stage].newest = older;
 		} else {
-			i64 place = newer;
-			self.slots[place].older = older;
+			self.slots[newer].older = older;
 		}
 		if (older == null) {
 			self.pools[stage].oldest = newer;
 		} else {
-			i64 place = older;
-			self.slots[place].newer = newer;
+			self.slots[older].newer = newer;
 		}
 	}
 
