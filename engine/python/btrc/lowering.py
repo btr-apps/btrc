@@ -467,8 +467,7 @@ def expand_item(language: Language, node: list, owner: str | None) -> list[list]
         made = subst_tree(language, tree, args, at, first, rename)
         made_wraps, made_inner = peel_wrappers(language, made)
         already = any(w[4] for w in made_wraps)
-        is_field = (made_inner[0] == NODE and any(
-            p.has("declares") and p.kind == "Field" for p in language.grammar.patterns[made_inner[1]][0].parameters))
+        is_field = bool(declared_fields(language, [made_inner]))
         for w_pat, w_at, _, siblings, is_acc, fn_only in reversed(wrappers):
             if not (already and is_acc) and not (is_field and fn_only):
                 cloned = [subst_tree(language, s, None) for s in siblings]
