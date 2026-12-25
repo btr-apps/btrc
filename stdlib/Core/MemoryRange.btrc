@@ -190,8 +190,8 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		self.tryCopyRange(0, source, 0, n);
 	}
 
-	/// A copy in memory of its own, which nothing else has.
-	@when(T : plain) @exclusive @send public MemoryRange<T> clone() {
+	/// A copy in memory of its own.
+	@when(T : plain) public MemoryRange<T> clone() {
 		MemoryRange<T> copy = MemoryRange.allocate<T>(self.length);
 		copy.copyFrom(self);
 		return copy;
