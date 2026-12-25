@@ -190,9 +190,7 @@ class Groups:
             return self.single.get(held, set())
         found: set[Local] = set()
         for each in every(closure):
-            function = called(each)
-            if self.language.box_effects <= set(function.get("forbids", ())) and not sharing.vouches(
-                    self.language, function) and self.supposed(each):
+            if sharing.one_at_a_time(self.language, called(each)) and self.supposed(each):
                 has = {local.source or local for node in every(each) for local in node.values
                        if isinstance(local, Local)}
                 taken = {local.source or local for local in (closure.closure or {}).get("captures", ())} or has

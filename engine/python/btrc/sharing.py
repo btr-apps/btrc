@@ -21,6 +21,20 @@ def vouches(language, function: dict) -> bool:
     return any({*language.by_name[each].forbids} == language.box_effects for each in function.get("promises", ()))
 
 
+def one_at_a_time(language, function: dict) -> bool:
+    """Whether another thread can call a function, but only one thread at a time: the code that starts the thread has to
+    give the object to no other one."""
+    return language.box_effects <= {*function.get("forbids", ())} and not vouches(language, function)
+
+
+def reached(start: Iterable[tuple], ways: dict[tuple, set[tuple]]) -> list[tuple]:
+    """Some types or methods, and after them all that `ways` leads to from there."""
+    todo = [*start]
+    for each in todo:
+        todo += [other for other in sorted(ways.get(each, ()), key=str) if other not in todo]
+    return todo
+
+
 def waits(language, function: dict) -> bool:
     """Whether a function has let every thread end that can run a closure it gets, when it returns: one in the package
     of the tasks, which says that it waits for threads."""
@@ -203,24 +217,17 @@ class Fields:
             place = value
 
 
-def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tuple], bool]) -> Callable:
+def unsafe(facts: Iterable[tuple], below: dict[tuple, set[tuple]], writes: Callable[[tuple], bool]) -> Callable:
     """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
-    with the name of one of its fields, whether anything gets the closure in that and can run it later. `pairs` are of a
-    type and one that extends or implements it, and `writes` is whether a function can change what it's given."""
+    with the name of one of its fields, whether anything gets the closure in that and can run it later. `below` has what
+    extends or implements each type, and `writes` is whether a function can change what it's given."""
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
-    below: dict[tuple, set[tuple]] = {}
     above: dict[tuple, set[tuple]] = {}
     for type, name, kind, objects in facts:
         fields.setdefault(type, {}).setdefault(name, []).append((kind, objects))
-    for base, derived in pairs:
-        below.setdefault(base, set()).add(derived)
-        above.setdefault(derived, set()).add(base)
-
-    def family(types: set[tuple], to: dict[tuple, set[tuple]]) -> set[tuple]:
-        todo = [*types]
-        for each in todo:
-            todo += [other for other in sorted(to.get(each, ()), key=str) if other not in todo]
-        return {*todo}
+    for base, all in below.items():
+        for derived in all:
+            above.setdefault(derived, set()).add(base)
 
     def keys(names: Iterable[str]) -> Iterator[tuple]:
         for head, arguments in map(split, names):
@@ -233,7 +240,7 @@ def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tup
             return any(kind == OUT for key in (type, type[:3]) for kind, _ in fields.get(key, {}).get(field, ()))
         todo = [type]
         for each in todo:
-            for other in family(family({each}, below), above):
+            for other in reached(reached([each], below), above):
                 for uses in [*fields.get(other, {}).values(), *fields.get(other[:3], {}).values()]:
                     if any(kind == READ for kind, _ in uses):
                         if any(kind == CHANGED or kind not in (READ, OUT) and writes(kind) for kind, _ in uses):

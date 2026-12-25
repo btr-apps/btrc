@@ -238,12 +238,6 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             """Why a node can't change what it has, if another thread could use that at the same time."""
             return reach.busy.get(item) or limited and at(item) or ""
 
-        def single(item: Core) -> bool:
-            """Whether a node calls a function that one thread at a time can call: the code that starts the thread has
-            to give the object to no other one."""
-            function = releases.called(item)
-            return set(box_effs) <= set(function.get("forbids", ())) and not sharing.vouches(checker.language, function)
-
         def call(item: Core, key: tuple, on: Core | None = None) -> None:
             on = on or item  # what gives the object that a node ends
             # What only the end of the object can get to, and that is in use or at risk.
@@ -253,7 +247,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             calls.setdefault((*key[:3], key[3] | OWN * (at(on) == "" and not last), *key[4:]), origin(item.word))
             statics.update((*each, (*key[:4], 0, *key[4:])) for each in reach.statics.get(on, ()))
             beside(item, key)
-            if (why := danger(on) or used or limited and last) and (on in reach.busy or not single(on)):
+            if (why := danger(on) or used or limited and last) and (on in reach.busy or not sharing.one_at_a_time(checker.language, releases.called(on))):
                 waiting.setdefault(why, set()).add((*key[:4], origin(item.word), *key[4:]))
 
         def beside(item: Core, key: tuple) -> None:

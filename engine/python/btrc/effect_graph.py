@@ -102,7 +102,9 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN)
 
     rows += [(known(base)[0], end) for base, end in pairs]
-    plain_pairs = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
+    below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
+    for base, end in pairs:
+        below.setdefault(plainly(base, 1), set()).add(plainly(end, 1))
     starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
     back: dict[tuple, list[tuple]] = {}
     for key, row in rows:
@@ -172,7 +174,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             changes[field] = who
 
     unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
-        *map(plainly, objects)]) for type, name, kind, objects in facts], plain_pairs, writes))
+        *map(plainly, objects)]) for type, name, kind, objects in facts], below, writes))
 
     def holds(what: list) -> bool:
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
@@ -209,16 +211,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
-    below: dict[tuple, set[tuple]] = {}  # each type and method, with those that extend or replace it
-    for base, end in plain_pairs:
-        below.setdefault(base, set()).add(end)
-
-    def under(key: tuple) -> list[tuple]:
-        """What extends a type or replaces a method, and what does so to that."""
-        todo = [key]
-        for each in todo:
-            todo += [end for end in sorted(below.get(each, ()), key=str) if end not in todo]
-        return todo[1:]
 
     def used(key: tuple) -> list[tuple]:
         """The methods that some code calls on its own object, by itself or on another thread. What another closure
@@ -228,10 +220,10 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                 for row in calls if row[3] & SELF]
 
     for maker, type in makers.items():
-        kinds = under(type)
+        kinds = sharing.reached([type], below)[1:]
         todo = used(maker) if kinds else []
         for method in todo:
-            for one in under(method):
+            for one in sharing.reached([method], below)[1:]:
                 own = one[1].partition(".")[0]
                 if (one[0], f"{own}#", *one[2:]) in kinds:
                     found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
