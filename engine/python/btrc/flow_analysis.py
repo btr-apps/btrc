@@ -163,7 +163,10 @@ class Flow(Members):
                 continue
             feature = core.feature
             local = self.tested(core.values[0]) if feature in self.language.narrowed else None
-            if local is not None and local not in narrowed:
+            # Only variables in scope here can be assigned by the shorthand. Locals inside its argument
+            # were checked with the control flow of that argument, including tests that return early.
+            if local is not None and local not in narrowed and any(
+                    root(local) in scope.values() for scope in self.table.scopes):
                 raise CheckError(core.word, "E0120", f"'{root(local).text}' is assigned before this runs, so it can't "
                                                      f"be read as checked here")
             for parameter, value in zip(feature.parameters, core.values):
