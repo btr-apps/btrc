@@ -1,7 +1,7 @@
 //! NativeBackend on macOS, iOS and iPadOS: Metal.
 
 import Library.GPU.Backend;
-import Library.GPU.MetalDriver;
+import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 
 /// The kind of GPU backend that belongs to this system.
@@ -14,6 +14,6 @@ import Library.GPU.PipelineState;
 	return true;
 }
 
-OpenedBackend openNativeBackend() {
-	return MetalDriver.open();
+IGpuBackend openNativeBackend() {
+	return MetalGpuBackend.open();
 }

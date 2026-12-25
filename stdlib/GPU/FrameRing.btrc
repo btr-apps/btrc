@@ -15,7 +15,7 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 
 /// What every backend can do with a swapchain's texture, if the description doesn't ask for `framebufferOnly`.
-const u32 SWAPCHAIN_TEXTURE_USAGE = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
+const u32 SWAPCHAIN_TEXTURE_USAGE = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
 
 /// The frames that a swapchain hands out, one for each of its buffers, each with a texture ID of its own.
 class FrameRing {
@@ -44,7 +44,7 @@ class FrameRing {
 		self.colorSpace = desc.colorSpace;
 		self.width = desc.width;
 		self.height = desc.height;
-		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, self.format, desc.framebufferOnly ? GPU_TEXTURE_USAGE_RENDER_TARGET : usage);
+		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, self.format, desc.framebufferOnly ? TEXTURE_USAGE_RENDER_TARGET : usage);
 		for (i32 i = 0; i < desc.bufferCount; i += 1) {
 			Handle<GpuTexture> id = resources.addTexture(texture);
 			resources.setAcquired(id, false);

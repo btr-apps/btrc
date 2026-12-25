@@ -60,7 +60,7 @@ void main() {
 \t\tcolor = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, 3, 1, "rt");
 \t\tmsaa = dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4, label = "msaa"));
 \t\tdepth = dev.createTexture(64, 64, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
-\t\tsamp = dev.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
+\t\tsamp = dev.createSampler(SamplerDesc(maxAnisotropy = 4));
 \t\tShaderModule vs = ShaderModule.fromSpirv("vs_main", GpuShaderStage.Vertex, spirv);
 \t\tShaderModule fs = ShaderModule.fromSpirv("fs_main", GpuShaderStage.Pixel, spirv);
 \t\tShaderModule cs = ShaderModule.fromSpirv("cs_main", GpuShaderStage.Compute, spirv, 64, 1, 1);
@@ -70,7 +70,7 @@ void main() {
 \t\t\tcullMode = GpuCullMode.Back, sampleCount = 4, specializationConstants = [ShaderSpecConstant.fromU32(0, 1, "MODE")], label = "vk-pipe"
 \t\t);
 \t\trp = dev.createRenderPipeline(rpd);
-\t\tcp = dev.createComputePipelineFromShader(cs, "vk-cs");
+\t\tcp = dev.createComputePipeline(cs, "vk-cs");
 \t\tsc = dev.createSwapchain(SwapchainDesc(64, 64, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("vk-frame");
@@ -151,7 +151,7 @@ void main() {
 \t\trt0 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt0");
 \t\trt1 = d3d.createTexture(32, 32, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, 1, 1, "rt1");
 \t\tdepth = d3d.createTexture(32, 32, GpuFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "ds");
-\t\tsamp = d3d.createSampler(GpuFilterMode.Linear, GpuFilterMode.Linear, GpuFilterMode.Linear, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4, null);
+\t\tsamp = d3d.createSampler(SamplerDesc(maxAnisotropy = 4));
 \t\tShaderModule vs = ShaderModule.fromDxil("vs_main", GpuShaderStage.Vertex, dxil);
 \t\tShaderModule ps = ShaderModule.fromDxil("ps_main", GpuShaderStage.Pixel, dxil);
 \t\tShaderModule cs = ShaderModule.fromDxil("cs_main", GpuShaderStage.Compute, dxil, 64, 1, 1);
@@ -161,7 +161,7 @@ void main() {
 \t\t\tvertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float4)], label = "d3d-mrt"
 \t\t);
 \t\trp = d3d.createRenderPipeline(rpd);
-\t\tcp = d3d.createComputePipelineFromShader(cs, "d3d-cs");
+\t\tcp = d3d.createComputePipeline(cs, "d3d-cs");
 \t\tsc = d3d.createSwapchain(SwapchainDesc(32, 32, 120));
 \t\tSwapchainFrame? frame = sc.acquireNextDrawable(0, 1000);
 \t\tGpuCommandEncoder enc = d3d.createCommandEncoder("d3d-frame");
@@ -197,15 +197,15 @@ void main() {
 \t\tif (storageBuf != null) { storageBuf.close(); }
 \t\td3d.close();
 \t}
-\tGpuDevice vk = GpuDevice.fromBackend(VulkanGpuBackend.open());
+\tGpuDevice vk = GpuDevice.create(VulkanGpuBackend.open());
 \ttry {
-\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
+\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
 \t\tGpuBuffer? cBuf = null;
 \t\tGpuComputePipeline? cPipe = null;
 \t\ttry {
 \t\t\tcBuf = cu.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "cu-buf");
 \t\t\tShaderModule cuMod = ShaderModule.fromCuda("fill", ".version 6.0\\n.target sm_70\\n.address_size 64\\n.visible .entry fill(.param .u64 at) { ret; }", 64);
-\t\t\tcPipe = cu.createComputePipelineFromShader(cuMod, "saxpy.cu");
+\t\t\tcPipe = cu.createComputePipeline(cuMod, "saxpy.cu");
 \t\t\tGpuCommandEncoder cEnc = cu.createCommandEncoder("cu-work");
 \t\t\tcEnc.beginComputePass();
 \t\t\tcEnc.setComputePipeline(cPipe.id);
@@ -244,7 +244,7 @@ void main() {
 \t\t&& !isBackendAvailable(GpuBackendKind.D3D12);
 \tGpuDevice vk = openNativeDevice();
 \ttry {
-\t\tGpuDevice cu = GpuDevice.fromBackend(CudaGpuBackend.open());
+\t\tGpuDevice cu = GpuDevice.create(CudaGpuBackend.open());
 \t\tcu.close();
 \t} finally { vk.close(); }
 \tif (ok) { Console.print("linux-vk-cuda-ok"); }
@@ -390,7 +390,7 @@ i32 difference(MemoryRange<u8> a, MemoryRange<u8> b) {
 /// Three dispatches in one pass, each reading what the one before wrote, then a copy to a buffer the CPU reads.
 MemoryRange<u8> runCompute(GpuDevice dev, ShaderModule shader) {
 \ti64 bytes = 4000;
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(shader, "mix"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(shader, "mix"); try {
 \tGpuBuffer a = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer b = dev.createBuffer(bytes, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer c = dev.createBuffer(bytes, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
@@ -459,7 +459,7 @@ MemoryRange<u8> runRender(GpuDevice dev, ShaderModule vs, ShaderModule fs) {
 /// Whether submitting returns before the work is done, whether a read waits for it, and whether a write after
 /// that arrives.
 void runQueue(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(spin, "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
 \tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 \t\tMemoryRange<u8> word = MemoryRange.allocate<u8>(4);
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
@@ -483,7 +483,7 @@ void runQueue(GpuDevice dev, ShaderModule spin) {
 
 /// Presents a frame that keeps the device busy for longer than a refresh period and one that doesn't.
 void runFrames(GpuDevice dev, ShaderModule spin) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(spin, "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(spin, "spin"); try {
 \tGpuBuffer work = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 59.94)); try {
 \t\twork.writeBytes(0, MemoryRange.allocate<u8>(256));
@@ -525,7 +525,7 @@ GpuDevice openSoftware() {
 \t\t\tc.writeBufferU32(1, i * 4, c.readBufferU32(0, i * 4) * 3 + u32(i));
 \t\t}
 \t});
-\treturn GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+\treturn GpuDevice.create(sw, GpuLimits());
 }
 
 /// Runs every scene on `gpu` and on the software device and prints how they compare.
@@ -668,7 +668,7 @@ ShaderModule kernel(GpuDevice gpu, string name) {
 
 /// Leaves argument 0 of a kernel out.
 void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(mix, "mix"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(mix, "mix"); try {
 \tGpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE); try {
 \t\tGpuCommandEncoder enc = dev.createCommandEncoder("missing");
 \t\tenc.beginComputePass();
@@ -686,7 +686,7 @@ void runWithoutArgument(GpuDevice dev, ShaderModule mix) {
 
 void main() {
 \tGpuDevice cpu = openSoftware(); try {
-\tGpuDevice gpu = GpuDevice.fromBackend(CudaGpuBackend.open()); try {
+\tGpuDevice gpu = GpuDevice.create(CudaGpuBackend.open()); try {
 \t\tConsole.print(f"on {gpu.adapterInfo.name}");
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel(gpu, "spin"));

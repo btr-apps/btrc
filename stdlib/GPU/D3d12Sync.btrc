@@ -79,16 +79,12 @@ class D3d12SyncRecorder {
 		self.command += 1;
 	}
 
-	private void track(D3d12Track t) {
+	/// Notes that the command list uses a resource. One whose state never changes, a buffer in CPU memory, needs no more.
+	void track(D3d12Track t) {
 		if (!t.recording) {
 			t.save();
 			self.used.push(t);
 		}
-	}
-
-	/// Notes that the command list uses a resource whose state never changes: a buffer in CPU memory.
-	void touch(D3d12Track t) {
-		self.track(t);
 	}
 
 	private D3d12ResourceBarrier next(ID3D12GraphicsCommandList cl) {

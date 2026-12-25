@@ -765,14 +765,15 @@ class BoxedItem { public string label; public BoxedItem(string label) { self.lab
 @dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return Bytes.tryReadU24BE(buf, off); }
 
 void main() {
-	WeakRef<BoxedItem> wr = WeakRef<BoxedItem>();
-	bool wrOk = !wr.isAlive && wr.value == null;
+	Vector<WeakRef<BoxedItem>> refs = [WeakRef<BoxedItem>(null)];
+	bool wrOk = refs[0].value == null;
 	{
 		BoxedItem item = BoxedItem("alpha");
-		wr.value = item;
-		wrOk = wrOk && wr.isAlive && wr.value.label == "alpha";
+		refs.push(WeakRef(item));
+		refs[0] = refs[1];
+		wrOk = wrOk && refs[0].value.label == "alpha" && refs[1].value != null;
 	}
-	wrOk = wrOk && !wr.isAlive && wr.value == null;
+	wrOk = wrOk && refs[0].value == null && refs[1].value == null;
 	JSONValue? absent = null;
 	Map<string, JSONValue>? fs = JSON.asObject(JSON.parse("{\\"s\\":\\"hi\\",\\"i\\":-7,\\"f\\":2.5,\\"b\\":true,\\"a\\":[1],\\"o\\":{},\\"n\\":null}"));
 	bool jsonOk = fs != null && JSON.asString(absent) == null && JSON.asInt(absent) == null && JSON.asNumber(absent) == null
