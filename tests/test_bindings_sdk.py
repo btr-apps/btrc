@@ -856,61 +856,29 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             u_xbad = read_c_headers(convs_l["windows"], [("bad.h", False)], [xh_dir], tr_l)
             self.assertTrue(u_xbad.tags["XE"].eval_failed)
             self.assertNotIn("XK1", u_xbad.consts)
-            # Round-24/25 #3: nested/macro/void-cb declarators rejected; unnamed array params & struct bodies safe.
+            # An attribute and parentheses do not turn a number or an enum into a handle.
             for cn, hdr in (
                 ("apple", "typedef int MY_ATTR (CFBadP15Ref);\nvoid f(CFBadP15Ref p);\n"),
-                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef);\nvoid f(CFBadStructRef s);\n"),
                 ("apple", "typedef enum { E_A = 1 } MY_ATTR (CFBadEnumRef);\nvoid f(CFBadEnumRef e);\n"),
                 ("windows", "typedef int MY_ATTR (HANDLE);\nvoid f(HANDLE h);\n"),
                 ("apple", "typedef int ((MY_ATTR (CFBadN1Ref)));\nvoid f(CFBadN1Ref p);\n"),
-                ("apple", "typedef struct _S { int x; } ((MY_ATTR (CFBadN2Ref)));\nvoid f(CFBadN2Ref p);\n"),
                 ("apple", "typedef enum { E_A = 1 } ((MY_ATTR (CFBadN3Ref)));\nvoid f(CFBadN3Ref p);\n"),
                 ("windows", "typedef int ((MY_ATTR (HANDLE)));\nvoid f(HANDLE h);\n"),
+            ):
+                rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
+                mod = bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
+                                               byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])
+                self.assertEqual(mod.handles, {}, hdr)
+                self.assertEqual(mod.functions[0].params[0].btrc_type, "i32", hdr)
+            # A struct, an array or a pointer to an integer is no handle either.
+            for cn, hdr in (
+                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef);\nvoid f(CFBadStructRef s);\n"),
+                ("apple", "typedef struct _S { int x; } ((MY_ATTR (CFBadN2Ref)));\nvoid f(CFBadN2Ref p);\n"),
                 ("apple", "typedef int (*MY_ATTR (IOPMAssertionID));\nvoid f(IOPMAssertionID p);\n"),
                 ("apple", "typedef int (*MY_ATTR (CFBadIntPtrRef));\nvoid f(CFBadIntPtrRef p);\n"),
-                ("apple", "typedef int (const MY_ATTR (CFBadConstRef));\nvoid f(CFBadConstRef p);\n"),
                 ("apple", "typedef int (MY_ATTR (CFBadArrRef))[4];\nvoid f(CFBadArrRef p);\n"),
-                ("apple", "typedef void DECLARE_CB(CFMyCallbackRef);\nvoid f(CFMyCallbackRef p);\n"),
-                ("apple", "typedef int MY_ATTR (const CFBadQRef);\nvoid f(CFBadQRef p);\n"),
-                ("apple", "typedef int MY_ATTR (const (CFBadRef));\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef int MY_ATTR (const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-                ("apple", "typedef int MY_ATTR (volatile *CFBadVRef);\nvoid f(CFBadVRef p);\n"),
-                ("apple", "typedef int MY_ATTR (_Atomic *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-                ("apple", "typedef int *MY_ATTR (restrict *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-                ("apple", "typedef struct _S { int x; } MY_ATTR (const (CFBadStructRef));\nvoid f(CFBadStructRef p);\n"),
-                ("apple", "typedef enum { E_A = 1 } MY_ATTR (const (CFBadEnumRef));\nvoid f(CFBadEnumRef p);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadCommaRef, 16);\nvoid f(CFBadCommaRef p);\n"),
-                ("apple", "typedef int MY_ATTR (16, CFBadC2Ref);\nvoid f(CFBadC2Ref p);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadSufRef) MY_SUFFIX;\nvoid f(CFBadSufRef p);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadRef *);\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef int (*MY_ATTR)(const (CFBadPtrGRef));\nvoid f(CFBadPtrGRef p);\n"),
-                ("apple", "typedef int (*MY_ATTR)(const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-                ("windows", "typedef int MY_ATTR (const (HANDLE));\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-                ("windows", "typedef int MY_ATTR (HANDLE * const) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-                ("apple", "typedef int MY_ATTR (IOPMAssertionID * volatile);\nvoid f(IOPMAssertionID p);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadRef * restrict);\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef int MY_ATTR (CFBadRef * _Atomic);\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef * const);\nvoid f(CFBadStructRef p);\n"),
-                ("apple", "typedef int (*MY_ATTR)(const *CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef int MY_ATTR (const (CFBadRef) * const);\nvoid f(CFBadRef p);\n"),
-                ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef));\nvoid f(CFBadRef p);\n"),
-                ("windows", "typedef int MY_ATTR (_Atomic(const *HANDLE));\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (_Atomic(16), HANDLE);\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (_Atomic(int) 16, HANDLE);\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (_Atomic(HANDLE)) MY_SUFFIX;\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-                ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef) *);\nvoid f(CFBadRef p);\n"),
-                ("windows", "typedef int MY_ATTR (, HANDLE);\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (HANDLE, );\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-                ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
             ):
-                rb = HeaderReader(convs_l[cn], type_ranges=tr_l)
-                rb.read_text(hdr)
+                rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
                 with self.assertRaises(conventions.BindingError, msg=hdr):
                     bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
                                              byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])

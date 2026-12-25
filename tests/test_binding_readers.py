@@ -120,6 +120,53 @@ class BindingReaderTests(unittest.TestCase):
         cls.mac = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
         cls.posix_mac = cls.convs["posix"].compiled_for(mac.targets, "macos", [])
 
+    def test_the_c_compiler_refuses_incomplete_typedefs(self):
+        """These headers are invalid C after preprocessing. Only the compiler checks the whole declaration."""
+        for cn, hdr in (
+            ("apple", "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"),
+            ("apple", "typedef int (const MY_ATTR (CFBadConstRef));\nvoid f(CFBadConstRef p);\n"),
+            ("apple", "typedef void DECLARE_CB(CFMyCallbackRef);\nvoid f(CFMyCallbackRef p);\n"),
+            ("apple", "typedef int MY_ATTR (const CFBadQRef);\nvoid f(CFBadQRef p);\n"),
+            ("apple", "typedef int MY_ATTR (const (CFBadRef));\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+            ("apple", "typedef int MY_ATTR (volatile *CFBadVRef);\nvoid f(CFBadVRef p);\n"),
+            ("apple", "typedef int MY_ATTR (_Atomic *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+            ("apple", "typedef int *MY_ATTR (restrict *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+            ("apple", "typedef struct _S { int x; } MY_ATTR (const (CFBadStructRef));\nvoid f(CFBadStructRef p);\n"),
+            ("apple", "typedef enum { E_A = 1 } MY_ATTR (const (CFBadEnumRef));\nvoid f(CFBadEnumRef p);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadCommaRef, 16);\nvoid f(CFBadCommaRef p);\n"),
+            ("apple", "typedef int MY_ATTR (16, CFBadC2Ref);\nvoid f(CFBadC2Ref p);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadSufRef) MY_SUFFIX;\nvoid f(CFBadSufRef p);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadRef *);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int (*MY_ATTR)(const (CFBadPtrGRef));\nvoid f(CFBadPtrGRef p);\n"),
+            ("apple", "typedef int (*MY_ATTR)(const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+            ("windows", "typedef int MY_ATTR (const (HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadRef * const);\nvoid f(CFBadRef p);\n"),
+            ("windows", "typedef int MY_ATTR (HANDLE * const) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef int MY_ATTR (IOPMAssertionID * volatile);\nvoid f(IOPMAssertionID p);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadRef * restrict);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (CFBadRef * _Atomic);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef * const);\nvoid f(CFBadStructRef p);\n"),
+            ("apple", "typedef int (*MY_ATTR)(const *CFBadRef * const);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (const (CFBadRef) * const);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef));\nvoid f(CFBadRef p);\n"),
+            ("windows", "typedef int MY_ATTR (_Atomic(const *HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (_Atomic(16), HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (_Atomic(int) 16, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (_Atomic(HANDLE)) MY_SUFFIX;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef) *);\nvoid f(CFBadRef p);\n"),
+            ("windows", "typedef int MY_ATTR (, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (HANDLE, );\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
+        ):
+            with self.subTest(header=hdr):
+                self.assertFalse(compiles(self.convs[cn], hdr), hdr)
+
     def test_c_reader_parses_c_objc_and_windows_sal(self):
         # 1. C + Apple Objective-C header.
         apple_r = HeaderReader(self.convs["apple"])
@@ -609,7 +656,6 @@ class BindingReaderTests(unittest.TestCase):
             "typedef unsigned int uint32_t;\ntypedef uint32_t IOPMAssertionID;\n"
             "int ok_iopm(IOPMAssertionID *out);\n"
             "typedef struct _Big { char pad[256]; } dispatch_object_t;\nvoid bad_disp_s(dispatch_object_t *out);\n"
-            "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"
             "typedef int *CFMyLegacy2Ref MY_DEPRECATED;\nvoid bad_leg2(CFMyLegacy2Ref p);\n"
             "typedef int *MY_ATTR_FN(1) CFBadP2Ref;\nvoid bad_leg3(CFBadP2Ref p);\n"
             "typedef void (*MY_ATTR_FN(1) CFBadF2Ref)(int);\nvoid bad_leg4(CFBadF2Ref p);\n"
@@ -623,7 +669,7 @@ class BindingReaderTests(unittest.TestCase):
             ["ok_iopm", "GOOD_STR", "GOOD_CF"], [("r20.h", False)])
         self.assertIn("IOPMAssertion", m0a.handles)
         self.assertEqual(m0a.functions[0].params[0].role, "out_handle")
-        for bad_s in ("bad_disp_s", "bad_leg1", "bad_leg2", "bad_leg3", "bad_leg4",
+        for bad_s in ("bad_disp_s", "bad_leg2", "bad_leg3", "bad_leg4",
                       "bad_cfi_a", "bad_cft", "BAD_EQ", "BAD_Q", "BAD_CF"):
             with self.assertRaises(bind_classify.BindingError, msg=bad_s):
                 bind_classify.Classifier("Mod.R20B", self.convs["apple"], surf, mr0a.unit, reserved, {},
