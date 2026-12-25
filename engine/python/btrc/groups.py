@@ -121,6 +121,7 @@ class Groups:
         self.at_risk: dict[Core, str] = {}  # the nodes with something at risk, each with a text that says so
         self.busy: dict[Core, str] = {}  # the same for those with something in use
         self.ending: dict[Local, Local] = {}  # by variable, what stands for it where only the end of a value gets to it
+        self.lasts: dict[Local, set[Local]] = {}  # by variable, those of `ending` that the end of its value gets to
         self.ends: dict[Core, tuple[str, str]] = {}  # both for what only the end of a node's value gets to
         self.used: dict[Local, set[Local]] = {}  # by what a closure for another thread that a variable has, or a thread
         self.threads: dict[Core, Local] = {}  # one for each node that starts one
@@ -174,7 +175,8 @@ class Groups:
         return f"'{text}'" if text else "this"
 
     def group(self, locals: Iterable[Local]) -> set[Local]:
-        return set().union(*(self.groups.get(each, {each}) for each in locals))
+        found = set().union(*(self.groups.get(each, {each}) for each in locals))
+        return found.union(*(self.lasts.get(each, ()) for each in found))
 
     def sent(self, value: Core | Local | str | None) -> bool:
         """Whether a value is a closure for another thread, or can be one, or whether that is so of a type's values."""
@@ -276,9 +278,12 @@ class Groups:
             return reached if node.type is not None else set()
         if not reached or not self.runs(node.type):
             return set()
-        found = {each for each in reached if each in self.own and not (each.type and self.shares(each.type))}
-        for each in reached - found:
-            found.add(self.ending.setdefault(each, Local(each.text, "", False)))
+        found = set().union(*(self.lasts.get(each, ()) for each in reached))
+        for each in reached:
+            if not each.type and each in self.own:  # a thread, or what stands for a variable already
+                found.add(each)
+            elif not each.type or self.shares(each.type):
+                found.add(self.ending.setdefault(each, Local(each.text, "", False)))
         self.own |= found
         return found
 
@@ -313,6 +318,7 @@ class Groups:
         """Takes a variable out of its group, since each round of a loop makes a new one."""
         rest = self.groups.pop(local, set())
         rest.discard(local)
+        self.lasts.pop(local, None)
         for got in self.calls.values():
             if local in got:
                 got.discard(local)
@@ -405,7 +411,10 @@ class Groups:
         given = [*(each for each in node.values if isinstance(each, Local)), *(each for _, each in in_order(node))]
         shared = [each.type for each in given if each.type and self.shares(each.type)]
         if declares or exclusive.joins(self.types, node, shared):
-            self.groups.update(dict.fromkeys(group, group))
+            lasts = group.intersection(self.ending.values())  # not the same objects: two values can end with one
+            has = group - lasts
+            self.groups.update(dict.fromkeys(has, has))
+            self.lasts.update((each, self.lasts.get(each, set()) | lasts) for each in has if lasts)
         places = [each for at, each in enumerate(node.values) if isinstance(each, Core) and (
             node.feature.annotation("lvalue") or at in changed(node))]
         for found in (self.at_risk, self.busy, self.statics):

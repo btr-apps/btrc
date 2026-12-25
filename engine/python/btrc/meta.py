@@ -280,6 +280,17 @@ def optional_only(declaration: Declaration, name: str) -> Annotation | None:
     return found[0] if found else None
 
 
+def conditions(written: Declaration) -> tuple[dict[str, list[list[str]]], dict[str, int]]:
+    """What a template is for: the types and categories of type parameters, and the least that number parameters are."""
+    when, least = {}, {}
+    for name, *values in (each.values for each in written.all("when")):
+        if isinstance(values[0], int):
+            least[str(name)] = values[0]
+        else:
+            when.setdefault(str(name), []).append([str(each) for each in values])
+    return when, least
+
+
 def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
