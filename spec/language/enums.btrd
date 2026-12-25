@@ -92,11 +92,6 @@ type InvalidArgumentError;
 /// One branch of a `switch` statement.
 node Case;
 
-/// Matches a data enum payload variant and binds its fields into the branch's scope.
-@irreducible("case type.variant(bindings, ...): body ...") @scope @terminates(body)
-Case casePayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
-	@binds(variant) Binding bindings, Statement body, @variant Number tag);
-
 /// One of the values that a branch is for.
 node CaseLabel;
 
@@ -104,12 +99,31 @@ node CaseLabel;
 @irreducible("type.variant")
 CaseLabel labelVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, @variant Number tag);
 
+/// Matches a data enum variant with values, which the branch gets in variables: `Edit.Trim(start, _)`.
+@irreducible("type.variant(bindings, ...)")
+CaseLabel labelPayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
+	@binds(variant) Binding bindings, @variant Number tag);
+
 /// Matches a number, a constant that is one, or a text in quotes.
 @irreducible("value")
 CaseLabel labelValue<T : caseValue>(@matches T value);
 
 /// A branch for one value, or for each of several: `case Color.Red, Color.Green: return 1;`. A branch doesn't go on into
-/// the next one, so one without code that has another after it is an error.
+/// the next one, so one without code that has another after it is an error. A variable of a branch for several values is
+/// in each of them, with the same type, and `_` stands where a value isn't needed:
+///
+/// ```btrc
+/// enum Edit { Trim(i64 start, i64 end), Cut(i64 end), Undo }
+///
+/// i64 endOf(Edit edit) {
+/// 	switch (edit) {
+/// 		case Edit.Trim(_, end), Edit.Cut(end): return end;
+/// 		case Edit.Undo: return 0;
+/// 	}
+/// }
+///
+/// void main() { Console.print(endOf(Edit.Trim(2, 5)) + endOf(Edit.Cut(3))); } // => 8
+/// ```
 @irreducible("case first[[, rest]] ...: body ...") @scope @terminates(body)
 Case caseLabels(@matches CaseLabel first, @matches CaseLabel rest, Statement body);
 
