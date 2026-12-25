@@ -55,7 +55,7 @@ public class X509NameConstraints {
 	}
 
 	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
-	public static void validateContiguousCidrMask(MemoryRange<u8> mask) {
+	public static void validateContiguousCIDRMask(MemoryRange<u8> mask) {
 		bool sawZero = false;
 		for (i64 i = 0; i < mask.length; i += 1) {
 			u8 b = mask[i];
@@ -212,11 +212,11 @@ public class X509NameConstraints {
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
 					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
-					X509NameConstraints.validateContiguousCidrMask(mask4);
+					X509NameConstraints.validateContiguousCIDRMask(mask4);
 					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), mask4));
 				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
 					MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
-					X509NameConstraints.validateContiguousCidrMask(mask6);
+					X509NameConstraints.validateContiguousCIDRMask(mask6);
 					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), mask6));
 				} else {
 					throw FormatError("invalid IP CIDR length in NameConstraints");

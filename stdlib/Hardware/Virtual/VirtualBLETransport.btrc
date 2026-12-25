@@ -1,0 +1,57 @@
+//! VirtualBLETransport: a Bluetooth Low Energy device in memory, for tests, with the characteristics that a program gives it.
+
+import Library.Hardware.Bluetooth;
+
+/// A Bluetooth Low Energy device in memory, for tests.
+public class VirtualBLETransport implements IBLETransport {
+	Map<BluetoothUUID, BLECharacteristic> characteristics;
+	bool closed = false;
+
+	public VirtualBLETransport() {
+		self.characteristics = Map<BluetoothUUID, BLECharacteristic>();
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("VirtualBLETransport is closed");
+		}
+	}
+
+	/// Registers a GATT characteristic exposed by this virtual peripheral.
+	public void registerCharacteristic(BLECharacteristic characteristic) {
+		self.requireOpen();
+		self.characteristics[characteristic.uuid] = characteristic;
+	}
+
+	public BLECharacteristic? characteristic(BluetoothUUID uuid) {
+		self.requireOpen();
+		return self.characteristics[uuid];
+	}
+
+	public MemoryRange<u8> readCharacteristic(BluetoothUUID uuid) {
+		self.requireOpen();
+		BLECharacteristic? ch = self.characteristics[uuid];
+		if (ch == null) {
+			throw StateError("BLE characteristic not found");
+		}
+		return ch.readValue();
+	}
+
+	public void writeCharacteristic(BluetoothUUID uuid, MemoryRange<u8> data) {
+		self.requireOpen();
+		BLECharacteristic? ch = self.characteristics[uuid];
+		if (ch == null) {
+			throw StateError("BLE characteristic not found");
+		}
+		ch.writeValue(data);
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.characteristics.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}

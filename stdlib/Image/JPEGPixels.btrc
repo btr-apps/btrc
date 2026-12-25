@@ -1,0 +1,346 @@
+//! JPEGPixels: turns rows of a JPEG's blocks into the pixels of an image, at full size or reduced.
+//!
+//! A component with half as many samples as the image is smoothed between them, as libjpeg does by default: a pixel gets
+//! three quarters of the nearest sample and one quarter of the next one, on each side.
+
+import Library.Image.{InkTable, JPEGFrame, JPEGMarkers, JPEGTransform};
+
+const u8 JPEG_ALPHA_OPAQUE = 255;
+/// How the colors of YCbCr follow from its two differences, times 65536 (ITU-R BT.601).
+const i32 JPEG_RED_OF_CR = 91881;
+const i32 JPEG_GREEN_OF_CB = 22554;
+const i32 JPEG_GREEN_OF_CR = 46802;
+const i32 JPEG_BLUE_OF_CB = 116130;
+const i32 JPEG_COLOR_HALF = 32768;
+
+/// What the components of an image are. The four of a CMYK image are stored inverted.
+enum JPEGColors : u8 { Gray = 0, RGB = 1, YCbCr = 2, CMYK = 3, YCCK = 4 }
+
+/// How many pixels a side of `size` pixels has in an image with `dim` pixels for every 8 of the file.
+@inline i64 jpegReducedSize(i64 size, i64 dim) {
+	return JPEGFrame.unitsFor(size * dim, JPEG_BLOCK_DIM);
+}
+
+/// The samples of one component around the row of MCUs that is being written.
+class JPEGPlane {
+	JPEGComponent component;
+	JPEGTransform transform;
+	/// The last line of the row of MCUs before, then the lines of this one.
+	MemoryRange<u8> samples;
+	i64 stride;
+	/// How many lines a row of MCUs has, and how many samples the image has of the component on each side.
+	i64 lines;
+	i64 width;
+	i64 height;
+	/// How many samples an MCU has on each side, of the component and of the image.
+	i64 mcuWidth;
+	i64 imageMCUWidth;
+	i64 imageMCUHeight;
+	bool isSmoothAcross;
+	bool isSmoothDown;
+	/// The samples of the line of pixels that is being written.
+	MemoryRange<u8> line;
+	/// The line in full width, and the sums of two lines while it is made.
+	MemoryRange<u8> wide;
+	MemoryRange<i32> sums;
+
+	JPEGPlane(JPEGFrame frame, JPEGComponent component, MemoryRange<i32> quant, i64 dim) {
+		i64 blockWidth = JPEGPlane.sideOfBlock(frame.maxH, component.hSamp, dim);
+		i64 blockHeight = JPEGPlane.sideOfBlock(frame.maxV, component.vSamp, dim);
+		i64 mcuWidth = component.hSamp * blockWidth;
+		i64 imageMCUWidth = frame.maxH * dim;
+		i64 imageMCUHeight = frame.maxV * dim;
+		i64 lines = component.vSamp * blockHeight;
+		i64 stride = component.blocksPerRow * blockWidth;
+		i64 width = JPEGFrame.unitsFor(jpegReducedSize(frame.width, dim) * mcuWidth, imageMCUWidth);
+		bool isHalfHeight = imageMCUHeight == lines * 2;
+		bool isSmoothAcross = imageMCUWidth == mcuWidth * 2 && width > 2 && (isHalfHeight || imageMCUHeight == lines);
+		bool isSmoothDown = isHalfHeight && (isSmoothAcross || imageMCUWidth == mcuWidth);
+		bool isWide = imageMCUWidth == mcuWidth && !isSmoothDown;
+		MemoryRange<u8> samples = MemoryRange.allocate<u8>(stride * (lines + 1));
+		self.component = component;
+		self.transform = JPEGTransform(blockWidth, blockHeight, quant);
+		self.samples = samples;
+		self.stride = stride;
+		self.lines = lines;
+		self.width = width;
+		self.height = JPEGFrame.unitsFor(jpegReducedSize(frame.height, dim) * lines, imageMCUHeight);
+		self.mcuWidth = mcuWidth;
+		self.imageMCUWidth = imageMCUWidth;
+		self.imageMCUHeight = imageMCUHeight;
+		self.isSmoothAcross = isSmoothAcross;
+		self.isSmoothDown = isSmoothDown;
+		self.line = samples;
+		self.wide = MemoryRange.allocate<u8>(isWide ? 0 : (frame.mcuColumns * imageMCUWidth + 1));
+		self.sums = MemoryRange.allocate<i32>(isSmoothDown && isSmoothAcross ? width : 0);
+	}
+
+	/// How many samples a block gets on a side. A component with fewer samples than others is reduced less, down to the size of
+	/// the image, so a reduced image keeps the color detail that the file has for it.
+	static i64 sideOfBlock(i64 most, i64 own, i64 dim) {
+		i64 side = dim;
+		while (side < JPEG_BLOCK_DIM && (most * dim) % (own * side * 2) == 0) {
+			side *= 2;
+		}
+		return side;
+	}
+
+	/// Transforms the blocks of the row of MCUs `row`, and keeps the last line of the one before.
+	@send void add(JPEGBlocks blocks, i64 row) {
+		self.samples.copyRange(0, self.samples, self.lines * self.stride, self.stride);
+		for (i64 y = 0; y < self.component.vSamp; y += 1) {
+			self.transformRow(blocks, row, y);
+		}
+	}
+
+	/// Transforms the row of blocks `y` of the row of MCUs `row`.
+	@send void transformRow(JPEGBlocks blocks, i64 row, i64 y) {
+		JPEGComponent component = self.component;
+		MemoryRange<i16> coeffs = blocks.coeffs[component.index];
+		MemoryRange<u64> used = blocks.used[component.index];
+		i64 first = ((row - blocks.firstRow) * component.vSamp + y) * component.blocksPerRow;
+		i64 to = (1 + y * self.transform.height) * self.stride;
+		for (i64 x = 0; x < component.blocksPerRow; x += 1) {
+			MemoryRange<i16> block = coeffs.subrange((first + x) * JPEG_BLOCK_SIZE, JPEG_BLOCK_SIZE);
+			self.transform.inverse(block, used[first + x] == 0, self.samples.sliceFrom(to + x * self.transform.width), self.stride);
+		}
+	}
+
+	/// The line `line` of the component. Lines outside the image are those at its edges.
+	@send private MemoryRange<u8> lineOf(i64 line, i64 row) {
+		return self.samples.subrange((Math.clamp(line, 0, self.height - 1) - row * self.lines + 1) * self.stride, self.stride);
+	}
+
+	/// Makes `line` the samples of the line `y` of the image, in full width, while the row of MCUs `row` is there.
+	@send void prepare(i64 y, i64 row) {
+		i64 own = y * self.lines / self.imageMCUHeight;
+		MemoryRange<u8> near = self.lineOf(own, row);
+		if (self.isSmoothDown) {
+			MemoryRange<u8> far = self.lineOf(y % 2 == 0 ? (own - 1) : (own + 1), row);
+			if (self.isSmoothAcross) {
+				self.smoothBoth(near, far);
+			} else {
+				self.smoothDown(near, far, y % 2 == 0 ? 1 : 2);
+			}
+		} else if (self.isSmoothAcross) {
+			self.smoothAcross(near);
+		} else if (self.imageMCUWidth == self.mcuWidth) {
+			self.line = near;
+			return;
+		} else {
+			for (i64 x = 0; x < self.width * self.imageMCUWidth / self.mcuWidth; x += 1) {
+				self.wide[x] = near[x * self.mcuWidth / self.imageMCUWidth];
+			}
+		}
+		self.line = self.wide;
+	}
+
+	@send private void smoothDown(MemoryRange<u8> near, MemoryRange<u8> far, i32 half) {
+		MemoryRange<u8> wide = self.wide;
+		i64 width = self.width;
+		if (width > near.length || width > far.length || width > wide.length) {
+			throw IndexError(width - 1, Math.min(near.length, Math.min(far.length, wide.length)));
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			wide[x] = u8((i32(near[x]) * 3 + i32(far[x]) + half) >> 2);
+		}
+	}
+
+	@send private void smoothAcross(MemoryRange<u8> near) {
+		MemoryRange<u8> wide = self.wide;
+		i64 last = self.width - 1;
+		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last * 2 + 2 > wide.length) {
+			throw IndexError(last, near.length);
+		}
+		wide[0] = near[0];
+		wide[1] = u8((i32(near[0]) * 3 + i32(near[1]) + 2) >> 2);
+		for (i64 x = 1; x < last; x += 1) {
+			i32 own = i32(near[x]) * 3;
+			wide[x * 2] = u8((own + i32(near[x - 1]) + 1) >> 2);
+			wide[x * 2 + 1] = u8((own + i32(near[x + 1]) + 2) >> 2);
+		}
+		wide[last * 2] = u8((i32(near[last]) * 3 + i32(near[last - 1]) + 1) >> 2);
+		wide[last * 2 + 1] = near[last];
+	}
+
+	@send private void smoothBoth(MemoryRange<u8> near, MemoryRange<u8> far) {
+		MemoryRange<u8> wide = self.wide;
+		MemoryRange<i32> sums = self.sums;
+		i64 last = self.width - 1;
+		if (last < 1 || last > JPEG_MAX_SIDE || last >= near.length || last >= far.length || last >= sums.length || last * 2 + 2 > wide.length) {
+			throw IndexError(last, near.length);
+		}
+		for (i64 x = 0; x <= last; x += 1) {
+			sums[x] = i32(near[x]) * 3 + i32(far[x]);
+		}
+		wide[0] = u8((sums[0] * 4 + 8) >> 4);
+		wide[1] = u8((sums[0] * 3 + sums[1] + 7) >> 4);
+		for (i64 x = 1; x < last; x += 1) {
+			wide[x * 2] = u8((sums[x] * 3 + sums[x - 1] + 8) >> 4);
+			wide[x * 2 + 1] = u8((sums[x] * 3 + sums[x + 1] + 7) >> 4);
+		}
+		wide[last * 2] = u8((sums[last] * 3 + sums[last - 1] + 8) >> 4);
+		wide[last * 2 + 1] = u8((sums[last] * 4 + 7) >> 4);
+	}
+}
+
+/// Writes the pixels of an image as `RGBA8`, a row of MCUs after the other.
+class JPEGPixels {
+	MemoryRange<u8> out;
+	i64 width;
+	i64 height;
+	i64 mcuRows;
+	/// How many lines of pixels a row of MCUs has.
+	i64 mcuHeight;
+	JPEGColors colors;
+	/// The colors of the inks of a CMYK image, if its profile has them.
+	InkTable? inks;
+	Vector<JPEGPlane> planes = Vector<JPEGPlane>();
+	/// Whether the last line of a row of MCUs depends on the next row, because a component is smoothed downwards.
+	bool isLineBehind = false;
+	/// The row of MCUs after the last one that was added.
+	i64 nextRow = 0;
+
+	/// For an image with `dim` pixels for every 8 of the file, into `out`.
+	JPEGPixels(JPEGFrame frame, JPEGColors colors, InkTable? inks, i64 dim, MemoryRange<u8> out) {
+		self.out = out;
+		self.width = jpegReducedSize(frame.width, dim);
+		self.height = jpegReducedSize(frame.height, dim);
+		self.mcuRows = frame.mcuRows;
+		self.mcuHeight = frame.maxV * dim;
+		self.colors = colors;
+		self.inks = inks;
+		for (i64 i = 0; i < frame.components.length; i += 1) {
+			JPEGComponent component = frame.components[i];
+			MemoryRange<i32>? quant = component.quant;
+			if (quant == null) {
+				throw FormatError(f"JPEG: there is no scan for component {i + 1} of {frame.components.length}");
+			}
+			JPEGPlane plane = JPEGPlane(frame, component, quant, dim);
+			self.isLineBehind = self.isLineBehind || plane.isSmoothDown;
+			self.planes.push(plane);
+		}
+	}
+
+	/// Whether an image of this size needs nothing but the first coefficient of the component's blocks.
+	static bool needsOnlyFirst(JPEGFrame frame, i64 dim, JPEGComponent component) {
+		return JPEGPlane.sideOfBlock(frame.maxH, component.hSamp, dim) == 1 && JPEGPlane.sideOfBlock(frame.maxV, component.vSamp, dim) == 1;
+	}
+
+	/// How many lines of pixels are complete once the rows of MCUs before `row` were added.
+	@send i64 linesBefore(i64 row) {
+		return row >= self.mcuRows ? self.height : Math.max(row * self.mcuHeight - (self.isLineBehind ? 1 : 0), 0);
+	}
+
+	/// Adds the row of MCUs `row`, whose coefficients are in `blocks`, and writes the lines of pixels that it completes. If
+	/// `isLineBehind`, these are the last line of the row before and all but its own last one. The row before must be in
+	/// `blocks` too then, unless it was the last one added.
+	@send void add(JPEGBlocks blocks, i64 row) {
+		i64 behind = self.isLineBehind ? 1 : 0;
+		// Bands don't come in order here if several threads take them: the first row can come after others, and has none before it.
+		if (row > 0 && row != self.nextRow && behind > 0) {
+			for plane in self.planes {
+				plane.transformRow(blocks, row - 1, plane.component.vSamp - 1);
+			}
+		}
+		for plane in self.planes {
+			plane.add(blocks, row);
+		}
+		self.nextRow = row + 1;
+		i64 end = self.linesBefore(row + 1);
+		for (i64 y = self.linesBefore(row); y < end; y += 1) {
+			for plane in self.planes {
+				plane.prepare(y, row);
+			}
+			self.writeLine(y);
+		}
+	}
+
+	@send private void writeLine(i64 y) {
+		MemoryRange<u8> out = self.out.subrange(y * self.width * 4, self.width * 4);
+		switch (self.colors) {
+			case JPEGColors.Gray:
+				self.writeRGB(out, self.planes[0], self.planes[0], self.planes[0]);
+			case JPEGColors.RGB:
+				self.writeRGB(out, self.planes[0], self.planes[1], self.planes[2]);
+			case JPEGColors.YCbCr:
+				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
+			case JPEGColors.CMYK:
+				self.writeRGB(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.darken(out, self.planes[3]);
+			case JPEGColors.YCCK:
+				self.writeYCbCr(out, self.planes[0], self.planes[1], self.planes[2]);
+				self.invert(out);
+				self.darken(out, self.planes[3]);
+		}
+	}
+
+	@send private void writeRGB(MemoryRange<u8> out, JPEGPlane red, JPEGPlane green, JPEGPlane blue) {
+		MemoryRange<u8> rs = red.line;
+		MemoryRange<u8> gs = green.line;
+		MemoryRange<u8> bs = blue.line;
+		i64 width = self.width;
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > rs.length || width > gs.length || width > bs.length) {
+			throw IndexError(width * 4 - 1, out.length);
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			out[x * 4] = rs[x];
+			out[x * 4 + 1] = gs[x];
+			out[x * 4 + 2] = bs[x];
+			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+		}
+	}
+
+	@send private void writeYCbCr(MemoryRange<u8> out, JPEGPlane light, JPEGPlane blue, JPEGPlane red) {
+		MemoryRange<u8> ys = light.line;
+		MemoryRange<u8> cbs = blue.line;
+		MemoryRange<u8> crs = red.line;
+		i64 width = self.width;
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > ys.length || width > cbs.length || width > crs.length) {
+			throw IndexError(width * 4 - 1, out.length);
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			i32 y = i32(ys[x]);
+			i32 cb = i32(cbs[x]) - JPEG_SAMPLE_CENTER;
+			i32 cr = i32(crs[x]) - JPEG_SAMPLE_CENTER;
+			out[x * 4] = jpegClamp(y + ((cr * JPEG_RED_OF_CR + JPEG_COLOR_HALF) >> 16));
+			out[x * 4 + 1] = jpegClamp(y + ((JPEG_COLOR_HALF - cb * JPEG_GREEN_OF_CB - cr * JPEG_GREEN_OF_CR) >> 16));
+			out[x * 4 + 2] = jpegClamp(y + ((cb * JPEG_BLUE_OF_CB + JPEG_COLOR_HALF) >> 16));
+			out[x * 4 + 3] = JPEG_ALPHA_OPAQUE;
+		}
+	}
+
+	/// Inverts the colors of a line.
+	@send private void invert(MemoryRange<u8> out) {
+		i64 width = self.width;
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length) {
+			throw IndexError(width * 4 - 1, out.length);
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			out[x * 4] = 255 - out[x * 4];
+			out[x * 4 + 1] = 255 - out[x * 4 + 1];
+			out[x * 4 + 2] = 255 - out[x * 4 + 2];
+		}
+	}
+
+	/// Gives the colors of a line, which are how much light each ink lets through, the colors that they have with the black ink:
+	/// those of the profile, or else the light that both let through.
+	@send private void darken(MemoryRange<u8> out, JPEGPlane black) {
+		MemoryRange<u8> ks = black.line;
+		i64 width = self.width;
+		if (width > JPEG_MAX_SIDE || width * 4 > out.length || width > ks.length) {
+			throw IndexError(width * 4 - 1, out.length);
+		}
+		InkTable? inks = self.inks;
+		if (inks != null) {
+			inks.convert(out, ks);
+			return;
+		}
+		for (i64 x = 0; x < width; x += 1) {
+			i32 k = i32(ks[x]);
+			for (i64 c = 0; c < 3; c += 1) {
+				out[x * 4 + c] = u8((i32(out[x * 4 + c]) * k * 2 + 255) / 510);
+			}
+		}
+	}
+}

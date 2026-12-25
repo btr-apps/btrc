@@ -1,0 +1,86 @@
+//! JPEGCodec: pure-btrc ISO/IEC 10918-1 JPEG codec with APP1 EXIF & APP2 ICC passthrough: writes baseline (`SOF0`) files, reads
+//! those, extended (`SOF1`) and progressive (`SOF2`) ones, and the samples of lossless (`SOF3`) ones.
+
+import Library.Core.Bytes.Bytes;
+import Library.Image.{ColorSpace, Exif, Image, ImageHeaders, JPEGDecoder, JPEGFrame, JPEGSamples, JPEGWriter, PixelFormat};
+
+/// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
+public struct JPEGMetadata {
+	/// The EXIF data from `APP1` (`Exif\0\0`) without these 6 bytes, or `null` if there is none.
+	public MemoryRange<u8>? exifPayload = null;
+	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
+	public MemoryRange<u8>? iccProfile = null;
+}
+
+/// Pure-btrc ISO/IEC 10918-1 JPEG encoder and decoder.
+public class JPEGCodec {
+	/// Encodes `image` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
+	/// `Gray8` images encode as 1-component grayscale; color images encode as 3-component BT.601 YCbCr
+	/// (`4:4:4` by default, or `4:2:0` when `subsample420` is `true`). Optional `exifPayload` (`APP1`)
+	/// and `iccProfile` (chunked `APP2`) segments are emitted immediately after `APP0` JFIF.
+	///
+	/// Without an `iccProfile`, the file gets the profile of the image's colors unless they are sRGB, and linear light, XYZ and
+	/// Oklab are converted first, to sRGB or Display P3. An `iccProfile` says itself what the image's values mean, and they
+	/// are written as they are.
+	///
+	/// A decoded image that is stored sideways stays so if there is an `exifPayload` that can say it, which then does. Else it
+	/// is turned first.
+	public static MemoryRange<u8> encode(Image image, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+		bool canSay = exifPayload != null && ExifReader.withOrientation(exifPayload, image.orientation) != null;
+		Image stored = canSay ? image : image.upright();
+		JPEGWriter writer = JPEGWriter(stored.width, stored.height, quality, subsample420, exifPayload, iccProfile);
+		writer.append(stored);
+		return writer.finish();
+	}
+
+	/// Whether `bytes` start like a JPEG.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU16BE(bytes, 0) == JPEG_START;
+	}
+
+	/// Reads the size, colors and EXIF of a JPEG. The start of the file is enough, up to its first scan.
+	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
+		JPEGDecoder decoder = JPEGDecoder(bytes);
+		JPEGFrame frame = decoder.requireImage();
+		return ImageInfo(frame.width, frame.height, ExifReader.orientationOf(decoder.exifPayload), PixelFormat.RGBA8, ColorSpace.SRGB, decoder.colors(frame), decoder.exifPayload);
+	}
+
+	/// Decodes a JPEG into an `RGBA8` `Image` with the file's colors, as libjpeg does with its defaults. Baseline, extended
+	/// and progressive files of 8 bits are read: gray, YCbCr, RGB, and CMYK, which becomes sRGB
+	/// through the file's profile. Without one that can be read, a color is the light that its ink and black both let through, and
+	/// the image's `problem` says why the profile wasn't used.
+	///
+	/// A file that was cut off or damaged after its first scan began gives the picture as far as it goes: the image's `problem`
+	/// says so, and its first `completeRows` rows are whole. If the file has restart markers, one that is missing or data that is
+	/// damaged costs the part up to the next marker, which is gray or has less detail. What the file has nothing for is empty.
+	/// Without any row it is an error.
+	///
+	/// The image has at most `maxBytes` bytes. A file of several scans and the ink colors of a profile need memory besides, and
+	/// may take as many bytes again. The error says which of the two was too much, and how many bytes it takes.
+	///
+	/// The pixels are as the file stores them, which can be sideways: `orientation` says how, and `upright` turns them.
+	///
+	/// All processors work on it, unless the file's image has fewer than 65536 pixels (256 x 256).
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return JPEGDecoder(bytes).decode(I64_MAX, I64_MAX, maxBytes);
+	}
+
+	/// Decodes a JPEG at the smallest of its full size, a half, a quarter and an eighth that is at least `minWidth` x `minHeight`
+	/// pixels, for a thumbnail that is then resized to its exact size. The smaller sizes skip most of the work and the memory.
+	public static Image decodeScaled(MemoryRange<u8> bytes, i64 minWidth, i64 minHeight, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return JPEGDecoder(bytes).decode(minWidth, minHeight, maxBytes);
+	}
+
+	/// Decodes a lossless JPEG (`SOF3`), as the raw files of cameras have them in their tiles, to its samples of 2 to 16 bits.
+	/// They take at most `maxBytes` bytes.
+	public static JPEGSamples decodeLossless(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		return JPEGDecoder(bytes).decodeLossless(maxBytes);
+	}
+
+	/// Decodes a JPEG as `decode` does, and gives its `APP1` EXIF and its `APP2` ICC profile with it.
+	public static (Image, JPEGMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		JPEGDecoder decoder = JPEGDecoder(bytes);
+		Image img = decoder.decode(I64_MAX, I64_MAX, maxBytes);
+		return (img, JPEGMetadata(decoder.exifPayload, decoder.iccProfile()));
+	}
+}

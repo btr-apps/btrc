@@ -291,11 +291,11 @@ void main() {{
         calls = "\n".join([f'\tConsole.print(refuses("{ECDH_I}", "{point}"));' for point in invalid]
                           + [f'\tConsole.print(refuses("{key}", "{ECDH_GR}"));' for key in ("00" * 32, order, "ff" * 32, ECDH_I[2:])])
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{Errors, NistCurve}};
+import Library.Crypto.{{Errors, NISTCurve}};
 
 bool refuses(string key, string point) {{
 	try {{
-		NistCurve.p256().sharedSecret(Hex.decode(key), Hex.decode(point));
+		NISTCurve.p256().sharedSecret(Hex.decode(key), Hex.decode(point));
 	}} catch (InvalidKeyError e) {{
 		return true;
 	}}
@@ -303,10 +303,10 @@ bool refuses(string key, string point) {{
 }}
 
 void main() {{
-	Console.print(Hex.encode(NistCurve.p256().publicKey(Hex.decode("{ECDH_I}"))));
-	Console.print(Hex.encode(NistCurve.p256().publicKey(Hex.decode("{ECDH_R}"))));
-	Console.print(Hex.encode(NistCurve.p256().sharedSecret(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
-	Console.print(Hex.encode(NistCurve.p256().sharedSecret(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
+	Console.print(Hex.encode(NISTCurve.p256().publicKey(Hex.decode("{ECDH_I}"))));
+	Console.print(Hex.encode(NISTCurve.p256().publicKey(Hex.decode("{ECDH_R}"))));
+	Console.print(Hex.encode(NISTCurve.p256().sharedSecret(Hex.decode("{ECDH_I}"), Hex.decode("{ECDH_GR}"))));
+	Console.print(Hex.encode(NISTCurve.p256().sharedSecret(Hex.decode("{ECDH_R}"), Hex.decode("{ECDH_GI}"))));
 {calls}
 }}
 """)
@@ -344,7 +344,7 @@ void main() {{
                           for key, msg, sig, _ in cases)
         keys = "\n".join(f'\tConsole.print(isKey("{key}"));' for key in [*SMALL_ORDER, "02" + "00" * 31, "f0" + "ff" * 31, WYCHEPROOF_ED25519_KEY])
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{Ed25519, Errors, Keys}};
+import Library.Crypto.{Ed25519Keys, Errors, {Ed25519}};
 
 bool isKey(string hex) {{
 	try {{
@@ -423,7 +423,7 @@ void main() {{
 
 # What the SecureChannel tests share: two sides, the messages between them, and what one side says about a frame.
 CHANNEL_HELPERS = """import Library.Core.Bytes.Hex;
-import Library.Crypto.{Channel, Ed25519, Errors, Keys};
+import Library.Crypto.{Channel, Digest, Ed25519, Ed25519Keys, Errors};
 
 /// Both sides of one handshake and every message they sent, the first of them the initiator's.
 class Session {
@@ -739,7 +739,7 @@ class TestSecureChannel(_SharedStoreTestCase):
     def test_a_handshake_needs_trusted_keys_or_an_attempt_to_pair(self) -> None:
         for call in ("ChannelHandshake.initiator(Ed25519SigningKey.generate())", "ChannelHandshake.responder(Ed25519SigningKey.generate())",
                      "ChannelHandshake.forPairing(true, Ed25519SigningKey.generate())"):
-            code = f"import Library.Crypto.{{Channel, Keys}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
+            code = f"import Library.Crypto.{Ed25519Keys, {Channel}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
             self.assertNotEqual(self._build_diagnostics(CRYPTO, code), [], call)
 
     def test_frames_open_once_in_order_until_the_last(self) -> None:
@@ -776,7 +776,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 class TestInternalArithmetic(_SharedStoreTestCase):
     def test_no_other_package_can_use_it(self) -> None:
         # Calling a constructor shows that the class is still there: a name that doesn't exist gives E0101, and as a type both give E0102.
-        for module, name, arguments, code in (("NistCurve", "NistCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint<4>", "", "E0115"), ("PrimeField", "LimbArray<4>", "", "E0115"),
+        for module, name, arguments, code in (("NISTCurve", "NISTCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint<4>", "", "E0115"), ("PrimeField", "LimbArray<4>", "", "E0115"),
                                               ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519", "", "E0115"),
                                               ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
             found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")

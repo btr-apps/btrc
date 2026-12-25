@@ -1,5 +1,6 @@
 //! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
 
+import Library.UI.Layout.LayoutAlign;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, Image};
@@ -11,9 +12,6 @@ import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
-
-/// Cross-axis alignment inside container layouts.
-public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
 
 const u32 NODE_FLAG_ENABLED = 1;
 const u32 NODE_FLAG_VISIBLE = 2;

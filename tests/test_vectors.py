@@ -146,20 +146,20 @@ class Vectors(Case):
             "\treturn s * g;\n"
             "}\n\n"
             "@gpu(compute) public void saxpy(ReadBuffer<f32> a, ReadWriteBuffer<f32> out, f32 k) {\n"
-            "\tu32 i = Gpu.globalId().x;\n"
+            "\tu32 i = GPU.globalId().x;\n"
             "\tout[i] = a[i] * k;\n"
-            "\tGpu.waitForWorkgroup();\n"
+            "\tGPU.waitForWorkgroup();\n"
             "}\n\n"
         )
         self.prints(["4", "6"], "f32x4 r = gain(f32x4(2.0, 3.0, 4.0, 5.0), 2.0);",
                     "Console.print(r.x);", "Console.print(r.y);", before=before)
         # @dsp forbids throws, allocations, blocking, and GPU intrinsics.
-        bad_dsp = "@dsp void bad() {\n\tu32 i = Gpu.globalId().x;\n}\n\n"
-        self.reports("Program.btrc:2:10: error E0136: 'Gpu.globalId' has effect 'gpuComputeOnly', "
+        bad_dsp = "@dsp void bad() {\n\tu32 i = GPU.globalId().x;\n}\n\n"
+        self.reports("Program.btrc:2:10: error E0136: 'GPU.globalId' has effect 'gpuComputeOnly', "
                      "forbidden here (gpuComputeOnly)", "", before=bad_dsp)
         # Cross-stage GPU intrinsic misuse is caught at compile time with E0136.
-        bad_pixel = "@gpu(pixel) f32x4 bad() {\n\tGpu.waitForWorkgroup();\n\treturn f32x4(1.0);\n}\n\n"
-        self.reports("Program.btrc:2:2: error E0149: 'Gpu.waitForWorkgroup' is for the body of a compute function or a loop "
+        bad_pixel = "@gpu(pixel) f32x4 bad() {\n\tGPU.waitForWorkgroup();\n\treturn f32x4(1.0);\n}\n\n"
+        self.reports("Program.btrc:2:2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop "
                      "there, where every thread of a workgroup comes", "", before=bad_pixel)
         bad_compute = "@gpu(compute) void bad() {\n\tdiscardPixel();\n}\n\n"
         self.reports("Program.btrc:2:2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', "
@@ -221,10 +221,10 @@ class Vectors(Case):
 
     def test_gpu_entry_validation_buffer_restrictions_and_cpu_e0143(self):
         # GPU-only intrinsics in CPU main() fail cleanly with E0143.
-        self.reports("Program.btrc:4:10: error E0143: target 'c' doesn't support 'Gpu.globalId'",
-                     "u32 i = Gpu.globalId().x;")
-        self.reports("Program.btrc:4:2: error E0149: 'Gpu.waitForWorkgroup' is for the body of a compute function or a loop "
-                     "there, where every thread of a workgroup comes", "Gpu.waitForWorkgroup();")
+        self.reports("Program.btrc:4:10: error E0143: target 'c' doesn't support 'GPU.globalId'",
+                     "u32 i = GPU.globalId().x;")
+        self.reports("Program.btrc:4:2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop "
+                     "there, where every thread of a workgroup comes", "GPU.waitForWorkgroup();")
         # Buffer element types reject non-host-shareable types (`bool`, RC tuples).
         self.reports("Program.btrc:1:22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool",
                      "", before="@gpu(compute) void b(ReadBuffer<bool> x) {}\n\n")
@@ -276,7 +276,7 @@ class Vectors(Case):
         self.reports(
             "Program.btrc:1:17: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants",
             "",
-            before="const f32x4 P = Gpu.pixelPosition();\n\n",
+            before="const f32x4 P = GPU.pixelPosition();\n\n",
         )
         self.reports(
             "Program.btrc:1:1: error E0122: '@inline' is for a function or property with a body",

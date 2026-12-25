@@ -103,4 +103,4 @@ modules = ["CoreFoundation.btrc", "Foundation.btrc"]
 
 [[platform.modules]]
 os = ["macos"]
-modules = ["MacPowerSources.btrc", "MacPower.btrc"]
+modules = ["MacPowerSnapshot.btrc", "PowerAssertion.btrc"]
