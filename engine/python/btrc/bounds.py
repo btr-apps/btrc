@@ -180,6 +180,11 @@ def check(checker, declaration: Core) -> None:
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
+    def lose(cur: Env, locals: set[Local], fields: set | None) -> None:
+        """Forgets what is known of the variables and the fields that some code has changed: of all fields for None."""
+        cur.drop(rooted(*locals))
+        forget(cur, fields)
+
     def walk_operands(values: list, cur: Env) -> None:
         """The target can run the operands in any order, so what one of them changes isn't known for the others."""
         moved = [(place, change) for place, each in enumerate(values) if (change := (
@@ -187,13 +192,11 @@ def check(checker, declaration: Core) -> None:
         for index, each in enumerate(values):
             others = [change for place, change in moved if place != index]
             own = cur.copy() if others else cur
-            for local, fields in others:
-                own.drop(rooted(*local))
-                forget(own, fields)
+            for change in others:
+                lose(own, *change)
             walk_expr(each, own)
-        for _, (local, fields) in moved:
-            cur.drop(rooted(*local))
-            forget(cur, fields)
+        for _, change in moved:
+            lose(cur, *change)
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
@@ -217,8 +220,7 @@ def check(checker, declaration: Core) -> None:
                     sub_env = refine(cur, cond, p.guard, checker) if p.guard is not None else cur
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
-                        cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
-                        forget(cur, changes(checker.types, sub_node))
+                        lose(cur, assigned_locals(sub_node, checker.types), changes(checker.types, sub_node))
             return
         operands = [each for each in node.values if isinstance(each, (Core, list))]
         for each in [[one] for one in operands] if feat in (language.temporary, language.sequence) else [operands]:
@@ -267,17 +269,15 @@ def check(checker, declaration: Core) -> None:
         feat = code.feature
         if feat.handles is not None:
             guarded, handlers, last = (code.values[i] for i in feat.handles[1:])
-            moved = rooted(*assigned_locals(code, checker.types))
+            moved = assigned_locals(code, checker.types)
             left = break_envs[-1] if break_envs and break_envs[-1] is not None else []
             start = len(left)
             walk_code(guarded, cur.copy(), ret_min)
-            cur.drop(moved)
-            forget(cur, None)
+            lose(cur, moved, None)
             for each in (*handlers, last):
                 walk_code(each, cur.copy(), ret_min)
             for env in left[start:]:  # the last part runs before the statement is left
-                env.drop(moved)
-                forget(env, None)
+                lose(env, moved, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
             if "loop" in lv.words():
