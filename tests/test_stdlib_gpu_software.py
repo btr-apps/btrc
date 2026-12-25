@@ -21,7 +21,6 @@ from fractions import Fraction
 from itertools import batched, product
 from pathlib import Path
 from typing import NamedTuple
-from unittest import mock
 
 from gpu_software_scenes import (
     BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, ENDS, EXACT, HLSL, HUGE, LARGEST, LEVEL_TEXELS, LINES,
@@ -918,7 +917,7 @@ class DeviceTests(unittest.TestCase):
                 (tmp / f"{name}.hlsl").write_text(source)
                 subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
             app = make_gpu_app(tmp, "VulkanScenes", program("Vulkan"))
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             for driver in (None, *filter(None, [find_lavapipe()])):
