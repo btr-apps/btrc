@@ -7,6 +7,7 @@ cache keys.
 
 import json
 import os
+import re
 from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
@@ -25,6 +26,10 @@ from .run import BuildError
 from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
+
+
+def last_word(text: str) -> str:
+    return re.search(r"\w*\Z", text)[0]
 
 
 def library_profile(kind: str, language: str, target: str) -> str:
@@ -145,13 +150,23 @@ class IdeWorkspace:
         eng.change(("file", real), d)
         return real
 
-    def close(self, path: str | Path) -> None:
-        self.set_buffer(path, None)
+    def close(self, path: str | Path, text: str | None = None) -> bool:
+        """Takes the text on the disk again, or a new one without a check."""
+        self.set_buffer(path, text)
+        return True
 
-    def shutdown(self) -> None:
+    def open(self, path: str | Path, text: str) -> list[dict]:
+        self.set_buffer(path, text)
+        return self.diagnostics(path)
+
+    def shutdown(self) -> bool:
         if "prog" in self.__dict__:
             self.prog.pool.stop()
             self.prog.store.flush()
+        return True
+
+    def files(self) -> list[str]:
+        return [each for each in self.prog.listing[self.package] if each.endswith(f".{self.prog.language.name}")]
 
     def build(self, package: str, profile: str = "", check: bool = False, processor: str = "",
               library: str = "") -> dict:
@@ -267,12 +282,12 @@ class IdeWorkspace:
                 best, best_span = d, e_off - s_off
         return best or fallback, tokens
 
-    def spot(self, path: str | Path, line: int, col: int, facts: str) -> tuple | None:
+    def spot(self, path: str | Path, line: int, column: int, facts: str) -> tuple | None:
         """The smallest of a declaration's `facts` at a place in a file: the file's path and text, the
         declaration, the file's tokens, and where the fact starts and ends with the rest of it."""
         real = self.norm(path)
         source = self.prog.read(real)
-        off = offset_of(source, line, col)
+        off = offset_of(source, line, column)
         decl, tokens = self.enclosing_decl(real, off)
         if decl is None or tokens is None:
             return None
@@ -281,13 +296,13 @@ class IdeWorkspace:
         hits.sort(key=lambda h: (not h[0] <= off < h[1], h[1] - h[0], not any(h[3:4])))
         return (real, source, decl, tokens, hits[0]) if hits else None
 
-    def hover(self, path: str | Path, line: int, col: int) -> dict | None:
-        if (found := self.spot(path, line, col, "hovers")) is None:
+    def hover(self, path: str | Path, line: int, column: int) -> dict | None:
+        if (found := self.spot(path, line, column, "hovers")) is None:
             return None
         real, source, _, _, (s, e, ty, sym, detail) = found
         sl, sc = location(source, s)
         el, ec = location(source, e)
-        df = self.definition(real, line, col)
+        df = self.definition(real, line, column)
         doc = extract_doc(self.prog.read(self.norm(df["path"])), df["line"]) if df is not None else ""
         return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc, "range": [sl, sc, el, ec]}
 
@@ -295,8 +310,8 @@ class IdeWorkspace:
         line, column = location(source, offset)
         return {"path": self.prog.display(path), "line": line, "column": column, "symbol": symbol}
 
-    def definition(self, path: str | Path, line: int, col: int) -> dict | None:
-        if (found := self.spot(path, line, col, "defs")) is None:
+    def definition(self, path: str | Path, line: int, column: int) -> dict | None:
+        if (found := self.spot(path, line, column, "defs")) is None:
             return None
         real, source, decl, tokens, (_, _, target) = found
         if target[0] == "local":
@@ -324,17 +339,14 @@ class IdeWorkspace:
             return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
         return None
 
-    def completions(self, path: str | Path, line: int, col: int) -> list[dict]:
+    def completions(self, path: str | Path, line: int, column: int) -> list[dict]:
         real = self.norm(path)
         if self.query(("module", real)) is None:
             return []
         source = self.prog.read(real)
-        off = offset_of(source, line, col)
+        off = offset_of(source, line, column)
         prefix_s = source[source.rfind("\n", 0, off) + 1:off]
-        dot_pos, word_start = prefix_s.rfind("."), off
-        while word_start > 0 and (source[word_start - 1].isalnum() or source[word_start - 1] == "_"):
-            word_start -= 1
-        typed = source[word_start:off]
+        dot_pos, typed = prefix_s.rfind("."), last_word(prefix_s)
         decl, tokens = self.enclosing_decl(real, off)
         facts = self.decl_facts(real, decl) if decl is not None else {"locals": [], "hovers": [], "table": None}
         loc_list = [(sp[0], ln, ty, rt) for tok, ln, ty, rt in facts["locals"]
@@ -351,11 +363,7 @@ class IdeWorkspace:
                                            self.labels(function)))
 
         if dot_pos >= 0 and prefix_s[dot_pos + 1:] == typed:
-            recv_s = prefix_s[:dot_pos].rstrip()
-            r_start = len(recv_s)
-            while r_start > 0 and (recv_s[r_start - 1].isalnum() or recv_s[r_start - 1] == "_"):
-                r_start -= 1
-            rname = recv_s[r_start:]
+            rname = last_word(prefix_s[:dot_pos].rstrip())
             tname = next((lt for lo, ln, _, lt in reversed(loc_list) if ln == rname and lo <= off), None)
             if tname is None and facts["table"] is not None:
                 v = facts["table"].variables.get(rname)
@@ -387,36 +395,24 @@ class IdeWorkspace:
         return items
 
 
+QUERIES = {
+    "shutdown": IdeWorkspace.shutdown, "open": IdeWorkspace.open, "change": IdeWorkspace.open,
+    "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
+    "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
+    "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
+    "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions, "build": IdeWorkspace.build,
+    "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
+    "language": lambda ws: outline.entry(ws.language),
+    "outline": lambda ws, **given: outline.outline(ws.language, **given)}
+
+
 def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
     """Handles one IDE protocol request dict, returning `(response, should_stop)`."""
     req_id, q, params = req.get("id"), req.get("query", ""), req.get("params") or {}
     try:
-        if q == "shutdown":
-            ws.shutdown()
-            return {"id": req_id, "result": True}, True
-        if q in ("open", "change"):
-            ws.set_buffer(params["path"], params["text"])
-            return {"id": req_id, "result": ws.diagnostics(params["path"])}, False
-        if q in ("text", "close"):  # a new text without a check, or the text on the disk again
-            ws.set_buffer(params["path"], params.get("text"))
-            return {"id": req_id, "result": True}, False
-        if q == "files":
-            ending = f".{ws.prog.language.name}"
-            return {"id": req_id, "result": [p for p in ws.prog.listing[ws.package] if p.endswith(ending)]}, False
-        if q == "syntax":  # the file with the grammar for tools/formatter
-            return {"id": req_id, "result": grammar_of(ws.prog.language, ws.prog.store.root)}, False
-        if q in ("diagnostics", "symbols"):
-            fn = ws.diagnostics if q == "diagnostics" else ws.symbols
-            return {"id": req_id, "result": fn(params["path"])}, False
-        if q in ("hover", "definition", "completions"):
-            fn = ws.hover if q == "hover" else (ws.definition if q == "definition" else ws.completions)
-            return {"id": req_id, "result": fn(params["path"], params["line"], params["column"])}, False
-        if fn := {"build": ws.build, "dependencies": ws.dependencies, "live": ws.live, "patch": ws.patch}.get(q):
-            return {"id": req_id, "result": fn(**params)}, False
-        if q in ("language", "outline"):
-            fn = outline.entry if q == "language" else outline.outline
-            return {"id": req_id, "result": fn(ws.language, **params)}, False
-        return {"id": req_id, "error": f"unknown query '{q}'"}, False
+        if q not in QUERIES:
+            return {"id": req_id, "error": f"unknown query '{q}'"}, False
+        return {"id": req_id, "result": QUERIES[q](ws, **params)}, q == "shutdown"
     except Exception as err:
         return {"id": req_id, "error": str(err)}, False
 

@@ -57,31 +57,22 @@ def matched_close(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
 
 def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
     """Parses a balanced `<...>` ObjC generic/protocol list at `pos`, ignoring `<`/`>` inside brackets."""
-    if pos >= len(toks) or toks[pos] != "<":
+    if toks[pos:pos + 1] != ["<"]:
         return None
-    adep, bdep, inner = 1, 0, []
-    for i in range(pos + 1, len(toks)):
-        t = toks[i]
-        if t in BRACKET_PAIR:
-            bdep += 1
-        elif t in BRACKET_CLOSE:
-            if bdep == 0:
+    depth, inner, pos = 1, [], pos + 1
+    while pos < len(toks) and (tok := toks[pos]) not in BRACKET_CLOSE:
+        if tok in BRACKET_PAIR:
+            if (end := matched_close(toks, pos, tok, BRACKET_PAIR[tok])) < 0:
                 return None
-            bdep -= 1
-        elif bdep == 0:
-            if t == "<":
-                adep += 1
-            elif t == ">":
-                adep -= 1
-                if adep == 0:
-                    return (i + 1, inner) if inner else None
-            elif t == ">>":
-                if adep < 2:
-                    return None
-                if adep == 2:
-                    return i + 1, [*inner, ">"]
-                adep -= 2
-                inner.extend((">", ">"))
-                continue
-        inner.append(t)
+            inner += toks[pos:end]
+            pos = end
+            continue
+        pos += 1
+        for each in (">", ">") if tok == ">>" else (tok,):  # two lists can end at once
+            if not depth:
+                return None
+            depth += (each == "<") - (each == ">")
+            inner += [each] * bool(depth)
+        if not depth:
+            return (pos, inner) if inner else None
     return None
