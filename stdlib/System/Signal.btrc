@@ -81,7 +81,12 @@ SignalFacts signalFacts(Signal sig) {
 /// The number of `sig` on `os`. A system without signals gets the number of Linux.
 @realtime i32 signalNumberForOS(TargetOS os, Signal sig) {
 	SignalFacts facts = signalFacts(sig);
-	return os == TargetOS.MacOS || os == TargetOS.IOS || os == TargetOS.IPadOS ? facts.apple : facts.linux;
+	switch (os) {
+		case TargetOS.MacOS, TargetOS.IOS, TargetOS.IPadOS:
+			return facts.apple;
+		case TargetOS.Linux, TargetOS.Android, TargetOS.Windows, TargetOS.Web:
+			return facts.linux;
+	}
 }
 
 /// The number of `sig` on the system that this is built for, or 0 if that has no signals.

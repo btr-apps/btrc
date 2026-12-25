@@ -1,42 +1,35 @@
-//! Linux/Android sysfs battery provider (`/sys/class/power_supply/BAT0`, `BAT1`) for `Library.System.PowerState`.
+//! The battery on Linux and Android, from the files that the kernel makes up under `/sys/class/power_supply`.
 
 import Library.System.File;
 import Library.System.PowerState;
 
 const i64 POWER_MAX_BATTERY_PERCENT = 100;
 
-PowerState? readLinuxBatterySupply(string supplyDir) {
-	string capPath = f"{supplyDir}/capacity";
-	string statPath = f"{supplyDir}/status";
-	if (!File.exists(capPath) || !File.exists(statPath)) {
+/// What the battery in `folder` says, or `null` if there is none.
+PowerState? readBattery(string folder) {
+	string capacityPath = f"{folder}/capacity";
+	string statusPath = f"{folder}/status";
+	if (!File.exists(capacityPath) || !File.exists(statusPath)) {
 		return null;
 	}
 	try {
-		string rawCap = File.readText(capPath).trim();
-		string rawStat = File.readText(statPath).trim().toLowerASCII();
-		i64? parsed = rawCap.parseI64();
-		u8? pct = null;
-		if (parsed != null && parsed >= 0) {
-			pct = u8(Math.min(parsed, POWER_MAX_BATTERY_PERCENT));
+		i64? capacity = File.readText(capacityPath).trim().parseI64();
+		u8? percent = capacity != null && capacity >= 0 ? u8(Math.min(capacity, POWER_MAX_BATTERY_PERCENT)) : null;
+		switch (File.readText(statusPath).trim().toLowerASCII()) {
+			case "charging":
+				return PowerState(BatteryStatus.Charging, percent, true, false, true);
+			case "discharging":
+				return PowerState(BatteryStatus.Discharging, percent, false, false, true);
+			case "full":
+				return PowerState(BatteryStatus.Full, percent, true, false, true);
+			default:
+				return PowerState(BatteryStatus.Unknown, percent, false, false, true);
 		}
-		BatteryStatus st = BatteryStatus.Unknown;
-		bool chg = false;
-		if (rawStat == "charging") {
-			st = BatteryStatus.Charging;
-			chg = true;
-		} else if (rawStat == "discharging") {
-			st = BatteryStatus.Discharging;
-		} else if (rawStat == "full") {
-			st = BatteryStatus.Full;
-			chg = true;
-		}
-		return PowerState(st, pct, chg, false, true);
 	} catch (IError ignored) {
 		return null;
 	}
 }
 
-/// Reads Linux/Android sysfs battery telemetry when present; reports `isSupported = false` otherwise.
 PowerState platformPowerState() {
-	return readLinuxBatterySupply("/sys/class/power_supply/BAT0") || readLinuxBatterySupply("/sys/class/power_supply/BAT1") || PowerState(BatteryStatus.Unknown, null, false, false);
+	return readBattery("/sys/class/power_supply/BAT0") || readBattery("/sys/class/power_supply/BAT1") || PowerState(BatteryStatus.Unknown, null, false, false);
 }
