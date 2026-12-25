@@ -244,22 +244,18 @@ class Control(TypeWriter):
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
         if not self.postconditions and not any(each["has_cleanup"] for each in self.handlers):
             return None
-        val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"),
-                       None)
-        val_text = (self.value(core, core.feature.parameters[val_idx], core.values[val_idx],
-                               emit.template.slots[0])[0] if val_idx is not None else "")
-        saved = self.leaving("Void" if val_idx is None else "Ret", True, value=val_text)
+        result = next((each for each in zip(core.feature.parameters, core.values) if each[0].has("result")
+                       and each[0].takes == "value"), None)
+        text = self.value(core, *result, emit.template.slots[0])[0] if result else ""
+        saved = self.leaving("Ret" if result else "Void", True, value=text)
         if saved is not None:
             return saved, 0, ""
         p_emit = self.target.emit(self.postconditions[0], self.types)
         self.includes.update(p_emit.includes)
-        ret_ref = self.fill(p_emit.named["returnRef"]) if val_idx is not None else None
-        checks = self.checked_posts(ret_ref)
+        checks = self.checked_posts(self.fill(p_emit.named["returnRef"]) if result else None)
         lines = self.cleanup_lines(0, 0, True)
-        if val_idx is not None:
-            return self.fill(p_emit.named["returnPost"], ret=self.type(self.return_type, None),
-                             value=val_text, check=checks, cleanup=lines), 0, ""
-        return self.fill(p_emit.named["returnPostVoid"], check=checks, cleanup=lines), 0, ""
+        return self.fill(p_emit.named["returnPost" if result else "returnPostVoid"], check=checks, cleanup=lines,
+                         ret=result and self.type(self.return_type, None), value=text), 0, ""
 
     def emit_leave(self, core: Core) -> tuple[str, int, str] | None:
         """Intercepts `break`/`continue` escaping a cleanup handler frame."""
