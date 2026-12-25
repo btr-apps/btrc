@@ -765,14 +765,22 @@ irreducible externRecordCstrLen;
 
 @when(T, struct)
 @emit("", toC = "out__.{cField} = btrc__to_c__{T}__(v__.{field});",
-	fromC = "out__.{field} = btrc__from_c__{T}__(v__.{cField});")
+	fromC = "out__.{field} = btrc__from_c__{T}__(v__.{cField});",
+	same = "_Static_assert(offsetof(c__, {cField}) == offsetof(btrc__, {field}) && sizeof(((c__ *)0)->{cField}) == sizeof(((btrc__ *)0)->{field}), \"btrc lays out {cField} of a C struct in another way than C\");")
 irreducible externRecordField;
 
 @emit("", toC = "out__.{cField} = ({cFieldType})v__.{field};",
-	fromC = "out__.{field} = ({T})v__.{cField};")
+	fromC = "out__.{field} = ({T})v__.{cField};",
+	same = "_Static_assert(offsetof(c__, {cField}) == offsetof(btrc__, {field}) && sizeof(((c__ *)0)->{cField}) == sizeof(((btrc__ *)0)->{field}), \"btrc lays out {cField} of a C struct in another way than C\");")
 irreducible externRecordField;
 
 @emit("",
 	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",
 	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\t{cType} out__ = {{ 0 }};\n\t{fields.toC:\n}\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__ = {{ 0 }};\n\t{fields.fromC:\n}\n\treturn out__;\n}}")
 irreducible externRecordMap;
+
+@emit("",
+	declarations = "static inline {cType} btrc__to_c__{structType}__({structType} v__);\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__);",
+	helpers = "static inline {cType} btrc__to_c__{structType}__({structType} v__) {{\n\ttypedef {cType} c__;\n\ttypedef {structType} btrc__;\n\t_Static_assert(sizeof(c__) == sizeof(btrc__), \"btrc gives {cType} another size than C\");\n\t{fields.same:\n}\n\t{cType} out__ = {{ 0 }};\n\t{fields.toC:\n}\n\treturn out__;\n}}\nstatic inline {structType} btrc__from_c__{structType}__({cType} v__) {{\n\t{structType} out__ = {{ 0 }};\n\t{fields.fromC:\n}\n\treturn out__;\n}}")
+@include("stddef.h")
+irreducible externStruct;

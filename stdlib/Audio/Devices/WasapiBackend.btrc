@@ -6,6 +6,7 @@
 //! Windows lists the inputs and the outputs of a sound card as devices of their own and doesn't say whether two share a
 //! clock, so an input always goes through the bridge that follows the output's.
 
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Concurrency.Task;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
@@ -16,7 +17,6 @@ import Library.Audio.Devices.WasapiDevices;
 import Library.Audio.Devices.WasapiFormat;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Text.UTF8;
-import Library.System.Sync;
 
 /// Shortest time without a block after which the thread of a stream asks whether the device is still there.
 const i64 WASAPI_MIN_SILENCE_MS = 100;

@@ -153,20 +153,17 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
 
 
 def cmd_bind(pkg: str, vals: dict) -> int:
-    from pathlib import Path
-    from . import declarations, ide
+    from . import declarations, ide, tools
     workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
     try:
-        files = declarations.bind(workspace)
+        for line in declarations.bind(workspace):
+            print(line)
+    except tools.Refused as error:  # it names what the headers don't have
+        print(*error.args, sep="\n", file=sys.stderr)
+        return 1
     finally:
         workspace.shutdown()
-    inside = [(name, path) for path, (_, rows) in files.items() for name, text in rows.items() if not text]
-    for name, path in inside:
-        print(f"{path}: the headers have no '{name}' that a library could have", file=sys.stderr)
-    for path, (comment, rows) in files.items() if not inside else ():
-        Path(path).write_text(declarations.written(comment, rows))
-        print(f"{path}: {len(rows)} declarations")
-    return int(bool(inside))
+    return 0
 
 
 def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
@@ -182,7 +179,7 @@ def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
         run = Program(root, vals["--store"], 1, Inputs(root, os.path.realpath(vals["--language"])), 0, None)
         run.identify()
         run.language, run.stdlib, run.folders = jobs.language(run.base), manifest.stdlib_packages(), {}
-        print("\n".join((packages.add if cmd == "add" else packages.update)(run, *words)))
+        print("\n".join(packages.change(run, cmd, words)))
     finally:
         if lock is not None:
             os.close(lock)
@@ -227,10 +224,12 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
             print(f"{len(res.steps)} jobs, {len(res.ran())} ran ({res.in_workers} in workers), "
                   f"{res.lookups} looked up, {res.files_read} files read, {res.seconds * 1000:.1f} ms")
-        if res.why:
+        if res.why and not res.outputs:
+            print(f"btrc-build: {res.why}", file=sys.stderr)
+        elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
                   f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
-        if res.diagnostics or res.why:
+        if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":
             if res.executable is None:
