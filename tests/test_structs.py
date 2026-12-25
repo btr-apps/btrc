@@ -285,10 +285,6 @@ struct Pair<A, B> {
 struct Key {
 	public i64 id;
 	public f64 score;
-
-	public bool operator ==(Key o) {
-		return self.id == o.id && self.score == o.score;
-	}
 }
 
 struct CustomHash implements IHashable {
