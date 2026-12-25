@@ -11,7 +11,7 @@ public class VirtualHIDTransport implements IHIDTransport {
 	Map<u8, MemoryRange<u8>> featureReports;
 	bool closed = false;
 
-	public VirtualHIDTransport(MemoryRange<u8> reportDescriptor) {
+	public VirtualHIDTransport(const MemoryRange<u8> reportDescriptor) {
 		self.reportDescriptor = reportDescriptor.clone();
 		self.inputQueue = Deque<MemoryRange<u8>>();
 		self.sentReports = Vector<MemoryRange<u8>>();
@@ -33,7 +33,7 @@ public class VirtualHIDTransport implements IHIDTransport {
 	}
 
 	/// Enqueues a synthetic input report for deterministic host-side reads in O(1) amortized time.
-	public void injectInputReport(MemoryRange<u8> report) {
+	public void injectInputReport(const MemoryRange<u8> report) {
 		self.requireOpen();
 		self.inputQueue.pushBack(report.clone());
 	}
@@ -48,13 +48,13 @@ public class VirtualHIDTransport implements IHIDTransport {
 		return self.inputQueue.popFront();
 	}
 
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireOpen();
 		self.sentReports.push(report.clone());
 		return report.length;
 	}
 
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.featureReports[reportId] = payload.clone();
 	}
