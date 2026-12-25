@@ -211,7 +211,7 @@ public class SoftwareBackend implements IGPUBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		self.requireBuffer(bufferId).copyRange(at, src, 0, src.length);
 	}
 

@@ -16,72 +16,53 @@
 //!
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
-import Library.Core.Concurrency.{BlockingQueue, JobQueue, MainPosts, Pool};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, MainReceivers, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
-import Library.Core.Map;
-import Library.Core.Math;
 import Library.Core.Memory.Runtime;
 
-/// The end of a queue where the main thread is.
-interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
-	bool takeOne();
-}
+/// The values that are on their way to a queue. A queue can end in the answer to a click, which waits for no other thread. So
+/// it only says that it has ended, and whoever uses the values last drops them: the queue, or a thread that sends one meanwhile.
+class MainValues<T> {
+	private BlockingQueue<T> waiting = BlockingQueue<T>();
+	private Atomic<bool> isEnded = Atomic<bool>(false);
 
-/// A queue, as long as it hasn't ended.
-struct ReceiverPlace {
-	@weak IMainReceiver? receiver;
-}
+	MainValues() {}
 
-/// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
-///
-/// A queue that ends doesn't come here. It ends where the last object that needs it does, and then the compiler would have to
-/// expect that on every thread. So its place stays until `add` needs room.
-class MainReceivers {
-	private static Map<i64, ReceiverPlace> all = Map<i64, ReceiverPlace>();
-	/// How many queues there were so far.
-	private static i64 made = 0;
-	/// With how many places `add` looks for those of queues that have ended.
-	private static i64 most = 64;
-
-	private static IMainReceiver? living(i64 number) {
-		ReceiverPlace? place = MainReceivers.all[number];
-		return place != null ? place.receiver : null;
-	}
-
-	/// Adds a queue, and returns its number.
-	static i64 add(IMainReceiver receiver) {
-		if (MainReceivers.all.length >= MainReceivers.most) {
-			for number in MainReceivers.all.keys() {
-				if (MainReceivers.living(number) == null) {
-					MainReceivers.all.remove(number);
-				}
-			}
-			MainReceivers.most = Math.max(64, MainReceivers.all.length * 2);
+	/// Adds a value, or returns false if the queue has ended.
+	@send bool add(@exclusive T value) {
+		if (self.isEnded.get() || !self.waiting.push(value)) {
+			return false;
 		}
-		MainReceivers.made += 1;
-		MainReceivers.all[MainReceivers.made] = ReceiverPlace(receiver);
-		return MainReceivers.made;
+		if (self.isEnded.get(MemoryOrder.SequentiallyConsistent)) {
+			self.waiting.dropAtOnce();
+			return false;
+		}
+		return true;
 	}
 
-	/// Gives the oldest value of a queue to its function. False if there is none, or if the queue has ended.
-	static bool takeOne(i64 number) {
-		return MainReceivers.living(number)?.takeOne() == true;
+	/// The oldest value, or `null` if there is none or the queue has ended.
+	T? take() {
+		return self.isEnded.get() ? null : self.waiting.tryPop();
+	}
+
+	@noThrow void end() {
+		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
+		self.waiting.dropAtOnce();
 	}
 }
 
 class MainReceiver<T> implements IMainReceiver {
-	BlockingQueue<T> values;
+	MainValues<T> values;
 	Function<void(T)> take;
 
-	MainReceiver(BlockingQueue<T> values, Function<void(T)> take) {
+	MainReceiver(MainValues<T> values, Function<void(T)> take) {
 		self.values = values;
 		self.take = take;
 	}
 
 	public bool takeOne() {
-		T? value = self.values.tryPop();
+		T? value = self.values.take();
 		if (value == null) {
 			return false;
 		}
@@ -98,11 +79,16 @@ public class MainThread {
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
 	/// first one is thrown at the end. A function that calls this gets 0, and the values wait until it has returned.
+	///
+	/// The first call also starts the threads that work in the background. A handler can't wait for that, so the work that it
+	/// gives to a `Background` before begins with this.
 	public static i64 takeAll() {
 		if (MainThread.isTaking) {
 			return 0;
 		}
-		MainPosts posts = Pool.ofProgram().posts;
+		Pool pool = Pool.ofProgram();
+		pool.begin();
+		MainPosts posts = pool.posts;
 		i64 waiting = posts.look();
 		i64 taken = 0;
 		IError? failed = null;
@@ -114,7 +100,7 @@ public class MainThread {
 			taken += 1;
 			MainThread.isTaking = true;
 			try {
-				MainReceivers.takeOne(number);
+				Pool.receivers().takeOne(number);
 			} catch (IError error) {
 				failed = failed || error;
 			}
@@ -133,7 +119,9 @@ public class MainThread {
 			throw StateError("a function that takes a value can't wait for the next one");
 		}
 		if (Runtime.hasThreads()) {
-			Pool.ofProgram().posts.wait(nanos);
+			Pool pool = Pool.ofProgram();
+			pool.begin();
+			pool.posts.wait(nanos);
 		} else {
 			runNextJob();
 		}
@@ -142,24 +130,24 @@ public class MainThread {
 
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all
 	/// values that come until the next `takeAll`. A backend whose window sleeps there gives its function here.
-	public static void wakeWith(@send Function<void()>? wake) {
+	public static void wakeWith(@ui @send Function<void()>? wake) {
 		Pool.ofProgram().posts.wakeWith(wake);
 	}
 }
 
 /// The end of a `MainQueue` that other threads have. It can be used after the queue has ended: then nobody gets the value.
 public struct MainSender<T> {
-	private const BlockingQueue<T> values;
+	private const MainValues<T> values;
 	private const i64 number;
 
-	MainSender(BlockingQueue<T> values, i64 number) {
+	MainSender(MainValues<T> values, i64 number) {
 		self.values = values;
 		self.number = number;
 	}
 
 	/// Hands `value` to the main thread. Returns false if the queue has ended.
 	@send public bool send(@exclusive T value) {
-		bool sent = self.values.push(value);
+		bool sent = self.values.add(value);
 		if (sent) {
 			Pool.ready().posts.post(self.number);
 		}
@@ -173,14 +161,13 @@ public struct MainSender<T> {
 /// keep the queue itself on the main thread. When the queue ends, what is on its way goes nowhere.
 public class MainQueue<T> {
 	public const MainSender<T> sender;
-	private BlockingQueue<T> values;
+	private MainValues<T> values;
 	private MainReceiver<T> receiver;
 
 	public MainQueue(Function<void(T)> take) {
-		BlockingQueue<T> values = BlockingQueue<T>();
+		MainValues<T> values = MainValues<T>();
 		MainReceiver<T> receiver = MainReceiver<T>(values, take);
-		Pool.ofProgram(); // the threads that send find it there
-		i64 number = MainReceivers.add(receiver);
+		i64 number = Pool.receivers().add(receiver);
 		self.values = values;
 		self.receiver = receiver;
 		self.sender = MainSender<T>(values, number);
@@ -196,13 +183,8 @@ public class MainQueue<T> {
 		return self.receiver.takeOne();
 	}
 
-	/// Takes no more values, and drops those that nobody has taken.
+	/// Takes no more values, and drops those that nobody has taken. It never waits.
 	@noThrow public void close() {
-		self.values.close();
-		try {
-			while (self.values.length > 0) {
-				self.values.tryPop();
-			}
-		} catch (IError ignored) {}
+		self.values.end();
 	}
 }

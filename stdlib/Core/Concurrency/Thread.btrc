@@ -1,6 +1,6 @@
 //! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, HostThreads};
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 
@@ -24,11 +24,9 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_PROCESSORS), 0);
 	}
 
-	/// Whether the system runs threads beside this one. A browser doesn't: a task runs where it is started. This waits for a
-	/// cell that already differs, which is over at once.
-	@noThrow static bool runBeside() {
-		AtomicCell<i32> cell = @cell(i32(0));
-		return Thread.wait(cell, 1, I64_MAX) >= 0;
+	/// Whether the system runs threads beside this one. A browser doesn't: a task runs where it is started.
+	@inline @noThrow @realtime @send static bool runBeside() {
+		return HAS_THREADS;
 	}
 
 	/// A number that no other thread has while this one lives.

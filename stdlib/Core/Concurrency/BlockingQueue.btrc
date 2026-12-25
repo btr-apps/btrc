@@ -162,6 +162,20 @@ public class BlockingQueue<T> {
 		self.notFull.wakeAll();
 	}
 
+	/// The oldest item, or `null` if there is none or another thread uses the queue right now.
+	@send @exclusive private T? takeAtOnce() {
+		MutexGuard<QueueItems<T>>? guard = self.items.tryLock();
+		return guard == null ? null : self.take(guard);
+	}
+
+	/// Drops the items, and stops when another thread uses the queue right now. It never waits. An item ends when the queue
+	/// isn't locked, so its destructor can use the queue too.
+	@noThrow @send void dropAtOnce() {
+		try {
+			while (self.takeAtOnce() != null) {}
+		} catch (IError ignored) {}
+	}
+
 	/// Whether the queue has been closed.
 	@send public bool isClosed { get => self.items.lock().value.isClosed; }
 

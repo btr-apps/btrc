@@ -240,7 +240,7 @@ public class CUDABackend implements IGPUBackend {
 	}
 
 	/// Comes after the work submitted so far and doesn't wait for it.
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		self.ensureOpen();
 		CUDABuffer buffer = self.bufferAt(bufferId);
 		if (src.isEmpty) {
@@ -326,7 +326,8 @@ public class CUDABackend implements IGPUBackend {
 		if (specializationConstants != null && !specializationConstants.isEmpty) {
 			throw InvalidArgumentError("CUDA kernels have no specialization constants: compile a variant of the kernel or pass a value");
 		}
-		MemoryRange<u8>? code = shader.binaryBytes || shader.sourceText?.toBytes();
+		const MemoryRange<u8>? text = shader.sourceText?.toBytes();
+		const MemoryRange<u8>? code = shader.binaryBytes || text;
 		if (code == null || code.isEmpty) {
 			throw InvalidArgumentError("a CUDA pipeline needs PTX or a cubin");
 		}

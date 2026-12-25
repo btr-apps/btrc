@@ -25,6 +25,18 @@ public class Selection {
 		return self.keys;
 	}
 
+	/// Whether the item with this number as its key is selected, without following the selection.
+	bool holds(u64 number) {
+		return self.keys.has(number);
+	}
+
+	/// Adds an item, or takes it out if it's in, without telling anybody.
+	private void flip(u64 number) {
+		if (!self.keys.remove(number)) {
+			self.keys.add(number);
+		}
+	}
+
 	/// How many items are selected.
 	public i64 length { get => self.followed().length; }
 
@@ -58,9 +70,7 @@ public class Selection {
 
 	/// Selects this item too, or no longer if it is selected.
 	public void toggle<T>(Handle<T> key) {
-		if (!self.keys.remove(key.bits)) {
-			self.keys.add(key.bits);
-		}
+		self.flip(key.bits);
 		self.changed();
 	}
 

@@ -54,7 +54,7 @@ void numbers(StringBuilder text, string about, string name, Vector<i32> values) 
 }
 
 /// The three tables that lead from a code point to the number of its value.
-void stages(StringBuilder text, string prefix, string what, MemoryRange<i32> each) {
+void stages(StringBuilder text, string prefix, string what, const MemoryRange<i32> each) {
 	Stages found = Stages(each);
 	numbers(text, "The group of each 512 code points.", f"{prefix}GROUPS", found.groups);
 	numbers(text, "The block of each 16 code points in a group. A group has 32.", f"{prefix}BLOCKS", found.blocks);

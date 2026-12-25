@@ -270,19 +270,21 @@ class WatchdogShared {
 		return index >= 0;
 	}
 
-	/// The recorded stalls, the oldest first.
-	Vector<FoundStall> stalls() {
-		Vector<FoundStall> copies = Vector<FoundStall>(WATCHDOG_EVENT_RING_CAPACITY);
+	/// The recorded stalls, the oldest first, without the names of their functions.
+	@exclusive @send Vector<StallEvent> stalls() {
+		Vector<StallEvent> events = Vector<StallEvent>(WATCHDOG_EVENT_RING_CAPACITY);
 		MutexGuard<StallLog> log = self.log.lock();
 		log.value.takeEnded();
 		i64 count = log.value.count;
 		for (i64 index = Math.max(0, count - WATCHDOG_EVENT_RING_CAPACITY); index < count; index += 1) {
 			FoundStall stall = log.value.numbered(index);
 			if (stall.index == index) {
-				copies.push(stall);
+				Heartbeat last = stall.last;
+				u64? address = last.instructionAddress != 0 ? last.instructionAddress : null;
+				events.push(StallEvent(index, stall.atNanos, stall.nanos, last.frameIndex, last.phase, address));
 			}
 		}
-		return copies;
+		return events;
 	}
 
 	/// Looks once whether the app is silent for too long at `nowNanos`, and returns whether that is a new stall.
@@ -341,6 +343,13 @@ public interface IUIWatchdog {
 
 	/// Serializes watchdog counters and stall events into a `JSONValue.Object`.
 	JSONValue toJSONValue();
+
+	/// Reads the recorded stalls on any thread, without the names of their functions. That waits while the watchdog looks, so a
+	/// handler gives this to its work in the background, and the result to `report`.
+	@send Function<Vector<StallEvent>()> reader();
+
+	/// What `toJSONValue` gives, with these stalls.
+	JSONValue report(Vector<StallEvent> stalls);
 
 	/// Serializes watchdog counters and stall events to JSON text.
 	string toJSON(bool pretty = false);
@@ -460,23 +469,39 @@ public class UIWatchdog implements IUIWatchdog {
 
 	/// The recorded stalls, the oldest first, with the names of their functions.
 	public Vector<StallEvent> stallEvents() {
+		return self.named(self.shared.stalls());
+	}
+
+	private Vector<StallEvent> named(Vector<StallEvent> stalls) {
 		SymbolResolver? symbols = self.symbolResolver;
-		return self.shared.stalls().map((stall) => {
-			Heartbeat last = stall.last;
-			u64? address = last.instructionAddress != 0 ? last.instructionAddress : null;
-			string symbol = address != null ? symbols?.resolve(address) || "" : "";
-			return StallEvent(stall.index, stall.atNanos, stall.nanos, last.frameIndex, last.phase, address, symbol);
+		return stalls.map((stall) => {
+			StallEvent named = stall;
+			u64? address = stall.instructionAddress;
+			named.symbolName = address != null ? symbols?.resolve(address) || "" : "";
+			return named;
 		});
 	}
 
 	/// Serializes watchdog counters and stall events into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
+		return self.report(self.shared.stalls());
+	}
+
+	/// Reads the recorded stalls on any thread, without the names of their functions. That waits while the watchdog looks, so a
+	/// handler gives this to its work in the background, and the result to `report`.
+	public @send Function<Vector<StallEvent>()> reader() {
+		WatchdogShared shared = self.shared;
+		return () => shared.stalls();
+	}
+
+	/// What `toJSONValue` gives, with these stalls.
+	public JSONValue report(Vector<StallEvent> stalls) {
 		return JSONValue.Object({
 			"stall_count": Measure.json(self.isMeasuring ? self.stallCount : null),
 			"max_stall_ns": Measure.json(self.isMeasuring ? self.maxStallNanos : null),
 			"threshold_ns": JSONValue.Int(self.stallThresholdNanos),
 			"dropped_events": JSONValue.Int(self.droppedEventCount),
-			"events": JSONValue.Array(self.stallEvents().map((event) => event.toJSONValue())),
+			"events": JSONValue.Array(self.named(stalls).map((stall) => stall.toJSONValue())),
 		});
 	}
 
