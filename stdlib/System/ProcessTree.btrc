@@ -1,6 +1,5 @@
 //! Ends a child together with what it started. Only a run that has reached a limit needs this, and only such a run pays for it.
 
-import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;
 import Library.System.ProcessFacts;
@@ -165,7 +164,7 @@ class ProcessTree {
 /// ignores the end of its children.
 void endChildAlone(i32 pid) {
 	waitid(i32(P_PID()), u32(pid), siginfo_t(), i32(WEXITED() | WNOWAIT() | WNOHANG()));
-	sendSignal(pid, i32(SIGKILL()));
+	kill(pid, i32(SIGKILL()));
 }
 
 /// Ends the child `pid` of this program and what it started, as far as this program may. `outputs` are the ends of its output pipes
@@ -176,7 +175,7 @@ void endChildAlone(i32 pid) {
 @noThrow void endProcessTree(i32 pid, Vector<i32> outputs) {
 	try {
 		if (canSeeProcesses()) {
-			ProcessFacts? own = readProcessFacts(processId());
+			ProcessFacts? own = readProcessFacts(getpid());
 			ProcessFacts? child = readProcessFacts(pid);
 			if (own != null && child != null && child.parent == own.pid) {
 				ProcessTree(own, child, outputs).end();

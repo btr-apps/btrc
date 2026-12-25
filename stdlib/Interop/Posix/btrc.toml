@@ -17,22 +17,20 @@ sdk-header = [
 	"dirent.h",
 	"stdlib.h",
 	"time.h",
-	"spawn.h",
 	"sys/wait.h",
 	"signal.h",
-	"sys/socket.h",
 	"poll.h",
 ]
 symbols = [
 	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate",
-	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
-	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
+	"dup", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
+	"getpid", "getppid", "getuid", "geteuid", "gethostname", "sysconf",
 	"mkdir", "chmod",
-	"opendir", "fdopendir", "readdir",
+	"fdopendir", "readdir",
 	"getenv", "setenv", "unsetenv",
 	"clock_gettime",
-	"posix_spawn", "posix_spawnp", "waitpid", "waitid", "kill",
-	"socket", "shutdown", "poll",
+	"waitpid", "waitid", "kill",
+	"poll",
 	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
 	"EINTR", "ERANGE",
 	"SEEK_SET", "SEEK_CUR", "SEEK_END",
@@ -56,27 +54,11 @@ status = "none"
 result = "text"
 status = "nullErrno"
 
-[native.bindings.overrides.opendir]
-status = "nullErrno"
 [native.bindings.overrides.fdopendir]
 status = "nullErrno"
 
 [native.bindings.overrides.readdir]
 status = "endErrno"
-
-[native.bindings.overrides.posix_spawn]
-status = "nonZero"
-[native.bindings.overrides.posix_spawn.parameters]
-arg0 = "out"
-arg2 = "null"
-arg3 = "null"
-
-[native.bindings.overrides.posix_spawnp]
-status = "nonZero"
-[native.bindings.overrides.posix_spawnp.parameters]
-arg0 = "out"
-arg2 = "null"
-arg3 = "null"
 
 # glibc gives these two results types with names of its own, which the convention doesn't know.
 [native.bindings.overrides.lseek]
@@ -97,8 +79,8 @@ arg0 = "buffer:arg1"
 module = "Library.Interop.Posix.RawLinux"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
-symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
+sdk-header = ["sys/epoll.h"]
+symbols = ["epoll_create1", "EPOLL_CLOEXEC"]
 
 # File metadata. Two of the fields have other names on Apple's systems: see StatFields.
 [[native.bindings]]
@@ -133,11 +115,7 @@ statVolume = { of = "statfs", parameters = { arg1 = "out" } }
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
-modules = ["FileDescriptor.btrc", "FileSystem.btrc", "Process.btrc"]
-
-[[platform.modules]]
-os = ["linux", "android"]
-modules = ["LinuxExtra.btrc"]
+modules = ["FileDescriptor.btrc", "FileSystem.btrc"]
 
 [[platform.modules]]
 module = "Library.Interop.Posix.StatFields"

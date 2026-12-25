@@ -1,8 +1,8 @@
 //! The standard streams on Windows. A console takes and gives UTF-16; a file or pipe has bytes.
 
+import Library.Core.Text.ConsoleOutput;
 import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
-import Library.System.RawStdio;
 import Library.System.RawWinPseudo;
 
 const i32 WIN_STDIN_FD = 0;
@@ -54,15 +54,6 @@ bool platformTerminalIsTTY(i32 fd) {
 	return h != null && winConsoleMode(h) != null;
 }
 
-/// Lets out what `Console` has printed, so that it comes before whatever happens next.
-void flushConsole() {
-	try {
-		fflush(null);
-	} catch (PlatformError ignored) {
-		// The streams that failed say so themselves when they are written to.
-	}
-}
-
 @inline bool isHighSurrogate(u16 unit) {
 	return (unit & 0xFC00) == 0xD800;
 }
@@ -104,7 +95,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 	if (h == null) {
 		throw PlatformError(op, kind = ErrorKind.Other, detail = "standard stream handle is unavailable");
 	}
-	flushConsole();
+	ConsoleOutput.flush();
 	u32? mode = winConsoleMode(h);
 	if (mode != null) {
 		writeWinConsole(h, mode, text);
@@ -134,7 +125,7 @@ void writeWinStdStream(i32 fd, string text, string op) {
 	if (h == null) {
 		throw PlatformError(op, kind = ErrorKind.Other, detail = "standard stream handle is unavailable");
 	}
-	flushConsole();
+	ConsoleOutput.flush();
 	u32? mode = winConsoleMode(h);
 	if (mode == null) {
 		return writeWinBytes(h, data, op);
@@ -181,7 +172,7 @@ i64 platformStdinRoom(i64 wanted) {
 	if (h == null) {
 		return 0;
 	}
-	flushConsole();
+	ConsoleOutput.flush();
 	try {
 		if (winConsoleMode(h) != null) {
 			return readWinConsole(h, buffer);

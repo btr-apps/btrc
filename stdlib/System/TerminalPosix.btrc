@@ -1,25 +1,16 @@
 //! The standard streams on POSIX systems.
 
+import Library.Core.Text.ConsoleOutput;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
-import Library.System.RawStdio;
 
 bool platformTerminalIsTTY(i32 fd) {
 	return isatty(fd) != 0;
 }
 
-/// Lets out what `Console` has printed, so that it comes before whatever happens next.
-void flushConsole() {
-	try {
-		fflush(null);
-	} catch (PlatformError ignored) {
-		// The streams that failed say so themselves when they are written to.
-	}
-}
-
 /// Writes a part of `bytes`, which has at least one, and returns how many.
 i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
-	flushConsole();
+	ConsoleOutput.flush();
 	while (true) {
 		try {
 			i64 wrote = write(fd, bytes.sliceTo(oneTransfer(bytes.length)));
@@ -28,9 +19,7 @@ i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
 			}
 			return wrote;
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 	return 0;
@@ -64,14 +53,12 @@ void platformStdioWriteStderr(string text) {
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
 i64 platformStdioRead(MemoryRange<u8> buffer) {
-	flushConsole();
+	ConsoleOutput.flush();
 	while (true) {
 		try {
 			return read(i32(STDIN_FILENO()), buffer.sliceTo(oneTransfer(buffer.length)));
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 	return 0;

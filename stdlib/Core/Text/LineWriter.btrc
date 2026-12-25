@@ -122,12 +122,29 @@ class LineWriter {
 	private const u64 window = Thread.current();
 	private AtomicCell<u64> thread = @cell(u64(0));
 
+	/// How many buffers the thread has written.
+	private i64 turns = 0;
+
 	private LineWriter() {}
+
+	/// Who takes the lines: `LINES_AT_ONCE`, `LINES_TAKEN`, or 0 in a library.
+	@inline @noThrow @realtime @send private static Address<AtomicCell<i32>> state() {
+		return Memory.offset(Memory.own<AtomicCell<i32>>(OWN_LINES), 2);
+	}
+
+	/// Returns once the system has the lines that the program printed before.
+	@noThrow @send static void flush() {
+		if (Memory.atomicLoad(Memory.read(LineWriter.state(), 0), i32(MemoryOrder.Acquire)) == LINES_TAKEN) {
+			LineTaker take = Memory.read(Memory.own<LineTaker>(OWN_LINES), 0);
+			take(Memory.own<u8>(OWN_LINES), -1, false);
+		}
+		Memory.writeLine(Memory.own<u8>(OWN_LINES), -1, false, true);
+	}
 
 	/// Starts the thread, and gives it all that the program prints from now on. Returns whether the system could, and whether
 	/// this is a program: a library writes its lines at once.
 	static bool start() {
-		Address<AtomicCell<i32>> state = Memory.offset(Memory.own<AtomicCell<i32>>(OWN_LINES), 2);
+		Address<AtomicCell<i32>> state = LineWriter.state();
 		if (!Thread.runBeside() || Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != LINES_AT_ONCE) {
 			return false;
 		}
@@ -141,6 +158,8 @@ class LineWriter {
 		LineTaker take = (Address<u8> start, i64 length, bool toError) => {
 			if (@addressInt(start) == 0) {
 				writer.end();
+			} else if (length < 0) {
+				writer.waitForLines();
 			} else {
 				writer.add(start, length, toError);
 			}
@@ -188,6 +207,19 @@ class LineWriter {
 		}
 	}
 
+	/// Waits until the lines are written that wait now. Those that come meanwhile don't make it longer.
+	@noThrow @send private void waitForLines() {
+		self.lock.acquire();
+		i64 last = self.turns + (self.isWriting ? 1 : 0) + (self.open.isEmpty ? 0 : 1);
+		while (self.turns < last) {
+			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
+			self.lock.release();
+			Thread.wait(self.emptied, seen, I64_MAX);
+			self.lock.acquire();
+		}
+		self.lock.release();
+	}
+
 	/// What the thread does until the program ends.
 	@noThrow @send private void run() {
 		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Release));
@@ -212,6 +244,7 @@ class LineWriter {
 			} catch (IError noMemory) {}
 			self.lock.acquire();
 			self.isWriting = false;
+			self.turns += 1;
 			self.lock.release();
 			self.announce();
 		}

@@ -26,6 +26,8 @@ const i64 ZIP_END_LENGTH = 22;
 const i64 ZIP_COMMENT_MAX = 65535;
 /// How many bytes an entry of the directory has without its name, extra bytes and comment.
 const i64 ZIP_ENTRY_LENGTH = 46;
+/// Default safety cap on unpacked bytes returned for one ZIP entry (256 MiB).
+const i64 ZIP_DEFAULT_MAX_OUTPUT_BYTES = 268435456;
 
 /// What an archive says of one entry. It never changes.
 public struct ZipEntry {
@@ -157,8 +159,16 @@ public class ZipReader {
 			}
 			string name = string.fromSystemBytes(directory.readBytes(i64(file.nameLength)));
 			directory.skip(i64(file.extraLength) + i64(entry.commentLength));
-			if (!allowUnsafePaths && !ZipReader.isSafeEntryName(name)) {
-				throw CompressionError(f"unsafe ZIP entry path: {name}");
+			if (!allowUnsafePaths) {
+				if (!ZipReader.isSafeEntryName(name)) {
+					throw CompressionError(f"unsafe ZIP entry path: {name}");
+				}
+				if ((entry.versionMadeBy >> 8) == 3 && ((entry.externalAttrs >> 16) & 0xF000) == 0xA000) {
+					throw CompressionError(f"unsafe ZIP symlink entry: {name}");
+				}
+				if (index.has(name)) {
+					throw CompressionError(f"duplicate ZIP entry name: {name}");
+				}
 			}
 			entries.push(ZipEntry(name, file.method, file.crc32, i64(file.compressedSize), i64(file.uncompressedSize), i64(entry.localFileOffset)));
 			index[name] = i;
@@ -188,10 +198,10 @@ public class ZipReader {
 		return self.list[idx];
 	}
 
-	/// Extracts and verifies the raw bytes of `entry`.
-	public const MemoryRange<u8> readEntryData(ZipEntry entry) {
+	/// Extracts and verifies the raw bytes of `entry`, enforcing `maxOutputBytes`.
+	public const MemoryRange<u8> readEntryData(ZipEntry entry, i64 maxOutputBytes = ZIP_DEFAULT_MAX_OUTPUT_BYTES) {
 		try {
-			return self.readEntryDataInner(entry);
+			return self.readEntryDataInner(entry, maxOutputBytes);
 		} catch (FormatError err) {
 			throw CompressionError(err.message());
 		} catch (IndexError err) {
@@ -199,7 +209,10 @@ public class ZipReader {
 		}
 	}
 
-	private const MemoryRange<u8> readEntryDataInner(ZipEntry entry) {
+	private const MemoryRange<u8> readEntryDataInner(ZipEntry entry, i64 maxOutputBytes) {
+		if (maxOutputBytes < 0 || entry.uncompressedSize > maxOutputBytes) {
+			throw CompressionError(f"ZIP entry uncompressed size {entry.uncompressedSize} exceeds limit {maxOutputBytes}");
+		}
 		ByteReader bytes = ByteReader(self.data, "the ZIP entry ends too early");
 		string notThere = "there is no ZIP entry where the directory says";
 		if (entry.localHeaderOffset < 0 || entry.localHeaderOffset > bytes.length) {
@@ -214,7 +227,7 @@ public class ZipReader {
 		if (entry.method == ZIP_METHOD_STORE) {
 			plain = raw;
 		} else if (entry.method == ZIP_METHOD_DEFLATE) {
-			plain = Deflate.decompress(raw, entry.uncompressedSize);
+			plain = Deflate.decompress(raw, Math.min(entry.uncompressedSize, maxOutputBytes));
 		} else {
 			throw CompressionError("unsupported ZIP compression method");
 		}
@@ -228,17 +241,17 @@ public class ZipReader {
 	}
 
 	/// Extracts and verifies the bytes of entry `name`, throwing `CompressionError` if missing.
-	public const MemoryRange<u8> readEntry(string name) {
+	public const MemoryRange<u8> readEntry(string name, i64 maxOutputBytes = ZIP_DEFAULT_MAX_OUTPUT_BYTES) {
 		ZipEntry? e = self.entry(name);
 		if (e == null) {
 			throw CompressionError(f"ZIP entry not found: {name}");
 		}
-		return self.readEntryData(e);
+		return self.readEntryData(e, maxOutputBytes);
 	}
 
 	/// Extracts entry `name` as text. Throws `EncodingError` if it is no UTF-8.
-	public string readText(string name) {
-		const MemoryRange<u8> bytes = self.readEntry(name);
+	public string readText(string name, i64 maxOutputBytes = ZIP_DEFAULT_MAX_OUTPUT_BYTES) {
+		const MemoryRange<u8> bytes = self.readEntry(name, maxOutputBytes);
 		return string.fromBytes(bytes);
 	}
 }

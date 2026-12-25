@@ -5,7 +5,6 @@
 //! treats both alike. Only when a limit is exceeded does the run look for the processes that the child started, to end them.
 
 import Library.Interop.Posix.FileDescriptor;
-import Library.Interop.Posix.Process;
 import Library.Interop.Posix.Raw;
 import Library.Core.Time.Clock;
 import Library.System.ChildPipeBackend;
@@ -78,7 +77,7 @@ class PlatformChildProcess {
 		if (self.isClosed) {
 			return self.cachedExit;
 		}
-		var (wpid, rawStatus) = waitProcess(self.pid, i32(WNOHANG()));
+		var (wpid, rawStatus) = waitpid(self.pid, i32(WNOHANG()));
 		return wpid == 0 ? null : self.endWith(rawStatus);
 	}
 
@@ -86,7 +85,7 @@ class PlatformChildProcess {
 		if (self.isClosed) {
 			return;
 		}
-		sendSignal(self.pid, hostSignalNumber(sig));
+		kill(self.pid, hostSignalNumber(sig));
 	}
 
 	@closes @noThrow void close() {
@@ -101,19 +100,19 @@ class PlatformChildProcess {
 }
 
 i32 platformProcessPid() {
-	return processId();
+	return getpid();
 }
 
 i32 platformProcessParentPid() {
-	return parentProcessId();
+	return getppid();
 }
 
 u32 platformProcessUid() {
-	return uid();
+	return getuid();
 }
 
 u32 platformProcessEffectiveUid() {
-	return effectiveUid();
+	return geteuid();
 }
 
 /// Whether `path` is a file that this program may run. Its mode alone doesn't tell for whom.
@@ -198,12 +197,10 @@ void setNonBlocking(FileDescriptor file) {
 i32 waitPosixPid(i32 pid) {
 	while (true) {
 		try {
-			var (_, rawStatus) = waitProcess(pid);
+			var (_, rawStatus) = waitpid(pid, 0);
 			return rawStatus;
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 	return 0;
@@ -241,13 +238,10 @@ class PosixOutputReader {
 				run.keep(self.kept, got);
 				self.isAtEnd = got == 0;
 			} catch (PlatformError e) {
-				ErrorKind kind = e.kind;
-				if (kind == ErrorKind.WouldBlock) {
+				if (e.kind == ErrorKind.WouldBlock) {
 					return;
 				}
-				if (kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				throw e;
 			}
 		}
 		if (self.isAtEnd) {
@@ -308,10 +302,7 @@ class PosixInputWriter {
 			try {
 				self.sent += self.writer.write(self.data.subrange(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
 			} catch (PlatformError e) {
-				ErrorKind kind = e.kind;
-				if (kind != ErrorKind.Interrupted) {
-					return kind == ErrorKind.WouldBlock;
-				}
+				return e.kind == ErrorKind.WouldBlock;
 			}
 		}
 		return self.sent < self.data.length;

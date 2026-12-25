@@ -126,12 +126,6 @@ class Link { public Link? next = null; @weak public Link? back = null; public i6
     two.back = one;
     return two.at;
 }
-class Leaf { public i64 at; public Leaf(i64 at) { self.at = at; } }
-@send i64 leaf(i64 at) {
-    Leaf one = Leaf(at);
-    Leaf two = one;
-    return two.at;
-}
 i64 loops(i64 rounds) {
     Atomic<i64> sum = Atomic<i64>(0);
     for (i64 round = 0; round < rounds; round += 1) {
@@ -185,6 +179,7 @@ class Pools(Programs):
                 Vector<Atomic<i64>> seen = [];
                 for (i64 i = 0; i < count; i += 1) { seen.push(Atomic<i64>(0)); }
                 parallel for one in seen { one.add(1); }
+                seen.push(Atomic<i64>(1));  // the loop has let go of the list
                 for one in seen { if (one.get() != 1) { wrong += 1; } }
             }
             Console.print(wrong);
@@ -286,12 +281,10 @@ class Pools(Programs):
                     before="import Library.Core.Time.Clock;\nimport Library.System.ProcessMetrics;\n")
 
     def test_the_thread_sanitizer_finds_nothing(self):
-        # The collector has one lock for all objects that can be in a cycle, and threads spin on it. With so many threads
-        # the sanitizer keeps the one that has it from giving it back. So the loops make objects that can't be in a cycle.
         workspace = self.program(("""
             var (wrong, stolen) = Probe.race(30000, 7);
             Console.print(wrong);
-            Console.print(loops(20));""",), LOOPS.replace("sum.add(pair(1))", "sum.add(leaf(1))"), "Gallery", {})
+            Console.print(loops(20));""",), LOOPS, "Gallery", {})
         checked, trial = workspace.root / "checked-cc", workspace.root / "trial"
         checked.write_text('#!/bin/sh\nexec "${CC_BELOW:-cc}" -fsanitize=thread "$@"\n')
         checked.chmod(0o755)

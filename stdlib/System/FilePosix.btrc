@@ -77,55 +77,35 @@ class PlatformFileHandle {
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
 
 	i64 read(MemoryRange<u8> buffer) {
-		while (!buffer.isEmpty) {
-			try {
-				return self.fd.readBytes(buffer);
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e.at(self.filePath);
-				}
-			}
+		try {
+			return self.fd.readBytes(buffer);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
 		}
-		return 0;
 	}
 
 	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
-		while (!buffer.isEmpty) {
-			try {
-				return self.fd.preadBytes(buffer, offset);
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e.at(self.filePath);
-				}
-			}
+		try {
+			return self.fd.preadBytes(buffer, offset);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
 		}
-		return 0;
 	}
 
 	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
-		while (!data.isEmpty) {
-			try {
-				return self.fd.pwriteBytes(data, offset);
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e.at(self.filePath);
-				}
-			}
+		try {
+			return self.fd.pwriteBytes(data, offset);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
 		}
-		return 0;
 	}
 
 	i64 write(const MemoryRange<u8> data) {
-		while (!data.isEmpty) {
-			try {
-				return self.fd.writeBytes(data);
-			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e.at(self.filePath);
-				}
-			}
+		try {
+			return self.fd.writeBytes(data);
+		} catch (PlatformError e) {
+			throw e.at(self.filePath);
 		}
-		return 0;
 	}
 
 	i64 seek(i64 offset, SeekFrom from) {

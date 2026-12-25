@@ -547,8 +547,16 @@ string winFinalPath(WinHandle h, string path) {
 	});
 }
 
-/// Without the `\\?\` in front that a final path has, unless Windows would read the rest as another path: it drops a dot at the end
-/// of a name, for example.
+/// `full` without the `\\?\` in front, unless Windows would read the rest as another path: it drops a dot at the end of a name, for
+/// example.
+string winPlainPath(string full) {
+	if (!full.startsWith("\\\\?\\")) {
+		return full;
+	}
+	string plain = full.startsWith("\\\\?\\UNC\\") ? f"\\\\{full.sliceFrom(8)}" : full.sliceFrom(4);
+	return Path.isAbsolute(plain) && fullPath(plain) == plain ? plain : full;
+}
+
 string platformFileRealPath(string path) {
 	string full = "";
 	try {
@@ -561,9 +569,7 @@ string platformFileRealPath(string path) {
 	} catch (PlatformError e) {
 		throw e.at(path);
 	}
-	bool onServer = full.startsWith("\\\\?\\UNC\\");
-	string plain = onServer ? f"\\\\{full.sliceFrom(8)}" : full.sliceFrom(4);
-	return Path.isAbsolute(plain) && fullPath(plain) == plain ? plain : full;
+	return winPlainPath(full);
 }
 
 /// Reads where the symbolic link or junction at `path` leads, as it's written in the link. Nothing has to exist there.
