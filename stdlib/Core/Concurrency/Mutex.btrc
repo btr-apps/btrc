@@ -14,6 +14,8 @@ const i32 AWAITED = 2;
 /// A value that threads share, one at a time. Only a guard gives the value, and the mutex is locked while the guard lives.
 ///
 /// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Task};
+///
 /// void main() {
 /// 	Mutex<i64> total = Mutex<i64>(0);
 /// 	VoidTask adding = spawn(() => { total.lock().value += 2; });
@@ -26,6 +28,8 @@ const i32 AWAITED = 2;
 /// for good, and what a guard gives is the object itself, so that the thread with the guard can change it:
 ///
 /// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Task};
+///
 /// class Names {
 /// 	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
 /// 	public Names() {}
@@ -170,6 +174,8 @@ public class MutexGuard<T> {
 /// `wakeAll`. A wait can also end without that, so it belongs in a loop that looks at the value:
 ///
 /// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Task};
+///
 /// void main() {
 /// 	Mutex<bool> isReady = Mutex<bool>(false);
 /// 	CondVar changed = CondVar();
@@ -183,6 +189,8 @@ public class MutexGuard<T> {
 /// 		left = changed.wait(guard, left);
 /// 	}
 /// 	Console.print(guard.value); // => true
+/// 	guard.unlock();
+/// 	setting.join();
 /// }
 /// ```
 public class CondVar {

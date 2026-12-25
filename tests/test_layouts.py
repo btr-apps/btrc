@@ -188,6 +188,19 @@ void main() {
 }
 """, ["7 9 3"])
 
+    def test_only_a_call_of_a_derived_operator_passes_the_large_struct(self):
+        page = """struct Page {
+	public i32[4096] words = [7; 4096];
+	public i32 number = 1;
+}
+class Book { public Page page = Page(); }
+"""
+        self.prints(page + "void main() { Console.print(Book().page.words[0]); }", ["7"])
+        self.reports(page + """bool same(Book a, Book b) { return a.page == b.page; }
+void main() {}
+""", ["Main.btrc:6:43: E0103: this takes 16388 bytes, and 16384 is the most on the stack: "
+      "put it in an object's field, or use a MemoryRange"])
+
     def test_a_thread_that_runs_out_of_stack_stops_there(self):
         language = load(ROOT / "spec")
         for system in ("c", "linux", "android", "macos", "ios"):

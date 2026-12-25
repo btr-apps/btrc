@@ -290,7 +290,7 @@ class Holder { public Node? a = null; }
 """)
 
     def test_an_object_that_prints_when_it_ends_does_so_after_the_realtime_code_that_drops_it(self):
-        self.prints(["77", "1"], "dropInRt(Holder(Node(77)));", "Console.print(1);", before="""
+        self.prints(["77", "1"], "dropInRt(Holder(Node(77)));", "Console.print(i64(1));", before="""
 class Node {
     public i64 id;
     public Node(i64 id) { self.id = id; }

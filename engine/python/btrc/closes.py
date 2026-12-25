@@ -57,9 +57,9 @@ class ClosesFlow:
 
     def root_local(self, core, env: dict | None = None) -> Local | None:
         core = releases.itself(self.checker.language, core) if isinstance(core, Core) else core
-        name = marked(core, "memberOf", "Field") if isinstance(core, Core) else None
-        if name and isinstance(on := core.values[0], Core) and name.text in closing(self.checker.types, on.type):
-            return self.fields.get(name.text if flow_analysis.variable(on, True) is self.checker.object else "", OTHER)
+        name = flow_analysis.member(core, "Field") if isinstance(core, Core) else None
+        if name and isinstance(on := core.values[0], Core) and name in closing(self.checker.types, on.type):
+            return self.fields.get(name if flow_analysis.variable(on, True) is self.checker.object else "", OTHER)
         loc = core if isinstance(core, Local) else flow_analysis.variable(core, True)
         return held if isinstance(held := (env or {}).get(loc), Local) else loc
 
@@ -328,7 +328,7 @@ class ClosesFlow:
             self.check_alive(env, loc, node.word)
             state = env.get(loc, STORED)
             if loc is OTHER and consume or loc in self.own and state != ABSENT and consume in ("transfer", "store"):
-                self.refuse(node.word, f"'{(marked(node, "memberOf", "Field") or loc).text}' belongs to its object, "
+                self.refuse(node.word, f"'{flow_analysis.member(node, "Field") or loc.text}' belongs to its object, "
                                        f"which has to close it: no other code can close, keep or replace it")
             if consume:
                 self.check_own(env, loc, node.word)

@@ -1,14 +1,25 @@
 """Tests for `btrc-build docs` and `docs-test`: the pages of Markdown, and the samples in doc comments, built and run."""
 
 import json
-import re
 import shutil
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 import tool_commands
-from tool_commands import ROOT
+from test_build import ROOT
+from manifests import here
+from btrc import bind_gen, manifest
+
+
+def package_files(language: Path) -> None:
+    """Give a small language the build's package format and host settings."""
+    spec = ROOT / "spec"
+    shutil.copy(spec / "manifest.toml", language)
+    bindings = (spec / "language" / "bindings.btrd").read_text()
+    host = next(part for part in bindings.split("\n\n") if part.endswith("surface host;"))
+    (language / "host.btrd").write_text(host + "\n")
 
 
 class DocsTests(unittest.TestCase):
@@ -90,7 +101,7 @@ class DocsTests(unittest.TestCase):
             root = Path(tmp)
             mini = root / "lang"
             mini.mkdir()
-            shutil.copy(ROOT / "spec" / "manifest.toml", mini)  # what a btrc.toml can say is part of a language
+            package_files(mini)
             (mini / "mini.btrd").write_text(
                 '//! Mini language.\n'
                 '//! ```mini\n'
@@ -167,15 +178,27 @@ class DocsTests(unittest.TestCase):
     def test_every_sample_of_the_standard_library_runs(self):
         """Each sample is built with its own package and what that one depends on. UI's are in test_stdlib_ui."""
         lib = ROOT / "stdlib"
-        samples = {}
+        packages = manifest.stdlib_packages()
+        folders = {Path(path): name for name, path in packages.items()}
+        sources = {}
         for file in sorted(lib.rglob("*.btrc")):
-            package = file.relative_to(lib).parts[0]
-            if package != "UI" and "```btrc" in file.read_text():
-                samples.setdefault(package, []).append(file)
-        self.assertIn("Testing", samples)
-        for package, files in samples.items():
-            needs = re.findall(r'"Library\.(\w+)"', (lib / package / "btrc.toml").read_text().partition("stdlib = ")[2].partition("\n")[0])
-            deps = [(f"Library.{name}", lib / name) for name in sorted({package, *needs})]
+            if "build" not in file.relative_to(lib).parts:
+                folder = next(parent for parent in file.parents if parent in folders)
+                sources.setdefault(folder, []).append(str(file))
+        host, samples = here(), {}
+        for folder, paths in sources.items():
+            name = folders[folder]
+            if name == "Library.UI":
+                continue
+            data = tomllib.loads((folder / "btrc.toml").read_text())
+            modules, errors = bind_gen.platform_files(str(folder), data, host, paths)
+            self.assertEqual(errors, [])
+            files = [path for path in paths if modules.get(path) != "" and "```btrc" in Path(path).read_text()]
+            if files:
+                samples[name] = files, data["package"].get("stdlib", [])
+        self.assertIn("Library.Testing", samples)
+        for package, (files, needs) in samples.items():
+            deps = [(name, packages[name]) for name in sorted({package, *needs})]
             for item in tool_commands.run_samples(files, deps=deps):
                 with self.subTest(file=Path(item["file"]).name, line=item["line"]):
                     self.assertEqual((item["mode"], item["message"]), ("run", ""))

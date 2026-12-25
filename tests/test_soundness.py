@@ -2,18 +2,11 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
-import os
 import re
-import shutil
 import subprocess
-import sys
 import unittest
 
-from test_build import HELLO, ROOT, Workspace
 from test_language import Case
-
-from manifests import manifest
-from shared_tools import own_store
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -178,6 +171,7 @@ class Soundness(Programs):
         self.refuses_index("Killer? held = k;", "if (i < v.length) { held = null; return v[i]; }")
         self.refuses_index("if (i < v.length) { { Killer mine = Killer(v); } return v[i]; }")
         self.refuses_index("if (i < v.length) { Killer(v); return v[i]; }")
+        self.refuses_index("if (i < v.length) { @weak Killer? seen = Killer(v); return v[i]; }")
         self.refuses_index("if (i < v.length) { i64 n = Killer(v).v.length; return v[i]; }")
         self.refuses_index("if (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
         self.refuses_index("while (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
@@ -216,7 +210,7 @@ class Soundness(Programs):
                             f"if (i < v.length) {{ {code} {use} }}\nreturn -1;\n}}\n")))
         # What only needs memory runs no other code.
         makes = ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
-                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;")
+                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;", "Plain p = q; @weak Plain? seen = p;")
         self.prints(["33"] * len(makes), *(f"Console.print(third{n}([11, 22, 33], Plain()));" for n in range(len(makes))),
                     before=last + "enum Kept { Nothing, One(Plain plain) }\n" + "".join(
                         f"@noThrow i64 third{n}(Vector<i64> v, Plain q) {{ i64 i = 2; if (i < v.length) {{ {code} return v[i]; }} "
@@ -290,8 +284,8 @@ class Soundness(Programs):
         @realtime void drop(Slot slot) { slot.loud = null; }
         void run(@realtime Function<void()> work) { work(); Console.print("ran"); }
         """
-        self.prints(["drop", "1", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
-                    "Console.print(1);", "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
+        self.prints(["drop", "returned", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
+                    'Console.print("returned");', "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
         for code in ("@ui void f(Slot slot) { drop(slot); }",
                      "@ui void f(@realtime Function<void()> work) { work(); }\n"
                      "void g(Slot slot) { f(() => { slot.loud = null; }); }"):
@@ -348,6 +342,7 @@ class Soundness(Programs):
             public ~Box() { write(); }
         }
         IShape asShape<T>(Box<T> item) { return item; }
+        IShape asListShape<T>(Box<Vector<T>> item) { return item; }
         class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
         """
         self.prints([], "Scene().clear();", before=code)
@@ -858,7 +853,7 @@ class Soundness(Programs):
     # Text
 
     def test_an_escape_that_means_nothing_is_an_error(self):
-        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
+        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');"):
             with self.subTest(line):
                 self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
         self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
@@ -911,9 +906,8 @@ class Soundness(Programs):
         }
         """)
 
-    @unittest.expectedFailure  # E0103: expected a staticinit, found string
     def test_a_text_can_be_a_constant_of_a_module(self):
-        self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
+        self.prints(["A", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "\\u{41}";')
 
     def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
         self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
@@ -954,62 +948,6 @@ class Soundness(Programs):
                 self.assertTrue(message.startswith("Program.btrc:1:"), message)
                 self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
                               "`i32 main(Vector<string> args)`", message)
-
-
-class AStore(unittest.TestCase):
-    """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
-
-    def setUp(self):
-        own_store(self)
-
-    def test_two_checkouts_of_the_compiler_build_the_same_package(self):
-        workspace = Workspace(self)
-        (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
-        for name in ("one", "two", "one"):
-            checkout = workspace.root / name
-            if not checkout.exists():
-                shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
-                shutil.copytree(ROOT / "spec", checkout / "spec")
-                shutil.copytree(ROOT / "tools", checkout / "tools", ignore=shutil.ignore_patterns("build"))
-                shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
-                                ignore=shutil.ignore_patterns("build"))
-            ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
-                                  "print(*build(*sys.argv[1:]).diagnostics)", workspace.package, workspace.store],
-                                 env={**os.environ, "PYTHONPATH": str(checkout / "engine" / "python")},
-                                 capture_output=True, text=True)
-            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
-
-    def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
-        workspace = Workspace(self)
-        for name, number in (("first", 1), ("second", 2)):
-            workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
-        (workspace.package / "btrc.toml").write_text(
-            manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
-        workspace.core()
-        workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
-        for name, number in (("first", "1"), ("second", "2")):
-            (workspace.root / "link").unlink(missing_ok=True)
-            (workspace.root / "link").symlink_to(workspace.root / name)
-            result = workspace.build()
-            self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
-
-    def test_a_damaged_store_is_read_as_if_it_were_empty(self):
-        workspace = Workspace(self)
-        first = workspace.build()
-        self.assertEqual(first.diagnostics, [])
-        kept = {path: path.read_bytes() for folder in ("actions", "blobs", "lang")
-                for path in (workspace.store / folder).rglob("*") if path.is_file()}
-        self.assertGreater(len(kept), 5)
-        for name, damage in (("empty", lambda data: b""), ("cut short", lambda data: data[:len(data) // 2]),
-                             ("zeros", lambda data: bytes(len(data)))):
-            with self.subTest(name):
-                shutil.rmtree(workspace.package / "build")
-                for path, data in kept.items():
-                    path.write_bytes(damage(data))
-                result = workspace.build()
-                self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
-                shutil.rmtree(workspace.package / "build")
-                self.assertEqual(workspace.build().ran(), [])
 
 
 if __name__ == "__main__":

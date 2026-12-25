@@ -17,10 +17,11 @@ FIELD_KEYS = {"fieldIndex": "index", "fieldOffset": "offset", "fieldSize": "size
 
 
 def member_call_parts(node: Core) -> tuple[int | None, int | None]:
-    fi = next((i for i, p in enumerate(node.feature.parameters) if p.takes == "Function" and p.has("memberOf")), None)
-    if fi is None:
-        return None, None
-    return fi, node.feature.by_name.get(str(node.feature.parameters[fi].annotation("memberOf").values[0]))
+    """A method names its receiver with @memberOf. An overloaded operator takes its first operand as the receiver."""
+    for index, p in enumerate(node.feature.parameters):
+        if p.takes == "Function" and ((member := p.annotation("memberOf")) or p.has("overload")):
+            return index, node.feature.by_name.get(str(member.values[0])) if member else 0
+    return None, None
 
 
 def receiver(core: Core) -> int | None:
@@ -148,6 +149,11 @@ def aggregate_layout(types, fields: list, align: int = 0, packed: bool = False, 
     return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": total_size - cur}
 
 
+def derived_operator(function: dict) -> bool:
+    """An operator a type gets from its fields. Its parameters take stack space only when the program calls it."""
+    return function.get("derived", False) and not function.get("accessor")
+
+
 def check_size(checker, word: Word, name: str, stored: bool,
                advice: str = "put it in an object's field, or use a MemoryRange") -> None:
     """Refuses a value that is too large: a type can have so many bytes, and a variable on a thread's stack far
@@ -259,8 +265,10 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)):
-            name = next((v.text for p, v in zip(ps, target.values) if p.takes == "Field"), "")
-            if name in ((bt.shape or {}) if isinstance(bt, UserType) else {}).get("consts", ()) and not (
+            consts = (bt.shape or {}).get("consts", ()) if isinstance(bt, UserType) else ()
+            name = next((f.text for p, v in zip(ps, target.values) if p.takes == "Field"
+                         for f in (v if isinstance(v, list) else [v]) if f.text in consts), None)
+            if name and not (
                     checker.table.own.get("constructor") and base.values[0] is checker.object
                     and checker.declared.text == checker.table.own["name"].rpartition(".")[2]):  # not in a closure
                 raise CheckError(target.word, "E0108", f"'{name}' is const: only the constructors of '{bt.word}' "
