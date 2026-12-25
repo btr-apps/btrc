@@ -5,7 +5,7 @@ import Library.Geometry.{Bounds, Vectors};
 /// A plane whose normal is shorter than this has no direction.
 const f64 PLANE_EPSILON = 1.0e-7;
 
-/// Six planes around what a camera sees, each as `(normal, distance)` with the normal pointing inwards. In a `GpuBuffer` it
+/// Six planes around what a camera sees, each as `(normal, distance)` with the normal pointing inwards. In a `GPUBuffer` it
 /// takes 96 bytes.
 public struct Frustum implements IFormattable {
 	public const f32x4 left;

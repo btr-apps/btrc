@@ -10,11 +10,11 @@
 import Library.Core.Collections.Deque;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Queue;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.TransientMemory;
 import Library.GPU.UploadRing;
 
@@ -53,8 +53,8 @@ class UploadPool extends TransientMemory {
 	/// How many parts there are, and how many bytes each has.
 	const i64 count;
 	const i64 partBytes;
-	const GpuBuffer memory;
-	const GpuQueue queue;
+	const GPUBuffer memory;
+	const GPUQueue queue;
 	// What a thread writes into: the buffer's own memory, or if the device can't map it, memory of the CPU that is copied
 	// to the buffer when a part is recorded. It is null once the pool is closed.
 	MemoryRange<u8>? bytes = null;
@@ -66,7 +66,7 @@ class UploadPool extends TransientMemory {
 	bool closedFlag = false;
 
 	/// Takes memory for `count` parts of `partBytes` each.
-	UploadPool(GpuDevice device, i64 count, i64 partBytes) {
+	UploadPool(GPUDevice device, i64 count, i64 partBytes) {
 		super();
 		if (count < 1 || count > 65536 || partBytes < 1 || partBytes > device.limits.maxBufferBytes / count) {
 			throw InvalidArgumentError(f"an UploadPool can't have {count} parts of {partBytes} bytes on this device");
@@ -137,7 +137,7 @@ class UploadPool extends TransientMemory {
 
 	/// Records in `enc` that the GPU copies the picture in a part, whose rows are `rowPitch` bytes apart, to one mip level
 	/// and layer of `dst`.
-	void copyToTexture(GpuCommandEncoder enc, UploadPart part, i64 rowPitch, GpuTexture dst, i32 mipLevel, i32 layer, i32 width, i32 height) {
+	void copyToTexture(GPUCommandEncoder enc, UploadPart part, i64 rowPitch, GPUTexture dst, i32 mipLevel, i32 layer, i32 width, i32 height) {
 		MemoryRange<u8> made = self.bytesOf(part);
 		i64 byteCount = rowPitch * i64(height);
 		if (byteCount < 1 || byteCount > self.partBytes) {

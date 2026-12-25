@@ -5,36 +5,36 @@
 
 import Library.UI.ControlCatalog;
 
-/// Resolves the default native `UiBackendKind` for an operating system identifier string.
-@noThrow public UiBackendKind defaultBackendForOs(string osName) {
+/// Resolves the default native `UIBackendKind` for an operating system identifier string.
+@noThrow public UIBackendKind defaultBackendForOS(string osName) {
 	if (osName == "macos") {
-		return UiBackendKind.AppKit;
+		return UIBackendKind.AppKit;
 	} else if (osName == "ios" || osName == "ipados") {
-		return UiBackendKind.UIKit;
+		return UIBackendKind.UIKit;
 	} else if (osName == "windows") {
-		return UiBackendKind.WinUI3;
+		return UIBackendKind.WinUI3;
 	} else if (osName == "linux") {
-		return UiBackendKind.Gtk4Adw;
+		return UIBackendKind.Gtk4Adw;
 	} else if (osName == "android") {
-		return UiBackendKind.AndroidView;
+		return UIBackendKind.AndroidView;
 	} else if (osName == "web") {
-		return UiBackendKind.WebDom;
+		return UIBackendKind.WebDom;
 	}
-	return UiBackendKind.GpuSdf;
+	return UIBackendKind.Drawn;
 }
 
-/// Selects either the opt-in themed `GpuSdf` backend or the native OS backend for `osName`.
-@noThrow public UiBackendKind selectUiBackend(string osName, bool preferGpuSdf = false, bool preferQt6 = false, bool preferWin32 = false) {
-	if (preferGpuSdf) {
-		return UiBackendKind.GpuSdf;
+/// Selects either the opt-in themed `Drawn` backend or the native OS backend for `osName`.
+@noThrow public UIBackendKind selectUIBackend(string osName, bool preferDrawn = false, bool preferQt6 = false, bool preferWin32 = false) {
+	if (preferDrawn) {
+		return UIBackendKind.Drawn;
 	}
 	if (osName == "linux" && preferQt6) {
-		return UiBackendKind.Qt6;
+		return UIBackendKind.Qt6;
 	}
 	if (osName == "windows" && preferWin32) {
-		return UiBackendKind.Win32;
+		return UIBackendKind.Win32;
 	}
-	return defaultBackendForOs(osName);
+	return defaultBackendForOS(osName);
 }
 
 /// Computes the exact display refresh period in milliseconds (`1000.0 / refreshHz`).

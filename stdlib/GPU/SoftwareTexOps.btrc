@@ -16,8 +16,8 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 
 const i64 SW_CLEAR_SCRATCH_BYTES = 16;
@@ -33,24 +33,24 @@ const f64 SW_SRGB_A = 0.055;
 const f64 SW_SRGB_GAMMA = 2.4;
 
 /// The linear value of an sRGB value from 0 to 1.
-@realtime f64 softwareSrgbToLinear(f64 v) {
+@realtime f64 softwareSRGBToLinear(f64 v) {
 	return v <= SW_SRGB_DEC_CUTOFF ? v / SW_SRGB_LINEAR_SCALE : Math.pow((v + SW_SRGB_A) / (1.0 + SW_SRGB_A), SW_SRGB_GAMMA);
 }
 
 /// The sRGB curve for 8 bits as two tables, so that no texel takes a power. A texture whose format has it owns one.
-struct SoftwareSrgbTable {
+struct SoftwareSRGBTable {
 	/// The linear value of each code.
 	MemoryRange<f32> linear;
 	/// The smallest linear value that is stored as each code: where the curve is half a code below it.
 	MemoryRange<f32> smallest;
 
-	SoftwareSrgbTable() {
+	SoftwareSRGBTable() {
 		MemoryRange<f32> linear = MemoryRange.allocate<f32>(SW_SRGB_CODES);
 		MemoryRange<f32> smallest = MemoryRange.allocate<f32>(SW_SRGB_CODES);
 		for (i64 code = 0; code < SW_SRGB_CODES; code += 1) {
-			linear[code] = f32(softwareSrgbToLinear(f64(code) / 255.0));
+			linear[code] = f32(softwareSRGBToLinear(f64(code) / 255.0));
 			if (code > 0) {
-				f64 exact = softwareSrgbToLinear((f64(code) - 0.5) / 255.0);
+				f64 exact = softwareSRGBToLinear((f64(code) - 0.5) / 255.0);
 				f32 near = f32(exact);
 				smallest[code] = f64(near) < exact ? Math.f32FromBits(Math.f32ToBits(near) + 1) : near;
 			}
@@ -100,58 +100,58 @@ struct SoftwareSrgbTable {
 }
 
 /// Writes the channels that an integer `format` has.
-@send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GpuFormat format, u32x4 bits) {
-	if (format == GpuFormat.R16Uint) {
+@send void writeIntegerPixel(MemoryRange<u8> dst, i64 off, GPUFormat format, u32x4 bits) {
+	if (format == GPUFormat.R16Uint) {
 		Bytes.writeU16LE(dst, off, u16(Math.min(bits.x, SW_U16_MAX)));
 		return;
 	}
 	Bytes.writeU32LE(dst, off, bits.x);
-	if (format == GpuFormat.RG32Uint || format == GpuFormat.RGBA32Uint) {
+	if (format == GPUFormat.RG32Uint || format == GPUFormat.RGBA32Uint) {
 		Bytes.writeU32LE(dst, off + 4, bits.y);
 	}
-	if (format == GpuFormat.RGBA32Uint) {
+	if (format == GPUFormat.RGBA32Uint) {
 		Bytes.writeU32LE(dst, off + 8, bits.z);
 		Bytes.writeU32LE(dst, off + 12, bits.w);
 	}
 }
 
 /// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
-@send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GpuFormat format) {
-	if (format == GpuFormat.R16Uint) {
+@send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GPUFormat format) {
+	if (format == GPUFormat.R16Uint) {
 		return u32x4(u32(Bytes.readU16LE(src, off)), 0, 0, 1);
 	}
 	u32 r = Bytes.readU32LE(src, off);
-	if (format == GpuFormat.RG32Uint) {
+	if (format == GPUFormat.RG32Uint) {
 		return u32x4(r, Bytes.readU32LE(src, off + 4), 0, 1);
 	}
-	if (format == GpuFormat.RGBA32Uint) {
+	if (format == GPUFormat.RGBA32Uint) {
 		return u32x4(r, Bytes.readU32LE(src, off + 4), Bytes.readU32LE(src, off + 8), Bytes.readU32LE(src, off + 12));
 	}
 	return u32x4(r, 0, 0, 1);
 }
 
-@inline @send u8 readStencilU8(MemoryRange<u8> src, i64 off, GpuFormat format) {
-	return src[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)];
+@inline @send u8 readStencilU8(MemoryRange<u8> src, i64 off, GPUFormat format) {
+	return src[off + (format == GPUFormat.D24PlusStencil8 ? 3 : 4)];
 }
 
-@inline @send void writeStencilU8(MemoryRange<u8> dst, i64 off, GpuFormat format, u8 stencil) {
-	dst[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)] = stencil;
+@inline @send void writeStencilU8(MemoryRange<u8> dst, i64 off, GPUFormat format, u8 stencil) {
+	dst[off + (format == GPUFormat.D24PlusStencil8 ? 3 : 4)] = stencil;
 }
 
 /// A depth as a comparison sees it: what the format stores, in steps of a 24-bit whole number for `D24PlusStencil8`.
 /// Each such step is a float too, so that every format compares floats.
-@inline @realtime f32 depthToStored(f32 depth, GpuFormat format) {
-	return format == GpuFormat.D24PlusStencil8 ? f32(floatToUnorm(depth, SW_D24_MAX)) : depth;
+@inline @realtime f32 depthToStored(f32 depth, GPUFormat format) {
+	return format == GPUFormat.D24PlusStencil8 ? f32(floatToUnorm(depth, SW_D24_MAX)) : depth;
 }
 
-@inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GpuFormat format) {
+@inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GPUFormat format) {
 	u32 bits = Bytes.readU32LE(src, off);
-	return format == GpuFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
+	return format == GPUFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
 }
 
 /// Writes a depth in the steps of `depthToStored`, and leaves the stencil value next to it alone.
-@inline @send void writeStoredDepth(MemoryRange<u8> dst, i64 off, GpuFormat format, f32 stored) {
-	if (format == GpuFormat.D24PlusStencil8) {
+@inline @send void writeStoredDepth(MemoryRange<u8> dst, i64 off, GPUFormat format, f32 stored) {
+	if (format == GPUFormat.D24PlusStencil8) {
 		Bytes.writeU32LE(dst, off, (Bytes.readU32LE(dst, off) & SW_STENCIL_MASK) | u32(i64(stored)));
 	} else {
 		Bytes.writeF32LE(dst, off, stored);
@@ -166,19 +166,19 @@ class SoftwareTextureData {
 	i32 arrayLayers;
 	i32 mipLevels;
 	i32 sampleCount;
-	GpuTextureDimension dimension;
-	GpuFormat format;
+	GPUTextureDimension dimension;
+	GPUFormat format;
 	Vector<MipLevelLayout> mips;
 	i64 layerStrideBytes;
 	i64 texelBytes;
 	/// From a sample of a texel to its next one.
 	i64 sampleStrideBytes;
-	SoftwareSrgbTable? srgb;
+	SoftwareSRGBTable? srgb;
 	bool integers;
 	MemoryRange<u8> bytes;
 
 	/// `bytes` has room for all samples, `sampleStrideBytes` for each.
-	SoftwareTextureData(GpuTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, i64 sampleStrideBytes, MemoryRange<u8> bytes) {
+	SoftwareTextureData(GPUTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, i64 sampleStrideBytes, MemoryRange<u8> bytes) {
 		self.width = desc.width;
 		self.height = desc.height;
 		self.arrayLayers = desc.depthOrArrayLayers;
@@ -190,7 +190,7 @@ class SoftwareTextureData {
 		self.layerStrideBytes = layerStrideBytes;
 		self.texelBytes = i64(bytesPerPixel(desc.format));
 		self.sampleStrideBytes = sampleStrideBytes;
-		self.srgb = isSrgb(desc.format) ? SoftwareSrgbTable() : null;
+		self.srgb = isSRGB(desc.format) ? SoftwareSRGBTable() : null;
 		self.integers = isInteger(desc.format);
 		self.bytes = bytes;
 	}
@@ -203,12 +203,12 @@ class SoftwareTextureData {
 	}
 
 	@inline @send @range(min = 1) i32 sliceCountForMip(i32 mipLevel) {
-		return self.dimension == GpuTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : clampMin1I32(self.arrayLayers);
+		return self.dimension == GPUTextureDimension.D3 ? textureMipExtent(self.arrayLayers, mipLevel) : clampMin1I32(self.arrayLayers);
 	}
 
 	@inline @send i64 sliceBaseOffset(i32 mipLevel, i32 arrayLayer) {
 		MipLevelLayout mip = self.mips[i64(mipLevel)];
-		if (self.dimension == GpuTextureDimension.D3) {
+		if (self.dimension == GPUTextureDimension.D3) {
 			return mip.byteOffset + i64(arrayLayer) * mip.byteSize;
 		}
 		return i64(arrayLayer) * self.layerStrideBytes + mip.byteOffset;
@@ -224,69 +224,69 @@ class SoftwareTextureData {
 	@send void write(i64 off, f32x4 rgba) {
 		MemoryRange<u8> dst = self.bytes;
 		switch (self.format) {
-			case GpuFormat.R8Unorm:
+			case GPUFormat.R8Unorm:
 				dst[off] = floatToUnorm8(rgba.x);
-			case GpuFormat.RG8Unorm:
+			case GPUFormat.RG8Unorm:
 				dst[off] = floatToUnorm8(rgba.x);
 				dst[off + 1] = floatToUnorm8(rgba.y);
-			case GpuFormat.RGBA8Unorm:
+			case GPUFormat.RGBA8Unorm:
 				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.x, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.z, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
-			case GpuFormat.BGRA8Unorm:
+			case GPUFormat.BGRA8Unorm:
 				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.z, 255) | (floatToUnorm(rgba.y, 255) << 8) | (floatToUnorm(rgba.x, 255) << 16) | (floatToUnorm(rgba.w, 255) << 24));
-			case GpuFormat.RGBA8UnormSrgb:
-				self.writeSrgb(off, rgba.x, rgba.y, rgba.z, rgba.w);
-			case GpuFormat.BGRA8UnormSrgb:
-				self.writeSrgb(off, rgba.z, rgba.y, rgba.x, rgba.w);
-			case GpuFormat.R16Float:
+			case GPUFormat.RGBA8UnormSRGB:
+				self.writeSRGB(off, rgba.x, rgba.y, rgba.z, rgba.w);
+			case GPUFormat.BGRA8UnormSRGB:
+				self.writeSRGB(off, rgba.z, rgba.y, rgba.x, rgba.w);
+			case GPUFormat.R16Float:
 				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
-			case GpuFormat.RG16Float:
+			case GPUFormat.RG16Float:
 				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
 				Bytes.writeU16LE(dst, off + 2, Bits.f32ToF16Bits(rgba.y));
-			case GpuFormat.RGBA16Float:
+			case GPUFormat.RGBA16Float:
 				Bytes.writeU16LE(dst, off, Bits.f32ToF16Bits(rgba.x));
 				Bytes.writeU16LE(dst, off + 2, Bits.f32ToF16Bits(rgba.y));
 				Bytes.writeU16LE(dst, off + 4, Bits.f32ToF16Bits(rgba.z));
 				Bytes.writeU16LE(dst, off + 6, Bits.f32ToF16Bits(rgba.w));
-			case GpuFormat.R32Float:
+			case GPUFormat.R32Float:
 				Bytes.writeF32LE(dst, off, rgba.x);
-			case GpuFormat.RG32Float:
+			case GPUFormat.RG32Float:
 				Bytes.writeF32LE(dst, off, rgba.x);
 				Bytes.writeF32LE(dst, off + 4, rgba.y);
-			case GpuFormat.RGBA32Float:
+			case GPUFormat.RGBA32Float:
 				Bytes.writeF32LE(dst, off, rgba.x);
 				Bytes.writeF32LE(dst, off + 4, rgba.y);
 				Bytes.writeF32LE(dst, off + 8, rgba.z);
 				Bytes.writeF32LE(dst, off + 12, rgba.w);
-			case GpuFormat.RGB10A2Unorm:
+			case GPUFormat.RGB10A2Unorm:
 				Bytes.writeU32LE(dst, off, floatToUnorm(rgba.x, SW_RGB10_MAX) | (floatToUnorm(rgba.y, SW_RGB10_MAX) << 10) | (floatToUnorm(rgba.z, SW_RGB10_MAX) << 20) | (floatToUnorm(rgba.w, SW_A2_MAX) << 30));
-			case GpuFormat.R16Unorm:
+			case GPUFormat.R16Unorm:
 				Bytes.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
-			case GpuFormat.RGBA16Unorm:
+			case GPUFormat.RGBA16Unorm:
 				Bytes.writeU16LE(dst, off, u16(floatToUnorm(rgba.x, SW_U16_MAX)));
 				Bytes.writeU16LE(dst, off + 2, u16(floatToUnorm(rgba.y, SW_U16_MAX)));
 				Bytes.writeU16LE(dst, off + 4, u16(floatToUnorm(rgba.z, SW_U16_MAX)));
 				Bytes.writeU16LE(dst, off + 6, u16(floatToUnorm(rgba.w, SW_U16_MAX)));
-			case GpuFormat.R16Uint:
-				writeIntegerPixel(dst, off, GpuFormat.R16Uint, floatToInteger(rgba, false));
-			case GpuFormat.R32Uint:
-				writeIntegerPixel(dst, off, GpuFormat.R32Uint, floatToInteger(rgba, false));
-			case GpuFormat.RG32Uint:
-				writeIntegerPixel(dst, off, GpuFormat.RG32Uint, floatToInteger(rgba, false));
-			case GpuFormat.RGBA32Uint:
-				writeIntegerPixel(dst, off, GpuFormat.RGBA32Uint, floatToInteger(rgba, false));
-			case GpuFormat.R32Sint:
-				writeIntegerPixel(dst, off, GpuFormat.R32Sint, floatToInteger(rgba, true));
-			case GpuFormat.D32Float:
-				writeStoredDepth(dst, off, GpuFormat.D32Float, depthToStored(rgba.x, GpuFormat.D32Float));
-			case GpuFormat.D24PlusStencil8:
-				writeStoredDepth(dst, off, GpuFormat.D24PlusStencil8, depthToStored(rgba.x, GpuFormat.D24PlusStencil8));
-			case GpuFormat.D32FloatStencil8:
-				writeStoredDepth(dst, off, GpuFormat.D32FloatStencil8, depthToStored(rgba.x, GpuFormat.D32FloatStencil8));
+			case GPUFormat.R16Uint:
+				writeIntegerPixel(dst, off, GPUFormat.R16Uint, floatToInteger(rgba, false));
+			case GPUFormat.R32Uint:
+				writeIntegerPixel(dst, off, GPUFormat.R32Uint, floatToInteger(rgba, false));
+			case GPUFormat.RG32Uint:
+				writeIntegerPixel(dst, off, GPUFormat.RG32Uint, floatToInteger(rgba, false));
+			case GPUFormat.RGBA32Uint:
+				writeIntegerPixel(dst, off, GPUFormat.RGBA32Uint, floatToInteger(rgba, false));
+			case GPUFormat.R32Sint:
+				writeIntegerPixel(dst, off, GPUFormat.R32Sint, floatToInteger(rgba, true));
+			case GPUFormat.D32Float:
+				writeStoredDepth(dst, off, GPUFormat.D32Float, depthToStored(rgba.x, GPUFormat.D32Float));
+			case GPUFormat.D24PlusStencil8:
+				writeStoredDepth(dst, off, GPUFormat.D24PlusStencil8, depthToStored(rgba.x, GPUFormat.D24PlusStencil8));
+			case GPUFormat.D32FloatStencil8:
+				writeStoredDepth(dst, off, GPUFormat.D32FloatStencil8, depthToStored(rgba.x, GPUFormat.D32FloatStencil8));
 		}
 	}
 
-	@send private void writeSrgb(i64 off, f32 first, f32 second, f32 third, f32 alpha) {
-		SoftwareSrgbTable? table = self.srgb;
+	@send private void writeSRGB(i64 off, f32 first, f32 second, f32 third, f32 alpha) {
+		SoftwareSRGBTable? table = self.srgb;
 		if (table != null) {
 			Bytes.writeU32LE(self.bytes, off, u32(table.encode(first)) | (u32(table.encode(second)) << 8) | (u32(table.encode(third)) << 16) | (floatToUnorm(alpha, 255) << 24));
 		}
@@ -296,60 +296,60 @@ class SoftwareTextureData {
 	@send f32x4 read(i64 off) {
 		MemoryRange<u8> src = self.bytes;
 		switch (self.format) {
-			case GpuFormat.R8Unorm:
+			case GPUFormat.R8Unorm:
 				return f32x4(f32(src[off]) / 255.0, 0.0, 0.0, 1.0);
-			case GpuFormat.RG8Unorm:
+			case GPUFormat.RG8Unorm:
 				return f32x4(f32(src[off]) / 255.0, f32(src[off + 1]) / 255.0, 0.0, 1.0);
-			case GpuFormat.RGBA8Unorm:
+			case GPUFormat.RGBA8Unorm:
 				u32 rgba = Bytes.readU32LE(src, off);
 				return f32x4(f32(rgba & 255), f32((rgba >> 8) & 255), f32((rgba >> 16) & 255), f32(rgba >> 24)) / 255.0;
-			case GpuFormat.BGRA8Unorm:
+			case GPUFormat.BGRA8Unorm:
 				u32 bgra = Bytes.readU32LE(src, off);
 				return f32x4(f32((bgra >> 16) & 255), f32((bgra >> 8) & 255), f32(bgra & 255), f32(bgra >> 24)) / 255.0;
-			case GpuFormat.RGBA8UnormSrgb:
-				return self.readSrgb(off, 0, 2);
-			case GpuFormat.BGRA8UnormSrgb:
-				return self.readSrgb(off, 2, 0);
-			case GpuFormat.R16Float:
+			case GPUFormat.RGBA8UnormSRGB:
+				return self.readSRGB(off, 0, 2);
+			case GPUFormat.BGRA8UnormSRGB:
+				return self.readSRGB(off, 2, 0);
+			case GPUFormat.R16Float:
 				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), 0.0, 0.0, 1.0);
-			case GpuFormat.RG16Float:
+			case GPUFormat.RG16Float:
 				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 2)), 0.0, 1.0);
-			case GpuFormat.RGBA16Float:
+			case GPUFormat.RGBA16Float:
 				return f32x4(Bits.f16BitsToF32(Bytes.readU16LE(src, off)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 2)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 4)), Bits.f16BitsToF32(Bytes.readU16LE(src, off + 6)));
-			case GpuFormat.R32Float:
+			case GPUFormat.R32Float:
 				return f32x4(Bytes.readF32LE(src, off), 0.0, 0.0, 1.0);
-			case GpuFormat.RG32Float:
+			case GPUFormat.RG32Float:
 				return f32x4(Bytes.readF32LE(src, off), Bytes.readF32LE(src, off + 4), 0.0, 1.0);
-			case GpuFormat.RGBA32Float:
+			case GPUFormat.RGBA32Float:
 				return f32x4(Bytes.readF32LE(src, off), Bytes.readF32LE(src, off + 4), Bytes.readF32LE(src, off + 8), Bytes.readF32LE(src, off + 12));
-			case GpuFormat.RGB10A2Unorm:
+			case GPUFormat.RGB10A2Unorm:
 				u32 packed = Bytes.readU32LE(src, off);
 				return f32x4(f32(packed & SW_RGB10_MAX), f32((packed >> 10) & SW_RGB10_MAX), f32((packed >> 20) & SW_RGB10_MAX), f32(packed >> 30)) / f32x4(1023.0, 1023.0, 1023.0, 3.0);
-			case GpuFormat.R16Unorm:
+			case GPUFormat.R16Unorm:
 				return f32x4(f32(Bytes.readU16LE(src, off)) / 65535.0, 0.0, 0.0, 1.0);
-			case GpuFormat.RGBA16Unorm:
+			case GPUFormat.RGBA16Unorm:
 				return f32x4(f32(Bytes.readU16LE(src, off)), f32(Bytes.readU16LE(src, off + 2)), f32(Bytes.readU16LE(src, off + 4)), f32(Bytes.readU16LE(src, off + 6))) / 65535.0;
-			case GpuFormat.R16Uint:
-				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R16Uint), false);
-			case GpuFormat.R32Uint:
-				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Uint), false);
-			case GpuFormat.RG32Uint:
-				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RG32Uint), false);
-			case GpuFormat.RGBA32Uint:
-				return integerToFloat(readIntegerPixel(src, off, GpuFormat.RGBA32Uint), false);
-			case GpuFormat.R32Sint:
-				return integerToFloat(readIntegerPixel(src, off, GpuFormat.R32Sint), true);
-			case GpuFormat.D32Float:
-				return f32x4(readStoredDepth(src, off, GpuFormat.D32Float), 0.0, 0.0, 1.0);
-			case GpuFormat.D24PlusStencil8:
-				return f32x4(readStoredDepth(src, off, GpuFormat.D24PlusStencil8) / f32(SW_D24_MAX), 0.0, 0.0, 1.0);
-			case GpuFormat.D32FloatStencil8:
-				return f32x4(readStoredDepth(src, off, GpuFormat.D32FloatStencil8), 0.0, 0.0, 1.0);
+			case GPUFormat.R16Uint:
+				return integerToFloat(readIntegerPixel(src, off, GPUFormat.R16Uint), false);
+			case GPUFormat.R32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GPUFormat.R32Uint), false);
+			case GPUFormat.RG32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GPUFormat.RG32Uint), false);
+			case GPUFormat.RGBA32Uint:
+				return integerToFloat(readIntegerPixel(src, off, GPUFormat.RGBA32Uint), false);
+			case GPUFormat.R32Sint:
+				return integerToFloat(readIntegerPixel(src, off, GPUFormat.R32Sint), true);
+			case GPUFormat.D32Float:
+				return f32x4(readStoredDepth(src, off, GPUFormat.D32Float), 0.0, 0.0, 1.0);
+			case GPUFormat.D24PlusStencil8:
+				return f32x4(readStoredDepth(src, off, GPUFormat.D24PlusStencil8) / f32(SW_D24_MAX), 0.0, 0.0, 1.0);
+			case GPUFormat.D32FloatStencil8:
+				return f32x4(readStoredDepth(src, off, GPUFormat.D32FloatStencil8), 0.0, 0.0, 1.0);
 		}
 	}
 
-	@send private f32x4 readSrgb(i64 off, i64 red, i64 blue) {
-		SoftwareSrgbTable? table = self.srgb;
+	@send private f32x4 readSRGB(i64 off, i64 red, i64 blue) {
+		SoftwareSRGBTable? table = self.srgb;
 		if (table == null) {
 			return f32x4(0.0);
 		}
@@ -425,8 +425,8 @@ void clearSoftwareDepthStencil(SoftwareTextureData tex, i32 mip, i32 layer, f32?
 }
 
 /// Whether each byte of a texel is a color from 0 to 1 without a curve. Averages of those are exact in whole numbers.
-@inline @realtime bool hasPlainBytes(GpuFormat format) {
-	return format == GpuFormat.RGBA8Unorm || format == GpuFormat.BGRA8Unorm || format == GpuFormat.RG8Unorm || format == GpuFormat.R8Unorm;
+@inline @realtime bool hasPlainBytes(GPUFormat format) {
+	return format == GPUFormat.RGBA8Unorm || format == GPUFormat.BGRA8Unorm || format == GPUFormat.RG8Unorm || format == GPUFormat.R8Unorm;
 }
 
 /// The texels along one axis that a level's texel `at` is made of, and how much of the second goes in.
@@ -443,13 +443,13 @@ void clearSoftwareDepthStencil(SoftwareTextureData tex, i32 mip, i32 layer, f32?
 /// center count by their distance. sRGB colors are averaged as linear ones. Direct3D 12 has no such command, and Metal
 /// doesn't say how `generateMipmaps` weighs the texels of an odd side.
 void generateSoftwareMipmaps(SoftwareTextureData tex) {
-	i32 layers = tex.dimension == GpuTextureDimension.D3 ? 1 : tex.arrayLayers;
+	i32 layers = tex.dimension == GPUTextureDimension.D3 ? 1 : tex.arrayLayers;
 	for (i32 m = 1; m < tex.mipLevels; m += 1) {
 		i32 fromW = textureMipExtent(tex.width, m - 1);
 		i32 fromH = textureMipExtent(tex.height, m - 1);
 		i32 toW = textureMipExtent(tex.width, m);
 		i32 toH = textureMipExtent(tex.height, m);
-		bool plain = hasPlainBytes(tex.format) && tex.dimension != GpuTextureDimension.D3;
+		bool plain = hasPlainBytes(tex.format) && tex.dimension != GPUTextureDimension.D3;
 		for (i32 layer = 0; layer < layers; layer += 1) {
 			if (plain && (fromW & 1) == 0 && (fromH & 1) == 0) {
 				halveSoftwareLevel(tex, m, layer, toW, toH);
@@ -459,16 +459,16 @@ void generateSoftwareMipmaps(SoftwareTextureData tex) {
 				averageSoftwareLevel(tex, m, layer, fromW, fromH, toW, toH);
 				continue;
 			}
-			i32 slices = tex.dimension == GpuTextureDimension.D3 ? tex.sliceCountForMip(m) : 1;
+			i32 slices = tex.dimension == GPUTextureDimension.D3 ? tex.sliceCountForMip(m) : 1;
 			for (i32 z = 0; z < slices; z += 1) {
-				var (z0, z1, fz) = tex.dimension == GpuTextureDimension.D3 ? mipSource(z, tex.sliceCountForMip(m - 1), slices) : (layer, layer, f32(0.0));
+				var (z0, z1, fz) = tex.dimension == GPUTextureDimension.D3 ? mipSource(z, tex.sliceCountForMip(m - 1), slices) : (layer, layer, f32(0.0));
 				for (i32 y = 0; y < toH; y += 1) {
 					var (y0, y1, fy) = mipSource(y, fromH, toH);
 					for (i32 x = 0; x < toW; x += 1) {
 						var (x0, x1, fx) = mipSource(x, fromW, toW);
 						f32x4 near = blendFourTexels(tex, m - 1, z0, x0, x1, fx, y0, y1, fy);
 						f32x4 far = z1 == z0 ? near : blendFourTexels(tex, m - 1, z1, x0, x1, fx, y0, y1, fy);
-						tex.write(tex.texelOffset(x, y, m, tex.dimension == GpuTextureDimension.D3 ? z : layer), near + (far - near) * fz);
+						tex.write(tex.texelOffset(x, y, m, tex.dimension == GPUTextureDimension.D3 ? z : layer), near + (far - near) * fz);
 					}
 				}
 			}

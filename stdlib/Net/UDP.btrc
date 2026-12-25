@@ -2,7 +2,7 @@
 
 import Library.Core.Text.UTF8;
 import Library.Net.NetSocketBackend;
-import Library.Net.Socket;
+import Library.Net.SocketAddr;
 
 const i64 MAX_UDP_DATAGRAM_BYTES = 65535;
 

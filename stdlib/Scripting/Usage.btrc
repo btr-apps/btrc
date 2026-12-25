@@ -1,7 +1,7 @@
 //! Usage: what the scripts of one engine have used of their instructions, memory and time.
 
 import Library.Core.Time.Duration;
-import Library.Scripting.{Collector, EntryTable, Error, Limits, Permissions};
+import Library.Scripting.{Canceller, Collector, EntryTable, Error, Permissions};
 
 /// How many instructions a block may still have after an event. An event comes at least that many before the budget ends.
 const i64 USAGE_LAST_BLOCK = 128;

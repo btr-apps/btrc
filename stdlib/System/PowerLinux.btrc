@@ -1,7 +1,7 @@
-//! Linux/Android sysfs battery provider (`/sys/class/power_supply/BAT0`, `BAT1`) for `Library.System.Power`.
+//! Linux/Android sysfs battery provider (`/sys/class/power_supply/BAT0`, `BAT1`) for `Library.System.PowerState`.
 
 import Library.System.File;
-import Library.System.Power;
+import Library.System.PowerState;
 
 const i64 POWER_MAX_BATTERY_PERCENT = 100;
 

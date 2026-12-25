@@ -22,14 +22,15 @@ const i64 GROUP_COUNTS = 5;
 
 /// How soon a job is needed. A job runs before all of a later kind, whatever queues the two are in.
 public enum JobPriority : u8 {
-/// Something waits for it now, such as the answer to a click.
-Critical = 0,
-/// It is for what is on the screen.
-Visible = 1,
-/// It is for what comes onto the screen soon.
-Prefetch = 2,
-/// Nobody looks for it, such as an index that is kept up to date.
-Background = 3 }
+	/// Something waits for it now, such as the answer to a click.
+	Critical = 0,
+	/// It is for what is on the screen.
+	Visible = 1,
+	/// It is for what comes onto the screen soon.
+	Prefetch = 2,
+	/// Nobody looks for it, such as an index that is kept up to date.
+	Background = 3,
+}
 
 /// The distances of two priorities are this far apart in the score of a job.
 const i64 PRIORITY_DISTANCES = 4294967296;

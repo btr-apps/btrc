@@ -179,7 +179,7 @@ symbols = [
 AppleRef = { types = ["NSError", "NSString", "NSArray", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }
 
 [[native.bindings]]
-module = "Library.Audio.Devices.Apple.RawCoreAudioHal"
+module = "Library.Audio.Devices.Apple.RawCoreAudioHAL"
 os = ["macos"]
 sdk-header = [
 	"CoreAudioTypes/CoreAudioBaseTypes.h",
@@ -195,7 +195,7 @@ symbols = [
 ]
 
 [[native.bindings.callbacks]]
-name = "HalOverloadCallback"
+name = "HALOverloadCallback"
 c-result = "OSStatus"
 result = "i32"
 closed-value = "0"
@@ -266,23 +266,23 @@ symbols = ["AudioObjectGetPropertyData", "NSString.UTF8String"]
 
 [native.bindings.resources]
 # The caller releases a CFString that is the value of a property.
-HalString = { types = ["CFStringRef", "CFTypeRef", "NSString"], ownership = "unique", release = "CFRelease" }
+HALString = { types = ["CFStringRef", "CFTypeRef", "NSString"], ownership = "unique", release = "CFRelease" }
 
 [native.bindings.overrides.AudioObjectGetPropertyData]
-parameters = { arg3 = "nullable_raw_buffer", arg4 = "inout", arg5 = "view:HalObjectView" }
+parameters = { arg3 = "nullable_raw_buffer", arg4 = "inout", arg5 = "view:HALObjectView" }
 
 # Room for the CFString that the HAL hands over: the first field is a pointer, and nothing is written past it.
 [[native.bindings.records]]
-name = "HalObject"
+name = "HALObject"
 c-type = "AudioValueTranslation"
 view = true
 fields = [
-	{ name = "mInputData", btrc = "text", kind = "handle", handle = "HalString", c-type = "void *", take = true },
+	{ name = "mInputData", btrc = "text", kind = "handle", handle = "HALString", c-type = "void *", take = true },
 	{ name = "mInputDataSize", btrc = "unused", type = "u32", c-type = "UInt32" },
 ]
 
 [[native.bindings.records]]
-name = "HalTextAddress"
+name = "HALTextAddress"
 c-type = "AudioObjectPropertyAddress"
 fields = [
 	{ name = "mSelector", btrc = "selector", type = "u32", c-type = "AudioObjectPropertySelector" },

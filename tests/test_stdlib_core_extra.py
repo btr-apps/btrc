@@ -479,7 +479,7 @@ void main() {
         lines, _ = _run_prog("""
 import Library.Core.Memory.Runtime;
 import Library.Core.Data.{JSON, JSONTape, TOML};
-import Library.Core.Time.{DateTime, Duration, Timer};
+import Library.Core.Time.{DateTime, Duration, ManualClock, Stopwatch};
 
 void main() {
 	Vector<string> args = Runtime.args();
@@ -894,10 +894,10 @@ void main() {
 	JSONValue j0 = JSON.parse("0e999");
 	bool j0Ok = JSON.stringify(j0) == "0.0";
 	bool jInfErr = false; try { JSON.parse("1e500"); } catch (FormatError e) { jInfErr = true; }
-	string badUtf8 = "\\"" + "é".slice(1, 2) + "\\"";
-	bool jUtf8Err = false; try { JSON.parse(badUtf8); } catch (FormatError e) { jUtf8Err = true; }
-	string badTomlUtf8 = "k = " + badUtf8;
-	bool tUtf8Err = false; try { TOML.parse(badTomlUtf8); } catch (FormatError e) { tUtf8Err = true; }
+	string badUTF8 = "\\"" + "é".slice(1, 2) + "\\"";
+	bool jUTF8Err = false; try { JSON.parse(badUTF8); } catch (FormatError e) { jUTF8Err = true; }
+	string badTomlUTF8 = "k = " + badUTF8;
+	bool tUTF8Err = false; try { TOML.parse(badTomlUTF8); } catch (FormatError e) { tUTF8Err = true; }
 	Map<string, TOMLValue> tm4 = TOML.parse("a = \\"\\"\\"hello\\"\\"\\"\\"\\nb = '''world'''''");
 	TOMLValue? tma = tm4.get("a"); TOMLValue? tmb = tm4.get("b");
 	bool tmQOk = false;
@@ -910,7 +910,7 @@ void main() {
 	BufferPool bp = BufferPool(1024); MemoryRange<u8> b1 = bp.acquire(64); bool dblRel = false; bp.release(b1);
 	try { bp.release(b1); } catch (StateError e) { dblRel = true; }
 	bool subRel = !bp.release(MemoryRange.allocate<u8>(128).slice(0, 64));
-	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc && reBomb && j0Ok && jInfErr && jUtf8Err && tUtf8Err && tmQOk && dblRel && subRel}");
+	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc && reBomb && j0Ok && jInfErr && jUTF8Err && tUTF8Err && tmQOk && dblRel && subRel}");
 }
 """, args=[z_slip.hex(), z_abs.hex(), bytes(z_trunc).hex(), bytes(z_zip64).hex(),
            bytes(gz_bad_crc).hex(), bytes(gz_bad_hcrc).hex(), bytes(zl_bad).hex(),

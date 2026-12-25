@@ -1,6 +1,6 @@
-//! ControlHost: shared backend host coordinating `ViewTree`, `LayoutEngine`, any `IUiBackend`,
+//! ControlHost: shared backend host coordinating `ViewTree`, `LayoutEngine`, any `IUIBackend`,
 //! the bindings that show states in its nodes,
-//! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
+//! focus traversal, pointer capture, slider gestures, and full `UIInspectNode` snapshots.
 
 import Library.Commands.Commands;
 import Library.Core.Bytes.Hash;
@@ -20,10 +20,10 @@ import Library.UI.Tree.SizeHandlers;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-/// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `GpuSdfBackend`.
-public interface IUiBackend {
+/// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `DrawnUIBackend`.
+public interface IUIBackend {
 	/// Identifies this backend family.
-	UiBackendKind backendKind { get; }
+	UIBackendKind backendKind { get; }
 
 	/// Allocates the backend peer for retained node `handle`.
 	void createNativeNode(Handle<View> handle, ControlKind kind);
@@ -59,10 +59,10 @@ public interface IUiBackend {
 	void setBackingScale(f64 scale);
 }
 
-class HostReconcileSink implements IUiReconcileSink {
-	IUiBackend backend;
+class HostReconcileSink implements IUIReconcileSink {
+	IUIBackend backend;
 
-	public HostReconcileSink(IUiBackend backend) {
+	public HostReconcileSink(IUIBackend backend) {
 		self.backend = backend;
 	}
 
@@ -74,11 +74,11 @@ class HostReconcileSink implements IUiReconcileSink {
 /// How many destroyed views `ControlHost` remembers to notice one being built again.
 const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
 
-/// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUiBackend` without view rebuilds.
+/// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
 public class ControlHost {
 	public const ViewTree tree;
 	public const LayoutEngine layout;
-	public const IUiBackend backend;
+	public const IUIBackend backend;
 	HostReconcileSink sink;
 	Handle<View> rootNode = Handle();
 	public f64 viewportWidth { get; private set; } = 0.0;
@@ -122,7 +122,7 @@ public class ControlHost {
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
-	public ControlHost(IUiBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
+	public ControlHost(IUIBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
 			throw InvalidArgumentError("ControlHost backingScale must be finite and positive");
 		}
@@ -918,23 +918,23 @@ public class ControlHost {
 		return count;
 	}
 
-	/// Projects one node into an immutable `UiInspectNode` snapshot including `parentHandle`, `fontSize`, colors, and `zIndex`.
-	public UiInspectNode? inspectNode(Handle<View> handle) {
+	/// Projects one node into an immutable `UIInspectNode` snapshot including `parentHandle`, `fontSize`, colors, and `zIndex`.
+	public UIInspectNode? inspectNode(Handle<View> handle) {
 		if (!self.tree.isValid(handle)) {
 			return null;
 		}
 		Rect rect = self.layout.frame.rectOf(self.tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.tree.kindOf(handle);
-		return UiInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontSizeOf(handle), foregroundShown(self.tree, self.activeTheme.peek(), handle), backgroundBehind(self.tree, self.activeTheme.peek(), handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle));
+		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontSizeOf(handle), foregroundShown(self.tree, self.activeTheme.peek(), handle), backgroundBehind(self.tree, self.activeTheme.peek(), handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.
-	public Vector<UiInspectNode> inspectTree() {
+	public Vector<UIInspectNode> inspectTree() {
 		LayoutFrame fr = self.layout.frame;
-		Vector<UiInspectNode> out = Vector<UiInspectNode>(fr.visibleNodeCount);
+		Vector<UIInspectNode> out = Vector<UIInspectNode>(fr.visibleNodeCount);
 		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
 			Handle<View> h = self.tree.handleAtSlot(fr.topoSlotAt(i));
-			UiInspectNode? snap = self.inspectNode(h);
+			UIInspectNode? snap = self.inspectNode(h);
 			if (snap != null) {
 				out.push(snap);
 			}

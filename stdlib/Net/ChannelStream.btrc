@@ -3,7 +3,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Channel;
 import Library.Crypto.Errors;
-import Library.Crypto.Keys;
+import Library.Crypto.Ed25519Keys;
 import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;

@@ -56,7 +56,7 @@ bool isLoopbackOrigin(string origin, string prefix) {
 	return false;
 }
 
-bool isHttpsOrigin(string origin) {
+bool isHTTPSOrigin(string origin) {
 	if (!origin.startsWith("https://") || origin.length <= HTTPS_PREFIX_LEN) {
 		return false;
 	}
@@ -102,5 +102,5 @@ bool isHttpsOrigin(string origin) {
 
 /// True when `origin` uses `https://` with a non-empty host or loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]`.
 public bool isSecureOrigin(string origin) {
-	return isHttpsOrigin(origin) || isLoopbackOrigin(origin, "http://localhost") || isLoopbackOrigin(origin, "http://127.0.0.1") || isLoopbackOrigin(origin, "http://[::1]");
+	return isHTTPSOrigin(origin) || isLoopbackOrigin(origin, "http://localhost") || isLoopbackOrigin(origin, "http://127.0.0.1") || isLoopbackOrigin(origin, "http://[::1]");
 }

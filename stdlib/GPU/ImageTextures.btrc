@@ -4,7 +4,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.Queue;
 import Library.GPU.UploadRing;
 import Library.Image.{ColorSpace, Image, PixelFormat};
@@ -13,25 +13,25 @@ const u32 IMAGE_TEXTURE_USAGE = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST;
 
 /// How an image that is stored as `format` goes to the device. No GPU has pixels of three channels, and one channel is red
 /// there and not gray.
-PixelFormat uploadFormat(GpuDevice device, PixelFormat format) {
+PixelFormat uploadFormat(GPUDevice device, PixelFormat format) {
 	if (format.bitDepth == 8) {
 		return format == PixelFormat.BGRA8 ? format : PixelFormat.RGBA8;
 	}
-	GpuFormatSupport wide = device.formatSupport(GpuFormat.RGBA16Unorm);
+	GPUFormatSupport wide = device.formatSupport(GPUFormat.RGBA16Unorm);
 	bool hasWide = wide.canFilter && (wide.usages & IMAGE_TEXTURE_USAGE) == IMAGE_TEXTURE_USAGE;
 	return hasWide && !format.isFloat ? PixelFormat.RGBA16 : PixelFormat.RGBA16F;
 }
 
 /// The texture format whose texels are the pixels of an image that is stored as `format`, one of `uploadFormat`.
-GpuFormat texelFormat(PixelFormat format) {
+GPUFormat texelFormat(PixelFormat format) {
 	if (format.bitDepth == 8) {
-		return format.isBlueFirst ? GpuFormat.BGRA8Unorm : GpuFormat.RGBA8Unorm;
+		return format.isBlueFirst ? GPUFormat.BGRA8Unorm : GPUFormat.RGBA8Unorm;
 	}
-	return format.isFloat ? GpuFormat.RGBA16Float : GpuFormat.RGBA16Unorm;
+	return format.isFloat ? GPUFormat.RGBA16Float : GPUFormat.RGBA16Unorm;
 }
 
 /// The image as it is shown, in colors of `colorSpace` and in a format that the device has.
-Image readyToUpload(GpuDevice device, Image image, ColorSpace colorSpace) {
+Image readyToUpload(GPUDevice device, Image image, ColorSpace colorSpace) {
 	Image upright = image.upright();
 	PixelFormat format = uploadFormat(device, upright.format);
 	bool isUnknown = upright.colorSpace == null && upright.profile == null;
@@ -41,12 +41,12 @@ Image readyToUpload(GpuDevice device, Image image, ColorSpace colorSpace) {
 	return upright.format == format ? upright : upright.toFormat(format, I64_MAX);
 }
 
-/// See `GpuDevice.createTextureFromImage`.
-GpuTexture textureFromImage(GpuDevice device, Image image, ColorSpace colorSpace, string label) {
+/// See `GPUDevice.createTextureFromImage`.
+GPUTexture textureFromImage(GPUDevice device, Image image, ColorSpace colorSpace, string label) {
 	Image ready = readyToUpload(device, image, colorSpace);
 	i32 width = i32(ready.width);
 	i32 height = i32(ready.height);
-	GpuTexture made = device.createTexture(width, height, texelFormat(ready.format), IMAGE_TEXTURE_USAGE, calculateTextureMipLevels(width, height), label = label);
+	GPUTexture made = device.createTexture(width, height, texelFormat(ready.format), IMAGE_TEXTURE_USAGE, calculateTextureMipLevels(width, height), label = label);
 	try {
 		uploadLevels(device, made, device.features.mipmaps ? [ready] : ready.generateMipmaps());
 	} catch (IError err) {
@@ -57,15 +57,15 @@ GpuTexture textureFromImage(GpuDevice device, Image image, ColorSpace colorSpace
 }
 
 /// Copies `levels` into the first mip levels of `texture`, and lets the device make the others.
-void uploadLevels(GpuDevice device, GpuTexture texture, Vector<Image> levels) {
+void uploadLevels(GPUDevice device, GPUTexture texture, Vector<Image> levels) {
 	i64 rowAlignment = uploadRowAlignment(device);
 	i64 size = 0;
 	for level in levels {
 		size += checkedAlignUp(checkedAlignUp(level.strideBytes, rowAlignment) * level.height, TEXTURE_COPY_ALIGNMENT);
 	}
-	GpuBuffer upload = device.createBuffer(size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "image upload");
+	GPUBuffer upload = device.createBuffer(size, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE, TEXTURE_COPY_ALIGNMENT, "image upload");
 	try {
-		GpuCommandEncoder encoder = device.createCommandEncoder("image upload");
+		GPUCommandEncoder encoder = device.createCommandEncoder("image upload");
 		i64 start = 0;
 		for (i64 mip = 0; mip < levels.length; mip += 1) {
 			Image level = levels[mip];
