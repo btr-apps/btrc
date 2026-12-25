@@ -378,6 +378,8 @@ class Control(TypeWriter):
     def source(self, core: Core) -> Core:
         """The expression that this one only passes through, as parentheses do: the target writes
         the two the same way. An object as a type that it inherits from is that object too."""
+        if core.values is None:  # a member checked separately has no expression or template here
+            return core
         feature, template = core.feature, self.target.emit(core, self.types).template
         if (feature.cast and not feature.owns_result) or (
                 template.passthrough and template.slots[0].name not in feature.generics):

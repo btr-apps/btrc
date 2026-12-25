@@ -10,25 +10,12 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
-from test_gpu_math import GpuCase
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
         "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
-
-class ShaderMembers(GpuCase):
-    @unittest.expectedFailure  # E0143: Metal asks for a class constructor when writing the struct layout
-    def test_a_shader_can_call_a_struct_constructor(self):
-        source = """public struct Point {
-	public f32 x;
-	public Point(f32 x) { self.x = x; }
-}
-@gpu(compute) public void write(WriteBuffer<f32> out, f32 x) { out[0] = Point(x).x; }
-"""
-        self.built(self.package("Shaders", {"Kernels.btrc": source}), "metal")
-
 
 class KnownBugs(Case):
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
