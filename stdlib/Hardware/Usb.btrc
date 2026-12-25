@@ -198,16 +198,7 @@ public class UsbDescriptorParser {
 							UsbEndpointDescriptor epDesc = UsbDescriptorParser.parseEndpointDescriptor(bytes, pos);
 							curIface.endpoints.push(UsbEndpointInfo.fromDescriptor(epDesc));
 						}
-					case UsbDescriptorType.Device:
-						{}
-					case UsbDescriptorType.Configuration:
-						{}
-					case UsbDescriptorType.String:
-						{}
-					case UsbDescriptorType.Hid:
-						{}
-					case UsbDescriptorType.HidReport:
-						{}
+					case UsbDescriptorType.Device, UsbDescriptorType.Configuration, UsbDescriptorType.String, UsbDescriptorType.Hid, UsbDescriptorType.HidReport:
 				}
 			}
 			pos += i64(hdr.length);

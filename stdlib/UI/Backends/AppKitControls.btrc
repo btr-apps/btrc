@@ -208,6 +208,26 @@ struct NodePlace {
 	}
 }
 
+/// The `NSVisualEffectMaterial` and the `NSVisualEffectBlendingMode` with which AppKit draws `material`.
+(i64, i64) visualEffect(MaterialKind material) {
+	switch (material) {
+		case MaterialKind.None:
+			return (12, 0);
+		case MaterialKind.Hud:
+			return (13, 0);
+		case MaterialKind.Sidebar:
+			return (7, 0);
+		case MaterialKind.Popover:
+			return (6, 0);
+		case MaterialKind.Sheet:
+			return (11, 0);
+		case MaterialKind.Toolbar:
+			return (3, 1);
+		case MaterialKind.Overlay:
+			return (15, 1);
+	}
+}
+
 /// An `NSImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
 NSImage? nsImageOf(Image image) {
 	NSData? data = NSData_dataWithBytes_length(image.bytes);
@@ -480,8 +500,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog)) {
 		MaterialKind mat = tree.materialOf(handle);
-		NSVisualEffectView_setMaterial(v, appkitVisualEffectMaterial(mat));
-		NSVisualEffectView_setBlendingMode(v, appkitVisualEffectBlending(mat));
+		var (material, blending) = visualEffect(mat);
+		NSVisualEffectView_setMaterial(v, material);
+		NSVisualEffectView_setBlendingMode(v, blending);
 		NSVisualEffectView_setState(v, APPKIT_VE_STATE_ACTIVE);
 		NSAppearance? app = appearanceForTheme(mode);
 		if (app != null) {
