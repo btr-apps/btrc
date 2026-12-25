@@ -126,7 +126,7 @@ class DriverTools {
 	DriverTools(IUIDriverTarget target, UITelemetry? telemetry, IUIWatchdog? watchdog, GoalRegistry? goals, string socketPath, bool background) {
 		self.target = target;
 		self.telemetry = telemetry;
-		self.watchdog = watchdog?.status;
+		self.watchdog = watchdog != null ? watchdog.status : null;
 		self.goals = goals;
 		self.socketPath = socketPath;
 		self.background = background;
