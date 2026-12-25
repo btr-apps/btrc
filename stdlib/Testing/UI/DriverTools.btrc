@@ -3,10 +3,12 @@
 import Library.Commands.{Command, CommandArguments, Commands};
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.JSON;
+import Library.Core.Reactive.Background;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
-import Library.Image.{Image, PNGCodec};
+import Library.Image.{Image, PixelFormat, PNGCodec};
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
@@ -32,6 +34,12 @@ const u8 ASCII_DEL = 0x7F;
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
+	checkOutputName(path);
+	refuseLinks(path);
+}
+
+/// The part of `validateDriverOutputPath` that looks only at the text.
+void checkOutputName(string path) {
 	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path, PathStyle.Windows)) {
 		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
 	}
@@ -64,6 +72,10 @@ public void validateDriverOutputPath(string path) {
 			throw InvalidArgumentError("output path must not contain drive or colon-terminated segments");
 		}
 	}
+}
+
+/// The part of `validateDriverOutputPath` that asks the file system, and so can wait.
+@send void refuseLinks(string path) {
 	for (i64 i = 1; i < path.length; i += 1) {
 		u8 ch = path.byteAt(i);
 		if (ch != '/' && ch != '\\') {
@@ -84,6 +96,13 @@ public void validateDriverOutputPath(string path) {
 	if (File.isSymlink(path)) {
 		throw InvalidArgumentError("output path must not target a symbolic link");
 	}
+}
+
+/// A screenshot as the work in the background leaves it.
+struct TakenPicture {
+	const i64 pngBytes;
+	const string pixelsHash;
+	const string pngHash;
 }
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
@@ -170,15 +189,15 @@ class DriverTools {
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
 		made.register(Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]), (args) => tools.inspect(args));
-		made.register(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
-		made.register(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured());
+		made.registerBackground(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
+		made.registerBackground(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured(args));
 		made.register(Command("layoutAudit", description = "Looks for faults in the layout", parameters = [
 			CommandParameter("viewportWidth", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("viewportHeight", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("minHitTargetPx", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MIN_HIT_TARGET_PX), description = "How small a control may be"),
 			CommandParameter("maxChromeRatio", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MAX_CHROME_RATIO), description = "The most that bars and panels may take"),
 		]), (args) => LayoutAudit.audit(tools.target, args.number("viewportWidth"), args.number("viewportHeight"), args.number("minHitTargetPx"), args.number("maxChromeRatio")).toJSONValue());
-		made.register(Command("goals", description = "Compares the app's goals with what is measured", parameters = [CommandParameter("measurements", ParameterKind.Object, false, "More numbers, by the name of what they measure")]), (args) => tools.evaluate(args));
+		made.registerBackground(Command("goals", description = "Compares the app's goals with what is measured", parameters = [CommandParameter("measurements", ParameterKind.Object, false, "More numbers, by the name of what they measure")]), (args) => tools.evaluate(args));
 		made.register(Command("quit", description = "Ends the app"), (args) => {
 			tools.quitRequested = true;
 			return JSONValue.Object({"quitting": JSONValue.Bool(true)});
@@ -384,24 +403,44 @@ class DriverTools {
 		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
-	private JSONValue screenshot(CommandArguments args) {
+	/// Takes the picture at once, and compresses and writes it in the background.
+	private Run screenshot(CommandArguments args) {
 		string? path = args.has("path") ? args.text("path") : null;
 		if (path != null) {
-			validateDriverOutputPath(path);
+			checkOutputName(path);
 		}
 		self.target.captureFrame(self.captured);
-		Image frame = self.captured.copy();
-		MemoryRange<u8> png = PNGCodec.encode(frame);
-		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
-		if (path != null) {
-			File.writeBytes(path, png);
-			answer["path"] = JSONValue.Text(path);
-		}
-		return JSONValue.Object(answer);
+		i64 width = self.captured.width;
+		i64 height = self.captured.height;
+		f64 scale = self.captured.backingScale;
+		BlockingQueue<MemoryRange<u8>> captured = BlockingQueue<MemoryRange<u8>>();
+		captured.push(self.captured.pixels());
+		return Run.start<TakenPicture>(() => {
+			MemoryRange<u8> pixels = captured.tryPop() || MemoryRange.allocate<u8>(0);
+			if (path != null) {
+				refuseLinks(path);
+			}
+			MemoryRange<u8> png = PNGCodec.encode(Image(width, height, PixelFormat.RGBA8, pixels).forDisplay(scale));
+			if (path != null) {
+				File.writeBytes(path, png);
+			}
+			return TakenPicture(png.length, SHA256.hashHex(pixels), SHA256.hashHex(png));
+		}, (taken) => {
+			Map<string, JSONValue> answer = {"width": JSONValue.Int(width), "height": JSONValue.Int(height), "bytes": JSONValue.Int(taken.pngBytes), "sha256": JSONValue.Text(taken.pixelsHash), "png_sha256": JSONValue.Text(taken.pngHash)};
+			if (path != null) {
+				answer["path"] = JSONValue.Text(path);
+			}
+			args.answer(JSONValue.Object(answer));
+		});
 	}
 
-	private JSONValue measured() {
-		Map<string, JSONValue> process = JSON.asObject(ProcessMetrics.sample().toJSONValue()) || Map<string, JSONValue>();
+	/// Asks the system in the background, which on Linux means to read files.
+	private Run measured(CommandArguments args) {
+		return Run.start<ProcessSnapshot>(() => ProcessMetrics.sample(), (process) => { args.answer(self.measurement(process)); });
+	}
+
+	private JSONValue measurement(ProcessSnapshot sample) {
+		Map<string, JSONValue> process = JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>();
 		process.remove("heap_allocs"); // nothing counts them for the whole process
 		UITelemetry? tel = self.telemetry;
 		Map<string, JSONValue> res = {
@@ -423,8 +462,8 @@ class DriverTools {
 	}
 
 	/// What goals can ask about a running app. A metric that nobody measured isn't in the map, so a goal that asks
-	/// for it stays pending.
-	public static Map<string, f64> measurements(IUIDriverTarget target, TelemetryStats? stats, IUIWatchdog? watchdog) {
+	/// for it stays pending. `resident` is what `Measure.residentBytes` gives.
+	public static Map<string, f64> measurements(IUIDriverTarget target, TelemetryStats? stats, IUIWatchdog? watchdog, i64? resident) {
 		Map<string, f64> found = Map<string, f64>();
 		if (stats != null) {
 			i64? frame = stats.timedP99Ns;
@@ -437,7 +476,6 @@ class DriverTools {
 				found["max_frame_allocs"] = f64(allocs);
 			}
 		}
-		i64? resident = Measure.residentBytes();
 		if (resident != null) {
 			found["peak_rss_bytes"] = f64(resident);
 		}
@@ -448,13 +486,17 @@ class DriverTools {
 		return found;
 	}
 
-	private JSONValue evaluate(CommandArguments args) {
+	private Run evaluate(CommandArguments args) {
+		return Run.start<i64?>(() => Measure.residentBytes(), (resident) => { args.answer(self.evaluated(args, resident)); });
+	}
+
+	private JSONValue evaluated(CommandArguments args, i64? resident) {
 		GoalRegistry? reg = self.goals;
 		if (reg == null) {
 			return JSONValue.Object({"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array([])});
 		}
 		TelemetryStats? stats = self.telemetry?.summarize();
-		Map<string, f64> meas = DriverTools.measurements(self.target, stats, self.watchdog);
+		Map<string, f64> meas = DriverTools.measurements(self.target, stats, self.watchdog, resident);
 		if (args.has("measurements")) {
 			Map<string, JSONValue> given = args.object("measurements");
 			for name in given.keys() {

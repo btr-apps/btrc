@@ -1,0 +1,189 @@
+//! DriverDoor: the clients of a `UIDriver`, on threads of their own, so that the app never waits for one.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, MainQueue, Task};
+import Library.Core.Data.{JSON, JSONRPC};
+import Library.Core.Time.Clock;
+import Library.Net.UnixSocket;
+
+/// How long the last answers have to go out when the driver closes.
+const i64 LAST_ANSWERS_NANOS = 1000000000;
+/// How long the door waits after the system couldn't give it a client.
+const i64 ACCEPT_AGAIN_MS = 50;
+
+/// The answers for one client. Any thread can add one, and they go out in the order in which they were added.
+class DriverAnswers {
+	private const BlockingQueue<string> texts = BlockingQueue<string>();
+	/// The messages that have no answer yet, and one more until the client has sent its last.
+	private const Atomic<i64> open = Atomic<i64>(1);
+	/// Is closed when both threads of the client have stopped.
+	private const BlockingQueue<bool> gone = BlockingQueue<bool>();
+
+	DriverAnswers() {}
+
+	/// Says that there is one more message.
+	@noThrow @send void expect() {
+		self.open.add(1);
+	}
+
+	/// Sends an answer. It returns at once.
+	@send void add(string text) {
+		self.texts.push(text);
+	}
+
+	/// Says that a message has its answer, or wants none. After the last one, the connection ends.
+	@noThrow @send void settle() {
+		if (self.open.sub(1) == 1) {
+			self.texts.close();
+		}
+	}
+
+	/// The next answer, or null when there will be no more.
+	@send string? next() {
+		return self.texts.pop();
+	}
+
+	/// Says that both threads of the client have stopped.
+	@noThrow @send void leave() {
+		self.gone.close();
+	}
+
+	@send bool isGone { get => self.gone.isClosed; }
+
+	/// Takes no more answers, and waits until those that are there are out and the client has gone, but not longer than `nanos`.
+	/// The threads of a client that doesn't read its answers stay until it goes.
+	@send void end(i64 nanos) {
+		self.texts.close();
+		self.gone.waitForItem(nanos);
+	}
+}
+
+/// A message, and where its answer goes.
+struct DriverMessage {
+	const DriverAnswers answers;
+	const string line;
+}
+
+/// A client. One thread reads its messages, and another writes the answers.
+class DriverPeer {
+	private const UnixStream stream;
+	const DriverAnswers answers = DriverAnswers();
+
+	DriverPeer(@closes UnixStream stream) {
+		self.stream = stream;
+	}
+
+	~DriverPeer() {
+		self.stream.close();
+	}
+
+	/// Gives every message to `messages` until the client ends or sends what is no line.
+	@send private void read(MainSender<DriverMessage> messages, i64 maxLineBytes) {
+		DriverAnswers answers = self.answers;
+		try {
+			string? line = self.stream.recvLine(maxLineBytes, -1);
+			while (line != null) {
+				answers.expect();
+				if (!messages.send(DriverMessage(answers, line))) {
+					answers.settle();
+				}
+				line = self.stream.recvLine(maxLineBytes, -1);
+			}
+		} catch (FormatError wrong) {
+			answers.add(JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, wrong.message()));
+		} catch (IError ignored) {
+		} finally {
+			answers.settle();
+		}
+	}
+
+	/// Writes the answers until there will be no more of them.
+	@send private void write() {
+		try {
+			string? text = self.answers.next();
+			while (text != null) {
+				self.stream.sendLine(text);
+				text = self.answers.next();
+			}
+		} catch (IError ignored) {}
+		self.stream.disconnect();
+	}
+
+	/// Does all for the client, until it has gone.
+	@send void serve(MainSender<DriverMessage> messages, i64 maxLineBytes) {
+		VoidTask writing = spawn(() => { self.write(); });
+		try {
+			self.read(messages, maxLineBytes);
+		} finally {
+			writing.join();
+			self.answers.leave();
+		}
+	}
+}
+
+/// Lets clients in, and gives their messages to the main thread.
+class DriverDoor {
+	private const UnixListener listener;
+	private MainQueue<DriverMessage>? messages = null;
+	private VoidTask? accepting = null;
+
+	DriverDoor(@closes UnixListener listener) {
+		self.listener = listener;
+	}
+
+	~DriverDoor() {
+		self.close();
+	}
+
+	/// Lets clients in from now on. `take` gets each message on the main thread, and settles its answers once the message has
+	/// its own.
+	void open(i64 maxLineBytes, Function<void(DriverMessage)> take) {
+		MainQueue<DriverMessage> messages = MainQueue<DriverMessage>(take);
+		MainSender<DriverMessage> sender = messages.sender;
+		UnixListener listener = self.listener;
+		self.messages = messages;
+		self.accepting = spawn(() => { DriverDoor.letIn(listener, sender, maxLineBytes); });
+	}
+
+	/// Lets clients in until the listener stops, and then waits until the last has gone.
+	@send private static void letIn(UnixListener listener, MainSender<DriverMessage> sender, i64 maxLineBytes) {
+		BlockingQueue<DriverAnswers> open = BlockingQueue<DriverAnswers>();
+		bool isOpen = true;
+		while (isOpen) {
+			try {
+				UnixStream? stream = listener.accept();
+				if (stream == null) {
+					isOpen = false;
+				} else {
+					DriverPeer peer = DriverPeer(stream);
+					open.push(peer.answers);
+					spawn(() => { peer.serve(sender, maxLineBytes); });
+				}
+			} catch (IError failed) {
+				Clock.sleepMillis(ACCEPT_AGAIN_MS);
+			}
+			for (i64 left = open.length; left > 0; left -= 1) {
+				DriverAnswers? each = open.tryPop();
+				if (each != null && !each.isGone) {
+					open.push(each);
+				}
+			}
+		}
+		i64 end = Clock.monotonicNanos() + LAST_ANSWERS_NANOS;
+		DriverAnswers? each = open.tryPop();
+		while (each != null) {
+			each.end(Math.max(0, end - Clock.monotonicNanos()));
+			each = open.tryPop();
+		}
+	}
+
+	/// Takes no more clients and messages, and waits until the last answers are out, but not longer than a second.
+	@noThrow void close() {
+		self.messages?.close();
+		self.listener.stop();
+		try {
+			self.accepting?.join();
+		} catch (IError ignored) {}
+		self.accepting = null;
+		self.listener.close();
+	}
+}
