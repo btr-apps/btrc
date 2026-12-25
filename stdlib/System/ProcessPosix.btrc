@@ -38,7 +38,7 @@ const i32 SIGNAL_EXIT_BASE = 128;
 /// The folders of programs if the variable `PATH` isn't there.
 const string DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// Owned POSIX child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
+/// A child, by its number. That stays its own until somebody has waited for it.
 class PlatformChildProcess {
 	const i32 pid;
 	bool isClosed = false;
@@ -205,7 +205,7 @@ i32 waitPosixPid(i32 pid) {
 			var (_, rawStatus) = waitProcess(pid);
 			return rawStatus;
 		} catch (PlatformError e) {
-			if (e.code != i32(EINTR())) {
+			if (e.kind != ErrorKind.Interrupted) {
 				throw e;
 			}
 		}
