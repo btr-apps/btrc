@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -572,7 +572,7 @@ void main() {{
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.round, 0); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Errors, RSA};\nvoid main() { RSA.mgf1(HashAlgorithm.SHA256, MemoryRange.allocate<u8>(4), 4); }\n", "E0115"),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Lexer;\nvoid main() { ScriptLexer l = ScriptLexer(\"1\"); }\n", ""),
-            (["Library.Core", "Library.Scripting"], "import Library.Scripting.{Permissions, VM};\nvoid main() { ScriptVM v = ScriptVM(ScriptPermissions()); Console.print(v.globals.length); }\n", ""),
+            (["Library.Core", "Library.Scripting"], "import Library.Scripting.Engine;\nvoid main() { ScriptEngine e = ScriptEngine(); Console.print(e.machine.isOpen); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Value;\nvoid main() { ScriptValue v = ScriptValue.ofInt(1); v.data = ScriptData.Null; }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{BigInt, RSA};\nvoid main() { RSAPublicKey k = RSAPublicKey.fromHex(\"ff\", \"3\"); k.modulusBytes = 1; }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.BigInt;\nvoid main() { MontgomeryContext m = MontgomeryContext(BigInt.fromU64(5)); m.n = 9; }\n", ""),
