@@ -190,7 +190,7 @@ public class Directory {
 		return platformCurrentDirectory();
 	}
 
-	/// Changes the current working directory to `path`.
+	/// Changes the current working directory to `path`. Windows takes none whose full path is longer than 258 characters.
 	public static void setCurrent(string path) {
 		platformSetCurrentDirectory(path);
 	}

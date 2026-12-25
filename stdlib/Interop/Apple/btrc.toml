@@ -3,49 +3,30 @@
 name = "Library.Interop.Apple"
 stdlib = ["Library.Core"]
 
-# Safe generated Apple CoreFoundation, Dispatch, Foundation, and macOS IOKit bindings.
+# Generated bindings of CoreFoundation, Foundation and, on macOS, IOKit.
 
 [[native.bindings]]
 module = "Library.Interop.Apple.RawCore"
 os = ["macos", "ios", "ipados"]
 conventions = "apple"
 sdk-header = [
-	"stdlib.h",
 	"CoreFoundation/CFString.h",
-	"CoreFoundation/CFData.h",
-	"dispatch/dispatch.h",
 	"Foundation/NSData.h",
 	"Foundation/NSString.h",
 	"Foundation/NSProcessInfo.h",
 ]
 symbols = [
-	"arc4random_buf",
 	"CFStringCreateWithBytes",
 	"kCFStringEncodingUTF16LE",
 	"CFStringGetLength",
-	"CFDataCreate",
-	"CFDataGetLength",
-	"dispatch_queue_create",
-	"dispatch_semaphore_create",
-	"dispatch_semaphore_signal",
-	"dispatch_semaphore_wait",
-	"DISPATCH_TIME_FOREVER",
 	"NSString.stringWithCharacters:length:",
 	"NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSData.length",
 	"NSData.getBytes:length:",
 	"NSProcessInfo.processInfo",
-	"NSProcessInfo.processName",
-	"NSProcessInfo.hostName",
 	"NSProcessInfo.isLowPowerModeEnabled",
 ]
-
-[native.bindings.overrides.dispatch_queue_create]
-status = "nullErrno"
-
-[native.bindings.overrides.dispatch_semaphore_create]
-status = "nullErrno"
 
 [[native.bindings]]
 module = "Library.Interop.Apple.RawMac"

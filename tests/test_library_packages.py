@@ -54,7 +54,7 @@ class LibraryPackages(unittest.TestCase):
         pkg = self._pkg("StdUse", "Library.Interop.Web")
         _write(pkg, "Main.btrc",
                'import Library.Interop.Web.WebPlatform;\nvoid main() {\n'
-               '\tConsole.print(isSecureOrigin("https://example.com"));\n}\n')
+               '\tConsole.print(WebPowerState(true, 90).charging);\n}\n')
         res = build(pkg, self.store)
         self.assertEqual(res.diagnostics, [])
         self.assertEqual(_run_exe(res.executable).strip(), "true")

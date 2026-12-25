@@ -1,34 +1,10 @@
-//! Safe Web/WASM system wrappers over W3C WebIDL bindings (`Performance`, `Date`, `Navigator`, `BatteryManager`, `Storage`).
+//! The battery as a browser tells it, and what a page stores. `Library.Interop.Web.Raw` has the browser's own functions, such as
+//! `Navigator_language`.
 
 import Library.Interop.Web.Raw;
 import Library.Interop.Web.WebPlatform;
 
 const f64 BATTERY_LEVEL_PERCENT_SCALE = 100.0;
-
-/// Returns high-resolution monotonic milliseconds from `Performance.now()`.
-public f64 performanceNowMillis() {
-	return Performance_now();
-}
-
-/// Returns wall-clock Unix epoch milliseconds from `Date.now()`.
-public f64 dateNowMillis() {
-	return Date_now();
-}
-
-/// Returns the logical CPU core count from `Navigator.hardwareConcurrency`.
-public u32 hardwareConcurrency() {
-	return Navigator_hardwareConcurrency();
-}
-
-/// Returns the browser user-agent string from `Navigator.userAgent`, or `null` when unavailable.
-public string? userAgent() {
-	return Navigator_userAgent();
-}
-
-/// Returns the preferred BCP-47 UI language from `Navigator.language`, or `null` when unavailable.
-public string? language() {
-	return Navigator_language();
-}
 
 /// Converts a `BatteryManager.level` fraction to a whole percentage, or `null` when it is NaN or outside `0.0..1.0`.
 public u8? batteryPercent(f64 level) {

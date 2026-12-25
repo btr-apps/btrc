@@ -1,9 +1,9 @@
-# Safe Web/WASM platform types and Secure Context origin helpers.
+# What a page tells about its browser, and what it stores there.
 [package]
 name = "Library.Interop.Web"
 stdlib = ["Library.Core"]
 
-# Safe generated W3C WebIDL bindings for Web/WASM system APIs.
+# Generated bindings of the WebIDL in tables/.
 
 [[native.bindings]]
 module = "Library.Interop.Web.Raw"
@@ -11,16 +11,11 @@ os = ["web"]
 conventions = "web"
 idl = ["tables/web_system.webidl"]
 symbols = [
-	"Performance.now",
-	"Date.now",
-	"Navigator.hardwareConcurrency",
 	"Navigator.userAgent",
 	"Navigator.language",
 	"Navigator.battery",
 	"BatteryManager.charging",
 	"BatteryManager.level",
-	"BatteryManager.chargingTime",
-	"BatteryManager.dischargingTime",
 	"WebStorage.localStorage",
 	"WebStorage.sessionStorage",
 	"Storage.length",
@@ -28,7 +23,6 @@ symbols = [
 	"Storage.getItem",
 	"Storage.setItem",
 	"Storage.removeItem",
-	"Storage.clear",
 ]
 
 [native.bindings.overrides]

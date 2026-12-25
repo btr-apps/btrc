@@ -36,7 +36,6 @@ class TestLibrarySystemCrossPlatform(unittest.TestCase):
             (app / "btrc.toml").write_text(manifest("WinSysApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
             (app / "Main.btrc").write_text("""import Library.Core.Concurrency.{JobQueue, Mutex};
 import Library.Interop.Windows.WideString;
-import Library.Interop.Windows.Win32;
 import Library.System.ApplicationDirectories;
 import Library.Core.Time.Clock;
 import Library.System.Directory;
@@ -123,10 +122,7 @@ void main() {
 
 	bool tty = Terminal.isTTY();
 	Stdio.writeStdout(Terminal.style("ok", SGRStyle.Bold));
-	u32 cpus = processorCount();
-	PowerSnapshot pws = powerStatus();
-	bool pwEq = pws == PowerSnapshot(pws.onACPower, pws.batteryPercent);
-	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOS.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}:{cpus}:{pwEq}");
+	Console.print(f"{mono}:{wall}:{ps.isSupported}:{hasVar}:{host}:{page}:{plat.target == TargetOS.Windows}:{cfg}:{ex}:{linked}:{entries.length}:{snap.rssBytes}:{exe}:{found != null}:{out.isSuccess}:{tty}");
 }
 """)
             for processor in real_headers.PROCESSORS:
@@ -142,7 +138,6 @@ void main() {
                         "QueryPerformanceCounter",
                         "QueryPerformanceFrequency",
                         "GetSystemTimePreciseAsFileTime",
-                        "Sleep",
                         "GetSystemPowerStatus",
                         "SystemStatusFlag",
                         "SetLastError",
@@ -335,11 +330,7 @@ void main() {
 	bool usageUnknown = !snap.hasUsage && JSON.stringify(snap.toJSONValue(), sortKeys = true).contains("\\"rss_bytes\\": null");
 	bool ttyFalse = !Terminal.isTTY();
 	string styled = Terminal.style("web", SGRStyle.Bold);
-	bool sec = isSecureOrigin("https://btr.dev");
-	u32 cores = hardwareConcurrency();
-	f64 pnow = performanceNowMillis();
-	f64 dnow = dateNowMillis();
-	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sec}:{cores == 0}:{pnow >= 0.0 && dnow >= 0.0}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
+	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
 }
 """)
             r_sys = build.build(sys_copy, td / "store_sys", target="web", jobs=2, check_only=True)
@@ -350,17 +341,12 @@ void main() {
 
             joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
             for marker in (
-                'import_module("Performance"), import_name("now")',
-                'import_module("Date"), import_name("now")',
-                'import_module("Navigator"), import_name("hardwareConcurrency")',
-                'import_module("Navigator"), import_name("userAgent")',
-                'import_module("Navigator"), import_name("language")',
+                'import_module("Navigator"), import_name("battery")',
                 'import_module("BatteryManager"), import_name("charging")',
                 'import_module("Storage"), import_name("getItem")',
             ):
                 self.assertIn(marker, joined_c, f"Expected W3C WebIDL WASM import `{marker}` in emitted C")
             self.assertIn("__wasi_clock_time_get(", joined_c)
-            self.assertNotIn('import_module("Performance"), import_name("timeOrigin")', joined_c)
             # What a page keeps in localStorage is not an environment variable.
             env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))
             self.assertNotIn("Interop__Web", env_c)
@@ -372,7 +358,7 @@ void main() {
                 program = web.link(["-U__wasm__", *r_app.outputs], td, "system.wasm")
                 ran = real_headers.run_wasi(program)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
-                self.assertEqual(ran.stdout.strip(), ":".join(["true"] * 30))
+                self.assertEqual(ran.stdout.strip(), ":".join(["true"] * 27))
 
     @native_macos.live_macos
     def test_apple_systems_bind_against_the_apple_sdk(self):

@@ -1,7 +1,6 @@
-//! macOS-only IOKit power management wrappers (`IOPMAssertion`, power sources query).
+//! Keeps the display of a Mac on, for example while a film runs.
 
 import Library.Core.Text.UTF8;
-import Library.Interop.Apple.MacPowerSnapshot;
 import Library.Interop.Apple.RawMac;
 
 /// An owned macOS IOKit power assertion released deterministically via `close()` or when dropped.
@@ -33,9 +32,4 @@ public class PowerAssertion {
 		IOPMAssertion id = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep(), u32(kIOPMAssertionLevelOn()), cfReason);
 		return PowerAssertion(id);
 	}
-}
-
-/// Returns whether IOKit reports a power sources snapshot on this Mac.
-@inline public bool hasPowerSourcesInfo() {
-	return iopsHasPowerSourcesInfo();
 }

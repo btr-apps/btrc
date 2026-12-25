@@ -145,7 +145,7 @@ public class TestSuite {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("a test case needs a name");
 		}
-		self.cases.push(TestCase(self.name, name, body, 0, at));
+		self.cases.push(TestCase(self.name, name, body, null, at));
 		return self;
 	}
 

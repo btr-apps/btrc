@@ -133,11 +133,7 @@ void main() {
 	Console.print(errorFacts(ErrorPlatform.Linux, 11).symbol == "EAGAIN" && errorFacts(ErrorPlatform.Linux, 35).symbol == "EDEADLK" && errorFacts(ErrorPlatform.Linux, 111).symbol == "ECONNREFUSED" && errorFacts(ErrorPlatform.Posix, 35).symbol == "UNKNOWN");
 	Console.print(hostErrorFacts(i32(EAGAIN())).kind == ErrorKind.WouldBlock && hostErrorFacts(i32(ECONNREFUSED())).kind == ErrorKind.ConnectionRefused);
 
-	// Typed Signal + SignalAction + TargetOS
 	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
-	Console.print(Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOS(TargetOS.MacOS, Signal.SIGSTOP) == 17);
-	Console.print(Process.signalNumberForOS(TargetOS.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOS(TargetOS.Linux, Signal.SIGSTOP) == 19);
-	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
 
 	PlatformInfo win = PlatformInfo.forOS(TargetOS.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
@@ -197,7 +193,7 @@ void main() {
 	Console.print(caughtNotFound);
 }
 """)
-        self.assertEqual(lines, ["true"] * 35)
+        self.assertEqual(lines, ["true"] * 32)
 
     def test_file_and_directory_lifecycle(self):
         lines = _run_prog("""import Library.System.Directory;

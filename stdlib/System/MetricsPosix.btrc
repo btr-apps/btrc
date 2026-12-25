@@ -1,8 +1,10 @@
 //! What this process has used, as every POSIX system tells it.
 
-import Library.Interop.Posix.Process;
+import Library.Core.Time.Duration;
+import Library.Interop.Posix.Raw;
 import Library.System.RawPosixMetrics;
 
 i64 posixCPUNanos() {
-	return clockNanos(i32(CLOCK_PROCESS_CPUTIME_ID()));
+	var (_, used) = clock_gettime(i32(CLOCK_PROCESS_CPUTIME_ID()));
+	return Math.satAdd(Math.satMul(used.tv_sec, NANOS_PER_SECOND), used.tv_nsec);
 }
