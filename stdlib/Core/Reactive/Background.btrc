@@ -21,7 +21,7 @@
 //! and doesn't know who shows its result.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue};
+import Library.Core.Concurrency.{JobQueue, MainQueue, Pool};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Reactive.State;
@@ -196,10 +196,14 @@ public class Background<T> {
 	/// Does `work` on another thread, and returns at once. What `work` returns is then the `value`, and `done` is called with
 	/// it on the main thread, unless newer work has replaced this. `work` can't use what another thread can change, so give
 	/// it a copy of what it needs, such as a text.
+	///
+	/// The threads start when the main thread first looks for values, which a window does in its first frame. A program without
+	/// one has to call `MainThread.waitForValues`, also for work whose value it doesn't need. `main` doesn't wait for work when
+	/// it returns. If nothing has ever looked, the program says on the standard error how much of its work never ran.
 	public Run run(@send Function<T()> work, @ui Function<void(T)>? done = null) {
 		Run? before = self.current;
 		Run run = Run();
-		self.jobs.cancel(self.job);
+		self.takeBack();
 		i64 generation = self.group.startGeneration(0);
 		self.current = run;
 		self.done = done;
@@ -208,16 +212,24 @@ public class Background<T> {
 		self.job = self.jobs.add(BackgroundWork<T>(work), scoreOf(self.priority, 0), 0, generation);
 		if (self.job.isNone) {
 			self.take(BackgroundResult<T>(generation, null, "there is no room for more work in the background"));
+		} else {
+			Pool.ready().countUnstarted(1);
 		}
 		before?.end(REPLACED, isCanceled = true);
 		return run;
+	}
+
+	private void takeBack() {
+		if (self.jobs.cancel(self.job)) {
+			Pool.ready().countUnstarted(-1);
+		}
 	}
 
 	/// Ends the work that isn't done, as a newer one would. The value stays.
 	public void cancel() {
 		Run? run = self.current;
 		if (run != null) {
-			self.jobs.cancel(self.job);
+			self.takeBack();
 			self.group.startGeneration(0);
 			self.current = null;
 			self.done = null;
