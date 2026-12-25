@@ -75,7 +75,7 @@ def listed(checker, core: Core, parameter: Parameter) -> list[Core]:
         suite = ".".join([module.removeprefix(checker.table.own["package"] + "."), *filter(None, [type])])
         said = {"body": body, "limit": str(limit), "line": str(line),
                 **{key: f'"{text}"' for key, text in (
-                    ("suite", suite), ("name", name), ("module", module), ("function", own))}}
+                    ("suite", suite), ("name", name), ("module", module), ("label", own))}}
         found.append(checker.node(node(language, token, case, lambda one: said[one.name]), inside(core)))
     return found
 
