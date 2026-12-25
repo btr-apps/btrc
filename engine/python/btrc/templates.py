@@ -150,8 +150,8 @@ class Emit:
         # virtual table is written from the lines for a function that the program doesn't use.
         declares = (any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
                         for each in feature.parameters)
-                    or (isinstance(feature, Feature) and (feature.annotation("inline") is not None
-                        or any(feature.annotation(a) is not None for a in ACCESS))))
+                    or (isinstance(feature, Feature) and (any(feature.annotation(a) is not None for a in ACCESS)
+                        or feature.kind in ("Declaration", "Member") and "declarations" in self.named)))
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 

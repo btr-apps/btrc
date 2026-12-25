@@ -86,7 +86,7 @@ bool draws(GpuDevice device, ShaderCalls shaders) {
 			GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(Gpu.call(shade, red, 1.0)), label = "typed"));
 			try {
 				GpuCommandEncoder encoder = device.createCommandEncoder();
-				encoder.beginRenderPass(color.id);
+				encoder.beginRenderPass(ColorAttachmentDesc(color.id));
 				encoder.setRenderPipeline(pipeline.id);
 				shaders.bind(encoder, place);
 				shaders.bind(encoder, Gpu.call(shade, red, 1.0));

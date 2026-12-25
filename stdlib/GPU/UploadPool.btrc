@@ -167,7 +167,7 @@ class UploadPool {
 	void copyToTexture(GpuCommandEncoder enc, UploadPart part, GpuTexture dst, i32 mipLevel, i32 layer, i32 x, i32 y, i32 width, i32 height) {
 		i64 pitch = self.rowPitch(dst.format, width);
 		self.prepare(part, pitch * i64(height));
-		enc.copyBufferToTextureLayer(self.memory.id, part.slot * self.partBytes, pitch, dst.id, mipLevel, layer, x, y, width, height);
+		enc.copyBufferToTexture(BufferRows(self.memory.id, part.slot * self.partBytes, pitch), TextureRegion(dst.id, x, y, width, height, mipLevel, layer));
 		self.keep(enc, part);
 	}
 

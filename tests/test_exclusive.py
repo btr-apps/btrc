@@ -112,7 +112,7 @@ class Shelf {
 """
 GUARDED = """
 import Library.Core.Concurrency.{Mutex, Task};
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 class Names {
 	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
 	Vector<string> last = [];
@@ -210,7 +210,7 @@ class Names {
 	}
 }
 """
-TASKS = "import Library.Core.Concurrency.Task; import Library.System.Sync;" + PAGE + """
+TASKS = "import Library.Core.Concurrency.Task; import Library.Core.Concurrency.BlockingQueue;" + PAGE + """
 class Shelf {
 	Task<Page>? task = null;
 	BlockingQueue<Page> pages = BlockingQueue<Page>();

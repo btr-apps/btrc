@@ -49,7 +49,7 @@ import Library.System.MappedFile;
 import Library.System.Power;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 import Library.System.Terminal;
 
 void main() {

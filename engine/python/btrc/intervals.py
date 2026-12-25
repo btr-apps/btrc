@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from . import constant_rules, layout, releases
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
+from .fields import fixed_fields
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
@@ -79,11 +80,6 @@ def unwrap_expr(core: Core) -> Core:
             break
         core = inner
     return core
-
-
-def fixed_fields(types, type) -> dict:
-    """The fields of a type that never change, but for a constructor of its own, which can assign them."""
-    return {} if split(type.name)[0] == types.starting else (type.shape or {}).get("fixed", {})
 
 
 def getter_key(types, fn: dict, base, name: str) -> tuple | None:

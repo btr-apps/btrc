@@ -25,6 +25,7 @@ import Library.GPU.Formats;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
@@ -93,7 +94,7 @@ Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 			GpuTexture rt = dev.createTexture(SIZE, SIZE, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {
 				GpuCommandEncoder enc = dev.createCommandEncoder("square");
-				enc.beginRenderPass(rt.id);
+				enc.beginRenderPass(ColorAttachmentDesc(rt.id));
 				enc.setRenderPipeline(pipe.id);
 				enc.draw(6);
 				enc.endRenderPass();
@@ -281,8 +282,6 @@ bool showsFar(Stage stage, Camera3D far) { return stage.redAt(far, f32x3(100.0, 
 """
 
 LATE_DEVICE = """
-import Library.GPU.RenderPassDesc;
-
 /// A software device that has finished only the work up to the ticket `done`.
 class LateBackend extends SoftwareGpuBackend {
 	public i64 done = 0;
@@ -305,7 +304,7 @@ void check(Stage stage) {
 	Handle<Entity> right = place(scene, stage, f32x3(2.0, 0.0, 0.0));
 
 	GpuCommandBuffer cmd = stage.draw(scene, cam);
-	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.drawCount}");
+	Console.print(f"three apart: {stage.redAt(cam, f32x3(-2.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(0.0, 0.0, 0.0))} {stage.redAt(cam, f32x3(2.0, 0.0, 0.0))} gap {stage.redAt(cam, f32x3(1.0, 0.0, 0.0))} draws {cmd.counts.draws}");
 
 	scene.setVisible(middle, false);
 	stage.draw(scene, cam);
@@ -346,7 +345,7 @@ void check(Stage stage) {
 	GpuCommandBuffer cmd = stage.draw(scene, cam);
 	Console.print(f"bar stands up: {stage.redAt(cam, f32x3(-2.0, 1.3, 0.0))} {stage.redAt(cam, f32x3(-2.0, -1.3, 0.0))} not across {stage.redAt(cam, f32x3(-1.0, 0.0, 0.0))}");
 	Console.print(f"child follows: {stage.redAt(cam, f32x3(2.0, 2.0, 0.0))} not at its own place {stage.redAt(cam, f32x3(0.0, 1.0, 0.0))}");
-	Console.print(f"triangle: {stage.redAt(cam, f32x3(2.3, -2.3, 0.0))} its missing half {stage.redAt(cam, f32x3(1.7, -1.7, 0.0))} draws {cmd.drawCount}");
+	Console.print(f"triangle: {stage.redAt(cam, f32x3(2.3, -2.3, 0.0))} its missing half {stage.redAt(cam, f32x3(1.7, -1.7, 0.0))} draws {cmd.counts.draws}");
 }
 
 void main() { onStage(check); }
