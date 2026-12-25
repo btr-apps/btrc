@@ -31,6 +31,8 @@ LINUX_PARTS = {"x86_64": ("x86_64-linux-musl", "generic-musl", "x86-linux-any", 
                "aarch64": ("aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any")}
 PROCESSORS = ("x86_64", "aarch64")
 APPLE = ("macos", "ios", "ipados")
+# Whether programs for Windows run on Windows itself: here, or in the guest that a `wine` first on PATH stands for.
+REAL_WINDOWS = sys.platform == "win32" or bool(os.environ.get("BTRC_WINDOWS_LIVE"))
 WINDOWS_LIBRARIES = ("-lbcrypt", "-lpsapi", "-ladvapi32", "-municode")
 
 

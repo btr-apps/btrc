@@ -84,7 +84,7 @@ class TestSystemChecks(unittest.TestCase):
 
     def test_on_windows(self):
         programs = self.programs("windows", "checks.exe")
-        real_headers.not_tested(f"{self.id()}: real Windows, and Windows on Arm")
+        real_headers.not_tested(f"{self.id()}: {'' if real_headers.REAL_WINDOWS else 'real Windows, and '}Windows on Arm")
         wine = real_headers.wine()
         if wine is None:
             real_headers.not_tested(f"{self.id()}: built, but there is no Wine to run it")
@@ -97,7 +97,7 @@ class TestSystemChecks(unittest.TestCase):
         # A run that is ended leaves the processes behind that Wine started for it.
         self.addCleanup(subprocess.run, [Path(wine).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
         self.check(subprocess.run([wine, programs["x86_64"]], cwd=self.dir, env=environment, capture_output=True, encoding="utf-8",
-                                  errors="replace", timeout=WINE_SECONDS), known=ONLY_WINE)
+                                  errors="replace", timeout=WINE_SECONDS), known=() if real_headers.REAL_WINDOWS else ONLY_WINE)
 
     def test_on_android(self):
         self.programs("android", "checks")
