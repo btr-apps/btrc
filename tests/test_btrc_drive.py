@@ -1,4 +1,4 @@
-"""`UiMonkey`, `UiDriver`, `AutoQaHarness` and `DevOverlays` of `Library.Testing.UI`, and `tools/btrc-drive` with a running app.
+"""`UiMonkey`, `UiDriver`, `AutoQaHarness` and the panels for developers of `Library.Testing.UI`, and `tools/btrc-drive` with a running app.
 
 From the repository root:
     BTRC_GUI_BACKGROUND=1 nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest -v tests/test_btrc_drive.py
@@ -109,10 +109,12 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
     def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
 import Library.Image.{Color, Image};
 import Library.Image.PngCodec;
 import Library.System.File;
 import Library.System.Path;
+import Library.System.ProcessMetrics;
 import Library.Testing.Expect;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
@@ -121,12 +123,13 @@ import Library.Testing.TestRunner;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
 import Library.Testing.UI.AutoQaHarness;
-import Library.Testing.UI.DevOverlays;
 import Library.Testing.UI.DriverTools;
+import Library.Testing.UI.GoalsView;
+import Library.Testing.UI.TelemetryView;
 import Library.Testing.UI.UiDriver;
 import Library.Testing.UI.UiMonkey;
 import Library.UI.ControlCatalog;
-import Library.UI.Layouts.Widget;
+import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
@@ -252,40 +255,61 @@ void main() {
 				Image dec = PngCodec.decode(File.readBytes(stripPath));
 				Expect.equal(dec.width, film.sheet.width);
 
-				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
-				View hudPanel = UI.surface(UI.column([])).size(360, 280).align(LayoutAlign.End);
-				View layers = UI.layers([UI.column([]), hudPanel]).grow();
+				// The panels for developers (no hardcoded "60 fps"), with a GoalReport as it is.
+				State<TelemetryStats?> stats = State<TelemetryStats?>(null);
+				State<ProcessSnapshot?> memory = State<ProcessSnapshot?>(null);
+				State<GoalReport?> report = State<GoalReport?>(null);
+				State<Vector<MilestoneSpec>> milestones = State<Vector<MilestoneSpec>>(goals.milestones);
+				State<bool> isOpen = State(true);
+				View drawer = goalsView(report.value, milestones.value).visible(isOpen.value).grow();
+				View layers = UI.layers([UI.column([]), UI.column([telemetryView(stats.value, memory.value), drawer]).size(360, 390).align(LayoutAlign.End)]).grow();
 				layers.mount(ses.host, stage);
-				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudPanel.handle, "tel_hud", "Perf HUD", ThemeMode.Dark);
-				Expect.equalText(tree.textOf(hud.meanLabelHandle), "Mean --");
+				ses.sync();
+				Function<string(string)> said = (tag) => {
+					ses.sync();
+					return tree.textOf(tree.findByTag(tag));
+				};
+				Function<Color?(string)> inked = (tag) => {
+					ses.sync();
+					return Expect.notNull(ses.inspectNode(tree.findByTag(tag))).foreground;
+				};
+				Expect.equalText(said("telemetry.mean"), "Mean --");
 				UiTelemetry liveTel = UiTelemetry(144.0);
 				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
-				hud.updateFromTelemetry(ses.host, liveTel, true);
-				Expect.contains(tree.textOf(hud.meanLabelHandle), "144.0Hz");
-				hud.setThemeMode(ses.host, ThemeMode.Light);
-				Expect.equal(hud.themeMode, ThemeMode.Light);
-				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
-				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Light, Ink.Success));
-				hud.update(ses.host, TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3), null);
-				hud.setThemeMode(ses.host, ThemeMode.Dark);
-				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Danger));
-				Expect.isTrue(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).foreground == themeColor(ThemeMode.Dark, Ink.Warning));
+				stats.value = liveTel.summarize();
+				memory.value = ProcessMetrics.sample();
+				Expect.contains(said("telemetry.mean"), "144.0Hz");
+				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
+				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Light, Ink.Success));
+				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Light, Ink.Success));
+				stats.value = TelemetryStats(144.0, 6944444, sampleCount = 1, totalFrames = 1, hitchCount = 2, p50Ns = 100000, p95Ns = 100000, p99Ns = 100000, maxNs = 100000, meanNs = 100000, maxAllocDelta = 3, totalAllocDelta = 3);
+				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
+				Expect.isTrue(inked("telemetry.hitches") == themeColor(ThemeMode.Dark, Ink.Danger));
+				Expect.isTrue(inked("telemetry.allocations") == themeColor(ThemeMode.Dark, Ink.Warning));
 
-				GoalsDrawer drawer = GoalsDrawer(ses.host, hudPanel.handle, "goals_a", "Sprint Goals", ThemeMode.Dark);
+				Function<i64(string)> linesWith = (text) => {
+					ses.sync();
+					i64 found = 0;
+					for each in ses.inspectTree() {
+						found += each.kind == ControlKind.Label && each.text.contains(text) && tree.isVisible(each.handle) ? 1 : 0;
+					}
+					return found;
+				};
 				GoalReport gr = Expect.notNull(rep.goalReport);
-				drawer.applyReport(ses.host, gr, goals.milestones);
-				Expect.equal(drawer.goalRowCount, 3);
+				report.value = gr;
+				Expect.equal(linesWith("[passed]"), 3);
 				i64 nodesBeforeRefresh = tree.nodeCount;
-				drawer.applyReport(ses.host, gr, goals.milestones);
+				report.value = gr;
+				Expect.equal(linesWith("[passed]"), 3);
 				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
-				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
-				Expect.equalText(tree.textOf(tree.findByTag(scopedTag("goals_a", "ms_0"))), "Renamed Core");
-				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
-				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
-				drawer.setOpen(ses.host, false);
-				Expect.isFalse(drawer.isOpen);
-				hud.unmount(ses.host);
-				drawer.unmount(ses.host);
+				milestones.value = [MilestoneSpec("m1", "Renamed Core", 1)];
+				Expect.equal(linesWith("Renamed Core"), 1);
+				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.HighContrast));
+				Expect.isTrue(inked("goals.summary") == themeColor(ThemeMode.HighContrast, Ink.TextSecondary));
+				isOpen.value = false;
+				ses.sync();
+				Expect.isFalse(tree.isVisible(drawer.handle));
+				ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Dark));
 				layers.unmount(ses.host);
 				Console.print(true);
 

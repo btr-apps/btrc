@@ -409,6 +409,29 @@ class Enums(Case):
             with self.subTest(declared=declared):
                 self.reports(f"Program.btrc:{message}", before=color + declared, corpus="Gallery")
 
+    def test_the_value_with_a_number_or_null(self):
+        self.prints(["true true true", "true true", "true true true", "true true", "7 1", "5 6", "true true"],
+                    "Source source = Source();", "u64 top = 0xFFFFFFFFFFFFFFFF;", "i8 small = -5;",
+                    'Console.print(f"{Color.of(1) == Color.Green} {Color.of(2) == null} {Color.of(-1) == null}");',
+                    # A number that would be a value's after it is cut off.
+                    'Console.print(f"{Color.of(0x101) == null} {Color.of(0x100000007) == null}");',
+                    'Console.print(f"{Signed.of(-5) == Signed.Low} {Signed.of(small) == Signed.Low} '
+                    '{Signed.of(4294967291) == null}");',
+                    'Console.print(f"{Wide.of(top) == Wide.Top} {Wide.of(-1) == null}");',
+                    "Color found = Color.of(source.next()) || Color.Red;",
+                    'Console.print(f"{i64(found)} {source.count}");',
+                    'Console.print(f"{Box.of(5).value} {Box.of(6).value}");',
+                    'Console.print(f"{known<Color>(7) == Color.Blue} {known<Signed>(7) == null}");',
+                    before="enum Color : u8 { Red = 0, Green = 1, Blue = 7 }\n"
+                           "enum Wide : u64 { One = 1, Top = 0xFFFFFFFFFFFFFFFF }\n"
+                           "enum Signed : i32 { Low = -5, High = 9 }\n"
+                           "class Source {\n\tpublic i64 count = 0;\n\tpublic Source() {}\n"
+                           "\tpublic u8 next() { self.count += 1; return 7; }\n}\n"
+                           "class Box {\n\tpublic const i64 value;\n\tBox(i64 value) { self.value = value; }\n"
+                           "\tpublic static Box of(i64 value) { return Box(value); }\n}\n"
+                           "@realtime T? known<T : discrete>(u8 number) { return T.of(number); }",
+                    corpus="Gallery")
+
     def test_a_list_can_end_with_a_comma(self):
         self.prints(["3", "2", "5", "7", "2", "1"], "Vector<i64> list = [1, 2, 3,];", "Console.print(list.length);",
                     'Map<string, i64> plays = {"kick": 1, "snare": 2,};', "Console.print(plays.length);",
