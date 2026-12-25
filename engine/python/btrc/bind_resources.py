@@ -19,9 +19,10 @@ def _said(spec: dict) -> str:
         "borrowed" if spec.get("ownership") == "borrowed" else "")
 
 
-def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tuple[str, str]], str]:
+def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = True) -> tuple[list[tuple[str, str]], str]:
     """How C writes an object of the type `written`, each with its `struct` or `union`, and the type of a number that
-    is one. The name of a record, a class or `void` stands for a pointer to one."""
+    is one. The name of a record, a class or `void` stands for a pointer to one. Of a type that no header declares there is
+    nothing, if it isn't `needed`."""
     words, stars = written.replace("*", " ").split(), written.count("*")
     check_bind(not words, f"'{written}' isn't a type of C")
     name, keywords = " ".join(words), conv.syntax_union("struct_kw", "union_kw")
@@ -36,9 +37,9 @@ def _spellings(written: str, conv: Convention, unit: RawUnit) -> tuple[list[tupl
         return [(f"{each} *", "") for each in names] + ([(f"{tag[1]} *", tag[0])] if tag else []), ""
     if ref.array_len is None and not ref.c_tag and (number := conv.type_maps.get(ref.raw)):
         return [(name, "")], number["to"]
-    check_bind(name not in unit.classes and name not in unit.tags,
-               f"no header of the binding declares '{written}' as an object, a pointer or a number")
-    return [(f"{name} *", conv.first_token("struct_kw") if name in unit.tags else "")], ""
+    known = name in unit.classes or name in unit.tags
+    check_bind(needed and not known, f"no header of the binding declares '{written}' as an object, a pointer or a number")
+    return [(f"{name} *", conv.first_token("struct_kw") if name in unit.tags else "")] * known, ""
 
 
 def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) -> list[dict[str, str]]:
@@ -59,7 +60,10 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                    f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has "
                    "'retain' and 'release', and a \"borrowed\" one has neither")
         prefixes = spec.get("prefixes", [])
-        found = [_spellings(each, conv, unit) for each in spec.get("types", [] if prefixes else [name])]
+        found = [each for each in (_spellings(each, conv, unit, not spec.get("module")) for each in spec.get(
+            "types", [] if prefixes else [name])) if each[0]]
+        if not found and not prefixes:
+            continue  # another binding has the class, and the headers of this one have none of its objects
         spelled, numbers = [each for part, _ in found for each in part], {number for _, number in found}
         check_bind(len(numbers) > 1, f"resource '{name}' has pointers and numbers, or numbers of several types")
         samples = [*spelled, *((f"{each}X{end}", "") for each in prefixes for end in ends)]
@@ -68,7 +72,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 "release": spec.get("release", "")} if _said(spec) else base
         check_bind(not said, f"resource '{name}' needs 'release', the function that ends one, or "
                              "ownership = 'borrowed' if something else ends it")
-        rule = {"name": name, "unify": yes[True], "memory": spec.get("memory", ""), "nullable": base.get("nullable", ""),
+        rule = {"name": name, "unify": yes[True], "module": spec.get("module", ""), "memory": spec.get("memory", ""), "nullable": base.get("nullable", ""),
                 "rawType": base.get("rawType") or "".join(numbers) or surf.part("module", "rawPtr"),
                 "cType": base.get("cType") or (
                     br.format_c_abi(*spelled[0], conv.first_token("const_tok")) if len(found) == 1 or any(numbers)

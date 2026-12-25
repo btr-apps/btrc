@@ -398,7 +398,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
     blocks.extend(bmem.emit_handle_class(surf, h, brep.hlp_name, float_types)
-                  for h in sorted(mod.handles.values(), key=lambda x: x.name) if h.name not in skip_handles)
+                  for h in sorted(mod.handles.values(), key=lambda x: x.name)
+                  if h.name not in skip_handles and not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
@@ -414,4 +415,6 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         blocks.append(bind_load.table(surf, conv, mod, unit, entry, of, made))
     if mod.load:
         blocks = bind_load.library(surf, mod, unit, blocks)
-    return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))
+    shared = sorted({h.module for h in mod.handles.values()} - {""})
+    return surf.main("module").format(module=mod.module, body="\n\n".join(blocks), headers="\n".join(
+        [*(surf.part("module", "sharedClass").format(module=each) for each in shared), *hdrs]))

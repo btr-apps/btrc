@@ -400,7 +400,7 @@ class Stages(Annotations, Constants, Run):
             yield from self.mark_private(table, shapes, asked_priv)
         own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, declaration)
         owner = declaration["owner"] and full(visible, declaration["owner"])
-        native, gen = table["native"][table["owner"][path]], path in table.get("generated", ())
+        native, gen = table["native"][table["owner"][path]], table["generated"].get(path)
         tree = self.trees.get(path, {}).get((label, n))
         if tree is None:
             [parsed] = yield Untracked([("parse", path)])
@@ -414,7 +414,7 @@ class Stages(Annotations, Constants, Run):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
-                   "native": native, "rules": rules, **({"generated": True} if gen else {}),
+                   "native": native, "rules": rules, **({"generated": gen} if gen else {}),
                    **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
                    **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}

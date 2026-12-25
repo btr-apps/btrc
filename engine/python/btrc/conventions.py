@@ -33,6 +33,7 @@ class HandleSpec:
     is_synthetic: bool = False
     send: bool = False
     is_ptr: bool = True
+    module: str = ""  # the other binding that has the class
 
 
 @dataclass

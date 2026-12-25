@@ -21,7 +21,7 @@ def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
     return br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
 
 
-def _c_name(cls, ref: RawTypeRef) -> str:
+def c_name(cls, ref: RawTypeRef) -> str:
     """The name of a C type, one name for two spellings of a type and for all objects of Objective-C."""
     if ref.pointers == 1 and ref.base in cls.unit.classes:
         return cls.conv.first_token("objc_id")
@@ -117,7 +117,7 @@ def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     named = br.function_of(RawTypeRef("", cb.get("sig-type", "")), cls.unit)
     own = [named.result, *(p.type for p in named.params)] if named else [p.type for p in parse_variadic_types(
         [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)]
-    names = [[_c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
+    names = [[c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
     (gives, *takes), (result, *params) = names
     check_bind(gives != result, f"{what} gives {gives}, not {result}")
     check_bind(takes != params, f"{what} takes ({', '.join(takes)}), not ({', '.join(params)})")

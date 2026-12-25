@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from native_macos import live_macos
+import manifests
 from test_interop_safety import BINDING, BOX_RULES, LATE, ROOT, TICK, Interop
 
 from btrc import bind_gen, bind_rules, conventions, loader
@@ -580,6 +581,49 @@ class Resources(Interop):
             "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
             "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
             "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
+
+
+class SharedClasses(Interop):
+    """A binding can take the class of an object from another one, so a program has one class for it."""
+
+    OWNER = 'symbols = ["lib_open"]\n[native.bindings.resources]\nDatabase = { types = ["lib_db"], release = "lib_close" }\n'
+    PROGRAM = (
+        "\tDatabase? database = lib_open(4);\n\tif (database != null) {\n\t\tConsole.print(lib_number(database));\n\t}\n"
+        "\tDatabase? file = lib_file_open(6);\n\tif (file != null) {\n\t\tConsole.print(lib_number(file));\n\t}\n")
+
+    @staticmethod
+    def more(module: str, facts: str = "", symbols: str = '"lib_number", "lib_file_open"') -> str:
+        return ('[[native.bindings]]\nmodule = "App.More"\nheader = ["box.h"]\n'
+                f'symbols = [{symbols}]\n[native.bindings.resources]\nDatabase = {{ module = "{module}"{facts} }}\n')
+
+    def test_a_binding_takes_a_class_from_one_above(self):
+        self.prints(["4", "6", "close 6", "close 4"], self.OWNER + self.more("App.Raw"), Resources.HEADER,
+                    f"import App.More;\n\nvoid main() {{\n{self.PROGRAM}}}\n")
+
+    def test_a_binding_takes_a_class_from_another_package(self):
+        library = self.folder / "Lib"
+        library.mkdir()
+        core = {"Library.Core": ROOT / "stdlib" / "Core"}
+        (library / "box.h").write_text(Resources.HEADER)
+        (library / "btrc.toml").write_text(
+            '[[native.bindings]]\nmodule = "Lib.Raw"\nheader = ["box.h"]\n' + self.OWNER + manifests.manifest("Lib", folders=core))
+        self.prints(["4", "6", "close 6", "close 4"], (
+            "symbols = []\n" + self.more("Lib.Raw") + manifests.manifest("App", folders={**core, "Lib": library})),
+            Resources.HEADER, f"import App.More;\nimport Lib.Raw;\n\nvoid main() {{\n{self.PROGRAM}}}\n")
+
+    def test_what_does_not_fit_together_is_an_error(self):
+        missing = "no binding above and no package in 'uses' has the module"
+        for message, manifest in (
+                (f"'Database' of 'App.More': {missing} 'App.Rwa'", self.OWNER + self.more("App.Rwa")),
+                (f"'Database' of 'App.More': {missing} 'App.More'", self.OWNER + self.more("App.More")),
+                ("'Database' of 'App.More': what holds for the class stands with 'App.Raw', and here only 'module'",
+                 self.OWNER + self.more("App.Raw", ', release = "lib_close"')),
+                ("App.Raw has no class 'Database', which App.More takes from it",
+                 self.OWNER.replace("lib_open", "lib_fill") + self.more("App.Raw")),
+                ("'Database' has the C type lib_db 'lib_db' in App.More, and 'struct other *' in App.Raw",
+                 self.OWNER.replace("symbols", 'include-dirs = ["other"]\nsymbols') + self.more("App.Raw"))):
+            with self.subTest(message=message):
+                self.refuses(message, manifest, Resources.HEADER)
 
 
 class FunctionsThatWait(Interop):

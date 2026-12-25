@@ -537,6 +537,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 // Declarative safe-btrc surface templates used by `bind_gen.py`.
 
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
+	sharedClass = "import {module};",
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
 	processor = "@externProcessor(\"{macro}\");",

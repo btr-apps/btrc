@@ -108,8 +108,10 @@ infallible = ["{text}"]
 
 # Which class holds a library's objects, and what ends one: `release` alone if an object has one owner, `retain` and
 # `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
-# name of the C type. What isn't said is as the system's own convention has it for these types.
+# name of the C type. What isn't said is as the system's own convention has it for these types. A class that another
+# binding has made is taken from there with `module` alone: one above in this file, or one of a package in `uses`.
 [native.bindings.resources."*"]
+module = "{module}"
 types = ["{text}"]
 prefixes = ["{text}"]
 ownership = "unique|counted|borrowed"
