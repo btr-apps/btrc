@@ -24,7 +24,7 @@ import Library.UI.View.{Canvas, UI, View, Window};
 
 # One line for each kind of handler, and what it does in the frame.
 WAITS = {
-    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_) => { note.value = File.readText(path); }); })',
+    "a click": 'UI.label("Open").with((host, node) => { host.onClick(node, (_at) => { note.value = File.readText(path); }); })',
     "a value in a view": "UI.label(File.readText(path))",
     "a cell": 'UI.items(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24))',
     "a drawing": "UI.canvas((_canvas) => { note.value = File.readText(path); })",
