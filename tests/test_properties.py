@@ -226,15 +226,19 @@ class Properties(Case):
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["26"])
-        self.assertIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
+        setter = "static inline void Hello__Mod__Counter__last__0n1__direct__("
+        for each in ("c->Counter__n__backing__", "c->Counter__last__backing__", setter):  # reading one calls nothing
+            self.assertIn(each, workspace.c("Hello.Program"))
 
         more += "class Fast extends Counter {\n\t@realtime public override i64 n { get => 7; }\n}\n\n"
         workspace.main("Counter c = Fast();", *lines[1:], before=more)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["76"])
+        self.assertNotIn("c->Counter__n__backing__", workspace.c("Hello.Program"))
         self.assertNotIn("static inline int64_t Hello__Mod__Counter__n__direct__(", workspace.c("Hello.Program"))
-        self.assertIn("static inline int64_t Hello__Mod__Counter__last__direct__(", workspace.c("Hello.Program"))
+        for each in ("c->Counter__last__backing__", setter):
+            self.assertIn(each, workspace.c("Hello.Program"))
 
     def test_compound_assignment_reads_the_object_of_a_property_once(self):
         before = ("class Inner {\n\tpublic i64 v { get; set; } = 0;\n\tpublic i64 plain = 0;\n}\n\n"
