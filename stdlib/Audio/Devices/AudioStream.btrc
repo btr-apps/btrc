@@ -224,7 +224,7 @@ public class AudioStream {
 	}
 
 	~AudioStream() {
-		self.dispose();
+		self.close();
 	}
 
 	public AudioStreamState state { get {
@@ -324,7 +324,10 @@ public class AudioStream {
 	}
 
 	@closes @noThrow public void close() {
-		self.dispose();
+		if (!self.isClosed) {
+			self.disconnect();
+			self.isClosed = true;
+		}
 	}
 
 	private void requireOpen() {
@@ -483,13 +486,6 @@ public class AudioStream {
 		self.device = null;
 		if (device != null) {
 			device.close();
-		}
-	}
-
-	@noThrow private void dispose() {
-		if (!self.isClosed) {
-			self.disconnect();
-			self.isClosed = true;
 		}
 	}
 
