@@ -24,7 +24,6 @@ import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Error;
 import Library.Core.IError;
-import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.State;
 import Library.Core.String;
 import Library.Core.Vector;
@@ -109,10 +108,8 @@ public class Background<T> {
 	public Background(T initial, JobPriority priority = JobPriority.Critical) {
 		self.result = State(initial);
 		self.priority = priority;
-		// Leads a result back here, and keeps nothing.
-		WeakRef<Background<T>> link = WeakRef<Background<T>>();
 		MainQueue<BackgroundResult<T>> results = MainQueue<BackgroundResult<T>>((result) => {
-			link.value?.take(result);
+			@weak(self)?.take(result);
 		});
 		MainSender<BackgroundResult<T>> sender = results.sender;
 		JobGroup group = JobGroup();
@@ -131,7 +128,6 @@ public class Background<T> {
 			}
 		});
 		self.results = results;
-		link.set(self);
 	}
 
 	/// What the last work gave that is done, or the value at the start.
