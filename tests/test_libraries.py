@@ -278,16 +278,17 @@ class Stdlib(unittest.TestCase):
     """A program that uses the stdlib is linked only with what its operating system has itself. It opens everything
     else when it runs, if it's there."""
 
-    HAS = {"pthread", "dl", "m", "log", "objc", *(  # the last ones are in every Windows
-        "kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi".split())}
+    HAS = {"pthread", "dl", "m", "log", "objc"}
+    WINDOWS = set(("m kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi "
+                   "psapi hid setupapi winusb avrt uuid").split())
 
-    def holds(self, where: str, flags: list[str]) -> None:
+    def holds(self, target: str, flags: list[str], source: Path | None = None) -> None:
         for before, flag in zip(["", *flags], flags):
-            with self.subTest(f"{where}: {flag}"):
+            with self.subTest(target=target, source=source, flag=flag):
                 if before == "-framework":
                     self.assertTrue(not MAC or Path("/System/Library/Frameworks", f"{flag}.framework").exists())
                 elif flag.startswith("-l"):
-                    self.assertIn(flag[2:], self.HAS)
+                    self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS)
                 else:
                     self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|Wl,.*)$")
 
@@ -302,12 +303,16 @@ class Stdlib(unittest.TestCase):
         for file in (None, *sorted(own)):
             for name, convention in conventions.load_conventions(language, [file] if file else ()).items():
                 for rule in convention.rules_of("link_flags"):
-                    self.holds(f"{file or 'spec'}, {name}", rule["flags"].split(","))
+                    self.holds(name, rule["flags"].split(","), file)
         for path, data in manifests.items():
             for library in data.get("native", {}).get("libraries", ()):
                 with self.subTest(str(path)):
-                    ways = {key for each in (library, *library.get("on", {}).values()) for key in each}
-                    self.assertLessEqual(ways, {"modules", "os", "on", "load"})
+                    for target, entry in [(None, library), *library.get("on", {}).items()]:
+                        self.assertLessEqual(entry.keys(), {"modules", "os", "on", "load", "system"})
+                        if "system" in entry:
+                            systems = [target] if target else library.get("os", [])
+                            self.assertEqual(systems, ["android"])
+                            self.assertEqual(entry["system"], "aaudio")
 
 
 if __name__ == "__main__":

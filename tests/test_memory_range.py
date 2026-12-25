@@ -301,9 +301,9 @@ class Ranges(Case):
         }
         """)
         text = workspace.c("Gallery.Program")
-        body = text[text.index("Gallery__Program__sum(Library__Core__MemoryRange__MemoryRange__1__i64__0 all) {"):]
+        body = text[text.index("Gallery__Program__sum(const Library__Core__MemoryRange__MemoryRange__1__i64__0 *all) {"):]
         body = body[:body.index("\n}\n")]
-        self.assertIn("MemoryRange__getUnchecked__1__i64__0(all, i)", body)
+        self.assertIn("MemoryRange__getUnchecked__1__i64__0(&(*all), i)", body)
         for each in ("failed", "retain", "release"):
             self.assertNotIn(each, body)
 
@@ -344,7 +344,7 @@ class Ranges(Case):
             MemoryRange<i64> all = list.memoryRange();
             Vector<Task<i64>> tasks = [];
             for (i64 i = 0; i < 4; i += 1) {
-                MemoryRange<i64> part = all.subrange(i * 250, 250);
+                const MemoryRange<i64> part = all.subrange(i * 250, 250);
                 tasks.push(spawn(() => {
                     i64 sum = 0;
                     for (i64 n = 0; n < 100; n += 1) { sum += total(part.sliceFrom(n)); }
@@ -357,11 +357,11 @@ class Ranges(Case):
         }
         """, "Task<MemoryRange<i64>> made = spawn(() => five());", "Console.print(made.join()[2]);", "list.push(1);",
                     "Console.print(list.length);", before="""
-        @send i64 total(MemoryRange<i64> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
+        @send i64 total(const MemoryRange<i64> part) { i64 sum = 0; for each in part { sum += each; } return sum; }
         MemoryRange<i64> five() { MemoryRange<i64> own = MemoryRange.allocate<i64>(3); own.fill(5); return own; }
         """)
 
-    def test_a_range_counts_as_what_another_thread_can_change(self):
+    def test_a_task_can_change_its_own_object_while_reading_a_shared_range(self):
         before = """
         interface ICounts { void add(); }
         class Counter implements ICounts { public i64 n = 0; public void add() { self.n += 1; } }
@@ -369,12 +369,14 @@ class Ranges(Case):
         lines = "ICounts mine = Counter(); mine.add(); return {};"
         self.prints(["1"], f"Task<i64> task = spawn(() => {{ {lines.format(1)} }});", "Console.print(task.join());",
                     before=before)
-        found = self.program(("MemoryRange<i64> all = MemoryRange.allocate<i64>(1);",
-                              f"Task<i64> task = spawn(() => {{ {lines.format('all[0]')} }});",
-                              "Console.print(task.join());"),
+        reading = ("MemoryRange<i64> all = MemoryRange.allocate<i64>(1);", "all[0] = 7;",
+                   f"Task<i64> task = spawn(() => {{ {lines.format('all[0]')} }});")
+        self.prints(["7"], *reading, "Console.print(task.join());", before=before)
+        found = self.program((*reading, "all.fill(1);", "Console.print(task.join());"),
                              before, "Gallery", {}).build().diagnostics
         self.assertEqual(1, len(found), found)
-        self.assertIn("the closure has a 'MemoryRange<i64>', which another thread can change", found[0])
+        self.assertIn("error E0136: a write to a range isn't allowed here: another thread uses 'all' until 'task' is joined",
+                      found[0])
 
 
 class RangesInC(test_interop_safety.Interop):

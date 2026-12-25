@@ -73,21 +73,21 @@ class Case(unittest.TestCase):
 class Programs(Case):
     def test_an_operator_gets_parentheses_only_where_c_needs_them_or_clang_asks_for_them(self):
         workspace = self.prints(["1", "2", "false", "0", "true", "true", "5"],
-                                "bool a = true;", "bool b = false;", "i32 x = 1;", "i32 y = 2;",
-                                "if (a && b || x < y) {", "\tConsole.print(x);", "}",
-                                "if ((a || b) && !(x == y)) {", "\tConsole.print(y);", "}",
-                                "if (x < y == y < x) {", "\tConsole.print(a);", "}",
-                                "Console.print(a && b || !a);", "Console.print(x - (y - x));",
-                                "Console.print(x < 3 && x < 4 && (x < 5 && x < 6));", "Console.print(!(x < 1) && !!a);",
+                                "bool lhs = true;", "bool rhs = false;", "i32 x = 1;", "i32 y = 2;",
+                                "if (lhs && rhs || x < y) {", "\tConsole.print(x);", "}",
+                                "if ((lhs || rhs) && !(x == y)) {", "\tConsole.print(y);", "}",
+                                "if (x < y == y < x) {", "\tConsole.print(lhs);", "}",
+                                "Console.print(lhs && rhs || !lhs);", "Console.print(x - (y - x));",
+                                "Console.print(x < 3 && x < 4 && (x < 5 && x < 6));", "Console.print(!(x < 1) && !!lhs);",
                                 "Console.print(-(x - 5) * x - -x);")
         program = workspace.c("Hello.Program")
-        self.assertIn("\tif ((a && b) || x < y) {\n", program)
-        self.assertIn("\tif ((a || b) && !(x == y)) {\n", program)
+        self.assertIn("\tif ((lhs && rhs) || x < y) {\n", program)
+        self.assertIn("\tif ((lhs || rhs) && !(x == y)) {\n", program)
         self.assertIn("\tif (x < y == y < x) {\n", program)
-        self.assertIn('((a && b) || !a);', program)
+        self.assertIn('((lhs && rhs) || !lhs);', program)
         self.assertIn('(x < 3 && x < 4 && x < 5 && x < 6);', program)
         # An operator right before itself gets parentheses too, so the two can't be read as one symbol.
-        self.assertIn('(!(x < 1) && !(!a));', program)
+        self.assertIn('(!(x < 1) && !(!lhs));', program)
 
     def test_a_program_that_a_c_compiler_finds_suspicious_builds(self):
         # A C compiler warns about each of these lines and about the function. None is wrong, so none is an error.
@@ -116,15 +116,17 @@ class Programs(Case):
         self.prints(["5"], "{", "\tfor (i32 i = 0; i < 1; i += 1) {", "\t}", "}", "i32 i = 5;", "Console.print(i);")
 
     def test_a_name_that_c_reserves_is_written_with_a_number(self):
-        workspace = self.prints(["10", "true"], "i32 int = 1;", "i32 printf = 2;", "i32 EOF = 3;", "i32 puts = 4;",
-                                "Console.print(int + printf + EOF + puts);", "Console.print(true);")
-        for name in ("int__1", "printf__1", "EOF__1", "puts__1"):
+        workspace = self.prints(["10", "true"], "i32 int = 1;", "i32 stdin = 2;", "i32 EOF = 3;", "i32 stderr = 4;",
+                                "Console.print(int + stdin + EOF + stderr);", "Console.print(true);")
+        for name in ("int__1", "stdin__1", "EOF__1", "stderr__1"):
             self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
 
     def test_a_name_from_a_function_that_the_target_supplies_is_reserved_before_anything_calls_it(self):
         """So the name of a variable doesn't depend on which of these functions a build has met before."""
-        workspace = self.prints(["3"], "i32 fwrite = 1;", "i32 slot = 2;", "Console.print(fwrite + slot);")
-        for name in ("fwrite__1", "slot__1"):
+        # The target uses fwrite and fflush, and numbers arguments as a__1, a__2, ...
+        workspace = self.prints(["6"], "i32 fwrite = 1;", "i32 fflush = 2;", "i32 a = 3;",
+                                "Console.print(fwrite + fflush + a);")
+        for name in ("fwrite__1", "fflush__1", "a__0n1"):
             self.assertIn(f"int32_t {name} = ", workspace.c("Hello.Program"))
 
     def test_a_function_can_return_from_every_branch_or_from_a_block(self):
@@ -190,14 +192,14 @@ class Numbers(Case):
     def test_a_narrower_number_widens_by_itself(self):
         before = "i64 twice(i64 n) {\n\treturn n * 2;\n}\n\nf64 half(i32 n) {\n\treturn n;\n}\n\n"
         workspace = self.prints(["3000000001", "201", "200.5", "0.75", "true", "false", "6", "400", "7", "7", "7.5"],
-                                "i32 a = 1;", "i64 b = 3000000000;", "u8 c = 200;", "f32 d = 0.5;", "f64 e = 0.25;",
-                                "Console.print(a + b);", "Console.print(c + a);", "Console.print(c + d);",
-                                "Console.print(d + e);", "Console.print(b > a);", "Console.print(c < a);",
-                                "Console.print(twice(a + 2));", "Console.print(twice(c));", "b = a + 6;",
+                                "i32 smallValue = 1;", "i64 b = 3000000000;", "u8 c = 200;", "f32 d = 0.5;", "f64 e = 0.25;",
+                                "Console.print(smallValue + b);", "Console.print(c + smallValue);", "Console.print(c + d);",
+                                "Console.print(d + e);", "Console.print(b > smallValue);", "Console.print(c < smallValue);",
+                                "Console.print(twice(smallValue + 2));", "Console.print(twice(c));", "b = smallValue + 6;",
                                 "Console.print(b);", "Console.print(half(7));", "e = d;", "e += 7;", "Console.print(e);",
                                 before=before)
         program = workspace.c("Hello.Program")
-        self.assertIn("(int64_t)((uint64_t)(int64_t)a + (uint64_t)b)", program)
+        self.assertIn("(int64_t)((uint64_t)(int64_t)smallValue + (uint64_t)b)", program)
         self.assertIn("\treturn (double)n;\n", program)
         self.assertIn("\te = (double)d;\n", program)
 
@@ -254,12 +256,13 @@ class Numbers(Case):
 
     def test_an_operator_binds_as_tightly_as_its_precedence_says(self):
         # From tightest: `* /`, `+ -`, `<< >>`, `&`, `^`, `|`, comparisons, `== !=`, `&&`, `||`.
-        workspace = self.prints(["true", "8", "1", "13", "true", "-3"], "i32 a = 12;", "i32 b = 10;",
-                                "Console.print(a & b == 8);", "Console.print(1 + 1 << 2 + a - a);",
-                                "Console.print(1 | 2 ^ 6 & b + a - a);", "Console.print(a | 1 & 3 + a - a);",
-                                "Console.print(a >> 1 < b || a == b && a < b);", "Console.print(-1 - 1 - 1 + a - a);")
+        workspace = self.prints(["true", "8", "1", "13", "true", "-3"], "i32 lhs = 12;", "i32 rhs = 10;",
+                                "Console.print(lhs & rhs == 8);", "Console.print(1 + 1 << 2 + lhs - lhs);",
+                                "Console.print(1 | 2 ^ 6 & rhs + lhs - lhs);", "Console.print(lhs | 1 & 3 + lhs - lhs);",
+                                "Console.print(lhs >> 1 < rhs || lhs == rhs && lhs < rhs);",
+                                "Console.print(-1 - 1 - 1 + lhs - lhs);")
         program = workspace.c("Hello.Program")
-        self.assertIn('((a & b) == 8);', program)
+        self.assertIn('((lhs & rhs) == 8);', program)
 
     def test_compound_assignment(self):
         self.prints(["13", "2.5"], "i32 a = 12;", "a <<= 1;", "a |= 1;", "a &= 0xFF;", "a ^= 3;", "a >>= 1;",
@@ -293,7 +296,7 @@ class Numbers(Case):
         self.reports("Program.btrc:5:18: error E0106: no '/' takes (bool, bool)", "bool a = true;",
                      "Console.print(a / a);")
         self.reports("Program.btrc:5:18: error E0133: 'ArithmeticError' is needed here, and no prelude of this "
-                     "package declares it", "i32 a = 1;", "Console.print(a / a);")
+                     "package declares it: Library.Core does", "i32 a = 1;", "Console.print(a / a);")
 
 
 class Statements(Case):
@@ -369,9 +372,9 @@ class Statements(Case):
 
 class Generics(Case):
     LARGER = ("\n/// The larger of two numbers.\n"
-              "public T larger<T : integer>(T a, T b) {\n\tif (a > b) {\n\t\treturn a;\n\t}\n\treturn b;\n}\n\n"
+              "public T larger<T : integer>(T lhs, T rhs) {\n\tif (lhs > rhs) {\n\t\treturn lhs;\n\t}\n\treturn rhs;\n}\n\n"
               "/// The largest of three, through `larger`.\n"
-              "public T largest<T : integer>(T a, T b, T c) {\n\treturn larger(larger(a, b), c);\n}\n")
+              "public T largest<T : integer>(T lhs, T rhs, T c) {\n\treturn larger(larger(lhs, rhs), c);\n}\n")
     START = ("i32 small = 3;", "i64 big = 3000000000;")
 
     def geometry(self, more: str = LARGER) -> dict[str, str]:
@@ -385,16 +388,16 @@ class Generics(Case):
         definitions = [line for line in instances.splitlines()
                        if line.endswith("{") and not line.startswith(("\t", "static inline "))]
         # An instance has its types in its name: how many there are, then each one.
-        self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {",
-                                       "int64_t Hello__Geometry__larger__1__i64__0(int64_t a, int64_t b) {",
-                                       "int64_t Hello__Geometry__largest__1__i64__0(int64_t a, int64_t b, int64_t c) {"])
+        self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__1__i32__0(int32_t lhs, int32_t rhs) {",
+                                       "int64_t Hello__Geometry__larger__1__i64__0(int64_t lhs, int64_t rhs) {",
+                                       "int64_t Hello__Geometry__largest__1__i64__0(int64_t lhs, int64_t rhs, int64_t c) {"])
         self.assertNotIn("larger", workspace.c("Hello.Geometry"))
 
     def test_an_instance_that_two_modules_use_is_generated_once(self):
         other = "import Hello.Geometry;\n\npublic i32 atLeastOne(i32 x) {\n\treturn larger(x, 1);\n}\n"
         workspace = self.prints(["7"], *self.START, "Console.print(larger(small, 7));", Other=other, **self.geometry())
         instances = workspace.c("Hello.Geometry", instances=True)
-        self.assertEqual(instances.count("Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {"), 1)
+        self.assertEqual(instances.count("Hello__Geometry__larger__1__i32__0(int32_t lhs, int32_t rhs) {"), 1)
 
     def test_a_new_instance_checks_only_that_instance(self):
         workspace = Workspace(self)
@@ -623,12 +626,13 @@ class Classes(Case):
                     "Console.print(two);", before=COUNTERS, corpus="Objects")
 
     def test_a_conditional_of_objects_gives_one_of_them(self):
-        workspace = self.prints(["10", "9", "2", "1"], "Counter a = Counter(1);", "Counter b = Counter(2);",
-                                "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
+        workspace = self.prints(["10", "9", "2", "1"], "Counter firstValue = Counter(1);", "Counter b = Counter(2);",
+                                "Counter c = firstValue.value() > 0 ? firstValue : b;",
+                                "Counter d = firstValue.value() > 5 ? firstValue : Counter(9);",
                                 "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
         # The conditional retains the one that a variable has already, and the new one is constructed only on its arm.
         c = workspace.c("Objects.Program")
-        self.assertIn("Objects__Counters__Counter__retain__(a)", c)
+        self.assertIn("Objects__Counters__Counter__retain__(firstValue)", c)
         self.assertIn("Objects__Counters__Counter__Counter(9);", c)
 
     def test_an_error_in_a_class_says_where_and_what(self):
@@ -664,13 +668,11 @@ class Errors(Case):
         self.reports("Program.btrc:1:1: error E0001: expected a declaration, found 'static'", "Console.print(f());",
                      before="static i32 f() {\n\treturn 1;\n}\n\n")
 
-    def test_a_program_cant_write_annotations(self):
-        # Annotations are for the language's own files. A program can't add C with @emit, and can't
-        # claim something that no check enforces.
-        self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(f());",
+    def test_a_program_cant_supply_target_code_or_use_an_unknown_annotation(self):
+        self.reports("Program.btrc:1:7: error E0001: expected a type, found '\"41 + 1\"'", "Console.print(f());",
                      before='@emit("41 + 1")\ni32 f() {\n\treturn 1;\n}\n\n')
-        self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(true);",
-                     before="@bogus\n")
+        self.reports("Program.btrc:1:2: error E0101: unknown annotation '@bogus'", "Console.print(true);",
+                     before="@bogus\nvoid f() {}\n")
 
     def test_names(self):
         self.reports("Program.btrc:4:10: error E0101: unknown name 'z'", "i32 y = z;")

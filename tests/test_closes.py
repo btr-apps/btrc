@@ -210,8 +210,10 @@ class SubPipe extends Pipe {
         )
         # @closes parameter on non-@closes type
         self.reports_code("E0141", "bad(i64(1));", before="void bad(@closes i64 x) {}\n")
-        # Misplaced @closes on field, static method, constructor, destructor, property -> E0122
-        self.reports_code("E0122", "var c = C();", before="class C { @closes public i64 x = 0; }\n")
+        # A field marked @closes needs an owner that closes it.
+        self.reports_code("E0141", "var c = C();", before="class C { @closes public i64 x = 0; }\n",
+                          contains="'C' has nothing that closes 'x'")
+        # A static method, constructor or destructor can't carry @closes, and a method can only have it once.
         self.reports_code("E0122", "var c = C();", before="class C { @closes public static void f() {} }\n")
         self.reports_code("E0122", "var c = C();", before="class C { @closes public C() {} }\n")
         self.reports_code("E0122", "var c = C();", before="class C { @closes ~C() {} }\n")

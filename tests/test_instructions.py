@@ -204,8 +204,7 @@ static inline int timing_bit(void) {
 #endif
 }
 """
-TIMING = """import Library.Core.Errors.StateError;
-import Library.Core.Concurrency.Task;
+TIMING = """import Library.Core.Concurrency.Task;
 import Timing.Raw;
 
 @dataIndependentTiming i32 during() { return timing_bit(); }

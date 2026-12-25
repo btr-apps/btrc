@@ -14,11 +14,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc import loader, templates  # noqa: E402
-from btrc.build import build as build_pkg, executable_on_path  # noqa: E402
+from btrc.build import build as build_pkg  # noqa: E402
+from tests import native_sdks  # noqa: E402
 from tests.test_interop import _unwrapped_clang  # noqa: E402
 from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
-from manifests import manifest  # noqa: E402
+from manifests import here, manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
@@ -91,21 +93,14 @@ void main() {
             res = build_pkg(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertTrue(res.outputs)
-            # Live host ISO C11 -pedantic-errors compile + run oracle on Web cross-emitted outputs.
-            cc = executable_on_path("cc")
-            self.assertIsNotNone(cc)
-            exe = tmp / "web_net_oracle"
-            comp = subprocess.run(
-                [cc, "-std=c11", "-pedantic-errors", *res.outputs, "-o", str(exe)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(comp.returncode, 0, comp.stderr)
-            out = subprocess.check_output([str(exe)], text=True, timeout=15).strip()
-            self.assertEqual(out, "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                  "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
-
-            # Clean check: no build/ left inside stdlib/Net
             self.assertFalse((STDLIB / "Net" / "build").exists())
+            with real_headers.system("web", self) as web:
+                program = web.link(res.outputs, tmp, "net.wasm")
+            with self.subTest(run="WASI"):
+                out = real_headers.run_wasi(program, timeout=15)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
+                                 "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
 
     def test_pod_structs_ihashable_and_truststore_platform_list_sep(self):
         openssl_bin = None
@@ -226,34 +221,28 @@ void main() {
 }
 """)
 
-    def _check_against_real_headers(self, target: str, platform: str, bindings: tuple[str, ...]) -> None:
-        """Binds `platform`'s real C headers for `target` and compiles every generated C file with the flags that target builds with."""
-        clang = _unwrapped_clang()
-        if clang is None:
-            self.skipTest("no unwrapped clang to cross-compile with")
+    def _check_against_real_headers(self, target: str, sdk: real_headers.System | None, bindings: tuple[str, ...]) -> None:
+        """Read the same headers to bind the APIs and to compile every generated file as strict C11."""
         flags = templates.load(loader.load(SPEC), target).flags_for("")
         self.assertIn("-std=c11", flags)
         self.assertIn("-pedantic-errors", flags)
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ):
             tmp = Path(raw)
-            sysroot = native_sysroot(platform, tmp / "sdk")
-            if sysroot is None:
-                self.skipTest(f"no real {platform} headers in the Nix store")
+            if sdk:
+                os.environ["SDKROOT"] = str(sdk.root)
+                if target == here():
+                    # On Linux the host compiler would read glibc even in the musl test.
+                    os.environ.update(native_sdks.emits_only(self, tmp, sdk))
             pkg = self._native_app(tmp)
-            with mock.patch.dict(os.environ, {"SDKROOT": str(sysroot)}):
-                res = build_pkg(pkg, tmp / "store", jobs=4, language=SPEC, target=target)
-            self.assertEqual(res.diagnostics, [])
-            made = {Path(out).stem for out in res.outputs}
-            self.assertLessEqual(set(bindings), made)
-            failures = []
-            for c_path in res.outputs:
-                cp = subprocess.run(
-                    [clang, f"--target={CROSS_TRIPLES[platform]}", "-isystem", str(sysroot / "usr" / "include"), *flags, "-c", c_path, "-o", os.devnull],
-                    capture_output=True, text=True,
-                )
-                if cp.returncode != 0:
-                    failures.append(f"{Path(c_path).name}:\n{cp.stderr[:2000]}")
-            self.assertEqual(failures, [])
+            res = build_pkg(pkg, tmp / "store", jobs=4, language=SPEC, target=target,
+                            processor=sdk.processor if sdk else "")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertLessEqual(set(bindings), {Path(out).stem for out in res.outputs})
+            if sdk:
+                sdk.compiler.extend(flags)
+                sdk.compile(res.outputs, tmp)
+            else:
+                self.assertIsNotNone(res.executable)
 
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_apple_targets_check(self):
@@ -267,18 +256,31 @@ void main() {
             self.assertFalse((STDLIB / package / "build").exists())
 
     def test_windows_builds_against_mingw_w64_headers(self):
-        self._check_against_real_headers("windows", "windows", (
-            "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.Net.RawWinFs",
-            "Library.Net.RawWinFind", "Library.Crypto.RawRandomWindows"))
+        with real_headers.system("windows", self) as windows:
+            self._check_against_real_headers("windows", windows, (
+                "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.System.RawWinFs",
+                "Library.System.FolderBackend", "Library.Crypto.RawRandomWindows"))
 
     def test_linux_builds_against_glibc_headers(self):
-        self._check_against_real_headers("linux", "glibc", LINUX_BINDINGS)
+        if here() == "linux" and "CS_GNU_LIBC_VERSION" in os.confstr_names and os.confstr("CS_GNU_LIBC_VERSION"):
+            self._check_against_real_headers("linux", None, LINUX_BINDINGS)
+            return
+        with tempfile.TemporaryDirectory() as raw:
+            clang = _unwrapped_clang()
+            root = native_sysroot("glibc", Path(raw) / "sdk")
+            if not clang or not root:
+                self.skipTest("glibc needs clang and the glibc headers")
+            compiler = [clang, "--target=" + CROSS_TRIPLES["glibc"], "-isystem", str(root / "usr/include")]
+            glibc = real_headers.System(self, root, "x86_64", compiler)
+            self._check_against_real_headers("linux", glibc, LINUX_BINDINGS)
 
     def test_linux_builds_against_musl_headers(self):
-        self._check_against_real_headers("linux", "musl", LINUX_BINDINGS)
+        with real_headers.system("linux", self) as musl:
+            self._check_against_real_headers("linux", musl, LINUX_BINDINGS)
 
     def test_android_builds_against_ndk_r29_headers(self):
-        self._check_against_real_headers("android", "android", LINUX_BINDINGS)
+        with real_headers.system("android", self, "aarch64") as android:
+            self._check_against_real_headers("android", android, LINUX_BINDINGS)
 
     def test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits(self):
         """Live host verification of POSIX getaddrinfo DNS, SO_ERROR connect refusal, IPv6 inout UDP, and HTTPLimits body cap."""

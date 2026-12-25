@@ -7,7 +7,10 @@
 //! 	AudioParameters filter = AudioParameters([AudioParameter("cutoff", "Hz", ParameterRange(20.0, 20000.0, 1000.0, Taper.Logarithmic))]);
 //! 	filter[0] = 50000.0;
 //! 	Console.print(filter[0]); // => 20000
-//! 	Console.print(filter.parameter(0).unit); // => Hz
+//! 	AudioParameter? cutoff = filter.parameter(0);
+//! 	if (cutoff != null) {
+//! 		Console.print(cutoff.unit); // => Hz
+//! 	}
 //! }
 //! ```
 

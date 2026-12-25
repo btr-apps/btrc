@@ -16,11 +16,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import real_headers
+from gpu_rule_calls import CALLS_SRC
 from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, rebuild, run_tool, runs_of
-from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, find_zig_bin, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
 from manifests import tables
 
 # Vulkan. A lost device gives -4, and anything else that goes wrong is a lack of memory. A failing present still waits
@@ -93,17 +95,17 @@ class VulkanFailureTests(unittest.TestCase):
             raise unittest.SkipTest("found no Vulkan loader, no lavapipe or no glslang")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
+            include = vulkan_headers(tmp)
             compile_hlsl(glslang, tmp)
             source = "import Library.GPU.VulkanBackend;\nimport Library.GPU.VulkanHeadless;\nimport Library.GPU.RawVulkan;\nimport Library.System.Env;\nimport Library.System.File;\n" + failing_source(VULKAN_MAIN, "VulkanStage()", "FAIL_ONE, LOSE", VULKAN_STAGE)
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingVulkan", source)
-            with cross_target_sdkroot("linux", tmp):
-                built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
-                if built.diagnostics:
-                    raise AssertionError("\n".join(map(str, built.diagnostics)))
-                own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
-                cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"]
-                program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread"])
+            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            if built.diagnostics:
+                raise AssertionError("\n".join(map(str, built.diagnostics)))
+            own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
+            cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE", "-isystem", str(include)]
+            program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread"])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader), **vulkan_layer(tmp)}
             cls.output, _ = run_tool([str(program)], timeout=600, env=env)
             log = tmp / "layer.txt"
@@ -187,27 +189,31 @@ class D3d12FailureTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            raise unittest.SkipTest("found no zig to link a Windows program with, or no Wine to run it")
+        if find_wine() is None and sys.platform != "win32":
+            raise unittest.SkipTest("found no Wine to run the Windows program")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
-            source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)", "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE").replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
+            # The shared D3D12 shader helpers also use startNumbers and mixedPipeline from CALLS_SRC.
+            source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
+                                    "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE", CALLS_SRC)
+            source = source.replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
             tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
             (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
-            with cross_target_sdkroot("windows", tmp) as inc:
+            with real_headers.system("windows", cls()) as windows:
                 built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
                 if built.diagnostics:
                     raise AssertionError("\n".join(map(str, built.diagnostics)))
                 generated = app / "build" / "windows"
                 changed = changed_files(app, generated, NO_BYTES_C, [d3d12_changes(), own])
-                files = [path for path in built.outputs if path.endswith(".c") and Path(path) not in {generated / f"{name}.c" for name in changed}]
-                libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
-                zig = [str(find_zig_bin()), "cc", "-target", "x86_64-windows-gnu", "-municode", "-std=c11", "-w", "-isystem", str(inc)]
-                run_tool([*zig, *files, *map(str, changed.values()), *(f"-l{name}" for name in libraries), "-o", str(tmp / "failing.exe")], env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(tmp / "zig")})
-            cls.outputs = [run_failing(tmp / "failing.exe", tmp, kind) for kind in ({}, {"GPU_TEST_LOSES": "1"})]
+                replaced = {generated / f"{name}.c" for name in changed}
+                files = [path for path in built.outputs if path.endswith(".c") and Path(path) not in replaced]
+                libraries = ("d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32")
+                windows.libraries += tuple(f"-l{name}" for name in libraries)
+                program = windows.link([*files, *map(str, changed.values())], tmp, "failing.exe")
+            cls.outputs = [run_failing(program, tmp, kind) for kind in ({}, {"GPU_TEST_LOSES": "1"})]
         cls.runs = [run for output in cls.outputs for run in runs_of(output, D3D12_FAILURES)]
 
     def test_every_failing_call_is_an_error(self):

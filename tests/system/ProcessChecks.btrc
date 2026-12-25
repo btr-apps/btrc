@@ -310,7 +310,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(Process.run(own, ["cat"], stdinData = given).stdout == string.fromBytes(given), "3 MB through the child");
 	check.that(Process.run(own, ["code", "4"], stdinData = given).exitCode == 4, "a child that doesn't read its input");
 	check.that(Process.runStatus(own, ["code", "4"], stdinData = given) == 4, "the status of a child that doesn't read its input");
-	check.that(Process.run(own, ["cat"], stdinData = MemoryRange.allocate<u8>(0)).stdout == "", "empty input");
+	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+	check.that(Process.runStatus(own, ["eof"], stdinData = empty, timeoutMs = 5000) == 0, "empty input gives runStatus an immediate end of file");
+	check.that(Process.runStatus(own, ["eof"], stdinData = "x".toBytes(), timeoutMs = 5000) == 1, "runStatus delivers a byte before the end of file");
+	check.that(Process.run(own, ["cat"], stdinData = empty, timeoutMs = 5000).stdout == "", "empty input");
 	check.that(Process.run(own, ["cat"]).stdout == "", "no input");
 	string shared = Process.run(own, ["sharer"], stdinData = "shared".toBytes()).stdout.trim();
 	check.that(shared == "shared", f"shared input: {shared}");

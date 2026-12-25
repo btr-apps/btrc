@@ -3,7 +3,7 @@
 //! import Library.Core.Bytes.ByteReader;
 //!
 //! void main() {
-//! 	ByteReader reader = ByteReader("AB\u0001".toBytes());
+//! 	ByteReader reader = ByteReader("AB\u{1}".toBytes());
 //! 	u16 magic = reader.readU16BE();
 //! 	Console.print(magic == 0x4142 && reader.readU8() == 1 && reader.isEOF); // => true
 //! }

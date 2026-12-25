@@ -124,7 +124,7 @@ void checkNames(Checks check, string top) {
 	half[0] = 0xED;
 	half[1] = 0xA0;
 	half[2] = 0x80;
-	string odd = f"half {string.fromBytes(half, 3)}.txt";
+	string odd = f"half {string.fromSystemBytes(half)}.txt";
 	try {
 		File.writeText(Path.join(folder, odd), "half");
 	} catch (PlatformError e) {

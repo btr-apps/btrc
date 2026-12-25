@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build, loader, templates  # noqa: E402
-from manifests import manifest  # noqa: E402
+from manifests import here, manifest  # noqa: E402
+import real_headers  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 SPEC = ROOT / "spec"
@@ -39,7 +40,8 @@ class PlatformTargetsTests(unittest.TestCase):
 
     def test_all_seven_os_targets_load_and_inherit_cleanly(self):
         loaded = loader.load(SPEC)
-        self.assertEqual(templates.load(loaded).name, "c")
+        self.assertEqual(templates.load(loaded).name, here())
+        self.assertEqual(templates.load(loaded, "c").name, "c")
         for name in ALL_OS_TARGETS:
             t = templates.load(loaded, name)
             self.assertEqual(t.name, name)
@@ -52,7 +54,7 @@ class PlatformTargetsTests(unittest.TestCase):
         self.assertIn("-undefined", templates.load(loaded, "macos").flags_for("patch"))
 
     def test_native_host_target_builds_and_runs_and_foreign_targets_cross_emit(self):
-        host_target = "macos" if sys.platform == "darwin" else ("linux" if sys.platform.startswith("linux") else "")
+        host_target = here()
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             pkg = self._make_app(td)
@@ -80,17 +82,13 @@ class PlatformTargetsTests(unittest.TestCase):
                             self.assertNotIn("#include <unistd.h>", joined)
                             self.assertNotIn("#include <dlfcn.h>", joined)
                             self.assertIn("btrc__thread_start__", joined)
-                            # Web target emits pure ISO C11 with zero OS headers: compile & execute live as oracle!
-                            cc = build.executable_on_path("cc")
-                            exe = td / "web_oracle"
-                            comp = subprocess.run(
-                                [cc, "-std=c11", "-pedantic-errors", *res.outputs, "-o", str(exe)],
-                                capture_output=True, text=True,
-                            )
-                            self.assertEqual(comp.returncode, 0, comp.stderr)
-                            wrun = subprocess.run([str(exe), "arg1"], check=True, capture_output=True, text=True)
-                            self.assertEqual(wrun.returncode, 0)
-                            self.assertEqual(wrun.stdout.strip(), "42")
+                            self.assertIn("#include <wasi/api.h>", joined)
+                            with real_headers.system("web", self) as web:
+                                program = web.link(res.outputs, td, "platform.wasm")
+                            with self.subTest(run="WASI"):
+                                wrun = real_headers.run_wasi(program)
+                                self.assertEqual(wrun.returncode, 0, wrun.stderr)
+                                self.assertEqual(wrun.stdout.strip(), "42")
                         else:
                             self.assertIn("#include <pthread.h>", joined)
 

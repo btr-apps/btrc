@@ -121,6 +121,11 @@ class Optionals(Case):
         self.reports(f"Program.btrc:13:16: {self.UNCHECKED}", "i64? a = pick(true);", "if (a == null) {",
                      "\tConsole.print(false);", "}", "Console.print(a);", before=self.PICK)
 
+    def test_a_shorthand_cannot_invalidate_a_local_declared_inside_its_argument(self):
+        self.prints(["7"], "spawn(() => {", "\ti64? value = 6;", "\tif (value == null) { return; }",
+                    "\tConsole.print(value + 1);", "}).join();", before="import Library.Core.Concurrency.Task;\n",
+                    corpus="Gallery")
+
     def test_a_variable_stays_narrowed_until_it_is_assigned(self):
         # A variable that gets a value which isn't optional is narrowed from there. So is a copy of a narrowed one.
         workspace = self.prints(["6", "9", "11", "true", "8"], "i64? a = 5;", "Console.print(a + 1);", "a += 2;", "a++;",

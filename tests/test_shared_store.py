@@ -23,7 +23,7 @@ from test_build import ROOT, build
 from btrc import bind_gen
 from btrc.build import alone, executable_on_path
 from btrc.run import Run
-from manifests import manifest
+from manifests import manifest, tables
 from shared_tools import own_store
 
 BUILD = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import build\n"
@@ -156,8 +156,8 @@ class SharedStore(unittest.TestCase):
     def test_a_header_has_its_path_in_the_package(self):
         (self.package / "place.h").write_text(
             "static inline int place_length(void) {\n\treturn (int)sizeof __FILE__ - 1;\n}\n")
-        (self.package / "btrc.toml").write_text('[[native.bindings]]\nmodule = "Hello.Place"\nconventions = "c"\n'
-                                                'header = ["place.h"]\nsymbols = ["place_length"]\n')
+        tables(self.package, '[[native.bindings]]\nmodule = "Hello.Place"\nconventions = "c"\n'
+                             'header = ["place.h"]\nsymbols = ["place_length"]\n')
         (self.package / "Program.btrc").write_text(
             "import Hello.Place;\n\nvoid main() {\n\tConsole.print(place_length());\n}\n")
         other = self.root / "A folder with a longer name"
@@ -210,8 +210,8 @@ class SharedStore(unittest.TestCase):
     def header(self, text: str) -> None:
         """Gives the package a header with a function `which`, and a program that prints its answer."""
         (self.package / "which.h").write_text(text)
-        (self.package / "btrc.toml").write_text('[[native.bindings]]\nmodule = "Hello.Which"\nconventions = "c"\n'
-                                                'header = ["which.h"]\nsymbols = ["which"]\n')
+        tables(self.package, '[[native.bindings]]\nmodule = "Hello.Which"\nconventions = "c"\n'
+                             'header = ["which.h"]\nsymbols = ["which"]\n')
         (self.package / "Program.btrc").write_text(
             "import Hello.Which;\n\nvoid main() {\n\tConsole.print(which());\n}\n")
 
@@ -355,10 +355,10 @@ class SharedStore(unittest.TestCase):
         first = "static inline int which(void) {\n\treturn 1;\n}\n"
         self.header('#include "inner.h"\n')
         header = self.package / "inner.h"
-        header.write_text(second)
+        header.write_text(first.replace("1", "2"))
         self.assertEqual(self.prints(), "2")
-        second = first.replace("1", "2")
-        header.write_text(second)
+        # A cache miss on the original header makes the binder read it as the edit lands.
+        header.write_text(first)
         reads, saves = bind_gen.run_bind_job, [first.replace("which(void)", "which(int more)")]
 
         def saved(job: dict) -> bytes:
@@ -368,6 +368,7 @@ class SharedStore(unittest.TestCase):
 
         with mock.patch.object(bind_gen, "run_bind_job", saved):
             self.assertIn("'which' takes 1 argument, not 0", "\n".join(build(self.package, self.store).diagnostics))
+        self.assertEqual(saves, [])
         header.write_text(first)
         self.assertEqual(self.prints(), "1")
 
@@ -427,23 +428,28 @@ class SharedStore(unittest.TestCase):
     # It isn't an error of btrc, so there's no traceback.
     def test_a_build_that_is_stopped_while_it_waits(self):
         engine = str(ROOT / "engine" / "python")
-        with subprocess.Popen([sys.executable, "-B", "-c", HOLD + "time.sleep(600)\n", engine,
-                               str(self.package)], stdout=subprocess.PIPE, text=True) as other:
+        # A background suite can ignore SIGINT. Start the CLI with the disposition it gets from a terminal.
+        launch = ("import os, signal, sys\nsignal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                  "os.execv(sys.executable, [sys.executable, '-B', '-m', *sys.argv[1:]])\n")
+        with subprocess.Popen([sys.executable, "-B", "-c", HOLD + "sys.stdin.read()\n", engine, str(self.package)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
             self.assertEqual(other.stdout.readline(), "alone\n")
             for module in ("btrc", "btrc.cli"):
-                waits = subprocess.Popen([sys.executable, "-B", "-m", module, "build", str(self.package), "--store",
-                                          str(self.store)], stderr=subprocess.PIPE, text=True,
-                                         env={**os.environ, "PYTHONPATH": engine})
-                self.assertEqual(waits.stderr.readline(), self.waits)
-                waits.send_signal(signal.SIGINT)
-                self.assertEqual((waits.communicate(timeout=60)[1], waits.returncode), ("", 130), module)
-            other.kill()
+                with subprocess.Popen([sys.executable, "-B", "-c", launch, module, "build", str(self.package), "--store",
+                                       str(self.store)], stderr=subprocess.PIPE, text=True,
+                                      env={**os.environ, "PYTHONPATH": engine}) as waits:
+                    try:
+                        self.assertEqual(waits.stderr.readline(), self.waits)
+                        waits.send_signal(signal.SIGINT)
+                        self.assertEqual((waits.communicate(timeout=60)[1], waits.returncode), ("", 130), module)
+                    finally:
+                        waits.kill()
 
     # As zig does.
     def test_a_compiler_that_names_a_temporary_file(self):
-        with mock.patch.dict(os.environ, self.compiler(self.root / "tools", str(self.root / "tools"),
-                                                       asked='printf \' "-o" "%s"\' "$tools/made-$$.o" >&2')):
-            self.compiled()
+        temporary = r"""printf ' "%s" "-c" "-o" "%s"\n' "$tools/inner" "$tools/made-$$.o" >&2"""
+        with mock.patch.dict(os.environ, self.compiler(self.root / "tools", str(self.root / "tools"), asked=temporary)):
+            self.assertIn("Hello.Program", self.compiled())
             self.says("again")
             self.assertEqual(self.compiled(), ["Hello.Program"])
 

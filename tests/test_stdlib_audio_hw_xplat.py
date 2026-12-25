@@ -1,6 +1,6 @@
 """`Library.Audio.Devices` and `Library.Hardware.Backends` on all seven systems.
 
-1. Each system builds both against its own real headers (tests/native_sdks.py), and the C that Windows, Android and
+1. Each system builds both against its own headers, and the C that Windows, Android and
    Linux with glibc and with musl get is strict C11 against the same headers.
 2. The numbers of those systems that btrc writes out are the ones in the headers.
 3. On a Mac: CoreAudio's devices, IOKit's HID and USB devices, and the virtual backend.
@@ -24,7 +24,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import build  # noqa: E402
+import real_headers  # noqa: E402
+from btrc import build, loader, templates  # noqa: E402
 from tests import native_sdks  # noqa: E402
 from manifests import here, manifest  # noqa: E402
 
@@ -101,30 +102,44 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             for needle in forbidden:
                 self.assertNotIn(needle, txt, f"forbidden legacy hack '{needle}' found in {path}")
 
-    def _builds(self, target: str, folder: Path, sdk: native_sdks.Sdk | None, strict: bool = False) -> None:
+    def _builds(self, target: str, folder: Path, sdk: native_sdks.Sdk | real_headers.System | None,
+                strict: bool = False) -> None:
         """Builds a program with every audio and hardware backend of `target`, and with `strict` compiles their C."""
+        processor = sdk.processor if isinstance(sdk, real_headers.System) else ""
         with mock.patch.dict(os.environ):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
                 os.environ["SDKROOT"] = str(sdk.root)
-            if strict:
-                os.environ.update(native_sdks.emits_only(self, folder, sdk if target == here() else None))
+            if strict and target == here():
+                os.environ.update(native_sdks.emits_only(self, folder, sdk))
             pkg = _make_consumer_pkg(folder, "XplatAudioHwApp", XPLAT_MAIN)
-            res = build.build(pkg, folder / "store", language=LANGUAGE, target=target, check_only=not strict)
+            res = build.build(pkg, folder / "store", language=LANGUAGE, target=target, processor=processor,
+                              check_only=not strict)
         self.assertEqual(res.diagnostics, [], res.diagnostics)
         if strict:
-            written = pkg / "build" / target
-            units = [*written.glob("Library.Audio.Devices.*.c"), *written.glob("Library.Hardware.Backends.*.c")]
-            self.assertTrue(units, "no C for the audio and hardware backends")
-            self.assertEqual("\n".join(native_sdks.refused(sdk, units, written, folder)), "")
+            written = pkg / "build" / build.joined(target, processor)
+            units = []
+            for group in ("Library.Audio.Devices", "Library.Hardware.Backends"):
+                sources = list(written.glob(f"{group}.*.c"))
+                self.assertTrue(sources, f"no C for {group}")
+                units.extend(sources)
+            # The headers must expose the same declarations they did when btrc read them.
+            flags = templates.load(loader.load(LANGUAGE), target).flags_for("")
+            if isinstance(sdk, real_headers.System):
+                sdk.compiler.extend([*flags, "-I", str(written)])
+                sdk.compile(list(map(str, units)), folder)
+                return
+            compiler = native_sdks.Sdk(sdk.root, [*sdk.compiler, *flags])
+            errors = native_sdks.refused(compiler, units, written, folder)
+            self.assertFalse(errors, "\n".join(errors))
 
     def test_windows_builds_and_its_c_is_strict_c11(self):
-        with tempfile.TemporaryDirectory() as td:
-            self._builds("windows", Path(td).resolve(), native_sdks.windows(self), strict=True)
+        with tempfile.TemporaryDirectory() as td, real_headers.system("windows", self) as windows:
+            self._builds("windows", Path(td).resolve(), windows, strict=True)
 
     def test_android_builds_and_its_c_is_strict_c11(self):
-        with tempfile.TemporaryDirectory() as td:
-            self._builds("android", Path(td).resolve(), native_sdks.android(self), strict=True)
+        with tempfile.TemporaryDirectory() as td, real_headers.system("android", self, "aarch64") as android:
+            self._builds("android", Path(td).resolve(), android, strict=True)
 
     def test_linux_with_glibc_builds_and_its_c_is_strict_c11(self):
         with tempfile.TemporaryDirectory() as td:

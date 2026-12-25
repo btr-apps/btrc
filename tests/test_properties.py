@@ -241,7 +241,7 @@ class Properties(Case):
                   "class Outer {\n\tInner inner = Inner();\n\tpublic i64 reads = 0;\n"
                   "\tpublic Inner box { get { self.reads += 1; return self.inner; } }\n}\n\n")
         self.prints(["5 2 5"], "Outer o = Outer();", "o.box.v += 1;", "o.box.v *= 5;", "o.box.plain++;", "o.box.plain += 1;",
-                    "Inner inner = o.box;", 'Console.print(f"{inner.v} {inner.plain} {o.reads}");', before=before)
+                    "Inner inner = o.box;", 'Console.print(f"{inner.v} {inner.plain} {o.reads}");', before=before, corpus="Gallery")
 
     def test_the_range_of_a_property_is_that_of_what_it_gives(self):
         size = ("class Size {\n\ti64 kept = 2;\n\t@range(min = 1) public i64 width {\n"

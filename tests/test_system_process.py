@@ -9,6 +9,7 @@ From the repository root:
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import pty
 import select
@@ -108,8 +109,7 @@ void run(string command, string a, string b) {
 			}
 			quickest = Math.min(quickest, Clock.monotonicNanos() - start);
 		}
-		Console.print(quickest / 1000000);
-		Stdio.writeStdout("");
+		Stdio.writeStdout(f"{quickest / 1000000}\n");
 		Stdio.readStdin(1);
 	} else if (command == "flood") {
 		Console.print(Process.run("/bin/sh", ["-c", a]).stdout.length);
@@ -225,9 +225,8 @@ void run(string command, string a, string b) {
 	} else if (command == "sleep") {
 		handle_signal();
 		i64 nanos = i64(a.parseI64() || 0);
+		Stdio.writeStdout("asleep\n");
 		i64 start = Clock.monotonicNanos();
-		Console.print("asleep");
-		Stdio.writeStdout("");
 		Clock.sleepNanos(nanos);
 		Console.print(Clock.monotonicNanos() - start >= nanos);
 	} else if (command == "memory") {
@@ -276,6 +275,8 @@ string kindName(ErrorKind kind) {
 			return "Unsupported";
 		case ErrorKind.TooMuchOutput:
 			return "TooMuchOutput";
+		case ErrorKind.Other:
+			return "Other";
 		default:
 			return f"of kind {i32(kind)}";
 	}
@@ -482,7 +483,7 @@ class TestSystemProcess(unittest.TestCase):
         ignored = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
         done = subprocess.run([sys.executable, "-c", ignored, self.tool, "shell", "exit 3"], cwd=self.dir,
                               capture_output=True, text=True, timeout=60)
-        self.assertIn(done.stdout, ("3 0 \n",) if sys.platform == "darwin" else ("error of kind 11 10\n",))
+        self.assertEqual(done.stdout, "3 0 \n" if sys.platform == "darwin" else f"error Other {errno.ECHILD}\n")
 
     def in_terminal(self, *args) -> tuple[int, int]:
         """Starts the tool as the first program of a new terminal. Returns its process id and our end of the terminal."""
@@ -686,9 +687,12 @@ class TestSystemProcess(unittest.TestCase):
             real_headers.not_tested(f"{self.id()}: it needs strace, which counts the calls")
             self.skipTest("no strace")
         calls = self.dir / "calls"
-        subprocess.run(["strace", "-qq", "-o", calls, "-e", "trace=nanosleep,clock_nanosleep", self.tool, "sleep", "2200000000"],
-                       check=True, capture_output=True, timeout=60)
-        self.assertEqual(calls.read_text().count("nanosleep("), 1, calls.read_text())
+        # Clock.pause waits on a private futex on Linux. Count any extra sleeps too.
+        done = subprocess.run(["strace", "-qq", "-o", calls, "-e", "trace=futex,nanosleep,clock_nanosleep",
+                               self.tool, "sleep", "2200000000"], check=True, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout, "asleep\ntrue\n")
+        waits = [line for line in calls.read_text().splitlines() if "FUTEX_WAIT" in line or "nanosleep(" in line]
+        self.assertEqual(len(waits), 1, waits)
 
     def test_a_signal_does_not_shorten_a_sleep(self):
         child = self.start("sleep", 500_000_000)
@@ -697,6 +701,7 @@ class TestSystemProcess(unittest.TestCase):
             time.sleep(0.03)
             child.send_signal(signal.SIGUSR1)
         self.assertEqual(child.communicate(timeout=60), ("true\n", ""))
+        self.assertEqual(child.returncode, 0)
 
     def test_memory_that_was_given_back_no_longer_counts(self):
         with open(self.dir / "zeros", "wb") as file:
@@ -733,7 +738,7 @@ class TestSystemProcess(unittest.TestCase):
         done = subprocess.run(["strace", "-f", "-qq", "-o", "/dev/null", "-e", "trace=getdents64",
                                "-e", "inject=getdents64:error=EIO:when=2", self.tool, "list", self.dir / "files"],
                               capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.stdout, "error of kind 11 5\n")
+        self.assertEqual(done.stdout, f"error Other {errno.EIO}\n")
 
     def test_a_file_that_is_too_large_to_map_says_so(self):
         with open(self.dir / "huge", "wb") as file:
@@ -743,7 +748,7 @@ class TestSystemProcess(unittest.TestCase):
                     break
             else:
                 self.fail("no file is that long here")
-        self.assertEqual(self.run_tool("map", "huge"), "error of kind 11 12")
+        self.assertEqual(self.run_tool("map", "huge"), f"error Other {errno.ENOMEM}")
 
     @unittest.skipIf(os.geteuid() == 0, "root may read every folder")
     def test_a_folder_that_may_be_written_but_not_read_takes_a_copy(self):

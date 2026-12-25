@@ -80,7 +80,8 @@ def converted(core: Core) -> Core | None:
 
 
 def unwrap_expr(core: Core) -> Core:
-    while isinstance(core, Core) and core.values:
+    """Peel off conversions that keep the same place. A cast that boxes a value creates a new object."""
+    while isinstance(core, Core) and core.values and not core.feature.owns_result:
         imp, inner = core.feature.annotation("coercion"), core.values[0]
         if (same := converted(core)) is not None and same.type == core.type:
             inner = same

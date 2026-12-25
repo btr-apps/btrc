@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
-from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, find_vulkan_include, find_vulkan_loader, make_gpu_app
 from manifests import tables
 
 # A surface without a window. Only the test binds it: Android's library has no `vkCreateHeadlessSurfaceEXT`.
@@ -40,6 +40,7 @@ public void destroySurface(VulkanBackend gpu, VkSurfaceKHR surface) {
 }
 """
 HEADLESS_MANIFEST = [
+    ('declarations = ["vulkan.toml"]', 'include-dirs = ["../../vulkan-headers"]'),
     ('"vkQueuePresentKHR",\n', '"vkQueuePresentKHR", "vkCreateHeadlessSurfaceEXT", "vkDestroySurfaceKHR",\n'),
     ("vkCreateInstance = {", 'vkCreateHeadlessSurfaceEXT = { parameters = { pSurface = "out" } }\nvkCreateInstance = {'),
     ('"VulkanBackend.btrc"]', '"VulkanBackend.btrc", "VulkanHeadless.btrc"]'),
@@ -90,6 +91,21 @@ def find_lavapipe() -> str | None:
     return next(filter(os.path.isfile, drivers), None)
 
 
+def vulkan_headers(tmp: Path) -> Path:
+    """The headless extension is absent from the shipped declarations. Read the SDK for this test binding.
+    When the NDK supplies Vulkan, leave the other system headers to the host compiler.
+    """
+    source = find_vulkan_include()
+    if source is None:
+        raise unittest.SkipTest("headless surfaces need the Vulkan headers")
+    headers = tmp / "vulkan-headers"
+    headers.mkdir()
+    for folder in ("vulkan", "vk_video"):
+        if (source / folder).is_dir():
+            (headers / folder).symlink_to(source / folder)
+    return headers
+
+
 def library_with_headless_surfaces(tmp: Path) -> Path:
     """A copy of `Library.GPU` that also binds the functions for a surface without a window."""
     gpu = copy_gpu(tmp)
@@ -124,10 +140,10 @@ class GpuFaultTests(unittest.TestCase):
     def run_vulkan(self, name: str, source: str) -> list[str]:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
+            vulkan_headers(tmp)
             with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
                 app = make_gpu_app(tmp, name, source)
-            with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)

@@ -229,6 +229,9 @@ class WatchdogShared {
 	/// Makes this the last heartbeat, and records the stall that it ends. Of two threads that call it at the same moment,
 	/// one writes its heartbeat and the other only its time.
 	@realtime @send void beat(i64 atNanos, bool isClockTime, i64 frameIndex, QAPhase phase, u64 instructionAddress) {
+		if (self.stopping.get(MemoryOrder.Acquire)) {
+			return;
+		}
 		i64 before = self.sequence.get(MemoryOrder.Acquire);
 		i64 skipped = self.skippedNanos.get(MemoryOrder.Acquire);
 		if ((before & 1) != 0 || !self.sequence.trySet(before, before + 1, MemoryOrder.AcquireRelease)) {
@@ -324,6 +327,26 @@ class WatchdogShared {
 			}
 			self.recordSilence(log, beat, now - silentSince);
 		}
+	}
+}
+
+/// A worker can record heartbeats without owning the watchdog or joining its thread.
+/// Take `watchdog.sender` before starting the worker. A heartbeat sent after the watchdog closes does nothing.
+public struct WatchdogSender {
+	private const WatchdogShared shared;
+
+	WatchdogSender(WatchdogShared shared) {
+		self.shared = shared;
+	}
+
+	/// Records a heartbeat at the given time on the caller's clock.
+	@inline @realtime @send public void beatAt(i64 monotonicNowNs, i64 frameIndex = 0, QAPhase phase = QAPhase.Present, u64 instructionAddress = 0) {
+		self.shared.beat(monotonicNowNs, false, frameIndex, phase, instructionAddress);
+	}
+
+	/// Records a heartbeat using the current monotonic clock.
+	@inline @realtime @send public void beat(i64 frameIndex = 0, QAPhase phase = QAPhase.Present, u64 instructionAddress = 0) {
+		self.shared.beat(Clock.monotonicNanos(), true, frameIndex, phase, instructionAddress);
 	}
 }
 
@@ -434,6 +457,9 @@ public class UIWatchdog implements IUIWatchdog {
 	/// How many stalls are missing in `stallEvents`, because more ended than a watchdog remembers before its thread or
 	/// `pollOnce` looked.
 	@inline @realtime public i64 droppedEventCount { get => self.shared.droppedCount.get(MemoryOrder.Acquire); }
+
+	/// The part of this watchdog a worker can keep. Only the owner closes the watchdog.
+	@inline @realtime public WatchdogSender sender { get => WatchdogSender(self.shared); }
 
 	/// Records a UI frame heartbeat at `monotonicNowNs`. Any thread can call it, and it never allocates or waits.
 	@realtime @send public void beatAt(i64 monotonicNowNs, i64 frameIndex = 0, QAPhase phase = QAPhase.Present, u64 instructionAddress = 0) {
