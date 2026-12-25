@@ -272,11 +272,11 @@ class Inference(TypeCode):
                 raise value.miss or self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
 
-    def unresolved(self, over, given, error):
-        """Items that don't convert to one another may all convert to the expected element type.
-        Keep the original diagnostic if no context supplies one."""
+    def unresolved(self, called, over, given, error):
+        """Items that don't convert to one another may all convert to the expected element type, unless it's a call of
+        a name, which says the type by itself. Keep the original diagnostic if no context supplies one."""
         choices = [(f, o, given) for f, o in over if f.repeats and split(f.result)[0] in self.types.generic]
-        if not choices:
+        if called or not choices:
             raise error
         value = Core(choices[0][0], given, error.word)
         value.pending, value.others, value.narrowed, value.miss = value.feature.result, choices, self.narrowed, error
