@@ -132,11 +132,17 @@ class SafetensorsRules(_ModelFileTestCase):
         expected["odd.safetensors"] = "Safetensors: tensor 't' has 3 values, which F4 can't store in whole bytes"
         files["other.safetensors"] = safetensors({"t": {"dtype": "F8", "shape": [3], "data_offsets": [0, 3]}}, bytes(3))
         expected["other.safetensors"] = "Safetensors: tensor 't' has type F8, which the format doesn't have"
+        for name, extent, error in (
+                ("large", 1_000_000, "tensor 't' has 4 bytes, and its shape and type F32 take 4000000000000"),
+                ("overflow", 1 << 32, "tensor element count overflow")):
+            entry = {"dtype": "F32", "shape": [extent, extent], "data_offsets": [0, 4]}
+            files[f"{name}.safetensors"] = safetensors({"t": entry}, bytes(4))
+            expected[f"{name}.safetensors"] = f"Safetensors: {error}"
         self.assertEqual(self.read(files), expected)
 
     def test_what_the_format_forbids_is_refused(self):
-        def file(head: str) -> bytes:
-            return struct.pack("<Q", len(head)) + head.encode() + bytes(4)
+        def file(head: str, size: int = 4) -> bytes:
+            return struct.pack("<Q", len(head)) + head.encode() + bytes(size)
 
         fields = '"dtype":"F32","shape":[1],"data_offsets":[0,4]'
         cases = {
@@ -152,6 +158,15 @@ class SafetensorsRules(_ModelFileTestCase):
         expected = {f"{name}.safetensors": f"Safetensors: {reason}" for name, (_, reason) in cases.items()}
         files["padded.safetensors"] = file('{"t":{"note":0,' + fields + "}}   ")
         expected["padded.safetensors"] = "read t 4"
+        # Duplicate names are also invalid when both ranges would fit without overlap.
+        second = fields.replace("[0,4]", "[4,8]")
+        files["disjoint.safetensors"] = file('{"t":{' + fields + '},"t":{' + second + "}}", 8)
+        expected["disjoint.safetensors"] = "Safetensors: duplicate tensor name 't'"
+        entry = {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}
+        files["past.safetensors"] = safetensors({"a": entry}, bytes(4))
+        expected["past.safetensors"] = "Safetensors: tensor data_offsets out of bounds"
+        files["overlap.safetensors"] = safetensors({"a": entry, "b": entry | {"data_offsets": [4, 12]}}, bytes(12))
+        expected["overlap.safetensors"] = "Safetensors: overlapping tensor data_offsets"
         self.assertEqual(self.read(files), expected)
 
     def test_a_header_of_very_many_tensors(self):
@@ -191,7 +206,12 @@ class GgufRules(_ModelFileTestCase):
             return struct.pack("<Q", len(name)) + name + info("", [1], GGML_F32, 0)[8:]
 
         broken, bools = struct.pack("<Q", 2) + b"\xc3\x28", 7
+        tensor = ("t", [1], GGML_F32, bytes(4))
         cases = {
+            "magic": (b"\0" + gguf([], [tensor])[1:], "the file doesn't start with GGUF"),
+            "duplicate": (gguf([], [tensor, tensor]), "duplicate tensor name 't'"),
+            "unaligned": (header([], 1, info("t", [1], GGML_F32, 4)) + bytes(32),
+                          "tensor offset is not aligned to general.alignment"),
             "bool": (gguf([key(b"b", bools, b"\2")], []), "metadata key 'b' has a bool of 2, which is neither 0 nor 1"),
             "bools": (gguf([key(b"b", ARRAY, struct.pack("<IQ", bools, 3) + b"\1\0\xff")], []),
                       "metadata key 'b' has a bool of 255, which is neither 0 nor 1"),
@@ -204,6 +224,8 @@ class GgufRules(_ModelFileTestCase):
             "empty": (gguf([key(b"", U32, bytes(4))], []), "a metadata key is empty"),
             "long": (gguf([key(b"k" * 65536, U32, bytes(4))], []), "a metadata key has 65536 bytes, and the format has at most 65535"),
             "alignment": (gguf([key(b"general.alignment", U32, struct.pack("<I", 4))], []),
+                          "general.alignment must be a power of two in 8..65536"),
+            "not-power": (gguf([key(b"general.alignment", U32, struct.pack("<I", 30))], []),
                           "general.alignment must be a power of two in 8..65536"),
             "name": (header([], 1, named(b"\xc3\x28")) + bytes(32), "a tensor name isn't UTF-8"),
             "names": (header([], 1, named(b"n" * 65)) + bytes(32), f"tensor name '{'n' * 65}' is longer than 64 bytes"),

@@ -270,16 +270,19 @@ void main() {
 		for least in widths {
 			Image image = JPEGCodec.decodeScaled(file, least, 1);
 			File.writeBytes(f"DIR/{name}-{image.width}.rgba", image.bytes);
-			Console.print(f"{name} {least}: {image.width} x {image.height}");
+			Console.print(f"{name} {least}: {image.width} x {image.height} {image.format.name}");
 		}
 	}
 }
 """.replace("DIR", self._tmp.name))
-        self.assertEqual(lines, [f"{name} {least}: {size}" for name in ("baseline", "restarts", "progressive") for least, size in (
+        self.assertEqual(lines, [f"{name} {least}: {size} RGBA8" for name in ("baseline", "restarts", "progressive") for least, size in (
             (1, "7 x 5"), (13, "13 x 9"), (14, "26 x 18"), (27, "52 x 36"), (1000, "52 x 36"))])
         for name in ("baseline", "restarts", "progressive"):
             for step, w in ((8, 7), (4, 13), (2, 26), (1, 52)):
                 pixels = Path(self.path(f"{name}-{w}.rgba")).read_bytes()
+                # The final partial blocks also produce opaque pixels.
+                rows = (height + step - 1) // step
+                self.assertEqual(pixels[3::4], b"\xff" * (w * rows), (name, step))
                 for y in range(height // step):
                     for x in range(width // step):
                         box = [(x * step + i, y * step + j) for i in range(step) for j in range(step)]
