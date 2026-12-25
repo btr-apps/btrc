@@ -22,12 +22,7 @@ enum OperandKind : u8 { Register, Variable, Constant, Int, Null, Bool }
 /// An operand, and the register, variable, constant, number or bool that it is.
 struct Operand {
 	OperandKind kind;
-	i64 value;
-
-	@inline @noThrow Operand(OperandKind kind, i64 value = 0) {
-		self.kind = kind;
-		self.value = value;
-	}
+	i64 value = 0;
 
 	/// Whether it is a number that a jump has room for.
 	@noThrow bool isShort { get => self.kind == OperandKind.Int && self.value >= -128 && self.value < 128; }
@@ -60,12 +55,6 @@ struct TranslatorJump {
 	i64 place;
 	i64 target;
 	i64 count;
-
-	TranslatorJump(i64 place, i64 target, i64 count) {
-		self.place = place;
-		self.target = target;
-		self.count = count;
-	}
 }
 
 /// A script in the engine's own code. All numbers in it start at 0 for the script.

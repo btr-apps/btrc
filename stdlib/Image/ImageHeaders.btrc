@@ -63,7 +63,7 @@ const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x
 }
 
 /// Three numbers of an ICC profile, each in units of 1/65536.
-@layout(big) public struct IccXYZ {
+@layout(big) struct IccXYZ {
 	public i32 x = 0;
 	public i32 y = 0;
 	public i32 z = 0;
@@ -235,7 +235,7 @@ const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x
 }
 
 /// The start of a JPEG frame's header, after its marker. One `JpegFrameComponent` per component is next.
-@layout(big) public struct JpegFrameHeader {
+@layout(big) struct JpegFrameHeader {
 	public u16 segmentLength = 0;
 	public u8 precision = 8;
 	public u16 height = 0;
@@ -244,7 +244,7 @@ const u8[12] JPEG_ICC_NAME = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x
 }
 
 /// How a JPEG frame stores one component.
-@layout(big) public struct JpegFrameComponent {
+@layout(big) struct JpegFrameComponent {
 	public u8 componentId = 0;
 	/// The horizontal factor in the upper four bits, the vertical one in the lower.
 	public u8 samplingFactors = 0x11;

@@ -67,7 +67,7 @@ public class Gzip {
 			joined.writeBytes(plain);
 			while (next < input.length) {
 				i64? left = maxOutputBytes == null ? null : maxOutputBytes - joined.length;
-				var (more, consumed) = Gzip.decompressMember(input.slice(next, input.length - next), left);
+				var (more, consumed) = Gzip.decompressMember(input.sliceFrom(next), left);
 				joined.writeBytes(more);
 				next = Gzip.skipPadding(input, next + consumed);
 			}

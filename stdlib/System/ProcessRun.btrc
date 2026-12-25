@@ -8,9 +8,8 @@ import Library.System.InputBuffer;
 /// The most that one output stream may hold unless the caller says otherwise.
 public const i64 DEFAULT_MAX_OUTPUT_BYTES = 67108864;
 
-/// What the wait for a child returns instead of a descriptor.
-const i32 NOTHING_READY = -1;
-const i32 CHILD_ENDED = -2;
+/// What a wait for a child ended with. It's `Nothing` when the time is up or a signal came.
+enum ProcessEvent { Nothing, ChildEnded, PipeReady(i32 fd, bool isBroken) }
 
 /// The error for a file that is there and isn't a program.
 PlatformError notAProgram(string operation, i32 code, string program) {
