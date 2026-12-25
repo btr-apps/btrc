@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import build, make_package
+from test_bindings import make_package
+from test_build import build
 
 LINES = 30000
 MANY = f"""	ConsoleOutput.useThread();

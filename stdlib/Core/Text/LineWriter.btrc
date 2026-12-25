@@ -20,8 +20,8 @@ const i64 ENDING_STEP_NANOS = 10000000;
 class LineBuffer {
 	private Storage<u64> words = Storage.withRoom<u64>(LINE_WORDS);
 	private i64 used = 0;
-	/// How much of it is written.
-	i64 done = 0;
+	/// How much of it is written. The end of the program reads it while the thread writes, to see whether that goes on.
+	private AtomicCell<i64> done = @cell(i64(0));
 
 	LineBuffer() {}
 
@@ -49,17 +49,21 @@ class LineBuffer {
 		self.used += LineBuffer.wordsFor(length);
 	}
 
+	@inline @noThrow @realtime @send i64 progress { get => Memory.atomicLoad(self.done, i32(MemoryOrder.Relaxed)); }
+
 	/// Writes the lines that aren't written yet, and empties the buffer.
 	@blocking(io) @noThrow @send void write() {
-		while (self.done < self.used) {
-			u64 head = Memory.read(self.words.start, self.done);
+		i64 at = self.progress;
+		while (at < self.used) {
+			u64 head = Memory.read(self.words.start, at);
 			i64 length = i64(head / 2);
-			Address<u8> start = @reinterpretAddress<u8>(Memory.offset(self.words.start, self.done + 1));
-			self.done += LineBuffer.wordsFor(length);
+			Address<u8> start = @reinterpretAddress<u8>(Memory.offset(self.words.start, at + 1));
+			at += LineBuffer.wordsFor(length);
+			Memory.atomicStore(self.done, at, i32(MemoryOrder.Relaxed));
 			Memory.writeLine(start, length, head % 2 == 1);
 		}
 		self.used = 0;
-		self.done = 0;
+		Memory.atomicStore(self.done, 0, i32(MemoryOrder.Relaxed));
 	}
 
 	/// Lets go of the room that one long text needed. An empty buffer that never grew stays as it is.
@@ -184,7 +188,7 @@ class LineWriter {
 	@noThrow @send void end() {
 		bool isOwn = Memory.atomicLoad(self.thread, i32(MemoryOrder.Acquire)) == Thread.current();
 		i64 left = ENDING_NANOS;
-		i64 done = self.other.done;
+		i64 done = self.other.progress;
 		bool held = self.lock.tryAcquire();
 		while (left > 0 && (!held || (self.isWriting && !isOwn))) {
 			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
@@ -192,8 +196,9 @@ class LineWriter {
 				self.lock.release();
 			}
 			Thread.wait(self.emptied, seen, ENDING_STEP_NANOS);
-			left = self.other.done == done ? left - ENDING_STEP_NANOS : ENDING_NANOS;
-			done = self.other.done;
+			i64 now = self.other.progress;
+			left = now == done ? left - ENDING_STEP_NANOS : ENDING_NANOS;
+			done = now;
 			held = self.lock.tryAcquire();
 		}
 		if (self.isWriting) {
