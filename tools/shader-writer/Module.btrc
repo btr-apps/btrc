@@ -49,39 +49,41 @@ class Module {
 	}
 
 	private void read(Form form) {
-		string head = form.head;
-		Macro? macro = self.macros.get(head);
-		if (head == "cfg") {
-			self.settings = form;
-		} else if (head == "array") {
-			i64 count = i64(integer(form.word(3)));
-			i64 stride = i64(integer(form.word(4))) / count;
-			Vector<Part> parts = [];
-			for (i64 n = 0; n < count; n += 1) {
-				parts.push(Part(form.word(2), n * stride));
-			}
-			self.types[form.word(1)] = parts;
-			self.arrays[form.word(1)] = ArrayType(form.word(2), stride);
-		} else if (macro != null) {
+		Macro? macro = self.macros.get(form.head);
+		if (macro != null) {
 			for each in macro.filled(form, (Form argument) => argument) {
 				self.read(each);
 			}
-		} else if (head == "macro") {
-			self.macros[form.word(1)] = Macro(form);
-		} else if (head == "def") {
-			self.definitions[form.word(1)] = form.items.slice(2, form.items.length);
-		} else if (head == "size") {
-			self.sizes[form.word(1)] = Size(i64(integer(form.word(2))), i64(integer(form.word(3))));
-		} else if (head == "type") {
-			self.types[form.word(1)] = form.items.slice(2, form.items.length).map((Form each) => Part(each.word(0), i64(integer(each.word(1)))));
-		} else if (head == "fn") {
-			self.functions[form.word(1)] = form;
-		} else if (head == "lazy") {
-			self.lazies[form.word(1)] = form.item(2);
-		} else if (head == "entry") {
-			self.entries[form.word(1)] = form;
-		} else {
-			throw FormatError(f"unknown form '{head}'");
+			return;
+		}
+		switch (form.head) {
+			case "cfg":
+				self.settings = form;
+			case "array":
+				i64 count = i64(integer(form.word(3)));
+				i64 stride = i64(integer(form.word(4))) / count;
+				Vector<Part> parts = [];
+				for (i64 n = 0; n < count; n += 1) {
+					parts.push(Part(form.word(2), n * stride));
+				}
+				self.types[form.word(1)] = parts;
+				self.arrays[form.word(1)] = ArrayType(form.word(2), stride);
+			case "macro":
+				self.macros[form.word(1)] = Macro(form);
+			case "def":
+				self.definitions[form.word(1)] = form.itemsFrom(2);
+			case "size":
+				self.sizes[form.word(1)] = Size(i64(integer(form.word(2))), i64(integer(form.word(3))));
+			case "type":
+				self.types[form.word(1)] = form.itemsFrom(2).map((Form each) => Part(each.word(0), i64(integer(each.word(1)))));
+			case "fn":
+				self.functions[form.word(1)] = form;
+			case "lazy":
+				self.lazies[form.word(1)] = form.item(2);
+			case "entry":
+				self.entries[form.word(1)] = form;
+			default:
+				throw FormatError(f"unknown form '{form.head}'");
 		}
 	}
 }

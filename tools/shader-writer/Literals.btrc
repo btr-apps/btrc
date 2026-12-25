@@ -18,41 +18,37 @@ Vector<u64> numbersOf(string atom) {
 	}
 	string tag = atom.slice(0, colon);
 	string text = atom.slice(colon + 1, atom.length);
-	if (tag == "fl32") {
-		return [u64(Math.f32ToBits(f32(float(text))))];
+	switch (tag) {
+		case "fl32":
+			return [u64(Math.f32ToBits(f32(float(text))))];
+		case "fl64":
+			return [Math.f64ToBits(float(text))];
+		case "fl16":
+			return [f16Bits(float(text))];
+		case "w64":
+			u64 value = integer(text);
+			return [value & 0xFFFFFFFF, value >> 32];
+		case "svbr":
+			u64 value = integer(text);
+			return [value >> 63 == 0 ? value << 1 : (0 - value) << 1 | 1];
+		case "zstr":
+			return textWords(unquoted(text));
+		case "ascii":
+			string plain = unquoted(text);
+			Vector<u64> bytes = [];
+			for (i64 i = 0; i < plain.length; i += 1) {
+				bytes.push(u64(plain.byteAt(i)));
+			}
+			return bytes;
+		case "sum":
+			u64 sum = 0;
+			for each in text.split("+") {
+				sum += integer(each);
+			}
+			return [sum];
+		default:
+			throw FormatError(f"unknown literal '{atom}'");
 	}
-	if (tag == "fl64") {
-		return [Math.f64ToBits(float(text))];
-	}
-	if (tag == "fl16") {
-		return [f16Bits(float(text))];
-	}
-	if (tag == "w64") {
-		u64 value = integer(text);
-		return [value & 0xFFFFFFFF, value >> 32];
-	}
-	if (tag == "svbr") {
-		u64 value = integer(text);
-		return [value >> 63 == 0 ? value << 1 : (0 - value) << 1 | 1];
-	}
-	if (tag == "zstr") {
-		return textWords(unquoted(text));
-	}
-	if (tag == "ascii") {
-		Vector<u64> bytes = [];
-		for (i64 i = 0; i < unquoted(text).length; i += 1) {
-			bytes.push(u64(unquoted(text).byteAt(i)));
-		}
-		return bytes;
-	}
-	if (tag == "sum") {
-		u64 sum = 0;
-		for each in text.split("+") {
-			sum += integer(each);
-		}
-		return [sum];
-	}
-	throw FormatError(f"unknown literal '{atom}'");
 }
 
 /// An atom as an instruction has it: a symbol as it is, and else each of its numbers.

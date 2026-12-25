@@ -9,24 +9,16 @@ import ShaderWriter.Names;
 import ShaderWriter.Settings;
 
 /// A function that a pipeline starts, and the instruction that says so.
-class EntryPoint {
+struct EntryPoint {
 	const i64 section;
 	const Instruction instruction;
 	const string function;
-
-	EntryPoint(i64 section, Instruction instruction, string function) {
-		self.section = section;
-		self.instruction = instruction;
-		self.function = function;
-	}
 }
 
 /// The variables and functions of a module that a function refers to.
-class References {
+struct References {
 	const Set<string> variables = Set<string>();
 	const Set<string> functions = Set<string>();
-
-	References() {}
 }
 
 /// A place that a value is read from and written to: a load, whose value can be converted, and the lanes of it.
@@ -78,37 +70,37 @@ class WordWriter extends Flow {
 
 	/// Reads a form of the module, or of a section of its instructions.
 	private void read(Form form, i64? section) {
-		string head = form.head;
-		if (head == "cfg") {
-			self.settings.read(form);
-		} else if (head == "raw") {
-			for (i64 i = 1; i < form.items.length; i += 1) {
-				addOperands(self.header, form.word(i));
-			}
-		} else if (head == "ins") {
-			self.add(section, form.word(1), WordWriter.operands(form, 2));
-		} else if (head == "sec") {
-			self.readAll(form, 2, i64(integer(form.word(1))));
-		} else if (head == "seq") {
-			self.readAll(form, 1, section);
-		} else if (head == "once") {
-			if (self.written.add(unquoted(form.word(1)))) {
-				self.readAll(form, section == null ? 3 : 2, section == null ? i64(integer(form.word(2))) : section);
-			}
-		} else if (head == "var_glb") {
-			string name = form.word(4);
-			self.variables.add(name);
-			if (self.written.add(name)) {
-				self.add(i64(integer(form.word(1))), form.word(2), [form.word(3), name, form.word(5)]);
-			}
-		} else if (head == "const_glb") {
-			self.constants[form.word(1)] = form.item(2);
-		} else if (head == "ent") {
-			Vector<string> operands = [form.word(3), form.word(4)];
-			addOperands(operands, form.word(5));
-			self.entries.push(EntryPoint(i64(integer(form.word(1))), Instruction(form.word(2), operands), form.word(4)));
-		} else if (head == "proc") {
-			self.function(form);
+		switch (form.head) {
+			case "cfg":
+				self.settings.read(form);
+			case "raw":
+				self.header.extend(WordWriter.operands(form, 1));
+			case "ins":
+				self.add(section, form.word(1), WordWriter.operands(form, 2));
+			case "sec":
+				self.readAll(form, 2, i64(integer(form.word(1))));
+			case "seq":
+				self.readAll(form, 1, section);
+			case "once":
+				if (self.written.add(unquoted(form.word(1)))) {
+					self.readAll(form, section == null ? 3 : 2, section == null ? i64(integer(form.word(2))) : section);
+				}
+			case "var_glb":
+				string name = form.word(4);
+				self.variables.add(name);
+				if (self.written.add(name)) {
+					self.add(i64(integer(form.word(1))), form.word(2), [form.word(3), name, form.word(5)]);
+				}
+			case "const_glb":
+				self.constants[form.word(1)] = form.item(2);
+			case "ent":
+				Vector<string> operands = [form.word(3), form.word(4)];
+				addOperands(operands, form.word(5));
+				self.entries.push(EntryPoint(i64(integer(form.word(1))), Instruction(form.word(2), operands), form.word(4)));
+			case "proc":
+				self.function(form);
+			default:
+				{}
 		}
 	}
 
@@ -154,7 +146,7 @@ class WordWriter extends Flow {
 		self.loops = [];
 		Vector<(string, string)> parameters = form.item(5).items.map((Form each) => (each.word(0), self.declare(each.word(1))));
 		self.start(self.fresh("%_e"));
-		self.run(form.items.slice(6, form.items.length));
+		self.run(form.itemsFrom(6));
 		self.emitTemplate(self.givesValue && self.settings.hasTemplate("unreach") ? "unreach" : "ret_void");
 		Vector<Instruction> all = self.filled("fn_begin", [("$ret", form.word(2)), ("$fn", symbol), ("$fnt", form.word(4))]);
 		for type, name in parameters {
@@ -194,34 +186,38 @@ class WordWriter extends Flow {
 	}
 
 	override void statement(Form form) {
-		string head = form.head;
-		if (head == "seq") {
-			self.run(form.items.slice(1, form.items.length));
-		} else if (head == "alias_sym") {
-			Form value = form.item(2);
-			self.names.set(form.word(1), value.isList ? self.value(value) : self.names.get(value.text) || value.text);
-		} else if (head == "var_loc") {
-			self.declareVariable(form.word(1), self.declare(form.word(2)));
-		} else if (head == "mut_lval" && !self.isEnded) {
-			self.change(form, false);
-		} else if (head == "res" || head == "ext" || head == "ld" || head == "let_tmp") {
-			self.value(form);
-		} else if (!self.control(form) && !self.isEnded) {
-			self.effect(form);
+		switch (form.head) {
+			case "seq":
+				self.run(form.itemsFrom(1));
+			case "alias_sym":
+				Form value = form.item(2);
+				self.names.set(form.word(1), value.isList ? self.value(value) : self.names.get(value.text) || value.text);
+			case "var_loc":
+				self.declareVariable(form.word(1), self.declare(form.word(2)));
+			case "res", "ext", "ld", "let_tmp":
+				self.value(form);
+			default:
+				if (!self.control(form) && !self.isEnded) {
+					self.effect(form);
+				}
 		}
 	}
 
 	private void effect(Form form) {
-		string head = form.head;
-		if (head == "st") {
-			self.store(form.item(1), self.value(form.item(2)));
-		} else if (head == "sec") {  // an instruction of another section about a value of this function
-			self.add(i64(integer(form.word(1))), form.word(2), self.arguments(form, 3));
-		} else if (head == "eff") {
-			self.emit(form.word(1), self.arguments(form, 2));
-		} else if (head == "retv") {
-			self.givesValue = true;
-			self.emitTemplate("ret_val", [("$val", self.value(form.item(1)))]);
+		switch (form.head) {
+			case "mut_lval":
+				self.change(form, false);
+			case "st":
+				self.store(form.item(1), self.value(form.item(2)));
+			case "sec":  // an instruction of another section about a value of this function
+				self.add(i64(integer(form.word(1))), form.word(2), self.arguments(form, 3));
+			case "eff":
+				self.emit(form.word(1), self.arguments(form, 2));
+			case "retv":
+				self.givesValue = true;
+				self.emitTemplate("ret_val", [("$val", self.value(form.item(1)))]);
+			default:
+				{}
 		}
 	}
 
@@ -247,56 +243,49 @@ class WordWriter extends Flow {
 
 	/// The symbol of the value that a form stands for, or its number.
 	private string value(Form form) {
-		string head = form.head;
 		if (!form.isList) {
 			return self.atom(form.text);
 		}
-		if (head == "ld") {
-			Form? constant = self.constant(form);
-			return constant == null ? self.load(form.word(1), self.value(form.item(2))) : self.value(constant);
+		switch (form.head) {
+			case "ld":
+				Form? constant = self.constant(form);
+				return constant == null ? self.load(form.word(1), self.value(form.item(2))) : self.value(constant);
+			case "res":
+				return self.result(form);
+			case "ext":
+				string symbol = self.fresh();
+				Vector<string> arguments = self.arguments(form, 5);
+				self.emitTemplate("ext", [("$op", form.word(1)), ("$set", form.word(2)), ("$inst", form.word(3)), ("$ty", form.word(4)), ("$out", symbol)], arguments);
+				return symbol;
+			case "kon":
+				return self.number(form.word(1), form.word(2), WordWriter.operands(form, 3));
+			case "seq":
+				i64 mark = self.beginNames();
+				self.run(form.items.slice(1, form.items.length - 1));
+				string value = self.value(form.items[form.items.length - 1]);
+				self.endNames(mark);
+				return value;
+			case "let_tmp":
+				string value = self.value(form.item(2));
+				i64 mark = self.beginNames();
+				self.names.set(form.word(1), value);
+				string body = self.value(form.item(3));
+				self.endNames(mark);
+				return body;
+			case "item":
+				return self.value(self.element(form));
+			case "fill":
+				string each = self.value(form.item(4));
+				Vector<string> all = [];
+				for (u64 i = 0; i < integer(form.word(3)); i += 1) {
+					all.push(each);
+				}
+				return self.made(form.word(1), form.word(2), all);
+			case "mut_lval":
+				return self.change(form, true);
+			default:
+				return self.value(form.item(0));
 		}
-		if (head == "res") {
-			return self.result(form);
-		}
-		if (head == "ext") {
-			string symbol = self.fresh();
-			Vector<string> arguments = self.arguments(form, 5);
-			self.emitTemplate("ext", [("$op", form.word(1)), ("$set", form.word(2)), ("$inst", form.word(3)), ("$ty", form.word(4)), ("$out", symbol)], arguments);
-			return symbol;
-		}
-		if (head == "kon") {
-			return self.number(form.word(1), form.word(2), WordWriter.operands(form, 3));
-		}
-		if (head == "seq") {
-			i64 mark = self.beginNames();
-			self.run(form.items.slice(1, form.items.length - 1));
-			string value = self.value(form.items[form.items.length - 1]);
-			self.endNames(mark);
-			return value;
-		}
-		if (head == "let_tmp") {
-			string value = self.value(form.item(2));
-			i64 mark = self.beginNames();
-			self.names.set(form.word(1), value);
-			string body = self.value(form.item(3));
-			self.endNames(mark);
-			return body;
-		}
-		if (head == "item") {
-			return self.value(self.element(form));
-		}
-		if (head == "fill") {
-			string each = self.value(form.item(4));
-			Vector<string> all = [];
-			for (u64 i = 0; i < integer(form.word(3)); i += 1) {
-				all.push(each);
-			}
-			return self.made(form.word(1), form.word(2), all);
-		}
-		if (head == "mut_lval") {
-			return self.change(form, true);
-		}
-		return self.value(form.item(0));
 	}
 
 	/// A name of the function or of the module, or a literal, of which an operand is the first number.
@@ -389,7 +378,7 @@ class WordWriter extends Flow {
 		string conversion = self.settings.word("conv_lval");
 		Vector<Form> lanes = [];
 		Form at = form;
-		while (at.head == "res" && WordWriter.isOneOf(extracts, at.word(1))) {
+		while (at.head == "res" && extracts.contains(at.word(1))) {
 			lanes.push(at.item(4));
 			at = at.item(3);
 		}
@@ -402,15 +391,6 @@ class WordWriter extends Flow {
 			at = at.items[3];
 		}
 		return at.head == "ld" ? Place(at, converted, lanes) : null;
-	}
-
-	private static bool isOneOf(Vector<string> all, string wanted) {
-		for each in all {
-			if (each == wanted) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	/// The lanes of a place, the first one first.

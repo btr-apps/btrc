@@ -17,7 +17,7 @@ class Macro {
 	Macro(Form form) {
 		self.name = form.word(1);
 		self.parameters = form.item(2).items.map((Form each) => each.isList ? Parameter(each.word(0), each.item(1)) : Parameter(each.text, null));
-		self.body = form.items.slice(3, form.items.length);
+		self.body = form.itemsFrom(3);
 	}
 
 	/// The forms that a use of the macro stands for. Each argument is what `value` makes of it, and the ones that a parameter
@@ -27,7 +27,7 @@ class Macro {
 		for (i64 i = 0; i < self.parameters.length; i += 1) {
 			Parameter parameter = self.parameters[i];
 			if (parameter.name.startsWith("*")) {
-				given.push(i + 1 < use.items.length ? use.items.slice(i + 1, use.items.length) : []);
+				given.push(i + 1 < use.items.length ? use.itemsFrom(i + 1) : []);
 				continue;
 			}
 			Form? otherwise = parameter.otherwise;

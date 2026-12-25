@@ -133,6 +133,16 @@ class Form {
 		return self.item(n).text;
 	}
 
+	/// The items from number `n` on.
+	Vector<Form> itemsFrom(i64 n) {
+		return self.items.slice(n, self.items.length);
+	}
+
+	/// The texts of the atoms from item `n` on.
+	Vector<string> wordsFrom(i64 n) {
+		return self.itemsFrom(n).map((Form each) => each.text);
+	}
+
 	/// The scalars of a value, in order.
 	Vector<Form> scalars() {
 		Vector<Form> found = [];

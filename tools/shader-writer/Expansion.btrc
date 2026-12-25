@@ -122,7 +122,7 @@ class Expansion extends Flow {
 		all.extend(self.head.slice(1, self.head.length));
 		all.extend(body);
 		self.lists["body"] = self.instructions(all);
-		return self.plan(entry.items.slice(4, entry.items.length));
+		return self.plan(entry.itemsFrom(4));
 	}
 
 	// What the file has: definitions and records.
@@ -145,27 +145,33 @@ class Expansion extends Flow {
 			Macro? macro = self.module.macros.get(head);
 			if (macro != null) {
 				out.extend(self.plan(self.formsOf(macro, form)));
-			} else if (head == "each") {
-				out.push(Node(NodeKind.List, [], self.list(form.word(1))));
-			} else if (head == "given") {
-				bool isGiven = (self.flags.get(form.word(1)) || 0) != 0 || self.count(form.word(1)) != 0;
-				out.extend(self.plan(form.item(isGiven ? 2 : 3).items));
-			} else if (head == "rec") {
-				out.push(self.node(NodeKind.Record, form, 1));
-			} else if (head == "subblock") {
-				out.push(self.node(NodeKind.Block, form, 2));
-			} else if (head == "bits") {
-				out.push(self.node(NodeKind.Bits, form, 0));
-			} else if (head == "bytes") {
-				out.push(self.node(NodeKind.Bytes, form, 0));
-			} else if (head == "mark" || head == "span" || head == "digest") {
-				NodeKind kind = head == "mark" ? NodeKind.Mark : head == "span" ? NodeKind.Span : NodeKind.Digest;
-				out.push(Node(kind, form.items.slice(1, form.items.length).map((Form each) => each.text)));
-			} else {
-				Form made = self.value(form);
-				if (!made.isNothing) {
-					out.push(Node.atom(self.needed(self.textOf(made))));
-				}
+				continue;
+			}
+			switch (head) {
+				case "each":
+					out.push(Node(NodeKind.List, [], self.list(form.word(1))));
+				case "given":
+					bool isGiven = (self.flags.get(form.word(1)) || 0) != 0 || self.count(form.word(1)) != 0;
+					out.extend(self.plan(form.item(isGiven ? 2 : 3).items));
+				case "rec":
+					out.push(self.node(NodeKind.Record, form, 1));
+				case "subblock":
+					out.push(self.node(NodeKind.Block, form, 2));
+				case "bits":
+					out.push(self.node(NodeKind.Bits, form, 0));
+				case "bytes":
+					out.push(self.node(NodeKind.Bytes, form, 0));
+				case "mark":
+					out.push(Node(NodeKind.Mark, form.wordsFrom(1)));
+				case "span":
+					out.push(Node(NodeKind.Span, form.wordsFrom(1)));
+				case "digest":
+					out.push(Node(NodeKind.Digest, form.wordsFrom(1)));
+				default:
+					Form made = self.value(form);
+					if (!made.isNothing) {
+						out.push(Node.atom(self.needed(self.textOf(made))));
+					}
 			}
 		}
 		return out;
@@ -177,7 +183,7 @@ class Expansion extends Flow {
 		for (i64 i = 1; i <= count; i += 1) {
 			words.push(form.word(i));
 		}
-		return Node(kind, words, self.plan(form.items.slice(1 + count, form.items.length)));
+		return Node(kind, words, self.plan(form.itemsFrom(1 + count)));
 	}
 
 	/// Defines the symbol in an operand.
@@ -351,43 +357,40 @@ class Expansion extends Flow {
 		if (macro != null) {
 			return self.steps(self.formsOf(macro, form));
 		}
-		if (head == "seq") {
-			return self.steps(form.items.slice(1, form.items.length));
-		}
-		if (head == "part") {
-			return self.part(self.place(form.item(1)), i64(integer(form.word(2))));
-		}
-		if (head == "item") {
-			Form array = self.place(form.item(2));
-			return self.item(form.word(1), array, self.operand(form.item(3)));
-		}
-		if (head == "address") {
-			return Form.atom(self.pointer(self.slotsOf(self.place(form.item(1)))));
-		}
-		if (head == "expand") {
-			return self.expand(form);
-		}
-		if (head == "def") {
-			if (!self.definitions.has(form.word(1))) {
-				self.definitions[form.word(1)] = form.items.slice(2, form.items.length);
-			}
-			return form.item(1);
-		}
-		if (head == "variable") {
-			self.names.set(form.word(1), self.variable(form.word(2), form.items.length > 3 ? self.value(form.items[3]) : null));
-		} else if (head == "st") {
-			Form value = self.value(form.item(2));
-			self.store(self.place(form.item(1)), value);
-		} else if (head == "ret") {
-			self.jump(self.exit);
-		} else if (head == "put") {
-			self.put(form.word(1), form.items.slice(2, form.items.length));
-		} else if (head == "pad") {
-			while (self.count(form.word(1)) % i64(integer(form.word(2))) != 0) {
-				self.put(form.word(1), form.items.slice(3, form.items.length));
-			}
-		} else if (!self.control(form)) {
-			return self.made(head, form.items.slice(1, form.items.length).map((Form each) => self.value(each)));
+		switch (head) {
+			case "seq":
+				return self.steps(form.itemsFrom(1));
+			case "part":
+				return self.part(self.place(form.item(1)), i64(integer(form.word(2))));
+			case "item":
+				Form array = self.place(form.item(2));
+				return self.item(form.word(1), array, self.operand(form.item(3)));
+			case "address":
+				return Form.atom(self.pointer(self.slotsOf(self.place(form.item(1)))));
+			case "expand":
+				return self.expand(form);
+			case "def":
+				if (!self.definitions.has(form.word(1))) {
+					self.definitions[form.word(1)] = form.itemsFrom(2);
+				}
+				return form.item(1);
+			case "variable":
+				self.names.set(form.word(1), self.variable(form.word(2), form.items.length > 3 ? self.value(form.items[3]) : null));
+			case "st":
+				Form value = self.value(form.item(2));
+				self.store(self.place(form.item(1)), value);
+			case "ret":
+				self.jump(self.exit);
+			case "put":
+				self.put(form.word(1), form.itemsFrom(2));
+			case "pad":
+				while (self.count(form.word(1)) % i64(integer(form.word(2))) != 0) {
+					self.put(form.word(1), form.itemsFrom(3));
+				}
+			default:
+				if (!self.control(form)) {
+					return self.made(head, form.itemsFrom(1).map((Form each) => self.value(each)));
+				}
 		}
 		return Form.none();
 	}
@@ -399,71 +402,61 @@ class Expansion extends Flow {
 		}
 		string first = values[0].text;
 		Vector<Form> rest = values.slice(1, values.length);
-		if (head == "op") {
-			return byPart((Vector<Form> each) => self.instruction(first, each), rest);
+		switch (head) {
+			case "op":
+				return byPart((Vector<Form> each) => self.instruction(first, each), rest);
+			case "eff":
+				self.emit(first, rest.map((Form each) => self.textOf(each)));
+				return Form.none();
+			case "parts":
+				return Form.parts(values);
+			case "mem":
+				string? base = rest.length > 2 ? rest[2].text : null;
+				return Form.memory(Memory(first, rest[0].text, self.textOf(rest[1]), base, rest.length > 3 ? i64(integer(rest[3].text)) : 0));
+			case "at":
+				Memory? memory = values[0].asMemory;
+				if (memory == null) {
+					throw FormatError("'at' needs a buffer");
+				}
+				return Form.memory(Memory(memory.kind, memory.type, memory.handle, rest.isEmpty ? "" : rest[0].text, memory.offset));
+			case "fill":
+				Vector<Form> parts = [];
+				for (u64 i = 0; i < integer(first); i += 1) {
+					parts.extend(rest);
+				}
+				return Form.parts(parts);
+			case "table":
+				return self.table(first, rest[0]);
+			case "global":
+				return self.global(first, rest[0].text);
+			case "noted":
+				for each in rest[0].scalars() {
+					self.notes[each.text] = first;
+				}
+				return rest[0];
+			case "zero":
+				return self.shaped(first, self.leaves(first).map((Part each) => self.value(Form.words(["nil", each.type]))));
+			case "count":
+				i64 sum = 0;
+				for each in values {
+					sum += self.count(each.text);
+				}
+				return Form.atom(f"{sum}");
+			case "flags":
+				i64 by = rest.length > 1 ? i64(integer(rest[1].text)) : 0;
+				i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)) << by);
+				self.flags[first] = flags;
+				return rest.isEmpty ? Form.atom(f"{flags}") : Form.none();
+			case "fold":
+				Vector<Form> all = rest.length > 1 ? rest : rest[0].scalars();
+				Form folded = all[0];
+				for each in all.slice(1, all.length) {
+					folded = self.value(Form.list([values[0], folded, each]));
+				}
+				return folded;
+			default:
+				throw FormatError(f"unknown form '{head}'");
 		}
-		if (head == "eff") {
-			self.emit(first, rest.map((Form each) => self.textOf(each)));
-			return Form.none();
-		}
-		if (head == "parts") {
-			return Form.parts(values);
-		}
-		if (head == "mem") {
-			string? base = rest.length > 2 ? rest[2].text : null;
-			return Form.memory(Memory(first, rest[0].text, self.textOf(rest[1]), base, rest.length > 3 ? i64(integer(rest[3].text)) : 0));
-		}
-		if (head == "at") {
-			Memory? memory = values[0].asMemory;
-			if (memory == null) {
-				throw FormatError("'at' needs a buffer");
-			}
-			return Form.memory(Memory(memory.kind, memory.type, memory.handle, rest.isEmpty ? "" : rest[0].text, memory.offset));
-		}
-		if (head == "fill") {
-			Vector<Form> parts = [];
-			for (u64 i = 0; i < integer(first); i += 1) {
-				parts.extend(rest);
-			}
-			return Form.parts(parts);
-		}
-		if (head == "table") {
-			return self.table(first, rest[0]);
-		}
-		if (head == "global") {
-			return self.global(first, rest[0].text);
-		}
-		if (head == "noted") {
-			for each in rest[0].scalars() {
-				self.notes[each.text] = first;
-			}
-			return rest[0];
-		}
-		if (head == "zero") {
-			return self.shaped(first, self.leaves(first).map((Part each) => self.value(Form.words(["nil", each.type]))));
-		}
-		if (head == "count") {
-			i64 sum = 0;
-			for each in values {
-				sum += self.count(each.text);
-			}
-			return Form.atom(f"{sum}");
-		}
-		if (head == "flags") {
-			i64 by = rest.length > 1 ? i64(integer(rest[1].text)) : 0;
-			i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)) << by);
-			self.flags[first] = flags;
-			return rest.isEmpty ? Form.atom(f"{flags}") : Form.none();
-		}
-		if (head == "fold") {
-			Vector<Form> all = rest.length > 1 ? rest : rest[0].scalars();
-			Form folded = all[0];
-			for each in all.slice(1, all.length) {
-				folded = self.value(Form.list([values[0], folded, each]));
-			}
-			return folded;
-		}
-		throw FormatError(f"unknown form '{head}'");
 	}
 
 	private void put(string list, Vector<Form> forms) {
@@ -535,7 +528,7 @@ class Expansion extends Flow {
 			own.set(parameters[i].word(0), type == "ref" ? given[i] : self.variable(type, given[i]));
 		}
 		self.calls.push(name);
-		self.run(function.items.slice(4, function.items.length));
+		self.run(function.itemsFrom(4));
 		self.jump(self.exit);
 		self.start(self.exit);
 		Form value = self.value(function.item(3).item(0));
@@ -696,7 +689,7 @@ class Expansion extends Flow {
 	}
 
 	private string times(string index, i64 step) {
-		return step == 1 ? index : self.textOf(self.value(Form.list([Form.atom("mul"), Form.atom(index), Form.words(["number", f"{step}"])])));
+		return step == 1 ? index : self.call(["mul", index, self.call(["number", f"{step}"])]);
 	}
 
 	private Form part(Form whole, i64 n) {
