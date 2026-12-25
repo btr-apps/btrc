@@ -845,17 +845,20 @@ bool isFailingToSet(i64 kind, bool isFirst, i64 at, i64 again, Count wrong) {
 }
 void main() {
 	Count wrong = Count();
-	i64 failures = 0;
+	bool failedEach = true;
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
 		for (i64 again = 0; again < 2; again += 1) {
 			i64 at = 1;
 			string step = "mount";
 			try {
-				while (isFailingToMake(kind, at, again, wrong)) { at += 1; failures += 1; }
+				while (isFailingToMake(kind, at, again, wrong)) { at += 1; }
+				failedEach = failedEach && at > 1;
 				for isFirst in [false, true] {
 					step = isFirst ? "first items" : "replace items";
 					at = 1;
-					while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; failures += 1; }
+					while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; }
+					// The first items need slots. Replacements can reuse them.
+					if (isFirst) { failedEach = failedEach && at > 1; }
 				}
 			} catch (OutOfMemory error) {
 				failAt(0);
@@ -864,7 +867,7 @@ void main() {
 			}
 		}
 	}
-	Console.print(f"failed {failures > 500}, wrong {wrong.count}");
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
 }
 """)
 
@@ -900,16 +903,17 @@ bool isFailing(i64 kind, i64 what, i64 at, i64 again, Count wrong) {
 }
 void main() {
 	Count wrong = Count();
-	i64 failures = 0;
+	bool failedEach = true;
 	for (i64 again = 0; again < 3; again += 1) {
 		for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
 			for (i64 what = 0; what < 4; what += 1) {
 				i64 at = 1;
-				while (isFailing(kind, what, at, again, wrong)) { at += 1; failures += 1; }
+				while (isFailing(kind, what, at, again, wrong)) { at += 1; }
+				if (what == 0) { failedEach = failedEach && at > 1; }
 			}
 		}
 	}
-	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+	Console.print(f"failed {failedEach}, wrong {wrong.count}");
 }
 """)
 
