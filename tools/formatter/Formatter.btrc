@@ -9,14 +9,14 @@ import Formatter.Parser;
 import Formatter.Printer;
 
 /// Formats source texts. It keeps its memory for the next one, so each thread has one of its own.
-class Formatter {
+public class Formatter {
 	private Lexer lexer;
 	private Lists lists;
 	private Parser parser;
 	private Layout layout;
 	private Printer printer;
 
-	Formatter(Grammar grammar) {
+	public Formatter(Grammar grammar) {
 		self.lexer = Lexer(grammar.words);
 		self.lists = Lists(grammar.words);
 		Parser parser = Parser(grammar);
@@ -28,7 +28,7 @@ class Formatter {
 
 	/// The formatted text of a program whose lines end in `\n`. Throws an error, with the line and the column in it, if the
 	/// text isn't a program, so code with a mistake in it is never changed.
-	string format(MemoryRange<u8> source) {
+	public string format(MemoryRange<u8> source) {
 		try {
 			return self.formatWhole(source);
 		} catch (SourceError error) {
@@ -69,7 +69,7 @@ class Formatter {
 	}
 
 	/// A text whose lines all end in `\n`, and not in `\r\n` or `\r`. Throws if it isn't UTF-8.
-	static MemoryRange<u8> withPlainLines(MemoryRange<u8> text) {
+	public static MemoryRange<u8> withPlainLines(MemoryRange<u8> text) {
 		if (!UTF8.isValid(text)) {
 			throw FormatError("1:1: the text isn't UTF-8");
 		}
@@ -94,7 +94,7 @@ class Formatter {
 }
 
 /// Why a text can't be formatted, with its line and column.
-class FormatError extends Error {
+public class FormatError extends Error {
 	FormatError(string message) {
 		super(message);
 	}

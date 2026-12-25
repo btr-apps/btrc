@@ -221,7 +221,7 @@ class GrammarReader {
 }
 
 /// A language as numbers. They don't change, so all threads use the same.
-class Grammar {
+public class Grammar {
 	private Words made;
 	private Vector<PatternRange> patterns;
 	private Vector<Part> parts;
@@ -242,7 +242,8 @@ class Grammar {
 	private i64 argumentKind;
 	private i64 functionKind;
 
-	Grammar(string document) {
+	/// `document` is what `engine/python/btrc/formatter.py` writes.
+	public Grammar(string document) {
 		GrammarReader reader = GrammarReader(document);
 		reader.read();
 		self.patterns = reader.patterns;
