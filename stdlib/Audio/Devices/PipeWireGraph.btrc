@@ -21,7 +21,7 @@ const i64 PIPEWIRE_LONGEST_WAIT_MS = 5000;
 /// The most news that wait for a program that doesn't call `AudioDeviceHost.update`.
 const i64 PIPEWIRE_MOST_NEWS = 8192;
 
-/// Thrown when no PipeWire daemon runs for this user, or when it ended.
+/// Thrown when PipeWire's library or this user's daemon is unavailable.
 class PipeWireUnavailableError extends StateError {
 	PipeWireUnavailableError(string text) {
 		super(text);

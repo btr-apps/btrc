@@ -68,6 +68,16 @@ void inTheMiddle(PlanSwitch<Plan> plans, PlanReader<Plan> reader, Atomic<i64> en
 	if (held != null) { reader.put(held); }
 }
 
+/// A second edit arrives while the reader is switching to the first one.
+void betweenBlocks(PlanSwitch<Plan> plans, PlanReader<Plan> reader, Atomic<i64> ended, i64 last) {
+	plans.publish(Plan(last + 1, ended));
+	Plan? next = reader.tryTakeNext();
+	Plan? before = reader.takeKept();
+	plans.publish(Plan(last + 2, ended));
+	if (before != null) { reader.leave(before); }
+	if (next != null) { reader.put(next); }
+}
+
 void main() {
 	Atomic<i64> ended = Atomic<i64>(0);
 	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
@@ -78,10 +88,16 @@ void main() {
 	Console.print(f"{nextBlock(reader)} {ended.get()}");
 	plans.freeReplaced();
 	Console.print(f"{nextBlock(reader)} {ended.get()}");
+	i64 last = ended.get();
+	betweenBlocks(plans, reader, ended, last);
+	Console.print(f"{nextBlock(reader) == last + 2} {ended.get() == last}");
+	plans.freeReplaced();
+	Console.print(ended.get() == last + 2);
 }
 """)
         # The 99 plans that were never played end where they are replaced, and plan 0 only when main takes it back.
-        self.assertEqual(lines, ["-1", "0 99", "100 99", "100 100"])
+        # Both replaced plans end on the control thread without another block from the reader.
+        self.assertEqual(lines, ["-1", "0 99", "100 99", "100 100", "true true", "true"])
 
     def test_an_object_that_was_handed_over_ends_with_its_new_owner(self):
         lines = _run("""

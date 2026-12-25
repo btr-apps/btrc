@@ -16,7 +16,7 @@ from test_image_color import _ImageTestCase, adobe, dct_jpeg, segment
 
 class JpegFiles(_ImageTestCase):
     def decode(self, files: dict[str, bytes], call: str = "JPEGCodec.decode(file)") -> dict[str, str]:
-        """What the program says about each file: its size and the CRC-32 of its RGB bytes, or the error."""
+        """Check the RGB bytes against libjpeg and the alpha channel that btrc adds to each pixel."""
         for name, content in files.items():
             self.path(f"{name}.jpg", content)
         lines = self.run_media("""
@@ -28,13 +28,16 @@ void main() {
 		try {
 			Image image = CALL;
 			CRC32 sum = CRC32();
+			bool opaque = image.bytes.length == image.width * image.height * 4;
 			for (i64 at = 0; at < image.bytes.length; at += 1) {
 				if (at % 4 != 3) {
 					sum.updateByte(image.bytes[at]);
+				} else if (image.bytes[at] != 255) {
+					opaque = false;
 				}
 			}
 			string? problem = image.problem;
-			Console.print(problem == null ? f"{image.width} x {image.height}, {sum.finish()}" : problem);
+			Console.print(problem == null ? f"{image.width} x {image.height}, {sum.finish()}, {image.format.name}, opaque={opaque}" : problem);
 		} catch (FormatError error) {
 			Console.print(error.message());
 		}
@@ -48,7 +51,7 @@ void main() {
         files = {f"file{n}": base64.b64decode(file[4]) for n, file in enumerate(FILES)}
         got = self.decode(files)
         self.assertEqual({file[0]: got[f"file{n}"] for n, file in enumerate(FILES)},
-                         {name: f"{width} x {height}, {crc}" for name, width, height, crc, _ in FILES})
+                         {name: f"{width} x {height}, {crc}, RGBA8, opaque=true" for name, width, height, crc, _ in FILES})
 
     def test_scans_that_go_over_the_image_too_often_are_refused(self):
         flat = [[128] * 16 for _ in range(16)]
