@@ -45,7 +45,7 @@ class TestCodes(unittest.TestCase):
 
     def test_every_value_comes_back(self):
         dtypes = _values("ML/DType.btrc", "DType")
-        gguf = _values("ML/DType.btrc", "GGUFValueType")
+        gguf = _values("ML/GGUF.btrc", "GGUFValueType")
         phases = _values("Testing/QATables.btrc", "QAPhase")
         self.assertEqual((len(dtypes), len(gguf), len(phases)), (8, 13, 7))
         checks = [(f"{v} GGUF", f"dtypeFromGGUFType(dtypeGGUFType(DType.{v})) == DType.{v}") for v in dtypes]
