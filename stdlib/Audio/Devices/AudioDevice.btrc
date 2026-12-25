@@ -146,12 +146,7 @@ public struct AudioDeviceChannels {
 
 	/// Whether the device can run at `sampleRate` without a conversion.
 	public bool offers(f64 sampleRate) {
-		for rate in self.sampleRates {
-			if (rate == sampleRate) {
-				return true;
-			}
-		}
-		return false;
+		return self.sampleRates.contains(sampleRate);
 	}
 }
 

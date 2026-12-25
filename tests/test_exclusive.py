@@ -13,8 +13,31 @@ class Page {
 }
 """
 # In each of these classes the methods whose names begin with `wrong` don't build, and the others do.
-HANDED = "import Library.Core.Concurrency.{Slot, Task};" + PAGE + """
+HANDED = "import Library.Core.Concurrency.{Atomic, Slot, Task};" + PAGE + """
+class Count {
+	private Atomic<i64> n = Atomic<i64>(0);
+	@send void add() { self.n.add(1); }
+}
+class Part {
+	const Count count;
+	Part(Count count) { self.count = count; }
+}
 class Shelf {
+	Count count = Count();
+	Slot<Part> parts = Slot<Part>();
+	void wrongPart() {
+		Part part = Part(self.count);
+		self.parts.put(part);
+		self.parts.put(part);
+	}
+	void finePartsWithOneCount() {
+		Count count = self.count;
+		Part first = Part(count);
+		Part second = Part(count);
+		self.parts.put(first);
+		self.parts.put(second);
+		count.add();
+	}
 	Page last = Page();
 	Slot<Page> slot = Slot<Page>();
 	void wrongAfterwards() {

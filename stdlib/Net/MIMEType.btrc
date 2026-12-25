@@ -2,289 +2,160 @@
 
 /// The media type of files that end in `ext`, or "".
 string mimeForExtension(string ext) {
-	if (ext == "html") {
-		return "text/html; charset=utf-8";
+	switch (ext) {
+		case "html", "htm":
+			return "text/html; charset=utf-8";
+		case "xhtml":
+			return "application/xhtml+xml";
+		case "css":
+			return "text/css; charset=utf-8";
+		case "js", "mjs", "cjs":
+			return "text/javascript; charset=utf-8";
+		case "json", "map":
+			return "application/json";
+		case "ndjson":
+			return "application/x-ndjson";
+		case "webmanifest":
+			return "application/manifest+json";
+		case "xml":
+			return "application/xml";
+		case "rss":
+			return "application/rss+xml";
+		case "atom":
+			return "application/atom+xml";
+		case "txt", "text", "log", "ini":
+			return "text/plain; charset=utf-8";
+		case "csv":
+			return "text/csv; charset=utf-8";
+		case "tsv":
+			return "text/tab-separated-values; charset=utf-8";
+		case "md", "markdown":
+			return "text/markdown; charset=utf-8";
+		case "yaml", "yml":
+			return "application/yaml";
+		case "toml":
+			return "application/toml";
+		case "ics":
+			return "text/calendar; charset=utf-8";
+		case "vcf":
+			return "text/vcard; charset=utf-8";
+		case "rtf":
+			return "application/rtf";
+		case "btrc":
+			return "text/x-btrc; charset=utf-8";
+		case "btrd":
+			return "text/x-btrd; charset=utf-8";
+		case "c", "h":
+			return "text/x-c; charset=utf-8";
+		case "cpp":
+			return "text/x-c++; charset=utf-8";
+		case "py":
+			return "text/x-python; charset=utf-8";
+		case "rs":
+			return "text/x-rust; charset=utf-8";
+		case "go":
+			return "text/x-go; charset=utf-8";
+		case "ts":
+			return "text/typescript; charset=utf-8";
+		case "tsx":
+			return "text/tsx; charset=utf-8";
+		case "jsx":
+			return "text/jsx; charset=utf-8";
+		case "sh":
+			return "application/x-sh";
+		case "sql":
+			return "application/sql";
+		case "svg":
+			return "image/svg+xml";
+		case "png":
+			return "image/png";
+		case "jpg", "jpeg":
+			return "image/jpeg";
+		case "gif":
+			return "image/gif";
+		case "webp":
+			return "image/webp";
+		case "avif":
+			return "image/avif";
+		case "ico":
+			return "image/vnd.microsoft.icon";
+		case "bmp":
+			return "image/bmp";
+		case "tif", "tiff":
+			return "image/tiff";
+		case "heic":
+			return "image/heic";
+		case "heif":
+			return "image/heif";
+		case "mp3":
+			return "audio/mpeg";
+		case "wav":
+			return "audio/wav";
+		case "ogg", "oga", "opus":
+			return "audio/ogg";
+		case "flac":
+			return "audio/flac";
+		case "aac":
+			return "audio/aac";
+		case "m4a":
+			return "audio/mp4";
+		case "mid", "midi":
+			return "audio/midi";
+		case "mp4", "m4v":
+			return "video/mp4";
+		case "webm":
+			return "video/webm";
+		case "mov":
+			return "video/quicktime";
+		case "mkv":
+			return "video/matroska";
+		case "avi":
+			return "video/x-msvideo";
+		case "woff":
+			return "font/woff";
+		case "woff2":
+			return "font/woff2";
+		case "ttf":
+			return "font/ttf";
+		case "otf":
+			return "font/otf";
+		case "eot":
+			return "application/vnd.ms-fontobject";
+		case "pdf":
+			return "application/pdf";
+		case "epub":
+			return "application/epub+zip";
+		case "zip":
+			return "application/zip";
+		case "gz":
+			return "application/gzip";
+		case "tar":
+			return "application/x-tar";
+		case "bz2":
+			return "application/x-bzip2";
+		case "xz":
+			return "application/x-xz";
+		case "zst":
+			return "application/zstd";
+		case "7z":
+			return "application/x-7z-compressed";
+		case "wasm":
+			return "application/wasm";
+		case "bin", "so", "dylib":
+			return "application/octet-stream";
+		case "exe", "dll":
+			return "application/vnd.microsoft.portable-executable";
+		case "glb":
+			return "model/gltf-binary";
+		case "gltf":
+			return "model/gltf+json";
+		case "stl":
+			return "model/stl";
+		case "obj":
+			return "model/obj";
+		default:
+			return "";
 	}
-	if (ext == "htm") {
-		return "text/html; charset=utf-8";
-	}
-	if (ext == "xhtml") {
-		return "application/xhtml+xml";
-	}
-	if (ext == "css") {
-		return "text/css; charset=utf-8";
-	}
-	if (ext == "js") {
-		return "text/javascript; charset=utf-8";
-	}
-	if (ext == "mjs") {
-		return "text/javascript; charset=utf-8";
-	}
-	if (ext == "cjs") {
-		return "text/javascript; charset=utf-8";
-	}
-	if (ext == "json") {
-		return "application/json";
-	}
-	if (ext == "ndjson") {
-		return "application/x-ndjson";
-	}
-	if (ext == "map") {
-		return "application/json";
-	}
-	if (ext == "webmanifest") {
-		return "application/manifest+json";
-	}
-	if (ext == "xml") {
-		return "application/xml";
-	}
-	if (ext == "rss") {
-		return "application/rss+xml";
-	}
-	if (ext == "atom") {
-		return "application/atom+xml";
-	}
-	if (ext == "txt") {
-		return "text/plain; charset=utf-8";
-	}
-	if (ext == "text") {
-		return "text/plain; charset=utf-8";
-	}
-	if (ext == "log") {
-		return "text/plain; charset=utf-8";
-	}
-	if (ext == "csv") {
-		return "text/csv; charset=utf-8";
-	}
-	if (ext == "tsv") {
-		return "text/tab-separated-values; charset=utf-8";
-	}
-	if (ext == "md") {
-		return "text/markdown; charset=utf-8";
-	}
-	if (ext == "markdown") {
-		return "text/markdown; charset=utf-8";
-	}
-	if (ext == "yaml") {
-		return "application/yaml";
-	}
-	if (ext == "yml") {
-		return "application/yaml";
-	}
-	if (ext == "toml") {
-		return "application/toml";
-	}
-	if (ext == "ini") {
-		return "text/plain; charset=utf-8";
-	}
-	if (ext == "ics") {
-		return "text/calendar; charset=utf-8";
-	}
-	if (ext == "vcf") {
-		return "text/vcard; charset=utf-8";
-	}
-	if (ext == "rtf") {
-		return "application/rtf";
-	}
-	if (ext == "btrc") {
-		return "text/x-btrc; charset=utf-8";
-	}
-	if (ext == "btrd") {
-		return "text/x-btrd; charset=utf-8";
-	}
-	if (ext == "c") {
-		return "text/x-c; charset=utf-8";
-	}
-	if (ext == "h") {
-		return "text/x-c; charset=utf-8";
-	}
-	if (ext == "cpp") {
-		return "text/x-c++; charset=utf-8";
-	}
-	if (ext == "py") {
-		return "text/x-python; charset=utf-8";
-	}
-	if (ext == "rs") {
-		return "text/x-rust; charset=utf-8";
-	}
-	if (ext == "go") {
-		return "text/x-go; charset=utf-8";
-	}
-	if (ext == "ts") {
-		return "text/typescript; charset=utf-8";
-	}
-	if (ext == "tsx") {
-		return "text/tsx; charset=utf-8";
-	}
-	if (ext == "jsx") {
-		return "text/jsx; charset=utf-8";
-	}
-	if (ext == "sh") {
-		return "application/x-sh";
-	}
-	if (ext == "sql") {
-		return "application/sql";
-	}
-	if (ext == "svg") {
-		return "image/svg+xml";
-	}
-	if (ext == "png") {
-		return "image/png";
-	}
-	if (ext == "jpg") {
-		return "image/jpeg";
-	}
-	if (ext == "jpeg") {
-		return "image/jpeg";
-	}
-	if (ext == "gif") {
-		return "image/gif";
-	}
-	if (ext == "webp") {
-		return "image/webp";
-	}
-	if (ext == "avif") {
-		return "image/avif";
-	}
-	if (ext == "ico") {
-		return "image/vnd.microsoft.icon";
-	}
-	if (ext == "bmp") {
-		return "image/bmp";
-	}
-	if (ext == "tif") {
-		return "image/tiff";
-	}
-	if (ext == "tiff") {
-		return "image/tiff";
-	}
-	if (ext == "heic") {
-		return "image/heic";
-	}
-	if (ext == "heif") {
-		return "image/heif";
-	}
-	if (ext == "mp3") {
-		return "audio/mpeg";
-	}
-	if (ext == "wav") {
-		return "audio/wav";
-	}
-	if (ext == "ogg") {
-		return "audio/ogg";
-	}
-	if (ext == "oga") {
-		return "audio/ogg";
-	}
-	if (ext == "flac") {
-		return "audio/flac";
-	}
-	if (ext == "aac") {
-		return "audio/aac";
-	}
-	if (ext == "m4a") {
-		return "audio/mp4";
-	}
-	if (ext == "opus") {
-		return "audio/ogg";
-	}
-	if (ext == "mid") {
-		return "audio/midi";
-	}
-	if (ext == "midi") {
-		return "audio/midi";
-	}
-	if (ext == "mp4") {
-		return "video/mp4";
-	}
-	if (ext == "m4v") {
-		return "video/mp4";
-	}
-	if (ext == "webm") {
-		return "video/webm";
-	}
-	if (ext == "mov") {
-		return "video/quicktime";
-	}
-	if (ext == "mkv") {
-		return "video/matroska";
-	}
-	if (ext == "avi") {
-		return "video/x-msvideo";
-	}
-	if (ext == "woff") {
-		return "font/woff";
-	}
-	if (ext == "woff2") {
-		return "font/woff2";
-	}
-	if (ext == "ttf") {
-		return "font/ttf";
-	}
-	if (ext == "otf") {
-		return "font/otf";
-	}
-	if (ext == "eot") {
-		return "application/vnd.ms-fontobject";
-	}
-	if (ext == "pdf") {
-		return "application/pdf";
-	}
-	if (ext == "epub") {
-		return "application/epub+zip";
-	}
-	if (ext == "zip") {
-		return "application/zip";
-	}
-	if (ext == "gz") {
-		return "application/gzip";
-	}
-	if (ext == "tar") {
-		return "application/x-tar";
-	}
-	if (ext == "bz2") {
-		return "application/x-bzip2";
-	}
-	if (ext == "xz") {
-		return "application/x-xz";
-	}
-	if (ext == "zst") {
-		return "application/zstd";
-	}
-	if (ext == "7z") {
-		return "application/x-7z-compressed";
-	}
-	if (ext == "wasm") {
-		return "application/wasm";
-	}
-	if (ext == "bin") {
-		return "application/octet-stream";
-	}
-	if (ext == "exe") {
-		return "application/vnd.microsoft.portable-executable";
-	}
-	if (ext == "dll") {
-		return "application/vnd.microsoft.portable-executable";
-	}
-	if (ext == "so") {
-		return "application/octet-stream";
-	}
-	if (ext == "dylib") {
-		return "application/octet-stream";
-	}
-	if (ext == "glb") {
-		return "model/gltf-binary";
-	}
-	if (ext == "gltf") {
-		return "model/gltf+json";
-	}
-	if (ext == "stl") {
-		return "model/stl";
-	}
-	if (ext == "obj") {
-		return "model/obj";
-	}
-	return "";
 }
 
 /// Whether `base`, a type without parameters, is text: by its name, or as one of those whose names don't show it.

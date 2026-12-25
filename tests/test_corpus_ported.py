@@ -84,9 +84,9 @@ void main() {
 	Map<string, i64> freqs = Map<string, i64>();
 	Vector<string> words = ["a", "b", "a", "c", "a", "b"];
 	for w in words {
-		freqs[w] = freqs.getOr(w, 0) + 1;
+		freqs[w] = (freqs[w] || 0) + 1;
 	}
-	Console.print(f"{freqs.getOr("a", 0)}:{freqs.getOr("b", 0)}:{freqs.getOr("c", 0)}");
+	Console.print(f"{freqs["a"] || 0}:{freqs["b"] || 0}:{freqs["c"] || 0}");
 }
 """)
         self.assertEqual(lines, ["1,5,9", "24", "3:2:1"])
@@ -565,11 +565,11 @@ void main() {
 	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
 	Map<string, TOMLValue> root = TOML.parse(tomlSrc);
 	TOMLValue none = TOMLValue.Bool(false);
-	Map<string, TOMLValue> size = TOML.asTable(root.getOr("size", none)) || root;
-	Vector<TOMLValue> items = TOML.asArray(root.getOr("items", none)) || [];
+	Map<string, TOMLValue> size = TOML.asTable(root["size"] || none) || root;
+	Vector<TOMLValue> items = TOML.asArray(root["items"] || none) || [];
 	Map<string, TOMLValue> second = items.length == 2 ? TOML.asTable(items[1]) || root : root;
-	Console.print(TOML.asInt(size.getOr("lines", none)) == 18600 && TOML.asFloat(size.getOr("ratio", none)) == 9.5
-		&& TOML.asBool(size.getOr("active", none)) == true && !size.has("nope") && TOML.asString(second.getOr("name", none)) == "beta");
+	Console.print(TOML.asInt(size["lines"] || none) == 18600 && TOML.asFloat(size["ratio"] || none) == 9.5
+		&& TOML.asBool(size["active"] || none) == true && !size.has("nope") && TOML.asString(second["name"] || none) == "beta");
 }
 """, deps=("Library.Core",))
         self.assertEqual(lines, ["true", "true"])

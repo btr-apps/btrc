@@ -19,7 +19,8 @@ What runs no other code, so that everything stays as it is:
 - A getter that forbids allocation and gives a fixed field, or a number of a @native type: it reads fields. That
   the number is the same at the next read is known only of a length: `getter_key` in intervals.py.
 - An index of a @native type that is read, or written with a value that has no object: what it overwrites
-  ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
+  ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught. A division and
+  a remainder are the same: all that has a form without its check, which @proven names.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
   type, such as Math.min, since such a package calls no library of the program's.
 - A function that calls nothing but such functions of a @native type, has no effect and is given only numbers, if it
@@ -88,11 +89,11 @@ def runs_other_code(types: Types, node: Core) -> bool:
     kind, name, forbids = owner(types, fn), fn["name"].rpartition(".")[2], {*fn.get("forbids", ())}
     native = kind is not None and kind.shape and kind.shape.get("native")
     given = [each.type for each in args if isinstance(each, (Core, Local))]
-    if fn.get("object") and not fn.get("virtual") and (
-            fn.get("accessor") == "get" and not args and makes and makes <= forbids and (
+    if not fn.get("virtual") and (
+            fn.get("object") and fn.get("accessor") == "get" and not args and makes and makes <= forbids and (
                 fn.get("gives") or native and fn.get("result_range"))
             or native and not any(types[each].reference_counted for each in given) and any(
-                proof[0] == "index" and name in (proof[2], each["name"].rpartition(".")[2])
+                name in (proof[2], each["name"].rpartition(".")[2])
                 for functions in kind.functions.values() for each in functions for proof in each.get("proven", ()))):
         return False
     if "tag" in fn or fn.get("memberwise"):

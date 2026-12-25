@@ -2,14 +2,14 @@
 //! `btrc-editor extension <folder>` writes the language's words into the VS Code extension there and packs it.
 
 import BtrcEditor.{EditorServer, Engine, Extension};
-import Library.Core.Concurrency.Task;
-import Library.System.{StdioStream, Sync, Terminal};
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.System.{StdioStream, Terminal};
 
 /// Serves the editor at the other end of `stream`, and returns the program's exit code.
 i32 serve(StdioStream stream) {
 	BlockingQueue<Arrival> arrivals = BlockingQueue<Arrival>();
 	spawn(() => {
-		Arrival.follow(stream, FROM_EDITOR, arrivals);
+		Arrival.follow((room) => stream.read(room), FROM_EDITOR, arrivals);
 	}).detach();
 	return EditorServer(stream, arrivals).run();
 }

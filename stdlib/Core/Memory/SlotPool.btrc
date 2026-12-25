@@ -1,4 +1,5 @@
-//! SlotPool: virtualized recycled slot pool with residency headers, generation tokens, and visibility eviction.
+//! SlotPool: a fixed number of places for things that come and go while the user scrolls, such as thumbnails: who has a place,
+//! what stage it is at, and whose turn it is to leave.
 
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Error;
@@ -57,7 +58,7 @@ public class SlotPool<T> {
 
 	/// Looks up the slot currently assigned to `key`, or `-1` if not resident (`@realtime`, zero allocation).
 	@realtime public i64 findSlot(i64 key) {
-		i64? found = self.keyToSlot.get(key);
+		i64? found = self.keyToSlot[key];
 		if (found == null) {
 			return -1;
 		}
@@ -100,7 +101,7 @@ public class SlotPool<T> {
 	/// Acquires an existing or recycled slot for `key`, evicting an unpinned slot if full.
 	/// Returns `(slot, generation)` or `(-1, 0)` if every slot is currently pinned inside the visible window.
 	public (i64, u32) acquireSlot(i64 key) {
-		i64? existing = self.keyToSlot.get(key);
+		i64? existing = self.keyToSlot[key];
 		if (existing != null) {
 			i64 slot = existing;
 			Memory.write(self.touched.start, slot, true);
@@ -118,7 +119,7 @@ public class SlotPool<T> {
 		Memory.write(self.keys.start, victim, key);
 		Memory.write(self.states.start, victim, SlotResidency.Loading);
 		Memory.write(self.touched.start, victim, true);
-		self.keyToSlot.put(key, victim);
+		self.keyToSlot[key] = victim;
 		self.length += 1;
 		Memory.replace(self.payloads, self.payloads.start, victim, null);
 		return (victim, gen);

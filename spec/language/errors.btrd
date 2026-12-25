@@ -28,19 +28,19 @@ T divideSigned<T : signed>(T a, T b) {
 }
 
 /// Checked unsigned integer division: throws `ArithmeticError` on zero.
-@reducible("a / b", precedence = 13)
+@reducible("a / b", precedence = 13) @bounds(dividedBy)
 T divideUnsigned<T : unsigned>(T a, T b) {
 	ArithmeticError.divideUnsigned(a, b)
 }
 
 /// Checked signed integer remainder: throws `ArithmeticError` on zero; `MIN % -1` is `0`.
-@reducible("a % b", precedence = 13)
+@reducible("a % b", precedence = 13) @bounds(remainder)
 T remainderSigned<T : signed>(T a, T b) {
 	ArithmeticError.remainderSigned(a, b)
 }
 
 /// Checked unsigned integer remainder: throws `ArithmeticError` on zero.
-@reducible("a % b", precedence = 13)
+@reducible("a % b", precedence = 13) @bounds(remainder)
 T remainderUnsigned<T : unsigned>(T a, T b) {
 	ArithmeticError.remainderUnsigned(a, b)
 }
