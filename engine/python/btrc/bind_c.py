@@ -38,7 +38,7 @@ class CReader(Grammar):
         super().__init__(conv)
         self.bool_type, self.enum_vals, self.consts, self.real, self.stated = bool_type, {}, {}, None, []
         words, self.cast_ranges, drop = bind_eval.cast_spec(conv, type_ranges)
-        self.cast_words = set(words)
+        self.cast_words, self.local = set(words), set()
         self._casts = self.cast_words, self.cast_ranges, drop, conv.syntax_set("size_op"), conv.char_unsigned
         self._const_macros = {rule["macro"]: rule["type"] for rule in conv.rules_of("const_macro")}
 
@@ -112,6 +112,8 @@ class CReader(Grammar):
             return
         base, each = self.base(said), None
         for each in self.names(base, said):
+            if "local" in each.said:
+                self.local.add(each.name)
             if "named" in each.said:
                 self._name_type(base, each)
             elif each.shape and each.shape[0][0] == "(":
@@ -222,6 +224,8 @@ class CReader(Grammar):
             _, body, header, real = self.source.macros[name]
             const = partial(RawConst, name, header=header, nullable=False, is_macro=True, header_path=real)
             unit.consts.pop(name, None)
+            if len(toks) == 1 and toks[0] in self.local:
+                self.local.add(name)
             found = bind_eval.eval_int_typed(toks, self.enum_vals, *self._casts)
             if len(toks) > bind_eval.MAX_TOKENS:
                 unit.consts[name] = const("", f"a macro has more than {bind_eval.MAX_TOKENS} tokens")
@@ -265,10 +269,16 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         unit.c_included_paths = {*unit.c_included_paths, None}
     has = unit.functions.keys() | unit.consts.keys() | unit.sized.keys() | unit.types.keys() | unit.tags.keys()
     if others or words and not has.issuperset(wanted):
-        full = reader()
-        full.unit.statements = None if statements is None else {}
-        unit.classes = full.objc_types
-        full = full.read(source(files, "objective-c")).unit
+        objc = reader()
+        objc.unit.statements = None if statements is None else {}
+        unit.classes = objc.objc_types
+        full = objc.read(source(files, "objective-c")).unit
+        # A declaration in the C file can't make a file-local definition visible. A known number can still be inlined.
+        for name in sorted(objc.local - unit.functions.keys()):
+            if full.functions.pop(name, None) and name in wanted:
+                raise BindingError("E0144", f"'{name}' is local to an Objective-C header")
+            if (value := full.consts.get(name)) and value.is_variable:
+                full.consts[name] = replace(value, is_variable=False)
         for name, tokens in (full.statements or {}).items():
             statements.setdefault(name, tokens)
         for here, there in ((unit.functions, full.functions), (unit.consts, full.consts), (unit.sized, full.sized)):
