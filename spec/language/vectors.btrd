@@ -406,6 +406,25 @@ Member positionField(GpuExport exported, Type<Vec4<f32>> type, @declares Field<V
 @irreducible("@flat [[exported]] type name;")
 Member flatField<T : gpuVarying>(GpuExport exported, Type<T> type, @declares Field<T> name);
 
+/// A number of 32 bits, or a bool, that a pipeline can give another value. `id` names it there, from 0 to 255:
+///
+///     @specialize(0) const u32 TAPS = 9;
+///     @specialize(1) const bool SHADOWS = true;
+///
+/// The GPU's compiler knows the value, so a loop of that length is unrolled, and a branch that isn't taken is gone.
+/// Nothing in the program relies on it: no length of an array is one, and no proof uses it. Host code reads what is
+/// written here, and so does a pipeline that gives no value.
+@irreducible("@specialize(id) [[exported]] const type name = value;")
+Declaration specializedNumber<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+	Number<T> value);
+@irreducible("@specialize(id) [[exported]] const type name = -value;")
+Declaration specializedNegative<T : gpuConstant>(Number<u8> id, GpuExport exported, Type<T> type, @declares @immutable Variable<T> name,
+	@negative Number<T> value);
+@irreducible("@specialize(id) [[exported]] const type name = true;")
+Declaration specializedTrue(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+@irreducible("@specialize(id) [[exported]] const type name = false;")
+Declaration specializedFalse(Number<u8> id, GpuExport exported, Type<bool> type, @declares @immutable Variable<bool> name);
+
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
 ///
 /// A GPU runs it in groups, whose size is `workgroup`, in columns, rows and layers: `@gpu(compute, workgroup = [8, 8, 1])`.
