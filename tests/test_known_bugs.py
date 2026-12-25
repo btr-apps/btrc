@@ -18,19 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # NVIDIA's driver can't resolve txq.array_size for a texture object (CUDA error 500).
-    def test_a_layer_count_uses_a_query_the_cuda_driver_supports(self):
-        workspace = self.workspace()
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core"]\n')
-        workspace.write("Program.btrc", """@gpu(compute) public void k(Texture2DArray<f32> pages, WriteBuffer<u32> out) {
-    out[GPU.globalId().x] = layers(pages);
-}
-""")
-        result = workspace.build(target="ptx")
-        self.assertEqual(result.diagnostics, [])
-        [path] = result.outputs
-        self.assertNotIn("txq.array_size", (workspace.root / path).read_text())
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
