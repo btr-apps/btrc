@@ -879,12 +879,13 @@ irreducible addressInt;
 
 @when(T, object) @emit("({To}){helper.cast}({value}, {To.id})")
 irreducible tryAs;
-@when(T, struct) @when(T, referenceCounted)
+// Structs implement interfaces, but no box can be an instance of a class.
+@when(T, struct) @when(To, interface) @when(T, referenceCounted)
 @emit("btrc__try_as__{T}__{To.symbol}__({value})",
 	helpers = "static inline {To} btrc__try_as__{T}__{To.symbol}__({T} v__) {{\n\treturn {helper.isClass}({T.id}, {To.id}) ? ({To}){T.box}({T.keep}(v__)) : NULL;\n}}")
 @include("stddef.h")
 irreducible tryAs;
-@when(T, struct)
+@when(T, struct) @when(To, interface)
 @emit("btrc__try_as__{T}__{To.symbol}__({value})",
 	helpers = "static inline {To} btrc__try_as__{T}__{To.symbol}__({T} v__) {{\n\treturn {helper.isClass}({T.id}, {To.id}) ? ({To}){T.box}(v__) : NULL;\n}}")
 @include("stddef.h")

@@ -18,13 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # looking for a string key emits a boxing call for a struct
-    def test_a_struct_cannot_box_as_a_class(self):
-        w = self.prints(["9"], "Map<Point, i64> m = {Point(1): 9};", "Console.print(m[Point(1)] || -1);",
-                        before="struct Point { public i64 x; }\n", corpus="Gallery")
-        for file in (w.package / "build").rglob("*KeyTable*.c"):
-            self.assertNotIn("Point__box__new__(v__)", file.read_text())
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

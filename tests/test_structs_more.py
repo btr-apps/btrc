@@ -232,8 +232,9 @@ void main() {
             })
             self.assertEqual(res_eq.diagnostics, [], res_eq.diagnostics)
             self.assertEqual(out_eq, "true,true,true,true,true,true|hit|77,88|fast|0|9,true,true,hi")
-            # Zero heap boxing for FastKey in Map<FastKey, string>!
-            map_c = next(p for p in (tmp / "HashEqUnbox" / "build").rglob("*Map*.c")).read_text()
+            # Neither the string check nor the hash lookup should box a struct key.
+            files = (tmp / "HashEqUnbox" / "build").rglob("*.c")
+            map_c = "\n".join(p.read_text() for p in files if p.stem.endswith((".Map", ".KeyTable")))
             box_lines = [ln.strip() for ln in map_c.splitlines() if "FastKey__box__new__" in ln]
             self.assertTrue(all(ln.startswith("HashEqUnbox__Main__FastKey__box__ *") and ln.endswith(";")
                                 for ln in box_lines), box_lines)
@@ -420,7 +421,7 @@ void main() {
                 "\tpublic Tag? tag = null;\n"
                 "\tpublic (i64, string) pair = (0, \"\");\n"
                 "\tpublic Edit edit = Edit.Clear;\n"
-                "\tpublic u64 hashCode() { return @hashBits(self); }\n"
+                "\tpublic u64 hashCode() { return @hashWith<IHashable>((self.title, self.opt, self.tag, self.pair, self.edit)); }\n"
                 "\tpublic bool operator ==(RichKey o) {\n"
                 "\t\tstring? t1 = self.title;\n\t\tstring? t2 = o.title;\n"
                 "\t\tif ((t1 == null) != (t2 == null)) { return false; }\n"
