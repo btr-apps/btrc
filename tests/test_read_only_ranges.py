@@ -25,6 +25,7 @@ struct Picture {
 struct Named { public const MemoryRange<f32> data; public const i64 at; }
 interface IShape { i64 sides(); }
 class Square implements IShape { public i64 sides() { return 4; } }
+class Triangle implements IShape { public i64 sides() { return 3; } }
 @realtime f32 peak(const MemoryRange<f32> block) {
     f32 most = 0.0;
     for (i64 i = 0; i < block.length; i += 1) { most = Math.max(most, block[i]); }
@@ -63,8 +64,9 @@ class ReadOnlyRanges(Case):
                     "Console.print(Named(a, 1).data.length);", before=BEFORE, corpus="Gallery")
 
     def test_a_list_literal_has_the_element_type_that_is_expected(self):
-        self.prints(["8", "4", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
-                    "Vector<IShape> some = [Square()];", "Console.print(count(some));",
+        self.prints(["8", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
+                    "IShape triangle = Triangle();", "Vector<IShape> some = [triangle, Square()];",
+                    "Console.print(count(some));",
                     "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
 
     def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
