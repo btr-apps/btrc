@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from functools import partial, reduce
-from math import prod
 
 from .bind_checks import in_c
 from .bind_com import find_method
@@ -23,6 +22,11 @@ from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 # What a manifest may say of a parameter whose struct comes from the header.
 LEFT_TO_C = re.compile(r"(nullable_)?(raw_buffer|buffer:\w+)|nullable|out|")
 STRUCTS = ("aggregate", "union_agg")
+
+
+def elements(dims: tuple[int, ...]) -> int:
+    """How many elements an array with these dimensions has, and 1 for what is no array."""
+    return reduce(lambda a, b: a * b, dims, 1)
 
 
 class Facts:
@@ -153,7 +157,7 @@ class Structs:
             start = -(-end // align) * align
             if start != -(-end // c_align) * c_align:
                 return False
-            end, most, c_most = start + size * prod(each["dims"]), max(most, align), max(c_most, c_align)
+            end, most, c_most = start + size * elements(each["dims"]), max(most, align), max(c_most, c_align)
         size = -(-end // most) * most
         self.layouts[name] = size, most, c_most
         return size == -(-end // c_most) * c_most
@@ -370,7 +374,7 @@ class ClassWriter:
             self.counts[count].append(write("least", type=kept))
         elif inner:
             self.kept.append(write("inner", type=inner))
-            self.made.append(write("make", type=inner, count=reduce(lambda a, b: a * b, ref.dims, 1)))
+            self.made.append(write("make", type=inner, count=elements(ref.dims)))
         elif goes := self.pointer(ref, kind, count):
             self.kept.append(write("kept", type=goes["type"]))
             if goes["given"]:

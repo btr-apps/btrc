@@ -4,7 +4,6 @@ A declaration has a base type and then names, and each name's type is what C wri
 `*`, `[` or `(`. The words of the language come from the `syntax` tables in spec/conventions.
 """
 
-from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
@@ -257,7 +256,7 @@ class Grammar:
 
     def _struct(self, name: str, is_union: bool, before: dict, said: dict) -> RawType:
         """The body of a struct or union. What the words after it say of the declaration goes into `said`."""
-        limit, after = self.packs[bisect_right(self.packs, self.pos, key=lambda each: each[0]) - 1][1], {}
+        limit, after = next(limit for at, limit in reversed(self.packs) if at <= self.pos), {}
         fields = self._fields()
         while self.says(after):
             pass
