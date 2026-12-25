@@ -206,7 +206,7 @@ class Name implements IHashable {
             "    Console.print(numbers.map((each) => each * 2).length);",
             "    numbers.sortBy((a, b) => a - b);",
             '    Console.print(f"{numbers[0]}{numbers[1]}{numbers[2]}");',
-            '    names["a"] = 5; others[Name("b")] = names["a"]; Console.print(others[Name("b")]);',
+            '    names["a"] = 5; others[Name("b")] = names["a"] || 0; Console.print(others[Name("b")] || 0);',
             "    i64 sum = 0; twice((n) => { sum += n; }); Console.print(sum);",
             "    later.add(() => slowly()); through(later, () => slowly());",  # only kept
             "});",
