@@ -175,7 +175,7 @@ public class AutoQaHarness {
 
 		GoalReport? goalRep = null;
 		if (goals != null) {
-			Map<string, f64> meas = DriverTools.measurements(target, stats, watchdog);
+			Map<string, f64> meas = DriverTools.measurements(target, stats, watchdog, Measure.residentBytes());
 			meas["layout_violations"] = f64(layoutRep.violations.length);
 			meas["chrome_ratio"] = layoutRep.chromeRatio;
 			meas["content_ratio"] = layoutRep.contentRatio;
@@ -219,14 +219,14 @@ public class AutoQaHarness {
 	}
 
 	/// Serves `UiDriver` over `BTRC_DRIVER_SOCK` if set in the environment, returning handled request count or `null` if unset.
-	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = DRIVER_DEFAULT_POLL_TIMEOUT_MS) {
+	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null) {
 		string? sockPath = UiDriver.envSocketPath();
 		if (sockPath == null) {
 			return null;
 		}
 		UiDriver driver = UiDriver.bind(sockPath, target, telemetry, watchdog, goals);
 		try {
-			return driver.serveLoop(pollTimeoutMs);
+			return driver.serveLoop();
 		} finally {
 			driver.close();
 		}
