@@ -31,7 +31,7 @@ class QuietPipeWriter {
 
 /// Waits for several pipes and for the end of one child at once.
 class ProcessMux {
-	private FileDescriptor queue;
+	@closes private FileDescriptor queue;
 	private const kevent change = kevent();
 	private const kevent event = kevent();
 	private const KqueueTimespec time = KqueueTimespec();
