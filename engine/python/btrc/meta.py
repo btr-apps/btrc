@@ -101,31 +101,10 @@ def validate_aliases(language, split) -> None:
 
 
 def resolve_targets(language) -> None:
-    """Resolves `@extends(parent)` inheritance across `language.targets`, merging annotations and templates."""
-    parents: dict[str, tuple[str, str]] = {}
-    for name, tfile in language.targets.items():
-        if tfile.target is None:
-            continue
-        if (extends := optional_only(tfile.target, "extends")) is not None:
-            if len(extends.values) != 1 or not isinstance(extends.values[0], Bare):
-                raise LanguageError(f"{extends.where}: @extends on target '{name}' names one parent target")
-            pname = str(extends.values[0])
-            if pname not in language.targets or language.targets[pname].target is None:
-                raise LanguageError(f"{extends.where}: target '{name}' extends unknown target '{pname}'")
-            parents[name] = (pname, extends.where)
-    done, visiting = set(), set()
-
-    def resolve_one(name: str) -> None:
-        if name in done or name not in parents:
-            done.add(name)
-            return
-        pname, where = parents[name]
-        if name in visiting:
-            raise LanguageError(f"{where}: target '{name}' has a cyclic @extends chain")
-        visiting.add(name)
-        resolve_one(pname)
-        visiting.remove(name)
-        pfile, cfile = language.targets[pname], language.targets[name]
+    """Gives each target what the one that it extends has: annotations and templates."""
+    files = {name: each for name, each in language.targets.items() if each.target is not None}
+    for name, parent in extended("target", {name: each.target for name, each in files.items()}):
+        pfile, cfile = files[parent], files[name]
         pdecl, cdecl = pfile.target, cfile.target
         c_single = {a.name for a in cdecl.annotations if a.name in SINGLE_TARGET_ANN}
         inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends", "partial")
@@ -138,10 +117,30 @@ def resolve_targets(language) -> None:
                 merged.update({key: own[key] for key in before if key not in theirs})
                 merged[each] = own.get(each, theirs[each])
             cfile.templates[group] = {**merged, **own}
-        done.add(name)
 
-    for name in list(language.targets):
-        resolve_one(name)
+
+def extended(kind: str, declared: dict[str, Declaration]) -> list[tuple[str, str]]:
+    """Each declaration that extends another one, with that one's name. What it extends comes before it."""
+    found, trail = {}, []
+
+    def add(name: str) -> None:
+        if name in trail:
+            cycle = " => ".join([*trail[trail.index(name):], name])
+            raise LanguageError(f"{declared[name].where}: {kind} '{name}' has a cyclic @extends chain. The cycle is "
+                                f"{cycle}")
+        if name in found or (said := optional_only(declared[name], "extends")) is None:
+            return
+        if len(said.values) != 1 or not said.words():
+            raise LanguageError(f"{said.where}: @extends on {kind} '{name}' names one parent {kind}")
+        if (parent := str(said.values[0])) not in declared:
+            raise LanguageError(f"{said.where}: {kind} '{name}' extends unknown {kind} '{parent}'")
+        trail.append(name)
+        add(parent)
+        found[trail.pop()] = parent
+
+    for name in declared:
+        add(name)
+    return [*found.items()]
 
 
 def type_components(declaration: Declaration) -> int:

@@ -192,9 +192,7 @@ public class TestRunner {
 	public TestSummary runAll(string filter = "") {
 		Vector<TestResult> all = Vector<TestResult>();
 		for suite in self.suites {
-			for result in suite.run(filter).results {
-				all.push(result);
-			}
+			all.extend(suite.run(filter).results);
 		}
 		return TestSummary(all);
 	}
@@ -277,7 +275,7 @@ public class TestDir {
 	}
 
 	/// Writes raw bytes `data` to relative path `rel`, creating parent directories automatically.
-	public string writeBytes(string rel, MemoryRange<u8> data) {
+	public string writeBytes(string rel, const MemoryRange<u8> data) {
 		string full = self.pathToWrite(rel);
 		File.writeBytes(full, data);
 		return full;

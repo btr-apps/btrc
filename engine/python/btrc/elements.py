@@ -33,6 +33,8 @@ def place(checker, core: Core, element: Core, setter) -> None:
     it while it runs. A structure such as a MemoryRange needs no count: the variable that has it keeps the elements. The
     value of a property takes and gives no object, which a mutex's guard lends for as long as it lives only."""
     language, kept = checker.language, []
+    checker.narrowed = frozenset(  # what a test has narrowed where the program has the node is so in what replaces it
+        checker.tested(each.values[0]) for each in every(core) if each.feature in language.narrowed) - {None}
     operands = [value for index in element.feature.order if not isinstance(value := element.values[index], dict)]
 
     def copy(node: Core) -> Core:

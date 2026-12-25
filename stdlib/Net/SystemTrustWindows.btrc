@@ -45,19 +45,23 @@ class WinCertStoreGuard {
 }
 
 /// The certificates of Windows' store `storeName` as DER. It's an error if the store can't be read to its end.
-Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
-	Vector<MemoryRange<u8>> out = [];
+Vector<const MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
+	Vector<const MemoryRange<u8>> out = [];
 	WinCertStoreGuard guard = WinCertStoreGuard(openSystemStore(storeName));
 	try {
 		CertStore h = guard.handle();
-		WinCertContext? cur = null;
+		CERT_CONTEXTView? held = null;
 		try {
 			while (true) {
-				WinCertContext? prev = cur;
-				cur = null;
-				cur = CertEnumCertificatesInStore(h, prev);
-				MemoryRange<u8>? der = cur.certEncoded();
-				if (der != null && der.length > 0) {
+				// The call frees the certificate before, also if it fails.
+				CERT_CONTEXTView? before = held;
+				held = null;
+				CERT_CONTEXTView each = CertEnumCertificatesInStore(h, before);
+				held = each;
+				ForeignWriteView encoded = each.pbCertEncoded;
+				if (encoded.length() > 0) {
+					MemoryRange<u8> der = MemoryRange.allocate<u8>(encoded.length());
+					encoded.copyBytesAt(0, der);
 					out.push(der);
 				}
 			}
@@ -67,7 +71,9 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 				throw e.at(storeName);
 			}
 		} finally {
-			cur?.close();
+			if (held != null) {
+				CertFreeCertificateContext(held);
+			}
 		}
 	} finally {
 		guard.close();
@@ -84,12 +90,12 @@ CertStore openSystemStore(string storeName) {
 }
 
 /// DER-encoded trusted root CA certificates of the Windows `ROOT` system store.
-Vector<MemoryRange<u8>> osSystemAnchorDERs() {
+Vector<const MemoryRange<u8>> osSystemAnchorDERs() {
 	return winEnumSystemStoreDERs("ROOT");
 }
 
 /// DER-encoded certificates of the Windows `DISALLOWED` system store, which no chain may use.
-Vector<MemoryRange<u8>> osDistrustedDERs() {
+Vector<const MemoryRange<u8>> osDistrustedDERs() {
 	return winEnumSystemStoreDERs("DISALLOWED");
 }
 

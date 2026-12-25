@@ -79,7 +79,7 @@ class WasapiLink {
 	private const BlockingQueue<WasapiOrder> orders = BlockingQueue<WasapiOrder>();
 	private const BlockingQueue<WasapiAnswer> answers = BlockingQueue<WasapiAnswer>();
 	/// Ends the other thread's sleep: the app signals it with an order, and Windows when a block is due.
-	private const WinHandle signal = CreateEventW(null, 0, 0, null);
+	private const WinHandle signal = CreateEventW(0, 0, null);
 	private const AtomicSlot<WasapiRequest> request = AtomicSlot<WasapiRequest>();
 	/// The callback, while the thread doesn't run it.
 	private const AtomicSlot<DeviceCallback> callback = AtomicSlot<DeviceCallback>();
@@ -152,18 +152,18 @@ class WasapiLink {
 }
 
 /// What Windows calls each purpose. It decides by it which sound gets quieter for which, and how it processes a recording.
-u32 wasapiCategory(AudioPurpose purpose) {
+i32 wasapiCategory(AudioPurpose purpose) {
 	switch (purpose) {
 		case AudioPurpose.Movie:
-			return u32(AudioCategory_Movie());
+			return i32(AudioCategory_Movie());
 		case AudioPurpose.Game:
-			return u32(AudioCategory_GameEffects());
+			return i32(AudioCategory_GameEffects());
 		case AudioPurpose.Voice:
-			return u32(AudioCategory_Communications());
+			return i32(AudioCategory_Communications());
 		case AudioPurpose.Alert:
-			return u32(AudioCategory_Alerts());
+			return i32(AudioCategory_Alerts());
 		default:
-			return u32(AudioCategory_Media());
+			return i32(AudioCategory_Media());
 	}
 }
 
@@ -198,13 +198,13 @@ struct WasapiWish {
 class WasapiRequest {
 	WasapiFactory factory = WasapiFactory();
 	MemoryRange<u16> deviceId;
-	WinGUID renderId = comGUID(0xF294ACFC, 0x3146, 0x4483, 0xA7BFADDCA7C260E2);
-	WinGUID captureId = comGUID(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4DE185C395CD317);
-	WinGUID clockId = comGUID(0xCD63314F, 0x3FBA, 0x4A1B, 0x812CEF96358728E7);
-	WinGUID sessionId = comGUID(0xF4B1A599, 0x7266, 0x4319, 0xA8CAE70ACB11E8CD);
+	GUID renderId = comGUID(0xF294ACFC, 0x3146, 0x4483, 0xA7BFADDCA7C260E2);
+	GUID captureId = comGUID(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4DE185C395CD317);
+	GUID clockId = comGUID(0xCD63314F, 0x3FBA, 0x4A1B, 0x812CEF96358728E7);
+	GUID sessionId = comGUID(0xF4B1A599, 0x7266, 0x4319, 0xA8CAE70ACB11E8CD);
 	/// What the stream is for, first with the input as the microphone gives it and then as Windows processes it.
-	AudioClientProperties raw = AudioClientProperties();
-	AudioClientProperties usual = AudioClientProperties();
+	AudioClientProperties raw;
+	AudioClientProperties usual;
 	/// What the volume mixer calls the program's sound, in null-terminated UTF-16, or `null` for the program's own name.
 	MemoryRange<u16>? name = null;
 	bool wantsRaw;
@@ -262,12 +262,14 @@ class WasapiRequest {
 		self.name = request.name == "" ? null : UTF8.encodeUTF16UnitsNullTerminated(request.name);
 		// A recording of music is better without the echo cancellation and the volume control that are made for speech.
 		self.wantsRaw = request.isInput && !request.exclusive && request.purpose == AudioPurpose.Music;
-		for properties in [self.raw, self.usual] {
-			properties.setSize(u32(AudioClientProperties.byteSize()));
-			properties.setCategory(wasapiCategory(request.purpose));
-			properties.setOptions(u32(AUDCLNT_STREAMOPTIONS_NONE()));
-		}
-		self.raw.setOptions(u32(AUDCLNT_STREAMOPTIONS_RAW()));
+		AudioClientProperties usual = AudioClientProperties();
+		usual.cbSize = u32(AudioClientProperties.byteSize());
+		usual.eCategory = wasapiCategory(request.purpose);
+		usual.Options = i32(AUDCLNT_STREAMOPTIONS_NONE());
+		AudioClientProperties raw = usual;
+		raw.Options = i32(AUDCLNT_STREAMOPTIONS_RAW());
+		self.usual = usual;
+		self.raw = raw;
 	}
 
 	/// Tells a client what it is for, before it is initialized.

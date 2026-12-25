@@ -1,4 +1,4 @@
-//! Transfers over usbfs, apart from `UsbfsTransport` because its `ioctl` takes a record where the other requests take bytes.
+//! Transfers over usbfs, apart from `UsbfsTransport` because its `ioctl` takes a struct where the other requests take bytes.
 
 import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.RawUsbfsBulk;
@@ -6,11 +6,10 @@ import Library.Hardware.Backends.RawUsbfsBulk;
 /// Moves up to `data.length` bytes over a bulk or interrupt endpoint of the claimed device `fd`, into `data` when the address
 /// is an IN endpoint and out of it otherwise. Returns how many went. `isUsbfsTimeout` tells whether an error is the time limit.
 i64 transferUsbfs(i32 fd, u8 endpointAddress, MemoryRange<u8> data) {
-	UsbfsBulkTransfer request = UsbfsBulkTransfer();
-	request.setEndpoint(u32(endpointAddress));
-	request.setLength(u32(data.length));
-	request.setTimeoutMillis(USB_TRANSFER_TIMEOUT_MS);
-	request.setData(data);
+	usbdevfs_bulktransfer request = usbdevfs_bulktransfer();
+	request.ep = u32(endpointAddress);
+	request.timeout = USB_TRANSFER_TIMEOUT_MS;
+	request.data = data;
 	return i64(ioctl(fd, u32(USBDEVFS_BULK()), request));
 }
 

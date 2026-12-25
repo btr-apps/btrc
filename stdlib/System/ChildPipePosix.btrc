@@ -66,14 +66,14 @@ class PlatformChildPipe {
 		return 0;
 	}
 
-	@send i64 write(MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		QuietPipeWriter? writer = self.writer;
 		if (writer == null) {
 			throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported);
 		}
 		while (true) {
 			try {
-				return writer.write(oneTransfer(data));
+				return writer.write(data.sliceTo(oneTransfer(data.length)));
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.Interrupted) {
 					throw e;

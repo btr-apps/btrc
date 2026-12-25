@@ -714,8 +714,8 @@ annotation weak;
 @on(Field)
 annotation trace;
 
-/// Marks a method or interface signature as ending its receiver object's resource obligation, or
-/// marks a parameter as taking over the caller's resource obligation.
+/// Marks a method or interface signature as ending its receiver object's resource obligation, a parameter as taking over
+/// the caller's, or a field as one whose object the class closes.
 @on(feature)
 annotation closes;
 

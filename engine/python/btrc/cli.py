@@ -41,9 +41,9 @@ Options:
   --trace           List every job and whether it ran or came from the cache
 """
 
-VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--processor": str,
-            "--profile": str, "--as": str}
-
+# Each option that takes a value, with the one that it has if nobody writes it.
+VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
+          "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
 TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "live": "btrc-dev",
          "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
@@ -86,9 +86,7 @@ def run_tool(words: list[str], options: list[str], own: bool) -> int:
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
-    vals: dict = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"),
-                  "--keep-days": 30.0, "--language": LANGUAGE, "--target": "", "--profile": "", "--processor": "",
-                  "--as": "", "--": []}
+    vals: dict = {**VALUES, "--": []}
     flags: set[str] = set()
     pos: list[str] = []
     it = iter(arguments)
@@ -99,12 +97,12 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
             vals[word] = [*it]
         elif word in ("--trace", "--check"):
             flags.add(word)
-        elif name in VAL_OPTS:
-            raw = val if has_eq else next(it, "")
+        elif name in VALUES:
+            raw, kind = val if has_eq else next(it, ""), type(VALUES[name])
             try:
-                vals[name] = VAL_OPTS[name](raw)
+                vals[name] = kind(raw)
             except ValueError:
-                return vals, pos, f"{name} takes a {VAL_OPTS[name].__name__}, not {raw!r}"
+                return vals, pos, f"{name} takes a {kind.__name__}, not {raw!r}"
         elif word.startswith("-"):
             return vals, pos, f"unknown option {word}"
         else:
@@ -124,13 +122,6 @@ def built(pkg: str, vals: dict, check_only: bool = False):
     for d in res.diagnostics:
         print(d, file=sys.stderr)
     return res
-
-
-def cmd_fmt(paths: list[str], vals: dict) -> int:
-    import subprocess
-    from . import formatter
-    flags = [each for each in vals["_flags"] if each == "--check"]
-    return subprocess.run([*formatter.command(vals["--store"], vals["--language"]), *flags, *paths]).returncode
 
 
 def cmd_bind(pkg: str, vals: dict) -> int:
@@ -221,7 +212,9 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
     if cmd == "check" and len(rest) == 1:
         return int(bool(built(rest[0], vals, check_only=True).diagnostics))
     if cmd == "fmt" and rest:
-        return cmd_fmt(rest, vals)
+        from . import formatter
+        command = formatter.command(vals["--store"], vals["--language"])
+        return start([*command, *vals["_flags"] & {"--check"}, *rest], own)
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
     if cmd == "queries" and len(rest) < 2:

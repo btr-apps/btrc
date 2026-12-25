@@ -29,7 +29,7 @@ class PlatformChildPipe {
 			i64 count = 0;
 			while (count == 0) {
 				// A child can write nothing at all, which isn't the end.
-				count = self.pipe.move(buffer);
+				count = self.pipe.read(buffer);
 			}
 			return count;
 		} catch (PlatformError e) {
@@ -40,8 +40,8 @@ class PlatformChildPipe {
 		}
 	}
 
-	@send i64 write(MemoryRange<u8> data) {
-		return self.pipe.move(data);
+	@send i64 write(const MemoryRange<u8> data) {
+		return self.pipe.write(data);
 	}
 
 	@closes @noThrow @send void close() {

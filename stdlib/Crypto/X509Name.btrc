@@ -23,9 +23,9 @@ public class X509NameConstraints {
 	/// Excluded DNS name subtrees.
 	public Vector<string> excludedDNS;
 	/// Permitted IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIP;
+	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP;
 	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIP;
+	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP;
 	/// Permitted `directoryName` subtrees in canonical DN form (empty means unrestricted).
 	public Vector<string> permittedDirectoryNames;
 	/// Excluded `directoryName` subtrees in canonical DN form.
@@ -33,7 +33,7 @@ public class X509NameConstraints {
 	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (a certificate with a SAN of that type is rejected).
 	public Vector<u8> constrainedUnsupportedTags;
 
-	public X509NameConstraints(Vector<string> permittedDNS, Vector<string> excludedDNS, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIP, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIP, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
+	public X509NameConstraints(Vector<string> permittedDNS, Vector<string> excludedDNS, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
 		self.permittedDNS = permittedDNS;
 		self.excludedDNS = excludedDNS;
 		self.permittedIP = permittedIP;
@@ -55,7 +55,7 @@ public class X509NameConstraints {
 	}
 
 	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
-	public static void validateContiguousCIDRMask(MemoryRange<u8> mask) {
+	public static void validateContiguousCIDRMask(const MemoryRange<u8> mask) {
 		bool sawZero = false;
 		for (i64 i = 0; i < mask.length; i += 1) {
 			u8 b = mask[i];
@@ -115,7 +115,7 @@ public class X509NameConstraints {
 	}
 
 	/// RFC 5280 §4.2.1.10 IP CIDR subtree match (`(ip & mask) == (net & mask)` for matching address family).
-	public static bool ipMatchesSubtree(MemoryRange<u8> ipBytes, MemoryRange<u8> netBytes, MemoryRange<u8> maskBytes) {
+	public static bool ipMatchesSubtree(const MemoryRange<u8> ipBytes, const MemoryRange<u8> netBytes, const MemoryRange<u8> maskBytes) {
 		if (ipBytes.length != netBytes.length || ipBytes.length != maskBytes.length) {
 			return false;
 		}
@@ -150,7 +150,7 @@ public class X509NameConstraints {
 	}
 
 	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies IP name constraints.
-	public bool allowsIP(MemoryRange<u8> ipBytes) {
+	public bool allowsIP(const MemoryRange<u8> ipBytes) {
 		for ex in self.excludedIP {
 			var (net, mask) = ex;
 			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
@@ -192,7 +192,7 @@ public class X509NameConstraints {
 		return false;
 	}
 
-	private static void parseSubtrees(ASN1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
+	private static void parseSubtrees(ASN1Element seq, Vector<string> dnsOut, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
 		Vector<ASN1Element> subtrees = seq.children();
 		if (subtrees.isEmpty) {
 			throw FormatError("empty GeneralSubtrees in NameConstraints");
@@ -211,11 +211,11 @@ public class X509NameConstraints {
 				dnsOut.push(gn.asIA5Text().toLowerASCII());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
-					MemoryRange<u8> mask4 = gn.content.subrange(X509_IPV4_BYTES, X509_IPV4_BYTES);
+					const MemoryRange<u8> mask4 = gn.content.subrange(X509_IPV4_BYTES, X509_IPV4_BYTES);
 					X509NameConstraints.validateContiguousCIDRMask(mask4);
 					ipOut.push((gn.content.subrange(0, X509_IPV4_BYTES), mask4));
 				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
-					MemoryRange<u8> mask6 = gn.content.subrange(X509_IPV6_BYTES, X509_IPV6_BYTES);
+					const MemoryRange<u8> mask6 = gn.content.subrange(X509_IPV6_BYTES, X509_IPV6_BYTES);
 					X509NameConstraints.validateContiguousCIDRMask(mask6);
 					ipOut.push((gn.content.subrange(0, X509_IPV6_BYTES), mask6));
 				} else {
@@ -230,7 +230,7 @@ public class X509NameConstraints {
 	}
 
 	/// Strictly parses an X.509 `NameConstraints` extension value (`2.5.29.30`).
-	public static X509NameConstraints parseDER(MemoryRange<u8> extVal) {
+	public static X509NameConstraints parseDER(const MemoryRange<u8> extVal) {
 		ASN1Element seq = ASN1.parseExact(extVal);
 		seq.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<ASN1Element> parts = seq.children();
@@ -239,8 +239,8 @@ public class X509NameConstraints {
 		}
 		Vector<string> permDNS = Vector<string>();
 		Vector<string> exclDNS = Vector<string>();
-		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIP = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
-		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIP = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
+		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> exclIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
 		Vector<string> permDir = Vector<string>();
 		Vector<string> exclDir = Vector<string>();
 		Vector<u8> unsupportedTags = Vector<u8>();
@@ -293,11 +293,11 @@ struct X509DistinguishedName {
 					throw FormatError("malformed X.509 AttributeTypeAndValue");
 				}
 				string kind = pair[0].asOIDString();
-				hasMail = hasMail || kind == oidEmailAddress();
+				hasMail = hasMail || kind == OID_EMAIL_ADDRESS;
 				string value = "";
 				if (pair[1].isText) {
 					string text = pair[1].asTextString();
-					if (kind == oidCommonName()) {
+					if (kind == OID_COMMON_NAME) {
 						commonName = text;
 					}
 					string folded = X509DistinguishedName.normalized(text);

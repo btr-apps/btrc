@@ -183,10 +183,10 @@ def check(checker, declaration: Core) -> None:
             if not closes_info(checker, local.type)[0]:
                 raise CheckError(node.word, "E0141",
                                  f"'{tag}' parameter '{local.text}' must have a type with '{tag}' functions")
-    if parameters or any(closes_info(checker, node.type)[0] or any(
+    if parameters or closes.own_fields(checker) or any(closes_info(checker, node.type)[0] or any(
             isinstance(value, dict) and (value.get("closes") or value.get("closes_params")) for value in node.values)
                          for node in nodes):
-        closes.ClosesFlow(checker, parameters, closes_info, tag).run(declaration)
+        closes.ClosesFlow(checker, parameters, closes_info, tag, closes.own_fields(checker)).run(declaration)
 
 
 def is_rc_passthrough(writer, core: Core, parameter) -> bool:
@@ -480,7 +480,7 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
     """Wraps a raw `@weak` read expression with its target's atomic weak-load template."""
-    if core is not writer.skip_weak and not writer.raw_cell and releases.is_weak_expr(writer.types, core):
+    if core is not writer.skip_weak and releases.is_weak_expr(writer.types, core):
         return fill_weak(writer, "load", core.type, expr=result[0])
     return result
 

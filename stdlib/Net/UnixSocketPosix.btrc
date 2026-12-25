@@ -1,5 +1,6 @@
 //! UnixSocketPosix: `AF_UNIX` streams and listeners on macOS, iOS, Linux and Android.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Net.NetSocketBackend;
 import Library.Net.RawNet;
@@ -7,17 +8,14 @@ import Library.Net.RawUnixSock;
 import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketHooks;
 
-/// How many bytes of path a `sockaddr_un` has room for, and how many come before them.
-const i64 SUN_PATH_STORAGE_BYTES = 104;
+/// How many bytes of a `sockaddr_un` come before the path.
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
 
 /// `path` as the system takes it, and how many bytes of the record belong to it.
-(UnixSockAddr, u32) encodeUnixPath(string path) {
-	UnixSockAddr address = UnixSockAddr();
-	address.setFamily(u16(AF_UNIX()));
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(SUN_PATH_STORAGE_BYTES);
-	path.copyIntoRange(bytes, 0);
-	address.setPath(bytes);
+(sockaddr_un, u32) encodeUnixPath(string path) {
+	sockaddr_un address = sockaddr_un();
+	address.sun_family = u8(AF_UNIX());
+	path.copyIntoRange(address.sun_path, 0);
 	return (address, u32(SOCKADDR_UN_HEADER_BYTES + path.length + 1));
 }
 
@@ -38,8 +36,7 @@ FileDescriptor ownUnixSocket(i32 number, bool isAccepted = false) {
 
 /// Waits until one of `events`, an error or the end is there, and returns whether that came before `deadlineNs`.
 @send bool awaitUnixSocket(FileDescriptor fd, i64 events, i64? deadlineNs) {
-	NetPollFdArray waiting = NetPollFdArray(1);
-	return awaitSocket(waiting, waiting.at(0), fd, i16(events), deadlineNs) != 0;
+	return awaitSocket(MemoryRange.allocate<pollfd>(1), fd, i16(events), deadlineNs) != 0;
 }
 
 /// An `AF_UNIX` stream. One thread can write while another waits for something to read.
@@ -105,7 +102,7 @@ class PlatformUnixStream {
 	}
 
 	/// Writes some of `data`, waiting for room as long as it takes.
-	@send i64 write(MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		while (!data.isEmpty) {
 			try {
 				return posixWriteSocketNoSigpipe(self.fd.raw(), data);
@@ -118,6 +115,13 @@ class PlatformUnixStream {
 		return 0;
 	}
 
+	/// Ends both directions, which wakes a thread that waits in `read` or `write`. The descriptor stays until `close`.
+	@noThrow @send void disconnect() {
+		try {
+			shutdown(self.fd.raw(), i32(SHUT_RDWR()));
+		} catch (IError ignored) {}
+	}
+
 	@closes @noThrow @send void close() {
 		self.fd.close();
 	}
@@ -127,6 +131,7 @@ class PlatformUnixStream {
 class PlatformUnixListener {
 	private const FileDescriptor fd;
 	const string path;
+	private const Atomic<bool> stopped = Atomic<bool>(false);
 
 	PlatformUnixListener(@closes FileDescriptor fd, string path) {
 		self.fd = fd;
@@ -160,20 +165,24 @@ class PlatformUnixListener {
 		}
 	}
 
-	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+	@inline @realtime @send bool isClosed { get => self.fd.isClosed; }
 
 	/// Whether a client is there by `deadlineNs`.
-	bool isReadable(i64? deadlineNs) {
+	@send bool isReadable(i64? deadlineNs) {
 		return awaitUnixSocket(self.fd, POLLIN(), deadlineNs);
 	}
 
-	/// The next client, or `null` when none comes by `deadlineNs`.
-	PlatformUnixStream? accept(i64? deadlineNs) {
-		while (deadlineNs == null || self.isReadable(deadlineNs)) {
+	/// The next client, or `null` when none comes by `deadlineNs` or before `stop`.
+	@send PlatformUnixStream? accept(i64? deadlineNs) {
+		while (!self.stopped.get(MemoryOrder.Acquire) && (deadlineNs == null || self.isReadable(deadlineNs))) {
 			try {
-				return PlatformUnixStream(ownUnixSocket(accept(self.fd.raw(), null, null), true));
+				PlatformUnixStream client = PlatformUnixStream(ownUnixSocket(accept(self.fd.raw()), true));
+				if (!self.stopped.get(MemoryOrder.Acquire)) {
+					return client;
+				}
+				client.close();
 			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
+				if (e.kind != ErrorKind.Interrupted && !self.stopped.get(MemoryOrder.Acquire)) {
 					throw e.at(self.path);
 				}
 			}
@@ -181,8 +190,22 @@ class PlatformUnixListener {
 		return null;
 	}
 
+	/// Makes `accept` return `null`, also the one that waits on another thread. Linux wakes it when the socket is shut down.
+	/// macOS doesn't, but a client that connects does.
+	@noThrow @send void stop() {
+		if (!self.stopped.trySet(false, true, MemoryOrder.AcquireRelease)) {
+			return;
+		}
+		try {
+			shutdown(self.fd.raw(), i32(SHUT_RDWR()));
+		} catch (IError ignored) {}
+		try {
+			PlatformUnixStream.connect(self.path).close();
+		} catch (IError ignored) {}
+	}
+
 	/// Removes the file before it closes the socket, so that nobody else can have bound the path by then.
-	@noThrow private void end() {
+	@noThrow @send private void end() {
 		if (!self.fd.isClosed) {
 			try {
 				unlink(self.path);
@@ -191,7 +214,7 @@ class PlatformUnixListener {
 		}
 	}
 
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
 		self.end();
 	}
 }
