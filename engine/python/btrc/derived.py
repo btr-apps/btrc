@@ -99,17 +99,6 @@ def resolve_derived(types, found) -> None:
     if found.name in types.deriving:
         return
     types.deriving.add(found.name)
-    if found.shape is not None:
-        found.categories |= {category for op, category in types.language.operator_categories.items() if any(
-            fn["object"] and fn["access"] != "private" and len(fn["generics"]) == len(owner.shape["generics"])
-            and [qualifiers(owner.of(each))[1] for each in fn["parameters"]] == [qualifiers(owner.name)[1]]
-            for owner in (found, *types.inherited(found.name)) for fn in own(owner, op))}
-        found.functions = {name: left for name, each in found.functions.items() if (left := [
-            kept for fn in each if (kept := answering(types, found, fn) if fn.get("derived") and fn.get("accessor")
-                                    else fn)])}
-    derives, parts = derivation(types, found)
-    operators = types.language.operator_categories
-    custom_ops = {cat for op, cat in operators.items() if defined(types, found.name, op)}
 
     def has_cat(p: str, c: str) -> bool:
         if (t := types.get(p)) is None:
@@ -117,6 +106,19 @@ def resolve_derived(types, found) -> None:
         if c not in t.categories and (t.shape is not None or t.instance_of is not None):
             resolve_derived(types, t)
         return c in t.categories
+
+    if found.shape is not None:
+        found.categories |= {category for op, category in types.language.operator_categories.items() if any(
+            fn["object"] and fn["access"] != "private" and len(fn["generics"]) == len(owner.shape["generics"])
+            and [qualifiers(owner.of(each))[1] for each in fn["parameters"]] == [qualifiers(owner.name)[1]]
+            and all(has_cat(owner.arguments[of], c) for of, c in fn.get("constraints", ()) if of in owner.arguments)
+            for owner in (found, *types.inherited(found.name)) for fn in own(owner, op))}
+        found.functions = {name: left for name, each in found.functions.items() if (left := [
+            kept for fn in each if (kept := answering(types, found, fn) if fn.get("derived") and fn.get("accessor")
+                                    else fn)])}
+    derives, parts = derivation(types, found)
+    operators = types.language.operator_categories
+    custom_ops = {cat for op, cat in operators.items() if defined(types, found.name, op)}
 
     for reqs, gr, mf, makes in derives:
         if gr not in custom_ops and len(parts) >= mf and holds(types, found, gr) and all(

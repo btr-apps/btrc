@@ -10,7 +10,7 @@ from . import exclusive, releases
 from .flow_analysis import declared, every, in_order, marked, variable, within
 from .inference import Core
 from .loader import VALUE, split
-from .read_only import writable
+from .read_only import stored, writable
 from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
@@ -124,6 +124,23 @@ def filled(types, node: Core) -> list[Core | Local]:
     return on + [each for type, each in zip(wanted, releases.gets(node)) if writable(types, type)]
 
 
+def is_range(types, type: str | None) -> bool:
+    """Whether the values of a type are ranges, read-only or not."""
+    return bool(type) and writable(types, stored(types, type))
+
+
+def passes_on(types, node: Core, value: Core | Local, shares: Callable[[str], bool]) -> bool:
+    """Whether something that is no range itself can write to a range from there on, because a node gets it."""
+    function = releases.called(node)
+    first = next((each for each in node.values if isinstance(each, Core | Local)), None)
+    if not writable(types, value.type) or any(value is each and stored(types, type) != type for type, each in zip(
+            function.get("parameters", ()), releases.gets(node))):
+        return False
+    to = marked(node, "declares") or next((variable(node.values[at]) for at, _ in node.feature.assigns), None)
+    return function and value is not first or not is_range(types, to.type if isinstance(to, Local) else node.type) and (
+        bool(node.feature.assigns) or node.type is not None and shares(node.type))
+
+
 def field_of(types, node: Core) -> tuple[str, str] | None:
     """The type that declares the field of an object that a node is, and the name of the field."""
     name, _, owner = releases.field_of(types, node)
@@ -157,8 +174,8 @@ class Fields:
 
     def open(self, type: str) -> bool:
         """Whether a value of a type has what a type parameter stands for in it."""
-        found = self.types[type]
-        return isinstance(found, TypeParameter) or not found.heap and any(map(self.open, releases.inside(found)))
+        return any(isinstance(self.types[each], TypeParameter) for each in reached([type], lambda each: (
+            () if self.types[each].heap else releases.inside(self.types[each]))))
 
     def sent(self, type: str) -> bool:
         found = self.types[type]

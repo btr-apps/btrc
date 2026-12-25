@@ -5,10 +5,11 @@ from .bind_const import check_c_sym, emit_const
 from .bind_shared import check_bind, check_lit as _check_lit
 from .bind_params import valid_fnptr
 from .bind_rules import OUT_ROLES, format_c_abi
-from .conventions import (C_ABI_RE, BoundFunc, BoundParam, ClassifiedModule, Convention,
+from .conventions import (C_ABI_RE, NULL_CHECKS, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
+LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or a plain address
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
               "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
@@ -235,20 +236,20 @@ def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bo
 def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                   force_local: bool = False) -> tuple[list[str], str]:
     wp = lambda k: surf.part("wrapper", k)
+    # The header or the manifest says that this is never null. A system that gives null all the same ends the call here.
+    guard = [wp("nullResGuard").format(op=fn.name)] * (fn.raw_result == surf.part("module", "rawPtr") and not (
+        fn.ret_nullable or fn.ret_role in LENGTHS or fn.status.get("check") in NULL_CHECKS))
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
-        if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
-                and (fn.kind == "jvm_fn" or fn.ret_named and not fn.status)):
-            pl = [wp("nullResGuard").format(op=fn.name), *pl]
-        return pl, pe
+        return guard + pl, pe
     listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
     given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
              "out": "str_out", "expr": "raw_res"}
     flags = [flag for flag, on in (("Opt", fn.ret_nullable), ("Jvm", fn.kind == "jvm_fn")) if on]
     pre, expr = (bshare.piece(surf, f"{fn.ret_role}Result", flags, each).format(**given) for each in ("Pre", "Expr"))
-    return [pre] * bool(pre), expr or "raw_res"
+    return guard + [pre] * bool(pre), expr or "raw_res"
 
 
 def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
@@ -311,7 +312,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
-                blocks.append(ln)
+                waits = surf.part("wrapper", "attrBlocking").format(kind=mod.waits[sym]) if mod.waits.get(sym) else ""
+                blocks.append(waits + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))

@@ -52,9 +52,10 @@ class SoftwareVertexPool {
 
 	private void grow() {
 		i64 room = self.positions.length * 2;
-		self.positions = self.positions.grown(room);
 		self.floats = self.floats.grown(room * SW_MAX_VARYINGS);
 		self.numbers = self.numbers.grown(room);
+		// Its length says how much room there is, so it grows last: there may be no memory for one of them.
+		self.positions = self.positions.grown(room);
 	}
 
 	private void reserveBits() {

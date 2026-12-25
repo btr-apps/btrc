@@ -104,6 +104,9 @@ public class Outline<T> implements IItems<T> {
 		return self.nodes.find(key) >= 0 ? self.rows.placeOf(key.slot) : -1;
 	}
 
+	/// These items, which are always known in full.
+	public IItems<T> soFar { get => self; }
+
 	/// How many nodes are above the one in row `index`. A row that isn't there has 0.
 	public i64 depthAt(i64 index) {
 		self.update();

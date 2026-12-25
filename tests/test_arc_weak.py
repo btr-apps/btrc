@@ -7,7 +7,7 @@ import unittest
 
 from test_weak import WeakCase
 
-BUTTON = """
+BUTTON_CLASS = """
 class Button {
 	public Function<void()>? onClick = null;
 	public Button() {}
@@ -17,7 +17,8 @@ class Button {
 	}
 	~Button() { Console.print("button ends"); }
 }
-
+"""
+BUTTON = BUTTON_CLASS + """
 class View {
 	public i64 clicks = 0;
 	public Button button = Button();
@@ -173,11 +174,19 @@ struct NumberValue implements IValue {
                     "\tfor (i64 way = 0; way < 5; way += 1) { end(way); }", "}", before=ENDS)
 
     def test_an_object_that_must_be_closed(self):
-        for code in ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
-                     "@weak File? weak = file; weak?.close(); file.close();"):
+        for code, error in (
+                ("Function<void()> f = () => @weak(file)?.close(); f(); file.close();",
+                 "'file' must be closed here, not captured while open"),
+                ("@weak File? weak = file; weak?.close(); file.close();", "only the code that has to close this object can"),
+                ("@weak File? weak = file; File? same = weak; if (same != null) { same.close(); } file.close();",
+                 "only the code that has to close this object can"),
+                ("file.close(); @weak File? weak = file;", "'file' was already closed"),
+                ("@weak File? weak = file; Console.print(weak?.size() || 0);", "'file' may not be closed")):
             with self.subTest(code=code):
-                self.reports_code("E0141", "File file = File();", code, before=FILE,
-                                  contains="'file' must be closed here, not captured while open")
+                self.reports_code("E0141", "File file = File();", code, before=FILE, contains=error)
+        self.prints(["5", "5", "true"], "File file = File();", "try {", "\t@weak File? weak = file;",
+                    "\tConsole.print(weak?.size() || 0);", "\tFile? same = weak;",
+                    "\tif (same != null) { Console.print(same.size()); }", "} finally { file.close(); }", before=FILE)
         self.reports_code("E0141", "Holder holder = Holder();", "File file = File();", "holder.seen = file;",
                           before=FILE, contains="'file' must be closed")
         self.prints(["5", "5", "true"], "Holder holder = Holder();", "File file = File();", "holder.file = file;",
@@ -262,6 +271,16 @@ class Download {
                     before="import Gallery.Requests;\n" + download, Requests=request % "\t\tself.onDone = null;\n")
         self.reports_code("E0140", *lines, before="import Gallery.Requests;\n" + download, Requests=request % "",
                           contains=KEEPS("self", "onDone"))
+        # A third file can end the cycle too. One that gives the field another lambda says nothing about this object.
+        lines = "View view = View();", "view.more();", "Done.end(view.button);"
+        view = "import Gallery.Buttons;\nimport Gallery.Done;\n" + self.view(
+            "self.button.onClick = () => self.count();", "self.count();").replace(BUTTON_CLASS, "")
+        files = {"Buttons": f"public {BUTTON_CLASS.strip()}\n",
+                 "Done": "import Gallery.Buttons;\npublic class Done { public static void end(Button button) "
+                         "{ button.onClick = null; } }\n"}
+        self.prints(["1", "view ends", "button ends"], *lines, before=view, **files)
+        files["Done"] = files["Done"].replace("null", "() => {}")
+        self.reports_code("E0140", *lines, before=view, contains=KEEPS("self", "onClick"), **files)
 
     def test_what_builds(self):
         # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a

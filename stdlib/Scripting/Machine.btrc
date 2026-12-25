@@ -254,8 +254,10 @@ class ScriptMachine {
 		if (operands + i64(entry.operands) > self.stack.maxOperands) {
 			throw ScriptBudgetError(f"operand stack limit exceeded ({self.stack.maxOperands})", self.usage.counts.line);
 		}
-		self.usage.take(i64(entry.items));
 		i64 base = first + 1;
+		// All that can fail comes before the frame, which gives back its items when it's dropped.
+		self.stack.reserve(base + i64(entry.registers));
+		self.usage.take(i64(entry.items));
 		i64 captures = 0;
 		i64 place = -1;
 		if (closure.kind == SlotKind.Closure) {
@@ -263,7 +265,6 @@ class ScriptMachine {
 			place = closure.bits;
 		}
 		self.stack.push(Frame(base, place, function, captures, operands - i64(entry.variables), entry.items));
-		self.stack.reserve(base + i64(entry.registers));
 		self.stack.registers.fillRange(Slot.ofNull(), base + count, i64(entry.variables) - count);
 		self.stack.at = i64(entry.code);
 		self.usage.work(i64(entry.work));

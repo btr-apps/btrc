@@ -70,6 +70,9 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 		return self.find(key);
 	}
 
+	/// These items, which are always known in full.
+	public IItems<T> soFar { get => self; }
+
 	override i64 count() {
 		return self.items.length;
 	}

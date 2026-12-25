@@ -89,7 +89,8 @@ def _read_property(reader, owner: str) -> None:
 
 def _method(reader, owner: str, selector: str, result: RawTypeRef, params: list, said: dict, **more) -> RawFunc:
     return RawFunc(selector, result, params, kind="objc_msg", owner=owner, header=reader.header,
-                   header_path=reader.real, availability=said.get("avail", ""), **more)
+                   header_path=reader.real, availability=said.get("avail", ""),
+                   consumes_self=said.get("ends", False), **more)
 
 
 def _type(reader, said: dict, owner: str = "") -> tuple[Base, Named]:

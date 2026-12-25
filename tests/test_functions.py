@@ -55,7 +55,7 @@ class FunctionTypesAndLambdas(FunctionCase):
 
     def test_parser_disambiguation_and_lambda_forms(self):
         self.prints(
-            ["10", "3", "7", "6", "1", "2", "11", "ok"],
+            ["10", "3", "7", "6", "5", "1", "2", "11", "ok"],
             "var a = (i64 x) => x * 2;",
             "var b = (i64 x, i64 y) => x + y;",
             "var c = ((i64, i64) p) => { var (x, y) = p; return x + y; };",
@@ -63,6 +63,7 @@ class FunctionTypesAndLambdas(FunctionCase):
             "Console.print(b(1, 2));",
             "Console.print(c((3, 4)));",
             "Console.print(((i64 x) => x + 1)(5));",
+            "Console.print(((i64? x) => x || 0)(5));",  # an argument converts to the type that the lambda writes
             # Parenthesized expressions, nested tuples, map-returning arrow lambda, strings with `) => `.
             "var nested = ((i64(1), i64(2)), (i64(3), i64(4)));",
             "var (left, _) = nested;",
