@@ -620,19 +620,25 @@ void serveWasapi(WasapiRequest request, WasapiLink link) {
 	WasapiAnswer done = WasapiAnswer(client.format, priority != null);
 	link.answer(done);
 	WasapiOrder asked = link.awaitOrder();
+	WasapiAnswer answer = done;
 	while (asked != WasapiOrder.End) {
 		DeviceCallback? callback = asked == WasapiOrder.Start ? link.takeCallback() : null;
 		if (callback == null) {
-			link.answer(done);
+			link.answer(answer);
+			answer = done;
 			asked = link.awaitOrder();
 		} else {
-			asked = runWasapi(client, callback, link, done);
+			var (next, result) = runWasapi(client, callback, link, done);
+			asked = next;
+			answer = result;
 		}
 	}
 }
 
-/// Runs the device with `callback` until the app asks for something else, and returns what.
-WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, WasapiLink link, WasapiAnswer done) {
+/// Runs the device with `callback` until the app asks for something else, and returns what, with the answer for it. A device that
+/// refuses to start counts as one that the app stopped. The answer comes after this, because the app may have the callback only
+/// when nothing here leads to it any more.
+(WasapiOrder, WasapiAnswer) runWasapi(WasapiClient client, @exclusive DeviceCallback callback, WasapiLink link, WasapiAnswer done) {
 	WasapiRun run = WasapiRun(client, callback);
 	WasapiAnswer refusal = done;
 	try {
@@ -644,8 +650,7 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 	}
 	if (refusal.isRefused) {
 		link.give(run.callback);
-		link.answer(refusal);
-		return link.awaitOrder();
+		return (WasapiOrder.Stop, refusal);
 	}
 	link.answer(done);
 	WasapiOrder asked = run.runUntilAsked(link);
@@ -653,7 +658,7 @@ WasapiOrder runWasapi(WasapiClient client, @exclusive DeviceCallback callback, W
 		run.stop();
 	} catch (IError deviceIsGone) {}
 	link.give(run.callback);
-	return asked;
+	return (asked, done);
 }
 
 /// Body of a stream's thread.
