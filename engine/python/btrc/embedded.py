@@ -34,6 +34,20 @@ def files_of(job: dict) -> list[bytes] | tools.Refused:
         return refused
 
 
+def check_growth(use, parents):
+    """Look along one chain of uses, never across independent calls. An argument can move through each
+    parameter before it settles on a fixed type. If it keeps coming back wrapped inside a larger type
+    after that, the next instance will need another one again."""
+    for at, given in enumerate(use[3:], 3):
+        prior, wraps = parents.get(use), 0
+        while prior and len(prior) > 3 and "<" in given:
+            if prior[:3] == use[:3] and re.search(f"[<,]{re.escape(prior[at])}[,>]", given):
+                given, wraps = prior[at], wraps + 1
+                if wraps > len(use) - 3:
+                    raise BuildError("E0132", f"recursive use of '{use[1]}' keeps growing its type arguments")
+            prior = parents.get(prior)
+
+
 class Embedded:
     on: tuple = ()  # what comes before the name of a query that depends on the target
 
@@ -68,16 +82,29 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
-    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple]):
-        """The answers to a query for all that some code uses, and for what that uses in turn, by use. `seen` is what
-        to leave out, and gets what is found."""
-        [table], found = (yield [("table",)]), {}
-        while batch := sorted({tuple(each) for each in wanted} - seen):
+    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple], *, instances=False, entries=None):
+        """What the requested code uses in turn. A module collects just its generic instances. Virtual
+        entries wait until the program knows which calls can reach each slot."""
+        [table], found, parents = (yield [("table",)]), {}, {}
+        direct = {tuple(use): None for use in wanted if not instances or len(use) > 3}
+        while True:
+            batch = sorted(direct.keys() - seen)
+            if not batch and entries:
+                direct = {tuple(fn): call for calls, fn, *_ in entries for call in map(tuple, calls) if call in seen}
+                batch = sorted(direct.keys() - seen)
+            if not batch:
+                return found
+            for key in batch:
+                if len(key) > 3 and direct[key]:
+                    parents[key] = direct[key]
+                    check_growth(key, parents)
             seen.update(batch)
-            found.update(zip(batch, (yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch])))
-            wanted = [use for each in map(found.get, batch) if each for use in (
-                *each.get("uses", ()), *(entry[1] for entry in each.get("entries", ())))]
-        return found
+            made = yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch]
+            found.update(zip(batch, made))
+            direct = {tuple(use): key for key, each in zip(batch, made) if each for use in each.get("uses", ())
+                      if not instances or len(use) > 3}
+            if entries is not None:
+                entries.extend(entry for each in made if each for entry in each.get("entries", ()))
 
     def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
@@ -87,7 +114,8 @@ class Embedded:
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]
         seen: set[tuple] = set()  # of the entry point, or of everything in a library, which has none
-        yield from self.all_used("check", {key for entry, key in every if entry} or {key for _, key in every}, seen)
+        roots = {key for entry, key in every if entry} or {key for _, key in every}
+        yield from self.all_used("check", roots, seen, entries=[])
         return [list(key) for key in sorted({key[:3] for key in seen})]  # a generic function without its types
 
     def reached(self):

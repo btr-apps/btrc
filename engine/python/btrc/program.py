@@ -60,25 +60,11 @@ class Program(Embedded, EffectQueries, Stages):
         the entries of the virtual tables of all of those: each as the functions whose call can
         reach the entry, and the entry's function."""
         declarations = yield from self.compiled_here(path)
-        found: set[tuple] = set()
         made = yield [("check", path, label, n) for label, n, _ in declarations]
-        made += yield from self.closure(made, found)
-        return [sorted(found), [entry[:2] for each in made if each for entry in each.get("entries", [])]]
-
-    def closure(self, made: list, found: set[tuple]):
-        """Adds the instances that some checked declarations use to `found`, and the ones that those
-        use in turn. Returns the checks of the instances it added."""
-        [table], added = (yield [("table",)]), []
-        while True:
-            wanted = sorted({tuple(use) for each in made if each for use in each.get("uses", [])
-                             if len(use) > 3} - found)
-            if not wanted:
-                return added
-            found |= set(wanted)
-            once = yield [("check", table["names"][other], label, n) for other, label, n, *_ in wanted]
-            made = yield [("check", table["names"][other], *rest) for (other, *rest), all_types
-                          in zip(wanted, once) if all_types and not all_types["diagnostics"]]
-            added += made
+        wanted = (use for each in made if each for use in each.get("uses", ()))
+        used = yield from self.all_used("check", wanted, set(), instances=True)
+        made.extend(used.values())
+        return [sorted(used), [entry[:2] for each in made if each for entry in each.get("entries", [])]]
 
     def instances_used(self):
         """Every instance the program uses, by the module that declares its generic function. A
@@ -88,11 +74,8 @@ class Program(Embedded, EffectQueries, Stages):
         seeds = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
         used = yield [("used", path) for path in seeds]
         found = {tuple(use) for uses, _ in used for use in uses}
-        entries, made = [entry for _, entries in used for entry in entries], [None]
-        while made:  # an entry's function can use a type whose table has entries of its own
-            wanted = [function for calls, function, *_ in entries if any(tuple(call) in found for call in calls)]
-            made = yield from self.closure([{"uses": wanted}], found)
-            entries += [entry for each in made if each for entry in each.get("entries", [])]
+        entries = [entry for _, each in used for entry in each]
+        yield from self.all_used("check", (), found, instances=True, entries=entries)
         grouped: dict[str, list] = {}
         for module, *rest in sorted(found):
             grouped.setdefault(module, []).append(rest)
@@ -116,11 +99,8 @@ class Program(Embedded, EffectQueries, Stages):
         """The file of the instances of a module's generic functions. Each instance is generated
         once for the whole program."""
         module, mine = yield [("module", path), ("instances of", path)]
-        once = yield [("check", path, label, n) for label, n, *_ in mine]
-        if not mine or any(each is None or each["diagnostics"] for each in once):
-            return None  # a generic function with an error has no instances
         made = yield [("check", path, *rest) for rest in mine]
-        if None in made:
+        if not made or None in made:
             return None
         errors = [(label, n, *each) for (label, n, *_), one in zip(mine, made) for each in one["diagnostics"]]
         if any(code != "E0143" for _, _, _, code, _ in errors):  # `effect diagnostics` has what isn't about the target
@@ -209,7 +189,9 @@ class Program(Embedded, EffectQueries, Stages):
         external declarations and generic instances before the module's own definitions."""
         [table] = yield [("table",)]
         diags, deferred = [], []
-        extra = yield from self.all_used("check", [use for each in made for use in each["uses"]], {*seen})
+        entries = [entry for each in made for entry in each.get("entries", ())]
+        extra = yield from self.all_used("check", (use for each in made for use in each["uses"]), {*seen},
+                                         entries=entries)
         for (other, label, n, *_), each in extra.items():
             if each and each["diagnostics"]:
                 path = table["names"][other]
@@ -238,15 +220,13 @@ class Program(Embedded, EffectQueries, Stages):
         definitions need in the file's sections, once each, and then the definitions."""
         [table] = yield [("table",)]
         forward = list((yield [("forward", table["names"][own[0][0]], *rest) for _, *rest in own]))
-        seen, absent = set(own), []
-        wanted = {tuple(use) for each in made for use in each["uses"]}
-        entries = [entry for each in made for entry in each.get("entries", [])]
-        if entries:  # a function of a virtual table that the program doesn't use has the entry's lines instead
-            live = yield [("used instance", table["names"][entry[1][0]], *entry[1][1:]) for entry in entries]
-            unused = [entry for entry, kept in zip(entries, live) if not kept]
-            wanted |= {tuple(entry[1]) for entry, kept in zip(entries, live) if kept}
-            absent = [lines for _, _, lines in unused]
-        forward += (yield from self.all_used("forward", wanted, seen)).values()  # and what those need in turn
+        entries = [entry for each in made for entry in each.get("entries", ())]
+        live = (yield [("used instance", table["names"][m], *args) for _, (m, *args), _ in entries]) if entries else ()
+        # A virtual table has either the function or the entry's own lines.
+        wanted = [use for each in made for use in each["uses"]]
+        wanted.extend(fn for (_, fn, _), kept in zip(entries, live) if kept)
+        absent = [lines for (_, _, lines), kept in zip(entries, live) if not kept]
+        forward += (yield from self.all_used("forward", wanted, set(own))).values()
         if None in forward:
             return None
         return (yield from replaced.answered(self.render_module(module, made, forward, absent)))

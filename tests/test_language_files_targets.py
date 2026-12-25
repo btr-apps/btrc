@@ -43,11 +43,13 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
 
     def test_the_names_in_a_supplied_functions_template_are_reserved_from_the_start(self):
         # Waiting for the first call to reserve these names would make local names depend on what the worker built before.
-        target = templates.load(loader.load(SPEC), "c")
-        texts = [text for written in target.natives.values() for each in written if each.all("emit")
-                 for text in (each.only("emit").text(), *each.only("emit").named.values())]
-        for name in ("processors__", "sysconf"):
-            self.assertTrue(any(re.search(rf"\b{name}\b", text) for text in texts), name)
+        language = loader.load(SPEC)
+        target = templates.load(language, "c")
+        for kind, name in (("native", "processors__"), ("helper", "sysconf")):
+            emits = (each.only("emit") for written in language.targets["c"].templates[kind].values()
+                     for each in written if each.all("emit"))
+            self.assertTrue(any(re.search(rf"\b{name}\b", text) for emit in emits
+                                for text in (emit.text(), *emit.named.values())), name)
             self.assertIn(name, target.identifiers)
 
     def test_a_build_without_a_target_is_for_the_computer_that_it_runs_on(self):

@@ -467,9 +467,11 @@ class AESBlocks {
 		}
 	}
 
-	/// The block of the counter 0 with the first round key added. Another counter goes into its last lane.
-	@inline private u32x4 plain(u32x4 first) {
-		return u32x4(Bits.bswap32(u32(self.nonceHigh >> 32)), Bits.bswap32(u32(self.nonceHigh & 0xFFFFFFFF)), Bits.bswap32(self.nonceLow), 0) ^ first;
+	/// Mix the nonce and counter into each lane without passing a copy of the first 16 key bytes by value.
+	@inline private u32x4 plain(AESRoundKeys key, u32 counter) {
+		u32 first = Bits.bswap32(u32(self.nonceHigh >> 32));
+		u32 second = Bits.bswap32(u32(self.nonceHigh & 0xFFFFFFFF));
+		return u32x4(first ^ key.own[0].x, second ^ key.own[0].y, Bits.bswap32(self.nonceLow) ^ key.own[0].z, Bits.bswap32(counter) ^ key.own[0].w);
 	}
 
 	@inline private static u32x4 counted(u32x4 plain, u32 counter) {
@@ -479,7 +481,7 @@ class AESBlocks {
 	/// One encrypted block, with the processor's instructions.
 	@compiledFor(aes) @inline private u32x4 encrypt(AESRoundKeys key, u32 counter) {
 		i64 last = Math.min(key.rounds, AES_MOST_ROUNDS);
-		u32x4 block = AESBlocks.counted(self.plain(key.own[0]), counter);
+		u32x4 block = self.plain(key, counter);
 		for (i64 round = 1; round < last; round += 1) {
 			block = @aesRound(block, key.own[round]);
 		}
@@ -496,7 +498,7 @@ class AESBlocks {
 	@instructions(aes) private void xorOwn(AESRoundKeys key, MemoryRange<u8> text, u32 counter) {
 		MemoryRange<u32x4> blocks = text.viewAs<u32x4>();
 		i64 last = Math.min(key.rounds, AES_MOST_ROUNDS);
-		u32x4 start = self.plain(key.own[0]);
+		u32x4 start = self.plain(key, 0);
 		u32x4 end = key.own[last];
 		u32 next = counter;
 		for (i64 at = 0; at < blocks.length - 7; at += 8) {

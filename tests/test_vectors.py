@@ -231,6 +231,13 @@ class Vectors(Case):
         self.assertEqual(result.diagnostics, ["Program.btrc:2:10: error E0136: 'GPU.vertexIndex' has effect "
                                              "'gpuVertexOnly', forbidden here (gpuVertexOnly)"])
 
+    def test_main_cannot_read_a_compute_id_through_a_callback(self):
+        self.reports("Program.btrc:4:31: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
+                     "via main > place", "@noThrow Function<u32()> f = place;", "f();",
+                     before="@noThrow u32 place() { return GPU.globalId().x; }\n\n")
+        self.reports("Program.btrc:2:31: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
+                     "via main", "@noThrow Function<u32()> f = () => GPU.globalId().x;", "f();", before="")
+
     def test_a_shader_can_call_a_helper_that_main_cannot(self):
         helper = "u32 place() { return GPU.globalId().x; }\n\n"
         self.reports("Program.btrc:4:2: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
@@ -243,17 +250,17 @@ class Vectors(Case):
     def test_gpu_entry_validation_and_buffer_restrictions(self):
         self.reports("Program.btrc:4:2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop "
                      "there, where every thread of a workgroup comes", "GPU.waitForWorkgroup();")
-        # Buffer element types reject non-host-shareable types (`bool`, RC tuples).
+        # A boolean cannot be the element type of a shader buffer.
         self.reports("Program.btrc:1:22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool",
                      "", before="@gpu(compute) void b(ReadBuffer<bool> x) {}\n\n")
-        # Entry-point return types and parameter types are enforced.
         self.reports("Program.btrc:1:15: error E0103: expected void, found i32",
                      "", before="@gpu(compute) i32 b() { return 1; }\n\n")
-        self.reports("Program.btrc:1:14: error E0103: expected f32x4, found void",
+        # A vertex shader returns a position or a struct with a field marked @position.
+        self.reports("Program.btrc:1:14: error E0103: expected a gpuvertexoutput, found void",
                      "", before="@gpu(vertex) void b() {}\n\n")
         self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found void",
                      "", before="@gpu(pixel) void b() {}\n\n")
-        # Non-render-target vector element types (`bf16x4`, `i8x4`, `u64x4`) are rejected on `@gpu(pixel)`.
+        # A pixel shader must return a color even when it returns a vector.
         self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found bf16x4",
                      "", before="@gpu(pixel) bf16x4 b() { return bf16x4(1.0); }\n\n")
         self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found i8x4",

@@ -44,6 +44,7 @@ class Classifier:
         self._waits = bind_waits.waiting(conv, surface.part("host", "blockingKinds"))
         self._out_names = self._rule_words("out_name", "names", True)
         self._len_names = self._rule_words("buffer_pair", "lenNames", True)
+        self._len_types = self._rule_words("buffer_unnamed", "lenTypes", False)
         self._used_ov, self.used_fns = set(), set()
 
     def _err(self, msg: str) -> BindingError:
@@ -146,26 +147,10 @@ class Classifier:
             return ""
         return f"choice_elem:{self._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))}"
 
-    def _is_buf_pair(self, nxt: RawParam, ref: RawTypeRef) -> bool:
-        if self._has_rule("text", ref, "inp") or self._buf_elem(ref) is None or not self._int_len_type(nxt):
-            return False
-        return bool((nxt.name and nxt.name.lower() in self._len_names) or any(
+    def _paired_length(self, nxt: RawParam, ref: RawTypeRef) -> bool:
+        return bool(nxt.name and nxt.name.lower() in self._len_names) or any(
             ref.raw in brep.listed(r, "ptrTypes") and nxt.type.raw in brep.listed(r, "lenTypes")
-            for r in self.conv.rules_of("buffer_unnamed")))
-
-    def _classify_out(self, pname: str, ref: RawTypeRef, tier: str, orig_idx: int,
-                      p: RawParam, sym_key: str, nxt: RawParam | None) -> BoundParam | None:
-        written = not (ref.mid_const if ref.pointers > 1 else ref.is_const)
-        if ref.pointers < 1 or not written or ref.array_len is not None or ref.fn_ptr is not None:
-            return None
-        inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
-        if (bh := self._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "allocated" and not (
-                self.conv.reader == "c" and ref.pointers == 1 and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit)):
-            nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
-            at = self._mp("addrType").format(elem=bh.raw_type)
-            return BoundParam(pname, "out_handle", self._opt(bh.name, nl), at, self._c_abi(ref), ref.raw, tier, nl,
-                              br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
-        return bv.classify_out_value(self, ref, p, pname, tier, sym_key, orig_idx, nxt)
+            for r in self.conv.rules_of("buffer_unnamed"))
 
     def classify_func(self, fn: RawFunc, sym_key: str, name: str = "", given: dict[str, str] | None = None,
                       call: dict | None = None) -> BoundFunc:
@@ -226,7 +211,7 @@ class Classifier:
             if (tp := bv.classify_text_like(self, pname, ref, p, po, sym_key, i)) is not None:
                 return tp
             if po == "out":
-                if (bp := self._classify_out(pname, ref, "manifest", i, p, sym_key, nxt)) is None:
+                if (bp := bv.classify_out(self, pname, ref, "manifest", i, p, sym_key, nxt)) is None:
                     raise self._err(f"out override on incompatible '{p.name or pname}' of '{sym_key}'")
                 return bp
             if ref.seq_elem:
@@ -237,18 +222,19 @@ class Classifier:
                     bt = self._opt(self._mp("rangeType").format(elem=et), is_null)
                     return BoundParam(pname, "scalar", bt, bt, ref.raw, ref.raw,
                                       "manifest" if po else "decl", is_null, elem_type=et, orig_idx=i)
-            if (ref.pointers == 1 and not po and ref.sal_dir != "out" and i + 1 < n and (i + 1) not in skip
-                    and self._is_buf_pair(raw_params[i + 1], ref)):
+            if (nxt is not None and ref.pointers == 1 and not po and ref.sal_dir != "out"
+                    and not self._has_rule("text", ref, "inp") and (elem := self._buf_elem(ref)) is not None
+                    and self._int_len_type(nxt) and self._paired_length(nxt, ref)):
                 skip.add(i + 1)
-                return self._buf_param(pname, ref, self._buf_elem(ref), "convention", i, i + 1,
-                                       raw_params[i + 1])
+                return self._buf_param(pname, ref, elem, "convention", i, i + 1, nxt)
             if (vp := bv.classify_value_param(self, ref, pname, p, po, sym_key, i, fn.kind, raw_void, nxt)) is not None:
                 return vp
             if not po and (known := self._by_rule(ref, "inp")):
                 is_null = bool(ref.nullable is True or p.optional)
                 return BoundParam(pname, known[0], self._opt(known[1], is_null), self._mp("rawPtr"), ref.raw, ref.raw,
                                   "convention", is_null, orig_idx=i)
-            if not po and ref.sal_dir == "out" and (bp := self._classify_out(pname, ref, "decl", i, p, sym_key, nxt)):
+            if (not po and ref.sal_dir == "out"
+                    and (bp := bv.classify_out(self, pname, ref, "decl", i, p, sym_key, nxt))):
                 return bp
             if (h := self._match_handle(ref.raw, ref.c_tag)) is not None:
                 if po not in ("", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"):
@@ -268,7 +254,7 @@ class Classifier:
                                   "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
                                   is_null, own, h.name, orig_idx=i)
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
-                    and (bp := self._classify_out(pname, ref, "convention", i, p, sym_key, nxt))):
+                    and (bp := bv.classify_out(self, pname, ref, "convention", i, p, sym_key, nxt))):
                 return bp
             raise self._err(f"cannot classify parameter '{p.name or pname}' of '{sym_key}': "
                             f"its type '{p.type.raw}' is not bindable")

@@ -13,8 +13,11 @@ public class PipeWireBackend implements IAudioDeviceBackend {
 	/// Changes of the graphs that others took the place of.
 	i64 earlierChanges = 0;
 
-	/// Connects to the daemon of this user, or throws `PipeWireUnavailableError`.
+	/// Opens the PipeWire library and connects to this user's daemon. Throws `StateError` if either is unavailable.
 	public PipeWireBackend() {
+		if (!RawPipeWireLibrary.isLoaded()) {
+			throw PipeWireUnavailableError("this computer has no PipeWire library");
+		}
 		pw_init(null, null);
 		self.graph = PipeWireGraph.open();
 	}

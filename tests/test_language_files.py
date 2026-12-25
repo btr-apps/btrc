@@ -864,8 +864,8 @@ class LanguageFiles(Case):
         for macros, expected in (
                 ('"WIDTH=2", "TWICE(x)=((x) * 2)"', []),
                 ('"WIDTH"', ["btrc.toml: error E0144: Hello.Raw: symbol 'LIMIT' not found in declared headers/sources"]),
-                ('"2=WIDTH"', [f"btrc.toml: error E0144: {file}:{line}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
-                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: {file}:{line}: @predefined takes macros as `-D` does, not '4'"])):
+                ('"2=WIDTH"', [f"btrc.toml: error E0144: Hello.Raw: {file}:{line}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
+                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: Hello.Raw: {file}:{line}: @predefined takes macros as `-D` does, not '4'"])):
             workspace = self.language()
             (workspace.language / file).write_text(target.replace("@extends(c)", f"@predefined({macros})\n@extends(c)", 1))
             tables(workspace.package, '[[native.bindings]]\nmodule = "Hello.Raw"\nconventions = "c"\nheader = ["raw.h"]\n'

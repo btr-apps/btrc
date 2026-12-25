@@ -63,6 +63,7 @@ class InteropPackagesTests(unittest.TestCase):
             work.mkdir()
             true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
+                "import Library.Core.Concurrency.Mutex;\n"
                 "import Library.Interop.Posix.FileDescriptor;\n"
                 "import Library.Interop.Posix.FileSystem;\n"
                 "import Library.Interop.Posix.Process;\n"
@@ -285,6 +286,7 @@ class InteropPackagesTests(unittest.TestCase):
             with self.subTest(target="windows"):
                 win_pkg = _make_consumer(tmp, "WinApp", [("Library.Interop.Windows", STDLIB / "Interop" / "Windows")], {
                     "Main.btrc": (
+                        "import Library.Core.Concurrency.{Mutex, Task};\n"
                         "import Library.Interop.Windows.Win32;\n"
                         "import Library.Interop.Windows.WideString;\n"
                         "void main() {\n"
@@ -360,16 +362,30 @@ class InteropPackagesTests(unittest.TestCase):
             r_web = build.build(web_pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
             self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
             self.assertTrue(r_web.outputs)
-            # Live host ISO C11 oracle on the Web cross-emitted outputs.
-            cc = build.executable_on_path("cc")
-            exe = tmp / "web_app_oracle"
-            comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *r_web.outputs, "-o", str(exe)],
-                                  capture_output=True, text=True)
-            self.assertEqual(comp.returncode, 0, comp.stderr)
-            wout = subprocess.check_output([str(exe)], text=True).strip()
-            self.assertEqual(wout, "true:true:true")
-            with real_headers.system("web", self) as wasi:
-                wasi.compile(r_web.outputs, tmp)
+            # The browser provides WebHost. A WASI runtime has only its own imports.
+            browser = next(Path(path).read_text() for path in r_web.outputs if path.endswith("WebApp.Host.c"))
+            for symbol in ("logCode", "nowMillis"):
+                self.assertIn(f'import_module("WebHost"), import_name("{symbol}")', browser)
+            with real_headers.system("web", self) as web:
+                web.compile(r_web.outputs, tmp)
+                pkg = _make_consumer(tmp, "WasiApp", [("Library.Interop.Web", STDLIB / "Interop" / "Web")], {
+                    "Main.btrc": (
+                        "import Library.Core.Time.Clock;\n"
+                        "import Library.Interop.Web.WebPlatform;\n"
+                        "void main() {\n"
+                        '\tbool sec = isSecureOrigin("https://btr.dev");\n'
+                        "\tConsoleLevel lvl = ConsoleLevel.Log;\n"
+                        '\tConsole.print(f"{lvl == ConsoleLevel.Log}:{sec}:{Clock.monotonicMillis() >= 0}");\n'
+                        "}\n"
+                    ),
+                })
+                made = build.build(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
+                self.assertEqual(made.diagnostics, [], made.diagnostics)
+                program = web.link(made.outputs, tmp, "interop.wasm")
+                with self.subTest(run="WASI"):
+                    ran = real_headers.run_wasi(program)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                    self.assertEqual(ran.stdout.strip(), "true:true:true")
 
 
 if __name__ == "__main__":
