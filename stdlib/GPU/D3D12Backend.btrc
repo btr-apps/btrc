@@ -303,8 +303,8 @@ public class D3D12Backend implements IGPUBackend {
 			d3d.entries.renderPipelines.remove(pipelineId);
 			self.resources.removeRenderPipeline(pipelineId);
 			if (entry != null) {
-				for pipeline in entry.pipelines {
-					d3d.submits.retire(d3d.submits.lastSerial, null, pipeline);
+				for made in entry.compiled {
+					d3d.submits.retire(d3d.submits.lastSerial, null, made.pipeline);
 				}
 			}
 		} catch (IError ignored) {}

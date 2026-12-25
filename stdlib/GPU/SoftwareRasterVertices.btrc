@@ -44,10 +44,10 @@ class SoftwareVertexPool {
 		self.bitMask = 0;
 	}
 
-	/// The slot of a vertex of the current instance, or -1 if it isn't there anymore.
-	@inline i32 slotOf(i64 number) {
+	/// The slot of a vertex of the current instance, or null if it isn't there anymore.
+	@inline i32? slotOf(i64 number) {
 		i64 slot = i64(self.lookup[number & (SW_VERTEX_LOOKUP - 1)]);
-		return slot >= self.instanceFirst && slot < self.count && self.numbers[slot] == number ? i32(slot) : -1;
+		return slot >= self.instanceFirst && slot < self.count && self.numbers[slot] == number ? i32(slot) : null;
 	}
 
 	private void grow() {
