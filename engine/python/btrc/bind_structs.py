@@ -373,8 +373,13 @@ class ClassWriter:
             self.members.append(write("number", type=value["type"] + "".join(f"[{n}]" for n in ref.dims)))
         elif value:
             self.counts[each.name].append((write, value["type"]))  # its pointers can come after it
-        elif kind == "text" and self.cls._buf_elem(ref) == self.module("rawU16"):
-            self.members.append(write("wide", memory=self.part("ownStart")))
+        elif kind == "text" and ref.pointers == 1 and not ref.dims and self.cls._buf_elem(ref) == self.module("rawU16"):
+            memory, setter = self.part("ownStart"), ""
+            # A const pointer, even one behind a typedef, stays read-only. Its pointee can be const independently.
+            if not ref.top_const and (each.type.pointers or not each.type.is_const):
+                self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawU16"))))
+                setter = write("wideSet", memory=memory)
+            self.members.append(write("wide", memory=memory, set=setter))
         elif self.cls._has_rule("text", ref, "inp"):
             self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
             self.members.append(write("text"))

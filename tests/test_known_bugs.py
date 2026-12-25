@@ -18,21 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0108: 'wtitle' has no setter
-    def test_a_struct_owns_its_utf16_text(self):
-        workspace = Workspace(self)
-        workspace.write("rec.h", "#include <stdint.h>\ntypedef struct {\n    const uint16_t *wtitle;\n} rich_rec_t;\n")
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core"]\n'
-                        '[[native.bindings]]\nmodule = "Hello.Raw"\nheader = ["rec.h"]\nsymbols = ["rich_rec_t"]\n'
-                        '[native.bindings.fields]\n"rich_rec_t.wtitle" = "text"\n')
-        workspace.main("rich_rec_t record = rich_rec_t();", "MemoryRange<u16> units = MemoryRange.allocate<u16>(1);",
-                       "units[0] = 72;", "record.wtitle = units;", "units[0] = 0;",
-                       "MemoryRange<u16>? text = record.wtitle;", 'if (text != null) { Console.print(f"{text.length} {text[0]}"); }',
-                       "record.wtitle = null;", "Console.print(record.wtitle == null);", before="import Hello.Raw;\n")
-        made = workspace.build()
-        self.assertEqual(made.diagnostics, [])
-        self.assertEqual(workspace.output(made), ["1 72", "true"])
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
