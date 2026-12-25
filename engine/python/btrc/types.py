@@ -21,7 +21,7 @@ from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
 from .loader import VALUE, Language, split
-from .reader import Feature, qualify_type
+from .reader import Feature
 from .parser import MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics, shadows_callee
 from .type_text import plural
@@ -344,18 +344,7 @@ class Checker(Flow):
                     self.bind(core, wanted, val.type, val.word)
                 else:
                     self.expect(core, wanted, val, deferred)
-            known, result = core.resolve(feature.result)
-            category = None if known else self.category(core, result)
-            if core.closure is not None:
-                result = qualify_type(core.closure["forbids"], result)
-            if not known:
-                core.pending, core.category = result, category
-            elif feature.kind == VALUE and result not in self.types:
-                raise CheckError(core.word, "E0102", self.types.instance(result))
-            elif feature.kind == VALUE:
-                core.type = result
-            self.compatible(core, deferred)
-            core.deferred = deferred
+            self.fits(core, deferred)
         except CheckError as error:
             passed = [each for each in feature.parameters[:index] if not each.has("declares")]
             error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so

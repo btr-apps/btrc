@@ -6,9 +6,9 @@ declaration bindings, and @assignTarget redirections on an object's type.
 
 from . import layout
 from .inference import Core, Inference, wrap_implicit
-from .loader import TYPE, a, split
+from .loader import TYPE, VALUE, a, split
 from .parser import LEAF, MANY, NODE
-from .reader import LENGTH, Feature, Parameter
+from .reader import LENGTH, Feature, Parameter, qualify_type
 from .symbol_table import CheckError, UserType, Word
 from .type_text import plural
 
@@ -211,13 +211,26 @@ class Members(Inference):
         self.bind(core, feature.result, fn["result"], word)
         for wanted, each in zip(fn["parameters"], args):
             self.expect(core, wanted, each, deferred)
-        known, result = core.resolve(feature.result)
-        core.type, core.pending = (result, None) if known else (None, result)
-        core.category, core.deferred = None if known else self.category(core, result), deferred
         if feature.setter_for is not None:
             layout.check_mutating_call(self, core, fn, word)
-        self.compatible(core, deferred)
+        self.fits(core, deferred)
         return self.commit(core) if commit else core
+
+    def fits(self, core: Core, deferred: list) -> None:
+        """Gives an overload whose parameters fit the type of its result, or what is known of that type while a type
+        parameter in it has none, and checks the expressions that have no type yet."""
+        known, result = core.resolve(core.feature.result)
+        category = None if known else self.category(core, result)
+        if core.closure is not None:
+            result = qualify_type(core.closure["forbids"], result)
+        if not known:
+            core.pending, core.category = result, category
+        elif core.feature.kind == VALUE:
+            if result not in self.types:
+                raise CheckError(core.word, "E0102", self.types.instance(result))
+            core.type = result
+        self.compatible(core, deferred)
+        core.deferred = deferred
 
     def bind_self(self, core: Core) -> None:
         """Declares or binds unwritten @self parameters on a member feature."""
