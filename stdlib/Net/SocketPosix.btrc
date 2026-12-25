@@ -71,7 +71,7 @@ class PlatformRawSocket {
 	private bool drained = false;
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
-	private const MemoryRange<pollfd> waiting = MemoryRange.allocate<pollfd>(1);
+	private MemoryRange<pollfd> waiting = MemoryRange.allocate<pollfd>(1);
 
 	PlatformRawSocket(@closes FileDescriptor fd) {
 		self.fd = fd;
@@ -372,7 +372,7 @@ class PlatformRawSocket {
 
 /// Waits for several connections at once.
 class PlatformConnectPoll {
-	private const MemoryRange<pollfd> all;
+	private MemoryRange<pollfd> all;
 	private i64 count = 0;
 
 	/// For `most` connections at most.

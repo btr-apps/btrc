@@ -59,7 +59,7 @@ class PlatformRawSocket {
 	private bool drained = false;
 	/// Whether the last write filled the room there was, so that the next one waits before it asks.
 	private bool full = false;
-	private const MemoryRange<WSAPOLLFD> waiting = MemoryRange.allocate<WSAPOLLFD>(1);
+	private MemoryRange<WSAPOLLFD> waiting = MemoryRange.allocate<WSAPOLLFD>(1);
 
 	PlatformRawSocket(@closes Socket sock, bool wsaActive) {
 		self.sock = sock;
@@ -409,7 +409,7 @@ class PlatformRawSocket {
 
 /// Waits for several connections at once.
 class PlatformConnectPoll {
-	private const MemoryRange<WSAPOLLFD> all;
+	private MemoryRange<WSAPOLLFD> all;
 	private i64 count = 0;
 
 	/// For `most` connections at most.
