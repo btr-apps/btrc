@@ -21,7 +21,7 @@ const i32 COLLECTOR_LONGEST_WAIT = 1024;
 ///
 /// The references that the host has are counted, and what they refer to stays. But such a reference can also be in a list that
 /// the host made, and that nothing has any more except a script, which nothing has any more either. `takeOver` finds these.
-class ScriptCollector implements IScriptCollector {
+class ScriptCollector {
 	private ScriptHeap heap;
 	private ScriptProgram program;
 	private ScriptGlobals globals;
@@ -34,7 +34,9 @@ class ScriptCollector implements IScriptCollector {
 	/// The list or map that `goOn` goes through now, and where it goes on.
 	private Slot current = Slot.ofNull();
 	private i64 place = 0;
-	public bool isDone { get; private set; } = false;
+
+	/// Whether nothing is left but to free.
+	bool isDone { get; private set; } = false;
 
 	/// Whether `free` or `collectTogether` is under way.
 	bool isFreeing = false;
@@ -52,11 +54,14 @@ class ScriptCollector implements IScriptCollector {
 		self.changes = changes;
 	}
 
-	public bool isUnderWay { get => self.heap.marking != 0; }
+	/// Whether a collection is under way.
+	bool isUnderWay { get => self.heap.marking != 0; }
 
-	public i64 entryCount { get => self.heap.entryCount; }
+	/// How many entries there are.
+	i64 entryCount { get => self.heap.entryCount; }
 
-	public i64 costOfFreeing() {
+	/// About how many values `free` will go through.
+	i64 costOfFreeing() {
 		return self.globals.count + self.heap.entryCount / COLLECTOR_ENTRIES_PER_VALUE;
 	}
 
@@ -93,7 +98,8 @@ class ScriptCollector implements IScriptCollector {
 		return self.globals.count + self.stack.mark(self.heap, self.program);
 	}
 
-	public i64 goOn(i64 limit) {
+	/// Goes on with a collection, or starts one, until it has gone through about `limit` values. Returns how many that was.
+	i64 goOn(i64 limit) {
 		i64 passed = self.heap.marking == 0 ? self.start() : 0;
 		return passed + self.markInside(limit - passed);
 	}
@@ -154,7 +160,8 @@ class ScriptCollector implements IScriptCollector {
 		return Math.max(length - start, 0);
 	}
 
-	public i64 free() {
+	/// Frees what the collection hasn't found, and ends it. Returns how many values that took.
+	i64 free() {
 		self.isFreeing = true;
 		try {
 			i64 passed = self.markRoots() + self.markInside(I64_MAX);
@@ -464,7 +471,7 @@ class ScriptCollector implements IScriptCollector {
 			if (heap.maps.isLost(place, heap.marking)) {
 				MapEntry entry = heap.maps.entries[place];
 				if (entry.layout == HEAP_HASHED) {
-					heap.freeHash(i64(entry.first));
+					heap.hashes.drop(i64(entry.first));
 				} else if (entry.layout == HEAP_SHARED) {
 					heap.shared.drop(i64(entry.first));
 				}

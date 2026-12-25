@@ -20,7 +20,7 @@ from .lexer import number
 from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
-from .symbol_table import CheckError, SymbolTable, Types, Word
+from .symbol_table import CheckError, SymbolTable, Types, UserType, Word
 from .type_names import TypeCode, both_ways
 from .type_text import given
 
@@ -145,10 +145,16 @@ class Inference(TypeCode):
 
     def mismatch(self, word: Word, expected: str, found: str) -> CheckError:
         """The error for a type where another is expected. Each is written as a program writes it,
-        with its module if the two would read the same without."""
-        full = self.language.spell(expected) == self.language.spell(found)
+        with its module if the two would read the same without. If a method of the one that was found
+        hands over what is expected, the error names it."""
+        full, type = self.language.spell(expected) == self.language.spell(found), self.types.get(found)
+        ways = [each["name"].rpartition(".")[2] for all in type.functions.values() for each in all
+                if each.get("exclusive") == "result" and each["access"] == "public" and not each["parameters"]
+                and (type.signature(each)[-1] == expected or self.types.subtype(type.signature(each)[-1], expected))
+                ] if isinstance(type, UserType) else []
         return CheckError(word, "E0103", f"expected {self.language.spell(expected, full)}, found "
-                                         f"{self.language.spell(found, full)}")
+                                         f"{self.language.spell(found, full)}"
+                                         f"{f": its '{ways[0]}()' gives one" if ways else ""}")
 
     def category(self, core: Core, type: str) -> str | None:
         """The category of a type that isn't inferred yet: its type parameter's, or the one that
@@ -528,8 +534,9 @@ class Inference(TypeCode):
     def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
         """The error for the first @prelude type that a feature needs and that this package has no prelude for."""
         name = next((each for each in needed if each not in self.types and each not in self.types.generic), None)
-        return None if name is None else CheckError(word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and "
-                                                                   f"no prelude of this package declares it")
+        return None if name is None else CheckError(
+            word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and no prelude of this package declares it: "
+                           f"{'.'.join(name.split('.')[:2])} does")
 
     def provided_for(self, core: Core, parameter: Parameter):
         """The most recent variable declared in an enclosing shorthand body that fits a @context parameter."""

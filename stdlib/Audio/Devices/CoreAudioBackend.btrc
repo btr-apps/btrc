@@ -49,7 +49,7 @@ const u32 INPUT_ELEMENT = 1;
 class CoreAudioRun {
 	const AudioUnitHandle unit;
 	const DeviceCallback callback;
-	const AudioBufferListRec inputList = AudioBufferListRec();
+	const AudioBufferListRec inputList;
 	/// The same list for the audio thread, which may not ask an object of the control thread for it.
 	const AudioBufferListRecView input;
 	const DeviceFormat format;
@@ -61,12 +61,13 @@ class CoreAudioRun {
 	f64 expectedTime = 0.0;
 
 	CoreAudioRun(AudioUnitHandle unit, DeviceFormat format, i64 inputNanoseconds, i64 outputNanoseconds, Atomic<i64> asleep, DeviceCallback callback) {
-		AudioBufferListRec list = self.inputList;
+		AudioBufferListRec list = AudioBufferListRec();
 		list.setNumBuffers(1);
 		list.setBuf0Channels(u32(format.inputChannels));
 		list.setBuf0Data(callback.inputBytes);
 		self.unit = unit;
 		self.callback = callback;
+		self.inputList = list;
 		self.input = list.asView();
 		self.format = format;
 		self.inputNanoseconds = inputNanoseconds;

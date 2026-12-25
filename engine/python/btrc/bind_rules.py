@@ -414,7 +414,7 @@ def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: 
     """Refuses a class whose retain or release function no header of the C file has, nor a prelude of the runtime."""
     known = {"", *(s.strip() for r in conv.rules_of("runtime_prelude") for s in r["symbols"].split(","))}
     for h in handles:
-        for sym in (h.retain, h.release):
+        for sym in (h.retain, "" if h.module else h.release):
             fn = unit.functions.get(sym)
             check_bind(sym not in known and unit.not_in_c(fn.header_path if fn else None),
                        f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header")

@@ -1,110 +1,147 @@
 //! GraphPlan: a `SignalGraph` compiled for its audio thread.
 //!
-//! A plan refers to nothing that an edit of the graph replaces. It holds the buffers, the connections and the state of every
-//! processor itself; the control thread changes only the atomic gains that it shares with the plan.
+//! The plan says in which order the nodes run and what feeds them. What a node plays with, such as its buffers and the state of
+//! its processor, is a `NodePlayer`, and goes on from plan to plan: it's in the `AtomicSlot` of its node, except while a plan has it.
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
-import Library.Core.Concurrency.Atomic;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot};
 
-/// The next sample of an oscillator or of an input. Goes from plan to plan with its node, and belongs to the audio thread.
-class SampleCursor {
-	i64 next = 0;
+/// What plays one node: the buffers that its sound is in, and all that it keeps from block to block. This one passes on the sum
+/// of what feeds it.
+class NodePlayer {
+	const MemoryRange<f32> left;
+	const MemoryRange<f32> right;
 
-	SampleCursor() {}
-}
-
-/// The output buffers of a node that feeds another one, and how loud.
-struct PlanInput {
-	MemoryRange<f32> left;
-	MemoryRange<f32> right;
-	f32 gain;
-}
-
-/// One node to run: the buffers its output goes to, and which of the plan's inputs it sums. This one, the output node, adds
-/// nothing to them.
-class PlanStep {
-	MemoryRange<f32> left;
-	MemoryRange<f32> right;
-	i64 firstInput = 0;
-	i64 endInput = 0;
-
-	PlanStep(const MemoryRange<f32> left, const MemoryRange<f32> right) {
-		self.left = left;
-		self.right = right;
+	/// Room for blocks of up to `blockFrames`.
+	NodePlayer(i64 blockFrames) {
+		self.left = MemoryRange.allocate<f32>(blockFrames);
+		self.right = MemoryRange.allocate<f32>(blockFrames);
 	}
 
-	/// Works on the first `frames` samples of the buffers, which hold the sum of the inputs.
+	/// Empties the buffers for the sum of what feeds the node.
+	@dsp void begin(i64 frames) {
+		self.left.tryFillRange(0.0, 0, frames);
+		self.right.tryFillRange(0.0, 0, frames);
+	}
+
+	/// Works on the first `frames` samples of the buffers, which have that sum.
 	@dsp void run(i64 frames) {}
+
+	/// Called when no node needs the block any more.
+	@dsp void end() {}
 
 	/// Goes back to the first sample and to silence.
 	@dsp void reset() {}
 
-	/// Goes back to the first sample of an input.
+	/// Goes back to the first sample of a buffer input.
 	@dsp void rewind() {}
 }
 
-class SineStep extends PlanStep {
-	f64 anglePerSample;
-	f32 amplitude;
-	SampleCursor cursor;
+class SinePlayer extends NodePlayer {
+	private const f64 anglePerSample;
+	private const f32 amplitude;
+	private i64 next = 0;
 
-	SineStep(const MemoryRange<f32> left, const MemoryRange<f32> right, f64 anglePerSample, f32 amplitude, SampleCursor cursor) {
-		super(left, right);
+	SinePlayer(i64 blockFrames, f64 anglePerSample, f32 amplitude) {
+		super(blockFrames);
 		self.anglePerSample = anglePerSample;
 		self.amplitude = amplitude;
-		self.cursor = cursor;
 	}
 
 	@dsp override void run(i64 frames) {
-		addSine(self.left, self.right, frames, self.anglePerSample, self.amplitude, self.cursor.next);
-		self.cursor.next += frames;
+		addSine(self.left, self.right, frames, self.anglePerSample, self.amplitude, self.next);
+		self.next += frames;
 	}
 
 	@dsp override void reset() {
-		self.cursor.next = 0;
+		self.next = 0;
 	}
 }
 
-class BufferStep extends PlanStep {
-	MemoryRange<f32> sourceL;
-	MemoryRange<f32> sourceR;
-	SampleCursor cursor;
+/// The samples of a buffer input. Nothing changes them any more, so any thread can read them.
+class StereoSamples {
+	private const MemoryRange<f32> left;
+	private const MemoryRange<f32> right;
+	/// How many samples both sides have.
+	private const i64 count;
 
-	BufferStep(const MemoryRange<f32> left, const MemoryRange<f32> right, const MemoryRange<f32> sourceL, const MemoryRange<f32> sourceR, SampleCursor cursor) {
-		super(left, right);
-		self.sourceL = sourceL;
-		self.sourceR = sourceR;
-		self.cursor = cursor;
+	StereoSamples(@exclusive MemoryRange<f32> left, @exclusive MemoryRange<f32> right) {
+		self.count = Math.min(left.length, right.length);
+		self.left = left;
+		self.right = right;
+	}
+
+	@inline @dsp @send i64 length { get => self.count; }
+
+	/// A sample of one side, and 0 before the first one and after the last.
+	@inline @dsp @send f32 leftAt(i64 index) {
+		return index >= 0 && index < self.left.length ? self.left[index] : 0.0;
+	}
+
+	@inline @dsp @send f32 rightAt(i64 index) {
+		return index >= 0 && index < self.right.length ? self.right[index] : 0.0;
+	}
+}
+
+class SamplesPlayer extends NodePlayer {
+	private const StereoSamples samples;
+	private i64 next = 0;
+
+	SamplesPlayer(i64 blockFrames, StereoSamples samples) {
+		super(blockFrames);
+		self.samples = samples;
 	}
 
 	@dsp override void run(i64 frames) {
-		i64 from = self.cursor.next;
-		i64 available = Math.min(frames, Math.min(self.sourceL.length, self.sourceR.length) - from);
-		addScaled(self.left, self.sourceL, from, available, 1.0);
-		addScaled(self.right, self.sourceR, from, available, 1.0);
-		self.cursor.next = from + frames;
+		i64 count = Math.min(frames, self.samples.length - self.next);
+		for (i64 i = 0; i < count && i < self.left.length && i < self.right.length; i += 1) {
+			self.left[i] = sanitizeSample(self.left[i] + sanitizeSample(self.samples.leftAt(self.next + i)));
+			self.right[i] = sanitizeSample(self.right[i] + sanitizeSample(self.samples.rightAt(self.next + i)));
+		}
+		self.next += frames;
 	}
 
 	@dsp override void reset() {
-		self.cursor.next = 0;
+		self.next = 0;
 	}
 
 	@dsp override void rewind() {
-		self.cursor.next = 0;
+		self.next = 0;
 	}
 }
 
-class ProcessorStep extends PlanStep {
-	IAudioProcessorState state;
+/// An input that the audio thread fills itself: it adds to the buffers before a block, and they are silent again after it.
+class LivePlayer extends NodePlayer {
+	LivePlayer(i64 blockFrames) {
+		super(blockFrames);
+	}
 
-	ProcessorStep(const MemoryRange<f32> left, const MemoryRange<f32> right, IAudioProcessorState state) {
-		super(left, right);
+	@dsp override void begin(i64 frames) {}
+
+	/// Empties whole buffers, so that a longer block never hears what a shorter one left behind.
+	@dsp override void end() {
+		self.left.fill(0.0);
+		self.right.fill(0.0);
+	}
+}
+
+class ProcessorPlayer extends NodePlayer {
+	private const IAudioProcessorState state;
+	/// Set by any thread: the sound passes by the processor.
+	private const Atomic<bool> bypassed;
+
+	ProcessorPlayer(i64 blockFrames, @exclusive IAudioProcessorState state, Atomic<bool> bypassed) {
+		super(blockFrames);
 		self.state = state;
+		self.bypassed = bypassed;
 	}
 
 	@dsp override void run(i64 frames) {
-		self.state.processBlock(self.left, self.right, frames);
+		if (!self.bypassed.get()) {
+			self.state.processBlock(self.left, self.right, frames);
+		}
 	}
 
 	@dsp override void reset() {
@@ -112,12 +149,12 @@ class ProcessorStep extends PlanStep {
 	}
 }
 
-class MixerStep extends PlanStep {
-	/// Set by the control thread, or by the audio thread of a bus mixer.
-	Atomic<f32> gain;
+class GainPlayer extends NodePlayer {
+	/// Set by any thread, or by the audio thread of a bus mixer.
+	private const Atomic<f32> gain;
 
-	MixerStep(const MemoryRange<f32> left, const MemoryRange<f32> right, Atomic<f32> gain) {
-		super(left, right);
+	GainPlayer(i64 blockFrames, Atomic<f32> gain) {
+		super(blockFrames);
 		self.gain = gain;
 	}
 
@@ -128,88 +165,211 @@ class MixerStep extends PlanStep {
 	}
 }
 
-class GraphPlan {
-	/// The longest block that every buffer and every processor takes.
-	i64 blockFrames;
-	/// Every node after the ones that feed it.
-	Vector<PlanStep> steps;
-	Vector<PlanInput> inputs;
-	/// The step whose buffers are the sound of the graph, or `null` for silence.
-	PlanStep? output;
+/// The step that feeds another one, and how loud.
+struct PlanInput {
+	const i64 step;
+	const f32 gain;
+}
 
-	GraphPlan(i64 blockFrames, Vector<PlanStep> steps, Vector<PlanInput> inputs, PlanStep? output) {
+/// One node to run, and which of the plan's inputs it sums.
+class PlanStep {
+	/// Where the node's player is while no plan has it.
+	private const AtomicSlot<NodePlayer> home;
+	private const Slot<NodePlayer> player = Slot<NodePlayer>();
+	const i64 firstInput;
+	const i64 endInput;
+
+	PlanStep(AtomicSlot<NodePlayer> home, i64 firstInput, i64 endInput) {
+		self.home = home;
+		self.firstInput = firstInput;
+		self.endInput = endInput;
+	}
+
+	@dsp void enter() {
+		NodePlayer? player = self.home.tryTake();
+		if (player != null) {
+			self.player.put(player);
+		}
+	}
+
+	@dsp void leave() {
+		NodePlayer? player = self.player.take();
+		if (player != null) {
+			self.home.tryPut(player);
+		}
+	}
+
+	/// The node's player, for the caller alone until `put`.
+	@exclusive @inline @dsp NodePlayer? take() {
+		return self.player.take();
+	}
+
+	@inline @dsp void put(@exclusive NodePlayer player) {
+		self.player.put(player);
+	}
+}
+
+/// The nodes of a graph in the order they run, for the thread that plays them.
+class GraphPlan {
+	/// The longest block that every player has room for.
+	const i64 blockFrames;
+	/// Every node after the ones that feed it.
+	private const Vector<PlanStep> steps;
+	private const Vector<PlanInput> inputs;
+	/// The step whose sound is that of the graph, or -1 for silence.
+	private const i64 output;
+	/// The step of the live input that was added first, or -1.
+	const i64 input;
+	/// The sound of the last block.
+	const MemoryRange<f32> left;
+	const MemoryRange<f32> right;
+
+	GraphPlan(i64 blockFrames, Vector<PlanStep> steps, Vector<PlanInput> inputs, i64 input, i64 output) {
 		self.blockFrames = blockFrames;
 		self.steps = steps;
 		self.inputs = inputs;
+		self.input = input;
 		self.output = output;
+		self.left = MemoryRange.allocate<f32>(blockFrames);
+		self.right = MemoryRange.allocate<f32>(blockFrames);
+	}
+
+	/// Takes the players of the nodes, which the plan before has left or the control thread has made.
+	@dsp void enter() {
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			self.steps[i].enter();
+		}
+	}
+
+	/// Leaves the players to the next plan.
+	@dsp void leave() {
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			self.steps[i].leave();
+		}
+	}
+
+	/// The player of a step, for the caller alone until `put`, or `null` when there is no such step.
+	@exclusive @dsp NodePlayer? take(i64 step) {
+		return step >= 0 && step < self.steps.length ? self.steps[step].take() : null;
+	}
+
+	@dsp void put(i64 step, @exclusive NodePlayer player) {
+		if (step >= 0 && step < self.steps.length) {
+			self.steps[step].put(player);
+		}
 	}
 
 	/// Sets every node back to its first sample and clears its processor.
 	@dsp void reset() {
-		Vector<PlanStep> list = self.steps;
-		for (i64 i = 0; i < list.length; i += 1) {
-			list[i].reset();
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			NodePlayer? player = self.take(i);
+			if (player != null) {
+				player.reset();
+				self.put(i, player);
+			}
 		}
 	}
 
 	/// Sets every buffer input back to its first sample.
-	@dsp void rewindInputs() {
-		Vector<PlanStep> list = self.steps;
-		for (i64 i = 0; i < list.length; i += 1) {
-			list[i].rewind();
+	@dsp void rewind() {
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			NodePlayer? player = self.take(i);
+			if (player != null) {
+				player.rewind();
+				self.put(i, player);
+			}
 		}
 	}
 
-	/// Renders `frames` frames into the outputs from `offset` on, a block at a time.
-	@dsp void render(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 offset, i64 frames) {
-		i64 done = 0;
-		while (done < frames) {
-			i64 n = Math.min(frames - done, self.blockFrames);
-			if (n <= 0) {
-				return;
-			}
-			Vector<PlanStep> list = self.steps;
-			for (i64 i = 0; i < list.length; i += 1) {
-				PlanStep step = list[i];
-				self.sumInputs(step, n);
-				step.run(n);
-			}
-			PlanStep? sink = self.output;
-			bool written = sink != null && outL.tryCopyRange(offset + done, sink.left, 0, n) && outR.tryCopyRange(offset + done, sink.right, 0, n);
-			if (!written) {
-				outL.tryFillRange(0.0, offset + done, n);
-				outR.tryFillRange(0.0, offset + done, n);
-			}
-			done += n;
-		}
-	}
-
-	@dsp private void sumInputs(PlanStep step, i64 frames) {
-		step.left.tryFillRange(0.0, 0, frames);
-		step.right.tryFillRange(0.0, 0, frames);
-		Vector<PlanInput> feeds = self.inputs;
-		for (i64 e = step.firstInput; e < step.endInput; e += 1) {
-			if (e >= 0 && e < feeds.length) {
-				PlanInput feed = feeds[e];
-				addScaled(step.left, feed.left, 0, frames, feed.gain);
-				addScaled(step.right, feed.right, 0, frames, feed.gain);
+	/// Plays up to `frames` frames, no more than `blockFrames`, into `left` and `right`, and says how many.
+	@dsp i64 play(i64 frames) {
+		i64 count = Math.min(frames, self.blockFrames);
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			PlanStep step = self.steps[i];
+			NodePlayer? player = step.take();
+			if (player != null) {
+				player.begin(count);
+				for (i64 e = step.firstInput; e < step.endInput; e += 1) {
+					if (e < 0 || e >= self.inputs.length) {
+						break;
+					}
+					PlanInput input = self.inputs[e];
+					NodePlayer? source = self.take(input.step);
+					if (source != null) {
+						addScaled(player.left, source.left, count, input.gain);
+						addScaled(player.right, source.right, count, input.gain);
+						self.put(input.step, source);
+					}
+				}
+				player.run(count);
+				step.put(player);
 			}
 		}
+		NodePlayer? sink = self.take(self.output);
+		if (sink == null) {
+			self.left.tryFillRange(0.0, 0, count);
+			self.right.tryFillRange(0.0, 0, count);
+		} else {
+			self.left.tryCopyRange(0, sink.left, 0, count);
+			self.right.tryCopyRange(0, sink.right, 0, count);
+			self.put(self.output, sink);
+		}
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			NodePlayer? player = self.take(i);
+			if (player != null) {
+				player.end();
+				self.put(i, player);
+			}
+		}
+		return count;
 	}
 }
 
-/// Adds `count` samples of `source`, from `from` on, to the start of `target`.
-@dsp void addScaled(MemoryRange<f32> target, const MemoryRange<f32> source, i64 from, i64 count, f32 gain) {
-	for (i64 i = 0; i < count; i += 1) {
-		i64 at = from + i;
-		if (i < target.length && at >= 0 && at < source.length) {
-			target[i] = sanitizeSample(target[i] + sanitizeSample(source[at]) * gain);
+/// The end of the audio thread for plans of a graph.
+class GraphReader {
+	private const PlanReader<GraphPlan> plans;
+
+	GraphReader(@exclusive PlanReader<GraphPlan> plans) {
+		self.plans = plans;
+	}
+
+	/// The players go on in the plan of the next reader.
+	~GraphReader() {
+		GraphPlan? kept = self.plans.takeKept();
+		if (kept != null) {
+			kept.leave();
 		}
+	}
+
+	/// The plan for the next block, or `null` before the first one was published. The caller gives it back with `put`.
+	@exclusive @dsp GraphPlan? take() {
+		GraphPlan? next = self.plans.tryTakeNext();
+		GraphPlan? before = self.plans.takeKept();
+		if (next == null) {
+			return before;
+		}
+		if (before != null) {
+			before.leave();
+			self.plans.leave(before);
+		}
+		next.enter();
+		return next;
+	}
+
+	@dsp void put(@exclusive GraphPlan plan) {
+		self.plans.put(plan);
+	}
+}
+
+/// Adds the first `count` samples of `source` to those of `target`.
+@dsp void addScaled(MemoryRange<f32> target, MemoryRange<f32> source, i64 count, f32 gain) {
+	for (i64 i = 0; i < count && i < target.length && i < source.length; i += 1) {
+		target[i] = sanitizeSample(target[i] + sanitizeSample(source[i]) * gain);
 	}
 }
 
 /// Multiplies the first `count` samples by `gain`; at 0 the result is silence, whatever was there.
-@dsp void scale(const MemoryRange<f32> samples, i64 count, f32 gain) {
+@dsp void scale(MemoryRange<f32> samples, i64 count, f32 gain) {
 	if (gain == 0.0) {
 		samples.tryFillRange(0.0, 0, count);
 		return;
@@ -220,7 +380,7 @@ class GraphPlan {
 }
 
 /// Adds a sine to both sides. `omega` is the angle per sample and `first` the number of the first sample.
-@dsp void addSine(const MemoryRange<f32> left, const MemoryRange<f32> right, i64 count, f64 omega, f32 amplitude, i64 first) {
+@dsp void addSine(MemoryRange<f32> left, MemoryRange<f32> right, i64 count, f64 omega, f32 amplitude, i64 first) {
 	for (i64 i = 0; i < count && i < left.length && i < right.length; i += 1) {
 		f32 value = sanitizeSample(f32(Math.sin(omega * f64(first + i))) * amplitude);
 		left[i] = sanitizeSample(left[i] + value);

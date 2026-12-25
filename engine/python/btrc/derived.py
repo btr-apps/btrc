@@ -99,12 +99,9 @@ def resolve_derived(types, found, parts_fn) -> None:
             resolve_derived(types, t, parts_fn)
         return c in t.categories
 
-    blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
     for reqs, gr, mf, makes in derives:
-        if (reqs not in blocked and not (makes and gr in granted) and len(parts) >= mf
-                and all(all(has_cat(p, r) for r in reqs) for p in parts)):
+        if gr not in custom_ops and len(parts) >= mf and all(all(has_cat(p, r) for r in reqs) for p in parts):
             found.categories |= {gr}
-            granted.add(gr)
         elif makes:
             found.functions = {op: each for op, each in found.functions.items()
                                if operators.get(op) != gr or not each[0].get("derived")}

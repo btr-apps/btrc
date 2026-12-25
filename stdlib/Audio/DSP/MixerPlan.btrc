@@ -1,290 +1,196 @@
 //! MixerPlan: the buses of an `AudioBusMixer` as its audio thread plays them.
-//!
-//! Like the `GraphPlan` in it, a plan refers to nothing that an edit of the mixer replaces.
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.GraphPlan;
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
 
-/// The sound of a bus: what goes from plan to plan with it. Except for the switches and the gain, which any thread sets, it belongs
-/// to the audio thread.
-class BusSignal {
-	// Set by any thread, read by the audio thread.
-	Atomic<f32> gainDb;
-	const Atomic<bool> muted = Atomic<bool>(false);
-	const Atomic<bool> solo = Atomic<bool>(false);
-	// Set by the audio thread, read by any thread.
-	const Atomic<f64> duckMultiplier = Atomic<f64>(1.0);
+/// Ducks one bus while another one is louder than a threshold. The buses are places in the plan.
+struct PlanRule {
+	const i64 trigger;
+	const i64 target;
+	const f32 threshold;
+	const f64 duckedGain;
+	const f64 attackSeconds;
+	const f64 releaseSeconds;
+	/// How far the target is ducked now. All plans with the rule have this one, and the audio thread alone changes it.
+	const Atomic<f64> envelope;
+}
+
+/// A bus in a plan. What it finds out about a block is of no use for the next one.
+class PlanBus {
+	const Handle<AudioBus> handle;
+	const AudioBusControls controls;
+	/// The place of its parent in the plan, or -1 when it feeds the output. Parents come before their children.
+	const i64 parent;
+	/// The step of the plan's graph that the bus's voices go to.
+	const i64 voices;
 	/// Lets the bus's own voices into its sum, and is shut when a solo elsewhere silences them.
-	Atomic<f32> gate;
+	private const Atomic<f32> gate;
 	/// The bus's gain, after its processors.
-	Atomic<f32> fader;
-
-	MemoryRange<f32> stageL;
-	MemoryRange<f32> stageR;
-	MemoryRange<f32> meterL;
-	MemoryRange<f32> meterR;
+	private const Atomic<f32> fader;
+	/// The sum of the bus and its children, before any processor.
+	const MemoryRange<f32> meterL;
+	const MemoryRange<f32> meterR;
 	f32 peakLevel = 0.0;
 	/// Whether this bus or one above it is soloed, or none is.
 	bool soloFromAbove = true;
 	bool soloInSubtree = false;
 	bool mutedFromAbove = false;
 
-	BusSignal(Atomic<f32> gate, Atomic<f32> fader, f32 defaultGainDb, i64 maxBlockFrames) {
-		self.gainDb = Atomic<f32>(Math.clamp(defaultGainDb, AUDIO_MIN_DB, AUDIO_MAX_DB));
+	PlanBus(Handle<AudioBus> handle, AudioBusControls controls, i64 parent, i64 voices, Atomic<f32> gate, Atomic<f32> fader, i64 blockFrames) {
+		self.handle = handle;
+		self.controls = controls;
+		self.parent = parent;
+		self.voices = voices;
 		self.gate = gate;
 		self.fader = fader;
-		self.stageL = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.stageR = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.meterL = MemoryRange.allocate<f32>(maxBlockFrames);
-		self.meterR = MemoryRange.allocate<f32>(maxBlockFrames);
+		self.meterL = MemoryRange.allocate<f32>(blockFrames);
+		self.meterR = MemoryRange.allocate<f32>(blockFrames);
 	}
 
 	/// The gain of the fader alone, without mute and solo.
 	@dsp f32 faderGain() {
-		return sanitizeSample(f32(f64(dbToLinear(self.gainDb.get())) * self.duckMultiplier.get()));
+		return sanitizeSample(f32(f64(dbToLinear(self.controls.gainDb)) * f64(self.controls.duckMultiplier)));
 	}
 
 	/// Whether a solo lets this bus's sum through.
 	@inline @dsp bool passesSolo() {
 		return self.soloFromAbove || self.soloInSubtree;
 	}
-}
 
-/// Ducks `target` while `trigger` is louder than a threshold. The envelope belongs to the audio thread.
-class SidechainDuckRule {
-	BusSignal trigger;
-	BusSignal target;
-	f32 threshLin;
-	f32 duckLin;
-	f32 atkMs;
-	f32 relMs;
-	f64 envMult = 1.0;
-
-	SidechainDuckRule(BusSignal triggerBus, BusSignal targetBus, f32 thresholdLinear, f32 duckLinear, f32 attackMs, f32 releaseMs) {
-		self.trigger = triggerBus;
-		self.target = targetBus;
-		self.threshLin = thresholdLinear;
-		self.duckLin = duckLinear;
-		self.atkMs = attackMs;
-		self.relMs = releaseMs;
+	@dsp void setGains() {
+		self.gate.set(self.soloFromAbove ? 1.0 : 0.0);
+		self.fader.set(!self.controls.isMuted && self.passesSolo() ? self.faderGain() : 0.0);
 	}
-}
-
-/// A bus in a plan, and the place of its parent there, or -1 when it feeds the output.
-struct PlanBus {
-	BusSignal bus;
-	Handle<AudioBus> handle;
-	i64 parent;
 }
 
 /// The buses, rules and graph an audio thread works from.
 class MixerPlan {
-	f64 rate;
-	i64 blockCap;
+	private const f64 rate;
+	private const i64 blockFrames;
 	/// Parents before their children.
-	Vector<PlanBus> buses;
+	private const Vector<PlanBus> buses;
 	/// The place in `buses` of each slot of the bus table, or -1.
-	MemoryRange<i64> places;
-	Vector<SidechainDuckRule> rules;
-	GraphPlan graph;
+	private const MemoryRange<i64> places;
+	private const Vector<PlanRule> rules;
+	const GraphPlan graph;
 
-	MixerPlan(f64 rate, i64 blockCap, Vector<PlanBus> buses, i64 slots, Vector<SidechainDuckRule> rules, GraphPlan graph) {
+	MixerPlan(f64 rate, Vector<PlanBus> buses, i64 slots, Vector<PlanRule> rules, GraphPlan graph) {
+		MemoryRange<i64> places = MemoryRange.allocate<i64>(slots);
+		places.fill(-1);
+		for (i64 i = 0; i < buses.length; i += 1) {
+			places[buses[i].handle.slot] = i;
+		}
 		self.rate = rate;
-		self.blockCap = blockCap;
+		self.blockFrames = graph.blockFrames;
 		self.buses = buses;
-		self.places = MemoryRange.allocate<i64>(slots);
+		self.places = places;
 		self.rules = rules;
 		self.graph = graph;
-		self.places.fill(-1);
-		for (i64 i = 0; i < buses.length; i += 1) {
-			self.places[buses[i].handle.slot] = i;
-		}
 	}
 
-	/// A bus and its parent, or `null` for a stale handle.
-	@dsp private PlanBus? entryOf(Handle<AudioBus> handle) {
+	@dsp void enter() {
+		self.graph.enter();
+	}
+
+	@dsp void leave() {
+		self.graph.leave();
+	}
+
+	/// The step of the graph that the voices of a bus go to, or -1 for a stale handle.
+	@dsp i64 voicesOf(Handle<AudioBus> handle) {
 		i64 slot = handle.slot;
-		MemoryRange<i64> table = self.places;
-		if (slot < 0 || slot >= table.length) {
-			return null;
+		if (slot < 0 || slot >= self.places.length) {
+			return -1;
 		}
-		i64 place = table[slot];
-		Vector<PlanBus> list = self.buses;
-		if (place < 0 || place >= list.length) {
-			return null;
+		i64 place = self.places[slot];
+		if (place < 0 || place >= self.buses.length) {
+			return -1;
 		}
-		PlanBus entry = list[place];
-		return entry.handle == handle ? entry : null;
+		PlanBus bus = self.buses[place];
+		return bus.handle == handle ? bus.voices : -1;
 	}
 
-	@inline @dsp BusSignal? find(Handle<AudioBus> handle) {
-		PlanBus? entry = self.entryOf(handle);
-		return entry == null ? null : entry.bus;
-	}
-
-	@dsp void setGain(Handle<AudioBus> handle, f32 db) {
-		BusSignal? bus = self.find(handle);
-		if (bus != null && Math.isFinite(f64(db))) {
-			bus.gainDb.set(Math.clamp(db, AUDIO_MIN_DB, AUDIO_MAX_DB));
+	/// Silences the voices that were mixed in for the next block.
+	@dsp void clearVoices() {
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			i64 step = self.buses[i].voices;
+			NodePlayer? voices = self.graph.take(step);
+			if (voices != null) {
+				voices.end();
+				self.graph.put(step, voices);
+			}
 		}
 	}
 
-	@dsp f32 gainDb(Handle<AudioBus> handle) {
-		BusSignal? bus = self.find(handle);
-		return bus == null ? AUDIO_MIN_DB : bus.gainDb.get();
-	}
-
-	@dsp void setMuted(Handle<AudioBus> handle, bool muted) {
-		BusSignal? bus = self.find(handle);
-		if (bus != null) {
-			bus.muted.set(muted);
+	/// Plays up to `frames` frames, no more than fit, into the graph's `left` and `right`, and says how many.
+	@dsp i64 play(i64 frames) {
+		i64 count = Math.min(frames, self.blockFrames);
+		self.routeSolo();
+		self.meter(count);
+		self.duck(count);
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			self.buses[i].setGains();
 		}
+		return self.graph.play(count);
 	}
 
-	@dsp bool isMuted(Handle<AudioBus> handle) {
-		BusSignal? bus = self.find(handle);
-		return bus != null && bus.muted.get();
-	}
-
-	@dsp void setSolo(Handle<AudioBus> handle, bool solo) {
-		BusSignal? bus = self.find(handle);
-		if (bus != null) {
-			bus.solo.set(solo);
-		}
-	}
-
-	@dsp bool isSolo(Handle<AudioBus> handle) {
-		BusSignal? bus = self.find(handle);
-		return bus != null && bus.solo.get();
-	}
-
-	@dsp f32 duckMultiplier(Handle<AudioBus> handle) {
-		BusSignal? bus = self.find(handle);
-		return bus == null ? 1.0 : f32(bus.duckMultiplier.get());
-	}
-
-	@dsp void addVoice(Handle<AudioBus> handle, const MemoryRange<f32> left, const MemoryRange<f32> right, i64 frames, f32 leftGain, f32 rightGain) {
-		BusSignal? bus = self.find(handle);
-		if (bus != null && Math.isFinite(f64(leftGain)) && Math.isFinite(f64(rightGain))) {
-			i64 n = clampStereoFrames(left, right, frames);
-			addScaled(bus.stageL, left, 0, n, leftGain);
-			addScaled(bus.stageR, right, 0, n, rightGain);
-		}
-	}
-
-	@dsp bool anySolo() {
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			if (list[i].bus.solo.get()) {
+	@dsp private bool anySolo() {
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			if (self.buses[i].controls.isSolo) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	/// The linear gain from a bus to the output, with every fader, mute, solo and duck on the way.
-	@dsp f32 effectiveGain(Handle<AudioBus> handle) {
-		PlanBus? at = self.entryOf(handle);
-		if (at == null) {
-			return 0.0;
-		}
-		Vector<PlanBus> list = self.buses;
-		bool heard = !self.anySolo();
-		f64 gain = 1.0;
-		for (i64 seen = 0; seen < list.length && at != null; seen += 1) {
-			gain *= at.bus.muted.get() ? 0.0 : f64(dbToLinear(at.bus.gainDb.get())) * at.bus.duckMultiplier.get();
-			heard = heard || at.bus.solo.get();
-			i64 parent = at.parent;
-			at = parent >= 0 && parent < list.length ? list[parent] : null;
-		}
-		return heard ? sanitizeSample(f32(gain)) : 0.0;
-	}
-
-	@dsp void clearInputs() {
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			BusSignal bus = list[i].bus;
-			bus.stageL.fill(0.0);
-			bus.stageR.fill(0.0);
-		}
-	}
-
-	@dsp void render(const MemoryRange<f32> outL, const MemoryRange<f32> outR, i64 frames) {
-		i64 done = 0;
-		while (done < frames) {
-			i64 n = Math.min(frames - done, self.blockCap);
-			if (n <= 0) {
-				return;
-			}
-			self.routeSolo();
-			self.meter(n);
-			self.duck(n);
-			self.setGains();
-			self.graph.rewindInputs();
-			self.graph.render(outL, outR, done, n);
-			// Clears whole buffers, so that a longer block never hears what a shorter one left behind.
-			self.clearInputs();
-			done += n;
-		}
-	}
-
 	/// Works out where mute and solo reach: down from each bus and up from each soloed one.
 	@dsp private void routeSolo() {
 		bool open = !self.anySolo();
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			PlanBus at = list[i];
-			BusSignal bus = at.bus;
-			bus.soloInSubtree = bus.solo.get();
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			PlanBus bus = self.buses[i];
+			bus.soloInSubtree = bus.controls.isSolo;
 			bus.soloFromAbove = open || bus.soloInSubtree;
-			bus.mutedFromAbove = bus.muted.get();
-			i64 above = at.parent;
-			if (above >= 0 && above < list.length) {
-				BusSignal parent = list[above].bus;
+			bus.mutedFromAbove = bus.controls.isMuted;
+			if (bus.parent >= 0 && bus.parent < self.buses.length) {
+				PlanBus parent = self.buses[bus.parent];
 				bus.soloFromAbove = bus.soloFromAbove || parent.soloFromAbove;
 				bus.mutedFromAbove = bus.mutedFromAbove || parent.mutedFromAbove;
 			}
 		}
-		for (i64 i = list.length - 1; i >= 0; i -= 1) {
-			if (i < list.length) {
-				PlanBus at = list[i];
-				i64 above = at.parent;
-				if (at.bus.soloInSubtree && above >= 0 && above < list.length) {
-					list[above].bus.soloInSubtree = true;
-				}
+		for (i64 i = self.buses.length - 1; i >= 0 && i < self.buses.length; i -= 1) {
+			PlanBus bus = self.buses[i];
+			if (bus.soloInSubtree && bus.parent >= 0 && bus.parent < self.buses.length) {
+				self.buses[bus.parent].soloInSubtree = true;
 			}
 		}
 	}
 
 	/// Sums each bus with its children, before any processor, and takes its peak for the duck rules.
 	@dsp private void meter(i64 frames) {
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			BusSignal bus = list[i].bus;
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			PlanBus bus = self.buses[i];
 			bus.meterL.tryFillRange(0.0, 0, frames);
 			bus.meterR.tryFillRange(0.0, 0, frames);
-			if (bus.soloFromAbove) {
-				addScaled(bus.meterL, bus.stageL, 0, frames, 1.0);
-				addScaled(bus.meterR, bus.stageR, 0, frames, 1.0);
+			NodePlayer? voices = bus.soloFromAbove ? self.graph.take(bus.voices) : null;
+			if (voices != null) {
+				addScaled(bus.meterL, voices.left, frames, 1.0);
+				addScaled(bus.meterR, voices.right, frames, 1.0);
+				self.graph.put(bus.voices, voices);
 			}
 		}
-		for (i64 i = list.length - 1; i >= 0; i -= 1) {
-			if (i < list.length) {
-				PlanBus at = list[i];
-				BusSignal bus = at.bus;
-				bus.peakLevel = Math.max(peakOf(bus.meterL, frames), peakOf(bus.meterR, frames));
-				f32 gain = bus.faderGain();
-				bool heard = gain != 0.0 && !bus.muted.get() && bus.passesSolo();
-				i64 above = at.parent;
-				if (heard && above >= 0 && above < list.length) {
-					BusSignal parent = list[above].bus;
-					addScaled(parent.meterL, bus.meterL, 0, frames, gain);
-					addScaled(parent.meterR, bus.meterR, 0, frames, gain);
-				}
+		for (i64 i = self.buses.length - 1; i >= 0 && i < self.buses.length; i -= 1) {
+			PlanBus bus = self.buses[i];
+			bus.peakLevel = Math.max(peakOf(bus.meterL, frames), peakOf(bus.meterR, frames));
+			f32 gain = bus.faderGain();
+			bool heard = gain != 0.0 && !bus.controls.isMuted && bus.passesSolo();
+			if (heard && bus.parent >= 0 && bus.parent < self.buses.length) {
+				PlanBus parent = self.buses[bus.parent];
+				addScaled(parent.meterL, bus.meterL, frames, gain);
+				addScaled(parent.meterR, bus.meterR, frames, gain);
 			}
 		}
 	}
@@ -292,35 +198,29 @@ class MixerPlan {
 	/// Moves each rule's envelope by the length of the block and sets the duck multipliers.
 	@dsp private void duck(i64 frames) {
 		f64 seconds = f64(frames) / self.rate;
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			list[i].bus.duckMultiplier.set(1.0);
+		for (i64 i = 0; i < self.buses.length; i += 1) {
+			self.buses[i].controls.duck(1.0);
 		}
-		Vector<SidechainDuckRule> all = self.rules;
-		for (i64 i = 0; i < all.length; i += 1) {
-			SidechainDuckRule rule = all[i];
-			BusSignal trigger = rule.trigger;
-			bool active = trigger.peakLevel > rule.threshLin && !trigger.mutedFromAbove && trigger.passesSolo();
-			f64 goal = active ? f64(rule.duckLin) : 1.0;
-			f64 milliseconds = f64(active ? rule.atkMs : rule.relMs);
-			f64 step = Math.clamp(1.0 - Math.exp(-seconds / (milliseconds * 0.001)), 0.0, 1.0);
-			rule.envMult = Math.clamp(rule.envMult + (goal - rule.envMult) * step, 0.0, 1.0);
-			rule.target.duckMultiplier.set(Math.min(rule.target.duckMultiplier.get(), rule.envMult));
-		}
-	}
-
-	@dsp private void setGains() {
-		Vector<PlanBus> list = self.buses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			BusSignal bus = list[i].bus;
-			bus.gate.set(bus.soloFromAbove ? 1.0 : 0.0);
-			bus.fader.set(!bus.muted.get() && bus.passesSolo() ? bus.faderGain() : 0.0);
+		for (i64 i = 0; i < self.rules.length; i += 1) {
+			PlanRule rule = self.rules[i];
+			if (rule.trigger < 0 || rule.trigger >= self.buses.length || rule.target < 0 || rule.target >= self.buses.length) {
+				continue;
+			}
+			PlanBus trigger = self.buses[rule.trigger];
+			AudioBusControls target = self.buses[rule.target].controls;
+			bool active = trigger.peakLevel > rule.threshold && !trigger.mutedFromAbove && trigger.passesSolo();
+			f64 goal = active ? rule.duckedGain : 1.0;
+			f64 step = Math.clamp(1.0 - Math.exp(-seconds / (active ? rule.attackSeconds : rule.releaseSeconds)), 0.0, 1.0);
+			f64 before = rule.envelope.get();
+			f64 envelope = Math.clamp(before + (goal - before) * step, 0.0, 1.0);
+			rule.envelope.set(envelope);
+			target.duck(Math.min(target.duckedBy, envelope));
 		}
 	}
 }
 
 /// The largest magnitude among the first `count` samples.
-@dsp f32 peakOf(const MemoryRange<f32> samples, i64 count) {
+@dsp f32 peakOf(MemoryRange<f32> samples, i64 count) {
 	f32 peak = 0.0;
 	for (i64 i = 0; i < count && i < samples.length; i += 1) {
 		peak = Math.max(peak, Math.abs(samples[i]));
