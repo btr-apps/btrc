@@ -1,6 +1,6 @@
 //! Memory and CPU time of this process on Linux and Android.
 
-import Library.System.PosixMetrics;
+import Library.System.MetricsPosix;
 import Library.System.ProcFile;
 import Library.System.ProcessMetrics;
 
