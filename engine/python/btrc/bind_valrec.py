@@ -366,8 +366,8 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
                       idx: int, constant: str) -> BoundParam:
     """Classifies a pointer that the btrc function doesn't have. C gets null or a constant, whatever it points to."""
     name, takes_fn = p.name or pname, br.is_callback_ref(ref, cls.unit)
-    if fn.kind not in ("c_fn", "objc_msg") or not (
-            ref.pointers or takes_fn or ref.array_len is not None or _void_stars(cls, ref)):
+    pointed = br.resolve_alias(ref, cls.unit, cls.conv, lambda *_: False).pointers
+    if fn.kind not in ("c_fn", "objc_msg") or not (pointed or takes_fn or ref.array_len is not None):
         raise cls._err(f"only a pointer of a C function can be left out, not '{name}' of '{sym_key}'")
     if constant:
         check_bind(constant not in cls.unit.macros,
