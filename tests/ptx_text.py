@@ -82,7 +82,7 @@ class Text:
         for n, (each, what) in enumerate(zip(given, wanted)):
             whole = re.fullmatch(r"\{(.*)\}", each)
             for one in whole[1].split(",") if whole else [each]:
-                assert not (floats and re.fullmatch(r"-?\d+", one.strip())), f"{line}: a float is written as its bits"
+                assert not (floats and re.fullmatch(r"-?\d+|0x.*", one.strip())), f"{line}: a float is written as its bits"
                 self.operand(one.strip(), what, line, n == 0 and not name.startswith(("st", "bra", "bar")))
 
     def operand(self, each: str, what, line: str, result: bool) -> None:
@@ -93,7 +93,8 @@ class Text:
             for n, name in enumerate(re.findall(r"%\w+|\bp\d+", each)):  # an address, then the coordinates of a texel
                 self.operand(name, "any" if name[0] == "p" else 32 if n else 64, line, False)
         elif each[0] in "-0123456789":
-            assert not result and re.fullmatch(r"-?\d+|0f[0-9A-F]{8}|0d[0-9A-F]{16}", each), f"{line}: {each}"
+            assert not result and re.fullmatch(r"-?\d+|0x[0-9A-F]{4}|0f[0-9A-F]{8}|0d[0-9A-F]{16}", each), (
+                f"{line}: {each}")  # 0x and four digits are the bits of an f16, which no instruction has as its type
         elif each not in SPECIAL:
             found = next((scope[each] for scope in reversed(self.scopes) if each in scope), None)
             assert found is not None, f"{line}: {each} isn't declared"

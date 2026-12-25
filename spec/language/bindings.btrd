@@ -950,7 +950,5 @@ surface link_flagsFields;
 @surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",
 	ok = "-?(0|[1-9][0-9]*)", fail = "-?(0|[1-9][0-9]*)")
 surface statusFields;
-@surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
-surface enum_scalarFields;
 @surface("blocking buffer_pair buffer_unnamed const_macro infallible jni_bytes mode out_array out_name ownership_name sdk_of str_array text thread wide_text")
 surface ruleKinds;

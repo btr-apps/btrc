@@ -6,7 +6,7 @@ from . import bind_rec as brec, bind_report as brep, bind_rules as br
 from .bind_report import check_bind
 from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
-BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "unbindable", "callable_sig"})
+BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "callable_sig"})
 
 
 def _harr_c_type(ha: dict, handles: list[dict]) -> str:

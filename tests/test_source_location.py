@@ -61,7 +61,7 @@ class SourceLocations(Case):
         )
 
     def test_the_function_is_the_one_that_has_the_call(self):
-        self.prints(
+        workspace = self.prints(
             ["main", "main", "Place.where", "outer"],
             "Console.print(function());",
             "Function<string()> later = () => function();",
@@ -72,6 +72,8 @@ class SourceLocations(Case):
 string outer<T : number>(T value) { return function(); }
 """, corpus="Gallery",
         )
+        # Tasks print the name from C, so its bytes are a text of C, which has a 0 at its end.
+        self.assertIn('(uint8_t *)"Place.where", 11', workspace.c("Gallery.Program"))
 
     def test_a_field_and_an_inline_function_have_their_own_line(self):
         self.prints(

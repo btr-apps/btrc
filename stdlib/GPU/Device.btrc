@@ -10,6 +10,7 @@ import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
+import Library.GPU.ImageTextures;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -18,6 +19,7 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
+import Library.Image.{ColorSpace, Image};
 
 /// What a buffer is for, one bit for each use.
 public const u32 BUFFER_USAGE_VERTEX = 1;
@@ -397,6 +399,27 @@ StateError closed(string what, string label = "") {
 }
 
 /// A GPU, or the software device: it makes buffers, textures, samplers, pipelines, swapchains and command encoders.
+///
+/// A program that shows a picture in a window makes these once, and closes them after the window:
+///
+///     GpuDevice device = openNativeDevice();
+///     GpuTexture picture = device.createTextureFromImage(PngCodec.decode(File.readBytes("picture.png")));
+///     GpuSampler smooth = device.createSampler();
+///     ShaderCalls shaders = ShaderCalls(device);
+///     IGpuSwapchain chain = device.createSwapchain(SwapchainDesc(width, height), window);
+///
+/// and then draws each frame:
+///
+///     GpuCall corner = Gpu.call(pictureCorner, f32x4(0.0, 0.0, 1.0, 1.0));
+///     GpuCall color = Gpu.call(pictureColor, picture.argument(), smooth.argument());
+///     device.queue.drawFrame(chain, (encoder, frame) => {
+///         encoder.beginRenderPass(ColorAttachmentDesc(frame.textureId));
+///         shaders.draw(encoder, corner, color, 6);
+///         encoder.endRenderPass();
+///     });
+///
+/// `pictureCorner` and `pictureColor` are `@gpu` functions of `Library.GPU.Kernels`. An app writes its own in the same way,
+/// and gives them to `draw`.
 public class GpuDevice {
 	IGpuBackend gpuImpl;
 	public const GpuAdapterInfo adapterInfo;
@@ -523,6 +546,14 @@ public class GpuDevice {
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
 		self.gpuImpl.resources.noteSupport(id, can);
 		return GpuTexture(self.gpuImpl, id, desc, totalBytes);
+	}
+
+	/// Makes a texture that shows `image` upright, with all its mip levels, so that it looks right at every size. Its texels
+	/// have the colors of the image in `colorSpace`, stored as in the image: linear filters and blending work on these numbers.
+	///
+	/// It returns before the device has copied the pixels, and everything that is submitted later sees them.
+	public GpuTexture createTextureFromImage(Image image, ColorSpace colorSpace = ColorSpace.SRGB, string label = "") {
+		return textureFromImage(self, image, colorSpace, label);
 	}
 
 	/// Makes a sampler. Without `desc` it filters between texels and mip levels, and repeats the last texel at an edge.
