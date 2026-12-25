@@ -23,6 +23,7 @@ file = "Services/FallbackServices.btrc"
 os = ["macos"]
 modules = [
 	"Backends/AppKitControls.btrc",
+	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitWake.btrc",
