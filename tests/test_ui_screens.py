@@ -412,9 +412,15 @@ import Library.UI.ControlCatalog;
 /// The labels that can be seen in the window, from the top down.
 string shown(UISession session) {
 	session.sync();
+	// A reused cell keeps its place in the tree even when it shows another row.
+	Vector<UIInspectNode> labels = session.inspectTree().filter((node) => node.kind == ControlKind.Label && !node.text.isEmpty);
+	labels.sortBy((a, b) => {
+		f64 distance = a.parentHandle == b.parentHandle ? a.frame.x - b.frame.x : a.frame.y - b.frame.y;
+		return distance < 0.0 ? -1 : (distance > 0.0 ? 1 : 0);
+	});
 	string text = "";
-	for node in session.inspectTree() {
-		text = node.kind == ControlKind.Label && !node.text.isEmpty ? f"{text} [{node.text}]" : text;
+	for node in labels {
+		text = f"{text} [{node.text}]";
 	}
 	return text;
 }
@@ -677,7 +683,7 @@ class Screens(test_stdlib_ui.UiProgram):
             "typed: [Song] [Export Song] [Writes a WAV file] [Cmd+E]",
             "exported",
             "after a click: [Song]",
-            "open again: [Song] [Play] [Export Song] [Writes a WAV file] [Cmd+E] [Stop]",
+            "open again: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play] [Stop]",
         ])
 
     def test_a_command_that_needs_a_confirmation_asks_first(self):
