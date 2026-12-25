@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gpu_software_scenes import (
-    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HUGE, LARGEST, LEVEL_TEXELS, LINES,
+    BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HALVES, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEW_PAIRS, VIEWS, VOLUME, VOLUME_PLACES,
     VOLUME_TEXELS, WILD, bits, f32, packed, program,
 )  # fmt: skip
@@ -348,7 +348,7 @@ def view_mask(view: tuple[float, ...], scissor: tuple[int, ...], rounded: tuple[
     return [sum(1 << x for x in range(SIZE) if seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)) for y in range(SIZE)]
 
 
-def check_view_pairs(test: unittest.TestCase, lines: list[str]) -> None:
+def check_view_pairs(test: unittest.TestCase, lines: list[str], drops_far: bool = False) -> None:
     """Both halves cover each visible pixel exactly once, even on the diagonal, before and after trimming."""
     for view, rows in VIEW_PAIRS.items():
         left, top, width, height = view
@@ -357,6 +357,8 @@ def check_view_pairs(test: unittest.TestCase, lines: list[str]) -> None:
         masks = [words(line) for line in lines[rows]]
         test.assertEqual(len(masks), 4 if any(square) else 2, view)
         for n, (one, other) in enumerate(batched(masks, 2)):
+            if drops_far and n == 0 and not any(one + other):
+                continue
             with test.subTest(view=view, trimmed=bool(n)):
                 test.assertEqual([a & b for a, b in zip(one, other, strict=True)], [0] * SIZE)
                 test.assertEqual([a | b for a, b in zip(one, other, strict=True)], square)
@@ -719,11 +721,14 @@ class Freedom(NamedTuple):
     store: float = 0.6
     # Whether the fourth texel where three faces of a cube meet is another one than the average of the three.
     cube_corners: bool = False
+    # Whether a triangle as large as the largest viewport can be left out where only the last pixels of it are in the
+    # target. No rule allows this: it's a fault of lavapipe. The same triangle trimmed to the target has to be right.
+    drops_far: bool = False
 
 
 STRICT = Freedom()
 METAL = Freedom(cut=Fraction(1, 2**11), cube_corners=True)
-LAVAPIPE = Freedom(cut=Fraction(1, 2**13), store=0.99)
+LAVAPIPE = Freedom(cut=Fraction(1, 2**13), store=0.99, drops_far=True)
 
 
 class DeviceTests(unittest.TestCase):
@@ -783,6 +788,8 @@ class DeviceTests(unittest.TestCase):
             size = max(max(c) - min(c) for c in zip(*at))
             sides = [(Fraction(first), Fraction(first) + Fraction(count)) for first, count in zip(view[:2], view[2:])]
             drawn, want = words(line), view_mask(view, scissor, rounded)
+            if self.freedom.drops_far and view in VIEW_PAIRS and corners in HALVES and not any(drawn):
+                continue
             for y, (row, expected) in enumerate(zip(drawn, want, strict=True)):
                 for x in range(SIZE):
                     if not (row ^ expected) & (1 << x):
@@ -797,7 +804,7 @@ class DeviceTests(unittest.TestCase):
                         self.fail(f"{view}, {scissor}, {corners} at ({x}, {y})\n" + "\n".join(rows))
 
     def check_largest_views(self) -> None:
-        check_view_pairs(self, self.lines["view"])
+        check_view_pairs(self, self.lines["view"], self.freedom.drops_far)
 
     def check_wild_positions(self) -> None:
         """NaN draws nothing anywhere. What infinity does is left open."""
