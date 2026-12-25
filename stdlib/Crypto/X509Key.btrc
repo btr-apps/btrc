@@ -159,7 +159,7 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 			return (X509SignatureAlgorithm.RsaPssSha384, saltLen);
 		case HashAlgorithm.SHA512:
 			return (X509SignatureAlgorithm.RsaPssSha512, saltLen);
-		case HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512:
+		case HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512, HashAlgorithm.SHA3_256, HashAlgorithm.SHA3_512:
 			throw FormatError("unsupported RSASSA-PSS hash");
 	}
 }

@@ -8,6 +8,7 @@ import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
 import Library.Crypto.KeyPair;
+import Library.Crypto.MLKEM;
 import Library.Crypto.NISTCurve;
 import Library.Crypto.X25519;
 import Library.Crypto.X509Certificate;
@@ -202,35 +203,117 @@ public interface ICertificateVerifier {
 	return scheme == TLSSignatureScheme.RsaPssRsaeSha256 || scheme == TLSSignatureScheme.RsaPssRsaeSha384 || scheme == TLSSignatureScheme.RsaPssRsaeSha512;
 }
 
-/// One side of a key exchange over X25519, P-256 or P-384, with a private key that is used for one connection and then wiped.
+/// One side of a key exchange over X25519, P-256, P-384, or hybrid X25519MLKEM768, with a private key wiped on close.
 public class ECDHEKeyExchange {
 	/// Negotiated TLS named group.
 	public const TLSNamedGroup group;
-	/// Null for X25519.
+	/// Null for X25519 and X25519MLKEM768.
 	private NISTCurve? curve;
 	private KeyPair keyPair;
 	private bool closed = false;
 
-	private ECDHEKeyExchange(TLSNamedGroup group, NISTCurve? curve) {
+	private ECDHEKeyExchange(TLSNamedGroup group, NISTCurve? curve, KeyPair keyPair) {
 		self.group = group;
 		self.curve = curve;
-		self.keyPair = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
+		self.keyPair = keyPair;
 	}
 
 	~ECDHEKeyExchange() {
 		self.close();
 	}
 
-	/// Generates a fresh ephemeral ECDHE key exchange instance for `group`.
+	/// Generates a fresh ephemeral client key exchange instance for `group`.
 	public static ECDHEKeyExchange generate(TLSNamedGroup group) {
 		switch (group) {
 			case TLSNamedGroup.X25519:
-				return ECDHEKeyExchange(group, null);
+				return ECDHEKeyExchange(group, null, X25519.generateKeyPair());
 			case TLSNamedGroup.Secp256r1:
-				return ECDHEKeyExchange(group, NISTCurve.p256());
+				NISTCurve p256 = NISTCurve.p256();
+				return ECDHEKeyExchange(group, p256, p256.generateKeyPair());
 			case TLSNamedGroup.Secp384r1:
-				return ECDHEKeyExchange(group, NISTCurve.p384());
+				NISTCurve p384 = NISTCurve.p384();
+				return ECDHEKeyExchange(group, p384, p384.generateKeyPair());
+			case TLSNamedGroup.X25519MLKEM768:
+				return ECDHEKeyExchange(group, null, ECDHEKeyExchange.generateHybridKeyPair());
 		}
+	}
+
+	private static KeyPair generateHybridKeyPair() {
+		KeyPair kem = MLKEM768.generateKeyPair();
+		KeyPair x25519 = X25519.generateKeyPair();
+		MemoryRange<u8> pub = MemoryRange.allocate<u8>(MLKEM768_EK_BYTES + 32);
+		MemoryRange<u8> sec = MemoryRange.allocate<u8>(MLKEM768_DK_BYTES + 32);
+		try {
+			pub.copyRange(0, kem.publicKey, 0, MLKEM768_EK_BYTES);
+			pub.copyRange(MLKEM768_EK_BYTES, x25519.publicKey, 0, 32);
+			MemoryRange<u8> kemSec = kem.secretKey;
+			MemoryRange<u8> xSec = x25519.secretKey;
+			try {
+				sec.copyRange(0, kemSec, 0, MLKEM768_DK_BYTES);
+				sec.copyRange(MLKEM768_DK_BYTES, xSec, 0, 32);
+			} finally {
+				kemSec.wipe();
+				xSec.wipe();
+			}
+		} finally {
+			kem.wipe();
+			x25519.wipe();
+		}
+		return KeyPair(pub, sec);
+	}
+
+	/// Server-side key agreement for `group` against `clientShare`, returning `(serverShare, sharedSecret)`.
+	public static (MemoryRange<u8>, MemoryRange<u8>) encapsulate(TLSNamedGroup group, const MemoryRange<u8> clientShare) {
+		if (clientShare.length != tlsNamedGroupPublicKeyBytes(group)) {
+			throw TLSError("client key_share length does not match negotiated named group", TLSAlertDescription.IllegalParameter);
+		}
+		if (group != TLSNamedGroup.X25519MLKEM768) {
+			ECDHEKeyExchange kex = ECDHEKeyExchange.generate(group);
+			try {
+				return (kex.publicKey(), kex.decapsulate(clientShare));
+			} finally {
+				kex.close();
+			}
+		}
+		KeyPair x25519 = X25519.generateKeyPair();
+		MemoryRange<u8> xSec = x25519.secretKey;
+		MemoryRange<u8> kemSS = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> xSS = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> serverShare = MemoryRange.allocate<u8>(MLKEM768_CT_BYTES + 32);
+		MemoryRange<u8> combined = MemoryRange.allocate<u8>(MLKEM768_SS_BYTES + 32);
+		try {
+			var (ct, kss) = MLKEM768.encapsulate(clientShare.subrange(0, MLKEM768_EK_BYTES));
+			kemSS = kss;
+			xSS = X25519.scalarMult(xSec, clientShare.subrange(MLKEM768_EK_BYTES, 32));
+			serverShare.copyRange(0, ct, 0, MLKEM768_CT_BYTES);
+			serverShare.copyRange(MLKEM768_CT_BYTES, x25519.publicKey, 0, 32);
+			combined.copyRange(0, kemSS, 0, MLKEM768_SS_BYTES);
+			combined.copyRange(MLKEM768_SS_BYTES, xSS, 0, 32);
+		} catch (InvalidKeyError e) {
+			combined.wipe();
+			throw TLSError(f"invalid client X25519MLKEM768 key_share: {e.message()}", TLSAlertDescription.IllegalParameter);
+		} finally {
+			kemSS.wipe();
+			xSS.wipe();
+			xSec.wipe();
+			x25519.wipe();
+		}
+		return (serverShare, combined);
+	}
+
+	private static MemoryRange<u8> decapsulateHybrid(const MemoryRange<u8> secretKey, const MemoryRange<u8> peerShare) {
+		MemoryRange<u8> kemSS = MLKEM768.decapsulate(secretKey.subrange(0, MLKEM768_DK_BYTES), peerShare.subrange(0, MLKEM768_CT_BYTES));
+		MemoryRange<u8> xSS = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> combined = MemoryRange.allocate<u8>(MLKEM768_SS_BYTES + 32);
+		try {
+			xSS = X25519.scalarMult(secretKey.subrange(MLKEM768_DK_BYTES, 32), peerShare.subrange(MLKEM768_CT_BYTES, 32));
+			combined.copyRange(0, kemSS, 0, MLKEM768_SS_BYTES);
+			combined.copyRange(MLKEM768_SS_BYTES, xSS, 0, 32);
+		} finally {
+			kemSS.wipe();
+			xSS.wipe();
+		}
+		return combined;
 	}
 
 	/// Returns the public key share bytes to send in `key_share`.
@@ -238,16 +321,19 @@ public class ECDHEKeyExchange {
 		return self.keyPair.publicKey;
 	}
 
-	/// Computes the ECDH shared secret with `peerShare` and wipes the local secret scalar copy in `finally`.
+	/// Computes the shared secret with `peerShare` and wipes local secret copies in `finally`.
 	public MemoryRange<u8> decapsulate(const MemoryRange<u8> peerShare) {
 		if (self.closed) {
 			throw TLSError("ephemeral ECDHE key exchange already closed", TLSAlertDescription.InternalError);
 		}
-		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.group)) {
+		if (peerShare.length != tlsNamedGroupServerShareBytes(self.group)) {
 			throw TLSError("peer key_share length does not match negotiated named group", TLSAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> secretKey = self.keyPair.secretKey;
 		try {
+			if (self.group == TLSNamedGroup.X25519MLKEM768) {
+				return ECDHEKeyExchange.decapsulateHybrid(secretKey, peerShare);
+			}
 			NISTCurve? curve = self.curve;
 			return curve == null ? X25519.scalarMult(secretKey, peerShare) : curve.sharedSecret(secretKey, peerShare);
 		} catch (InvalidKeyError e) {

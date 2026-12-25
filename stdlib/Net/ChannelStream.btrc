@@ -11,6 +11,7 @@ import Library.Net.Transport;
 const i64 CHANNEL_LENGTH_BYTES = 4;
 const i64 CHANNEL_FRAME_OVERHEAD = 17;
 const i64 CHANNEL_READ_BYTES = 4096;
+const i64 CHANNEL_MAX_REKEYS_WITHOUT_DATA = 8;
 
 /// The longest message a `ChannelStream` sends or accepts.
 public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
@@ -169,6 +170,8 @@ public class ChannelStream {
 	///
 	/// After a time-out, call it again: what has arrived of a message is kept.
 	public MemoryRange<u8>? receive() {
+		i64? deadlineNs = self.transport.readDeadline();
+		i64 rekeys = 0;
 		while (!self.peerEnded) {
 			if (self.isClosed) {
 				throw StateError("ChannelStream is closed");
@@ -176,19 +179,24 @@ public class ChannelStream {
 			if (!self.channel.isConfirmed) {
 				throw StateError("the user hasn't confirmed the pairing code of this ChannelStream");
 			}
-			self.fill(CHANNEL_LENGTH_BYTES);
+			self.fill(CHANNEL_LENGTH_BYTES, deadlineNs);
 			i64 length = i64(Bytes.readU32BE(self.incoming.waiting(), 0));
 			if (length < CHANNEL_FRAME_OVERHEAD || length > CHANNEL_MAX_MESSAGE_BYTES + CHANNEL_FRAME_OVERHEAD) {
 				self.abandon();
 				throw AuthenticationError("a channel frame has an impossible length");
 			}
-			self.fill(CHANNEL_LENGTH_BYTES + length);
+			self.fill(CHANNEL_LENGTH_BYTES + length, deadlineNs);
 			MemoryRange<u8> frame = self.incoming.take(CHANNEL_LENGTH_BYTES + length).sliceFrom(CHANNEL_LENGTH_BYTES);
 			try {
 				switch (self.channel.receive(frame)) {
 					case ChannelReceive.Message(payload):
 						return payload;
 					case ChannelReceive.Rekeyed:
+						rekeys += 1;
+						if (rekeys > CHANNEL_MAX_REKEYS_WITHOUT_DATA) {
+							self.abandon();
+							throw AuthenticationError("peer exceeded consecutive channel rekey limit");
+						}
 						continue;
 					case ChannelReceive.Closed:
 						self.peerEnded = true;
@@ -202,11 +210,11 @@ public class ChannelStream {
 	}
 
 	/// Reads until `count` bytes wait in `incoming`. A time-out keeps what is there; any other failure ends the connection.
-	private void fill(i64 count) {
+	private void fill(i64 count, i64? deadlineNs) {
 		while (self.incoming.length < count) {
 			i64 got = 0;
 			try {
-				got = self.transport.read(self.incoming.room(count - self.incoming.length));
+				got = self.transport.readBefore(self.incoming.room(count - self.incoming.length), deadlineNs);
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.TimedOut) {
 					self.abandon();
@@ -221,12 +229,16 @@ public class ChannelStream {
 				throw PlatformError("ChannelStream.receive", kind = ErrorKind.BrokenPipe, detail = "the connection ended without the peer closing the channel");
 			}
 			self.incoming.add(got);
+			if (self.incoming.length < count && SocketDeadline.isOver(deadlineNs)) {
+				throw SocketDeadline.timeOut("ChannelStream.receive");
+			}
 		}
 	}
 
 	/// Closes without a last frame, after a failure.
 	@noThrow private void abandon() {
 		self.isClosed = true;
+		self.incoming.wipe();
 		self.channel.close();
 		self.transport.close();
 	}
