@@ -22,8 +22,8 @@ const i64 PIPEWIRE_LONGEST_WAIT_MS = 5000;
 const i64 PIPEWIRE_MOST_NEWS = 8192;
 
 /// Thrown when no PipeWire daemon runs for this user, or when it ended.
-public class PipeWireUnavailableError extends StateError {
-	public PipeWireUnavailableError(string text) {
+class PipeWireUnavailableError extends StateError {
+	PipeWireUnavailableError(string text) {
 		super(text);
 	}
 }

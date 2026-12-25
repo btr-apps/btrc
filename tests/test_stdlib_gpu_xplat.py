@@ -135,8 +135,10 @@ def make_gpu_app(tmp: Path, name: str, main_src: str) -> Path:
     rel_core = os.path.relpath((ROOT / "stdlib" / "Core").resolve(), pkg)
     rel_geometry = os.path.relpath((ROOT / "stdlib" / "Geometry").resolve(), pkg)
     rel_sys = os.path.relpath((ROOT / "stdlib" / "System").resolve(), pkg)
+    rel_image = os.path.relpath((ROOT / "stdlib" / "Image").resolve(), pkg)
     rel_gpu = os.path.relpath(STDLIB_GPU.resolve(), pkg)
-    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.Geometry": rel_geometry, "Library.System": rel_sys, "Library.GPU": rel_gpu}))
+    (pkg / "btrc.toml").write_text(manifest(name, folders={"Library.Core": rel_core, "Library.Geometry": rel_geometry, "Library.Image": rel_image,
+                                                          "Library.System": rel_sys, "Library.GPU": rel_gpu}))
     (pkg / "Main.btrc").write_text(main_src)
     return pkg
 
@@ -230,9 +232,12 @@ void main() {
 \t\t\tstream.present(slot, i + 1, 1000 + 16680000 + i * 10000);
 \t\t}
 \t}
-\tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {SwapchainDesc(8, 8, 59.94).refreshRateHz} Hz");
+\tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {stream.displayRateHz || 0.0} Hz");
 \tGpuDevice dev = GpuDevice.createSoftware(); try {
-\t\ttry { dev.createSwapchain(SwapchainDesc(8, 8, -1.0)).close(); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\t\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(8, 8)); try {
+\t\t\ttry { chain.frameStream.displayRateHz = -1.0; } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\t\t\tConsole.print(f"a swapchain without a window knows no rate: {chain.refreshRateHz == null}, {chain.frameStream.targetBudgetNs} ns");
+\t\t} finally { chain.close(); }
 \t} finally { dev.close(); }
 }
 """
@@ -251,7 +256,8 @@ void main() {
 \tGpuDevice dev = openNativeDevice(); try {
 \tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 120)); try {
+\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
+\t\tchain.frameStream.displayRateHz = 120.0;
 \t\tfor (i32 i = 0; i < 2; i += 1) {
 \t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
 \t\t\tif (frame == null) {
@@ -267,7 +273,7 @@ void main() {
 \t\t\t}
 \t\t\tdev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
 \t\t}
-\t\tFrameTiming slow = chain.frameStream.timingAt(0);
+\t\tFrameTiming slow = chain.frameStream[0];
 \t\tConsole.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
 \t} finally { chain.close(); } } finally { a.close(); } } finally { pipe.close(); } } finally { dev.close(); }
 }
@@ -452,7 +458,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
 \tGpuRenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "count")); try {
 \tGpuTexture depth = dev.createTexture(64, 48, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
-\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48, 60.0)); try {
+\tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48)); try {
 \t\treturn countFrames(dev, compute, draw, depth, chain, readings);
 \t} finally { chain.close(); } } finally { depth.close(); } } finally { draw.close(); }
 }
@@ -511,6 +517,7 @@ class GpuXplatTests(unittest.TestCase):
         self.assertEqual(run_gpu_app("FrameTimingApp", FRAME_TIMING_SRC), [
             "1 late, 16683350 ns, 59.94 Hz",
             "a display's refresh rate must be above 0 and at most 1000000000 Hz",
+            "a swapchain without a window knows no rate: true, 0 ns",
         ])
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")

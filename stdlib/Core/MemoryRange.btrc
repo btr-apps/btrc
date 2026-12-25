@@ -1,4 +1,4 @@
-//! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
+//! MemoryRange: a part of a list, an array or a file's bytes, without a copy. A function that reads or fills memory takes one.
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;
@@ -67,6 +67,18 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 			return;
 		}
 		@storeElement(self.rangeAddr, index, value);
+	}
+
+	/// Where the element at `index` is, for a change to a part of it: `bodies[0].x = 5`.
+	@proven(index < length => placeUnchecked) @inline Address<T> place(i64 index) {
+		if (index < 0 || index >= self.size) {
+			return throwOutside<Address<T>>(index, self.size);
+		}
+		return Memory.offset(self.rangeAddr, index);
+	}
+
+	@inline @realtime Address<T> placeUnchecked(i64 index) {
+		return Memory.offset(self.rangeAddr, index);
 	}
 
 	/// Returns a sub-range starting at `offset` with `length` elements.

@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, Reader, read
+from .reader import LENGTH, Annotation, Bare, Declaration, LanguageError, Reader, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"  # the folder spec/schema/ has more of it
 ANY = "any"
@@ -231,7 +231,7 @@ def escape_byte(pattern: str, byte: int, where: str) -> str:
 
 
 def byte_escapes(declaration: Declaration, name: str, templates: dict) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter. One that writes none needs no `@escape`."""
+    """How a target writes each byte value in a `String` parameter. One that writes none needs no `@escape`."""
     escapes = declaration.all("escape")
     if len(escapes) > 1:
         raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
@@ -278,6 +278,17 @@ def optional_only(declaration: Declaration, name: str) -> Annotation | None:
     if len(found) > 1:
         raise LanguageError(f"{found[1].where}: '{declaration.name}' already has @{name}")
     return found[0] if found else None
+
+
+def conditions(written: Declaration) -> tuple[dict[str, list[list[str]]], dict[str, int]]:
+    """What a template is for: the types and categories of type parameters, and the least that number parameters are."""
+    when, least = {}, {}
+    for name, *values in (each.values for each in written.all("when")):
+        if isinstance(values[0], int):
+            least[str(name)] = values[0]
+        else:
+            when.setdefault(str(name), []).append([str(each) for each in values])
+    return when, least
 
 
 def includes(written: Declaration) -> list[str]:
@@ -364,23 +375,6 @@ def read_type_meta(declaration: Declaration, made, where: str) -> None:
         if not made.generics:
             raise LanguageError(f"{where}: @derives on a type goes on a generic type")
         made.derives = parse_derives(der, where)
-
-
-def read_feature_meta(feature: Feature, where: str) -> None:
-    """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
-    wraps = any(p.kind == feature.kind for p in feature.parameters)
-    if der := [a for a in feature.annotations if a.name == "derives"]:
-        if not {"TypeName", "Field"} & set(feature.declares) and not wraps:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type or a field, or wraps one")
-        feature.derives = parse_derives(der, where)
-    if feature.annotation("align") is not None:
-        if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
-            raise LanguageError(f"{where}: @align wraps a declaration with one `Number` parameter")
-        feature.align_wrap = True
-    if feature.annotation("mutating") is not None:
-        if not wraps:
-            raise LanguageError(f"{where}: @mutating goes on a feature that wraps a member")
-        feature.mutating_wrap = True
 
 
 def register_categories(language, declared: list, op_cats: set[str], var_cats: set[str]) -> None:

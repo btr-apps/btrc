@@ -151,10 +151,10 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 
 # What the name of a field or a parameter says that its type doesn't. A key is `name` or `Struct.name`, and a `*` in it
 # stands for any letters: "p*s" = "count:*Count" says that pBindings goes to as many as bindingCount says.
-# `struct` is a pointer to any struct of the library, `struct name` an enumerator with the name of the struct, `size`
+# `any` is a pointer to any struct of the library, `own name` an enumerator with the name of the struct, `size`
 # the size of the struct in bytes, `bytes` a count that is one of bytes, and `null` a pointer that is never given.
 [native.bindings.fields]
-"*" = "count:{text}|bytes:{text}|struct|struct name|size|null"
+"*" = "count:{text}|bytes:{text}|any|own name|size|null"
 
 [[native.bindings.records]]
 "name!" = "{name}"

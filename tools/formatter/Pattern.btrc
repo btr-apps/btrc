@@ -1,0 +1,242 @@
+//! Pattern: how a pattern of the language is laid out: its parts, and where it has spaces.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Data.JSONNode;
+import Library.Core.Set;
+import Formatter.Words;
+
+/// The parts of a pattern, with the numbers of `reader.py`: a word, what a program writes for a parameter, any number of that,
+/// or any number of a group of words and parameters.
+enum PartKind : u8 { Literal = 0, Child = 1, Several = 2, Group = 3 }
+
+/// A part of a pattern, or of an item in what repeats.
+struct Part {
+	const PartKind kind;
+	/// The word of a literal.
+	const i64 word;
+	/// Whether the pattern has a space before it.
+	const bool isApart;
+	/// Of a literal: whether the items of the next block are one level deeper than this.
+	const bool startsBlock;
+
+	/// Of what repeats: the word between two items, or `NO_WORD`, and whether two items without one have a space between them.
+	const i64 separator;
+	const bool itemsApart;
+	/// The parts of an item, for `Grammar.partAt`, and how many of them are parameters.
+	const i64 firstStep;
+	const i64 stepCount;
+	const i64 childCount;
+	/// Whether each item is on a line of its own.
+	const bool isBlock;
+
+	Part(PartKind kind, i64 word, bool isApart, bool startsBlock = false, i64 separator = NO_WORD, bool itemsApart = false, i64 firstStep = 0, i64 stepCount = 0, i64 childCount = 0, bool isBlock = false) {
+		self.kind = kind;
+		self.word = word;
+		self.isApart = isApart;
+		self.startsBlock = startsBlock;
+		self.separator = separator;
+		self.itemsApart = itemsApart;
+		self.firstStep = firstStep;
+		self.stepCount = stepCount;
+		self.childCount = childCount;
+		self.isBlock = isBlock;
+	}
+}
+
+/// Where the parts of a pattern are for `Grammar.partAt`.
+struct PatternRange {
+	const i64 first;
+	const i64 end;
+
+	PatternRange(i64 first, i64 end) {
+		self.first = first;
+		self.end = end;
+	}
+}
+
+/// Reads one pattern. It goes through the pattern's text next to its parts, because only the text has the spaces. In the text
+/// `[[` and `]]` are around what a program can leave out, and `...` comes after what repeats.
+class PatternReader {
+	private JSONItems all;
+	private JSONItems parameters;
+	private JSONItems groups;
+	private WordList words;
+	private Vector<Part> parts;
+	private string text;
+	private i64 at = 0;
+	/// The numbers of the parameters that this pattern leaves out, counted in the order of the text.
+	private Set<i64> absent = Set<i64>();
+
+	PatternReader(JSONNode pattern, WordList words, Vector<Part> parts) {
+		self.all = pattern["parts"].items;
+		self.parameters = pattern["parameters"].items;
+		self.groups = pattern["groups"].items;
+		self.words = words;
+		self.parts = parts;
+		self.text = pattern["text"].text;
+		for number in pattern["absent"].items {
+			self.absent.add(number.integer);
+		}
+	}
+
+	/// Adds the parts that this pattern has to `Grammar`'s.
+	PatternRange read() {
+		Vector<bool> isThere = self.partsThere();
+		Set<i64> openers = Set<i64>();
+		for (i64 index = 0; index < self.all.length; index += 1) {
+			i64 opener = self.openerOf(index);
+			if (opener >= 0) {
+				openers.add(opener);
+			}
+		}
+		Vector<Part> own = [];
+		for (i64 index = 0; index < self.all.length; index += 1) {
+			Part part = self.readPart(self.all[index], openers.has(index), self.openerOf(index) >= 0);
+			if (isThere[index]) {
+				own.push(part);
+			}
+		}
+		i64 first = self.parts.length;
+		self.parts.extend(own);
+		return PatternRange(first, self.parts.length);
+	}
+
+	/// Whether each part is in this pattern. A group is left out as a whole.
+	private Vector<bool> partsThere() {
+		Vector<bool> isThere = [];
+		i64 number = 0;
+		for part in self.all {
+			i64 count = PatternReader.childrenOf(part);
+			isThere.push(count == 0 || !self.absent.has(number));
+			number += count;
+		}
+		for group in self.groups {
+			i64 first = group.items[0].integer;
+			i64 end = group.items[1].integer;
+			bool isLeftOut = false;
+			for (i64 index = first; index < end; index += 1) {
+				isLeftOut = isLeftOut || !isThere[index];
+			}
+			for (i64 index = first; index < end; index += 1) {
+				isThere[index] = !isLeftOut;
+			}
+		}
+		return isThere;
+	}
+
+	private static PartKind kindOf(JSONNode part) {
+		return PartKind(part.items[0].integer);
+	}
+
+	/// How many parameters a part has.
+	private static i64 childrenOf(JSONNode part) {
+		switch (PatternReader.kindOf(part)) {
+			case PartKind.Literal:
+				return 0;
+			case PartKind.Child, PartKind.Several:
+				return 1;
+			case PartKind.Group:
+				i64 count = 0;
+				for step in part.items[1].items {
+					count += PatternReader.childrenOf(step);
+				}
+				return count;
+		}
+	}
+
+	/// The literal before a block, after which its lines are one level deeper, or -1 if the part is no block. A block is code
+	/// that repeats with nothing between two of its items, as the statements in braces are. There can be a part that a program
+	/// can leave out between the two. The pieces of a text with values in it are no block.
+	private i64 openerOf(i64 index) {
+		JSONNode part = self.all[index];
+		if (PatternReader.kindOf(part) != PartKind.Several || !part.items[2].isNull || !self.parameters[part.items[1].integer].items[1].boolean) {
+			return -1;
+		}
+		for each in self.all {
+			if (PatternReader.kindOf(each) == PartKind.Literal && each.items[1].text.length > 1 && each.items[1].text.endsWith("\"")) {
+				return -1;
+			}
+		}
+		i64 before = index;
+		for (i64 number = self.groups.length - 1; number >= 0; number -= 1) {
+			if (self.groups[number].items[1].integer == before) {
+				before = self.groups[number].items[0].integer;
+			}
+		}
+		return before > 0 && PatternReader.kindOf(self.all[before - 1]) == PartKind.Literal ? before - 1 : -1;
+	}
+
+	private Part readPart(JSONNode part, bool startsBlock, bool isBlock) {
+		PartKind kind = PatternReader.kindOf(part);
+		switch (kind) {
+			case PartKind.Literal:
+				string literal = part.items[1].text;
+				return Part(kind, self.words.add(literal), self.stepOver(literal), startsBlock);
+			case PartKind.Child:
+				return Part(kind, NO_WORD, self.stepOver(self.nameOf(part.items[1])));
+			case PartKind.Several, PartKind.Group:
+				Vector<Part> steps = [];
+				if (kind == PartKind.Several) {
+					steps.push(Part(PartKind.Child, NO_WORD, self.stepOver(self.nameOf(part.items[1]))));
+				} else {
+					for step in part.items[1].items {
+						steps.push(self.readPart(step, false, false));
+					}
+				}
+				i64 separator = NO_WORD;
+				if (!part.items[2].isNull) {
+					separator = self.words.add(part.items[2].text);
+					self.stepOver(part.items[2].text);
+				}
+				i64 first = self.parts.length;
+				self.parts.extend(steps);
+				i64 after = self.at;
+				bool itemsApart = self.skipMarks();
+				self.at = after;
+				return Part(kind, NO_WORD, steps[0].isApart, false, separator, itemsApart, first, steps.length, PatternReader.childrenOf(part), isBlock);
+		}
+	}
+
+	private string nameOf(JSONNode parameter) {
+		return self.parameters[parameter.integer].items[0].text;
+	}
+
+	private bool isAt(string wanted) {
+		return self.at + wanted.length <= self.text.length && self.text.slice(self.at, self.at + wanted.length) == wanted;
+	}
+
+	/// Goes to the next part of the text, and returns whether there is a space on the way. One before `...` is none, and neither
+	/// is the one of `] ]]`, which only keeps two brackets apart.
+	private bool skipMarks() {
+		bool isApart = false;
+		while (true) {
+			i64 start = self.at;
+			while (self.at < self.text.length && ASCII.isSpace(self.text.byteAt(self.at))) {
+				self.at += 1;
+			}
+			bool hasSpace = self.at > start;
+			if (self.isAt("...")) {
+				self.at += 3;
+				continue;
+			}
+			bool isEnd = self.isAt("]]");
+			bool keepsApart = isEnd && start > 0 && self.text.byteAt(start - 1) == ']';
+			isApart = isApart || hasSpace && !keepsApart && self.at < self.text.length;
+			if (!isEnd && !self.isAt("[[")) {
+				break;
+			}
+			self.at += 2;
+		}
+		return isApart;
+	}
+
+	/// Goes over the next part of the text, and returns whether there is a space before it.
+	private bool stepOver(string wanted) {
+		bool isApart = self.skipMarks();
+		if (!self.isAt(wanted)) {
+			throw StateError(f"the pattern `{self.text}` has no '{wanted}' at {self.at}");
+		}
+		self.at += wanted.length;
+		return isApart;
+	}
+}

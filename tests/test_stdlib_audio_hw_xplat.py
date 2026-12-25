@@ -210,7 +210,7 @@ void main() {
 \tg.prepare(testFrames);
 \tVirtualAudioBackend vback = VirtualAudioBackend.simple(testRate, testFrames);
 \tAudioDeviceHost vhost = AudioDeviceHost.withBackend(vback);
-\tAudioStream vstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(g));
+\tAudioStream vstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(g.takePlayer()));
 \ttry {
 \t\tvstream.start();
 \t\tvback.run(0.1);
@@ -223,22 +223,22 @@ void main() {
 \t}
 
 \t// A ring takes sound from this thread to the device's.
-\tVector<MemoryRange<f32>> put = [MemoryRange.allocate<f32>(testFrames), MemoryRange.allocate<f32>(testFrames)];
+\tvar (left, right) = g.renderOffline(testFrames, testFrames);
+\tVector<MemoryRange<f32>> put = [left, right];
 \tVector<MemoryRange<f32>> taken = [MemoryRange.allocate<f32>(testFrames), MemoryRange.allocate<f32>(testFrames)];
-\tg.processBlock(put[0], put[1], testFrames);
 \tAudioRing ring = AudioRing(2, testFrames * 2);
 \tAudioRingWriter into = ring.takeWriter();
 \tAudioRingReader out = ring.takeReader();
 \ti64 pushed = into.put(put, testFrames);
 \tbool ringMatch = pushed == testFrames && out.take(taken, testFrames) == testFrames && taken[0][1] == put[0][1] && taken[1][1] == put[1][1];
-\tRingCallback managed = RingCallback(out);
-\tAudioStream rstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), managed);
+\ti64 room = into.availableWrite;
+\tAudioStream rstream = vhost.open(AudioStreamConfig(output = AudioEndpoint()), RingCallback(out));
 \ttry {
 \t\tinto.put(put, testFrames);
 \t\tinto.put(put, testFrames);
 \t\trstream.start();
 \t\tvback.run(1.5 * f64(testFrames) / testRate);
-\t\tringMatch = ringMatch && managed.underrunCount == 0 && out.availableRead == testFrames;
+\t\tringMatch = ringMatch && ring.underrunCount == 0 && into.availableWrite == room - testFrames;
 \t\trstream.stop();
 \t} finally {
 \t\trstream.close();

@@ -151,7 +151,7 @@ class Header {
 		for each in self.statements {
 			if (each.isChosen) {
 				Statement statement = each.begins(self.enums) ? self.smaller(each, every, used, rows) : each;
-				string name = each.names.filter((string name) => !name.contains(" ")).first() || each.names[0]; // `X` before `struct X`
+				string name = self.nameOf(each.names);
 				string ahead = self.ahead(statement, each.names, known);
 				bool isInHeader = self.functions[name].exists && statement.indexOf("{") >= 0;
 				made[name] = isInHeader ? "" : f"{ahead}{statement.text(each.names)};";
@@ -161,6 +161,12 @@ class Header {
 			made[name] = rows[name] || "";
 		}
 		return made;
+	}
+
+	/// The one of a declaration's names that its row has: `X` before `struct X`, and a type before the values of an enum.
+	private string nameOf(Vector<string> names) {
+		Vector<string> plain = names.filter((string name) => !name.contains(" "));
+		return plain.filter((string name) => !self.constants[name].exists).first() || plain.first() || names[0];
 	}
 
 	/// The declarations that a binding names itself. A macro, which is another name or a constant, gets its row at once.

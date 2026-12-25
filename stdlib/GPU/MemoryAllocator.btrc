@@ -76,7 +76,7 @@
 //!             ... vkMapMemory for all of it, if the type is host visible ...
 //!             return made != null;
 //!         }
-//!         @noThrow public void closeBlock(i32 block) { ... vkFreeMemory(self.device, self.memory[i64(block)], null); ... }
+//!         @noThrow public void closeBlock(i32 block) { ... vkFreeMemory(self.device, self.memory[i64(block)]); ... }
 //!     }
 //!
 //!     // Half of what the program may have, because other libraries in it take memory too.

@@ -1,4 +1,4 @@
-//! UiMonkey: strictly in-process resize-sweep benchmarking, playback benchmarking, and deterministic `PCG32` monkey fuzzing.
+//! UiMonkey: strictly in-process resize-sweep benchmarking, playback benchmarking, and deterministic monkey fuzzing.
 
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
@@ -112,7 +112,7 @@ public struct MonkeyRunReport {
 	}
 }
 
-/// Strictly in-process UI benchmark and deterministic `PCG32` monkey fuzzing driver (zero global HID injection).
+/// Strictly in-process UI benchmark and deterministic monkey fuzzing driver (zero global HID injection).
 public class UiMonkey {
 	/// Adds what `stats` breaks of `budget`, or, without one, that `what` allocated anything in a frame.
 	private static void holdTo(QaBudget? budget, TelemetryStats stats, string what, Vector<QaViolation> violations) {
@@ -225,13 +225,13 @@ public class UiMonkey {
 		return PlaybackReport(UiMonkey.passes(violations), frames, stats, violations);
 	}
 
-	/// Runs a deterministic `PCG32` seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
+	/// Runs a deterministic seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
 	/// Fails when the app takes the input of none of the `steps`. A resize is a step without input.
 	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UiTelemetry telemetry, QaBudget? budget = null, IUiWatchdog? watchdog = null) {
 		if (steps < 0) {
 			throw InvalidArgumentError("runSeededMonkey steps must be non-negative");
 		}
-		PCG32 rng = PCG32(seed);
+		Random rng = Random(seed);
 		Vector<string> chords = ["Tab", "Shift+Tab", "Primary+Z", "Primary+Shift+Z", "Enter", "Escape", "Space"];
 		Vector<string> actions = Vector<string>(steps);
 		Vector<QaViolation> violations = Vector<QaViolation>();

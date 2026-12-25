@@ -1,0 +1,197 @@
+//! Printer: the tokens and comments of a source text with the gaps that its layout has.
+
+import Library.Core.StringBuilder;
+import Library.Core.Text.{UTF8, Unicode};
+import Formatter.Grammar;
+import Formatter.Layout;
+import Formatter.Lexer;
+import Formatter.Words;
+
+/// Writes one source text after another. Of the empty lines in a row between two others it keeps one.
+class Printer {
+	private Words words;
+	private Layout layout;
+	private StringBuilder out = StringBuilder();
+	private MemoryRange<u8> source = MemoryRange.allocate<u8>(0);
+	private i64 depth = 0;
+	/// How many comments the last gap has on lines of their own.
+	private i64 ownLines = 0;
+
+	Printer(Words words, Layout layout) {
+		self.words = words;
+		self.layout = layout;
+	}
+
+	/// The whole text. The last token is its end.
+	string write(MemoryRange<u8> source, Vector<Token> tokens) {
+		self.source = source;
+		self.out.clear();
+		self.depth = 0;
+		i64 last = tokens.length - 1;
+		self.writeStart(tokens[0].start, last == 0);
+		for (i64 index = 0; index < last; index += 1) {
+			i64 before = self.out.length;
+			if (index > 0) {
+				self.writeGap(tokens, index);
+			}
+			bool isAttached = index > 0 && self.out.length == before;
+			if (!isAttached || !self.isLeftOver(tokens, index)) {
+				self.writeSource(tokens[index].start, tokens[index].end);
+			}
+		}
+		if (last > 0) {
+			self.depth = 0;
+			self.writeComments(tokens[last - 1].end, source.length, true);
+			self.out.append("\n");
+		}
+		return self.out.toString();
+	}
+
+	private void writeSource(i64 start, i64 end) {
+		self.out.appendBytes(self.source.slice(start, end - start));
+	}
+
+	private void writeLine(bool isBlank) {
+		self.out.append(isBlank ? "\n\n" : "\n");
+		for (i64 tab = 0; tab < self.depth; tab += 1) {
+			self.out.append("\t");
+		}
+	}
+
+	/// Whether a token is on a line of its own, for its own sake or because there's a comment before it.
+	private bool startsLine(Vector<Token> tokens, i64 index) {
+		if (self.layout.gaps[index].isBreak) {
+			return true;
+		}
+		for (i64 at = tokens[index - 1].end; at < tokens[index].start; at += 1) {
+			if (self.source[at] == '/') {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Whether a token is a comma after the last item of a list that ends on the same line.
+	private bool isLeftOver(Vector<Token> tokens, i64 index) {
+		i64 closes = self.layout.gaps[index + 1].closes;
+		return closes != NO_WORD && tokens[index].word == closes && !tokens[index + 1].keepsGap && !self.startsLine(tokens, index + 1);
+	}
+
+	private void writeGap(Vector<Token> tokens, i64 index) {
+		Token token = tokens[index];
+		Token before = tokens[index - 1];
+		Gap gap = self.layout.gaps[index];
+		self.depth = Math.max(0, self.depth + self.layout.gaps[index - 1].deeperAfter);
+		if (token.keepsGap) {
+			self.writeSource(before.end, token.start);
+			return;
+		}
+		if (!self.startsLine(tokens, index)) {
+			self.depth = Math.max(0, self.depth + gap.deeper);
+			if (gap.space == Space.One || (gap.space == Space.ByTokens && self.layout.needsSpace(tokens, index))) {
+				self.out.append(" ");
+			}
+			return;
+		}
+		if (gap.closes != NO_WORD && before.word != gap.closes) {
+			self.out.append(self.words.textOf(gap.closes));
+		}
+		self.ownLines = 0;
+		bool wasBlank = self.writeComments(before.end, token.start, false);
+		self.depth = Math.max(0, self.depth + gap.deeper);
+		bool keepsBlank = wasBlank && (self.ownLines > 0 || gap.isBreak || self.depth == 0);
+		self.writeLine(keepsBlank || (self.ownLines == 0 && gap.isBlank && self.depth == 0));
+	}
+
+	/// Writes the comments between two tokens, or after the last one: the first after the code on its line, and each other one
+	/// on a line of its own. Returns whether an empty line comes after them.
+	private bool writeComments(i64 start, i64 end, bool isLast) {
+		bool isBlank = false;
+		bool isFirst = true;
+		i64 at = start;
+		while (true) {
+			i64 stop = self.endOfLine(at, end);
+			if (stop == end && !isLast && !isFirst) {
+				return isBlank;
+			}
+			i64 from = self.startOfComment(at, stop);
+			if (from < stop) {
+				if (isFirst) {
+					self.out.append(" ");
+				} else {
+					self.writeLine(isBlank);
+					self.ownLines += 1;
+				}
+				self.writeSource(from, self.endOfComment(from, stop));
+				isBlank = false;
+			} else {
+				isBlank = isBlank || !isFirst;
+			}
+			if (stop == end) {
+				return isBlank;
+			}
+			isFirst = false;
+			at = stop + 1;
+		}
+		return isBlank;
+	}
+
+	/// Writes the comments before the first token, which is at `end`. A text without tokens has only comments: `isAll`.
+	private void writeStart(i64 end, bool isAll) {
+		bool isBlank = false;
+		i64 at = 0;
+		while (at < end) {
+			i64 stop = self.endOfLine(at, end);
+			if (stop == end && !isAll) {
+				break;
+			}
+			i64 from = self.startOfComment(at, stop);
+			if (from < stop) {
+				if (isBlank && !isAll && !self.out.isEmpty) {
+					self.out.append("\n");
+				}
+				self.writeSource(from, self.endOfComment(from, stop));
+				self.out.append("\n");
+			}
+			isBlank = from == stop;
+			at = stop + 1;
+		}
+		if (isBlank && !isAll && !self.out.isEmpty) {
+			self.out.append("\n");
+		}
+	}
+
+	private i64 endOfLine(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end && self.source[at] != '\n') {
+			at += 1;
+		}
+		return at;
+	}
+
+	/// Where the comment of a line starts, or its end without one.
+	private i64 startOfComment(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end && self.source[at] != '/') {
+			at += 1;
+		}
+		return at;
+	}
+
+	/// The end of a comment without the spaces after it, those of other alphabets too.
+	private i64 endOfComment(i64 start, i64 end) {
+		i64 at = end;
+		while (at > start) {
+			i64 last = at - 1;
+			while (last > start && self.source[last] >= 0x80 && self.source[last] < 0xC0) {
+				last -= 1;
+			}
+			var (letter, _) = UTF8.decodeNext(self.source, last);
+			if (!Unicode.isWhitespace(letter)) {
+				break;
+			}
+			at = last;
+		}
+		return at;
+	}
+}

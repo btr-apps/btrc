@@ -1,6 +1,6 @@
 //! AppKitServices: live macOS AppKit implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 //!
-//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiActionTarget`,
+//! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuItemTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
 import Library.UI.Backends.AppKitControls;
@@ -72,24 +72,31 @@ void platformClipboardClear(string? boardName) {
 	}
 }
 
-/// Where an item with an id is in its menu.
-struct MenuPlace {
-	i64 index;
-	bool enabled;
+/// What AppKit asks and calls for a menu item. Whoever keeps it closes it.
+struct MenuTarget {
+	const UiMenuItemTarget target;
+
+	@noThrow MenuTarget(@closes UiMenuItemTarget target) {
+		self.target = target;
+	}
 }
 
 /// The native items for a menu. They are made before the menu shows them, and those that no menu shows any more, or
 /// never did, do nothing when they are chosen.
 class PlatformMenuItems {
 	Function<void(string)>? invokeCb;
+	/// Whether an item can be chosen now, and whether it has a mark.
+	Function<(bool, bool)(string)>? stateOf;
 	Vector<NSMenuItem> objs;
-	Map<string, MenuPlace> places;
-	Vector<ActionTarget> targets = [];
+	/// Where an item with an id is in its menu.
+	Map<string, i64> places;
+	Vector<MenuTarget> targets = [];
 
-	PlatformMenuItems(Function<void(string)>? onInvoke) {
+	PlatformMenuItems(Function<void(string)>? onInvoke, Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
+		self.stateOf = stateOf;
 		self.objs = Vector<NSMenuItem>();
-		self.places = Map<string, MenuPlace>();
+		self.places = Map<string, i64>();
 	}
 
 	void addSeparator() {
@@ -116,24 +123,36 @@ class PlatformMenuItems {
 			return;
 		}
 		Function<void(string)>? cb = self.invokeCb;
-		ActionTarget chosen = ActionTarget(UiActionTarget((u64 _sender) => {
+		Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		// AppKit asks before it shows the item, and before it takes the item's keys.
+		MenuTarget chosen = MenuTarget(UiMenuItemTarget((u64 _sender) => {
 			try {
 				if (cb != null) {
 					cb(id);
 				}
 			} catch (IError ignored) {}
+		}, (u64 _item) => {
+			try {
+				if (stateOf != null) {
+					var (canRun, isOn) = stateOf(id);
+					NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
+					return canRun;
+				}
+			} catch (IError ignored) {}
+			return false;
 		}));
 		self.targets.push(chosen);
 		NSMenuItem_setTarget(item, chosen.target);
 		NSMenuItem_setAction(item, actionSelector());
 		if (!id.isEmpty) {
-			self.places[id] = MenuPlace(self.objs.length, true);
+			self.places[id] = self.objs.length;
 		}
 		self.objs.push(item);
 	}
 
 	@noThrow void letGo() {
 		self.invokeCb = null;
+		self.stateOf = null;
 		try {
 			for item in self.objs {
 				NSMenuItem_setTarget(item, null);
@@ -152,54 +171,43 @@ class PlatformMenuItems {
 	}
 }
 
-/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiActionTarget`.
+/// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiMenuItemTarget`.
 class PlatformMenuPeer {
 	const bool isNative = true;
 	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
-	/// What runs before the menu opens.
-	Function<void()>? onOpen = null;
+	Function<(bool, bool)(string)>? stateOf;
+	/// What runs before the menu opens, to give it other items.
+	Function<void()>? onUpdate = null;
 	private const UiMenuOpening opening;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke) {
+	/// `onInvoke` runs what a person chooses. `stateOf` says whether an item can be chosen now, and whether it has a mark.
+	PlatformMenuPeer(string title, Function<void(string)> onInvoke, Function<(bool, bool)(string)> stateOf) {
 		ensureAppKitApplication();
 		NSMenu? made = NSMenu_alloc();
 		NSMenu? created = made != null ? NSMenu_initWithTitle(made, makeAppKitString(title)) : null;
 		if (created == null) {
 			throw PlatformError("NSMenu.initWithTitle:", -1);
 		}
-		NSMenu_setAutoenablesItems(created, false);
 		self.nativeMenu = created;
 		self.invokeCb = onInvoke;
-		self.shown = PlatformMenuItems(null);
+		self.stateOf = stateOf;
+		self.shown = PlatformMenuItems(null, null);
 		self.opening = UiMenuOpening((u64 _menu) => {
 			try {
-				@weak(self)?.willOpen();
+				@weak(self)?.needsUpdate();
 			} catch (IError ignored) {}
 		});
 		NSMenu_setDelegate(created, self.opening);
 	}
 
-	/// AppKit asks for this before the menu opens, and when it looks for the item of a shortcut.
-	private void willOpen() {
-		Function<void()>? onOpen = self.onOpen;
-		if (!self.isClosed && onOpen != null) {
-			onOpen();
+	private void needsUpdate() {
+		Function<void()>? onUpdate = self.onUpdate;
+		if (!self.isClosed && onUpdate != null) {
+			onUpdate();
 		}
-	}
-
-	/// Shows whether the item `id` can be chosen, and whether it has a mark.
-	void setState(string id, bool enabled, bool isOn) {
-		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
-		if (place == null) {
-			return;
-		}
-		NSMenuItem item = self.shown.objs[place.index];
-		NSMenuItem_setEnabled(item, enabled);
-		NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
-		self.shown.places[id] = MenuPlace(place.index, enabled);
 	}
 
 	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
@@ -208,7 +216,7 @@ class PlatformMenuPeer {
 
 	/// Items for this menu, with none in them yet.
 	PlatformMenuItems newItems() {
-		return PlatformMenuItems(self.invokeCb);
+		return PlatformMenuItems(self.invokeCb, self.stateOf);
 	}
 
 	/// Shows `items` in place of the ones that are in the menu.
@@ -234,11 +242,12 @@ class PlatformMenuPeer {
 	}
 
 	bool triggerNativeItem(string id) {
-		MenuPlace? place = self.isClosed ? null : self.shown.places[id];
-		if (place == null || !place.enabled) {
+		i64? place = self.isClosed ? null : self.shown.places[id];
+		if (place == null) {
 			return false;
 		}
-		NSMenu_performActionForItemAtIndex(self.nativeMenu, place.index);
+		NSMenu_update(self.nativeMenu);
+		NSMenu_performActionForItemAtIndex(self.nativeMenu, place);
 		return true;
 	}
 
@@ -255,7 +264,8 @@ class PlatformMenuPeer {
 		}
 		self.isClosed = true;
 		self.invokeCb = null;
-		self.onOpen = null;
+		self.stateOf = null;
+		self.onUpdate = null;
 		// An `NSMenu` holds its delegate weakly, so that one can end first.
 		self.opening.close();
 		self.shown.letGo();
@@ -303,10 +313,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	}
 }
 
-(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
-	if (!canChooseFiles && !canChooseDirectories) {
-		throw InvalidArgumentError("FilePicker open requires canChooseFiles or canChooseDirectories");
-	}
+NSSavePanel makeOpenPanel(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
 	ensureAppKitApplication();
 	NSSavePanel? panel = NSOpenPanel_openPanel();
 	if (panel == null) {
@@ -316,58 +323,109 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 	NSOpenPanel_setCanChooseDirectories(panel, canChooseDirectories);
 	NSOpenPanel_setAllowsMultipleSelection(panel, allowsMultiple);
 	configureSavePanel(panel, title, allowedExtensions, defaultFileName, initialDir);
-	Vector<string> out = Vector<string>();
-	if (dryRun) {
-		bool matchFiles = NSOpenPanel_canChooseFiles(panel) == canChooseFiles;
-		bool matchDirs = NSOpenPanel_canChooseDirectories(panel) == canChooseDirectories;
-		bool matchMulti = NSOpenPanel_allowsMultipleSelection(panel) == allowsMultiple;
-		string panelTitle = appKitText(NSSavePanel_title(panel));
-		out.push(panelTitle);
-		return (matchFiles && matchDirs && matchMulti, out);
-	}
-	i64 resp = NSSavePanel_runModal(panel);
-	if (resp != MODAL_RESPONSE_OK) {
-		return (false, out);
-	}
-	NSArray? urls = NSOpenPanel_URLs(panel);
-	if (urls != null) {
-		u64 count = NSArray_count(urls);
-		for (u64 i = 0; i < count; i += 1) {
-			NSURL? url = NSArray_objectAtIndex(urls, i);
-			if (url != null) {
-				string p = appKitText(NSURL_path(url));
-				if (!p.isEmpty) {
-					out.push(p);
-				}
-			}
-		}
-	}
-	return (!out.isEmpty, out);
+	return panel;
 }
 
-(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+NSSavePanel makeSavePanel(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
 	ensureAppKitApplication();
 	NSSavePanel? panel = NSSavePanel_savePanel();
 	if (panel == null) {
 		throw PlatformError("NSSavePanel.savePanel", -1);
 	}
 	configureSavePanel(panel, title, allowedExtensions, defaultFileName, initialDir);
-	if (dryRun) {
-		string nameRead = appKitText(NSSavePanel_nameFieldStringValue(panel));
-		string titleRead = appKitText(NSSavePanel_title(panel));
-		bool ok = (defaultFileName.isEmpty || nameRead == defaultFileName) && (title.isEmpty || titleRead == title);
-		return (ok, nameRead.isEmpty ? null : nameRead);
+	return panel;
+}
+
+/// A panel in front of the user, until they answer.
+class PanelQuestion {
+	const NSSavePanel panel;
+	/// Whether it's an `NSOpenPanel`, which can give several paths.
+	const bool opens;
+	private Function<void(Vector<string>)>? answer;
+	/// AppKit keeps a copy of the block, which does nothing any more once this is closed.
+	private UiPanelAnswer? block = null;
+
+	PanelQuestion(NSSavePanel panel, bool opens, Function<void(Vector<string>)> answer) {
+		self.panel = panel;
+		self.opens = opens;
+		self.answer = answer;
 	}
-	i64 resp = NSSavePanel_runModal(panel);
-	if (resp != MODAL_RESPONSE_OK) {
-		return (false, null);
+
+	/// Shows the panel and returns: as a sheet of the front window, or by itself if there is none. The block keeps this until
+	/// the user answers.
+	void ask() {
+		UiPanelAnswer block = UiPanelAnswer((i64 response) => {
+			try {
+				self.end(response == MODAL_RESPONSE_OK);
+			} catch (IError ignored) {}
+		});
+		self.block = block;
+		NSView? window = NSApplication_mainWindow(ensureAppKitApplication());
+		if (window != null) {
+			NSSavePanel_beginSheetModalForWindow_completionHandler(self.panel, window, block);
+		} else {
+			NSSavePanel_beginWithCompletionHandler(self.panel, block);
+		}
 	}
-	NSURL? url = NSSavePanel_URL(panel);
-	if (url == null) {
-		return (false, null);
+
+	/// Passes on what the user chose, which is nothing if they didn't accept.
+	void end(bool accepted) {
+		Function<void(Vector<string>)>? answer = self.answer;
+		self.answer = null;
+		UiPanelAnswer? block = self.block;
+		self.block = null;
+		Vector<string> paths = accepted ? self.paths() : Vector<string>();
+		block?.close();
+		if (answer != null) {
+			answer(paths);
+		}
 	}
-	string p = appKitText(NSURL_path(url));
-	return (!p.isEmpty, p.isEmpty ? null : p);
+
+	private Vector<string> paths() {
+		Vector<string> found = [];
+		if (!self.opens) {
+			addPath(found, NSSavePanel_URL(self.panel));
+			return found;
+		}
+		NSArray? urls = NSOpenPanel_URLs(self.panel);
+		u64 count = urls == null ? 0 : NSArray_count(urls);
+		for (u64 i = 0; i < count; i += 1) {
+			addPath(found, urls == null ? null : NSArray_objectAtIndex(urls, i));
+		}
+		return found;
+	}
+}
+
+void addPath(Vector<string> paths, NSURL? url) {
+	string path = url == null ? "" : appKitText(NSURL_path(url));
+	if (!path.isEmpty) {
+		paths.push(path);
+	}
+}
+
+/// Asks which files to open. `answer` gets their paths later, or none if the user didn't choose any.
+void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, Function<void(Vector<string>)> answer) {
+	PanelQuestion(makeOpenPanel(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir), true, answer).ask();
+}
+
+/// Asks where to save a file. `answer` gets one path later, or none.
+void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, Function<void(Vector<string>)> answer) {
+	PanelQuestion(makeSavePanel(title, allowedExtensions, defaultFileName, initialDir), false, answer).ask();
+}
+
+/// Makes a panel without showing it. Returns whether it has these settings, and its title.
+(bool, Vector<string>) platformProbeOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+	NSSavePanel panel = makeOpenPanel(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir);
+	bool same = NSOpenPanel_canChooseFiles(panel) == canChooseFiles && NSOpenPanel_canChooseDirectories(panel) == canChooseDirectories && NSOpenPanel_allowsMultipleSelection(panel) == allowsMultiple;
+	return (same, [appKitText(NSSavePanel_title(panel))]);
+}
+
+/// Makes a panel without showing it. Returns whether it has these settings, and the name of the file in it.
+(bool, string?) platformProbeSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+	NSSavePanel panel = makeSavePanel(title, allowedExtensions, defaultFileName, initialDir);
+	string name = appKitText(NSSavePanel_nameFieldStringValue(panel));
+	bool same = (defaultFileName.isEmpty || name == defaultFileName) && (title.isEmpty || appKitText(NSSavePanel_title(panel)) == title);
+	return (same, name.isEmpty ? null : name);
 }
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).

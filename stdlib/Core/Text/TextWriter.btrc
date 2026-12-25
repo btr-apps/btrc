@@ -1,4 +1,4 @@
-//! TextWriter: writes one text into the memory of the string that it becomes.
+//! TextWriter: what an f-string writes into. In a program use an f-string or `StringBuilder`.
 
 import Library.Core.Error;
 import Library.Core.IIterable;
@@ -21,7 +21,7 @@ const i64 MAX_SHOWN_DEPTH = 4;
 /// Writes one text into the memory of the string that it becomes. An f-string has one in a variable, so it makes no
 /// other object. `StringBuilder` is the one to hand around: a copy of a writer writes to the same memory until one of the
 /// two is finished.
-public struct TextWriter {
+struct TextWriter {
 	string text;
 	i64 spare;
 	i64 count = 0;

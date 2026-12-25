@@ -338,7 +338,7 @@ class TestStdlibRound2Structs(_SharedStoreTestCase):
 import Library.Scripting.Value;
 
 void main() {
-	// 1. SplitMix64 integer distribution across 512 consecutive integers (low 9 bits must spread widely, not cluster on 1 bucket).
+	// 1. Integer distribution across 512 consecutive integers (low 9 bits must spread widely, not cluster on 1 bucket).
 	Set<u64> fullHashes = Set<u64>();
 	Set<u64> lowBuckets = Set<u64>();
 	Map<ScriptValue, i64> svMap = Map<ScriptValue, i64>();
@@ -554,11 +554,11 @@ void main() {
 		&& @sizeOf<SmoothParam>() == 64 && @alignOf<SmoothParam>() == 64
 		&& @sizeOf<AudioTransport>() == 64 && @alignOf<AudioTransport>() == 64;
 	BiquadProcessor bp = BiquadProcessor(BiquadType.LowPass, 1000.0, 0.707, 0.0);
-	bp.prepare(48000.0, 64);
+	IAudioProcessorState bpState = bp.newState(48000.0, 64);
 	MemoryRange<f32> bpL = MemoryRange.allocate<f32>(16);
 	MemoryRange<f32> bpR = MemoryRange.allocate<f32>(16);
 	bpL[0] = 1.0; bpR[0] = -1.0;
-	bp.processBlock(bpL, bpR, 16);
+	bpState.processBlock(bpL, bpR, 16);
 	bool bpOk = Math.isFinite(f64(bpL[0])) && Math.isFinite(f64(bpR[0])) && bpL[0] > 0.0 && bpR[0] < 0.0
 		&& TempoEntry(480, 500000, 0.5) == TempoEntry(480, 500000, 0.5)
 		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)

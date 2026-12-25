@@ -410,6 +410,8 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     """A node inside a temporary for something that it has to find first, which lasts until the statement ends."""
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
+    if writer.types[owner.type].reference_counted and (lasting := writer.stays(core, owner)):
+        writer.lasting[kept] = lasting
     local = Local(name, owner.type, False, True)
     writer.held[owner] = reading(writer, local, owner.word)
     made = Core(feature, [local, kept, core], core.word)
@@ -514,7 +516,8 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
                                          "param_ranges", "proven", "effects", "forbids", "promises", "consts")},
         **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
                                           "test")},
-        "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),
+        "access": iface["access"], "accessor": iface.get("accessor", ""), "result": iface.get("result"),
+        "exclusive": iface.get("exclusive", ""),
         "result_range": iface.get("result_range"),
         **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
         **({"exported": iface["exported"]} if "exported" in iface else {}),

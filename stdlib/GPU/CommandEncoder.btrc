@@ -88,8 +88,8 @@ void requireRegion(string command, TextureRegion region) {
 	}
 }
 
-/// Recorded commands, for `GpuQueue.submit`. A program that records in every frame keeps one of these for each frame in
-/// flight, and fills it again with `GpuCommandEncoder.finishInto`.
+/// Recorded commands, for `GpuQueue.submit`. The queue is done with them when `submit` returns, so a program that records
+/// in every frame keeps one of these and fills it again with `GpuCommandEncoder.finishInto`. `GpuQueue.drawFrame` does so.
 public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	CommandList list;
 
@@ -261,6 +261,12 @@ public class GpuCommandEncoder {
 			colors.push(color);
 		}
 		self.enterRenderPass();
+	}
+
+	/// The render pass that is open. `command` begins the error if none is.
+	RenderPassDesc openRenderPass(string command) {
+		self.requireRender(command);
+		return self.list.passes[i64(self.list.passCount - 1)];
 	}
 
 	private void enterRenderPass() {

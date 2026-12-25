@@ -50,16 +50,16 @@ public class Outline<T> implements IItems<T> {
 		for (i64 i = 0; i < count; i += 1) {
 			i64 number = numberOf(nodes.items[i]);
 			if (number >= 0 && !placeOf.has(number)) {
-				placeOf.put(number, i);
+				placeOf[number] = i;
 			}
 		}
 		// From the last one, so that the children of a node are in the order of the list.
 		for (i64 i = count - 1; i >= 0; i -= 1) {
 			// A second node with the same number, or one without any, isn't in the tree.
-			if (placeOf.getOr(numberOf(nodes.items[i]), -1) != i) {
+			if ((placeOf[numberOf(nodes.items[i])] || -1) != i) {
 				continue;
 			}
-			i64 parent = placeOf.getOr(parentOf(nodes.items[i]), -1);
+			i64 parent = placeOf[parentOf(nodes.items[i])] || -1;
 			made.parent[i] = parent;
 			if (parent >= 0) {
 				made.next[i] = made.firstChild[parent];

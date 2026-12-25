@@ -20,18 +20,9 @@ public struct FrameTiming {
 	/// When the device finished the frame, or 0 while that isn't known.
 	public i64 finishedNs;
 	public i64 frameDurationNs;
+	/// The display's refresh period, or 0 if its rate wasn't known.
 	public i64 budgetNs;
 	public bool overBudget;
-
-	@inline @noThrow FrameTiming(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 finishedNs, i64 frameDurationNs, i64 budgetNs, bool overBudget) {
-		self.frameIndex = frameIndex;
-		self.acquireNs = acquireNs;
-		self.presentNs = presentNs;
-		self.finishedNs = finishedNs;
-		self.frameDurationNs = frameDurationNs;
-		self.budgetNs = budgetNs;
-		self.overBudget = overBudget;
-	}
 }
 
 /// One preallocated swapchain buffer slot owned by a specific `FrameStream` (read-only public view).
@@ -93,7 +84,8 @@ void requireRefreshRate(f64 refreshRateHz) {
 /// The ring of frames that a swapchain has in flight, and the timing of the latest ones.
 ///
 /// A frame is late when it takes longer than one refresh period of the display. With a `gpuClock`, that
-/// counts the time until the device finished it. Nothing here allocates after the constructor.
+/// counts the time until the device finished it. While the display's rate isn't known, no frame is late. Nothing here
+/// allocates after the constructor.
 public class FrameStream {
 	Vector<FrameSlot> slots;
 	// The timings of the latest frames.
@@ -102,8 +94,7 @@ public class FrameStream {
 	i64 lastDurNs = 0;
 	i32 numBuffers;
 	i32 cursor = 0;
-	IGpuClock? clock = null;
-	f64 rateHz;
+	f64? rateHz;
 	i64 nextFrameIndex = 0;
 	i64 inFlight = 0;
 	i64 presented = 0;
@@ -132,12 +123,12 @@ public class FrameStream {
 		self.refreshPeriodNs = f64(NANOS_PER_SECOND) / rate;
 	}
 
-	/// Creates a ring for a display that refreshes `displayRateHz` times a second, such as 59.94 or 120.
-	/// `gpuClock` tells when the device finished a frame.
-	public static FrameStream forDisplay(f64 displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IGpuClock? gpuClock = null) {
+	/// Creates a ring for a display that refreshes `displayRateHz` times a second, such as 59.94 or 120, or null if that
+	/// isn't known. `gpuClock` tells when the device finished a frame.
+	public static FrameStream forDisplay(f64? displayRateHz, i32 bufferCount = 3, i64 historyFrames = FRAMES_TIMED, IGpuClock? gpuClock = null) {
 		FrameStream made = FrameStream(1, bufferCount, historyFrames);
 		made.displayRateHz = displayRateHz;
-		made.clock = gpuClock;
+		made.gpuClock = gpuClock;
 		return made;
 	}
 
@@ -152,22 +143,28 @@ public class FrameStream {
 
 	/// Tells when the device finished a frame. A swapchain sets it; an app that keeps its own stream sets
 	/// it to its device's queue.
-	@inline public IGpuClock? gpuClock { get => self.clock; set {
-		self.clock = value;
-	} }
+	public IGpuClock? gpuClock { get; set; } = null;
 
-	/// How often the display refreshes per second. Set it when the window moves to another display.
-	@get @inline @realtime public f64 displayRateHz() {
+	/// How often the display refreshes per second, or null if that isn't known. Set it when the window moves to another
+	/// display.
+	@get @inline @realtime public f64? displayRateHz() {
 		return self.rateHz;
 	}
 
-	@set public void displayRateHz(f64 refreshRateHz) {
-		requireRefreshRate(refreshRateHz);
+	@set public void displayRateHz(f64? refreshRateHz) {
+		if (refreshRateHz != null) {
+			requireRefreshRate(refreshRateHz);
+		}
 		self.rateHz = refreshRateHz;
-		self.refreshPeriodNs = f64(NANOS_PER_SECOND) / refreshRateHz;
+		self.refreshPeriodNs = refreshRateHz == null ? 0.0 : f64(NANOS_PER_SECOND) / refreshRateHz;
 	}
 
-	/// The display's refresh period in nanoseconds.
+	/// Whether a frame that takes `durationNs` is late.
+	@inline @realtime private bool isLate(i64 durationNs) {
+		return self.refreshPeriodNs > 0.0 && f64(durationNs) > self.refreshPeriodNs;
+	}
+
+	/// The display's refresh period in nanoseconds, or 0 while its rate isn't known.
 	@realtime public f64 refreshPeriodNs { get; private set; }
 
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
@@ -176,9 +173,9 @@ public class FrameStream {
 		return v >= 1 ? v : 1;
 	} }
 
-	/// `displayRateHz` as the nearest whole number. Frames are timed by the exact rate.
+	/// `displayRateHz` as the nearest whole number, or 0 while it isn't known. Frames are timed by the exact rate.
 	@get @inline @realtime public i64 refreshRateHz() {
-		return i64(self.rateHz + 0.5);
+		return i64((self.rateHz || 0.0) + 0.5);
 	}
 
 	@set public void refreshRateHz(i64 refreshRateHz) {
@@ -223,11 +220,6 @@ public class FrameStream {
 
 	/// Whether the most recently presented frame took longer than one refresh period.
 	@realtime public bool lastFrameOverBudget { get; private set; } = false;
-
-	/// The timing at `index`, from 0 for the oldest that the stream still has.
-	public FrameTiming timingAt(i64 index) {
-		return self.history[index];
-	}
 
 	/// The timing at `index`, from 0 for the oldest that the stream still has.
 	public FrameTiming operator [](i64 index) {
@@ -279,7 +271,7 @@ public class FrameStream {
 	/// the device finished it then.
 	private void extendTiming(FrameSlot slot, i64 untilNs, bool finished) {
 		i64 duration = untilNs - slot.acquireNs;
-		bool late = f64(duration) > self.refreshPeriodNs;
+		bool late = self.isLate(duration);
 		if (late && !slot.late) {
 			slot.late = true;
 			self.missedDeadlines += 1;
@@ -308,7 +300,7 @@ public class FrameStream {
 		i64 retired = 0;
 		for s in self.slots {
 			if (s.state == FrameSlotState.Submitted && s.fenceValue <= completedFence) {
-				i64 finished = s.callerTimes ? 0 : (self.clock?.finishedNs(s.fenceValue) || 0);
+				i64 finished = s.callerTimes ? 0 : (self.gpuClock?.finishedNs(s.fenceValue) || 0);
 				if (finished > 0) {
 					self.extendTiming(s, finished, true);
 				}
@@ -340,10 +332,10 @@ public class FrameStream {
 		}
 		self.retireCompleted(completedFence);
 		i64 now = nowNs || Clock.monotonicNanos();
-		if (nowNs == null && self.clock != null) {
+		if (nowNs == null && self.gpuClock != null) {
 			// A frame that the device still works on after a whole period is late, whenever it ends.
 			for s in self.slots {
-				if (s.state == FrameSlotState.Submitted && !s.callerTimes && f64(now - s.acquireNs) > self.refreshPeriodNs) {
+				if (s.state == FrameSlotState.Submitted && !s.callerTimes && self.isLate(now - s.acquireNs)) {
 					self.extendTiming(s, now, false);
 				}
 			}
@@ -415,7 +407,7 @@ public class FrameStream {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
 		i64 duration = ts >= owned.acquireNs ? (ts - owned.acquireNs) : 0;
-		bool over = f64(duration) > self.refreshPeriodNs;
+		bool over = self.isLate(duration);
 		if (over) {
 			self.missedDeadlines += 1;
 		}

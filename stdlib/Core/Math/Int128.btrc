@@ -1,4 +1,4 @@
-//! Int128: pure-btrc 128-bit unsigned (`UInt128`) and signed (`Int128`) integer arithmetic.
+//! Int128: `UInt128` and `Int128`, whole numbers of 128 bits.
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;

@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
-import Library.Image.{ExifTables, JpegBits, TiffBytes};
+import Library.Image.{ExifTables, JpegBits, JpegSegments, TiffBytes};
 
 /// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
 const i64 EXIF_MAX_IFDS = 16;
@@ -449,13 +449,13 @@ public class ExifReader {
 			while (end > 0 && tiff.bytes[dataOff + end - 1] == 0) {
 				end -= 1;
 			}
-			string s = end == 0 ? "" : UTF8.decodeLossy(tiff.bytes.slice(dataOff, end));
+			string s = end == 0 ? "" : UTF8.decodeLossy(tiff.bytes.subrange(dataOff, end));
 			return ExifValue.ASCII(s);
 		}
 		i64 n = i64(count);
 		bool isBytes = ft == ExifFieldType.Undefined || (ft == ExifFieldType.Byte && n > 1);
 		if (n == 0 || isBytes || n > EXIF_MAX_LIST) {
-			return ExifValue.Bytes(tiff.bytes.slice(dataOff, byteLen));
+			return ExifValue.Bytes(tiff.bytes.subrange(dataOff, byteLen));
 		}
 		if (n == 1) {
 			return ExifReader.decodeNumber(tiff, dataOff, ft);
@@ -490,7 +490,7 @@ public class ExifReader {
 			case ExifFieldType.Double:
 				return ExifValue.Float(tiff.f64At(at));
 			default:
-				return ExifValue.Bytes(tiff.bytes.slice(at, 1));
+				return ExifValue.Bytes(tiff.bytes.subrange(at, 1));
 		}
 	}
 
@@ -509,8 +509,7 @@ public class ExifReader {
 	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
 	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
 	public static ExifDocument parse(MemoryRange<u8> bytes) {
-		MemoryRange<u8> tiff = jpegHasExifPrefix(bytes) ? bytes.sliceFrom(6) : bytes;
-		return ExifDirectories(tiff).read();
+		return ExifDirectories(jpegExifWithoutPrefix(bytes)).read();
 	}
 
 	/// Writes a directory's entry for the orientation, a SHORT. It stands at the start of the four bytes for the value.
@@ -534,64 +533,36 @@ public class ExifReader {
 		if (orientation < 1 || orientation > 8) {
 			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
-		i64 start = jpegHasExifPrefix(bytes) ? 6 : 0;
+		MemoryRange<u8> tiff = jpegExifWithoutPrefix(bytes);
 		try {
-			ExifDirectories directories = ExifDirectories(bytes.sliceFrom(start));
+			ExifDirectories directories = ExifDirectories(tiff);
 			directories.read();
 			i64? at = directories.orientationEntry;
 			if (at == null) {
 				return null;
 			}
 			ByteWriter out = ByteWriter(bytes.length);
-			out.writeBytes(bytes.slice(0, start + at));
+			i64 start = bytes.length - tiff.length + at;
+			out.writeBytes(bytes.sliceTo(start));
 			ExifReader.writeOrientation(out, orientation, directories.tiff.isBigEndian);
-			out.writeBytes(bytes.sliceFrom(start + at + Bytes.sizeOf<TiffEntry>()));
+			out.writeBytes(bytes.sliceFrom(start + Bytes.sizeOf<TiffEntry>()));
 			return out.take();
 		} catch (FormatError damaged) {
 			return null;
 		}
 	}
 
-	/// Extracts the `APP1` (`Exif\0\0`) segment from a JPEG byte stream and delegates to `ExifReader.parse(...)`.
-	/// Returns `null` when the JPEG contains no `APP1` EXIF segment; throws `FormatError` on malformed JPEG framing.
+	/// The EXIF data of a JPEG file, or `null` if it has none before its first scan. Throws `FormatError` if the segments before that
+	/// are damaged.
 	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
-		if (jpegBytes.length < 4 || jpegBytes[0] != JPEG_MARKER_PREFIX || jpegBytes[1] != JPEG_SOI) {
-			throw FormatError("EXIF: missing JPEG SOI marker (0xFF 0xD8)");
-		}
-		i64 pos = 2;
-		while (pos < jpegBytes.length) {
-			if (jpegBytes[pos] != JPEG_MARKER_PREFIX) {
-				throw FormatError("EXIF: expected 0xFF JPEG marker prefix");
+		JpegSegments segments = JpegSegments(jpegBytes);
+		JpegSegment? segment = segments.next();
+		while (segment != null && segment.marker != JPEG_SOS) {
+			MemoryRange<u8>? exif = segment.exif;
+			if (exif != null) {
+				return ExifReader.parse(exif);
 			}
-			while (pos < jpegBytes.length && jpegBytes[pos] == JPEG_MARKER_PREFIX) {
-				pos += 1;
-			}
-			if (pos >= jpegBytes.length) {
-				throw FormatError("EXIF: truncated JPEG marker code");
-			}
-			u8 marker = jpegBytes[pos];
-			pos += 1;
-			if (marker == JPEG_STUFF_ZERO || marker == JPEG_SOI) {
-				throw FormatError("EXIF: invalid JPEG marker in header stream");
-			}
-			if (marker == JPEG_EOI || marker == JPEG_SOS) {
-				return null;
-			}
-			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
-				continue;
-			}
-			if (pos + 2 > jpegBytes.length) {
-				throw FormatError("EXIF: truncated JPEG segment length");
-			}
-			i64 segLen = i64(Bytes.readU16BE(jpegBytes, pos));
-			if (segLen < 2 || pos + segLen > jpegBytes.length) {
-				throw FormatError("EXIF: JPEG segment length out of bounds");
-			}
-			MemoryRange<u8> payload = jpegBytes.slice(pos + 2, segLen - 2);
-			if (marker == JPEG_APP1 && jpegHasExifPrefix(payload)) {
-				return ExifReader.parse(payload);
-			}
-			pos += segLen;
+			segment = segments.next();
 		}
 		return null;
 	}

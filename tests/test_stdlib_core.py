@@ -134,7 +134,7 @@ void main() {
 		m[f"k{i}"] = i * 3;
 	}
 	Console.print(m.length);
-	Console.print(m.getOr("k500", -1));
+	Console.print(m["k500"] || -1);
 	Console.print(m.has("k999"));
 	// Delete 600 keys to trigger compaction, check insertion order preserved!
 	for (i64 i = 0; i < 600; i += 1) {
@@ -145,7 +145,7 @@ void main() {
 	Console.print(m.valueAt(0));
 	Map<Point, string> pm = Map<Point, string>();
 	pm[Point(3, 4)] = "hit";
-	Console.print(pm.getOr(Point(3, 4), "miss"));
+	Console.print(pm[Point(3, 4)] || "miss");
 	Set<i64> a = Set<i64>();
 	a.add(1); a.add(2); a.add(3);
 	Set<i64> b = Set<i64>();
@@ -254,13 +254,13 @@ void main() {
 		Console.print(aliasSum(r, fr) == 3.0);
 	}
 
-	// string.repeat mul overflow and StringBuilder.reserveCapacity overflow / > 2^62.
+	// string.repeat mul overflow and StringBuilder.reserve overflow / > 2^62.
 	bool repOvf = false;
 	try { "abcd".repeat(4611686018427387905); } catch (OutOfMemory e) { repOvf = true; }
 	bool sbWrap = false;
-	try { StringBuilder sb = StringBuilder(); sb.append("hi"); sb.reserveCapacity(9223372036854775806); } catch (OutOfMemory e) { sbWrap = true; }
+	try { StringBuilder sb = StringBuilder(); sb.append("hi"); sb.reserve(9223372036854775806); } catch (OutOfMemory e) { sbWrap = true; }
 	bool sbHuge = false;
-	try { StringBuilder sb2 = StringBuilder(); sb2.reserveCapacity(4611686018427387905); } catch (OutOfMemory e) { sbHuge = true; }
+	try { StringBuilder sb2 = StringBuilder(); sb2.reserve(4611686018427387905); } catch (OutOfMemory e) { sbHuge = true; }
 	Console.print(repOvf && sbWrap && sbHuge);
 
 	// Vector.sortBy re-entrancy rejection (no UAF/SIGSEGV) and exception safety (no lost element).
@@ -448,10 +448,10 @@ void main() {
 
     def test_phase_s0_lockfree_pools_and_subscription_closes(self):
         lines = _run_prog("""import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{BankSwitch, MPSCRing, SPSCRing};
+import Library.Core.Concurrency.{AtomicSlot, MPSCRing, SPSCRing};
 
 void main() {
-	// Core.Pools lock-free primitives: SPSCRing, MPSCRing, BankSwitch
+	// Lock-free ways from one thread to another: SPSCRing, MPSCRing, AtomicSlot
 	SPSCRing<i64> spsc = SPSCRing<i64>(4);
 	SPSCWriter<i64> sw = spsc.takeWriter();
 	SPSCReader<i64> sq = spsc.takeReader();
@@ -491,19 +491,25 @@ void main() {
 		}
 	}
 	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtr.isEmpty;
-	BankSwitch<i64> bank = BankSwitch<i64>([100, 200], false);
-	i64? stIdx = bank.tryStage();
-	bool bankOk = false;
-	if (stIdx != null && bank.setStagingBank(stIdx, 300)) {
-		bank.publish(stIdx);
-		i64? rdIdx = bank.enter();
-		if (rdIdx != null) {
-			i64? val = bank.bank(rdIdx);
-			bank.leave(rdIdx);
-			bankOk = rdIdx == stIdx && val == 300 && bank.activeReaders(rdIdx) == 0;
+	AtomicSlot<i64> slot = AtomicSlot<i64>();
+	bool slotOk = slot.isEmpty && slot.tryTake() == null && slot.tryPut(300) && !slot.tryPut(400) && !slot.isEmpty;
+	i64? val = slot.tryTake();
+	slotOk = slotOk && val == 300 && slot.isEmpty && slot.tryTake() == null && slot.tryPut(400);
+	// Each number comes through once and in its order, whoever is faster.
+	AtomicSlot<i64> way = AtomicSlot<i64>();
+	Task<bool> taker = spawn(() => {
+		i64 expected = 1;
+		while (expected <= 2000) {
+			i64? got = way.tryTake();
+			if (got != null) {
+				if (got != expected) { return false; }
+				expected += 1;
+			}
 		}
-	}
-	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && bankOk}");
+		return true;
+	});
+	for (i64 i = 1; i <= 2000; i += 1) { while (!way.tryPut(i)) {} }
+	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && slotOk && taker.join()}");
 }
 """)
         self.assertEqual(lines, ["pools:true"])

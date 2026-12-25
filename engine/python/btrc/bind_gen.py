@@ -23,8 +23,8 @@ from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, Raw
 from .scheduler import Again, Job
 from .store import digest, key
 
-EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "fields",
-          "tables")
+EXTRAS = ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates", "com-sinks",
+          "fields", "tables")
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 
@@ -179,7 +179,7 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
                 if missing and said.startswith(bind_pp.MANIFEST):  # it has the name of a file, and the line in it
                     name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]
                     said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
-                raise BindingError(err.code, f"{job['module']}: {said}{sdk_note(target, other)}") from None
+                raise BindingError(err.code, said + sdk_note(target, other)) from None
         finally:
             for source in sources:
                 note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
@@ -230,7 +230,8 @@ def read_foreign(conv: conventions.Convention, store: str, names: list[str], pat
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
               "threads": conv.rules_of("thread")}
     try:
-        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *map(os.fsencode, paths))
+        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
+            part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
     except tools.Refused as error:
         raise BindingError("E0144", ": ".join(error.args)) from None
     found = json.loads(said, object_hook=declared)
@@ -243,7 +244,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     if (conv := all_convs.get(job["conventions"])) is None:
-        raise BindingError("E0144", f"{job['module']}: unknown convention '{job['conventions']}'")
+        raise BindingError("E0144", f"unknown convention '{job['conventions']}'")
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
@@ -304,9 +305,9 @@ def run_bind_job(job: dict) -> bytes:
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
-        code = err.code if isinstance(err, BindingError) else "E0144"
+        code, name = (err.code, f"{job['module']}: ") if isinstance(err, BindingError) else ("E0144", "")
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
-        made = {"diagnostics": [["btrc.toml", 0, 0, code, str(err) + note]]}
+        made = {"diagnostics": stated([f"{name}{err}{note}"], code)}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
 

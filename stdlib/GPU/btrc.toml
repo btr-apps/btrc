@@ -3,7 +3,7 @@
 # frame pacing, shader container headers, and portable `@gpu` shader kernels.
 [package]
 name = "Library.GPU"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.System"]
 
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"
@@ -185,8 +185,8 @@ errors = { VkResult = "negative" }
 
 # Vulkan's habits, and the few names that don't keep to them.
 [native.bindings.fields]
-sType = "struct name"
-pNext = "struct"
+sType = "own name"
+pNext = "any"
 pAllocator = "null"
 "p*s" = "count:*Count"
 "p*ies" = "count:*yCount"

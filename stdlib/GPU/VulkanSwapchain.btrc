@@ -239,8 +239,6 @@ class VulkanSwapchainState {
 
 	/// Opens a swapchain on `surface`, or on offscreen images without one.
 	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GpuResourceTable resources, SwapchainDesc desc, VkSurfaceKHR? surface) {
-		// Vulkan 1.3 has no call that tells the rate of the display behind a surface.
-		f64 rateHz = desc.rateOrDisplay(null);
 		GpuFormat format = desc.format;
 		GpuPresentMode mode = desc.presentMode;
 		u32 usage = SWAPCHAIN_TEXTURE_USAGE;
@@ -255,7 +253,8 @@ class VulkanSwapchainState {
 			format = chooseVkFormat(gpu.physical, surface, desc);
 			mode = chooseVkPresentMode(gpu.physical, surface, desc.presentMode);
 		}
-		FrameRing ring = FrameRing(resources, desc, rateHz, submits.finishTimes, usage, format, mode);
+		// Vulkan 1.3 has no call that tells the rate of the display behind a surface. Its present mode paces the frames.
+		FrameRing ring = FrameRing(resources, desc, null, submits.finishTimes, usage, format, mode);
 		VulkanSwapchainState state = VulkanSwapchainState(gpu, submits, objects, surface, desc, ring);
 		try {
 			for frame in ring.frames {
@@ -666,7 +665,7 @@ class VulkanSwapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
 	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
-	@inline @realtime public f64 refreshRateHz { get => self.state.ring.stream.displayRateHz; }
+	@inline @realtime public f64? refreshRateHz { get => self.state.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }

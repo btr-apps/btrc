@@ -1,4 +1,5 @@
-//! ByteArena: hands out parts of one `MemoryRange<u8>`, one after the other, and takes them all back at once.
+//! ByteArena: hands out parts of one `MemoryRange<u8>`, one after the other, and takes them all back at once. For many small
+//! pieces that end together, such as those of one frame or one file.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;
