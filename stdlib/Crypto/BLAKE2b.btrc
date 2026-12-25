@@ -43,7 +43,7 @@ public class BLAKE2b implements IDigest {
 	private u64 totalBytes = 0;
 
 	/// Creates a BLAKE2b hasher with `outLen` bytes (`1..64`) and optional `key` (`0..64` bytes).
-	public BLAKE2b(i64 outLen = 64, MemoryRange<u8>? key = null) {
+	@dataIndependentTiming public BLAKE2b(i64 outLen = 64, MemoryRange<u8>? key = null) {
 		if (outLen < 1 || outLen > BLAKE2B_MAX_DIGEST_BYTES) {
 			throw InvalidArgumentError("BLAKE2b output length must be between 1 and 64 bytes");
 		}
@@ -137,7 +137,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Absorbs `data` into the BLAKE2b state. A full block waits until more follows, since the last one is marked.
-	public void update(MemoryRange<u8> data) {
+	@dataIndependentTiming public void update(MemoryRange<u8> data) {
 		i64 pos = 0;
 		while (pos < data.length) {
 			if (self.blockLen == BLAKE2B_BLOCK_BYTES) {
@@ -165,7 +165,7 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse with zero allocation.
-	public void finishInto(MemoryRange<u8> out) {
+	@dataIndependentTiming public void finishInto(MemoryRange<u8> out) {
 		if (out.length < self.outLen) {
 			throw InvalidArgumentError(f"BLAKE2b output buffer must be at least {self.outLen} bytes");
 		}
