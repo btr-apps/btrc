@@ -376,6 +376,7 @@ ID3D12Resource_Map = { parameters = { arg2 = "null", arg3 = "out_view:ForeignWri
 ID3D12Fence_SetEventOnCompletion = { blocking = "gpuWait", parameters = { arg2 = "null" } }
 ID3DBlob_GetBufferPointer = { result = "view:ForeignReadView" }
 IDXGIFactory4_EnumAdapterByLuid = { parameters = { arg3 = "out_handle:IDXGIAdapter1" } }
+IDXGIAdapter1_GetDesc1 = { parameters = { arg1 = "out" } }
 IDXGIFactory4_QueryInterface = { parameters = { arg2 = "out_handle:IDXGIFactory5" } }
 IDXGIFactory5_CheckFeatureSupport = { parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
 IDXGIFactory4_CreateSwapChainForHwnd = { parameters = { arg1 = "handle:ID3D12CommandQueue", arg2 = "as:u64", arg4 = "null", arg5 = "null", arg6 = "out_handle:IDXGISwapChain1" } }

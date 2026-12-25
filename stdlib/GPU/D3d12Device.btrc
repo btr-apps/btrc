@@ -106,8 +106,7 @@ D3d12OpenDevice openD3d12Device() {
 	ID3D12CommandQueue queue = ID3D12Device_CreateCommandQueue(dev, qd, IID_ID3D12CommandQueue);
 	IDXGIFactory4 factory = CreateDXGIFactory2(0, IID_IDXGIFactory4);
 	LUID luid = ID3D12Device_GetAdapterLuid(dev);
-	DXGI_ADAPTER_DESC1 adapter = DXGI_ADAPTER_DESC1();
-	IDXGIAdapter1_GetDesc1(IDXGIFactory4_EnumAdapterByLuid(factory, luid, IID_IDXGIAdapter1), adapter);
+	DXGI_ADAPTER_DESC1 adapter = IDXGIAdapter1_GetDesc1(IDXGIFactory4_EnumAdapterByLuid(factory, luid, IID_IDXGIAdapter1));
 	D3D12_FEATURE_DATA_ARCHITECTURE built = D3D12_FEATURE_DATA_ARCHITECTURE();
 	checkArchitecture(dev, D3D12_FEATURE_ARCHITECTURE, built, u32(D3D12_FEATURE_DATA_ARCHITECTURE.byteSize()));
 	bool unified = built.UMA != 0;
