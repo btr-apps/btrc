@@ -6,7 +6,7 @@ Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directl
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
 """
 
-from . import closes, exclusive, layout, releases
+from . import closes, exclusive, layout, releases, replaced
 from .changes import call_parts, changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
@@ -164,6 +164,8 @@ def check(checker, declaration: Core) -> None:
     nodes = every(declaration)
     for node in nodes:
         feat = node.feature
+        if feat.counted is not None:
+            replaced.check_counted(checker, node.values[feat.counted], feat.label)
         if not feat.weak:
             continue
         type_name = next((v.type for v in node.values if isinstance(v, Local)), None)

@@ -224,6 +224,11 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         feature.prelude = tuple(sorted(required[feature.name]))
     language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
                               if any(each.name in named_feat for each in overloads)}
+    foreign = {*language.generic, *known}  # code that names only numbers has none of these, unless a pattern makes one
+    names = lambda *types: not foreign.isdisjoint(loader.TYPE_NAME.findall(" ".join(filter(None, types))))
+    language.pattern_library = {i for i, overloads in enumerate(language.grammar.patterns) if any(
+        (possible[each.name] or names(each.result)) and not any(
+            names(p.kind, p.of if p.takes == "Variable" else None) for p in each.parameters) for each in overloads)}
     language.pattern_members = [
         tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
                       *(op for feature in overloads for op in ops[feature.name])}))

@@ -391,6 +391,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         fields.uses(language, node, found)
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
+    if node[1] in language.pattern_library:
+        found.setdefault("Library", set()).add("")
     if language.pattern_members[node[1]]:
         found.setdefault("Member", set()).update(language.pattern_members[node[1]])
     if node[1] in language.pattern_named:
