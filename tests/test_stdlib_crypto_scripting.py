@@ -387,7 +387,7 @@ void main() {
         )
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{Channel, ConstantTime, ECDH, Ed25519, Ed25519Keys, Errors, KeyPair, NISTCurve, RSA, SecretStream, SystemRandom, X25519, {BigInt}};
+import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, Ed25519, Ed25519Keys, Errors, KeyPair, NISTCurve, RSA, SecretStream, SystemRandom, X25519}};
 
 class CloseBox {{
 	SecretStreamPush? p = null;

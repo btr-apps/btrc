@@ -59,11 +59,11 @@ class _SharedStoreTestCase(unittest.TestCase):
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()
 
-    def _verify_gpu_kernel_file(self, src_path: Path, expect_fns: tuple[str, ...]) -> None:
+    def _verify_gpu_kernel_file(self, src_path: Path, expect_fns: tuple[str, ...], *dependencies: str) -> None:
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"Gpu_{src_path.stem}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "btrc.toml").write_text(manifest(pkg.name, "Library.Core"))
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, "Library.Core", *dependencies))
         (pkg / src_path.name).write_text(src_path.read_text())
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")

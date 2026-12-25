@@ -648,6 +648,13 @@ class PipeWireStream extends DeviceStream {
 		if (first == null || core == null) {
 			throw InvalidArgumentError("PipeWire: a stream needs an output or an input");
 		}
+		if (request.exclusive) {
+			// node.force-rate can override the daemon's allowed rates. Both directions use the same graph clock.
+			AudioDeviceChannels channels = first.channels(request.output == null);
+			if (!channels.offers(request.sampleRate)) {
+				throw DeviceRequest.wrongRate(first.name, channels.rateList, request.sampleRate);
+			}
+		}
 		PipeWireNodes nodes = PipeWireNodes(graph.connection);
 		DeviceFormat format = DeviceFormat();
 		bool isUrgent = false;
