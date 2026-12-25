@@ -295,7 +295,7 @@ void copyToTwin(GpuDevice dev, GpuTexture plain, GpuTexture twin) {
 /// Draws and dispatches of nothing, which do nothing.
 void nothing(Canvas c, Kernels k) {
 	GpuRenderPipeline pipe = pulledPipeline(c.dev, k, GpuTopology.TriangleList, 1); try {
-	GpuComputePipeline copy = c.dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = c.dev.createComputePipeline(k.copy); try {
 		drawNothing(c, pipe, copy);
 	} finally { copy.close(); } } finally { pipe.close(); }
 }
@@ -570,7 +570,7 @@ void wrongBuffers(GpuDevice dev, GpuDevice other, Kernels k) {
 	GpuBuffer b = dev.createBuffer(256, BUFFER_USAGE_STORAGE | COPIED); try {
 	GpuBuffer plain = dev.createBuffer(256, COPIED); try {
 	GpuBuffer foreign = other.createBuffer(256, COPIED); try {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 		wrong("closed buffer", () => copyFromClosed(dev));
 		wrongBufferCalls(dev, copy, k, a, b, plain, foreign);
 	} finally { copy.close(); } } finally { foreign.close(); } } finally { plain.close(); } } finally { b.close(); } } finally { a.close(); }
@@ -620,7 +620,7 @@ void wrongBufferCalls(GpuDevice dev, GpuComputePipeline copy, Kernels k, GpuBuff
 	wrong("read and written at once", () => copyWords(dev, copy, a, a, 1));
 	wrong("buffer not bound", () => copyWords(dev, copy, a, null, 1));
 	wrong("too many workgroups", () => copyWords(dev, copy, a, b, 70000));
-	wrong("too many invocations", () => dev.createComputePipelineFromShader(k.wide).close());
+	wrong("too many invocations", () => dev.createComputePipeline(k.wide).close());
 	wrong("wrong state before", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		enc.bufferBarrier(a.id, GpuResourceState.CopyDst, GpuResourceState.CopySrc);
@@ -648,7 +648,7 @@ void wrongTextures(GpuDevice dev, Kernels k) {
 	GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN); try {
 	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 	GpuBuffer bytes = dev.createBuffer(4096, COPIED); try {
-	GpuComputePipeline paint = dev.createComputePipelineFromShader(k.paint); try {
+	GpuComputePipeline paint = dev.createComputePipeline(k.paint); try {
 		wrongTextureCalls(dev, paint, stored, sampled, onlyStored);
 		wrongPasses(dev, sampled, small, drawn, smooth);
 		wrongTextureCopies(dev, drawn, other, depth, bytes);
@@ -814,7 +814,7 @@ GpuDevice openSoftware(GpuLimits limits = GpuLimits()) {
 		i32 x = i32(ctx.globalIdX);
 		ctx.storeTexel2D(0, x, 0, ctx.loadTexel2D(1, x, 0));
 	});
-	return GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, limits));
+	return GpuDevice.create(sw, limits);
 }
 
 ShaderModule software(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {

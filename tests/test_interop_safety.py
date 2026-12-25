@@ -598,21 +598,20 @@ class Lengths(Interop):
             "\t}\n}\n")
 
     def test_length_from_another_method_of_an_object(self):
-        method = '[[native.bindings.com-calls]]\nhandle = "BoxHandle"\nrealtime = true\nname = '
         self.prints(
             ["4: 4 0", "close 4"],
-            f'symbols = ["box_open"]\n{method}"memory"\nslot = 0\nresult-view = "ForeignReadView"\n'
-            f'c-result = "const void *"\nlength = "size"\n{method}"size"\nslot = 1\nresult = "u64"\n'
-            'c-result = "uint64_t"\n',
+            'symbols = ["box_open", "Box_memory", "Box_size"]\n[native.bindings.overrides]\n'
+            'Box_memory = { result = "view:ForeignReadView", length = "Box_size", realtime = true }\n'
+            'Box_size = { realtime = true }\n',
             "#include <stdint.h>\n#include <stdio.h>\ntypedef struct Box Box;\n"
-            "typedef struct { const void *(*memory)(void *box); uint64_t (*size)(void *box); } Methods;\n"
+            "typedef struct { const void *(*memory)(Box *box); uint64_t (*size)(Box *box); } Methods;\n"
             "struct Box { const Methods *methods; };\n"
-            "static inline const void *box_memory(void *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
-            "static inline uint64_t box_size(void *box) { (void)box; return 4; }\n"
+            "static inline const void *box_memory(Box *box) { (void)box; return \"\\1\\2\\3\\4\\5\"; }\n"
+            "static inline uint64_t box_size(Box *box) { (void)box; return 4; }\n"
             "static inline Box *box_open(void) {\n    static const Methods methods = { box_memory, box_size };\n"
             "    static Box box = { &methods };\n    return &box;\n}\n"
             'static inline void box_close(Box *box) { (void)box; puts("close 4"); fflush(stdout); }\n',
-            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = memory(box);\n"
+            "void main() {\n\tBoxHandle? box = box_open();\n\tif (box != null) {\n\t\tForeignReadView all = Box_memory(box);\n"
             '\t\tConsole.print(f"{all.length()}: {all.readByteAt(3)} {all.readByteAt(4)}");\n\t}\n}\n')
 
     def test_a_length_that_means_nothing_is_refused(self):

@@ -19,7 +19,7 @@ void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 	wrong("texture without a mip level", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 0)));
 	wrong("texture without a layer", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 0)));
 	wrong("one dimension with a height", () => makeWith(dev, GpuTextureDesc(16, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)));
-	wrong("sampler from level 4 to 2", () => dev.createSamplerFromDesc(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
+	wrong("sampler from level 4 to 2", () => dev.createSampler(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
 	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N, 60.0)).close());
 	wrong("swapchain of integers", () => dev.createSwapchain(SwapchainDesc(N, N, 60.0, GpuFormat.R32Uint)).close());
 }
@@ -59,7 +59,7 @@ void wrongOffsets(GpuDevice dev, GpuComputePipeline copy, GpuBuffer a, GpuBuffer
 }
 
 void wrongBindings(GpuDevice dev, Kernels k) {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 	GpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED); try {
 	GpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED); try {
 		wrongOffsets(dev, copy, a, b);
@@ -72,7 +72,7 @@ void wrongSizesBound(GpuDevice dev, GpuComputePipeline copy, GpuBuffer a, GpuBuf
 }
 
 void wrongBindingSizes(GpuDevice other, Kernels k) {
-	GpuComputePipeline copy = other.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = other.createComputePipeline(k.copy); try {
 	GpuBuffer a = other.createBuffer(4096, BUFFER_USAGE_STORAGE); try {
 	GpuBuffer b = other.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 		wrongSizesBound(other, copy, a, b);

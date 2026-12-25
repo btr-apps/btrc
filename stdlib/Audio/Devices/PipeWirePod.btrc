@@ -1,0 +1,65 @@
+//! PipeWirePod: PipeWire's binary form of a description. Its headers write one in inline functions, which no library has.
+
+import Library.Audio.Devices.Linux.RawPipeWire;
+
+/// Writes one object in PipeWire's binary form, a "pod": the size of a body, its type and the body, in this machine's byte
+/// order. Everything in it is a pair of 32-bit numbers or begins with one, as `struct spa_pod` is, so it's an array of them.
+///
+/// ```btrc
+/// PipeWirePod format = PipeWirePod(64, type, id);
+/// format.addInt(key, 48000);
+/// SpaPod written = format.finish();
+/// ```
+public class PipeWirePod {
+	/// Its memory, of which the first `count` pairs are written.
+	public const SpaPodArray pairs;
+	public i64 count = 0;
+
+	/// Makes room for an object of at most `most` pairs.
+	public PipeWirePod(i64 most, i64 type, i64 id) {
+		self.pairs = SpaPodArray(most);
+		self.add(0, SPA_TYPE_Object());
+		self.add(type, id);
+	}
+
+	/// Gives the property `key` a value of an enum.
+	public void addId(i64 key, i64 value) {
+		self.add(key, 0);
+		self.add(4, SPA_TYPE_Id());
+		self.add(value, 0);
+	}
+
+	/// Gives the property `key` a number.
+	public void addInt(i64 key, i64 value) {
+		self.add(key, 0);
+		self.add(4, SPA_TYPE_Int());
+		self.add(value, 0);
+	}
+
+	/// Gives the property `key` a list of an enum's values.
+	public void addIds(i64 key, Vector<u32> values) {
+		self.add(key, 0);
+		self.add(8 + values.length * 4, SPA_TYPE_Array());
+		self.add(4, SPA_TYPE_Id());
+		for (i64 i = 0; i < values.length; i += 2) {
+			self.add(i64(values[i]), i + 1 < values.length ? i64(values[i + 1]) : 0);
+		}
+	}
+
+	/// Writes the size of the body into the header, and returns the object. It keeps the memory alive.
+	public SpaPod finish() {
+		SpaPod header = self.pairs.at(0);
+		header.setSize(u32((self.count - 1) * 8));
+		return header;
+	}
+
+	private void add(i64 first, i64 second) {
+		if (self.count == self.pairs.length()) {
+			throw StateError("PipeWire's description of the format has no room");
+		}
+		SpaPod pair = self.pairs.at(self.count);
+		pair.setSize(u32(first));
+		pair.setType(u32(second));
+		self.count += 1;
+	}
+}

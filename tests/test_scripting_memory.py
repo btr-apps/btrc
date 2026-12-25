@@ -325,10 +325,10 @@ void test() {
 	engine.eval(ringSource());
 	engine.registerHostFunction("close", (args) => { engine.close(); return ScriptValue.ofNull(); });
 	WeakRef<Vector<ScriptValue>> cycle = cycleIn(engine);
-	Console.print(f"{cycle.isAlive} {failing(engine, "1; close(); 2")} {failing(engine, "3")}");
+	Console.print(f"{cycle.value != null} {failing(engine, "1; close(); 2")} {failing(engine, "3")}");
 	ScriptValue ring = engine.eval("print('line'); ring(4)");
 	engine.close();
-	Console.print(f"{cycle.isAlive} {engine.memoryItemsUsed > 0} {around(ring)} {engine.output().length} {engine.getGlobal("kept") == null}");
+	Console.print(f"{cycle.value != null} {engine.memoryItemsUsed > 0} {around(ring)} {engine.output().length} {engine.getGlobal("kept") == null}");
 	Console.print(failing(engine, "1"));
 	ring = ScriptValue.ofNull();
 	engine.close();
