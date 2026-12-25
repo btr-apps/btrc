@@ -135,6 +135,7 @@ class Types(dict):
         self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
         self.deriving: set[str] = set()  # the types whose categories are being worked out
+        self.facts: dict[tuple, object] | None = None  # what is known of each node of a checked tree: changes.known
         for name, shape in shapes.items():
             made = (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
             made.categories |= language.prelude_is.get(name, set())

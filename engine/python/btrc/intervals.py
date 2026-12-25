@@ -8,7 +8,7 @@ and evaluate statically known branch conditions. inequalities.py keeps what is k
 from collections.abc import Callable
 
 from . import constant_rules, exclusive, layout, releases
-from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
+from .changes import assigned_fields, call_parts, changes, ends_objects, field, known, owner, runs_other_code
 from .fields import fixed_fields
 from .flow_analysis import every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
@@ -199,15 +199,20 @@ def forget(env: Env, names: set[str] | None) -> None:
         env.drop(among(names))
 
 
-def assigned_locals(node, types=None) -> set[Local]:
-    out = {loc for n in every(node) for p_i, _ in n.feature.assigns
-           if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
-               else variable(n.values[p_i], True)) is not None}
-    if types is not None:
-        out |= layout.mutated_locals(types, node, every)
-        out |= {variable(releases.itself(one.feature.language, each)) for one in every(node)
-                for each in exclusive.handed(one)} - {None}
-    return out
+def assigned_locals(code, types=None) -> set[Local]:
+    """The variables that some code assigns, and with `types` those too that it changes or gives away."""
+    return set().union(*(assigned(each) if types is None else moved(types, each) for each in every(code)))
+
+
+def assigned(node: Core) -> set[Local]:
+    return {loc for place, _ in node.feature.assigns if (loc := node.values[place] if isinstance(
+        node.values[place], Local) else variable(node.values[place], True)) is not None}
+
+
+@known
+def moved(types, node: Core) -> set[Local]:
+    given = {variable(releases.itself(node.feature.language, each)) for each in exclusive.handed(node)}
+    return assigned(node) | layout.mutated_locals(types, [node]) | given - {None}
 
 
 def form(node: Core, env: Env, checker) -> Sum | None:

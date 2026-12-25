@@ -309,13 +309,14 @@ def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_f
     return {key: value for key, value in found.items() if value}
 
 
-def mutated_locals(types, node, every) -> set[Local]:
-    """Every non-module `Local` mutated directly, through a value projection, or via a `@mut` call."""
+def mutated_locals(types, nodes: list[Core]) -> set[Local]:
+    """Every non-module `Local` that a node mutates directly, through a value projection, or via a `@mut` call."""
     out: set[Local | None] = set()
-    for n in every(node):
-        for p, v in zip(n.feature.parameters, n.values):
-            if p.has("lvalue") or is_mut_receiver(n, p) and "Function" not in n.feature.declares:
-                out.add(root(types, v))
+    for n in nodes:
+        changed = receiver(n) if "Function" not in n.feature.declares and is_mutating(n) else None
+        for at, p in enumerate(n.feature.parameters):
+            if at == changed or p.has("lvalue"):
+                out.add(root(types, n.values[at]))
     return {each for each in out if each is not None and each.module is None}
 
 

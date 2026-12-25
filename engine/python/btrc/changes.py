@@ -49,6 +49,8 @@ bindings.btrd). And live reload puts new code beside old code that still runs, s
 again after an edit that these rules rest on.
 """
 
+from collections.abc import Callable
+
 from . import layout, releases
 from .flow_analysis import ends, escapes, every, steps, variable
 from .inference import Core
@@ -68,12 +70,26 @@ def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None
         (v for p, v in pairs if p.takes == "Arguments"), given[method:])
 
 
+def known(fact: Callable) -> Callable:
+    """Works out a fact about a node, such as what it changes, only once. bounds.py starts that when the types of a
+    function are checked, and whatever rewrites a node after that clears `types.facts`."""
+    def asked(types: Types, node: Core, *more):
+        if types.facts is None:
+            return fact(types, node, *more)
+        if (key := (fact, node, *more)) not in types.facts:
+            types.facts[key] = fact(types, node, *more)
+        return types.facts[key]
+
+    return asked
+
+
 def owner(types: Types, fn: dict) -> UserType | None:
     """The type that a function is a member of."""
     name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
     return types.generic.get(name) or types.get(name)
 
 
+@known
 def runs_other_code(types: Types, node: Core) -> bool:
     """Whether a node can run code of the program's that isn't in it, by the rules above."""
     feature, language = node.feature, node.feature.language
@@ -156,23 +172,13 @@ def staying(code: Core | list) -> list[Core]:
     return found
 
 
-def ends_objects(types: Types, code, known: dict[int, tuple] | None = None) -> bool:
+def ends_objects(types: Types, code) -> bool:
     """Whether what `code` ends when it has run, and other code of the function runs after it, can run code of the
-    program's. A variable that `code` itself declares lives on after it. `known` keeps the answer for each node inside,
-    with the node, for the next call."""
-    known = {} if known is None else known
-    for each in staying(code):
-        if each is code:
-            if ends_one(types, each, True):
-                return True
-            continue
-        if id(each) not in known:
-            known[id(each)] = each, ends_one(types, each)
-        if known[id(each)][1]:
-            return True
-    return False
+    program's. A variable that `code` itself declares lives on after it."""
+    return any(ends_one(types, each, each is code) for each in staying(code))
 
 
+@known
 def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
     """Whether what a node itself ends can run code of the program's: what it releases, and an object that it kept
     for a call or read from a variable that a closure shares, since that can have another one by then. With
@@ -224,6 +230,7 @@ def element(types: Types, place: Core | None) -> set[str] | None:
     return names if found else None
 
 
+@known
 def assigned_fields(types: Types, node: Core) -> set[str] | None:
     """The names of the fields that a node assigns, or None where that may change more: what a getter of a
     @native package gives, a structure, which a method can have by another name, or all that the
