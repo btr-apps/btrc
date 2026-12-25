@@ -221,15 +221,30 @@ void readbacks() {
 		var (which, _, length) = ring.pollNextReady(got) || (0, 0, 0);
 		Console.print(f"{which == second} {length} {got[31]} {got[32]}");
 		next.reset();
-		// A ticket is pending, then ready once, and nobody knows it after that.
-		src.writeBytes(0, filled(8, 7));
-		GPUCommandEncoder last = dev.createCommandEncoder();
-		i64 asked = ring.requestCopy(last, src, 0, 8) || 0;
-		dev.queue.submit(last.finish());
+		// Two submitted copies from different offsets. Only the first fence passes.
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16);
+		for (i64 i = 0; i < 8; i += 1) {
+			bytes[i] = u8(10 + i);
+			bytes[8 + i] = u8(40 + i);
+		}
+		src.writeBytes(4, bytes);
+		GPUCommandEncoder one = dev.createCommandEncoder();
+		i64 asked = ring.requestCopy(one, src, 4, 8, 101) || 0;
+		dev.queue.submit(one.finish());
+		GPUCommandEncoder two = dev.createCommandEncoder();
+		i64 later = ring.requestCopy(two, src, 12, 8, 102) || 0;
+		dev.queue.submit(two.finish());
+		got.fill(61);
 		string early = polled(ring, asked, got);
-		gpu.follow(dev, 0);
+		Console.print(f"{early}, {ring.activeCount} active, untouched {got == filled(64, 61)}");
+		gpu.follow(dev, 1);
 		string ready = polled(ring, asked, got);
-		Console.print(f"{early}, {ready}, {polled(ring, asked, got)}, {got[0]} {got[7]}, {ring.activeCount} active");
+		string consumed = polled(ring, asked, got);
+		bool blocked = ring.pollNextReady(got) == null;
+		Console.print(f"{ready}, {consumed}, {got[0]} {got[7]} {got[8]}, next pending {blocked}, {ring.activeCount} active");
+		gpu.follow(dev, 0);
+		var (arrived, tag, count) = ring.pollNextReady(got) || (0, 0, 0);
+		Console.print(f"{arrived == later} {tag} {count}, {got[0]} {got[7]} {got[8]}, empty {ring.pollNextReady(got) == null}, {ring.activeCount} active");
 	} finally { src.close(); } } finally { dev.close(); }
 }
 
@@ -403,7 +418,9 @@ RING_LINES = [
     "true true",
     "false true true",
     "true 32 9 0",
-    "pending, 8 ready, unknown, 7 7, 0 active",
+    "pending, 2 active, untouched true",
+    "8 ready, unknown, 10 17 61, next pending true, 1 active",
+    "true 102 8, 40 47 61, empty true, 0 active",
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
