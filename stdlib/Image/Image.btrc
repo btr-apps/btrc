@@ -74,6 +74,18 @@ struct RowBand {
 	}
 }
 
+/// What is known of an image besides its pixels and their colors. An image gets it when it's made, and never changes it, so any
+/// thread can read an image.
+public struct ImageFacts {
+	/// How to turn the pixels, from 1 to 8 as `Image.orientation` says, or `null` if no file said it.
+	public i64? orientation = null;
+	/// How many pixels there are for each point of a display.
+	public f64 backingScale = 1.0;
+	/// What was wrong with the file's data, and how many rows are whole, or `null` if nothing was wrong.
+	public string? problem = null;
+	public i64? wholeRows = null;
+}
+
 /// A picture: `height` rows of `width` pixels from the top, without gaps, each as `format` says. `Image.decode` reads one from
 /// the bytes of a file, and `Image.allocate` makes an empty one.
 ///
@@ -116,25 +128,26 @@ public class Image {
 	/// The pixels, row after row.
 	public const MemoryRange<u8> bytes;
 
-	/// How many pixels there are for each point of the display that the picture is for, such as 2 for one of twice the resolution.
-	public f64 backingScale { get; private set; } = 1.0;
-
-	/// What the file said, or `null` for an image that isn't from a file.
-	i64? statedOrientation = null;
-
-	/// What was wrong with the file's data, and how many rows are whole, or `null` if nothing was wrong.
-	string? fileProblem = null;
-	i64? wholeRows = null;
+	/// What is known besides that.
+	const ImageFacts facts;
 
 	/// An image of the pixels in `bytes`, which it doesn't copy: writing there changes the image. With a `profile`, the color space
-	/// is the profile's. Channels of 16 and 32 bits have to start at a multiple of their size in memory.
-	public Image(i64 width, i64 height, PixelFormat format, MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null) {
+	/// is the profile's. Channels of 16 and 32 bits have to start at a multiple of their size in memory. `facts` is what a file
+	/// says besides that.
+	public Image(i64 width, i64 height, PixelFormat format, MemoryRange<u8> bytes, ColorSpace? colorSpace = ColorSpace.SRGB, ColorProfile? profile = null, ImageFacts facts = ImageFacts()) {
 		if (!format.isValid) {
 			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
 		i64 size = Image.checkedByteSize(width, height, format.bytesPerPixel, I64_MAX);
 		if (width < 1 || height < 1 || bytes.length != size) {
 			throw InvalidArgumentError(f"{width} x {height} pixels of {format.name} are {size} bytes, not {bytes.length}");
+		}
+		if (!Math.isFinite(facts.backingScale) || facts.backingScale <= 0.0) {
+			throw InvalidArgumentError("an image has more than 0 pixels for each point");
+		}
+		i64 orientation = facts.orientation || 1;
+		if (orientation < 1 || orientation > 8) {
+			throw InvalidArgumentError(f"an image's orientation is from 1 to 8, and not {orientation}");
 		}
 		if (format.bitDepth == 32) {
 			bytes.reinterpret<f32>();
@@ -147,6 +160,7 @@ public class Image {
 		self.bytes = bytes;
 		self.colorSpace = profile == null ? colorSpace : profile.colorSpace;
 		self.profile = profile;
+		self.facts = facts;
 	}
 
 	/// How many bytes `width` x `height` pixels of `bpp` bytes take. Throws if a side isn't from 1 to `IMAGE_MAX_DIM`, or if these are
@@ -217,30 +231,40 @@ public class Image {
 
 	/// This image's pixels, without a copy, for a display with `backingScale` pixels for each point.
 	public Image forDisplay(f64 backingScale) {
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
-			throw InvalidArgumentError("an image has more than 0 pixels for each point");
-		}
-		Image shown = Image(self.width, self.height, self.format, self.bytes, self.colorSpace, self.profile).madeFrom(self, self.completeRows);
-		shown.backingScale = backingScale;
-		return shown;
+		ImageFacts facts = self.facts;
+		facts.backingScale = backingScale;
+		return self.knownAs(facts);
 	}
 
-	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
-	/// new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That is the first
-	/// `whole` ones, if they come from whole rows of `source` only.
+	/// How many pixels there are for each point of the display that the picture is for, such as 2 for one of twice the resolution.
+	public f64 backingScale { get => self.facts.backingScale; }
+
+	/// This image's pixels, without a copy, with other facts about them.
+	private Image knownAs(ImageFacts facts) {
+		return Image(self.width, self.height, self.format, self.bytes, self.colorSpace, self.profile, facts);
+	}
+
+	/// This image's pixels, without a copy, which were made from those of `source`. Whatever makes one image from another says so
+	/// here, so that the new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That
+	/// is the first `whole` ones, if they come from whole rows of `source` only.
 	Image madeFrom(Image source, i64 whole) {
-		self.statedOrientation = source.statedOrientation;
-		self.backingScale = source.backingScale;
-		// An image with a profile asks that one about its problem.
-		self.fileProblem = self.profile == null ? source.problem : source.fileProblem;
-		self.wholeRows = source.completeRows == source.height ? null : Math.clamp(whole, 0, self.height);
-		return self;
+		return self.knownAs(source.factsOfCopy(self.height, whole, self.profile != null));
 	}
 
-	/// This image, whose file says how to turn it.
+	/// What is known of a copy with `height` rows, of which the first `whole` come from whole rows of this image only.
+	private ImageFacts factsOfCopy(i64 height, i64 whole, bool hasProfile) {
+		ImageFacts facts = self.facts;
+		// An image with a profile asks that one about its problem.
+		facts.problem = hasProfile ? facts.problem : self.problem;
+		facts.wholeRows = self.completeRows == self.height ? null : Math.clamp(whole, 0, height);
+		return facts;
+	}
+
+	/// This image's pixels, without a copy, whose file says how to turn them.
 	Image oriented(i64 orientation) {
-		self.statedOrientation = orientation;
-		return self;
+		ImageFacts facts = self.facts;
+		facts.orientation = orientation;
+		return self.knownAs(facts);
 	}
 
 	/// Makes every value 0 from the row `row` on.
@@ -248,17 +272,19 @@ public class Image {
 		self.bytes.sliceFrom(self.strideBytes * row).fill(0);
 	}
 
-	/// This image, whose file has a `problem`, and of which the first `rows` rows are whole. `DecodedRows` works both out.
+	/// This image's pixels, without a copy, whose file has a `problem`, and of which the first `rows` rows are whole.
+	/// `DecodedRows` works both out.
 	Image damaged(string problem, i64 rows) {
-		self.fileProblem = problem;
-		self.wholeRows = rows;
-		return self;
+		ImageFacts facts = self.facts;
+		facts.problem = problem;
+		facts.wholeRows = rows;
+		return self.knownAs(facts);
 	}
 
 	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or
 	/// something around it is, or its color profile can't be used. The picture can still be whole: `completeRows` says that.
 	public string? problem { get {
-		string? found = self.fileProblem;
+		string? found = self.facts.problem;
 		ColorProfile? profile = self.profile;
 		return found != null || profile == null ? found : (profile.problem || profile.tableProblem);
 	} }
@@ -271,12 +297,12 @@ public class Image {
 	///
 	/// A copy in another format or color space has as many as the image, and one that was cut has those that are left of them. A
 	/// copy of a damaged image that was turned or resized has 0, since the rows that were whole can be anywhere in it.
-	public i64 completeRows { get => self.wholeRows || self.height; }
+	public i64 completeRows { get => self.facts.wholeRows || self.height; }
 
 	/// How the pixels have to be turned to show the picture, as EXIF numbers it: 1 for as they are, 2 to mirror them from left
 	/// to right, 3 to turn them by 180 degrees, 4 to mirror them from top to bottom, 6 and 8 to turn them by 90 and 270 degrees
 	/// clockwise, and 5 and 7 to do that and then mirror them from left to right.
-	@inline @noThrow @realtime public i64 orientation { get => self.statedOrientation || 1; }
+	@inline @noThrow @realtime public i64 orientation { get => self.facts.orientation || 1; }
 
 	/// The picture as it should be shown: this image itself if its `orientation` is 1, or else a copy that is turned.
 	public Image upright() {
@@ -572,17 +598,7 @@ public class Image {
 	/// if this image has a profile that btrc can't apply.
 	public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
 		Image out = Image.allocate(self.width, self.height, format, space, maxBytes);
-		self.convertInto(out);
-		return out;
-	}
-
-	/// Converts the pixels to the color space and the format of `target`, an image of the same size. `target` also gets the
-	/// orientation of this one, its `problem` and its `completeRows`.
-	public void convertInto(Image target) {
-		if (self.width != target.width || self.height != target.height) {
-			throw InvalidArgumentError("convertInto needs two images of the same size");
-		}
-		ColorConversion conversion = ColorConversion(self, target);
+		ColorConversion conversion = ColorConversion(self, space, format);
 		parallel for band in RowBand.of(self.width, self.height) {
 			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
 			for (i64 y = band.from; y < band.end; y += 1) {
@@ -591,7 +607,7 @@ public class Image {
 				target.writeRow(y, row);
 			}
 		}
-		target.madeFrom(self, self.completeRows);
+		return out.knownAs(self.factsOfCopy(self.height, self.completeRows, false));
 	}
 
 	/// This image itself, or a copy in the color space that a file stores its colors in. 16 bits can hold linear light.

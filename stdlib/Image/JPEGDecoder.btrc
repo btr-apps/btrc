@@ -476,10 +476,9 @@ class JPEGDecoder {
 		}
 		known.add(bands.wholeLines, RowCheck.Unchecked);
 		known.add(bands.shownLines - bands.wholeLines, RowCheck.Unchecked, false);
-		known.finish(image);
 		ColorProfile? colors = self.colors(frame);
-		image.oriented(ExifReader.orientationOf(self.exifPayload));
-		return colors == null ? image : image.tagged(colors);
+		Image whole = known.finish(image).oriented(ExifReader.orientationOf(self.exifPayload));
+		return colors == null ? whole : whole.tagged(colors);
 	}
 
 	/// Collects the coefficients of an image from all of its scans. What is wrong with them goes into `damage`, `damagedRow` and

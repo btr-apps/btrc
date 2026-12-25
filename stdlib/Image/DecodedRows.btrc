@@ -61,8 +61,8 @@ class DecodedRows {
 		}
 	}
 
-	/// Tells `image` what is wrong, if anything is, and makes the rows after the last ones that were added empty. Throws if no
-	/// row has any pixels.
+	/// Makes the rows of `image` after the last ones that were added empty, and returns it with what is wrong, if anything is.
+	/// Throws if no row has any pixels.
 	Image finish(Image image) {
 		string? problem = self.damage || self.remark;
 		if (self.shownEnd == 0) {

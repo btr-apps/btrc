@@ -218,7 +218,7 @@ class TIFFDecoder {
 		if (profile != null) {
 			image = image.tagged(profile);
 		}
-		image.oriented(self.orientation);
+		image = image.oriented(self.orientation);
 		bool isTiled = self.fields.has(u16(TIFFTag.TileWidth));
 		i64 blockW = isTiled ? (self.number(TIFFTag.TileWidth) || 0) : self.width;
 		i64 blockH = isTiled ? (self.number(TIFFTag.TileLength) || 0) : Math.min(self.number(TIFFTag.RowsPerStrip) || self.height, self.height);
