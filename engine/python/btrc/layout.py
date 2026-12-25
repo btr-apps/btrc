@@ -1,6 +1,7 @@
 """Value-type layout computation, lvalue root tracking, and constant-initializer emission helpers."""
 
 import functools
+from collections import namedtuple
 
 from . import releases
 from .inference import Core
@@ -9,6 +10,7 @@ from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
 LAYOUT_SLOTS = frozenset({"align", "stride", "fieldIndex", "fieldOffset", "fieldSize",
                           "fieldAlign", "paddedIndex", "tailPad", "tailPadDecl", "initStart", "args"})
+Static = namedtuple("Static", "owner name type constant made")  # `made` is one that is made at its first use
 FIELD_KEYS = {"fieldIndex": "index", "fieldOffset": "offset", "fieldSize": "size",
               "fieldAlign": "field_align", "paddedIndex": "padded_index"}
 
@@ -20,9 +22,10 @@ def member_call_parts(node: Core) -> tuple[int | None, int | None]:
     return fi, node.feature.by_name.get(str(node.feature.parameters[fi].annotation("memberOf").values[0]))
 
 
-def _mut_recv_idx(core: Core) -> int | None:
-    ri = member_call_parts(core)[1]
-    return 0 if ri is None and core.feature.setter_for is not None else ri
+def receiver(core: Core) -> int | None:
+    """Which value of a call of a method, or of a setter, is the one that has the method."""
+    place = member_call_parts(core)[1]
+    return 0 if place is None and core.feature.setter_for is not None else place
 
 
 def _check_local_mut(checker, local: Local, word: Word, verb: str) -> None:
@@ -103,64 +106,47 @@ def finish_member(interface: dict, outer: dict | None, counts: dict, again, firs
                 interface.pop("effects")
 
 
-def type_layout(types, name: str, visiting: set[str] | None = None) -> tuple[int, int] | None:
-    """Canonical POD byte `(size, align)` for a type, driven by `@layout` and `layout_fields`."""
-    vis = set() if visiting is None else visiting
-    if name in vis or (t := types.get(name)) is None:
-        return None
-    if t.layout is not None:
-        return t.layout[:2]
-    if t.instance_of is not None and (gen := types.generic.get(t.instance_of)) and gen.layout:
-        sub, (count, align) = type_layout(types, next(iter(t.arguments.values())), vis), gen.layout[:2]
-        if count in t.arguments:
-            return (sub[0] * int(t.arguments[count]), sub[1]) if sub else None
-        return (sub[0] * count, sub[0] * align) if sub else None
-    if isinstance(t, UserType) and t.shape is not None:
-        if (under := t.shape.get("underlying")) is not None:
-            return type_layout(types, under, vis)
-        if not t.heap:
-            info = aggregate_layout(types, t, vis | {name})
-            return info["size"], info["align"]
-    return None
+def type_layout(types, name: str, packed: bool = False, inside: tuple[str, ...] = ()) -> tuple[int, int]:
+    """How many bytes a value takes, and what its address is a multiple of, which is 1 if all of it is `packed`. An enum
+    takes what its number does, or its largest case, and an array nothing while its length isn't known. The numbers are
+    exact for what `@layout` gives, and the least for the rest."""
+    type = types.get(name)
+    if type is None or type.heap or type.native or name in inside:
+        return 8, 1
+    if type.layout is not None:
+        return type.layout[0], 1 if packed else type.layout[1]
+    generic, inside = types.generic.get(type.instance_of), (*inside, name)
+    if generic is not None and generic.layout:
+        (count, align), of = generic.layout[:2], next(iter(type.arguments.values()))
+        size, one = type_layout(types, of, packed, inside)
+        times = str(type.arguments.get(count, count))
+        return size * int(times) if times.isdecimal() else 0, one if count in type.arguments else size * align
+    if (under := (type.shape or {}).get("underlying")) is not None:
+        return type_layout(types, under, packed, inside)
+    cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
+             if "tag" in each] or [releases.inside(type)]
+    found = [aggregate_layout(types, [*enumerate(case)], getattr(type, "align", 0), packed, inside) for case in cases]
+    return max(each["size"] for each in found), max(each["align"] for each in found)
 
 
-def aggregate_layout(types, user: UserType, visiting: set[str] | None = None) -> dict:
-    """Computes canonical byte offsets, alignment, stride, and padded field indices for a value type."""
-    explicit = user.align or 1
-    cur = 0
-    max_align = 1
-    p_idx = 0
+def aggregate_layout(types, fields: list, align: int = 0, packed: bool = False, inside: tuple[str, ...] = ()) -> dict:
+    """The place of each field of a value, given as its name and its type, and what is empty between them."""
+    cur, p_idx, max_align = 0, 0, 1
     by_name: dict[str, dict] = {}
-    for idx, (fname, ftype) in enumerate(user.layout_fields):
-        fsize, falign = type_layout(types, ftype, visiting) or (0, 1)
-        off = (cur + falign - 1) & ~(falign - 1) if falign > 1 else cur
+    for idx, (fname, ftype) in enumerate(fields):
+        fsize, falign = type_layout(types, ftype, packed, inside)
+        off = -(-cur // falign) * falign
         p_idx += int(off > cur)
         by_name[fname] = {"name": fname, "type": ftype, "index": idx, "offset": off, "size": fsize,
                           "align": falign, "pad_before": off - cur, "padded_index": p_idx, "field_align": falign}
         p_idx += 1
         max_align = max(max_align, falign)
         cur = off + fsize
-    total_align = max(explicit, max_align)
-    total_size = max(total_align, (cur + total_align - 1) & ~(total_align - 1)) if cur > 0 else explicit
+    total_align = max_align if packed else max(align, max_align)
+    total_size = max(1, -(-cur // total_align)) * total_align
     if by_name:
-        first_k = next(iter(by_name))
-        by_name[first_k]["field_align"] = max(by_name[first_k]["align"], total_align)
-    return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": max(0, total_size - cur)}
-
-
-def size_of(types, name: str, inside: tuple[str, ...] = ()) -> int:
-    """How many bytes a value takes at least: without what is between fields, and one for a type parameter. An enum
-    takes what its number does, or its largest case."""
-    type = types.get(name)
-    if type is None or type.heap or type.native or name in inside:
-        return 8
-    generic = types.generic.get(type.instance_of)
-    count = generic.layout[0] if generic is not None and generic.layout else 1
-    times, shape = str(type.arguments.get(count, count)), type.shape or {}
-    cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
-             if "tag" in each] or [[shape["underlying"]] if "underlying" in shape else releases.inside(type)]
-    return type.layout[0] if type.layout else (int(times) if times.isdecimal() else 0) * max(1, *(sum(
-        size_of(types, each, (*inside, name)) for each in case if not each.isdecimal()) for case in cases))
+        next(iter(by_name.values()))["field_align"] = total_align
+    return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": total_size - cur}
 
 
 def check_size(checker, word: Word, name: str, stored: bool,
@@ -170,21 +156,19 @@ def check_size(checker, word: Word, name: str, stored: bool,
     written by someone who doesn't know its types, so it isn't refused there."""
     limits = next((each.layout[2:] for each in checker.language.generic.values()
                    if each.layout and each.layout[2]), (float("inf"),) * 2)
-    size, limit = size_of(checker.types, name), limits[not stored]
+    size, limit = type_layout(checker.types, name)[0], limits[not stored]
     if size > limit and not checker.table.own.get("types"):
         what = f"'{word.text}'" if word.text.isidentifier() else "this"
         raise CheckError(word, "E0103", f"{what} takes {size} bytes, and {limit} is the most " + (
             "a type can have" if stored else f"on the stack: {advice}"))
 
 
-def root_value_local(types, expr) -> Local | None:
-    """Root non-heap `Local` mutated by an lvalue projection chain, or None if heap/storage/rvalue."""
-    cur = expr
-    while isinstance(cur, Core) and cur.values is not None and cur.feature.annotation("lvalue") is not None:
-        if len(cur.values) == 1 and isinstance(cur.values[0], Local):
-            return cur.values[0]
-        cur = projected(types, cur)
-    return None
+def root(types, place) -> Local | None:
+    """The variable that a place is, or is a part of. None for a part of an object, and for a new value."""
+    while isinstance(place, Core) and place.feature.annotation("lvalue") is not None:
+        place = place.values[0] if len(place.values) == 1 and isinstance(place.values[0], Local) else projected(
+            types, place)
+    return place if isinstance(place, Local) else None
 
 
 def length(types, name: str) -> int:
@@ -195,13 +179,11 @@ def length(types, name: str) -> int:
 def packed(types, name: str) -> list[tuple[str, str, int]]:
     """What a value has in it: the type of each field, its name, and how many bytes the ones before it have. All
     elements of an array are one field."""
-    offset, found, owner = 0, [], types[name]
-    for field, type in owner.layout_fields if isinstance(owner, UserType) else [
-            ("", each) for each in releases.inside(owner)]:
-        if not type.isdecimal():  # the length of an array
-            found.append((type, field, offset))
-            offset += size_of(types, type)
-    return found
+    owner = types[name]
+    fields = owner.layout_fields if isinstance(owner, UserType) else [
+        ("", each) for each in releases.inside(owner) if not each.isdecimal()]  # one is the length of an array
+    return [(each["type"], each["name"], each["offset"])
+            for each in aggregate_layout(types, fields, packed=True)["by_name"].values()]
 
 
 def check_packed(checker, word: Word) -> None:
@@ -232,15 +214,11 @@ def projected(types, core: Core) -> Core | None:
 
 @functools.cache
 def static_init_cat(language: Language, target=None) -> str | None:
-    """Category required by mutable static member variables (for example `staticInit`), if supported."""
+    """What a static field that a program can assign to needs of its type. None if a target has no such fields."""
     kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
-    for each in language.features:
-        value = next((p for p in each.parameters if p.takes == "value"), None)
-        if value is not None and not each.effects and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
-                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
-            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
-            return None if missing else each.generics.get(value.kind)
-    return None
+    return next((category for each in language.features if each.kind in kinds and "Variable" in each.declares
+                 for category in each.generics.values() if category and (
+                     target is None or not all(emit.partial for emit in target.emits.get(each.name, ())))), None)
 
 
 def check_static(type: UserType, word: Word, name: str) -> None:
@@ -250,25 +228,17 @@ def check_static(type: UserType, word: Word, name: str) -> None:
                                         f"parameters: put it in a class without them")
 
 
-def static_name(types, node: Core) -> tuple:
-    """The type that a node reads a member of on its name, and the name of the member, if it does so."""
+def static_field(types, node: Core) -> Static | None:
+    """The static field that a node names on its type."""
     parameters = node.feature.parameters
-    name = next((value.text for each, value in zip(parameters, node.values)
-                 if each.takes == "Field" and isinstance(value, Word)), "")
-    return name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"),
-                         None), name
-
-
-def static_field(types, node: Core) -> list | None:
-    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
-    owner, name = static_name(types, node)
-    return owner.static_fields.get(name) if isinstance(owner, UserType) else None
-
-
-def made_field(types, node: Core) -> bool:
-    """Whether a node reads a static field that is made at its first use, because its type is no data."""
-    named = static_field(types, node)
-    return named is not None and not named[2] and static_init_cat(types.language) not in types[named[0]].categories
+    owner = next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
+    name = isinstance(owner, UserType) and next((value.text for each, value in zip(parameters, node.values)
+                                                 if each.takes == "Field" and isinstance(value, Word)), "")
+    if not name or name not in owner.static_fields:
+        return None
+    type, _, constant = owner.static_fields[name]
+    return Static(owner, name, type, constant,
+                  not constant and static_init_cat(types.language) not in types[type].categories)
 
 
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
@@ -283,10 +253,9 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if named[2] or checker.types[named[0]].reference_counted or made_field(checker.types, target):
-            name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
-            raise CheckError(target.word, "E0108", f"'{name.text}' is " + (
-                "a constant, so it can't be assigned" if named[2] else
+        if named.constant or named.made or checker.types[named.type].reference_counted:
+            raise CheckError(target.word, "E0108", f"'{named.name}' is " + (
+                "a constant, so it can't be assigned" if named.constant else
                 "one value for all threads, so it can't be assigned: a field of an object can"))
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
@@ -307,12 +276,11 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
 
 def check_mutating_call(checker, core: Core, function: dict, word: Word) -> None:
     """Enforces assignable receiver when calling a `@mut` method or value-type setter."""
-    if function.get("mutating") and (ri := _mut_recv_idx(core)) is not None:
-        r = core.values[ri]
-        if isinstance(r, Local):
-            _check_local_mut(checker, r, word, "mutated")
-        elif isinstance(r, Core):
-            check_assignable(checker, core.feature, r, True)
+    if function.get("mutating") and (index := receiver(core)) is not None:
+        if isinstance(place := core.values[index], Local):
+            _check_local_mut(checker, place, word, "mutated")
+        else:
+            check_assignable(checker, core.feature, place, True)
 
 
 def is_mutating(core: Core) -> bool:
@@ -325,8 +293,7 @@ def is_mutating(core: Core) -> bool:
 
 def is_mut_receiver(core: Core, param) -> bool:
     """Whether `param` is the receiver slot of a mutating member call or setter."""
-    ri = _mut_recv_idx(core)
-    return is_mutating(core) and ri is not None and param is core.feature.parameters[ri]
+    return is_mutating(core) and (index := receiver(core)) is not None and param is core.feature.parameters[index]
 
 
 def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_fn) -> dict:
@@ -345,13 +312,13 @@ def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_f
     return out
 
 
-def mutated_locals(types, node, every, variable) -> set[Local]:
+def mutated_locals(types, node, every) -> set[Local]:
     """Every non-module `Local` mutated directly, through a value projection, or via a `@mut` call."""
     out: set[Local | None] = set()
     for n in every(node):
         for p, v in zip(n.feature.parameters, n.values):
             if p.has("lvalue") or is_mut_receiver(n, p) and "Function" not in n.feature.declares:
-                out.add(v if isinstance(v, Local) else root_value_local(types, v) or variable(v, True))
+                out.add(root(types, v))
     return {each for each in out if each is not None and each.module is None}
 
 
@@ -370,7 +337,8 @@ def struct_info_for(writer, core: Core) -> dict | None:
     tp = (next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
           if "TypeName" in core.feature.declares and core.values else None)
     ot = writer.types.get(core.types.get(tp.of)) if tp else None
-    return aggregate_layout(writer.types, ot) if ot and not ot.heap and ot.shape is not None else writer.struct_info
+    return (aggregate_layout(writer.types, ot.layout_fields, ot.align) if ot and not ot.heap and ot.shape is not None
+            else writer.struct_info)
 
 
 def emit_const_ctor(writer, core: Core, called: tuple[int, int], brace: bool = False) -> str | None:
@@ -428,7 +396,7 @@ def slot_value(writer, core: Core, slot) -> str | None:
         tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
         if not isinstance(owner := writer.types.get(core.types.get(tp.of)) if tp else None, UserType):
             return ""
-        info = aggregate_layout(writer.types, owner)
+        info = aggregate_layout(writer.types, owner.layout_fields, owner.align)
         return (_pad(writer, core, info["tail_pad"], "padType" if name == "tailPad" else "padDeclType")
                 if name in ("tailPad", "tailPadDecl") else str(info["align" if name == "align" else "size"]))
     if (fm := _decl_field(writer, core)) is not None:
@@ -438,7 +406,7 @@ def slot_value(writer, core: Core, slot) -> str | None:
         ri = (core.feature.by_name.get(str(core.feature.parameters[fp].annotation("memberOf").values[0]))
               if fp is not None and isinstance(core.values[fp], Word) else None)
         rt = writer.types.get(core.values[ri].type) if ri is not None and isinstance(core.values[ri], Core) else None
-        fm = (aggregate_layout(writer.types, rt)["by_name"].get(core.values[fp].text)
+        fm = (aggregate_layout(writer.types, rt.layout_fields, rt.align)["by_name"].get(core.values[fp].text)
               if isinstance(rt, UserType) and not rt.heap else None)
         return str(fm[FIELD_KEYS[name]]) if fm is not None else ""
     return None

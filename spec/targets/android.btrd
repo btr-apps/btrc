@@ -4,6 +4,7 @@
 @extends(c)
 @flags("-llog", "-ldl", stage = link)
 @flags("-Wl,--gc-sections", stage = link, profile = release)
+@flags("{name}", "7f454c46", stage = library)
 @predefined("_LP64", "__AARCH64EL__", "__AARCH64_CMODEL_SMALL__", "__ANDROID_API__=__ANDROID_MIN_SDK_VERSION__",
 	"__ANDROID_MIN_SDK_VERSION__=28", "__ANDROID__", "__ARM_64BIT_STATE", "__ARM_ACLE=202420",
 	"__ARM_ACLE_VERSION(year,quarter,patch)=(100 * (year) + 10 * (quarter) + (patch))", "__ARM_ALIGN_MAX_STACK_PWR=4",

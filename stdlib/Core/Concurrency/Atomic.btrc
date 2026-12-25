@@ -1,4 +1,4 @@
-//! Atomic: lock-free atomic scalars with acquire-release defaults and integer fetch-add/sub.
+//! Atomic: a number or a `bool` that any number of threads can read and change at once, without a lock.
 
 import Library.Core.Memory.Memory;
 

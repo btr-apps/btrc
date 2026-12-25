@@ -87,27 +87,27 @@ IoPlugInHandle loadUsbPlugIn(IoObject service, IoKitRef? clientType) {
 	return plugIn;
 }
 
-/// Returns the device function table of `service`; the caller releases it with `usbDevRelease`.
+/// Returns the device function table of `service`; the caller releases it with `IOUSBDeviceInterface182_Release`.
 IoUsbDevice queryUsbDevice(IoObject service) {
 	// kIOUSBDeviceUserClientTypeID, kIOUSBDeviceInterfaceID182
 	IoKitRef? clientType = CFUUIDGetConstantUUIDWithBytes(null, 0x9D, 0xC7, 0xB7, 0x80, 0x9E, 0xC0, 0x11, 0xD4, 0xA5, 0x4F, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
 	IoKitRef? interfaceId = CFUUIDGetConstantUUIDWithBytes(null, 0x15, 0x2F, 0xC4, 0x96, 0x48, 0x91, 0x11, 0xD5, 0x9D, 0x52, 0x00, 0x0A, 0x27, 0x80, 0x1E, 0x86);
 	IoPlugInHandle plugIn = loadUsbPlugIn(service, clientType);
 	try {
-		return ioPlugInQueryUsbDevice(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
+		return usbDevice(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
 	} finally {
 		plugIn.close();
 	}
 }
 
-/// Returns the interface function table of `service`; the caller releases it with `usbIntfRelease`.
+/// Returns the interface function table of `service`; the caller releases it with `IOUSBInterfaceInterface190_Release`.
 IoUsbInterface queryUsbInterface(IoObject service) {
 	// kIOUSBInterfaceUserClientTypeID, kIOUSBInterfaceInterfaceID190
 	IoKitRef? clientType = CFUUIDGetConstantUUIDWithBytes(null, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61);
 	IoKitRef? interfaceId = CFUUIDGetConstantUUIDWithBytes(null, 0x8F, 0xDB, 0x84, 0x55, 0x74, 0xA6, 0x11, 0xD6, 0x97, 0xB1, 0x00, 0x30, 0x65, 0xD3, 0x60, 0x8E);
 	IoPlugInHandle plugIn = loadUsbPlugIn(service, clientType);
 	try {
-		return ioPlugInQueryUsbInterface(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
+		return usbInterface(plugIn, CFUUIDGetUUIDBytes(requireUuid(interfaceId)));
 	} finally {
 		plugIn.close();
 	}
@@ -115,7 +115,7 @@ IoUsbInterface queryUsbInterface(IoObject service) {
 
 @noThrow void releaseUsbDevice(IoUsbDevice device) {
 	try {
-		usbDevRelease(device);
+		IOUSBDeviceInterface182_Release(device);
 	} catch (IError ignored) {}
 }
 
@@ -136,10 +136,10 @@ class IoKitClaimedInterface {
 		Map<u8, IoKitPipe> byAddress = Map<u8, IoKitPipe>();
 		self.table = opened;
 		self.pipes = byAddress;
-		usbIntfOpen(opened);
-		u8 count = usbIntfGetNumEndpoints(opened);
+		IOUSBInterfaceInterface190_USBInterfaceOpen(opened);
+		u8 count = IOUSBInterfaceInterface190_GetNumEndpoints(opened);
 		for (u8 pipe = 1; pipe <= count; pipe += 1) {
-			var (direction, number, transferType, _maxPacket, _interval) = usbIntfGetPipeProps(opened, pipe);
+			var (direction, number, transferType, _maxPacket, _interval) = IOUSBInterfaceInterface190_GetPipeProperties(opened, pipe);
 			u8 address = u8((number & 0x0F) | (direction == IOKIT_DIRECTION_IN ? 0x80 : 0x00));
 			byAddress[address] = IoKitPipe(opened, pipe, transferType == u8(UsbTransferType.Bulk));
 		}
@@ -156,10 +156,10 @@ class IoKitClaimedInterface {
 			return;
 		}
 		try {
-			usbIntfClose(opened);
+			IOUSBInterfaceInterface190_USBInterfaceClose(opened);
 		} catch (IError notOpen) {}
 		try {
-			usbIntfRelease(opened);
+			IOUSBInterfaceInterface190_Release(opened);
 		} catch (IError ignored) {}
 	}
 }
@@ -191,11 +191,11 @@ class IoKitUsbTransport implements IUsbTransport {
 	public void setConfiguration(u8 configValue) {
 		IoUsbDevice device = queryUsbDevice(self.requireService());
 		try {
-			usbDevOpen(device);
+			IOUSBDeviceInterface182_USBDeviceOpen(device);
 			try {
-				usbDevSetConfiguration(device, configValue);
+				IOUSBDeviceInterface182_SetConfiguration(device, configValue);
 			} finally {
-				usbDevClose(device);
+				IOUSBDeviceInterface182_USBDeviceClose(device);
 			}
 		} finally {
 			releaseUsbDevice(device);
@@ -245,7 +245,7 @@ class IoKitUsbTransport implements IUsbTransport {
 		if (e.code != USB_TRANSACTION_TIMEOUT) {
 			return false;
 		}
-		usbIntfClearPipeStallBothEnds(pipe.owner, pipe.pipeRef);
+		IOUSBInterfaceInterface190_ClearPipeStallBothEnds(pipe.owner, pipe.pipeRef);
 		return true;
 	}
 
@@ -255,17 +255,15 @@ class IoKitUsbTransport implements IUsbTransport {
 			return null;
 		}
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
-		MemoryRange<u32> size = MemoryRange.allocate<u32>(1);
-		size[0] = u32(maxLength);
+		i64 got = 0;
 		try {
-			usbIntfReadPipeTimeout(pipe.owner, pipe.pipeRef, raw, size, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
+			got = IOUSBInterfaceInterface190_ReadPipeTO(pipe.owner, pipe.pipeRef, raw, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
 		} catch (PlatformError e) {
 			if (IoKitUsbTransport.clearedTimeout(pipe, e)) {
 				return null;
 			}
 			throw e;
 		}
-		i64 got = i64(size[0]);
 		return got > 0 ? raw.slice(0, got) : null;
 	}
 
@@ -275,7 +273,7 @@ class IoKitUsbTransport implements IUsbTransport {
 			return 0;
 		}
 		try {
-			usbIntfWritePipeTimeout(pipe.owner, pipe.pipeRef, payload, u32(payload.length), USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
+			IOUSBInterfaceInterface190_WritePipeTO(pipe.owner, pipe.pipeRef, payload, USB_TRANSFER_TIMEOUT_MS, USB_TRANSFER_TIMEOUT_MS);
 		} catch (PlatformError e) {
 			IoKitUsbTransport.clearedTimeout(pipe, e);
 			throw e;
@@ -344,7 +342,7 @@ class IoKitUsbProvider implements IUsbProvider {
 		IoUsbDevice device = queryUsbDevice(entry);
 		try {
 			for (u8 i = 0; i < count; i += 1) {
-				ForeignReadView descriptor = usbDevGetConfigDescPtr(device, i);
+				ForeignReadView descriptor = IOUSBDeviceInterface182_GetConfigurationDescriptorPtr(device, i);
 				if (descriptor.isNull()) {
 					continue;
 				}

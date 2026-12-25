@@ -71,7 +71,7 @@
 //!     class VkBlocks implements IGpuBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
 //!             if (self.deviceIsLost) { throw StateError("the Vulkan device was lost"); }
-//!             VkDeviceMemory? made = tryAllocateVkMemory(self.device, u32(kind), bytes);   // null if that heap is full
+//!             VkDeviceMemory? made = ... vkAllocateMemory, or null if that heap is full ...
 //!             self.memory[i64(block)] = made;
 //!             ... vkMapMemory for all of it, if the type is host visible ...
 //!             return made != null;

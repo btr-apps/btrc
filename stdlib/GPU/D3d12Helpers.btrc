@@ -1,5 +1,6 @@
 //! D3d12Helpers: Direct3D 12 and DXGI constants, interface IDs, and the mappings from portable names.
 
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -230,15 +231,15 @@ D3d12Guid iidIDXGIFactory5() {
 	}
 }
 
-/// The most general `D3D12_RESOURCE_FLAGS` for a texture with these `GPU_TEXTURE_USAGE_*` bits.
+/// The most general `D3D12_RESOURCE_FLAGS` for a texture with these `TEXTURE_USAGE_*` bits.
 u32 toD3d12ResourceFlags(u32 usage, GpuFormat format, i32 sampleCount) {
 	u32 flags = 0;
 	if (isDepth(format)) {
 		flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-	} else if ((usage & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+	} else if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 	}
-	if ((usage & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+	if ((usage & TEXTURE_USAGE_STORAGE) != 0) {
 		if (isDepth(format) || isSrgbFormat(format) || sampleCount > 1) {
 			throw InvalidArgumentError("Direct3D 12 has no STORAGE textures with a depth format, an sRGB format or more than one sample");
 		}

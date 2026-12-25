@@ -27,7 +27,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
-            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "line", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
@@ -47,6 +47,11 @@ class Slot:
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
         self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
+
+    def joined(self, items) -> str:
+        """These items as the slot writes them, or its text for none."""
+        text = self.separator.join(items)
+        return (self.separator + text if self.prefix and items else text) or self.empty
 
 
 class Template:

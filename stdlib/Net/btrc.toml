@@ -320,6 +320,10 @@ symbols = [
 	"unlink",
 ]
 
+# The address is a path, which the system looks up.
+[native.bindings.overrides.bind]
+blocking = "io"
+
 [native.bindings.overrides.read.parameters]
 arg1 = "buffer:arg2"
 
