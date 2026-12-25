@@ -9,19 +9,13 @@ class AppleAudioClock {
 	private const i64 numerator;
 	private const i64 denominator;
 	private const Atomic<i64> asleep;
-	private const AppleTimespec reading;
-	private const AppleTimespecView now;
 
 	/// `asleep` has what `timeAsleep` said last. Another thread keeps it up to date.
 	public AppleAudioClock(Atomic<i64> asleep) {
 		self.asleep = asleep;
-		MachTimebase timebase = MachTimebase();
-		mach_timebase_info(timebase);
-		AppleTimespec record = AppleTimespec();
-		self.reading = record;
-		self.now = record.asView();
-		self.numerator = i64(timebase.numerator());
-		self.denominator = Math.max(i64(timebase.denominator()), 1);
+		mach_timebase_info_data_t timebase = mach_timebase_info();
+		self.numerator = i64(timebase.numer);
+		self.denominator = Math.max(i64(timebase.denom), 1);
 	}
 
 	/// The monotonic time of a host time, in nanoseconds.
@@ -32,10 +26,9 @@ class AppleAudioClock {
 
 	/// The monotonic time now, for the audio thread.
 	@dsp public i64 current() {
-		AppleTimespecView read = self.now;
 		// It's the clock of host time, in nanoseconds.
-		clock_gettime(i32(CLOCK_UPTIME_RAW()), read);
-		return read.seconds() * 1000000000 + read.nanoseconds() + self.asleep.get(MemoryOrder.Relaxed);
+		var (_, now) = clock_gettime(i32(CLOCK_UPTIME_RAW()));
+		return now.tv_sec * 1000000000 + now.tv_nsec + self.asleep.get(MemoryOrder.Relaxed);
 	}
 
 	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.

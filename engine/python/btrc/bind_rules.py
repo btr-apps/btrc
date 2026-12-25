@@ -317,6 +317,13 @@ def function_of(ref: RawTypeRef, unit: RawUnit) -> RawFunc | None:
                           else None)
 
 
+def function_named(name: str, unit: RawUnit) -> RawFunc | None:
+    """The function type of a typedef, or of a field, as in `pw_stream_events.process`."""
+    owner, _, field = name.rpartition(".")
+    fields = fields_of(RawTypeRef(owner, owner, c_tag="" if owner in unit.types else owner), unit)
+    return function_of(next((each.type for each in fields if each.name == field), RawTypeRef("", name)), unit)
+
+
 def norm_handle_key(raw: str, const_tok: str) -> str:
     """Normalizes a foreign handle type spelling for collision detection across distinct foreign types."""
     s = " ".join(raw.split())

@@ -76,6 +76,34 @@ Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O)
 ///
 /// Until then a lambda can use the object only if it's given straight to a call, and nothing that gets it there keeps it:
 /// `queue.record(() => buffer.upload())` where `record` only calls it.
+///
+/// On a field of a class it says that the class closes the object there. Each `@closes` method of the class closes it on
+/// every way out, also if an error leaves the method. Without such a method the destructor does. The other methods leave
+/// it open. One that replaces the object makes the new one first, since that can fail, and then closes the old one. No
+/// other code can close the object, return it or keep it in another field.
+///
+/// ```btrc
+/// class Door {
+/// 	private string name;
+/// 	Door(string name) { self.name = name; }
+/// 	@closes @noThrow void close() { Console.print(self.name); }
+/// }
+/// class Room {
+/// 	@closes private Door door = Door("first");
+/// 	Room() {}
+/// 	void renew() {
+/// 		Door next = Door("second");
+/// 		self.door.close(); // => first
+/// 		self.door = next;
+/// 	}
+/// 	@closes void leave() { self.door.close(); } // => second
+/// }
+///
+/// void main() {
+/// 	Room room = Room();
+/// 	try { room.renew(); } finally { room.leave(); }
+/// }
+/// ```
 @irreducible("@closes member") @closes
 Member closesMember(Member member);
 
