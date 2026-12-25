@@ -253,7 +253,7 @@ public class File implements IByteStream {
 	}
 
 	/// Whether `path` itself is a symbolic link: `false` when nothing is there or it can't be read.
-	public static bool isLink(string path) {
+	public static bool isSymlink(string path) {
 		try {
 			return File.linkInfo(path).isSymlink;
 		} catch (IError nothingThere) {
