@@ -24,7 +24,7 @@ class KnownBugs(Case):
         workspace = self.workspace()
         workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core", "Library.GPU"]\n')
         workspace.write("Program.btrc", """import Library.Core.Memory.Runtime;
-import Library.GPU.{CommandEncoder, CUDABackend, Device, Queue, Settings, ShaderCalls};
+import Library.GPU.{CommandEncoder, CUDABackend, Device, Queue, RenderPassDesc, Settings, ShaderCalls};
 
 @gpu(compute) public void fill(WriteBuffer<u32> out, u32 value) { out[GPU.globalId().x] = value; }
 
