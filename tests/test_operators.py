@@ -184,6 +184,32 @@ class Operators(Case):
             "}",
             before=before, corpus="Gallery")
 
+    def test_compound_assignment_finds_its_place_once(self):
+        """The object and the index are found once and first, whatever the program calls for them."""
+        before = """
+        class Shelf {
+            public i64 calls = 0;
+            public Vector<i64> list = [0, 0, 5];
+            public Shelf() {}
+            public i64 pick() { self.calls += 1; return self.calls; }
+            public Vector<i64> all() { self.calls += 1; return self.list; }
+            public i64 replace() { self.list = [7, 7, 7]; return 0; }
+        }
+        """
+        self.prints(["11 8", "1 5 9 3", "1 7"],
+                    "Vector<Vector<i64>> grid = [[1, 2], [3, 4]];",
+                    "grid[0][0] += 10;",
+                    "grid[1][grid[0][1] - 1] *= 2;",
+                    'Console.print(f"{grid[0][0]} {grid[1][1]}");',
+                    "Shelf shelf = Shelf();",
+                    "shelf.list[shelf.pick()] += 1;",
+                    "shelf.all()[shelf.pick() - 1] += 4;",
+                    'Console.print(f"{shelf.list[1]} {shelf.list[2] - 4} {shelf.list[2]} {shelf.calls}");',
+                    "Vector<i64> before = shelf.list;",
+                    "before[0] = 0;",
+                    "shelf.list[shelf.replace()]++;",
+                    'Console.print(f"{before[0]} {shelf.list[0]}");', before=before)
+
     def test_virtual_override_abstract_and_interface_operators(self):
         before = (
             "interface IScalable {\n"
@@ -393,10 +419,9 @@ class Operators(Case):
                 ("Program.btrc:4:7: error E0130: 'A' needs code for 'operator ==' of 'IEq'",
                  "interface IEq {\n\tbool operator ==(IEq other);\n}\nclass A implements IEq {\n}\n\n",
                  "Console.print(true);", "Hello"),
-                ("Program.btrc:7:4: error E0108: '+=' reads this more than once, so it must be a variable or a field "
-                 "of one",
+                ("Program.btrc:6:2: error E0108: '+=' needs an expression that can be assigned to",
                  "i64 pick() {\n\treturn 0;\n}\n\n",
-                 "Vector<i64> xs = [1, 2];\n\txs[pick()] += 1;", "Gallery"),
+                 "pick() += 1;", "Hello"),
                 ("Program.btrc:2:20: error E0101: 'operator +' is for an object member of a type",
                  "class A {\n\tpublic static i64 operator +(i64 a) {\n\t\treturn a;\n\t}\n}\n\n",
                  "Console.print(true);", "Hello"),
@@ -413,10 +438,7 @@ class Operators(Case):
                 ("Program.btrc:4:19: error E0119: this may have no value: check it with `!= null` first",
                  "", "Vector<i64> xs = [1, 2];\n\ti64? idx = null;\n\tConsole.print(xs[idx]);", "Gallery"),
                 ("Program.btrc:4:10: error E0119: this may have no value: check it with `!= null` first",
-                 "", "Vector<i64> xs = [1, 2];\n\ti64? v = null;\n\txs[0] = v;", "Gallery"),
-                ("Program.btrc:3:9: error E0108: '+=' reads this more than once, so it must be a variable or a field "
-                 "of one",
-                 "", "Vector<Vector<i64>> grid = [[1, 2]];\n\tgrid[0][0] += 1;", "Gallery")):
+                 "", "Vector<i64> xs = [1, 2];\n\ti64? v = null;\n\txs[0] = v;", "Gallery")):
             with self.subTest(expected):
                 self.reports(expected, line, before=before, corpus=corpus)
 
