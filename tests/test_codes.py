@@ -54,9 +54,9 @@ class TestCodes(unittest.TestCase):
                     f"dtypeIsQuantized(DType.{v}) ? dtypeSafetensorsName(DType.{v}).isEmpty"
                     f" : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.{v})) == DType.{v}") for v in dtypes]
         checks += [("no name", 'dtypeFromSafetensorsName("") == null')]
-        checks += [(f"{v} metadata", f"ggufValueTypeFromCode(u32(GgufValueType.{v})) == GgufValueType.{v}")
+        checks += [(f"{v} metadata", f"GgufValueType.of(u32(GgufValueType.{v})) == GgufValueType.{v}")
                    for v in gguf]
-        checks += [(f"{v} number", f"qaPhaseFromId(i32(QaPhase.{v})) == QaPhase.{v}") for v in phases]
+        checks += [(f"{v} number", f"QaPhase.of(i32(QaPhase.{v})) == QaPhase.{v}") for v in phases]
         checks += [(f"{v} name", f"qaPhaseFromName(qaPhaseName(QaPhase.{v})) == QaPhase.{v}") for v in phases]
         body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
         lines = self._run(["Library.Core", "Library.System", "Library.ML", "Library.Testing"],
