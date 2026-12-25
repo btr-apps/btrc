@@ -161,6 +161,13 @@ class Structs:
         return {"name": field.name, "btrc": safe_ident(field.name, self.cls.reserved), "type": value,
                 "dims": ref.dims} if value and value != self.cls.surf.part("module", "rawVoid") else None
 
+    def whole(self, field: RawParam) -> str:
+        """The type of a field that says how many there are of something, how large a struct is, or what it is."""
+        made = self._field(field)
+        check_bind(not made or bool(made["dims"]) or made["type"] not in self.cls.int_types,
+                   f"'{field.name}' is said to be a whole number, and it's none")
+        return made["type"]
+
     def reach(self, declared: RawTypeRef, said: str = "") -> None:
         """Makes the struct that a type is or points to, unless the module has that type in another way."""
         ref = self._leaf(declared)
@@ -317,7 +324,7 @@ class ClassWriter:
             return False
         if count:
             ranges, counted = self.cls.type_ranges, next(field for field in self.fields if field.name == count)
-            limit = ranges[self.structs._field(counted)["type"]][1]
+            limit = ranges[self.structs.whole(counted)][1]
             at |= {"limit": write("limit", limit=limit) if limit < ranges[self.module("rawI64")][1] else "",
                    "counted": write("counted", count=self.name_of(count))}
         else:
@@ -329,9 +336,9 @@ class ClassWriter:
                                       seen="" if element == self.module("rawByte") else write("seen", type=element)))
         elif kind == "own name":
             check_bind(self.base not in self.tags, f"no value of '{ref.base}' has the name of '{self.base}'")
-            self.made.append(write("set", type=value["type"], value=self.tags[self.base][1]))
+            self.made.append(write("set", type=self.structs.whole(each), value=self.tags[self.base][1]))
         elif kind == "size":
-            self.made.append(write("set", type=value["type"], value=write("size", type=value["type"])))
+            self.made.append(write("set", type=(size := self.structs.whole(each)), value=write("size", type=size)))
         elif value and each.name not in self.counts:
             self.members.append(write("number", type=value["type"] + "".join(f"[{n}]" for n in ref.dims)))
         elif value:

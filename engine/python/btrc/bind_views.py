@@ -31,8 +31,8 @@ class ViewWriter:
         at = {"c_type": self.entry["c-type"], "field": each.name, "btrc": btrc}
         write = lambda part, **more: self.part(part).format(**at, **more)
         if count:
-            counted = self.structs._field(next(field for field in self.fields if field.name == count))
-            length = write("count", count=count, type=counted["type"])
+            counted = next(field for field in self.fields if field.name == count)
+            length = write("count", count=count, type=self.structs.whole(counted))
         else:
             length = reduce(lambda a, b: a * b, ref.dims, 1)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims and not count:
