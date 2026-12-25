@@ -21,7 +21,8 @@ from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EX
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
 from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
 from test_stdlib_gpu_faults import find_lavapipe
-from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
+from test_stdlib_gpu_vk_d3d12 import (HLSL_KERNEL_SRC, REAL_WINDOWS, build_d3d12_program, find_wine, find_zig_bin,
+                                      run_windows_program)
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
 PROGRAM = RULES_SRC + CALLS_SRC + VALUES_SRC
@@ -368,7 +369,7 @@ class GpuRuleTests(unittest.TestCase):
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         if "Direct3D 12 found no GPU" in proc.stderr:
             self.skipTest(proc.stderr.strip())
-        self.check(without_layer(proc.stdout), D3D12_EXPECTED if sys.platform == "win32" else WINE_EXPECTED, proc.stderr)
+        self.check(without_layer(proc.stdout), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")

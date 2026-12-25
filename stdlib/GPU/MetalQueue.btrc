@@ -10,8 +10,6 @@ import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
-import Library.GPU.RawUptime;
-import Library.Core.Time.Clock;
 
 const i64 MTL_MAX_INLINE_BYTES = 4096;
 /// How many command buffers can be on their way.
@@ -92,9 +90,8 @@ class MetalQueueTracker {
 			self.completedTicket = next.ticket;
 			f64 ended = MTLCommandBuffer_GPUEndTime(oldest);
 			if (ended > 0.0) {
-				// Metal's times are on the clock that stops while the computer sleeps.
-				i64 ago = i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW()))) - i64(ended * f64(NANOS_PER_SECOND));
-				self.finishTimes.record(next.ticket, Clock.monotonicNanos() - ago);
+				// Metal's times are on the clock of `Clock.monotonicNanos`, which stands still while the computer sleeps.
+				self.finishTimes.record(next.ticket, i64(ended * f64(NANOS_PER_SECOND)));
 			}
 		}
 		return true;

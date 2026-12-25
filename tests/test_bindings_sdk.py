@@ -444,10 +444,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertTrue(out.startswith(
                 "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true fe=true asc=-1 url=true info="
             ), out)
-            # Transitive C fn, missing helper header, duplicate enum, raw UInt8*, & huge int_lit MUST fail E0144!
+            # A missing helper header, duplicate enum, raw UInt8*, & huge int_lit MUST fail E0144!
             for bname, bfiles in (
-                ("BadObjcC", {"btrc.toml": '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
-                              'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\nsymbols = ["CFCharacterSetGetTypeID"]\n'}),
                 ("BadHelper", {"btrc.toml": '[[native.bindings]]\nmodule = "BadHelper.Mod"\nconventions = "apple"\n'
                                'sdk-header = ["Foundation/NSOperation.h"]\nos = ["macos"]\n'
                                'symbols = ["NSOperationQueue.underlyingQueue"]\n'}),
@@ -489,7 +487,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 rb = build.build(pkg_b, store, jobs=1)
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (bname, rb.diagnostics))
                 self.assertFalse(any("E0900" in d for d in rb.diagnostics), (bname, rb.diagnostics))
-            # Reversed ObjC+CF order, C11->ObjC alt-spelling revisit, & ObjC inline u64 macro MUST succeed!
+            # A C function that only an ObjC header reaches, reversed ObjC+CF order, C11->ObjC alt-spelling revisit, & ObjC inline u64 macro MUST succeed!
             pkg_ord = make_package(tmp, "OrderApp", {
                 "sub.h": "static inline int sub_ok(void) { return 9; }\n",
                 "inc/sdk_a.h": '#include "sub.h"\n',
@@ -507,6 +505,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\nmodule = "OrderApp.Rev"\nconventions = "apple"\n'
                     'sdk-header = ["Foundation/NSURL.h", "CoreFoundation/CFCharacterSet.h"]\nos = ["macos"]\n'
                     'symbols = ["NSURL.URLWithString:", "CFCharacterSetGetTypeID"]\n\n'
+                    '[[native.bindings]]\nmodule = "OrderApp.Reached"\nconventions = "apple"\n'
+                    'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\nsymbols = ["CFDataGetTypeID"]\n\n'
                     '[[native.bindings]]\nmodule = "OrderApp.Alias"\nconventions = "apple"\n'
                     'header = ["objc_a.h", "c_b.h"]\nsymbols = ["sub_ok", "kObjcFlag", "kU64Max"]\n\n'
                     '[[native.bindings]]\nmodule = "OrderApp.CFirst"\nconventions = "apple"\n'
@@ -519,16 +519,16 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     'symbols = ["sh_ok"]\n'
                 ),
                 "Main.btrc": (
-                    "import OrderApp.Rev;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\n"
+                    "import OrderApp.Rev;\nimport OrderApp.Reached;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\n"
                     "import OrderApp.ColSafe;\nimport OrderApp.SameName;\n"
                     "void main() {\n\tu64 tid = CFCharacterSetGetTypeID();\n"
-                    "\tConsole.print(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()} pb={pb_ok()} sh={sh_ok()}\");\n}\n"
+                    "\tConsole.print(f\"tid={tid > 0} url={CFDataGetTypeID() > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()} pb={pb_ok()} sh={sh_ok()}\");\n}\n"
                 ),
             })
             ro = build.build(pkg_ord, store, jobs=2)
             self.assertEqual(ro.diagnostics, [], ro.diagnostics)
             self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(),
-                             "tid=true sub=9 fl=true u64=true fs=7 pb=5 sh=4")
+                             "tid=true url=true sub=9 fl=true u64=true fs=7 pb=5 sh=4")
 
     def test_hermetic_includes_pragma_once_and_narrow_len_guard(self):
         with tempfile.TemporaryDirectory(prefix="btrc-r13-") as td:

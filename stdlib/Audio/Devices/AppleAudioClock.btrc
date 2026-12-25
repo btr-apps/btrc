@@ -1,18 +1,14 @@
-//! AppleAudioClock: turns the host times of CoreAudio into times on the system's monotonic clock.
+//! AppleAudioClock: turns the host times of CoreAudio into nanoseconds on the clock of `Clock.monotonicNanos`.
 
 import Library.Audio.Devices.Apple.RawAppleClock;
-import Library.Audio.Devices.Apple.RawAppleTime;
-import Library.Core.Concurrency.Atomic;
 
-/// Converts host times, for one thread. It asks the system for the length of a host tick once, when it is made.
+/// Converts host times, for one thread. It asks the system for the length of a host tick once, when it is made. Host time
+/// and the monotonic clock both stand still while the machine sleeps.
 class AppleAudioClock {
 	private const i64 numerator;
 	private const i64 denominator;
-	private const Atomic<i64> asleep;
 
-	/// `asleep` has what `timeAsleep` said last. Another thread keeps it up to date.
-	public AppleAudioClock(Atomic<i64> asleep) {
-		self.asleep = asleep;
+	public AppleAudioClock() {
 		mach_timebase_info_data_t timebase = mach_timebase_info();
 		self.numerator = i64(timebase.numer);
 		self.denominator = Math.max(i64(timebase.denom), 1);
@@ -21,18 +17,6 @@ class AppleAudioClock {
 	/// The monotonic time of a host time, in nanoseconds.
 	@dsp public i64 nanoseconds(u64 hostTime) {
 		i64 divisor = self.denominator;
-		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor + self.asleep.get(MemoryOrder.Relaxed);
-	}
-
-	/// The monotonic time now, for the audio thread.
-	@dsp public i64 current() {
-		// It's the clock of host time, in nanoseconds.
-		var (_, now) = clock_gettime(i32(CLOCK_UPTIME_RAW()));
-		return now.tv_sec * 1000000000 + now.tv_nsec + self.asleep.get(MemoryOrder.Relaxed);
-	}
-
-	/// Nanoseconds that the machine has slept, during which host time stands still and the monotonic clock goes on.
-	public static i64 timeAsleep() {
-		return i64(clock_gettime_nsec_np(i32(CLOCK_MONOTONIC()))) - i64(clock_gettime_nsec_np(i32(CLOCK_UPTIME_RAW())));
+		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor;
 	}
 }
