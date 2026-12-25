@@ -170,11 +170,22 @@ def among(names: set[str] | None) -> Callable[[object], bool]:
     return one
 
 
+def place_key(value, checker):
+    """`expr_key` of a place, for the object in it. A fixed field that code asks about with @counted is like one that is
+    assigned there, since whoever read it needs a reference of its own by then."""
+    key = expr_key(value, checker)
+    if isinstance(key, tuple) and key[0] == "fixed":
+        found, name = field(unwrap_expr(value))
+        if found is not None and name in checker.types[found.type].shape.get("asked", ()):
+            return "stored", *key[1:]
+    return key
+
+
 def lasts(checker, value, assigned: set[Local], names: set[str] | None = None) -> bool:
     """Whether a value stays where it is read from, a variable or a field that is read through one, while code runs that
     assigns these variables and changes the fields of these names. Without names that is any field that isn't fixed. An
     object in such a place needs no reference of its own: the variable keeps the object that has the field."""
-    key = root = expr_key(value, checker)
+    key = root = place_key(value, checker)
     while isinstance(root, tuple):
         root = root[1]
     return isinstance(root, Local) and not root.by_ref and root not in assigned and not among(names)(key) and not any(

@@ -58,8 +58,12 @@ Optional<T> weakValue<T>(T value);
 
 /// Whether this is the only reference to an object that no other thread can reach. Then nobody would see a change of it. A
 /// constant, an object with a weak reference to it and one that any other thread can reach are never it.
+///
+/// `target` is a field of an object, as in `@isUnique(self.value)`. A variable or a parameter that has the same object
+/// counts as a reference. A variable by itself can have an object that isn't counted, so asking about one is an error
+/// (E0123). Asking about a `const` field is one too, except in the file of its class.
 @native @irreducible("@isUnique(target)", precedence = 15)
-bool isUnique<T : object>(T target);
+bool isUnique<T : object>(@counted T target);
 
 /// Declares that a class owns `count` initialized elements of type `T` starting at `start`. They are to it what its fields
 /// are: other threads can reach them once they can reach the object, and they end with it.
