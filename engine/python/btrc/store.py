@@ -31,7 +31,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from .build import kept, packed, stamp_of, state_key
+from .build import kept, packed, stamp_of
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITERS = 4  # background store writer threads, started on demand as the queue grows
@@ -180,11 +180,11 @@ class Store:
             entry, _ = kept(path)
             if entry is None or (stamp_of(path) or (0, 0))[1] < cutoff:
                 continue
-            graph, _ = kept(entry["graph"], True, state_key(self.root, entry["graph"]))[1] or ({}, [])
+            graph, _ = kept(entry["graph"], True, self.root)[1] or ({}, [])
             live.update(a for n, v in graph.items() for a in (*v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
-        for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*")
-                     for path in self.root.glob(kind)):
+        for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",
+                                       "states/*") for path in self.root.glob(kind)):
             with suppress(OSError):  # another build has just renamed or deleted it
                 limit = cutoff - WRITING if path.name.startswith(".") else cutoff
                 if live.isdisjoint((path.name, str(path))) and path.stat().st_mtime_ns < limit:

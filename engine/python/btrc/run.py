@@ -84,7 +84,7 @@ class Run:
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True, state_key(self.store.root, self.state))
+            saved, self.graph = kept(self.state, True, self.store.root)
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
@@ -238,7 +238,7 @@ class Run:
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
         data = packed(record, (self.engine.graph, self.engine.stale()))
         self.store.write(self.state, data, replace=True)
-        self.store.write(state_key(self.store.root, self.state), digest(data).encode(), replace=True)
+        self.store.write(state_key(self.store.root, data), b"", replace=True)
         if not self.inputs.target:
             self.store.write(os.path.join(self.output, "default-target"), self.target.name.encode(), replace=True)
         self.store.save_live(":".join(filter(None, (self.package, tagged(self.target_name, self.profile)))), self.state)

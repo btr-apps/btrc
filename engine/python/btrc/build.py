@@ -95,7 +95,7 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
         while True:
             named = target or read_target(os.path.join(package, "build", "default-target"))
             st = state_path(package, joined(named, processor), profile) if named and not check_only else None
-            last = kept(st, trust=state_key(store, st))[0] if st else None
+            last = kept(st, trust=store)[0] if st else None
             inputs = Inputs(package, language, target, profile, check_only, processor)
             # The extension of a package's source files comes from the language, which this module doesn't
             # read: the last build recorded it, and a build that has work to do reads it again.
@@ -188,8 +188,10 @@ def state_path(package: str, target: str = "", profile: str = "") -> str:
     return os.path.join(package, "build", tagged("state", target, profile))
 
 
-def state_key(store: str | os.PathLike, path: str | os.PathLike) -> str:
-    return os.path.join(store, "states", hashlib.sha256(os.fspath(path).encode()).hexdigest())
+def state_key(store: str | os.PathLike, state: bytes) -> str:
+    """The file with which a store says that it wrote a state. The state itself is in the package's folder, which can
+    come from somebody else, and which can be moved."""
+    return os.path.join(store, "states", hashlib.sha256(state).hexdigest())
 
 
 def read_target(path: str) -> str | None:
@@ -210,14 +212,12 @@ def packed(value, more=None) -> bytes:
 
 def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
     """The value that this version of btrc keeps in a file, and with `whole` the second one too. Both are None if the
-    file isn't there, if another version wrote it, if its digest doesn't match `trust`, or if truncated."""
+    file isn't there, if another version wrote it, if a part of it is missing, or if `trust` is a store that didn't."""
     try:
         with open(path, "rb") as file:
             raw = file.read()
-        if trust is not None:
-            with open(trust, "rb") as sig:
-                if hashlib.sha256(raw).hexdigest().encode() != sig.read():
-                    return None, None
+        if trust is not None and not os.path.exists(state_key(trust, raw)):
+            return None, None
         off = len(FORM)
         first, second = (int.from_bytes(raw[off + i:off + i + 8], "little") for i in (0, 8))
         if raw.startswith(FORM) and len(raw) == off + 16 + first + second:
