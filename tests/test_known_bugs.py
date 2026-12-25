@@ -18,6 +18,27 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # E0101: 'ChunkView' has no member 'levels'
+    def test_a_view_counts_elements_of_a_numeric_pointer(self):
+        workspace = Workspace(self)
+        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core"]\n'
+                        '[[native.bindings]]\nmodule = "Hello.Raw"\nheader = ["box.h"]\nsymbols = ["chunk_of"]\n'
+                        '[native.bindings.fields]\n"Chunk.levels" = "count:level_count"\n')
+        workspace.write("box.h", (
+            "#include <stdint.h>\n"
+            "typedef struct { const void *data; int64_t length; const float *levels; uint32_t level_count; } Chunk;\n"
+            "static const uint8_t samples[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };\nstatic const float levels[2] = { 0.5f, 2.0f };\n"
+            "static inline void chunk_fill(Chunk *chunk, int64_t length) {\n    chunk->data = samples;\n"
+            "    chunk->length = length;\n    chunk->levels = levels;\n    chunk->level_count = 2;\n}\n"
+            "static inline const Chunk *chunk_of(int64_t length) { static Chunk chunk; chunk_fill(&chunk, length); return &chunk; }\n"))
+        workspace.main("ChunkView? chunk = chunk_of(8);", "if (chunk == null) { return; }",
+                       "ForeignReadView levels = chunk.levels;",
+                       'Console.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");',
+                       before="import Hello.Raw;\n")
+        made = workspace.build()
+        self.assertEqual(made.diagnostics, [])
+        self.assertEqual(workspace.output(made), ["8: 2 0"])
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
