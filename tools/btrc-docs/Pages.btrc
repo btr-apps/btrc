@@ -1,0 +1,30 @@
+//! Pages: writes a page for each file, and an index of them.
+
+import BtrcDocs.DocFile;
+import Library.System.{Directory, File, Path};
+
+/// Writes the pages of `files` into `folder`, with an `index.md`. Files of the same name get the name of their folder in front, and
+/// a number behind if that isn't enough.
+public void writePages(Vector<DocFile> files, string folder, string language) {
+	Map<string, i64> titles = {};
+	for file in files {
+		titles[file.title] = titles.getOr(file.title, 0) + 1;
+	}
+	Set<string> used = Set<string>();
+	StringBuilder index = StringBuilder();
+	index.append("# Documentation\n\n");
+	Directory.createAll(folder);
+	for file in files {
+		string parent = Path.fileName(Path.parent(file.path));
+		string stem = titles.getOr(file.title, 0) > 1 && !parent.isEmpty ? f"{parent}_{file.title}" : file.title;
+		string name = stem;
+		i64 number = 2;
+		while (!used.add(name)) {
+			name = f"{stem}_{number}";
+			number += 1;
+		}
+		File.writeText(Path.join(folder, f"{name}.md"), file.page(language));
+		index.append(f"- [{name}]({name}.md)\n");
+	}
+	File.writeText(Path.join(folder, "index.md"), index.toString());
+}
