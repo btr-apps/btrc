@@ -77,6 +77,9 @@ Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O)
 /// Until then a lambda can use the object only if it's given straight to a call, and nothing that gets it there keeps it:
 /// `queue.record(() => buffer.upload())` where `record` only calls it.
 ///
+/// The destructor can call such a method of its own object, once on each way, and nothing in it uses `self` after that. The
+/// program has often closed the object by then, so the body of the method runs a second time and has to stand that.
+///
 /// On a field of a class it says that the class closes the object there. Each `@closes` method of the class closes it on
 /// every way out, also if an error leaves the method. Without such a method the destructor does. The other methods leave
 /// it open. One that replaces the object makes the new one first, since that can fail, and then closes the old one. No

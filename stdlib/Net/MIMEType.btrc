@@ -1,231 +1,209 @@
 //! MIMEType: the media type of a file by its extension, and which types are text or worth compressing.
 
-/// The media type of files that end in `ext`, or "".
-string mimeForExtension(string ext) {
-	switch (ext) {
-		case "html", "htm":
-			return "text/html; charset=utf-8";
-		case "xhtml":
-			return "application/xhtml+xml";
-		case "css":
-			return "text/css; charset=utf-8";
-		case "js", "mjs", "cjs":
-			return "text/javascript; charset=utf-8";
-		case "json", "map":
-			return "application/json";
-		case "ndjson":
-			return "application/x-ndjson";
-		case "webmanifest":
-			return "application/manifest+json";
-		case "xml":
-			return "application/xml";
-		case "rss":
-			return "application/rss+xml";
-		case "atom":
-			return "application/atom+xml";
-		case "txt", "text", "log", "ini":
-			return "text/plain; charset=utf-8";
-		case "csv":
-			return "text/csv; charset=utf-8";
-		case "tsv":
-			return "text/tab-separated-values; charset=utf-8";
-		case "md", "markdown":
-			return "text/markdown; charset=utf-8";
-		case "yaml", "yml":
-			return "application/yaml";
-		case "toml":
-			return "application/toml";
-		case "ics":
-			return "text/calendar; charset=utf-8";
-		case "vcf":
-			return "text/vcard; charset=utf-8";
-		case "rtf":
-			return "application/rtf";
-		case "btrc":
-			return "text/x-btrc; charset=utf-8";
-		case "btrd":
-			return "text/x-btrd; charset=utf-8";
-		case "c", "h":
-			return "text/x-c; charset=utf-8";
-		case "cpp":
-			return "text/x-c++; charset=utf-8";
-		case "py":
-			return "text/x-python; charset=utf-8";
-		case "rs":
-			return "text/x-rust; charset=utf-8";
-		case "go":
-			return "text/x-go; charset=utf-8";
-		case "ts":
-			return "text/typescript; charset=utf-8";
-		case "tsx":
-			return "text/tsx; charset=utf-8";
-		case "jsx":
-			return "text/jsx; charset=utf-8";
-		case "sh":
-			return "application/x-sh";
-		case "sql":
-			return "application/sql";
-		case "svg":
-			return "image/svg+xml";
-		case "png":
-			return "image/png";
-		case "jpg", "jpeg":
-			return "image/jpeg";
-		case "gif":
-			return "image/gif";
-		case "webp":
-			return "image/webp";
-		case "avif":
-			return "image/avif";
-		case "ico":
-			return "image/vnd.microsoft.icon";
-		case "bmp":
-			return "image/bmp";
-		case "tif", "tiff":
-			return "image/tiff";
-		case "heic":
-			return "image/heic";
-		case "heif":
-			return "image/heif";
-		case "mp3":
-			return "audio/mpeg";
-		case "wav":
-			return "audio/wav";
-		case "ogg", "oga", "opus":
-			return "audio/ogg";
-		case "flac":
-			return "audio/flac";
-		case "aac":
-			return "audio/aac";
-		case "m4a":
-			return "audio/mp4";
-		case "mid", "midi":
-			return "audio/midi";
-		case "mp4", "m4v":
-			return "video/mp4";
-		case "webm":
-			return "video/webm";
-		case "mov":
-			return "video/quicktime";
-		case "mkv":
-			return "video/matroska";
-		case "avi":
-			return "video/x-msvideo";
-		case "woff":
-			return "font/woff";
-		case "woff2":
-			return "font/woff2";
-		case "ttf":
-			return "font/ttf";
-		case "otf":
-			return "font/otf";
-		case "eot":
-			return "application/vnd.ms-fontobject";
-		case "pdf":
-			return "application/pdf";
-		case "epub":
-			return "application/epub+zip";
-		case "zip":
-			return "application/zip";
-		case "gz":
-			return "application/gzip";
-		case "tar":
-			return "application/x-tar";
-		case "bz2":
-			return "application/x-bzip2";
-		case "xz":
-			return "application/x-xz";
-		case "zst":
-			return "application/zstd";
-		case "7z":
-			return "application/x-7z-compressed";
-		case "wasm":
-			return "application/wasm";
-		case "bin", "so", "dylib":
-			return "application/octet-stream";
-		case "exe", "dll":
-			return "application/vnd.microsoft.portable-executable";
-		case "glb":
-			return "model/gltf-binary";
-		case "gltf":
-			return "model/gltf+json";
-		case "stl":
-			return "model/stl";
-		case "obj":
-			return "model/obj";
-		default:
-			return "";
-	}
-}
-
-/// Whether `base`, a type without parameters, is text: by its name, or as one of those whose names don't show it.
-bool mimeIsText(string base) {
-	if (base.startsWith("text/") || base.endsWith("+xml") || base.endsWith("+json")) {
-		return true;
-	}
-	return base == "application/json" || base == "application/x-ndjson" || base == "application/xml" || base == "application/yaml" || base == "application/toml" || base == "application/rtf" || base == "application/x-sh" || base == "application/sql" || base == "model/obj";
-}
-
-/// Whether `base` isn't text, but holds data that isn't compressed yet.
-bool mimeIsUncompressed(string base) {
-	if (base == "image/vnd.microsoft.icon" || base == "image/bmp" || base == "audio/wav" || base == "audio/midi") {
-		return true;
-	}
-	if (base == "font/ttf" || base == "font/otf" || base == "application/vnd.ms-fontobject") {
-		return true;
-	}
-	return base == "application/x-tar" || base == "application/wasm" || base == "model/gltf-binary" || base == "model/stl";
-}
-
-/// MIME media-type lookup and classification utilities.
+/// Media types as a `Content-Type` header names them.
 public class MIMEType {
-	/// Default fallback MIME type for unknown binary payloads.
-	public static string defaultBinary() {
-		return "application/octet-stream";
+	/// The type without its parameters, such as `; charset=utf-8`.
+	private static string baseOf(string mime) {
+		i64 semicolon = mime.indexOf(";");
+		return (semicolon >= 0 ? mime.slice(0, semicolon) : mime).trim().toLowerASCII();
 	}
 
-	static string stripParams(string mime) {
-		i64 semi = mime.indexOf(";");
-		string base = semi >= 0 ? mime.slice(0, semi) : mime;
-		return base.trim().toLowerASCII();
-	}
-
-	static string extractExtension(string path) {
+	/// What follows the last dot of the file name in `path`, whichever slashes it has, or nothing if only the first character is a dot.
+	private static string extensionOf(string path) {
 		i64 slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-		string file = slash >= 0 ? path.slice(slash + 1, path.length) : path;
+		string file = path.slice(slash + 1, path.length);
 		i64 dot = file.lastIndexOf(".");
-		if (dot <= 0) {
-			return "";
-		}
-		return file.slice(dot + 1, file.length);
+		return dot <= 0 ? "" : file.slice(dot + 1, file.length);
 	}
 
-	/// Resolves a file extension (with or without leading `.`) to its canonical MIME type.
-	public static string fromExtension(string ext) {
-		string clean = ext.trim().toLowerASCII();
-		if (clean.startsWith(".")) {
-			clean = clean.slice(1, clean.length);
+	/// The media type of files that end in `extension`, with or without the dot, or `application/octet-stream` if this library doesn't know it.
+	public static string fromExtension(string extension) {
+		string name = extension.trim().toLowerASCII();
+		switch (name.startsWith(".") ? name.slice(1, name.length) : name) {
+			case "html", "htm":
+				return "text/html; charset=utf-8";
+			case "xhtml":
+				return "application/xhtml+xml";
+			case "css":
+				return "text/css; charset=utf-8";
+			case "js", "mjs", "cjs":
+				return "text/javascript; charset=utf-8";
+			case "json", "map":
+				return "application/json";
+			case "ndjson":
+				return "application/x-ndjson";
+			case "webmanifest":
+				return "application/manifest+json";
+			case "xml":
+				return "application/xml";
+			case "rss":
+				return "application/rss+xml";
+			case "atom":
+				return "application/atom+xml";
+			case "txt", "text", "log", "ini":
+				return "text/plain; charset=utf-8";
+			case "csv":
+				return "text/csv; charset=utf-8";
+			case "tsv":
+				return "text/tab-separated-values; charset=utf-8";
+			case "md", "markdown":
+				return "text/markdown; charset=utf-8";
+			case "yaml", "yml":
+				return "application/yaml";
+			case "toml":
+				return "application/toml";
+			case "ics":
+				return "text/calendar; charset=utf-8";
+			case "vcf":
+				return "text/vcard; charset=utf-8";
+			case "rtf":
+				return "application/rtf";
+			case "btrc":
+				return "text/x-btrc; charset=utf-8";
+			case "btrd":
+				return "text/x-btrd; charset=utf-8";
+			case "c", "h":
+				return "text/x-c; charset=utf-8";
+			case "cpp":
+				return "text/x-c++; charset=utf-8";
+			case "py":
+				return "text/x-python; charset=utf-8";
+			case "rs":
+				return "text/x-rust; charset=utf-8";
+			case "go":
+				return "text/x-go; charset=utf-8";
+			case "ts":
+				return "text/typescript; charset=utf-8";
+			case "tsx":
+				return "text/tsx; charset=utf-8";
+			case "jsx":
+				return "text/jsx; charset=utf-8";
+			case "sh":
+				return "application/x-sh";
+			case "sql":
+				return "application/sql";
+			case "svg":
+				return "image/svg+xml";
+			case "png":
+				return "image/png";
+			case "jpg", "jpeg":
+				return "image/jpeg";
+			case "gif":
+				return "image/gif";
+			case "webp":
+				return "image/webp";
+			case "avif":
+				return "image/avif";
+			case "ico":
+				return "image/vnd.microsoft.icon";
+			case "bmp":
+				return "image/bmp";
+			case "tif", "tiff":
+				return "image/tiff";
+			case "heic":
+				return "image/heic";
+			case "heif":
+				return "image/heif";
+			case "mp3":
+				return "audio/mpeg";
+			case "wav":
+				return "audio/wav";
+			case "ogg", "oga", "opus":
+				return "audio/ogg";
+			case "flac":
+				return "audio/flac";
+			case "aac":
+				return "audio/aac";
+			case "m4a":
+				return "audio/mp4";
+			case "mid", "midi":
+				return "audio/midi";
+			case "mp4", "m4v":
+				return "video/mp4";
+			case "webm":
+				return "video/webm";
+			case "mov":
+				return "video/quicktime";
+			case "mkv":
+				return "video/matroska";
+			case "avi":
+				return "video/x-msvideo";
+			case "woff":
+				return "font/woff";
+			case "woff2":
+				return "font/woff2";
+			case "ttf":
+				return "font/ttf";
+			case "otf":
+				return "font/otf";
+			case "eot":
+				return "application/vnd.ms-fontobject";
+			case "pdf":
+				return "application/pdf";
+			case "epub":
+				return "application/epub+zip";
+			case "zip":
+				return "application/zip";
+			case "gz":
+				return "application/gzip";
+			case "tar":
+				return "application/x-tar";
+			case "bz2":
+				return "application/x-bzip2";
+			case "xz":
+				return "application/x-xz";
+			case "zst":
+				return "application/zstd";
+			case "7z":
+				return "application/x-7z-compressed";
+			case "wasm":
+				return "application/wasm";
+			case "exe", "dll":
+				return "application/vnd.microsoft.portable-executable";
+			case "glb":
+				return "model/gltf-binary";
+			case "gltf":
+				return "model/gltf+json";
+			case "stl":
+				return "model/stl";
+			case "obj":
+				return "model/obj";
+			default:
+				return "application/octet-stream";
 		}
-		if (clean.isEmpty) {
-			return MIMEType.defaultBinary();
-		}
-		string hit = mimeForExtension(clean);
-		return hit.isEmpty ? MIMEType.defaultBinary() : hit;
 	}
 
-	/// Resolves a file path's extension to its canonical MIME type.
+	/// The media type of the file at `path`, by its extension.
 	public static string fromPath(string path) {
-		return MIMEType.fromExtension(MIMEType.extractExtension(path));
+		return MIMEType.fromExtension(MIMEType.extensionOf(path));
 	}
 
-	/// Returns `true` when `mime` represents textual content.
+	/// Whether `base` is text: by its name, or as one of those whose names don't show it.
+	private static bool isTextBase(string base) {
+		if (base.startsWith("text/") || base.endsWith("+xml") || base.endsWith("+json")) {
+			return true;
+		}
+		switch (base) {
+			case "application/json", "application/x-ndjson", "application/xml", "application/yaml", "application/toml", "application/rtf", "application/x-sh", "application/sql", "model/obj":
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Whether `mime` is text.
 	public static bool isText(string mime) {
-		return mimeIsText(MIMEType.stripParams(mime));
+		return MIMEType.isTextBase(MIMEType.baseOf(mime));
 	}
 
-	/// Returns `true` when `mime` benefits from HTTP/content compression (gzip/zstd/brotli).
+	/// Whether compressing data of type `mime` is worth it: text is, and so is what isn't compressed yet.
 	public static bool isCompressible(string mime) {
-		string base = MIMEType.stripParams(mime);
-		return mimeIsText(base) || mimeIsUncompressed(base);
+		string base = MIMEType.baseOf(mime);
+		switch (base) {
+			case "image/vnd.microsoft.icon", "image/bmp", "audio/wav", "audio/midi", "font/ttf", "font/otf", "application/vnd.ms-fontobject", "application/x-tar", "application/wasm", "model/gltf-binary", "model/stl":
+				return true;
+			default:
+				return MIMEType.isTextBase(base);
+		}
 	}
 }
