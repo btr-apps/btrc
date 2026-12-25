@@ -23,6 +23,8 @@ import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.FlatIntMap;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.SPSCRing;
+import Library.Core.Memory.SlotPool;
 
 class Node {
 	public i64 id;
@@ -51,6 +53,10 @@ i64 run(string name, i64 items, i64 rounds) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(items * 64);
 	MemoryRange<u8> others = MemoryRange.allocate<u8>(items * 64);
 	bytes.fill(17);
+	SPSCRing<i64> ring = SPSCRing<i64>(items);
+	SPSCWriter<i64> writer = ring.takeWriter();
+	SPSCReader<i64> reader = ring.takeReader();
+	SlotPool<Node> pool = SlotPool<Node>(items);
 	for (i64 round = 0; round < rounds; round += 1) {
 		if (name == "new object") {
 			for (i64 i = 0; i < items; i += 1) { sum += Node(i + round).id; }
@@ -110,6 +116,22 @@ i64 run(string name, i64 items, i64 rounds) {
 		} else if (name == "Deque turn") {
 			for (i64 i = 0; i < items; i += 1) { queue.pushBack(i); }
 			for (i64 i = 0; i < items; i += 1) { sum += queue.popFront() || 0; }
+		} else if (name == "ring turn") {
+			for (i64 i = 0; i < items; i += 1) { writer.tryPush(i); }
+			for (i64 i = 0; i < items; i += 1) { sum += reader.tryPop() || 0; }
+		} else if (name == "pool turn") {
+			for (i64 i = 0; i < items; i += 1) {
+				var (slot, generation) = pool.acquireSlot(i);
+				pool.commit(slot, generation, nodes[i]);
+			}
+			for (i64 i = 0; i < items; i += 1) {
+				i64 slot = pool.findSlot(i);
+				Node? held = pool.payloadOf(slot);
+				if (held != null) {
+					sum += held.id;
+				}
+				pool.releaseSlot(slot);
+			}
 		} else if (name == "sort") {
 			for (i64 i = 0; i < items; i += 1) { numbers[i] = ((i + round) * 7919) % 10007; }
 			numbers.sort();
@@ -158,7 +180,7 @@ void main() {
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
          "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
-         "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
+         "FlatIntMap set", "Deque turn", "ring turn", "pool turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
          "slice a range", "multiply 128 bits", "round to whole")
 PACKAGES = ("Library.Core",)  # what the program uses, each in the folder of its name
 BUILD = """import json, sys
