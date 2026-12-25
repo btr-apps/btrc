@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
+from . import captures, effects, elements, layout, ownership, workgroups
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, returns, steps, within
 from .inference import Core
@@ -190,9 +190,9 @@ def check_exhaustive(checker: Checker, body) -> None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
                 continue
-            labels = [value for parameter, value in zip(arm.feature.parameters, arm.values)
-                      if parameter.has("matches") and parameter.takes == "code"]
-            for label in [each for value in labels for each in (value if isinstance(value, list) else [value])] or [arm]:
+            labels = [each for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
+                      and parameter.takes == "code" for each in (value if isinstance(value, list) else [value])]
+            for label in labels or [arm]:
                 if variants is not None:
                     vparam = marked(label, "memberOf")
                     if vparam is None:
