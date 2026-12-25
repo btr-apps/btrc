@@ -121,21 +121,6 @@ def stands_for(cls, name: str, ref: RawTypeRef) -> bool:
     return ref.pointers == 1 and base != [] and own[:len(base)] == base
 
 
-def type_fields(cls, records: list[dict]) -> None:
-    """Gives each scalar field of a manifest's records that has no type the one that the header says."""
-    for record in records:
-        known, fields = None, record.get("fields")
-        for field in fields if isinstance(fields, list) else ():
-            if not isinstance(field, dict) or "type" in field or field.get("kind", "scalar") != "scalar":
-                continue
-            if known is None:
-                known = _fields_of(cls, parse_variadic_types([record["c-type"]], cls.conv)[0].type)
-            ref = known.get(field.get("name"))
-            if ref is not None and ref.array_len is None:
-                found = type_map_for(cls.conv, ref) or {}
-                field["type"] = found.get("to") or br.enum_scalar(ref, cls.conv, cls.unit)
-
-
 def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     """Refuses the callback `cb` for `what`, the function `fn` of a header, unless both have the same C types."""
     check_bind(fn.variadic, f"{what} takes any number of arguments, which no callback does")

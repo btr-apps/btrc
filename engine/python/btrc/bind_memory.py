@@ -112,23 +112,6 @@ def lend_lengths(surf: Surface, conv: Convention, params: list[dict], int_types)
                 p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
 
 
-def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[dict], field: dict, c_type: str,
-                  int_types, pointer: str, view: str = "") -> str:
-    """The arguments that give the memory at `field` its length: another field of the record with C type `c_type`."""
-    if not (length := field.get("length", "")):
-        return ""
-    what = f"length '{length}' of '{c_type}.{field['name']}'"
-    check_bind(not any(f.get("name") == length and f.get("kind", "scalar") == "scalar" and f.get("type") in int_types
-                       for f in fields), f"{what} is no integer field that 'fields' lists")
-    if not pointer:
-        tag, _, name = c_type.rpartition(" ")
-        pointer = next((br.format_c_abi(p.type.raw, p.type.c_tag, conv.first_token("const_tok"))
-                        for p in br.fields_of(RawTypeRef(name, name, c_tag=tag), unit) if p.name == field["name"]), "")
-        check_bind(not pointer, f"{what} needs the field's 'c-type', which the header doesn't show")
-    count = surf.part("cb", "recLength").format(c_type=c_type, field=length)
-    return length_args(surf, conv, count, pointer, view)
-
-
 def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:
     """The structs `ForeignReadView` and `ForeignWriteView`, if they are used."""
     rv, wv, hp = surf.part("cb", "readViewName"), surf.part("cb", "writeViewName"), lambda k: surf.part("handle", k)

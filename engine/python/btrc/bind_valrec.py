@@ -1,22 +1,13 @@
-"""By-value C/ObjC foreign record bindings (`by-value = true` on `[[native.bindings.records]]`).
-
-Emits value type declarations and field-mapping converter blocks exclusively via `@surface`
-templates in `spec/language/bindings.btrd`, with zero heap allocation or `NSInvocation`.
-"""
+"""C structs that btrc has as values: their declarations, and the parameters and results that are one or point to one."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
 from . import bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br
-from .bind_rec import _reverse_c_type, check_scalar_type, is_id, norm_c_abi
+from .bind_rec import is_id
 from .bind_report import check_bind
-from .conventions import (ANON_TAG, BindingError, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit,
-                          Surface)
-
-VALREC_FORBID = ("alloc", "destroy", "release", "closes", "handle-pattern", "handle-c-type",
-                 "view", "array", "array-handle-pattern", "array-handle-c-type")
-VALREC_FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type"})
+from .conventions import ANON_TAG, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
 
 
 def _valrec_lookup(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
@@ -26,7 +17,7 @@ def _valrec_lookup(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
 
 
 def type_map_for(conv: Convention, ref: RawTypeRef) -> dict[str, str] | None:
-    """Looks up a scalar or `by-value` struct `typeMap` entry, including `const` and tagged structs."""
+    """Looks up the `typeMap` entry of a number or of a struct that is a value, including `const` and tagged structs."""
     if ref.pointers != 0:
         return None
     if not ref.c_tag and (tm := conv.type_maps.get(ref.raw)) is not None:
@@ -49,7 +40,7 @@ def _check_valrec_ptr(cls, ref: RawTypeRef, p: RawParam, pname: str, po: str, sy
 
 def classify_out_value(cls, ref: RawTypeRef, p: RawParam, pname: str, tier: str,
                        sym_key: str, orig_idx: int, nxt: RawParam | None) -> BoundParam | None:
-    """Classifies a non-const `T *` out-parameter targeting a `by-value` foreign record or scalar."""
+    """Classifies a non-const `T *` out-parameter for a number or a struct that is a value."""
     if ref.pointers != 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
         return None
     if (tm := _valrec_lookup(cls.conv, ref)) is not None:
@@ -93,24 +84,6 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
                       c_abi, ref.raw, "manifest" if po else "convention", is_null, check=chk_s, orig_idx=idx)
 
 
-def order_records(records: list[dict]) -> list[dict]:
-    """Validates `by-value` record dependency cycles (`E0144`) and orders nested records cleanly."""
-    val_map = {r["name"]: r for r in records if r.get("by-value")}
-    ordered: dict[str, dict] = {}
-
-    def visit(name: str, inside: tuple[str, ...]) -> None:
-        check_bind(name in inside, f"by-value record '{name}' has a cyclic dependency")
-        if name not in ordered:
-            for field in val_map[name].get("fields", ()):
-                if field.get("type") in val_map:
-                    visit(field["type"], (*inside, name))
-            ordered[name] = val_map[name]
-
-    for name in val_map:
-        visit(name, ())
-    return [*ordered.values(), *(r for r in records if not r.get("by-value"))]
-
-
 def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
     """Follows typedef `name` to the record it names: `(typedef names, (keyword, tag) or None)`.
 
@@ -134,75 +107,35 @@ def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[
     return names, None
 
 
-def register_value_records(conv: Convention, entry: dict,
-                           unit: RawUnit | None = None) -> tuple[dict[str, dict[str, str]], bool]:
-    """Validates `by-value` records and registers each C type in `type_maps` with `valueRecord`."""
-    tmaps, has_valrec = dict(conv.type_maps), False
-    recs = entry.get("records", ())
-    for rec in recs:
-        check_bind("by-value" in rec and type(rec["by-value"]) is not bool,
-                   f"record '{rec['name']}' field 'by-value' must be boolean")
-        if not rec.get("by-value"):
-            continue
-        check_bind(conv.reader != "c", f"by-value record '{rec['name']}' is only supported for C/ObjC conventions")
-        name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-        bad = next((k for k in VALREC_FORBID if k in rec), "")
-        check_bind(bool(bad) or ct in tmaps, (f"by-value record '{name}' cannot specify '{bad}'" if bad
-                                              else f"by-value record '{name}' collides with C type '{ct}'"))
-        vr_ent = {"foreign": ct, "to": name, "valueRecord": "t"}
-        tmaps[ct] = vr_ent
-        names, tag = rec_tag_aliases(ct, conv, unit)
+def register_values(conv: Convention, structs: list[dict], unit: RawUnit) -> dict[str, dict[str, str]]:
+    """The C types that are numbers to the conventions, and those of the structs that are values."""
+    known = dict(conv.type_maps)
+    for c_type, name in [(each["c-type"], each["name"]) for each in structs if each.get("value")]:
+        entry = known[c_type] = {"foreign": c_type, "to": name, "valueRecord": "t"}
+        names, tag = rec_tag_aliases(c_type, conv, unit)
         for alias in (*names[1:], *((" ".join(tag),) if tag else ())):
-            tmaps.setdefault(alias, vr_ent)
-        has_valrec = True
-    if has_valrec:
-        order_records(list(recs))
-    return tmaps, has_valrec
+            known.setdefault(alias, entry)
+    return known
 
 
-def emit_value_record(surf: Surface, conv: Convention, rec: dict, val_recs: dict[str, str],
-                      scalar_types: frozenset[str], int_types: frozenset[str],
-                      reserved: frozenset[str]) -> tuple[list[str], dict]:
-    """Emits a by-value record declaration and field-mapping block via `@surface` templates."""
-    name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-    raw_void, raw_bool, raw_fields = surf.part("module", "rawVoid"), surf.part("module", "rawBool"), rec.get("fields")
-    check_bind(not raw_fields, f"by-value record '{name}' requires a non-empty 'fields' list")
-    f_lines, m_lines, rep_fields, used_f, seen_c = [], [], [], set(), set()
-    for f in raw_fields:
-        check_bind(not rec.get("whole") and bool(set(f) - VALREC_FIELD_KEYS),
-                   f"by-value record '{name}' has invalid field entry")
-        fname, bt = f["name"], f.get("type", "")
-        check_bind(fname in seen_c, f"by-value record '{name}' duplicate C field '{fname}'")
-        seen_c.add(fname)
-        btrc = f.get("btrc", fname.split(".")[-1])
-        check_bind(not is_id(btrc) or btrc in reserved or btrc in used_f,
-                   f"by-value record '{name}.{fname}' has invalid or colliding name '{btrc}'")
-        used_f.add(btrc)
-        kind = f.get("kind", "record" if bt in val_recs else "scalar")
-        if kind == "record":
-            check_bind(bt not in val_recs or bt == name,
-                       f"by-value record '{name}.{fname}' references unknown record '{bt}'")
-            raw_fc, init = f.get("c-type", "") or val_recs[bt], surf.part("cb", "valRecZeroStruct").format(type=bt)
-        elif kind == "scalar":
-            check_scalar_type(bt, scalar_types, raw_void, False, f"by-value record '{name}.{fname}'")
-            raw_fc = f.get("c-type", "") or _reverse_c_type(bt, conv)
-            zk = "zeroBool" if bt == raw_bool else ("zeroInt" if bt in int_types else "zeroFloat")
-            init = surf.part("wrapper", zk)
-        else:
-            raise BindingError("E0144", f"by-value record '{name}.{fname}' does not support kind '{kind}'")
-        fct = norm_c_abi(raw_fc, "field type") if raw_fc else ""
-        check_bind(not fct or "*" in fct or fct == raw_void, f"invalid C type '{fct}' on '{name}.{fname}'")
-        for length in reversed(dims := f.get("dims", ())):
-            init = surf.part("struct_class", "filled").format(value=init, length=length)
-        f_lines.append(surf.part("cb", "valRecField").format(
-            type=bt + "".join(f"[{length}]" for length in dims), name=btrc, init=init))
-        m_lines.append(surf.part("cb", "valRecMapField").format(
-            c_field=fname, c_field_type=fct, owner=name, field=btrc))
-        rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "c_type": fct})
-    return ([surf.part("cb", "valRecStruct").format(name=name, c_type=ct, fields="\n".join(f_lines)),
-             surf.part("cb", "structMap" if rec.get("whole") else "valRecMap").format(
-                 c_type=ct, name=name, fields="\n".join(m_lines))],
-            {"name": name, "c_type": ct, "by_value": True, "fields": rep_fields})
+def emit_value(surf: Surface, made: dict, values: set[str], int_types: frozenset[str]) -> list[str]:
+    """The struct that btrc has for one of C, and what says that both are laid out the same."""
+    fields, checks, used, raw_bool = [], [], set(), surf.part("module", "rawBool")
+    for each in made["fields"]:
+        name, of = each["btrc"], each["type"]
+        check_bind(not is_id(name) or name in used, f"'{name}' can't be the name of a field of '{made['name']}'")
+        used.add(name)
+        first = surf.part("cb", "valRecZeroStruct").format(type=of) if of in values else surf.part(
+            "wrapper", "zeroBool" if of == raw_bool else "zeroInt" if of in int_types else "zeroFloat")
+        for length in reversed(each["dims"]):
+            first = surf.part("struct_class", "filled").format(value=first, length=length)
+        fields.append(surf.part("cb", "valRecField").format(
+            type=of + "".join(f"[{length}]" for length in each["dims"]), name=name, init=first))
+        checks.append(surf.part("cb", "valRecMapField").format(
+            c_field=each["name"], c_field_type=each["c-type"], owner=made["name"], field=name))
+    named = {"name": made["name"], "c_type": made["c-type"]}
+    return [surf.part("cb", "valRecStruct").format(**named, fields="\n".join(fields)),
+            surf.part("cb", "structMap").format(**named, fields="\n".join(checks))]
 
 
 def buffer_elem(cls, ref: RawTypeRef) -> str | None:

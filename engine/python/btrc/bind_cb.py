@@ -12,11 +12,11 @@ from functools import partial
 
 from . import bind_handles as bhand
 from .bind_com import method_rules
-from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
+from .bind_rec import is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
 from .bind_rules import checked, format_c_abi, function_named, resolve_alias
-from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
+from .bind_valrec import emit_value, rec_tag_aliases, register_values
 from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
                           Surface)
 
@@ -38,57 +38,29 @@ def _compile_pat(pat: str, name: str) -> None:
         raise BindingError("E0144", f"invalid handle-pattern on '{name}': {err}") from None
 
 
-def collect_views(entry: dict, surf: Surface) -> dict[str, str]:
-    """The names of the declared views, each `ro` or `rw`."""
-    views = {surf.part("cb", "readViewName"): "ro", surf.part("cb", "writeViewName"): "rw"}
-    for rec in entry.get("records", ()):
-        if rec.get("view") and not rec.get("by-value"):
-            is_rw = any(f.get("kind", "scalar") in ("scalar", "view")
-                        and not f.get("read-only", f.get("kind") == "view" and not f.get("write-only"))
-                        for f in rec.get("fields", ()))
-            views[f"{rec['name']}View"] = "rw" if is_rw else "ro"
-    return views
+def memory_views(surf: Surface) -> dict[str, str]:
+    """The structs that show memory of C's: one can only read it."""
+    return {surf.part("cb", "readViewName"): "ro", surf.part("cb", "writeViewName"): "rw"}
 
 
 def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                        unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
-    """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks, and with what
-    the entry says of C types: its resources, which of their values are errors, and what never reports one."""
+    """Augments `conv` with synthetic handle rules for structs, arrays, delegates, and COM sinks, and with what the entry
+    says of C types: its resources, which of their values are errors, and what never reports one."""
     extra_handles = []
     skip = set()
-    tmaps, has_valrec = register_value_records(conv, entry, unit)
+    structs = entry.get("structs", ())
     ptr_t, c_vp = surf.part("module", "rawPtr"), surf.part("cb", "cVoidPtr")
     t_b, f_b = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
-    for rec in entry.get("records", ()):
-        if rec.get("by-value"):
-            continue
-        name, ct = rec["name"], " ".join(rec["c-type"].split())
+    for name, ct, lent in [(each["name"], each["c-type"], "lent" in each) for each in structs if not each.get("value")]:
         skip.add(name)
         keyword, tag = bhand.tag_of(conv, ct)
-        rel, alloc = rec.get("release", ""), bool(rec.get("alloc", not bool(rec.get("release", ""))))
-        own = "unique" if rel else ("rec_alloc" if alloc else "borrowed")
-        base = {"name": name, "ownership": own, "release": rel or rec.get("destroy", ""),
-                "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "noAggregate": f_b,
-                "unify": t_b, "_synthetic": t_b, **({"nullable": t_b, "_lent": t_b} if "lent" in rec else {})}
-        if rec.get("array"):
-            aname = f"{name}Array"
-            skip.add(aname)
-            if apat := rec.get("array-handle-pattern", ""):
-                _compile_pat(apat, aname)
-                ahc = norm_c_abi(rec.get("array-handle-c-type", f"{ct} *"), "array-handle-c-type")
-                extra_handles.append({"pattern": apat, "name": aname, "ownership": "rec_alloc", "rawType": ptr_t,
-                                      "cType": ahc, "noAggregate": f_b, "unify": t_b, "_synthetic": t_b})
-        elif rec.get("array-handle-pattern") or rec.get("array-handle-c-type"):
-            raise BindingError("E0144", f"record '{name}' array-handle-* requires array = true")
+        base = {"name": name, "ownership": "borrowed" if lent else "rec_alloc", "rawType": ptr_t, "noAggregate": f_b,
+                "cType": f"{ct} *", "unify": t_b, "_synthetic": t_b, **({"nullable": t_b, "_lent": t_b} if lent else {})}
         names, c_tag = rec_tag_aliases(tag, conv, unit) if keyword == "*" else ([tag], None)
-        pats = [("|".join(map(re.escape, names)), keyword)] + ([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])
-        for alt, tag_kw in pats:
-            extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "cType": f"{ct} *",
-                                  "recTag": tag_kw})
-        if pat := rec.get("handle-pattern", ""):
-            _compile_pat(pat, name)
-            hc = norm_c_abi(rec.get("handle-c-type", f"{ct} *"), "handle-c-type")
-            extra_handles.append({**base, "pattern": pat, "cType": hc})
+        for alt, tag_kw in [("|".join(map(re.escape, names)), keyword),
+                            *([(re.escape(c_tag[1]), c_tag[0])] if c_tag else [])]:
+            extra_handles.append({**base, "pattern": bhand.pointer_to(conv, alt), "recTag": tag_kw})
     bhand.prepare_handle_arrays(conv, entry, surf, extra_handles, skip, _compile_pat)
     for it in (x for k in ("delegates", "com-sinks") for x in entry.get(k, ())):
         skip.add(it["name"])
@@ -103,9 +75,9 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
     rules += method_rules(entry)
     if "infallible" in entry:
         rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
-    if not extra_handles and handles is conv.handles and not has_valrec and not skip and not rules:
+    if not extra_handles and handles is conv.handles and not structs and not skip and not rules:
         return conv, skip
-    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *handles], rules=[*rules, *conv.rules]), skip
+    return replace(conv, type_maps=register_values(conv, structs, unit), handles=[*extra_handles, *handles], rules=[*rules, *conv.rules]), skip
 
 
 def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
@@ -277,39 +249,27 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                 type_ranges: dict[str, tuple[int, int]], signed_types: frozenset[str] = frozenset(),
                 int_types: frozenset[str] = frozenset(), float_types: frozenset[str] = frozenset(),
                 valid_views: dict[str, str] | None = None) -> tuple[list[str], dict]:
-    """Emits safe btrc blocks and canonical report data for records, callbacks, delegates, and COM."""
-    blocks, emitted_hlp = [], {}
-    views = valid_views if valid_views is not None else collect_views(entry, surf)
+    """Emits safe btrc blocks and canonical report data for structs, callbacks, delegates, and COM."""
+    blocks, views = [], memory_views(surf)
     handle_meta = bhand.build_handle_meta(entry, mod, surf, conv)
     used_top = ({f.safe_name for f in mod.functions} | {c.name for c in mod.consts}
                 | {e[0] for e in mod.enums} | {h.name for h in mod.handles.values() if not h.is_synthetic})
     mat_h = lambda hn: bhand.materialize_conv_handle(hn, conv, mod, surf, handle_meta, unit, used_top, reserved)
     called = partial(_called, surf, conv, unit, reserved, scalar_types, type_ranges, views, handle_meta, mod.used_views,
                      mat_h)
-    val_recs = {x["name"]: norm_c_abi(x["c-type"], "record type")
-                for x in entry.get("records", ()) if x.get("by-value")}
-    cb_names = {c["name"] for c in entry.get("callbacks", ()) if c.get("mode", "c") == "c"}
-    cb_ctx_names = {c["name"] for c in entry.get("callbacks", ()) if takes_context(c)}
-    rep = {"records": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}
-    for key in ("callbacks", "handle-arrays", "records", "delegates", "com-sinks"):
-        items = order_records(list(entry.get(key, ()))) if key == "records" else entry.get(key, ())
-        for it in items:
-            if key == "records" and it.get("whole") and not it.get("by-value"):
-                rep["records"].append({"name": it["name"], "c_type": it["c-type"]})  # bind_structs writes its class
-                continue
-            if key == "records":
-                extras_n = ([f"{it['name']}View"] if it.get("view") and not it.get("by-value") else []) + (
-                    [f"{it['name']}Array", f"{it['name']}ArrayBacking"]
-                    if it.get("array") and not it.get("by-value") else [])
-                for nm in (it["name"], *extras_n):
-                    check_bind(nm in reserved or nm in used_top, f"record '{nm}' collides with reserved/existing")
-                    used_top.add(nm)
-                bs, r = (emit_value_record(surf, conv, it, val_recs, scalar_types, int_types, reserved)
-                         if it.get("by-value")
-                         else emit_record(surf, conv, it, cb_names, emitted_hlp, unit, scalar_types, reserved,
-                                          handle_meta, views, mod.used_views, float_types, type_ranges,
-                                          cb_ctx_names, mat_h))
-            elif key == "handle-arrays":
+    structs = entry.get("structs", ())
+    values = {each["name"] for each in structs if each.get("value")}
+    rep = {"structs": [], "handle_arrays": [], "callbacks": [], "delegates": [], "com_sinks": []}
+    for each in structs:
+        check_bind(each["name"] in reserved or each["name"] in used_top, f"'{each['name']}' is a struct of the header, "
+                   "and another thing in the module: 'of' gives it a name of its own")
+        used_top.add(each["name"])
+        rep["structs"].append({"name": each["name"], "c_type": each["c-type"]})
+        if each.get("value"):  # bind_structs and bind_views write the others
+            blocks += emit_value(surf, each, values, int_types)
+    for key in ("callbacks", "handle-arrays", "delegates", "com-sinks"):
+        for it in entry.get(key, ()):
+            if key == "handle-arrays":
                 bs, r = bhand.emit_handle_array(surf, it, mat_h, used_top, reserved, float_types)
             else:
                 kind = key.removesuffix("s")
