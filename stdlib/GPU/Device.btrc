@@ -3,7 +3,6 @@
 import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.GPU.Backend;
-import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
 import Library.GPU.DescriptionCheck;
 import Library.GPU.Features;
@@ -19,6 +18,7 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
+import Library.GPU.TextureContents;
 import Library.Image.{ColorSpace, Image};
 
 /// What a buffer is for, one bit for each use.
@@ -239,8 +239,7 @@ public class GPUTexture {
 		if (self.isClosed) {
 			throw closed("the texture", self.label);
 		}
-		requireReadable(self.ownerBackend.resources, self.id, mipLevel, layer);
-		return self.ownerBackend.readTextureMipBytes(self.id, mipLevel, layer);
+		return readContents(self.ownerBackend, self.id, mipLevel, layer);
 	}
 
 	@closes @noThrow public void close() {
@@ -421,7 +420,7 @@ public class GPUDevice {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
 
-	/// The commands that this device has run.
+	/// The commands that this device has run, with those that filled new textures with zeros.
 	@inline @realtime public GPUCounts executed { get => self.gpuImpl.executed; }
 
 	/// What this device can do with textures of `format`.
@@ -485,8 +484,9 @@ public class GPUDevice {
 		return GPUBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
-	/// Makes a texture for the `TEXTURE_USAGE_` flags in `usage`. What its texels are before something is written to them
-	/// depends on the device: they can have what a closed texture left in the same memory.
+	/// Makes a texture for the `TEXTURE_USAGE_` flags in `usage`. All of its texels are zeros. The device fills it when commands
+	/// read a mip level or layer that nothing was written to, so a texture that a pass clears, or that a picture is copied into
+	/// from the top down, costs nothing for it.
 	public GPUTexture createTexture(i32 width, i32 height, GPUFormat format, u32 usage, i32 mipLevels = 1, i32 arrayLayers = 1, string label = "") {
 		GPUTextureDimension dimension = arrayLayers > 1 ? GPUTextureDimension.D2Array : GPUTextureDimension.D2;
 		return self.createTextureWithDesc(GPUTextureDesc(width, height, format, usage, dimension, mipLevels, arrayLayers, 1, label));
@@ -497,7 +497,7 @@ public class GPUDevice {
 		self.requireGraphics("texture");
 		requireTextureDesc(desc, self.limits, self.features);
 		GPUFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
-		reserveOne(self.gpuImpl.resources.textureIds);
+		self.gpuImpl.resources.reserveTexture(desc);
 		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
 		self.gpuImpl.resources.noteSupport(id, can);
 		return GPUTexture(self.gpuImpl, id, desc, totalBytes);

@@ -9,6 +9,8 @@ import Library.GPU.Device;
 import Library.GPU.FrameClock;
 import Library.GPU.PipelineDesc;
 import Library.GPU.ResourceTable;
+import Library.GPU.TextureContents;
+import Library.GPU.ZeroFill;
 
 /// How far a device is with the tickets that its queue gave out. Any thread can ask.
 public class GPUFence {
@@ -74,6 +76,7 @@ public class GPUQueue implements IFrameClock {
 	public const GPUFence fence;
 	IGPUBackend gpuImpl;
 	GPUCommandCheck rules;
+	ZeroFill zeros;
 	// An error of earlier work that came up while new work was submitted.
 	IError? earlier = null;
 	// What `drawFrame` records into. A backend is done with a command buffer when `submit` returns, so one is enough.
@@ -84,6 +87,7 @@ public class GPUQueue implements IFrameClock {
 	GPUQueue(IGPUBackend backend, GPULimits limits) {
 		self.gpuImpl = backend;
 		self.rules = GPUCommandCheck(backend.resources, limits);
+		self.zeros = ZeroFill(backend, limits);
 		self.fence = GPUFence(backend);
 	}
 
@@ -220,15 +224,33 @@ public class GPUQueue implements IFrameClock {
 			throw StateError(f"the commands '{cmdBuf.label}' use memory of a ring or a TileStore, which was theirs for one submission: record them again");
 		}
 		i64 ticket = 0;
+		Handle<GPUTexture>? shown = frame == null ? null : frame.textureId;
+		GPUTextureContents contents = self.gpuImpl.resources.contents;
 		try {
-			self.rules.check(cmdBuf);
-			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
-			ticket = self.fence.nextTicket();
-			cmdBuf.markSubmitted(ticket);
+			self.rules.check(cmdBuf, shown);
+			if (!contents.blanks.isEmpty) {
+				contents.undo();
+				GPUCommandBuffer zeros = self.zeros.record(contents.blanks);
+				self.rules.checkOwn(zeros);
+				self.hand(zeros, null);
+				self.rules.check(cmdBuf, shown);
+			}
+			ticket = self.hand(cmdBuf, frame);
+		} catch (IError err) {
+			contents.undo();
+			throw err;
 		} finally {
 			// Without a ticket, the GPU never uses this memory.
 			cmdBuf.list.releaseParts(ticket);
 		}
+		return ticket;
+	}
+
+	/// Gives checked commands to the device, and returns their ticket.
+	private i64 hand(GPUCommandBuffer cmdBuf, SwapchainFrame? frame) {
+		self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
+		i64 ticket = self.fence.nextTicket();
+		cmdBuf.markSubmitted(ticket);
 		return ticket;
 	}
 }

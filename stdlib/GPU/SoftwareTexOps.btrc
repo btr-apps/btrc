@@ -22,6 +22,12 @@ import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 
 const i64 SW_CLEAR_SCRATCH_BYTES = 16;
+// What a pass finds in an attachment that it doesn't load: colors far from the usual clear colors in every format, a depth
+// that hides some triangles and not others, and a stencil value that nobody uses.
+const u8 SW_SPOILED_EVEN = 0xCD;
+const u8 SW_SPOILED_ODD = 0x4B;
+const f32 SW_SPOILED_DEPTH = 0.3;
+const u8 SW_SPOILED_STENCIL = 0xCD;
 const u32 SW_RGB10_MAX = 1023;
 const u32 SW_A2_MAX = 3;
 const u32 SW_D24_MAX = 16777215;
@@ -352,6 +358,20 @@ void clearSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer, f64x4 rgba,
 			if (row != first) {
 				tex.bytes.copyRange(row, tex.bytes, first, i64(width) * texel);
 			}
+		}
+	}
+}
+
+/// Puts a pattern into every sample of a mip level's slice, whose rows differ, for a pass that begins with
+/// `GPULoadOp.DontCare`. A program that relies on what was there sees it in the picture, as it would on some GPU.
+void spoilSoftwareColor(SoftwareTextureData tex, i32 mip, i32 layer) {
+	i64 pitch = tex.mips[i64(mip)].rowPitch;
+	i64 rowBytes = i64(textureMipExtent(tex.width, mip)) * tex.texelBytes;
+	i32 height = textureMipExtent(tex.height, mip);
+	for (i64 s = 0; s < i64(tex.sampleCount); s += 1) {
+		i64 first = tex.sliceBaseOffset(mip, layer) + s * tex.sampleStrideBytes;
+		for (i32 y = 0; y < height; y += 1) {
+			tex.bytes.fillRange((y & 1) == 0 ? SW_SPOILED_EVEN : SW_SPOILED_ODD, first + i64(y) * pitch, rowBytes);
 		}
 	}
 }

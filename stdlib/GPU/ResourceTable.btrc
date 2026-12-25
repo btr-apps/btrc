@@ -15,6 +15,7 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+import Library.GPU.TextureContents;
 
 /// Which stage's bindings a need is about. A compute shader has the first set for itself.
 enum BindingStage { First, Pixel }
@@ -56,6 +57,12 @@ struct GPUTextureFacts {
 	@inline @realtime i32 layersAt(i32 mipLevel) {
 		return self.dimension == GPUTextureDimension.D3 ? textureMipExtent(self.layers, mipLevel) : self.layers;
 	}
+
+	/// Two if the format has depth and stencil values, which passes load, clear and store by themselves.
+	@inline @realtime i32 planes { get => hasStencil(self.format) ? 2 : 1; }
+
+	/// How many parts `GPUTextureContents` keeps a note for.
+	@inline @realtime i64 partCount { get => i64(self.layers) * i64(self.mipLevels) * i64(self.planes); }
 }
 
 /// The binding number of `slot` among those for a `kind` of resource.
@@ -231,6 +238,8 @@ public class GPUResourceTable {
 	HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
 	Vector<GPUBufferFacts> buffers = [];
 	Vector<GPUTextureFacts> textures = [];
+	/// Which parts of the textures have content.
+	GPUTextureContents contents = GPUTextureContents();
 	Vector<GPUPipelineFacts?> renderPipelines = [];
 	Vector<GPUPipelineFacts?> computePipelines = [];
 	// Of the command buffer that was checked last.
@@ -244,9 +253,18 @@ public class GPUResourceTable {
 		return id;
 	}
 
+	/// Makes room for one more texture. A device asks before a backend makes the native object.
+	void reserveTexture(GPUTextureDesc desc) {
+		reserveOne(self.textureIds);
+		self.textures.reserve(self.textures.length + 1);
+		self.contents.reserve(self.textures.length, GPUTextureFacts(desc));
+	}
+
 	Handle<GPUTexture> addTexture(GPUTextureDesc desc) {
 		Handle<GPUTexture> id = self.textureIds.allocate();
-		putAt(self.textures, id.slot, GPUTextureFacts(desc));
+		GPUTextureFacts facts = GPUTextureFacts(desc);
+		putAt(self.textures, id.slot, facts);
+		self.contents.renew(id.slot, facts);
 		return id;
 	}
 
@@ -310,7 +328,7 @@ public class GPUResourceTable {
 		}
 	}
 
-	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired.
+	/// Notes whether the frame that the swapchain texture `id` belongs to is acquired. A frame starts without content.
 	void setAcquired(Handle<GPUTexture> id, bool acquired) {
 		i64 slot = self.textureIds.slotOf(id);
 		if (slot >= 0) {
@@ -318,7 +336,16 @@ public class GPUResourceTable {
 			facts.presentable = true;
 			facts.acquired = acquired;
 			self.textures[slot] = facts;
+			if (acquired) {
+				self.contents.renew(slot, facts);
+			}
 		}
+	}
+
+	/// Whether a part of the texture `id` has no content.
+	bool lacksContent(Handle<GPUTexture> id) {
+		i64 slot = self.textureIds.slotOf(id);
+		return slot >= 0 && self.contents.lacking[slot] != 0;
 	}
 
 	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.

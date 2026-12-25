@@ -241,7 +241,8 @@ public class MetalBackend implements IGPUBackend {
 		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 			usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
 		}
-		if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
+		// A new depth texture gets its zeros from a render pass.
+		if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(desc.format)) {
 			usage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
 		}
 		MTLTextureDescriptor_setUsage(out, usage);

@@ -98,6 +98,8 @@ class D3D12Encoder {
 	MemoryRange<u8> padding;
 	D3D12_SHADER_RESOURCE_VIEW_DESC readView;
 	D3D12_UNORDERED_ACCESS_VIEW_DESC writeView;
+	// The one subresource that a pass doesn't care about.
+	D3D12_DISCARD_REGION discarded;
 
 	D3D12Encoder(ID3D12Device device, D3D12CPUHeaps heaps, D3D12Entries entries, D3D12SubmitQueue submits, GPUPassUses uses) {
 		self.device = device;
@@ -129,6 +131,9 @@ class D3D12Encoder {
 		uav.Format = DXGI_FORMAT_R32_TYPELESS;
 		uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 		self.writeView = uav;
+		D3D12_DISCARD_REGION one = D3D12_DISCARD_REGION();
+		one.NumSubresources = 1;
+		self.discarded = one;
 	}
 
 	/// Lets go of every resource in a record, which a swapchain needs before it can resize.
@@ -335,18 +340,38 @@ class D3D12Encoder {
 		}
 	}
 
+	/// Tells Direct3D 12 that a pass doesn't need what is in the mip level and layer of an attachment. Its first pass has to
+	/// say so or clear it. The slices of a 3D texture are one subresource, which also has the others.
+	private void discard(ID3D12GraphicsCommandList cl, D3D12TextureEntry tex, i64 subresource) {
+		if (tex.dimension != GPUTextureDimension.D3) {
+			self.discarded.FirstSubresource = u32(subresource);
+			ID3D12GraphicsCommandList_DiscardResource(cl, tex.live(), self.discarded);
+		}
+	}
+
 	private void clearAttachments(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
 		for (i64 i = 0; i < self.colorCount; i += 1) {
 			ColorAttachmentDesc c = desc.colorAttachments[i];
 			if (c.loadOp == GPULoadOp.Clear) {
 				self.clearColor(slot, cl, self.targetHandles[i], c);
+			} else if (c.loadOp == GPULoadOp.DontCare) {
+				D3D12TextureEntry target = self.entries.texture(c.textureId);
+				self.discard(cl, target, target.subresource(c.mipLevel, c.arrayLayer));
 			}
 		}
 		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
 		if (depth == null) {
 			return;
 		}
-		GPUFormat format = self.entries.texture(depth.textureId).format;
+		D3D12TextureEntry tex = self.entries.texture(depth.textureId);
+		GPUFormat format = tex.format;
+		i64 subresource = tex.subresource(depth.mipLevel, depth.arrayLayer);
+		if (depth.depthLoadOp == GPULoadOp.DontCare) {
+			self.discard(cl, tex, subresource);
+		}
+		if (hasStencil(format) && depth.stencilLoadOp == GPULoadOp.DontCare) {
+			self.discard(cl, tex, subresource + tex.planeStride);
+		}
 		i32 flags = depth.depthLoadOp == GPULoadOp.Clear ? D3D12_CLEAR_FLAG_DEPTH : 0;
 		if (hasStencil(format) && depth.stencilLoadOp == GPULoadOp.Clear) {
 			flags |= D3D12_CLEAR_FLAG_STENCIL;

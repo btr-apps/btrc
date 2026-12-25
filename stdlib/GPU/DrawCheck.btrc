@@ -399,6 +399,7 @@ class GPUDrawCheck {
 		if (shape != null) {
 			requireShape(facts, shape, need.slot);
 		}
+		self.table.contents.readAll(id, facts, what, need.slot);
 		self.useTexture(id, (need.kind == ShaderBindingKind.StorageTexture ? USED_FOR_WRITING : USED_FOR_READING) | stageUse(need.stage), what, need.slot);
 		self.texturesSeen[id.slot] = GPUTextureSeen(id, self.checked, purpose);
 	}
