@@ -25,12 +25,10 @@ ComGuid comGuid(u32 first, u16 second, u16 third, u64 last) {
 	return id;
 }
 
-/// One format, and the way between it and packed 32-bit float samples.
+/// One format, as Windows wants it.
 struct WasapiFormat {
 	const WaveFormatExtensible wave;
-	const WasapiSample sample;
-	const i64 channels;
-	const i64 sampleBytes;
+	const WasapiSamples samples;
 
 	/// `speakers` says which speaker each channel belongs to; zero for the first ones there are.
 	WasapiFormat(WasapiSample sample, i64 channels, f64 sampleRate, u32 speakers) {
@@ -55,9 +53,7 @@ struct WasapiFormat {
 		format.setSubFormat3(kind.data3());
 		format.setSubFormat4(kind.data4());
 		self.wave = format;
-		self.sample = sample;
-		self.channels = channels;
-		self.sampleBytes = bytes;
+		self.samples = WasapiSamples(sample, channels);
 	}
 
 	/// The first format that a device takes when one program has it for itself, or `null`.
@@ -71,9 +67,20 @@ struct WasapiFormat {
 		}
 		return null;
 	}
+}
+
+/// The way between the samples of a device and packed 32-bit float samples.
+struct WasapiSamples {
+	const WasapiSample sample;
+	const i64 channels;
+
+	WasapiSamples(WasapiSample sample, i64 channels) {
+		self.sample = sample;
+		self.channels = channels;
+	}
 
 	/// Writes `frames` frames to the device's memory. `bytes` are the bytes of `packed`.
-	@send @realtime @noThrow void write(ForeignWriteView target, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+	@dsp @send void write(ForeignWriteView target, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			target.writeBytesRangeAt(0, bytes, 0, count * 4);
@@ -97,22 +104,19 @@ struct WasapiFormat {
 	}
 
 	/// Reads `frames` frames of the device's memory.
-	@send @realtime @noThrow void read(ForeignReadView source, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+	@dsp @send void read(ForeignReadView source, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			source.copyBytesRangeAt(0, bytes, 0, count * 4);
 			return;
 		}
 		for (i64 i = 0; i < count && i < packed.length; i += 1) {
-			f32 value = f32(f64(self.valueAt(source, i)) / I32_SCALE);
-			if (i < packed.length) {
-				packed[i] = value;
-			}
+			packed[i] = f32(f64(self.valueAt(source, i)) / I32_SCALE);
 		}
 	}
 
 	/// One sample as if it had 32 bits.
-	@send @realtime @noThrow private i32 valueAt(ForeignReadView source, i64 index) {
+	@dsp @send private i32 valueAt(ForeignReadView source, i64 index) {
 		if (self.sample == WasapiSample.Int16) {
 			return i32(source.readU16At(index * 2)) << 16;
 		}

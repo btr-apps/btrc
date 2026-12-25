@@ -1,6 +1,7 @@
 //! BlockRunner: calls the app's callback with what a device's audio thread brings.
 
 import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Concurrency.Atomic;
@@ -8,47 +9,88 @@ import Library.Core.Concurrency.Atomic;
 /// How long a stream takes to fade in and out, so that starting, stopping and moving to another device don't click.
 const f64 FADE_SECONDS = 0.005;
 
+/// The fade of a stream, which its owner and its audio thread both see.
+class StreamFade {
+	private const Atomic<bool> audible = Atomic<bool>(true);
+	private const Atomic<bool> silent = Atomic<bool>(true);
+
+	StreamFade() {}
+
+	/// Fades in with the next start.
+	@send @noThrow void begin() {
+		self.audible.set(true, MemoryOrder.Release);
+		self.silent.set(true, MemoryOrder.Release);
+	}
+
+	/// Fades out from the next block on.
+	@send @noThrow void end() {
+		self.audible.set(false, MemoryOrder.Release);
+	}
+
+	/// Whether the sound should be heard.
+	@inline @dsp @send bool isAudible { get => self.audible.get(MemoryOrder.Acquire); }
+
+	/// Whether the sound has faded out.
+	@send bool isSilent { get => self.silent.get(MemoryOrder.Acquire); }
+
+	@inline @dsp @send void note(bool isSilent) {
+		self.silent.set(isSilent, MemoryOrder.Release);
+	}
+}
+
+/// The chosen channels of a device: for each channel of a block, the one of the device, and where it is.
+class ChosenChannels {
+	const Vector<i64> numbers;
+	const Vector<AudioChannelPosition> positions;
+
+	ChosenChannels(Vector<i64> numbers, Vector<AudioChannelPosition> positions) {
+		self.numbers = numbers;
+		self.positions = positions;
+	}
+
+	/// The same numbers for an audio thread.
+	@exclusive MemoryRange<i64> map() {
+		MemoryRange<i64> map = MemoryRange.allocate<i64>(self.numbers.length);
+		for (i64 i = 0; i < map.length; i += 1) {
+			map[i] = self.numbers[i];
+		}
+		return map;
+	}
+}
+
 /// Cuts what the device asks for into blocks that are as long as announced, picks the chosen channels, and fades.
 class BlockRunner extends DeviceCallback {
-	IAudioCallback callback;
-	AudioBlock block;
+	private const IAudioCallback callback;
+	private const AudioBlock block;
 	/// The device's channel for each channel of the block.
-	MemoryRange<i64> inputMap;
-	MemoryRange<i64> outputMap;
-	i64 inputStride;
-	i64 outputStride;
-	f64 frameNanoseconds;
-	f32 gain = 0.0;
-	f32 gainStep;
-	Atomic<bool> audible = Atomic<bool>(true);
-	Atomic<bool> silent = Atomic<bool>(true);
+	private const MemoryRange<i64> inputMap;
+	private const MemoryRange<i64> outputMap;
+	private const i64 inputStride;
+	private const i64 outputStride;
+	private const f64 frameNanoseconds;
+	private f32 gain = 0.0;
+	private const f32 gainStep;
+	private const StreamFade fade;
 
-	/// `format` is what the samples in `input` and `output` have. `inputs` and `outputs` are the device's channels for those
-	/// of `block`.
-	BlockRunner(IAudioCallback callback, DeviceFormat format, AudioBlock block, Vector<i64> inputs, Vector<i64> outputs, StreamProgress progress) {
+	/// `format` is what the samples in `input` and `output` have. The maps have the device's channel for each one of `block`.
+	BlockRunner(IAudioCallback callback, AudioBlock block, DeviceFormat format, MemoryRange<i64> inputMap, MemoryRange<i64> outputMap, StreamProgress progress, StreamFade fade) {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
 		self.callback = callback;
 		self.block = block;
-		self.inputMap = channelMap(inputs);
-		self.outputMap = channelMap(outputs);
+		self.inputMap = inputMap;
+		self.outputMap = outputMap;
+		self.fade = fade;
 		self.inputStride = format.inputChannels;
 		self.outputStride = format.outputChannels;
 		self.frameNanoseconds = 1000000000.0 / format.sampleRate;
 		self.gainStep = f32(1.0 / Math.max(FADE_SECONDS * format.sampleRate, 1.0));
 	}
 
+	override IAudioCallback? app { get => self.callback; }
+
 	@noThrow override void restart() {
 		self.gain = 0.0;
-		self.silent.set(true, MemoryOrder.Release);
 	}
-
-	/// Fades the output in or out from the next block on.
-	void setAudible(bool audible) {
-		self.audible.set(audible, MemoryOrder.Release);
-	}
-
-	/// Whether the output has faded out.
-	bool isSilent { get => self.silent.get(MemoryOrder.Acquire); }
 
 	@dsp public override void process(i64 frames, i64 now, i64 inputTime, i64 outputTime) {
 		AudioBlock block = self.block;
@@ -100,7 +142,7 @@ class BlockRunner extends DeviceCallback {
 	}
 
 	@dsp private void pack(i64 start, i64 count) {
-		f32 target = self.audible.get(MemoryOrder.Acquire) ? 1.0 : 0.0;
+		f32 target = self.fade.isAudible ? 1.0 : 0.0;
 		f32 from = self.gain;
 		f32 step = target < from ? -self.gainStep : self.gainStep;
 		MemoryRange<f32> packed = self.output;
@@ -117,14 +159,6 @@ class BlockRunner extends DeviceCallback {
 			}
 		}
 		self.gain = from == target ? target : Math.clamp(from + step * f32(count), 0.0, 1.0);
-		self.silent.set(self.gain == 0.0, MemoryOrder.Release);
+		self.fade.note(self.gain == 0.0);
 	}
-}
-
-MemoryRange<i64> channelMap(Vector<i64> channels) {
-	MemoryRange<i64> map = MemoryRange.allocate<i64>(channels.length);
-	for (i64 i = 0; i < channels.length; i += 1) {
-		map[i] = channels[i];
-	}
-	return map;
 }

@@ -77,7 +77,7 @@ import Library.Game.Tilemap;
 i32 tileOf(f32 at, f32 size) { return i32(Math.floor(f64(at) / f64(size))); }
 
 void main() {
-	SplitMix64 random = SplitMix64(7);
+	Random random = Random(7);
 	i64 hits = 0;
 	for (i64 round = 0; round < 40; round += 1) {
 		f32 w = f32(1 + round % 3) * f32(0.5);

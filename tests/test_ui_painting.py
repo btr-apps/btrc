@@ -33,16 +33,16 @@ class Painting(Programs):
     # 2026, when images came to be mixed in 32 bits: 69 of all 7,251,448 bytes changed, each by 1.
     def test_random_shapes_keep_their_pixels(self):
         self.assertEqual(self.lines(PAINTER + """
-f64 eighths(PCG32 random, i64 min, i64 max) {
+f64 eighths(Random random, i64 min, i64 max) {
 	return f64(random.nextRange(min * 8, max * 8 + 1)) / 8.0;
 }
 
-Color color(PCG32 random) {
+Color color(Random random) {
 	Color rgb = Color.hex(random.nextU32());
 	return rgb.withAlpha(random.nextRange(0, 3) == 0 ? u8(random.nextU32() & 0xFF) : 255);
 }
 
-Image picture(PCG32 random) {
+Image picture(Random random) {
 	Image made = Image.allocate(random.nextRange(1, 9), random.nextRange(1, 9));
 	for (i64 y = 0; y < made.height; y += 1) {
 		for (i64 x = 0; x < made.width; x += 1) {
@@ -52,7 +52,7 @@ Image picture(PCG32 random) {
 	return made;
 }
 
-void shape(PCG32 random, ControlHost host, Handle<View> parent) {
+void shape(Random random, ControlHost host, Handle<View> parent) {
 	Vector<ControlKind> kinds = [ControlKind.Surface, ControlKind.Grid, ControlKind.Grid, ControlKind.Button, ControlKind.Canvas,
 		ControlKind.Image, ControlKind.Switch, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.Label];
 	ControlKind kind = kinds[random.nextRange(0, kinds.length)];
@@ -81,7 +81,7 @@ void shape(PCG32 random, ControlHost host, Handle<View> parent) {
 }
 
 void main() {
-	PCG32 random = PCG32(7);
+	Random random = Random(7);
 	Vector<f64> scales = [1.0, 2.0, 1.5, 0.75, 1.37];
 	FrameBuffer into = FrameBuffer();
 	for (i64 group = 0; group < 25; group += 1) {

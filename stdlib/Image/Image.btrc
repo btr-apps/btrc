@@ -1,7 +1,8 @@
-//! Image: a picture in memory, its pixels one by one or row by row, and copies of it in other formats, colors and directions.
+//! Image: a picture in memory, read from a file or made here, its pixels one by one or row by row, and copies of it in other
+//! formats, colors and directions.
 
 import Library.Core.Memory.Runtime;
-import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, PixelFormat, Resize};
+import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, JpegCodec, PixelFormat, PngCodec, QoiCodec, Resize, TiffCodec};
 
 /// The most pixels that a side of an image can have.
 public const i64 IMAGE_MAX_DIM = 65536;
@@ -73,7 +74,8 @@ struct RowBand {
 	}
 }
 
-/// A picture: `height` rows of `width` pixels from the top, without gaps, each as `format` says.
+/// A picture: `height` rows of `width` pixels from the top, without gaps, each as `format` says. `Image.decode` reads one from
+/// the bytes of a file, and `Image.allocate` makes an empty one.
 ///
 /// `colorSpace` says what the values mean as color. An image read from a file whose own profile is none of the color
 /// spaces has a `profile` and no `colorSpace`, and an image with neither has colors that aren't known.
@@ -175,6 +177,37 @@ public class Image {
 			throw InvalidArgumentError(f"an image can't have {format.channels} channels of {format.bitDepth} bits");
 		}
 		return Image(width, height, format, MemoryRange.allocate<u8>(Image.checkedByteSize(width, height, format.bytesPerPixel, maxBytes)), colorSpace);
+	}
+
+	/// Reads a PNG, JPEG, QOI or TIFF file into an image of at most `maxBytes` bytes. The first bytes say which of them it is, so
+	/// neither a name nor an ending is needed. A file that is none of them is a `FormatError`.
+	///
+	/// `PngCodec`, `JpegCodec`, `QoiCodec` and `TiffCodec` each read one format, say what they make of it, and write it.
+	/// `JpegCodec.decodeScaled` is faster for a small picture of a large file.
+	///
+	/// ```btrc
+	/// import Library.Image.{Image, QoiCodec};
+	///
+	/// void main() {
+	/// 	MemoryRange<u8> file = QoiCodec.encode(Image.allocate(4, 3));
+	/// 	Image image = Image.decode(file);
+	/// 	Console.print(f"{image.width} x {image.height}"); // => 4 x 3
+	/// }
+	/// ```
+	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
+		if (PngCodec.matches(bytes)) {
+			return PngCodec.decode(bytes, maxBytes);
+		}
+		if (JpegCodec.matches(bytes)) {
+			return JpegCodec.decode(bytes, maxBytes);
+		}
+		if (QoiCodec.matches(bytes)) {
+			return QoiCodec.decode(bytes, maxBytes);
+		}
+		if (TiffCodec.matches(bytes)) {
+			return TiffCodec.decode(bytes, maxBytes);
+		}
+		throw FormatError("this is no picture that can be read: PNG, JPEG, QOI and TIFF files can");
 	}
 
 	/// This image's pixels, without a copy, with their colors as `profile` says.

@@ -1,4 +1,4 @@
-//! Error: standard error classes and checked integer division and remainder helpers.
+//! Error: the errors that the stdlib throws, and `Error`, which a program's own errors extend.
 
 import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
@@ -111,12 +111,12 @@ public class ArithmeticError extends Error {
 
 /// Throws an `ArithmeticError` and gives nothing, like `throwOutside`: a checked division has only the comparison and the
 /// division in its callers.
-@send T divisionByZero<T : number>() {
+@send T divisionByZero<T>() {
 	throw ArithmeticError("division by zero");
 }
 
 /// The same for a checked remainder.
-@send T remainderByZero<T : number>() {
+@send T remainderByZero<T>() {
 	throw ArithmeticError("remainder by zero");
 }
 

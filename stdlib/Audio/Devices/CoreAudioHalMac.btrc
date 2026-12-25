@@ -212,7 +212,7 @@ class CoreAudioPlatformDevices {
 			if (request.exclusive) {
 				AudioDeviceChannels channels = device.channels(request.output == null);
 				if (!channels.offers(request.sampleRate)) {
-					throw DeviceRequest.wrongRate(device, channels, request.sampleRate);
+					throw DeviceRequest.wrongRate(device.name, channels.rateList, request.sampleRate);
 				}
 				use.take(request.sampleRate);
 				hold.isExclusive = true;

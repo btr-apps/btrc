@@ -19,28 +19,6 @@ public enum MidiMetaType : u8 { TrackName = 0x03, EndOfTrack = 0x2F, SetTempo = 
 /// messages.
 public enum MidiCC : u8 { BankSelectMsb = 0, ModWheel = 1, Breath = 2, FootController = 4, PortamentoTime = 5, DataEntryMsb = 6, Volume = 7, Balance = 8, Pan = 10, Expression = 11, BankSelectLsb = 32, Sustain = 64, Portamento = 65, Sostenuto = 66, Soft = 67, Legato = 68, Hold2 = 69, Timbre = 74, AllSoundOff = 120, ResetAllControllers = 121, LocalControl = 122, AllNotesOff = 123, OmniOff = 124, OmniOn = 125, MonoModeOn = 126, PolyModeOn = 127 }
 
-/// The channel message that a status byte starts, or `null` for a data byte or a system message.
-@inline @realtime MidiStatus? midiStatusFromByte(u8 statusByte) {
-	switch (statusByte & 0xF0) {
-		case 0x80:
-			return MidiStatus.NoteOff;
-		case 0x90:
-			return MidiStatus.NoteOn;
-		case 0xA0:
-			return MidiStatus.PolyAftertouch;
-		case 0xB0:
-			return MidiStatus.ControlChange;
-		case 0xC0:
-			return MidiStatus.ProgramChange;
-		case 0xD0:
-			return MidiStatus.ChannelPressure;
-		case 0xE0:
-			return MidiStatus.PitchBend;
-		default:
-			return null;
-	}
-}
-
 /// How many data bytes follow the status byte: 1 or 2.
 @inline @realtime @range(min = 1) i64 midiStatusDataBytes(MidiStatus status) {
 	return status == MidiStatus.ProgramChange || status == MidiStatus.ChannelPressure ? 1 : 2;

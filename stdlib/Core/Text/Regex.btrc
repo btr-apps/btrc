@@ -1,4 +1,5 @@
-//! Regex: regular expressions, searched in time that grows only with the text.
+//! Regex: searches text for a pattern. No pattern makes that slow: the time grows with the length of the text and no faster. For
+//! `*.wav` use `Glob`.
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.Error;

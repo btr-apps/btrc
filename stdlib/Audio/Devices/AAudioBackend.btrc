@@ -6,17 +6,16 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
-import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.Android.RawAAudio;
 import Library.Audio.Devices.Linux.RawLinuxClock;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, AtomicSlot};
 
 /// Longest a stream that was asked to stop is waited for.
 const i64 AAUDIO_STOP_TIMEOUT_NS = 1000000000;
 
-/// What the callbacks of one stream use from a start to the next stop. Everything is allocated before the stream starts.
+/// What the callbacks of one stream use from a start to the next stop. The thread that calls one has it alone meanwhile.
 class AAudioRun {
 	const AAudioStreamHandle stream;
 	const DeviceFormat format;
@@ -33,7 +32,7 @@ class AAudioRun {
 	}
 
 	/// Handles one block of the device.
-	@realtime @send @noThrow void render(ForeignWriteView samples, i64 frames) {
+	@dsp void render(ForeignWriteView samples, i64 frames) {
 		if (samples.isNull()) {
 			return;
 		}
@@ -62,7 +61,7 @@ class AAudioRun {
 	}
 
 	/// Adds the blocks that the device missed since the last call.
-	@realtime @send @noThrow private void noteMisses(DeviceCallback callback) {
+	@dsp private void noteMisses(DeviceCallback callback) {
 		i32 total = AAudioStream_getXRunCount(self.stream);
 		if (total > self.seenMisses) {
 			callback.miss(i64(total - self.seenMisses));
@@ -71,7 +70,7 @@ class AAudioRun {
 	}
 
 	/// When the next frame passes the device. Until the device has told, as far from now as its buffer is long.
-	@realtime @send @noThrow private i64 timeOf(i64 now) {
+	@dsp private i64 timeOf(i64 now) {
 		AAudioStreamHandle source = self.stream;
 		var (status, frame, moment) = AAudioStream_getTimestamp(source, i32(CLOCK_MONOTONIC()));
 		if (status >= 0) {
@@ -85,17 +84,19 @@ class AAudioRun {
 
 /// Whether the system took a stream's device away.
 class AAudioLoss {
-	Atomic<bool> isLost = Atomic<bool>(false);
+	private const Atomic<bool> lost = Atomic<bool>(false);
 	/// Counts the lost streams of the whole backend.
-	Atomic<i64> losses;
+	private const Atomic<i64> losses;
 
 	AAudioLoss(Atomic<i64> losses) {
 		self.losses = losses;
 	}
 
+	@send bool isLost { get => self.lost.get(MemoryOrder.Acquire); }
+
 	/// The system calls it on a thread of its own.
 	@send @noThrow void note() {
-		if (self.isLost.trySet(false, true, MemoryOrder.AcquireRelease)) {
+		if (self.lost.trySet(false, true, MemoryOrder.AcquireRelease)) {
 			self.losses.add(1);
 		}
 	}
@@ -106,16 +107,17 @@ class AAudioDeviceStream extends DeviceStream {
 	AAudioStreamHandle? stream;
 	AAudioDataCallback? blocks;
 	AAudioErrorCallback? errors;
-	CallbackGate<AAudioRun> gate;
+	/// Empty whenever the stream doesn't run.
+	const AtomicSlot<AAudioRun> slot;
 	AAudioLoss loss;
 	bool isRunning = false;
 
-	AAudioDeviceStream(@closes AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, CallbackGate<AAudioRun> gate, AAudioLoss loss) {
+	AAudioDeviceStream(AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, AtomicSlot<AAudioRun> slot, AAudioLoss loss) {
 		super(format);
 		self.stream = stream;
 		self.blocks = blocks;
 		self.errors = errors;
-		self.gate = gate;
+		self.slot = slot;
 		self.loss = loss;
 	}
 
@@ -124,49 +126,40 @@ class AAudioDeviceStream extends DeviceStream {
 	}
 
 	override bool deviceIsLost() {
-		return self.loss.isLost.get(MemoryOrder.Acquire);
+		return self.loss.isLost;
 	}
 
-	public override void start(DeviceCallback callback) {
+	public override void start(@exclusive DeviceCallback callback) {
 		AAudioStreamHandle? stream = self.stream;
 		if (stream == null) {
 			throw StateError("AAudio: the stream is closed");
 		}
-		self.gate.open(AAudioRun(stream, self.format, callback));
-		try {
-			AAudioStream_requestStart(stream);
-		} catch (IError refused) {
-			self.gate.shut();
-			throw refused;
-		}
+		self.slot.tryPut(AAudioRun(stream, self.format, callback));
 		self.isRunning = true;
+		AAudioStream_requestStart(stream);
 	}
 
-	/// Waits until the device has stopped, so that the stream can start again.
-	public override void stop() {
+	/// It also waits until the device has stopped, so that the stream can start again.
+	@exclusive @noThrow public override DeviceCallback? stop() {
 		AAudioStreamHandle? stream = self.stream;
 		if (stream == null || !self.isRunning) {
-			return;
+			return null;
 		}
 		self.isRunning = false;
-		self.gate.shut();
-		if (!self.deviceIsLost()) {
-			AAudioStream_requestStop(stream);
-			AAudioStream_waitForStateChange(stream, i32(AAUDIO_STREAM_STATE_STOPPING()), AAUDIO_STOP_TIMEOUT_NS);
-		}
+		AAudioRun run = takeBack(self.slot);
+		try {
+			if (!self.deviceIsLost()) {
+				AAudioStream_requestStop(stream);
+				AAudioStream_waitForStateChange(stream, i32(AAUDIO_STREAM_STATE_STOPPING()), AAUDIO_STOP_TIMEOUT_NS);
+			}
+		} catch (IError gone) {}
+		return run.callback;
 	}
 
-	/// Closes the stream before its callbacks.
+	/// Closes the stream before its callbacks. After `stop` nothing else has it.
 	@noThrow private void dispose() {
-		AAudioStreamHandle? stream = self.stream;
-		if (stream == null) {
-			return;
-		}
-		try {
-			self.stop();
-		} catch (IError gone) {}
+		self.stop();
 		self.stream = null;
-		stream.close();
 		AAudioDataCallback? blocks = self.blocks;
 		self.blocks = null;
 		if (blocks != null) {
@@ -193,13 +186,13 @@ struct AAudioKnownDevice {
 
 /// Native Android backend.
 class AAudioBackend implements IAudioDeviceBackend {
+	public const AudioBackendKind kind = AudioBackendKind.AAudio;
 	Atomic<i64> losses = Atomic<i64>(0);
 	i64 changes = 0;
 	Vector<AAudioKnownDevice> known = [];
 
 	public AAudioBackend() {}
 
-	@inline @realtime public AudioBackendKind kind { get => AudioBackendKind.AAudio; }
 	public string name { get => "AAudio"; }
 
 	/// Makes a device known that the app got from `AudioManager.getDevices`, with the number of its `AudioDeviceInfo`. Android
@@ -287,15 +280,11 @@ class AAudioBackend implements IAudioDeviceBackend {
 			if (probe == null) {
 				return AudioDeviceChannels.none();
 			}
-			try {
-				Vector<f64> rates = [f64(AAudioStream_getSampleRate(probe))];
-				i64 burst = i64(AAudioStream_getFramesPerBurst(probe));
-				i64 capacity = i64(AAudioStream_getBufferCapacityInFrames(probe));
-				i64 count = i64(AAudioStream_getChannelCount(probe));
-				return AudioDeviceChannels(AudioDeviceChannels.numbered(count), rates, rates[0], burst, burst, Math.max(burst, capacity / 4), isDefault, AAudioBackend.positions(count));
-			} finally {
-				probe.close();
-			}
+			Vector<f64> rates = [f64(AAudioStream_getSampleRate(probe))];
+			i64 burst = i64(AAudioStream_getFramesPerBurst(probe));
+			i64 capacity = i64(AAudioStream_getBufferCapacityInFrames(probe));
+			i64 count = i64(AAudioStream_getChannelCount(probe));
+			return AudioDeviceChannels(AudioDeviceChannels.numbered(count), rates, rates[0], burst, burst, Math.max(burst, capacity / 4), isDefault, AAudioBackend.positions(count));
 		} catch (IError unavailable) {
 			return AudioDeviceChannels.none();
 		}
@@ -336,7 +325,7 @@ class AAudioBackend implements IAudioDeviceBackend {
 		}
 		AudioDeviceChannels channels = device.channels(isInput);
 		if (request.exclusive && !channels.offers(request.sampleRate)) {
-			throw DeviceRequest.wrongRate(device, channels, request.sampleRate);
+			throw DeviceRequest.wrongRate(device.name, channels.rateList, request.sampleRate);
 		}
 		// A block is at least what the device moves at a time, and two of them wait in its buffer.
 		i64 block = Math.max(request.bufferFrames, channels.bufferFrames);
@@ -355,19 +344,19 @@ class AAudioBackend implements IAudioDeviceBackend {
 	}
 
 	private static DeviceStream openStream(AAudioBuilder builder, DeviceFormat wanted, AAudioLoss loss, string name, bool exclusive) {
-		CallbackGate<AAudioRun> gate = CallbackGate<AAudioRun>();
+		AtomicSlot<AAudioRun> slot = AtomicSlot<AAudioRun>();
 		DeviceFormat format = wanted;
 		i32 goOn = i32(AAUDIO_CALLBACK_RESULT_CONTINUE());
 		i32 end = i32(AAUDIO_CALLBACK_RESULT_STOP());
 		AAudioErrorCallback? errors = null;
 		AAudioStreamHandle? stream = null;
 		AAudioDataCallback blocks = AAudioDataCallback((ForeignReadView source, ForeignWriteView samples, i32 frames) => {
-			AAudioRun? run = gate.enter();
+			AAudioRun? run = slot.tryTake();
 			if (run == null) {
 				return end;
 			}
 			run.render(samples, i64(frames));
-			gate.leave();
+			slot.tryPut(run);
 			return goOn;
 		});
 		try {
@@ -383,18 +372,18 @@ class AAudioBackend implements IAudioDeviceBackend {
 				format = AAudioBackend.settle(stream, wanted, name, exclusive);
 			}
 		} catch (IError notOpened) {
-			stream?.close();
+			stream = null;
 			errors?.close();
 			blocks.close();
 			throw notOpened;
 		}
 		if (stream == null || errors == null) {
-			stream?.close();
+			stream = null;
 			errors?.close();
 			blocks.close();
 			throw StateError("AAudio returned no stream");
 		}
-		return AAudioDeviceStream(stream, blocks, errors, format, gate, loss);
+		return AAudioDeviceStream(stream, blocks, errors, format, slot, loss);
 	}
 
 	/// What the stream runs with, or an error if that isn't what was asked for. Sets how much of its buffer is used.

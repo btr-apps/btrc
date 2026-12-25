@@ -1,0 +1,320 @@
+//! Grammar: the patterns of a language, as the engine hands them over: `engine/python/btrc/formatter.py` writes the document.
+
+import Library.Core.Collections.FlatIntMap;
+import Library.Core.Data.{JSON, JSONNode, JSONTape};
+import Library.Core.Set;
+import Formatter.Pattern;
+import Formatter.Words;
+
+/// No state, pattern or kind of code.
+const i64 NONE = -1;
+
+/// What a token is, with the numbers of `lexer.py`.
+enum TokenKind : u8 { Name = 0, Number = 1, String = 2, Character = 3, Symbol = 4, End = 5 }
+
+/// What the parser reads for a parameter, with the numbers of `parser.py`: code of a kind, one token, names with dots between
+/// them, any number of the same, something that can be left out, any number of a group of literals and parameters, the name of
+/// a function or a declared operator, and an argument of a call, which can have a name before it.
+enum Reads : u8 { Code = 0, Token = 1, Path = 2, Each = 3, Optional = 4, Group = 5, FunctionName = 6, Argument = 7 }
+
+/// What the parser reads for one parameter.
+struct Shape {
+	const Reads reads;
+	/// The kind of the code, or the `TokenKind` of the token.
+	const i64 kind;
+	/// Code with a lower precedence than this isn't taken.
+	const i64 minimum;
+	/// Of what repeats: the word between two of them, or `NO_WORD`, and its steps in `Grammar.steps`.
+	const i64 separator;
+	const i64 firstStep;
+	const i64 stepCount;
+	/// What an error message says was expected, for `Grammar.messageAt`.
+	const i64 expected;
+
+	Shape(Reads reads, i64 expected, i64 kind = NONE, i64 minimum = 0, i64 separator = NO_WORD, i64 firstStep = 0, i64 stepCount = 0) {
+		self.reads = reads;
+		self.expected = expected;
+		self.kind = kind;
+		self.minimum = minimum;
+		self.separator = separator;
+		self.firstStep = firstStep;
+		self.stepCount = stepCount;
+	}
+}
+
+/// A part of what repeats: a literal's word, or `NO_WORD` and the shape of a parameter.
+struct Step {
+	const i64 word;
+	const i64 shape;
+	const i64 expected;
+
+	Step(i64 word, i64 shape, i64 expected) {
+		self.word = word;
+		self.shape = shape;
+		self.expected = expected;
+	}
+}
+
+/// What comes next can be a parameter, and then `state` goes on. With a `marker`, it is only tried if that word comes after the
+/// bracket that closes the one before it.
+struct Edge {
+	const i64 shape;
+	const i64 state;
+	const i64 open;
+	const i64 close;
+	const i64 marker;
+
+	Edge(i64 shape, i64 state, i64 open, i64 close, i64 marker) {
+		self.shape = shape;
+		self.state = state;
+		self.open = open;
+		self.close = close;
+		self.marker = marker;
+	}
+}
+
+/// What can come next after the shared beginning of some patterns.
+struct State {
+	const i64 firstEdge;
+	const i64 edgeCount;
+	const bool hasLiterals;
+	/// The pattern that can end here, or `NONE`.
+	const i64 pattern;
+	/// After the operator of a pattern that starts with code of its own kind.
+	const i64 precedence;
+	/// A repeated parameter at the end of a pattern has no literal after it. It ends before code of this kind, or it goes on
+	/// only with that.
+	const i64 stopKind;
+	const i64 startKind;
+	/// Whether it is where the patterns of a kind start.
+	const bool isRoot;
+	/// Whether it is inside a part that a program can leave out.
+	const bool isGuess;
+	const i64 expected;
+
+	State(JSONNode node, bool isRoot, i64 expected, i64 firstEdge, i64 edgeCount, i64 stopKind, i64 startKind) {
+		self.firstEdge = firstEdge;
+		self.edgeCount = edgeCount;
+		self.hasLiterals = node["literals"].fields.length > 0;
+		self.pattern = node["pattern"].integerOr(NONE);
+		self.precedence = node["precedence"].integerOr(0);
+		self.stopKind = stopKind;
+		self.startKind = startKind;
+		self.isRoot = isRoot;
+		self.isGuess = node["guess"].booleanOr(false);
+		self.expected = expected;
+	}
+}
+
+/// Reads the document. It numbers the literals of the patterns as it goes.
+class GrammarReader {
+	const JSONNode language;
+	const WordList list = WordList();
+	const Vector<PatternRange> patterns = [];
+	const Vector<Part> parts = [];
+	const Vector<State> states = [];
+	const Vector<Edge> edges = [];
+	const Vector<Shape> shapes = [];
+	const Vector<Step> steps = [];
+	const FlatIntMap literals = FlatIntMap(4096);
+	const Vector<string> messages = [];
+	private i64 tokenKinds = 0;
+	private i64 kinds;
+	private i64 value;
+
+	GrammarReader(string document) {
+		JSONNode language = JSON.read(document);
+		self.language = language;
+		self.kinds = language["kinds"].integer;
+		self.value = language["value"].integer;
+	}
+
+	void read() {
+		for token in self.language["tokens"].items {
+			self.messages.push(token.text);
+		}
+		self.tokenKinds = self.messages.length;
+		for state in self.language["states"].items {
+			self.messages.push(state["expected"].text);
+		}
+		for state in self.language["states"].items {
+			self.addState(state);
+		}
+		for pattern in self.language["patterns"].items {
+			self.patterns.push(PatternReader(pattern, self.list, self.parts).read());
+		}
+	}
+
+	Vector<string> textsOf(string name) {
+		Vector<string> texts = [];
+		for text in self.language[name].items {
+			texts.push(text.text);
+		}
+		return texts;
+	}
+
+	private void addState(JSONNode node) {
+		i64 number = self.states.length;
+		for literal in node["literals"].fields {
+			self.literals[Grammar.key(number, self.list.add(literal.key))] = literal.value.integer;
+		}
+		i64 firstEdge = self.edges.length;
+		for edge in node["parameters"].items {
+			i64 shape = self.shapeOf(edge.items[0]);
+			JSONNode guard = edge.items[2];
+			if (guard.isNull) {
+				self.edges.push(Edge(shape, edge.items[1].integer, NO_WORD, NO_WORD, NO_WORD));
+			} else {
+				self.edges.push(Edge(shape, edge.items[1].integer, self.wordOf(guard.items[0]), self.wordOf(guard.items[1]), self.wordOf(guard.items[2])));
+			}
+		}
+		self.states.push(State(node, number < self.kinds, self.tokenKinds + number, firstEdge, self.edges.length - firstEdge, node["stop_kind"].integer, node["start_kind"].integer));
+	}
+
+	private i64 wordOf(JSONNode text) {
+		return text.isNull ? NO_WORD : self.list.add(text.text);
+	}
+
+	/// Adds what the engine writes as `[code, ...]`, and returns its number. Something that can be left out is here what is in
+	/// it, because there is another pattern without it.
+	private i64 shapeOf(JSONNode node) {
+		JSONItems parts = node.items;
+		Reads reads = Reads(parts[0].integer);
+		Shape shape = Shape(reads, i64(TokenKind.Name));
+		switch (reads) {
+			case Reads.Optional:
+				return self.shapeOf(parts[1]);
+			case Reads.Code:
+				i64 kind = parts[1].integer;
+				shape = Shape(reads, self.tokenKinds + kind, kind, parts[2].integer);
+			case Reads.Token:
+				shape = Shape(reads, parts[1].integer, parts[1].integer);
+			case Reads.Argument:
+				shape = Shape(reads, self.tokenKinds + self.value);
+			case Reads.Each, Reads.Group:
+				Vector<Step> steps = [];
+				if (reads == Reads.Each) {
+					steps.push(self.stepOf(parts[1]));
+				} else {
+					for step in parts[1].items {
+						steps.push(self.stepOf(step.items[1]));
+					}
+				}
+				shape = Shape(reads, steps[0].expected, separator = self.wordOf(parts[2]), firstStep = self.steps.length, stepCount = steps.length);
+				self.steps.extend(steps);
+			case Reads.Path, Reads.FunctionName:
+				break;
+		}
+		self.shapes.push(shape);
+		return self.shapes.length - 1;
+	}
+
+	/// A literal is a text, and a parameter a shape.
+	private Step stepOf(JSONNode node) {
+		if (node.kind != JSONTapeKind.Text) {
+			i64 shape = self.shapeOf(node);
+			return Step(NO_WORD, shape, self.shapes[shape].expected);
+		}
+		self.messages.push(f"'{node.text}'");
+		return Step(self.wordOf(node), NONE, self.messages.length - 1);
+	}
+}
+
+/// A language as numbers. They don't change, so all threads use the same.
+public class Grammar {
+	private Words made;
+	private Vector<PatternRange> patterns;
+	private Vector<Part> parts;
+	/// First where the patterns of each kind start, then what can follow a node of each kind, and then the others.
+	private Vector<State> states;
+	private Vector<Edge> edges;
+	private Vector<Shape> shapes;
+	private Vector<Step> steps;
+	/// The state after a literal, by the state before it and the literal's word.
+	private FlatIntMap literals;
+	/// What error messages say was expected: first for each `TokenKind`, then for each state, and then for the literals in what
+	/// repeats.
+	private Vector<string> messages;
+	/// How many kinds of nodes there are. Each has a number, by which the document names it.
+	private i64 kinds;
+	private i64 topKind;
+	private i64 valueKind;
+	private i64 argumentKind;
+	private i64 functionKind;
+
+	/// `document` is what `engine/python/btrc/formatter.py` writes.
+	public Grammar(string document) {
+		GrammarReader reader = GrammarReader(document);
+		reader.read();
+		self.patterns = reader.patterns;
+		self.parts = reader.parts;
+		self.states = reader.states;
+		self.edges = reader.edges;
+		self.shapes = reader.shapes;
+		self.steps = reader.steps;
+		self.literals = reader.literals;
+		self.messages = reader.messages;
+		self.kinds = reader.language["kinds"].integer;
+		self.topKind = reader.language["top"].integer;
+		self.valueKind = reader.language["value"].integer;
+		self.argumentKind = reader.language["argument"].integer;
+		self.functionKind = reader.language["function"].integer;
+		self.made = Words(reader.list, reader.textsOf("symbols"), reader.textsOf("keywords"));
+	}
+
+	@inline @send Words words { get => self.made; }
+
+	/// The kinds that the parser itself asks for: a whole declaration, any value, a named argument, and an operator's name.
+	@inline @send i64 top { get => self.topKind; }
+	@inline @send i64 value { get => self.valueKind; }
+	@inline @send i64 argument { get => self.argumentKind; }
+	@inline @send i64 function { get => self.functionKind; }
+
+	/// The parts that a pattern has, for `partAt`.
+	@inline @send PatternRange patternAt(i64 number) {
+		return self.patterns[number];
+	}
+
+	@inline @send Part partAt(i64 number) {
+		return self.parts[number];
+	}
+
+	@inline @send State stateAt(i64 number) {
+		return self.states[number];
+	}
+
+	@inline @send Edge edgeAt(i64 number) {
+		return self.edges[number];
+	}
+
+	@inline @send Shape shapeAt(i64 number) {
+		return self.shapes[number];
+	}
+
+	@inline @send Step stepAt(i64 number) {
+		return self.steps[number];
+	}
+
+	/// What an error message says was expected.
+	@send string messageAt(i64 number) {
+		return self.messages[number];
+	}
+
+	@inline static i64 key(i64 state, i64 word) {
+		return state << 32 | word;
+	}
+
+	/// The state after `word` in a state, or `NONE`.
+	@inline @send i64 after(i64 state, i64 word) {
+		return word == NO_WORD ? NONE : self.literals[Grammar.key(state, word)] || NONE;
+	}
+
+	/// Where the patterns of a kind start, and what can follow a node of it.
+	@inline @send i64 rootOf(i64 kind) {
+		return kind;
+	}
+
+	@inline @send i64 operatorsOf(i64 kind) {
+		return self.kinds + kind;
+	}
+}

@@ -91,6 +91,24 @@ class FunctionTypesAndLambdas(FunctionCase):
             corpus="Gallery",
         )
 
+    def test_an_arrow_lambda_gives_an_optional_what_a_return_statement_gives_it(self):
+        self.prints(
+            ["0", "5", "null"],
+            "Function<Vector<i64>?()> list = () => [];",
+            "var made = list();",
+            "if (made != null) { Console.print(made.length); }",
+            "Function<Function<i64(i64)>?()> next = () => (x) => x + 1;",
+            "var add = next();",
+            "if (add != null) { Console.print(add(4)); }",
+            "Function<Vector<i64>?()> none = () => null;",
+            'Console.print(none() == null ? "null" : "a list");',
+            corpus="Gallery",
+        )
+        self.reports("Program.btrc:2:45: error E0103: expected string, found a number",
+                     "Function<Vector<string>?()> names = () => [1];", corpus="Gallery")
+        self.reports("Program.btrc:2:40: error E0103: expected Vector<i64>?, found a closure",
+                     "Function<Vector<i64>?()> list = () => (i64 x) => x;", corpus="Gallery")
+
 
 class FunctionValues(FunctionCase):
     def test_top_level_static_enum_bound_field_and_property_callables(self):
@@ -417,7 +435,7 @@ class VectorFunctionalAndInline(FunctionCase):
             "var evens = xs.filter((x) => x % 2 == 0).map((x) => x * 3);",
             "Console.print(evens[1]);",
             "i64 total = 0;",
-            "evens.each((x) => { total += x; });",
+            "evens.map((x) => { total += x; return x; });",
             "Console.print(total);",
             "i64 summed = xs.reduce(0, (acc, x) => acc + x);",
             "Console.print(summed);",
@@ -705,7 +723,7 @@ class JudgeRegressions(FunctionCase):
         )
         self.prints(
             ["1", "2", "3", "-1", "3", "-2", "-10", "-20", "caught", "ok", "-5"],
-            "{ Vector<i64> xs = [1, 2, 3]; xs.each((x) => { Console.print(x); xs = []; }); }",
+            "{ Vector<i64> xs = [1, 2, 3]; xs.map((x) => { Console.print(x); xs = []; return x; }); }",
             "{ Note cur = Note(1); var swap = () => { cur = Note(2); return cur.id; }; "
             "i64 r = cur.addWith(swap); Console.print(r); }",
             "try {\n"

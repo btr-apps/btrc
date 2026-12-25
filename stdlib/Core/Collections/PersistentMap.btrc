@@ -1,4 +1,5 @@
-//! PersistentMap: immutable structural-sharing 16-way HAMT map.
+//! PersistentMap: a map that never changes: `set` and `remove` give a new one, which shares most of its memory with the old one.
+//! For undo.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.IHashable;
@@ -211,11 +212,6 @@ public struct PersistentMap<K : IKey, V> {
 	/// Returns the value bound to `key`, or `null` if absent: `map[key]`.
 	public V? operator [](K key) {
 		return self.get(key);
-	}
-
-	/// Returns the value bound to `key`, or `fallback` if absent.
-	public V getOr(K key, V fallback) {
-		return self.get(key) || fallback;
 	}
 
 	/// Whether `key` is present in this version of the map.
