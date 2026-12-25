@@ -158,7 +158,7 @@ Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
 @reducible("{[[keys: values]], ...}")
 Map<K, V> mapLiteral<K : IKey, V>(K keys, V values, @count(keys) Number count) {
 	var map = Map<K, V>(count);
-	map[keys] = values;
+	map.put(keys, values);
 	return map;
 }
 

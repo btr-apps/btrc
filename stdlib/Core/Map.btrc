@@ -60,6 +60,11 @@ public class Map<K : IKey, V> extends KeyTable<K> {
 		self.valueStorage.count = index + 1;
 	}
 
+	/// The same for a map literal, whose pattern can't assign to an index.
+	@inline void put(K key, V value) {
+		self[key] = value;
+	}
+
 	/// Whether `key` is currently present in the map.
 	@inline public bool has(K key) {
 		return self.indexOf(key) >= 0;
