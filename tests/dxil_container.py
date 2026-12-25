@@ -170,6 +170,13 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
     assert 12 not in {code for code, _ in types}, "DXIL has no vectors"
     values = [(code, operands) for where, code, operands in records if where == 8 and code in (7, 8)]
     functions = {i: operands for i, (code, operands) in enumerate(values) if code == 8}
+    pointers = {tuple(operands) for operands in of(17, 8)}
+    assert all((ty, 0) in pointers for ty, *_ in functions.values()), "every function has a pointer type"
+    arrays = [(ty, flags >> 2) for code, (ty, flags, *_) in values if code == 7]
+    arrays.extend((ty, 0) for ty, *_ in of(12, 19))
+    for ty, space in arrays:
+        assert types[ty][0] == 11, "globals and local allocations are arrays"
+        assert (ty, space) in pointers and (types[ty][1][1], space) in pointers, "the array and its elements have pointer types"
     [entry] = [i for i, operands in functions.items() if not operands[2]]
     shared = 0
     for code, (ty, *more) in values:  # a table of constants, which never changes, or memory of a workgroup, in address space 3
