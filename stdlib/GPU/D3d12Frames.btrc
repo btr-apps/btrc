@@ -7,6 +7,7 @@ import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
+import Library.GPU.Device;
 import Library.GPU.FrameClock;
 import Library.GPU.OpenRanges;
 import Library.GPU.RawD3d12;
@@ -74,7 +75,7 @@ class D3d12UploadArena {
 			at = 0;
 		}
 		if (self.chunk == self.chunks.length) {
-			self.chunks.push(createD3d12Buffer(memory, D3D12_HEAP_TYPE_UPLOAD, Math.max(byteLength, D3D12_UPLOAD_CHUNK_BYTES), GPU_BUFFER_USAGE_COPY_SRC));
+			self.chunks.push(createD3d12Buffer(memory, D3D12_HEAP_TYPE_UPLOAD, Math.max(byteLength, D3D12_UPLOAD_CHUNK_BYTES), BUFFER_USAGE_COPY_SRC));
 			at = 0;
 		}
 		self.used = at + byteLength;
@@ -117,7 +118,7 @@ class D3d12SubmitSlot {
 		self.arena = D3d12UploadArena();
 		self.pushes = D3d12UploadArena();
 		self.times = ID3D12Device_CreateQueryHeap(dev, qd, iidID3D12QueryHeap());
-		self.timeValues = createD3d12Buffer(memory, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		self.timeValues = createD3d12Buffer(memory, D3D12_HEAP_TYPE_READBACK, 2 * D3D12_TIMESTAMP_BYTES, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 	}
 }
 

@@ -82,7 +82,7 @@ f32x2 corner(i32 id) {
 /// Draws one red square through `matrix`: `center` plus or minus `half` in x and y.
 Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x2 c = corner(inp.vertexId) * half;
@@ -229,7 +229,7 @@ void onStage(Function<void(Stage)> body) {
 }
 
 void onDevice(SoftwareGpuBackend sw, Function<void(Stage)> body) {
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
 	try {
 		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			f32x4x4 world = f32x4x4(inp.attribute(0), inp.attribute(1), inp.attribute(2), inp.attribute(3));

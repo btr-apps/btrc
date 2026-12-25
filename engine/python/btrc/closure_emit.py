@@ -249,6 +249,8 @@ def fill_lambda_slot(writer, core: Core, slot: Slot, env: str, params: list[str]
         return joined or slot.empty
     if slot.name == "body":
         return slot.separator.join(body) or slot.empty
+    if slot.name == "line":  # what follows the body is on the line of the function value again
+        return writer.on_line(core, "\n")[:-1]
     if slot.name in extra:
         items = [x for x in extra[slot.name] if x]
         joined = "".join(slot.separator + x for x in items) if slot.prefix else slot.separator.join(items)
