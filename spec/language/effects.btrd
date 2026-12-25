@@ -61,7 +61,15 @@ Effect uiEffect();
 /// has it too. The bit belongs to the thread: the system keeps it with the thread's registers, so neither a system call nor
 /// another thread changes it.
 ///
-///     @dataIndependentTiming public void seal(...) { ... }
+/// ```btrc
+/// @dataIndependentTiming bool equal(Vector<u8> tag, Vector<u8> expected) {
+/// 	u8 different = 0;
+/// 	for (i64 i = 0; i < expected.length; i += 1) { different |= tag[i] ^ expected[i]; }
+/// 	return different == 0;
+/// }
+///
+/// void main() { Console.print(equal([1, 2, 3], [1, 2, 4])); } // => false
+/// ```
 ///
 /// It only concerns single instructions. A branch or an index that depends on a secret still shows in the time. On an x86
 /// processor, on Windows, and on an ARM processor without the bit it does nothing. An `@inline` function is code of its caller, so
