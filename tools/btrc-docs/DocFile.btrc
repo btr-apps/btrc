@@ -96,7 +96,8 @@ public class DocFile {
 void addFiles(Vector<string> files, string folder, string language) {
 	for each in Directory.list(folder) {
 		// The schema of the btrd files describes no language, and has a form of its own.
-		if (each.name == "build" || each.name == "schema.btrd" || File.exists(f"{folder}/schema.btrd") && each.name == "schema") {
+		const bool isSchema = each.name == "schema.btrd" || each.name == "schema" && File.exists(f"{each.path}.btrd");
+		if (isSchema || each.name == "build") {
 			continue;
 		}
 		if (each.isDirectory) {
