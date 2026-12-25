@@ -11,7 +11,7 @@ const i64 SLOT_FULL = 2;
 /// object has it alone, and can change it until it puts it back:
 ///
 /// ```btrc
-/// import Library.Core.Concurrency.AtomicSlot;
+/// import Library.Core.Concurrency.{AtomicSlot, Task};
 ///
 /// void main() {
 /// 	AtomicSlot<Vector<i64>> slot = AtomicSlot<Vector<i64>>();
