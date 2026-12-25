@@ -157,7 +157,7 @@ class WasapiDevices {
 			throw StateError("Windows returned no mix format");
 		}
 		try {
-			WAVEFORMATEX usual = format.Format;
+			WAVEFORMATEXView usual = format.Format;
 			mix.sampleRate = f64(usual.nSamplesPerSec);
 			mix.channels = i64(usual.nChannels);
 			if (i64(usual.wFormatTag) == WAVE_FORMAT_EXTENSIBLE()) {
