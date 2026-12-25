@@ -123,7 +123,7 @@ class TLSHandshake {
 	/// Verifies a peer `CertificateVerify` message with strict TLS 1.3 curve-hash and RSA-PSS SPKI binding.
 	static void checkCertificateVerify(X509PublicKey pubKey, bool peerIsServer, MemoryRange<u8> preCvHash, MemoryRange<u8> cvBody) {
 		TLSReader reader = TLSReader(cvBody);
-		TLSSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(reader.readU16BE());
+		TLSSignatureScheme? sigScheme = TLSSignatureScheme.of(reader.readU16BE());
 		if (sigScheme == null || !tlsSchemeAllowedInCertVerify(sigScheme)) {
 			throw TLSError("peer CertificateVerify used disallowed or unsupported signature scheme", TLSAlertDescription.IllegalParameter);
 		}
