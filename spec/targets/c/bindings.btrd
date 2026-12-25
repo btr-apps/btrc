@@ -457,8 +457,9 @@ irreducible externIsNull;
 @emit("(({a}) == ({b}))")
 irreducible externSamePtr;
 
-@emit("((int64_t)strlen((const char *)({ptr})))")
-@include("stdint.h", "string.h")
+@emit("btrc__str_len__(({ptr}))",
+	helpers = "static inline int64_t btrc__str_len__(const uint8_t *raw__) {{\n\treturn raw__ == NULL ? 0 : (int64_t)strlen((const char *)raw__);\n}}")
+@include("stddef.h", "stdint.h", "string.h")
 irreducible externStrLen;
 
 @emit("({range}.rangeAddr)")

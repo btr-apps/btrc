@@ -56,7 +56,8 @@ public class GPUArguments {
 		if (code == 0) {
 			return null;
 		}
-		return GPUArguments.isCompute(call) ? CPUShader(code) : CPUShader(code, @gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2));
+		u32 stage = @gpuStage(call);
+		return stage == 0 ? CPUShader(code, stage = 0) : CPUShader(code, @gpuGroup(call, 0), @gpuGroup(call, 1), @gpuGroup(call, 2), stage);
 	}
 
 	/// The fields between a vertex and a pixel function that aren't interpolated, as bits.
