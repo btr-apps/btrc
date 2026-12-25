@@ -209,19 +209,10 @@ class Scenes {
 					Console.print(f"a sampled {webgpuFormatName(format)}: {Bytes.readF32LE(texels, 16)}");
 				} finally { made.close(); }
 			}
-			GPUTextureDesc stored = GPUTextureDesc(32, 32, GPUFormat.RGBA32Float, COPIED | TEXTURE_USAGE_STORAGE);
-			self.leaveBytes(stored);
-			GPUTexture written = self.dev.createTextureWithDesc(stored); try {
-				self.submit((encoder) => {
-					encoder.beginComputePass();
-					self.shaders.dispatch(encoder, GPU.call(corners, written.argument()), 32, 32);
-					encoder.endComputePass();
-				});
-				Console.print(f"a shader's few texels: {nonzero(written.readMipBytes())}");
-			} finally { written.close(); }
 		} finally { shown.close(); } } finally { smooth.close(); }
 	}
 
+STORAGE
 	/// The tickets and the copies say what the device did beyond the program's own commands.
 	void costs() {
 		i64 before = self.dev.queue.fence.submittedValue;
@@ -335,6 +326,7 @@ void main() {
 		scenes.regions();
 		scenes.loads();
 		scenes.shaderReads();
+		STORED
 		scenes.costs();
 		scenes.givenAway();
 		scenes.frames();
@@ -346,14 +338,30 @@ void main() {
 """
 
 
+# A shader that writes a few texels of a new texture. The DXIL target has no `store` for textures yet.
+STORAGE = """	void shaderWrites() {
+		GPUTextureDesc stored = GPUTextureDesc(32, 32, GPUFormat.RGBA32Float, COPIED | TEXTURE_USAGE_STORAGE);
+		self.leaveBytes(stored);
+		GPUTexture written = self.dev.createTextureWithDesc(stored); try {
+			self.submit((encoder) => {
+				encoder.beginComputePass();
+				self.shaders.dispatch(encoder, GPU.call(corners, written.argument()), 32, 32);
+				encoder.endComputePass();
+			});
+			Console.print(f"a shader's few texels: {nonzero(written.readMipBytes())}");
+		} finally { written.close(); }
+	}
+"""
+
 # What every device prints after its name.
+WRITES = "a shader's few texels: 128"
 EXPECTED = [
     *[f"new {name}: 0 from commands, 0 read" for name in ("rgba8unorm", "r32float", "rgba16float", "r8unorm") for _ in range(2)],
     *[f"parts of {n}: 1024 in level 1 of layer 2" for n in (2, 3, 4) for _ in range(2)],
     "a rectangle: 256", "rows read back: 4096", "rows: 8192",
     "a loaded attachment: 0", "loaded samples: 0",
     "a loaded depth32float: 0", "only depth stored: 4608", "a loaded depth32float-stencil8: 0", "only depth stored: 4608",
-    "a sampled rgba8unorm: 0", "a sampled depth32float: 0", "a shader's few texels: 128",
+    "a sampled rgba8unorm: 0", "a sampled depth32float: 0", WRITES,
     "textures that are written whole: 8 submissions, 8 copies", "a texture that is read twice: 3 submissions, 3 copies",
     f"in the same commands: the copy's source {GONE} (command 2, copyTextureToTexture)", "after it: 0",
     f"loaded: the color attachment {GONE} (command 0, beginRenderPass)", f"copied: the copy's texture {GONE} (command 0, copyTextureToBuffer)",
@@ -368,11 +376,17 @@ class Contents(GpuCase):
     maxDiff = None
 
     def main(self, kind: str) -> str:
-        return PROGRAM.replace("OPENED", f"createForBackend(GPUBackendKind.{kind})")
+        opened = f"createForBackend(GPUBackendKind.{kind})"
+        if kind == "D3D12":
+            text = PROGRAM.replace("STORAGE\n", "").replace("\t\tSTORED\n", "").replace("import Contents.Kernels;\n", "")
+        else:
+            text = PROGRAM.replace("STORAGE\n", STORAGE + "\n").replace("STORED\n", "scenes.shaderWrites();\n")
+        return text.replace("OPENED", opened)
 
     def program(self, tmp: Path, kind: str) -> Path:
         app = make_gpu_app(tmp, "Contents", self.main(kind))
-        (app / "Kernels.btrc").write_text(KERNELS)
+        if kind != "D3D12":
+            (app / "Kernels.btrc").write_text(KERNELS)
         return app
 
     def built_here(self, tmp: Path, kind: str) -> str:
@@ -380,13 +394,13 @@ class Contents(GpuCase):
         self.assertEqual(made.diagnostics, [])
         return str(made.executable)
 
-    def check(self, ran: subprocess.CompletedProcess, more: list[str] | None = None) -> str:
+    def check(self, ran: subprocess.CompletedProcess, expected: list[str] = EXPECTED) -> str:
         if "found no GPU" in ran.stderr:
             self.skipTest(ran.stderr.strip())
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         device, *lines = ran.stdout.splitlines()
         print(device, file=sys.stderr)
-        self.assertEqual(lines, [*EXPECTED, *(more or [])], device)
+        self.assertEqual(lines, expected, device)
         return device
 
     def run_here(self, executable: str, **more: str) -> subprocess.CompletedProcess:
@@ -395,7 +409,7 @@ class Contents(GpuCase):
     def test_software(self):
         """The CPU's device has a pattern where a pass doesn't care, whose rows differ."""
         with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Software")), ["pattern: 205 75 0.3 205"])
+            self.check(self.run_here(self.built_here(Path(folder), "Software")), [*EXPECTED, "pattern: 205 75 0.3 205"])
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal(self):
@@ -423,7 +437,7 @@ class Contents(GpuCase):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             self.program(tmp, "D3D12")
-            self.check(run_windows_program(build_d3d12_program(tmp, "Contents", self.main("D3D12")), tmp))
+            self.check(run_windows_program(build_d3d12_program(tmp, "Contents", self.main("D3D12")), tmp), [line for line in EXPECTED if line != WRITES])
 
 
 if __name__ == "__main__":

@@ -982,6 +982,69 @@ void main() {
 }
 """)
 
+    def test_new_textures_that_have_no_room_for_zeros(self):
+        """A texture stays new until its zeros are there, so the same commands work once there is memory again."""
+        self.prints(["failed true, wrong 0"], "GPU", "GPU.CommandEncoder GPU.Device GPU.Format", """
+const i32 SIZE = 16;
+/// Copies both layers of a new texture into a buffer. There is no memory for the storage `failing` of that. Then there is, and
+/// the same texture is copied, or another one if there was none.
+bool isFailing(GPUDevice device, i64 failing, i64 again) {
+	GPUBuffer bytes = device.createBuffer(SIZE * SIZE * 4, BUFFER_USAGE_COPY_DST); try {
+		failAt(failing, again);
+		try {
+			GPUTexture made = twoLayers(device); try {
+				return failsToCopy(device, made, bytes);
+			} finally { made.close(); }
+		} catch (OutOfMemory error) {
+			failAt(0);
+			GPUTexture made = twoLayers(device); try {
+				copyOut(device, made, bytes);
+			} finally { made.close(); }
+			return true;
+		}
+	} finally { bytes.close(); }
+}
+bool failsToCopy(GPUDevice device, GPUTexture from, GPUBuffer to) {
+	try {
+		copyOut(device, from, to);
+		failAt(0);
+		return false;
+	} catch (OutOfMemory error) {
+		failAt(0);
+		copyOut(device, from, to);
+		return true;
+	}
+}
+GPUTexture twoLayers(GPUDevice device) {
+	return device.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC, arrayLayers = 2);
+}
+void copyOut(GPUDevice device, GPUTexture from, GPUBuffer to) {
+	GPUCommandEncoder encoder = device.createCommandEncoder();
+	encoder.copyTextureToBuffer(TextureRegion(from.id, 0, 0, SIZE, SIZE), BufferRows(to.id, 0, SIZE * 4));
+	encoder.copyTextureToBuffer(TextureRegion(from.id, 0, 0, SIZE, SIZE, layer = 1), BufferRows(to.id, 0, SIZE * 4));
+	device.queue.submit(encoder.finish());
+}
+void main() {
+	i64 failed = 0;
+	i64 wrong = 0;
+	for (i64 again = 0; again < 3; again += 1) {
+		bool hasFailed = true;
+		for (i64 at = 1; hasFailed; at += 1) {
+			GPUDevice device = GPUDevice.createSoftware(); try {
+				hasFailed = isFailing(device, at, again);
+				failed += hasFailed ? 1 : 0;
+				// Two copies of zeros, one for each layer, and the two of the program.
+				wrong += device.executed.copies == 4 ? 0 : 1;
+				// Another texture beside it is new too.
+				isFailing(device, 0, 0);
+				wrong += device.executed.copies == 8 ? 0 : 1;
+			} finally { device.close(); }
+		}
+	}
+	Console.print(f"failed {failed > 10}, wrong {wrong}");
+}
+""")
+
     def test_a_script_that_has_no_room_for_a_call(self):
         """A call that finds no memory for its frame says so, and the script and the engine go on as if there were no such call."""
         self.prints(["failed true, caught true, wrong 0"], "Scripting", "Scripting.Engine Scripting.Permissions Scripting.Value", """
