@@ -36,17 +36,7 @@ public struct USBEndpointInfo {
 	public static USBEndpointInfo fromDescriptor(USBEndpointDescriptor desc) {
 		u8 num = desc.endpointAddress & USB_ENDPOINT_NUM_MASK;
 		USBDirection dir = (desc.endpointAddress & USB_ENDPOINT_DIR_IN) != 0 ? USBDirection.In : USBDirection.Out;
-		USBTransferType tt = USBTransferType.Control;
-		switch (desc.attributes & USB_TRANSFER_TYPE_MASK) {
-			case 0:
-				tt = USBTransferType.Control;
-			case 1:
-				tt = USBTransferType.Isochronous;
-			case 2:
-				tt = USBTransferType.Bulk;
-			default:
-				tt = USBTransferType.Interrupt;
-		}
+		USBTransferType tt = USBTransferType.of(desc.attributes & USB_TRANSFER_TYPE_MASK) || USBTransferType.Interrupt;
 		return USBEndpointInfo(desc.endpointAddress, num, dir, tt, desc.maxPacketSize & USB_MAX_PACKET_SIZE_MASK, desc.interval);
 	}
 }
@@ -235,9 +225,9 @@ public class USBDevice {
 	Vector<USBConfigurationInfo> configs;
 	IUSBTransport transport;
 	Set<u8> claimedInterfaces;
-	i64 outTransferCount = 0;
 
-	USBDevice(USBDeviceInfo info, Vector<USBConfigurationInfo> configurations, IUSBTransport transport) {
+	/// A session with the device behind `transport`, which it closes.
+	public USBDevice(USBDeviceInfo info, Vector<USBConfigurationInfo> configurations, IUSBTransport transport) {
 		self.info = info;
 		self.configs = configurations.clone();
 		self.transport = transport;
@@ -247,11 +237,6 @@ public class USBDevice {
 
 	~USBDevice() {
 		self.dispose();
-	}
-
-	/// Opens a USB device session over `transport` (OS provider or `VirtualUSBTransport`).
-	public static USBDevice open(USBDeviceInfo info, Vector<USBConfigurationInfo> configurations, IUSBTransport transport) {
-		return USBDevice(info, configurations, transport);
 	}
 
 	private void requireOpen() {
@@ -270,10 +255,7 @@ public class USBDevice {
 	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }
 
 	/// Total OUT bulk transfers written through this session.
-	@inline @realtime @range(min = 0) public i64 writtenTransferCount { get {
-		i64 v = self.outTransferCount;
-		return v >= 0 ? v : 0;
-	} }
+	@realtime public i64 writtenTransferCount { get; private set; } = 0;
 
 	/// Returns configuration metadata at `index`.
 	public USBConfigurationInfo configurationAt(i64 index) {
@@ -341,7 +323,7 @@ public class USBDevice {
 			throw InvalidArgumentError("bulkTransferOut requires an OUT endpoint address (bit 7 clear)");
 		}
 		i64 written = self.transport.bulkTransferOut(endpointAddress, payload);
-		self.outTransferCount += 1;
+		self.writtenTransferCount += 1;
 		return written;
 	}
 
