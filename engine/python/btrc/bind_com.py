@@ -162,7 +162,8 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for each in filter(None, (field, own, *values)):
         check_bind(each not in fields, f"'{record}' has no field '{each}'")
-    check_bind(own in values or bool(own) and c_name(cls, fields[own]) != c_name(cls, RawTypeRef("void *", "void", 1)),
+    room = parse_variadic_types([cls.surf.part("cb", "cVoidPtr")], cls.conv)[0].type
+    check_bind(own in values or bool(own) and c_name(cls, fields[own]) != c_name(cls, room),
                f"'{own}' of '{record}' has no room for the callback's own value")
     given = fields[field]
     fn = br.function_of(given, unit)
@@ -226,7 +227,7 @@ def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     param, _, field = str(call.get("fn", "")).partition(".")
     owner, _, own = str(ctx).partition(".")
     check_bind(bool(own) and (owner != param or not field),
-               f"callback '{name}' call '{sym}': 'ctx' is a field of the struct that has 'fn'")
+               f"callback '{name}' call '{sym}': 'ctx' is no field of the record that has 'fn'")
     unfit = not param or not (ctx or fn_only and not field)
     check_bind(unfit, f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
     check_bind(not isinstance(call.get("values", {}), dict) or not field and "values" in call,
