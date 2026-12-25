@@ -307,10 +307,11 @@ def beside(writer, name: str) -> str:
     return emit.named[name].fill(lambda slot: writer.helper(slot.named))
 
 
-def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None = None) -> str:
+def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None = None, place: str = "") -> str:
     """What a call gives a function that gets the address of a large value, or "" if this isn't such a value. The
-    function reads the value where it is if that is a constant, or a variable that only the caller can reach and that
-    this call doesn't change. `kept` says it of a value that isn't where the program has it any more."""
+    function reads the value where it is if that is a constant, a variable that only the caller can reach and that this
+    call doesn't change, or a field that nothing in the program changes meanwhile. `kept` says it of a value that isn't
+    where the program has it any more, and `place` is where the value of a field is, if `text` is a copy of it."""
     large = writer.target.by_address(writer.types, value.type) if value.type else None
     if large is None or core.feature.callable or (parts := call_parts(core)) is None or "names" in parts[1] or not any(
             value is each for each in (*parts[3], None if parts[1].get("mutating") else parts[2])):
@@ -321,6 +322,8 @@ def handed(writer, core: Core, value: Core | Local, text: str, kept: bool | None
         kept = static.constant if static else root is not None and not (
             root.boxed or root.weak or root.by_ref or root in writer.env_map
             or root in layout.mutated_locals(writer.types, core, every))
+    if not kept and isinstance(value, Core) and (stays := writer.stays(core, value)):
+        return writer.addressed(large, "either", value.type, place or text, check=stays, ret=text)
     return writer.addressed(large, "address" if kept else "made", value.type, text)
 
 
@@ -495,21 +498,3 @@ def emit_weak_assign(writer, core: Core) -> tuple[str, int, str]:
     writer.in_weak = saved_weak
     return fill_weak(writer, "store", left_core.type or "", expr=raw_left, value=val_text,
                      owner=place_owner(writer, left_core) or beside(writer, "nobody"))
-
-
-def build_own(module: str, package: str, label: str, n: int, types: tuple, declaration: dict) -> dict:
-    """Builds the `own` declaration metadata dictionary for `stages.check`."""
-    iface = declaration["declares"]
-    return {
-        "module": module, "package": package, "name": label, "n": n,
-        "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
-        **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "exclusive_params", "constraints",
-                                         "param_ranges", "proven", "effects", "forbids", "promises", "consts")},
-        **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
-                                          "test")},
-        "access": iface["access"], "accessor": iface.get("accessor", ""), "result": iface.get("result"),
-        "exclusive": iface.get("exclusive", ""),
-        "result_range": iface.get("result_range"),
-        **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
-        **({"exported": iface["exported"]} if "exported" in iface else {}),
-    }

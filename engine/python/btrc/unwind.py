@@ -22,7 +22,8 @@ class Control(TypeWriter):
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
             return [*flow_analysis.given(core), *(
-                v for p, v in zip(feat.parameters, core.values) if p.has("self") and isinstance(v, Local) and not v.by_ref)]
+                value for parameter, value in zip(feat.parameters, core.values)
+                if parameter.has("self") and isinstance(value, Local) and not value.by_ref)]
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:

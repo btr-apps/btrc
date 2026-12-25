@@ -65,8 +65,8 @@ def ends(key: tuple) -> bool:
 
 def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) -> list[str]:
     """Which of the questions that replaced.asking wrote have the answer yes: nothing that the calls reach assigns one
-    of the fields, in any object. What code with @endsLater lets go of, on any thread, can end wherever an object
-    ends."""
+    of the fields, in any object, and nothing in the program takes the address of one. What code with @endsLater lets
+    go of, on any thread, can end wherever an object ends."""
     nodes, rows, pairs, known = graph(modules)
     others = {tuple(base[:3]) for base, _ in pairs}  # the methods that a class has another one for
     asks = {text: json.loads(text) for text in asked}
@@ -91,13 +91,15 @@ def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) 
     callers[LEFT] = [*filter(ends, nodes)]
     found = {key: -1 if "" in (named := info.get("sets", ())) else sum(bits.get(name, 0) for name in named)
              for key, info in nodes.items()}
+    taken = sum(bits.get(name[1:], 0) for name in {name for info in nodes.values() for name in info.get("sets", ())
+                                                   if name.startswith("&")})
     todo = sorted((key for key, mask in found.items() if mask), key=lambda key: found[key] > 0)
     for key in todo:  # what can assign any field comes first, so that no caller of it is looked at again
         for caller in callers.get(key, ()):
             if (more := found.get(caller, 0) | found[key]) != found.get(caller, 0):
                 found[caller] = more
                 todo.append(caller)
-    return sorted(text for text, (mask, calls) in starts.items() if not any(
+    return sorted(text for text, (mask, calls) in starts.items() if not mask & taken and not any(
         found.get(each, 0) & mask if mask else each[:3] in others for each in calls))
 
 
