@@ -448,10 +448,10 @@ void main() {
 
     def test_phase_s0_lockfree_pools_and_subscription_closes(self):
         lines = _run_prog("""import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{BankSwitch, MPSCRing, SPSCRing};
+import Library.Core.Concurrency.{AtomicSlot, MPSCRing, SPSCRing};
 
 void main() {
-	// Core.Pools lock-free primitives: SPSCRing, MPSCRing, BankSwitch
+	// Lock-free ways from one thread to another: SPSCRing, MPSCRing, AtomicSlot
 	SPSCRing<i64> spsc = SPSCRing<i64>(4);
 	SPSCWriter<i64> sw = spsc.takeWriter();
 	SPSCReader<i64> sq = spsc.takeReader();
@@ -491,19 +491,25 @@ void main() {
 		}
 	}
 	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtr.isEmpty;
-	BankSwitch<i64> bank = BankSwitch<i64>([100, 200], false);
-	i64? stIdx = bank.tryStage();
-	bool bankOk = false;
-	if (stIdx != null && bank.setStagingBank(stIdx, 300)) {
-		bank.publish(stIdx);
-		i64? rdIdx = bank.enter();
-		if (rdIdx != null) {
-			i64? val = bank.bank(rdIdx);
-			bank.leave(rdIdx);
-			bankOk = rdIdx == stIdx && val == 300 && bank.activeReaders(rdIdx) == 0;
+	AtomicSlot<i64> slot = AtomicSlot<i64>();
+	bool slotOk = slot.isEmpty && slot.tryTake() == null && slot.tryPut(300) && !slot.tryPut(400) && !slot.isEmpty;
+	i64? val = slot.tryTake();
+	slotOk = slotOk && val == 300 && slot.isEmpty && slot.tryTake() == null && slot.tryPut(400);
+	// Each number comes through once and in its order, whoever is faster.
+	AtomicSlot<i64> way = AtomicSlot<i64>();
+	Task<bool> taker = spawn(() => {
+		i64 expected = 1;
+		while (expected <= 2000) {
+			i64? got = way.tryTake();
+			if (got != null) {
+				if (got != expected) { return false; }
+				expected += 1;
+			}
 		}
-	}
-	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && bankOk}");
+		return true;
+	});
+	for (i64 i = 1; i <= 2000; i += 1) { while (!way.tryPut(i)) {} }
+	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && slotOk && taker.join()}");
 }
 """)
         self.assertEqual(lines, ["pools:true"])
