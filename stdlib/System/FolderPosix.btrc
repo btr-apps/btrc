@@ -187,12 +187,6 @@ struct FolderLevel {
 	string name;
 	FileId id;
 	Vector<string> left;
-
-	FolderLevel(string name, FileId id, Vector<string> left) {
-		self.name = name;
-		self.id = id;
-		self.left = left;
-	}
 }
 
 /// Removes the file, link or folder at `path`, and everything in the folder. It opens each folder without following links and
