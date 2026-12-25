@@ -19,11 +19,11 @@ TYPE = "Type"  # the kind of the code that writes a type
 
 
 @cache
-def rules() -> dict[str, list[tuple[int, str, str, str]]]:
-    """What spec/schema/features.toml says, by the annotations that a rule is for: its place in the file, for which
-    features it is, what they have to be, and the error if they aren't."""
+def rules(table: str) -> dict[str, list[tuple[int, str, str, str]]]:
+    """A table of spec/schema/features.toml, by the annotations that a rule is for: its place in the table, what the
+    rule is for, what that has to be, and the error if it isn't."""
     found: dict[str, list[tuple]] = {}
-    for at, rule in enumerate(tomllib.loads((META.with_suffix("") / "features.toml").read_text())["rules"]):
+    for at, rule in enumerate(tomllib.loads((META.with_suffix("") / "features.toml").read_text())[table]):
         for each in rule[0].split(" or "):
             found.setdefault(re.match(r"@?(\w+)", each)[1], []).append((at, *rule))
     return found
@@ -31,13 +31,23 @@ def rules() -> dict[str, list[tuple[int, str, str, str]]]:
 
 def facts(feature: Feature) -> Counter[str]:
     """What that file can ask about a feature, each with the number of parameters for which it is so."""
-    found = Counter({f"({', '.join(each.takes for each in feature.parameters)})": 1, feature.kind: 1})
+    letters: dict[str, str] = {}  # one for each type in its signature
+
+    def letter(type: str) -> str:
+        return letters.setdefault(type, chr(ord("A") + len(letters)))
+
+    result = letter(feature.result) if feature.kind == VALUE else feature.kind
+    kinds = [letter(each.kind) if each.takes == "value" else f"{each.takes}<{letter(each.of)}>" if each.of
+             else each.takes for each in feature.parameters]
+    found = Counter({f"{result} ({', '.join(kinds)})": 1, feature.kind: 1})
+    found[f"({', '.join(each.takes for each in feature.parameters)})"] += 1
+    found["once"] = len({*feature.order} - feature.repeats)
     found["variadic"] += feature.variadic is not None
     found["generic"] += "<" in feature.result
     found["all value"] += all(each.takes == "value" for each in feature.parameters)
     for each in feature.annotations:
         found.update([f"@{each.name}", *(f"@{each.name}({word})" for word in each.words()),
-                      *(f"@{each.name}.{key}" for key in each.named)])
+                      *(f"@{each.name}.{key}" for key in each.named), *[f"@{each.name}()"] * (not each.values)])
     for index, each in enumerate(feature.parameters):
         found.update(f"{one.name}{key}" for one in each.annotations for key in ("", *(f".{key}" for key in one.named)))
         for name in ("takes", *(one.name for one in each.annotations)):
@@ -54,10 +64,39 @@ def parts(what: str) -> list[list[tuple[str, int | None]]]:
              for count, _, part in [each.partition(" ")]] for one in what.split(" or ")]
 
 
+def names(language, feature: Feature, owner, said, value, split) -> set[str]:
+    """What that file can ask about a value of the annotation `said`. `owner` is what that is on: the feature or one of
+    its parameters. No two of an annotation's named values can name one parameter."""
+    found = {what for what, is_so in (
+        ("nothing", value is None), ("word", isinstance(value, Bare)), ("category", value in language.categories),
+        ("whole number", type(value) is int and value >= 0), ("type parameter", value in feature.generics),
+        ("type", isinstance(value, str) and language.typed(value, {})),
+        ("word of the pattern", value in part_literals(feature.parts) and value.isidentifier())) if is_so}
+    for index, each in enumerate(feature.parameters):
+        if each.name == value and each is not owner and [*said.named.values()].count(value) < 2:
+            found |= {f"{what}{dots}" for what in ("parameter", each.takes) for dots in ("", "...")
+                      if not dots or index in feature.repeats}
+            if owner is not feature and owner.of in split(each.kind)[1]:
+                found.add("parameter of its length")
+    return found
+
+
+def check_values(language, feature: Feature, split, where: str) -> None:
+    """Refuses an annotation with a value that isn't what spec/schema/features.toml says it has to be."""
+    for owner, said in ((owner, said) for owner in (feature, *feature.parameters) for said in owner.annotations):
+        own = {f"@{said.name}"} if owner is feature else {said.name, f"{said.name} {owner.takes}"}
+        keys = {**{str(at): value for at, value in enumerate(said.values, 1)}, **said.named}
+        for _, on, needs, says in rules("values").get(said.name, ()):
+            for name, _, key in (each.partition(".") for each in on.split(" or ")):
+                for value in () if name not in own else [keys.get(key)] if key else said.values or [None]:
+                    if names(language, feature, owner, said, value, split).isdisjoint(needs.split(" or ")):
+                        raise LanguageError(f"{where}: {says.format(name=said.name, value=value)}")
+
+
 def check_needs(feature: Feature, where: str) -> None:
     """Refuses an annotation on a feature that isn't what spec/schema/features.toml says it has to be."""
     names = {each.name for owner in (feature, *feature.parameters) for each in owner.annotations}
-    asked = sorted({rule for name in names for rule in rules().get(name, ())})
+    asked = sorted({rule for name in names for rule in rules("features").get(name, ())})
     found = facts(feature) if asked else {}
 
     def holds(what: str) -> bool:
@@ -75,12 +114,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
     shorthand, implicit, setter, error = (ann(n) for n in ("reducible", "coercion", "assignTarget", "compileError"))
     syntax, overload, gen = ann("irreducible") or shorthand, ann("overload"), ann("synthesized")
-    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("exits"), ann("exhaustive"),
-                 ann("effect"), ann("forbids"), ann("contract"), ann("callable"), ann("bounds"), ann("proven")):
-        if each is not None and len(each.words()) != len(each.values):
-            raise LanguageError(f"{where}: @{each.name} takes a word")
-    generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
-    added = bool(implicit) + bool(setter) + bool(generated)
+    generated = feature.generated = next(iter(gen.words()), "") if gen is not None else ""
+    added = sum(each is not None for each in (implicit, setter, gen))
     if (syntax is None) == (added == 0) or added > 1 or (feature.body is None) != (shorthand is None or bool(error)):
         raise LanguageError(f"{where} is a @reducible with a body, or an @irreducible, a @coercion, an "
                             f"@assignTarget or a @synthesized feature without one")
@@ -155,55 +190,16 @@ def resolve(language, feature: Feature, split, a) -> None:
         if not (typed or parameter.kind in language.kinds or parameter.kind in language.meta.kinds) or not known:
             raise LanguageError(f"{where}: the node of '{parameter.name}' is no node, type or type parameter")
         language.meta.check(parameter.annotations, parameter.takes)
-        modules = [each.name for each in feature.parameters if each.kind == "Module" and each is not parameter]
-        for n, ok, m in (("memberOf", [*names, *feature.generics], " or a type parameter"), ("whenTrue", names, ""),
-                         ("whenFalse", names, ""), ("inside", modules, ", a `Module`")):
-            if parameter.has(n) and str(parameter.annotation(n).values[0]) not in ok:
-                raise LanguageError(f"{where}: @{n} names another of its parameters{m}")
-        if (binds := parameter.annotation("binds")) is not None:
-            if parameter.takes == "Number":
-                if binds.values:
-                    raise LanguageError(f"{where}: @binds on a `Number` parameter takes no values")
-            else:
-                fn_names = [p.name for p in feature.parameters if p.kind == "Function"]
-                if (len(binds.values) != 1 or len(binds.words()) != 1
-                        or str(binds.values[0]) not in [*feature.generics, *fn_names]):
-                    raise LanguageError(f"{where}: @binds names a type parameter or a `Function` parameter")
         if (sub := parameter.annotation("subtype")) is not None:
-            if len(sub.words()) != 1 or not language.typed(str(sub.values[0]), {}):
-                raise LanguageError(f"{where}: @subtype names a declared type")
             parameter.subtype = language.qualify(str(sub.values[0]))
-        for ename in ("effect", "forbids"):
-            if (eann := parameter.annotation(ename)) is not None and len(eann.words()) != len(eann.values):
-                raise LanguageError(f"{where}: @{ename} takes a word")
-        if parameter.has("extends") and parameter.annotation("extends").values:
-            raise LanguageError(f"{where}: @extends on a `Type` parameter takes no values")
-    declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
-    takes = [each.takes for each in feature.parameters]
-    if generated:
-        k, r = [(e.takes, e.kind, e.of) for e in feature.parameters], feature.result
-        ok, desc = {
-            "temporary": (len(k) == 3 and k[0][::2] == ("Variable", k[1][1]) and k[2][:2] == ("value", r),
-                          "`T name<T, V>(Variable<V> name, V value, T result)`"),
-            "sequence": (feature.kind == VALUE and len(k) == 2 and k[0][0] == "value" and k[1][:2] == ("value", r),
-                         "`T name<A, T>(A first, T result)`"),
-            "defaultArgument": (feature.kind == VALUE and takes == ["Function", "Number"] and k[0][2] == r,
-                                "`T name<T>(Function<T> owner, Number index)`"),
-            "virtualTable": (takes in ([TYPE, "Number"], ["Function"]),
-                             "`Node name<T>(Type<T> type, Number first)` or `Node name<R>(Function<R> function)`"),
-            "unreachable": (not takes and feature.kind in language.kinds, "`Node name()`"),
-            "cell": (feature.kind == VALUE and len(k) == 1 and k[0][:2] == ("value", r), "`T name<T>(T value)`"),
-        }[generated]
-        if not ok:
-            raise LanguageError(f"{where}: a @synthesized({generated}) feature is {desc}")
+    feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
+    feature.repeats |= {index for index, p in enumerate(feature.parameters) if p.has("parts") or p.has("tests")}
+    check_values(language, feature, split, where)
     check_needs(feature, where)
     if (contextual := feature.annotation("contextual")) is not None:
-        texts, literals = contextual.texts(), set(part_literals(feature.parts))
-        if len(texts) != len(contextual.values) or any(not t.isidentifier() or t not in literals for t in texts):
-            raise LanguageError(f"{where}: @contextual names identifier literals from the feature's pattern")
-        feature.contextual = frozenset(texts)
+        feature.contextual = frozenset(contextual.values)
     feature.default_argument, feature.default_value = generated == "defaultArgument", ann("defaultValue") is not None
     feature.loops = any(p.has("loop") for p in feature.parameters)
     feature.endless = next((str(each) for p in feature.parameters if p.has("loop")
@@ -218,9 +214,6 @@ def resolve(language, feature: Feature, split, a) -> None:
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
                          or (p.has("super") and not p.has("memberOf"))]
-    feature.repeats |= {index for index, p in enumerate(feature.parameters) if p.has("parts") or p.has("tests")}
-    if (var_ann := ann("variant")) is not None and var_ann.named:
-        raise LanguageError(f"{where}: @variant on a feature takes no named values")
     if feature.variadic is not None:
         for index, p in enumerate(feature.parameters):
             is_var_bind = (p.has("binds") and p.takes == "code"
@@ -233,13 +226,6 @@ def resolve(language, feature: Feature, split, a) -> None:
     ends = ann("terminates")
     feature.exits = (ends is not None and not ends.values and not ends.named) or ann("exits") is not None
     feature.inherits = any(p.has("super") and not p.has("memberOf") for p in feature.parameters)
-    for index, parameter in enumerate(feature.parameters):
-        if parameter.has("count"):
-            target = str(parameter.annotation("count").values[0])
-            other = names.index(target) if target in names else -1
-            if other in (-1, index) or not (other in feature.repeats or feature.parameters[other].takes == "String"
-                                            or parameter.of in split(feature.parameters[other].kind)[1]):
-                raise LanguageError(f"{where}: @count names another parameter that repeats or is a `String`")
     positions = {index: position for position, index in enumerate(feature.order)}
     for index, parameter in enumerate(feature.parameters):
         named = [str(parameter.annotation(n).values[0]) for n in ("whenTrue", "whenFalse") if parameter.has(n)]
@@ -266,27 +252,6 @@ def resolve(language, feature: Feature, split, a) -> None:
         for name in ("accessor", "logic", "contract", "callable", "bounds", "proven"))
     feature.closes, feature.constraint = ann("closes") is not None, ann("constraint") is not None
     feature.align_wrap, feature.mutating_wrap = ann("align") is not None, ann("mutating") is not None
-    if (rc := feature.annotation("referenceCounted")) is not None:
-        code_names = {p.name for p in feature.parameters if p.takes == "code"}
-        if len(rc.words()) != len(rc.values) or any(str(v) not in code_names for v in rc.values):
-            raise LanguageError(f"{where}: @referenceCounted on a feature names its code parameters")
-    said = feature.annotation("default")
-    if said and (said.named or shorthand or not set(feature.order) <= feature.repeats):
-        raise LanguageError(f"{where}: a @default feature is an @irreducible feature that a program can write with "
-                            f"nothing in it: each parameter in its pattern repeats")
-    for name in ("terminates", "narrows"):
-        if (ann_obj := feature.annotation(name)) is None:
-            continue
-        for value in ann_obj.values:
-            if value not in names:
-                raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
-        if name == "terminates" and "all" in ann_obj.named:
-            raw_target = ann_obj.named["all"]
-            target = str(raw_target)
-            if (ann_obj.values or not isinstance(raw_target, Bare) or target not in names
-                    or names.index(target) not in feature.repeats
-                    or feature.parameters[names.index(target)].takes != "code"):
-                raise LanguageError(f"{where}: @terminates(all = ...) names a repeating code parameter")
     if (each := ann("exhaustive")) is not None and "wildcard" not in each.words():
         feature.scrutinee = next(i for i, p in enumerate(feature.parameters) if p.has("matches") and p.takes == "value")
     feature.effects = tuple(str(v) for v in ann("effect").values) if ann("effect") else ()
@@ -294,28 +259,14 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.scoped = ann("scope") is not None
     feature.owns_result = ann("retains") is not None
     if (handles := ann("handles")) is not None:
-        slots = [handles.named.get(k) for k in ("guarded", "handlers", "cleanup")]
-        if (len(handles.words()) != 1 or any(not isinstance(s, Bare) or str(s) not in names for s in slots)
-                or len({str(s) for s in slots}) != 3):
-            raise LanguageError(f"{where}: @handles names an effect and distinct `guarded`, `handlers`, `cleanup`")
-        g_idx, h_idx, c_idx = (names.index(str(s)) for s in slots)
-        if (any(feature.parameters[i].takes != "code" for i in (g_idx, h_idx, c_idx))
-                or h_idx not in feature.repeats or c_idx not in feature.repeats):
-            raise LanguageError(f"{where}: @handles `guarded`, `handlers`, `cleanup` are code parameters "
-                                f"(with `handlers` and `cleanup` repeating)")
-        feature.handles = (str(handles.values[0]), g_idx, h_idx, c_idx)
+        feature.handles = (str(handles.values[0]), *(
+            names.index(handles.named[key]) for key in ("guarded", "handlers", "cleanup")))
     if (weak := ann("weak")) is not None:
-        if weak.values and (len(weak.words()) != 1 or str(weak.values[0]) not in language.categories):
-            raise LanguageError(f"{where}: @weak names a declared category")
         feature.weak, feature.weak_category = True, str(weak.values[0]) if weak.values else None
     if (prv := ann("proven")) is not None:
         feature.otherwise = prv.named.get("otherwise")
     if (ar := ann("arity")) is not None:
-        pname, count = ar.values
-        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count < 0
-                or str(pname) not in names or names.index(str(pname)) not in feature.repeats):
-            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive count on @irreducible")
-        feature.exact[names.index(str(pname))] = count
+        feature.exact[names.index(ar.values[0])] = ar.values[1]
     comp_params = [p for p in feature.parameters if p.has("components")]
     if (comp := ann("components")) is not None:
         texts = comp.texts()
@@ -342,15 +293,6 @@ def resolve(language, feature: Feature, split, a) -> None:
 
 
 def collect_variant_categories(features: list[Feature]) -> set[str]:
-    """Validates and returns category names referenced by `@variant(category=..., zeroCategory=...)`."""
-    found: set[str] = set()
-    for f in features:
-        for p in f.parameters:
-            if p.has("variant"):
-                for key in ("category", "zeroCategory"):
-                    if key in p.annotation("variant").named:
-                        cat = p.annotation("variant").named[key]
-                        if not isinstance(cat, Bare):
-                            raise LanguageError(f"{f.where}: '{f.name}': @variant `{key}` is a category name")
-                        found.add(str(cat))
-    return found
+    """The categories that `@variant(category = ..., zeroCategory = ...)` names."""
+    return {str(category) for feature in features for parameter in feature.parameters if parameter.has("variant")
+            for category in parameter.annotation("variant").named.values()}

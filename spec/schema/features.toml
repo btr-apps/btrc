@@ -13,11 +13,14 @@
 #     all value                        it has no parameter but expressions
 #     variadic value, fixed value      a parameter is an expression of the variadic type parameter, or of another type
 #     wraps                            a parameter is for the node that the feature belongs to
+#     once                             a parameter that the pattern has, and that doesn't repeat
+#     @name()                          the feature has this annotation without a value
+#     A (Variable<B>, B, A)            its result and its parameters, with a letter for each type, in the order they come
 #
 # With a number before it, a part holds for exactly as many parameters: `2 takes Name`. 0 is for what the feature must not have.
 # `and` joins before `or` does. {word} in an error is the word of the annotation that the rule begins with.
 
-rules = [
+features = [
     ["@coercion", "Expression and (value)",
      "a @coercion feature is an expression made from one expression"],
     ["@native and 0 Expression", "declares Function and 0 body or wraps and (code)",
@@ -120,4 +123,87 @@ rules = [
      "@proven({word}) wraps a member with 1 `Name` parameter(s)"],
     ["components", "@components",
      "@components on a parameter goes on a @components feature"],
+    ["@synthesized(temporary)", "A (Variable<B>, B, A) or A (Variable<A>, A, A)",
+     "a @synthesized(temporary) feature is `T name<T, V>(Variable<V> name, V value, T result)`"],
+    ["@synthesized(sequence)", "A (B, A) or A (A, A)",
+     "a @synthesized(sequence) feature is `T name<A, T>(A first, T result)`"],
+    ["@synthesized(defaultArgument)", "A (Function<A>, Number)",
+     "a @synthesized(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`"],
+    ["@synthesized(virtualTable)", "(Type, Number) or (Function)",
+     "a @synthesized(virtualTable) feature is `Node name<T>(Type<T> type, Number first)` or `Node name<R>(Function<R> function)`"],
+    ["@synthesized(unreachable)", "() and 0 Expression and 0 Type and 0 Function and 0 Arguments",
+     "a @synthesized(unreachable) feature is `Node name()`"],
+    ["@synthesized(cell)", "A (A)",
+     "a @synthesized(cell) feature is `T name<T>(T value)`"],
+    ["@variant", "0 @variant.category and 0 @variant.zeroCategory",
+     "@variant on a feature takes no named values"],
+    ["@default", "0 once and 0 @default.system and 0 @reducible",
+     "a @default feature is an @irreducible feature that a program can write with nothing in it: each parameter in its pattern repeats"],
+    ["@terminates.all", "@terminates()",
+     "@terminates(all = ...) names a repeating code parameter"],
+    ["@arity", "0 @reducible",
+     "@arity names a repeating parameter and a positive count on @irreducible"],
+]
+
+# What each value of an annotation has to be. A rule says of which annotation, what its values have to be, and the error if one isn't.
+#
+#     @name, name, name Node           the values of this annotation: on a feature, on a parameter, or on one for this node
+#     @name.key, name.1                its named value, or its first one
+#
+# A value can be any of these, with `or` between them. {name} in an error is the annotation, and {value} is the value.
+#
+#     nothing                          there is no value
+#     word, whole number               a word, or a number from 0 on
+#     word of the pattern              a word that the feature's pattern has
+#     type, category                   the name of a type of the language, or of a category
+#     type parameter                   one of the feature's type parameters
+#     parameter, Node                  another parameter of the feature, or one for this node: `code`, a `value`, or a built-in one
+#     parameter..., Node...            one that repeats in the pattern
+#     parameter of its length          for a parameter that is `Number<N>`: one whose type has N in it, as `FixedArray<T, N>`
+
+values = [
+    ["@coercion or @synthesized or @accessor or @logic or @exits or @exhaustive or @effect or @forbids or @contract or @callable or @bounds or @proven or effect or forbids", "word or nothing",
+     "@{name} takes a word"],
+    ["memberOf.1", "parameter or type parameter",
+     "@memberOf names another of its parameters or a type parameter"],
+    ["whenTrue or whenFalse", "parameter",
+     "@{name} names another of its parameters"],
+    ["inside", "Module",
+     "@inside names another of its parameters, a `Module`"],
+    ["binds Number", "nothing",
+     "@binds on a `Number` parameter takes no values"],
+    ["binds code", "type parameter or Function",
+     "@binds names a type parameter or a `Function` parameter"],
+    ["subtype", "type",
+     "@subtype names a declared type"],
+    ["extends", "nothing",
+     "@extends on a `Type` parameter takes no values"],
+    ["count", "parameter... or String or parameter of its length",
+     "@count names another parameter that repeats or is a `String`"],
+    ["variant.category", "word or nothing",
+     "@variant `category` is a category name"],
+    ["variant.zeroCategory", "word or nothing",
+     "@variant `zeroCategory` is a category name"],
+    ["@contextual", "word of the pattern",
+     "@contextual names identifier literals from the feature's pattern"],
+    ["@referenceCounted", "code or nothing",
+     "@referenceCounted on a feature names its code parameters"],
+    ["@terminates or @narrows", "parameter or nothing",
+     "@{name} names its parameters, and '{value}' isn't one"],
+    ["@terminates.all", "code... or nothing",
+     "@terminates(all = ...) names a repeating code parameter"],
+    ["@handles", "word",
+     "@handles names an effect and distinct `guarded`, `handlers`, `cleanup`"],
+    ["@handles.guarded or @handles.handlers or @handles.cleanup", "parameter",
+     "@handles names an effect and distinct `guarded`, `handlers`, `cleanup`"],
+    ["@handles.guarded", "code",
+     "@handles `guarded`, `handlers`, `cleanup` are code parameters (with `handlers` and `cleanup` repeating)"],
+    ["@handles.handlers or @handles.cleanup", "code...",
+     "@handles `guarded`, `handlers`, `cleanup` are code parameters (with `handlers` and `cleanup` repeating)"],
+    ["@weak", "category or nothing",
+     "@weak names a declared category"],
+    ["@arity.1", "parameter...",
+     "@arity names a repeating parameter and a positive count on @irreducible"],
+    ["@arity.2", "whole number",
+     "@arity names a repeating parameter and a positive count on @irreducible"],
 ]
