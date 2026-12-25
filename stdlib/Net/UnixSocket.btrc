@@ -56,7 +56,7 @@ public class UnixStream extends ByteStream {
 	@inline @realtime @send public bool isClosed { get => self.backend.isClosed; }
 
 	/// Polls for readability up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	public bool pollReadable(i32 timeoutMs = 0) {
+	@send public bool pollReadable(i32 timeoutMs = 0) {
 		return self.incoming.length > 0 || self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
@@ -204,6 +204,12 @@ public class UnixStream extends ByteStream {
 		return frame;
 	}
 
+	/// Ends the connection for both sides. A thread that waits to read gets the end of the stream, and one that waits to write
+	/// an error. `close` alone doesn't wake them, and has to follow when they have stopped.
+	@noThrow @send public void disconnect() {
+		self.backend.disconnect();
+	}
+
 	/// Closes the stream socket. Safe to call more than once (`@send`).
 	@closes @noThrow @send public void close() {
 		self.backend.close();
@@ -232,25 +238,31 @@ public class UnixListener {
 	}
 
 	/// Bound filesystem path of this listener.
-	@inline @realtime public string path { get => self.backend.path; }
+	@inline @realtime @send public string path { get => self.backend.path; }
 
 	/// Whether this listener has been closed.
-	@inline @realtime public bool isClosed { get => self.backend.isClosed; }
+	@inline @realtime @send public bool isClosed { get => self.backend.isClosed; }
 
 	/// Polls for an incoming connection up to `timeoutMs` milliseconds.
-	public bool pollAcceptable(i32 timeoutMs = 0) {
+	@send public bool pollAcceptable(i32 timeoutMs = 0) {
 		return self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
 	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	/// Returns `null` when `timeoutMs >= 0` expires without an incoming client.
-	public UnixStream? accept(i32 timeoutMs = -1) {
+	/// Returns `null` when `timeoutMs >= 0` expires without an incoming client, and after `stop`.
+	@send public UnixStream? accept(i32 timeoutMs = -1) {
 		PlatformUnixStream? accepted = self.backend.accept(SocketDeadline.after(timeoutMs));
 		return accepted == null ? null : UnixStream(accepted);
 	}
 
+	/// Takes no more clients: `accept` returns `null` from now on, also one that waits on another thread. `close` alone doesn't
+	/// wake it, and has to follow when that thread has stopped.
+	@noThrow @send public void stop() {
+		self.backend.stop();
+	}
+
 	/// Closes the listening socket and removes its socket file. Safe to call more than once.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		self.backend.close();
 	}
 }

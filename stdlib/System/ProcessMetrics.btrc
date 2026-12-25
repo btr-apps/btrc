@@ -1,5 +1,6 @@
 //! ProcessMetrics: cross-platform live process RSS, CPU time and wall time, with the allocations the caller counted.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.System.MetricsBackend;
@@ -76,14 +77,18 @@ public struct ProcessDelta {
 /// What this process uses: memory, CPU time and wall time. A web page only knows the wall time.
 public class ProcessMetrics {
 	/// The most memory of all samples so far. Linux only estimates the peak, so it can be a little under what an earlier sample saw.
-	private static i64 highest = 0;
+	private static Atomic<i64> highest = Atomic<i64>(0);
 
 	/// Captures a live `ProcessSnapshot` for the current process. Nothing counts the allocations of a whole process, so
 	/// the snapshot has only the count that the caller passes, such as `Runtime.allocationCount()` for its own thread.
 	public static ProcessSnapshot sample(i64? heapAllocs = null) {
 		var (rss, peak, cpuNanos) = platformProcessUsage();
-		ProcessMetrics.highest = Math.max(ProcessMetrics.highest, Math.max(rss, peak));
-		return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, ProcessMetrics.highest);
+		i64 most = Math.max(rss, peak);
+		i64 before = ProcessMetrics.highest.get();
+		while (before < most && !ProcessMetrics.highest.trySet(before, most)) {
+			before = ProcessMetrics.highest.get();
+		}
+		return ProcessSnapshot(rss, cpuNanos, Clock.monotonicNanos(), heapAllocs, Math.max(before, most));
 	}
 
 	/// Computes the `ProcessDelta` from `before` to `after`.
