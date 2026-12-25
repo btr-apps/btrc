@@ -44,6 +44,12 @@
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 
+// The one thread there is needs no lock for a line, and WASI has none.
+@emit("btrc__write_line__",
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h")
+helper writeLine;
+
 @emit("btrc__random__", types = "#include <wasi/api.h>",
 	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tif (__wasi_random_get((uint8_t *)number__, sizeof(*number__)) != 0) {{\n\t\tabort();\n\t}}\n}}")
 @include("stdint.h", "stdlib.h")

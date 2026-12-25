@@ -3,10 +3,10 @@
 
 // What a program prints.
 
-// Writes a line to one of the standard streams. The stream is locked for all of it, so lines of two threads don't mix. A web
-// page has one thread. Standard error has no buffer, so what the program printed before goes out first.
+// Writes a line to one of the standard streams. The stream is locked for all of it, so lines of two threads don't mix.
+// Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__",
-	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n#if !defined(__EMSCRIPTEN__)\n\tflockfile(out__);\n#endif\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n#if !defined(__EMSCRIPTEN__)\n\tfunlockfile(out__);\n#endif\n}}")
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\tflockfile(out__);\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n\tfunlockfile(out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 helper writeLine;
 

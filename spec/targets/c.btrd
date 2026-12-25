@@ -321,7 +321,7 @@ irreducible main;
 irreducible parameter;
 @when(T, struct, array) @when(T, 17)
 @emit("const {type} *{name}", type = "const {type} *", given = "&{name}",
-	read = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
+	value = "(*{name})", address = "&{name}", made = "({type}[1]){{ {name} }}",
 	either = "({check} ? &{name} : ({type}[1]){{ {ret} }})", variable = "const {type} *{name} = {expr};",
 	payloadAssign = "arm__->item__{n} = *{name};")
 irreducible parameter;
