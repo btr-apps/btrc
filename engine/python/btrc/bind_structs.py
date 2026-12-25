@@ -75,7 +75,8 @@ class Structs:
         self.classes: dict[str, str] = {}
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
         self.objects = {said.partition(":")[2] for each in cls.overrides.values()
-                        for said in each.get("parameters", {}).values() if "handle:" in said}
+                        for said in each.get("parameters", {}).values()
+                        if said.startswith(("handle:", "nullable_handle:"))}
         self.typedefs: dict[str, str] = {}  # a name for each tag that has one, the tag's own if that's a typedef too
         for name, each in cls.unit.types.items():
             to = each.target
@@ -169,7 +170,8 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
         if fn is not None or not found.names(name):
             others.append(name)
     for name in sorted(found.objects):
-        found.names(name)
+        if not cls.has_handle(RawTypeRef(f"{name} *", name, 1)):  # a COM interface is a struct in C too
+            found.names(name)
     return found.entries(), others
 
 

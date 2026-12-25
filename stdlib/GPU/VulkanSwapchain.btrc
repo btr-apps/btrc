@@ -228,7 +228,6 @@ class VulkanSwapchainState {
 		VkSemaphoreArray waits = VkSemaphoreArray(1);
 		MemoryRange<u32> imageIndex = MemoryRange.allocate<u32>(1);
 		VkPresentInfoKHR pi = VkPresentInfoKHR();
-		pi.waitSemaphoreCount = 1;
 		pi.pWaitSemaphores = waits;
 		pi.pSwapchains = chains;
 		pi.pImageIndices = imageIndex;
