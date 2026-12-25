@@ -37,9 +37,7 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 			return TileLodState.LowRes;
 		case TileLodState.LowRes:
 			return TileLodState.MidRes;
-		case TileLodState.MidRes:
-			return TileLodState.FullRes;
-		case TileLodState.FullRes:
+		case TileLodState.MidRes, TileLodState.FullRes:
 			return TileLodState.FullRes;
 	}
 }
@@ -47,9 +45,7 @@ public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 /// The mip level that a `TileStore` keeps the pixels of `lod` in: full, half or quarter size.
 @inline @realtime public i32 tileMipLevel(TileLodState lod) {
 	switch (lod) {
-		case TileLodState.Empty:
-			return 2;
-		case TileLodState.LowRes:
+		case TileLodState.Empty, TileLodState.LowRes:
 			return 2;
 		case TileLodState.MidRes:
 			return 1;
