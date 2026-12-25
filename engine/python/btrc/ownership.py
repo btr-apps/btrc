@@ -7,9 +7,10 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, exclusive, layout, releases
-from .changes import runs_other_code
+from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
+from .intervals import lasts
 from .loader import HELPER, VALUE
 from .lowering import repeatable
 from .reader import Parameter
@@ -170,8 +171,6 @@ def check(checker, declaration: Core) -> None:
             if inner is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
                                                      f"or in a lambda, on a variable from outside it")
-            if checker.owner and not checker.types[checker.owner].heap:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             type_name = inner.resolve(next(p.of for p in inner.feature.parameters if p.takes == "Field"))[1]
         check_weak_type(checker, type_name, feat.weak_category, feat.label, node.word)
     tag, parameters = closes_label(checker.language), []
@@ -197,13 +196,16 @@ def is_rc_passthrough(writer, core: Core, parameter) -> bool:
 
 
 def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
-    """Identifies non-reassigned, non-weak, non-boxed RC locals initialized directly from a borrowed
-    parameter or non-reassigned outer local so codegen skips redundant retain and release."""
+    """The variables that need no reference of their own, since what they start with stays in its place until they end:
+    another variable that nothing assigns, or a field that no code after the declaration can change."""
     if not checker.table.has_rc:
         return frozenset()
-    nodes = every(declaration)
-    assigned = layout.mutated_locals(checker.types, declaration, every, variable)
+    nodes, types = every(declaration), checker.types
+    assigned = layout.mutated_locals(types, declaration, every, variable)
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
+    after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
+             for at, each in enumerate(block) if isinstance(each, Core) and each.values
+             and not any(isinstance(value, list) for value in each.values)}
     borrowed: set[Local] = set()
     for node in nodes:
         feat = node.feature
@@ -211,24 +213,23 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
             continue
         loc = next(iter(declared(node)), None)
         if (loc is None or loc.borrowed or loc.module is not None or loc.weak or loc.boxed
-                or loc in assigned or loc in captured or not checker.types[loc.type].reference_counted):
+                or loc in assigned or loc in captured or not types[loc.type].reference_counted):
             continue
         inits = [v for p, v in zip(feat.parameters, node.values)
                  if p.takes == "value" and p.has("retains") and isinstance(v, Core)]
         if len(inits) != 1:
             continue
         cur = inits[0]
-        while isinstance(cur, Core) and cur.values:
-            if cur.feature.cast and not cur.feature.owns_result:
-                cur = cur.values[0]
-            elif (cur.feature in checker.language.narrowed and isinstance(cur.values[0], Core)
-                  and checker.types[cur.values[0].type].heap):
-                cur = cur.values[0]
-            else:
-                break
-        src = variable(cur)
-        if (src is not None and src.module is None and not src.boxed and not src.weak
-                and src not in assigned and checker.types[src.type].reference_counted):
+        while cur.values and isinstance(cur.values[0], Core) and (
+                cur.feature.cast and not cur.feature.owns_result
+                or cur.feature in checker.language.narrowed and types[cur.values[0].type].heap):
+            cur = cur.values[0]
+        if not cur.type or not types[cur.type].reference_counted:
+            continue
+        if not (stays := lasts(checker, cur, assigned)) and id(node) in after and lasts(checker, cur, assigned, set()):
+            names = changes(types, after[id(node)])
+            stays = names is not None and not names & named(types, loc.type) and lasts(checker, cur, assigned, names)
+        if stays:
             borrowed.add(loc)
     return frozenset(borrowed)
 
@@ -315,19 +316,22 @@ def owner_slot(writer, core: Core, slot: Slot) -> str:
                              else place_owner(writer, place) or beside(writer, "nobody"))
 
 
-def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
+def changeable(writer, core: Core, mutated: set[Local]) -> bool:
     """Whether an operand reads something that other code can change, or calls a function."""
+    types = writer.types
+
     def part(node: Core) -> bool:
         """Whether a node is a variable, or a field of a value, which changes with the variable that has the value."""
         value = node.values[0]
         return isinstance(value, Local) or isinstance(value, Core) and not types[value.type].heap and any(
             parameter.takes == "Field" for parameter in node.feature.parameters)
 
-    return any(releases.called(node) or node.feature.callable == "apply"
-               or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
-                   value.boxed or value.weak or value.by_ref or value.module is not None or value in mutated)
-                   for value in node.values)
-               for node in every(core))
+    return not lasts(writer, core, mutated) and any(
+        releases.called(node) or node.feature.callable == "apply"
+        or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
+            value.boxed or value.weak or value.by_ref or value.module is not None or value in mutated)
+            for value in node.values)
+        for node in every(core))
 
 
 def named_twice(types: Types, core: Core, owner: Core) -> bool:
@@ -380,7 +384,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
         return None
     ran = [runs(each) for _, each in written]
     mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
-    reads = [any(ran) and changeable(types, each, mutated) for _, each in written]
+    reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):

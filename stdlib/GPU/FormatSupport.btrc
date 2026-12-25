@@ -4,6 +4,7 @@
 //! program asks `GpuDevice.formatSupport` and chooses. `GpuDevice` refuses a texture or a pipeline that its device
 //! can't have, before a driver sees it.
 
+import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.RenderPassDesc;
 
@@ -39,15 +40,15 @@ public struct GpuFormatSupport {
 	}
 }
 
-const u32 COPY_USAGES = GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_COPY_DST;
+const u32 COPY_USAGES = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
 // 1, 2, 4 and 8 samples.
 const u32 EVERY_SAMPLE_COUNT = 15;
 
 /// What btrc allows with `format` on any device. The software device can do all of it.
 GpuFormatSupport everyFormatSupport(GpuFormat format) {
-	u32 usages = COPY_USAGES | GPU_TEXTURE_USAGE_SAMPLED | GPU_TEXTURE_USAGE_RENDER_TARGET;
+	u32 usages = COPY_USAGES | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
 	if (!isDepth(format) && !isSrgb(format)) {
-		usages |= GPU_TEXTURE_USAGE_STORAGE;
+		usages |= TEXTURE_USAGE_STORAGE;
 	}
 	bool mixes = !isInteger(format);
 	return GpuFormatSupport(usages, EVERY_SAMPLE_COUNT, mixes, mixes && !isDepth(format), mixes && !isDepth(format));
@@ -55,11 +56,11 @@ GpuFormatSupport everyFormatSupport(GpuFormat format) {
 
 /// The name of one of the `TEXTURE_USAGE_` flags in `usages`, for an error.
 string usageName(u32 usages) {
-	if ((usages & GPU_TEXTURE_USAGE_STORAGE) != 0) {
+	if ((usages & TEXTURE_USAGE_STORAGE) != 0) {
 		return "STORAGE";
 	}
-	if ((usages & GPU_TEXTURE_USAGE_RENDER_TARGET) != 0) {
+	if ((usages & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		return "RENDER_TARGET";
 	}
-	return (usages & GPU_TEXTURE_USAGE_SAMPLED) != 0 ? "SAMPLED" : "COPY";
+	return (usages & TEXTURE_USAGE_SAMPLED) != 0 ? "SAMPLED" : "COPY";
 }

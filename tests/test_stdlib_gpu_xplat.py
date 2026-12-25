@@ -291,7 +291,7 @@ import Library.GPU.ShaderModule;
 
 void main() {
 \tGpuDevice dev = GpuDevice.createSoftware(); try {
-\tGpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
+\tGpuComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
 \tGpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), label = "rp")); try {
 \tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
 \t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
@@ -344,7 +344,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16, 120)); try {
 \t\tfor (i32 i = 0; i < 2; i += 1) {
@@ -468,7 +468,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tstring spin = "#include <metal_stdlib>\\nusing namespace metal;\\nkernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }";
 \tGpuDevice dev = openNativeDevice(); try {
-\tGpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
+\tGpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMsl("spin", GpuShaderStage.Compute, spin, 64), "spin"); try {
 \tGpuBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
 \tGpuBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ); try {
 \t\tGpuCommandEncoder copy = dev.createCommandEncoder("copy");
@@ -521,7 +521,7 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 
 /// Uploads, computes, draws if there are shaders for it, copies, and presents if there is a `chain`.
 i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, GpuTexture? depth, IGpuSwapchain? chain, i64 readings) {
-\tGpuComputePipeline mix = dev.createComputePipelineFromShader(compute, "count"); try {
+\tGpuComputePipeline mix = dev.createComputePipeline(compute, "count"); try {
 \tGpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {
 \tGpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 \t\tMemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
@@ -579,7 +579,7 @@ i64 onSoftware() {
 \tsw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16); });
 \tsw.registerPixelShader("frag", (SoftwareFragmentInput inp) => { inp.emit(inp.readBufferF32x4(0, 0)); });
 \tsw.registerComputeShader("mix", (SoftwareComputeContext c) => { c.writeBufferU32(1, i64(c.globalIdX) * 4, c.readBufferU32(0, i64(c.globalIdX) * 4) * 3 + c.readBufferU32(2, 0)); });
-\tGpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits())); try {
+\tGpuDevice dev = GpuDevice.create(sw, GpuLimits()); try {
 \t\treturn countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GpuShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("frag", GpuShaderStage.Pixel), 3);
 \t} finally { dev.close(); }
 }
@@ -709,11 +709,11 @@ class GpuXplatTests(unittest.TestCase):
             "\tbool hasWeb = isBackendAvailable(GpuBackendKind.WebGPU);\n"
             "\tbool hasSw = isBackendAvailable(GpuBackendKind.Software);\n"
             "\tGpuDevice hw = openNativeDevice();\n"
-            "\tGpuBackendKind hwKind = hw.backend.kind;\n"
+            "\tGpuBackendKind hwKind = hw.adapterInfo.kind;\n"
             "\tbool hwIsSw = hw.adapterInfo.isSoftware;\n"
             "\thw.close();\n"
             "\tGpuDevice sw = createForBackend(GpuBackendKind.Software);\n"
-            "\tGpuBackendKind swKind = sw.backend.kind;\n"
+            "\tGpuBackendKind swKind = sw.adapterInfo.kind;\n"
             "\tsw.close();\n"
             "\tbool valEq = (GpuLimits() == GpuLimits())\n"
             "\t\t&& (TileKey(2, 3, 4, 1) == TileKey(2, 3, 4, 1))\n"
