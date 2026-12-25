@@ -208,6 +208,7 @@ class RawType:
     eval_failed: bool = False
     header: str = ""
     c_tag: str = ""
+    pack: int = 0  # what the address of a field is at most a multiple of, if the header has a limit
 
 
 @dataclass

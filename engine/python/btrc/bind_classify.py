@@ -31,13 +31,13 @@ class Classifier:
                  signed_types: frozenset[str] = frozenset(),
                  type_ranges: dict[str, tuple[int, int]] | None = None,
                  valid_views: dict[str, str] | None = None,
-                 callbacks: list[dict] = (), facts=None):
+                 callbacks: list[dict] = (), facts=None, layouts: dict[str, tuple[int, int]] | None = None):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides, self.type_ranges = reserved | WRAPPER_LOCALS, overrides, type_ranges or {}
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
         self.signed_types = signed_types or frozenset({self._mp("rawI32"), self._mp("rawI64")})
         self.int_types = int_types or (self.byte_types | self.signed_types)
-        self.handles = {}
+        self.handles, self.layouts = {}, layouts or {}  # the size and the alignment of each number
         self.valid_views = (dict(valid_views) if valid_views is not None
                             else {surface.part("cb", "readViewName"): "ro", surface.part("cb", "writeViewName"): "rw"})
         self.callbacks, self.used_views, self.facts = callbacks, set(), facts
