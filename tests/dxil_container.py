@@ -167,6 +167,8 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
 
     types = [(code, operands) for where, code, operands in records if where == 17 and code not in (1, 19)]
     assert of(17, 1) == [[len(types)]], "the number of types"
+    plain = [(code, *operands) for code, operands in types if code != 20]  # a struct has a name of its own
+    assert len(set(plain)) == len(plain), "each type is there once"
     assert of(17, 16) == [[]], "one metadata type for the nodes"
     assert 12 not in {code for code, _ in types}, "DXIL has no vectors"
     values = [(code, operands) for where, code, operands in records if where == 8 and code in (7, 8)]
