@@ -3,10 +3,10 @@
 A token is a name, a number, a string in double quotes, a character in single quotes or a symbol.
 A name is a letter of ASCII or `_`, and then any number of those and digits.
 A number is decimal, with an optional fraction and exponent, or a whole number in hexadecimal
-(`0xFF`), binary (`0b101`) or octal (`0o17`). No letter or digit follows it, so `017` and `5u` are
-errors and not two tokens. The symbols are data: a language's symbols are the
-ones in its patterns, matched longest first, so `<=` is one token in a language that has it and two
-in one that doesn't. A comment runs from `//` to the end of its line and isn't a token.
+(`0xFF`), binary (`0b101`) or octal (`0o17`). A `_` can stand between two digits: `1_000_000`. No letter or
+digit follows a number, so `017` and `5u` are errors and not two tokens. The symbols are data: a language's symbols
+are the ones in its patterns, matched longest first, so `<=` is one token in a language that has it and two in one
+that doesn't. A comment runs from `//` to the end of its line and isn't a token.
 A symbol that ends in `(` starts a list, and each item of it stands for a symbol of its own: where
 `@(` is one, `@(a, b(1))` gives the same tokens as `@a @b(1)`.
 """
@@ -20,7 +20,8 @@ ESCAPED = re.compile(r"\\(?:u\{([0-9A-Fa-f]{1,6})\}|(.))")
 LAST = chr(0x10FFFF)  # of all characters
 BRACKETS = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
 NAMED = re.compile(r"[A-Za-z_]\w*", re.ASCII)
-NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
+NUMBERS = (r"0[xX][0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|"
+           r"(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?")
 _scanners: dict[tuple[str, ...], re.Pattern] = {}
 
 

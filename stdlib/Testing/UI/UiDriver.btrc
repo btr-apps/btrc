@@ -28,7 +28,7 @@ public class UiDriver {
 	private const MCPServer server;
 	private const i64 maxLineBytes;
 	/// Whether this driver has been closed.
-	@realtime public bool isClosed { get; private set; } = false;
+	public bool isClosed { get; private set; } = false;
 
 	UiDriver(@closes UnixListener listener, IUiDriverTarget target, UiTelemetry? telemetry, IUiWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
 		self.listener = listener;
