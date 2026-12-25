@@ -441,7 +441,11 @@ irreducible forStep;
 @when(From, floating) @when(To, i8, i16) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 180 %t_bool %_x %_x) (res 110 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits})) {To.none}))") irreducible narrow;
 @when(From, floating) @when(To, u8, u16) @emit("(let_tmp %_x ({From.wide} {value}) (res 109 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits})))") irreducible narrow;
 @when(From, floating) @when(To, i32, i64) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 180 %t_bool %_x %_x) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 110 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}))) {To.none}))") irreducible narrow;
-@when(From, floating) @when(To, u32, u64) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 109 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}))))") irreducible narrow;
+@when(From, floating) @when(To, u32) @emit("(let_tmp %_x ({From.wide} {value}) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 109 {To} (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}))))") irreducible narrow;
+// On the RTX 4090, reading the low word after OpConvertFToU saturates it at 2^32 - 1. Use the signed
+// conversion instead. Subtracting 2^64 in the upper half is exact and gives the same bits as an i64.
+@when(From, floating) @when(To, u64)
+@emit("(let_tmp %_x ({From.wide} {value}) (let_tmp %_bias (res 169 %t_f32 (res 190 %t_bool %_x (kon 43 %t_f32 fl32:9223372036854775808)) {To.over} (kon 43 %t_f32 fl32:0)) (res 169 {To} (res 190 %t_bool %_x {To.over}) {To.most} (res 124 {To} (res 110 {To.signed} (res 131 %t_f32 (ext 12 {helper.glsl450} 81 %t_f32 %_x {To.limits}) %_bias))))))") irreducible narrow;
 @when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") irreducible narrow;
 @when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") irreducible narrow;
 @when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") irreducible narrow;

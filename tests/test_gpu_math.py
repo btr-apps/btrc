@@ -114,8 +114,11 @@ LIMITED_HERE = {  # types that WGSL doesn't have
     "u8": "u32(u8(wide(i)))",
     "i16": "u32(i32(i16(wide(i))))",
     "u16": "u32(u16(wide(i)))",
-    "i64": "u32(i64(wide(i)) >> 32) ^ u32(i64(wide(i)))",
-    "u64": "u32(u64(wide(i)) >> 32) ^ u32(u64(wide(i)))",
+    # Check both words separately. XOR would give zero for both zero and U64_MAX.
+    "i64": "u32(i64(wide(i)))",
+    "i64 high": "u32(i64(wide(i)) >> 32)",
+    "u64": "u32(u64(wide(i)))",  # 2^32 and the next f32 have low words 0 and 512.
+    "u64 high": "u32(u64(wide(i)) >> 32)",
     "i8 from f16": "u32(i32(i8(f16(floor(clamp(normal(i), -1024.0, 1024.0))))))",
 }
 # For each function: what gives its exact value, and the most units in the last place that its result may be off.
