@@ -57,10 +57,12 @@ FACTS = (
     '\t{ name = "text", role = "text", c-type = "const char *" },\n]\n'
     'calls = [{ symbol = "lib_log", fn = "said", ctx = "ctx" }]\n')
 PRINT_ROW = (
-    "\tRow row = Row((i32 count, Vector<string?> values, Vector<string?> names) => {\n\t\tstring line = f\"{count}:\";\n"
-    "\t\tfor (i64 i = 0; i < names.length; i += 1) {\n\t\t\tline = f\"{line} {names[i] || \"-\"}\";\n\t\t}\n"
-    "\t\tfor (i64 i = 0; i < values.length; i += 1) {\n\t\t\tline = f\"{line} {values[i] || \"null\"}\";\n\t\t}\n"
-    "\t\tConsole.print(line);\n\t\treturn 0;\n\t});\n\ttry {\n")
+    "\tRow row = Row((i32 count, Vector<string?> values, Vector<string?> names) => {\n\t\ttry {\n"
+    "\t\t\tstring line = f\"{count}:\";\n"
+    "\t\t\tfor name in names {\n\t\t\t\tline = f\"{line} {name || \"-\"}\";\n\t\t\t}\n"
+    "\t\t\tfor value in values {\n\t\t\t\tline = f\"{line} {value || \"null\"}\";\n\t\t\t}\n"
+    "\t\t\tConsole.print(line);\n\t\t\treturn 0;\n"
+    "\t\t} catch (IError error) {\n\t\t\treturn 1;\n\t\t}\n\t});\n\ttry {\n")
 DONE = "\t} finally {\n\t\trow.close();\n\t}\n"
 
 
@@ -75,7 +77,8 @@ class LikeSqlite(Interop):
 
     def test_a_callback_takes_a_text(self):
         self.prints(["7 seven", "8 none"], FACTS, HEADER,
-                    'void main() {\n\tLog log = Log((i32 code, string? text) => Console.print(f"{code} {text || "none"}"));\n'
+                    'void main() {\n\tLog log = Log((i32 code, string? text) => {\n\t\ttry {\n'
+                    '\t\t\tConsole.print(f"{code} {text || "none"}");\n\t\t} catch (IError error) {}\n\t});\n'
                     '\ttry {\n\t\tlib_log(log);\n\t} finally {\n\t\tlog.close();\n\t}\n}\n')
 
     def test_the_length_of_a_text_is_its_own(self):
@@ -157,12 +160,14 @@ calls = [{ symbol = "sqlite3_exec", fn = "callback", ctx = "arg3" }]
 
 void run(sqlite3 db) {
 	SqliteRow row = SqliteRow((i32 count, Vector<string?> values, Vector<string?> names) => {
-		for (i64 i = 0; i < values.length && i < names.length; i += 1) {
-			string name = names[i] || "";
-			string value = values[i] || "null";
-			Console.print(f"{name} = {value}");
+		try {
+			for (i64 i = 0; i < names.length; i += 1) {
+				Console.print(f"{names[i] || ""} = {values[i] || "null"}");
+			}
+			return 0;
+		} catch (IError error) {
+			return 1;
 		}
-		return 0;
 	});
 	try {
 		fill(row, db);
