@@ -273,6 +273,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
         used_top.add(each["name"])
         rep["structs"].append({"name": each["name"], "c_type": each["c-type"]})
         if each.get("value"):  # bind_structs and bind_views write the others
+            rep["structs"][-1]["fields"] = each["fields"]
             blocks += emit_value(surf, each, values, int_types)
     for key in ("callbacks", "handle-arrays", "delegates", "com-sinks"):
         for it in entry.get(key, ()):

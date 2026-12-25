@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs
 """
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -591,10 +592,15 @@ void main() {
 
             # The report names the fields of a value.
             rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
-            before = rep_path.read_text()
+            def fields():
+                structs = json.loads(rep_path.read_text())["structs"]
+                vec = next(each for each in structs if each["name"] == "Vec2i")
+                return [field["name"] for field in vec["fields"]]
+
+            self.assertEqual(fields(), ["x", "y"])
             (tmp / "ValRec" / "geo.h").write_text(GEO_H.replace("struct Vec2i { int x; int y; }", "struct Vec2i { int x; int y; int z; }"))
             run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
-            self.assertNotEqual(rep_path.read_text(), before)
+            self.assertEqual(fields(), ["x", "y", "z"])
 
             # The binder makes a struct from the header, so a table with its fields is an error.
             _check_error(tmp, "ByHand", {"geo.h": GEO_H, "Main.btrc": "void main() {}\n", "btrc.toml": (
