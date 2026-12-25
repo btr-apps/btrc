@@ -149,6 +149,11 @@ def aggregate_layout(types, fields: list, align: int = 0, packed: bool = False, 
     return {"size": total_size, "align": total_align, "by_name": by_name, "tail_pad": total_size - cur}
 
 
+def derived_operator(function: dict) -> bool:
+    """An operator a type gets from its fields. Its parameters take stack space only when the program calls it."""
+    return function.get("derived", False) and not function.get("accessor")
+
+
 def check_size(checker, word: Word, name: str, stored: bool,
                advice: str = "put it in an object's field, or use a MemoryRange") -> None:
     """Refuses a value that is too large: a type can have so many bytes, and a variable on a thread's stack far

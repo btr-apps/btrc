@@ -289,7 +289,8 @@ class Members(Inference):
         if type is not None and parameter.takes in ("Variable", "Field", "Function"):
             # read_in_place checks the stack limit on a local constant only when it needs a copy.
             stored = parameter.takes == "Variable" and (
-                parameter.has("immutable") if self.in_body else feature.kind in self.language.structural)
+                parameter.has("immutable") if self.in_body else feature.kind in self.language.structural
+                or layout.derived_operator(self.table.own))
             layout.check_size(self, value, type, constructor or parameter.takes == "Field" or stored)
         if parameter.takes == "Function":
             if feature.annotation("variant") is not None and self.owner is not None:
