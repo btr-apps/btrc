@@ -36,7 +36,7 @@ public struct BLEAddress implements IFormattable {
 	}
 
 	/// Constructs a `BLEAddress` from an exact 6-byte range with zero heap allocation (throws `InvalidArgumentError` if length != 6).
-	public static BLEAddress fromBytes(MemoryRange<u8> raw, BLEAddressType addressType = BLEAddressType.Public) {
+	public static BLEAddress fromBytes(const MemoryRange<u8> raw, BLEAddressType addressType = BLEAddressType.Public) {
 		if (raw.length != 6) {
 			throw InvalidArgumentError("BLE address must be exactly 6 bytes");
 		}
@@ -209,7 +209,7 @@ public class BLECharacteristic {
 	MemoryRange<u8> currentValue;
 	bool notifyingFlag = false;
 
-	public BLECharacteristic(BluetoothUUID uuid, u8 properties, u16 valueHandle, MemoryRange<u8>? initialValue = null) {
+	public BLECharacteristic(BluetoothUUID uuid, u8 properties, u16 valueHandle, const MemoryRange<u8>? initialValue = null) {
 		self.uuid = uuid;
 		self.properties = properties;
 		self.valueHandle = valueHandle;
@@ -246,7 +246,7 @@ public class BLECharacteristic {
 	}
 
 	/// Updates the characteristic value, enforcing the Write or WriteWithoutResponse property bit.
-	public void writeValue(MemoryRange<u8> data) {
+	public void writeValue(const MemoryRange<u8> data) {
 		if (!self.canWrite) {
 			throw StateError("BLE characteristic does not permit writes");
 		}
@@ -278,7 +278,7 @@ public struct BLEAdvPacket {
 	public Optional<const MemoryRange<u8>> manufacturerData = null;
 
 	/// Parses raw BLE Advertising Data TLV structures from `bytes[offset .. offset + length]` with subtraction-safe bounds checks.
-	public static BLEAdvPacket parseAdPayload(MemoryRange<u8> bytes, i64 offset = 0, i64? length = null) {
+	public static BLEAdvPacket parseAdPayload(const MemoryRange<u8> bytes, i64 offset = 0, i64? length = null) {
 		if (offset < 0 || offset > bytes.length) {
 			throw FormatError("BLE advertising payload offset out of range");
 		}
@@ -291,12 +291,12 @@ public struct BLEAdvPacket {
 		}
 		u8 hdrLen = actualLen > 255 ? u8(255) : u8(actualLen);
 		BLEAdvPacket pkt = BLEAdvPacket(BLEAdvHeader(0, hdrLen), null);
-		pkt.readEntries(bytes.slice(offset, actualLen).clone());
+		pkt.readEntries(bytes.subrange(offset, actualLen).clone());
 		return pkt;
 	}
 
 	/// Parses a full BLE advertising channel PDU (`BLEAdvHeader` + 6-byte LE AdvA + AD TLV payload).
-	public static BLEAdvPacket parsePDU(MemoryRange<u8> pdu, i64 offset = 0) {
+	public static BLEAdvPacket parsePDU(const MemoryRange<u8> pdu, i64 offset = 0) {
 		BLEAdvHeader hdr = pdu.read<BLEAdvHeader>(offset);
 		i64 bodyStart = offset + Bytes.sizeOf<BLEAdvHeader>();
 		i64 payloadLen = i64(hdr.payloadLength);
@@ -306,12 +306,12 @@ public struct BLEAdvPacket {
 		u64 addrBits = (u64(Bytes.readU16LE(pdu, bodyStart + 4)) << 32) | u64(Bytes.readU32LE(pdu, bodyStart));
 		BLEAddressType addrType = (hdr.pduFlags & BLE_PDU_FLAG_TX_RANDOM) != 0 ? BLEAddressType.Random : BLEAddressType.Public;
 		BLEAdvPacket pkt = BLEAdvPacket(hdr, BLEAddress(addrBits, addrType));
-		pkt.readEntries(pdu.slice(bodyStart + 6, payloadLen - 6).clone());
+		pkt.readEntries(pdu.subrange(bodyStart + 6, payloadLen - 6).clone());
 		return pkt;
 	}
 
 	/// Reads the entries in `bytes`, which stay in use as their data.
-	@mut private void readEntries(MemoryRange<u8> bytes) {
+	@mut private void readEntries(const MemoryRange<u8> bytes) {
 		ByteReader reader = ByteReader(bytes, "truncated BLE AD TLV structure");
 		while (!reader.isEOF) {
 			i64 length = i64(reader.readU8());
@@ -386,7 +386,7 @@ public interface IBLETransport {
 	MemoryRange<u8> readCharacteristic(BluetoothUUID uuid);
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	void writeCharacteristic(BluetoothUUID uuid, MemoryRange<u8> data);
+	void writeCharacteristic(BluetoothUUID uuid, const MemoryRange<u8> data);
 
 	/// Releases transport resources when the owning `BLEDevice` closes.
 	@noThrow void closeTransport();
@@ -408,7 +408,7 @@ public class BLEDevice {
 	}
 
 	~BLEDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireConnected() {
@@ -416,9 +416,6 @@ public class BLEDevice {
 			throw StateError("BLE device is not connected");
 		}
 	}
-
-	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => !self.isClosed; }
 
 	/// Whether this device handle has been closed.
 	@realtime public bool isClosed { get; private set; } = false;
@@ -436,21 +433,17 @@ public class BLEDevice {
 	}
 
 	/// Writes `data` to the characteristic identified by `uuid`.
-	public void writeCharacteristic(BluetoothUUID uuid, MemoryRange<u8> data) {
+	public void writeCharacteristic(BluetoothUUID uuid, const MemoryRange<u8> data) {
 		self.requireConnected();
 		self.transport.writeCharacteristic(uuid, data);
 	}
 
-	@noThrow private void dispose() {
+	/// Disconnects and closes this BLE device handle.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
 		}
-	}
-
-	/// Disconnects and closes this BLE device handle.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 

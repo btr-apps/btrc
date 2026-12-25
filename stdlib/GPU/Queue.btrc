@@ -107,8 +107,8 @@ public class GPUQueue implements IFrameClock {
 		return self.fence.completedValue;
 	}
 
-	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
-	public i64 finishedNs(i64 ticket) {
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or null if it isn't known.
+	public i64? finishedNs(i64 ticket) {
 		return self.gpuImpl.finishedNs(ticket);
 	}
 

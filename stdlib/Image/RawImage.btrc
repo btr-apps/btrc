@@ -46,13 +46,13 @@ public struct RawImage {
 	/// How the colors of the photosites follow each other.
 	public const CFAPattern cfa;
 	/// What each photosite counted, row after row.
-	public MemoryRange<u16> samples { get; private set; }
+	public const MemoryRange<u16> samples;
 	public const CameraColorProfile profile;
 	/// What red, green and blue are multiplied by, so that white is white.
 	public const f32x3 whiteBalanceGains;
 
 	/// Creates a validated `RawImage` driven by `cfa` and a data-driven `CameraColorProfile`.
-	public RawImage(i64 width, i64 height, CFAPattern cfa, MemoryRange<u16> samples, CameraColorProfile profile, f32x3 whiteBalanceGains = f32x3(1.0, 1.0, 1.0)) {
+	public RawImage(i64 width, i64 height, CFAPattern cfa, const MemoryRange<u16> samples, CameraColorProfile profile, f32x3 whiteBalanceGains = f32x3(1.0, 1.0, 1.0)) {
 		if (width < 1 || height < 1 || samples.length < Image.checkedByteSize(width, height, 2) / 2) {
 			throw InvalidArgumentError("RawImage sample buffer shorter than width * height");
 		}

@@ -15,6 +15,7 @@ import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
+import Library.GPU.ShaderModule;
 
 const i64 D3D12_CPU_HEAP_SLOTS = 256;
 
@@ -60,8 +61,8 @@ class D3D12CPUHeap {
 		return self.free.pop() || 0;
 	}
 
-	void give(i32 index) {
-		if (index >= 0) {
+	void give(i32? index) {
+		if (index != null) {
 			self.free.push(index);
 		}
 	}
@@ -191,11 +192,11 @@ class D3D12TextureEntry {
 	// A format with depth and stencil has two planes, each with subresources of its own.
 	i64 planes;
 	i64 planeStride;
-	// Slots in `D3D12CPUHeaps.views`, or `-1`.
-	i32 sampledView = -1;
-	i32 storageView = -1;
+	// Slots in `D3D12CPUHeaps.views`, if a shader can read or write the texture.
+	i32? sampledView = null;
+	i32? storageView = null;
 	// One slot in the target or depth heap for each mip level and slice, made at its first use.
-	MemoryRange<i32> attachments;
+	Vector<i32?> attachments = [];
 
 	D3D12TextureEntry(ID3D12Resource? resource, D3D12Placed? placed, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.resource = resource;
@@ -214,9 +215,16 @@ class D3D12TextureEntry {
 		self.planes = count;
 		self.planeStride = perPlane;
 		self.sync = D3D12Track(perPlane * count);
-		MemoryRange<i32> none = MemoryRange.allocate<i32>(i64(desc.mipLevels) * i64(desc.depthOrArrayLayers));
-		none.fill(-1);
-		self.attachments = none;
+		self.attachments.resize(i64(desc.mipLevels) * i64(desc.depthOrArrayLayers), null);
+	}
+
+	/// The slot of the view with which a shader reads or writes the texture.
+	i32 viewFor(ShaderBindingKind kind) {
+		i32? view = kind == ShaderBindingKind.StorageTexture ? self.storageView : self.sampledView;
+		if (view == null) {
+			throw StateError("the texture wasn't made for this use in a shader");
+		}
+		return view;
 	}
 
 	/// The Z offset of `slice` in a copy: zero for anything but a 3D texture.
@@ -251,16 +259,17 @@ class D3D12TextureEntry {
 		i64 at = i64(slice) * i64(self.mipLevels) + i64(mipLevel);
 		bool depth = isDepth(self.format);
 		D3D12CPUHeap heap = depth ? heaps.depths : heaps.targets;
-		i32 index = self.attachments[at];
-		if (index < 0) {
-			ID3D12Resource r = self.live();
-			index = heap.take();
-			self.attachments[at] = index;
-			if (depth) {
-				createD3D12DepthView(dev, r, self, mipLevel, slice, heap.at(index));
-			} else {
-				createD3D12TargetView(dev, r, self, mipLevel, slice, heap.at(index));
-			}
+		i32? made = self.attachments[at];
+		if (made != null) {
+			return heap.at(made);
+		}
+		ID3D12Resource r = self.live();
+		i32 index = heap.take();
+		self.attachments[at] = index;
+		if (depth) {
+			createD3D12DepthView(dev, r, self, mipLevel, slice, heap.at(index));
+		} else {
+			createD3D12TargetView(dev, r, self, mipLevel, slice, heap.at(index));
 		}
 		return heap.at(index);
 	}
@@ -269,12 +278,12 @@ class D3D12TextureEntry {
 	void release(D3D12CPUHeaps heaps) {
 		heaps.views.give(self.sampledView);
 		heaps.views.give(self.storageView);
-		self.sampledView = -1;
-		self.storageView = -1;
+		self.sampledView = null;
+		self.storageView = null;
 		D3D12CPUHeap heap = isDepth(self.format) ? heaps.depths : heaps.targets;
 		for (i64 i = 0; i < self.attachments.length; i += 1) {
 			heap.give(self.attachments[i]);
-			self.attachments[i] = -1;
+			self.attachments[i] = null;
 		}
 	}
 }
@@ -378,13 +387,15 @@ D3D12TextureEntry createD3D12Texture(D3D12Memory memory, D3D12CPUHeaps heaps, GP
 	D3D12TextureEntry entry = D3D12TextureEntry(made, placed, desc, mips);
 	try {
 		if (sampled) {
-			entry.sampledView = heaps.views.take();
-			createD3D12SampledView(dev, made, desc, heaps.views.at(entry.sampledView));
+			i32 view = heaps.views.take();
+			entry.sampledView = view;
+			createD3D12SampledView(dev, made, desc, heaps.views.at(view));
 		}
 		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 			// Without a description it has the texture's format, its first mip level and all of its layers.
-			entry.storageView = heaps.views.take();
-			ID3D12Device_CreateUnorderedAccessView(dev, made, null, heaps.views.at(entry.storageView));
+			i32 view = heaps.views.take();
+			entry.storageView = view;
+			ID3D12Device_CreateUnorderedAccessView(dev, made, null, heaps.views.at(view));
 		}
 	} catch (IError err) {
 		entry.release(heaps);

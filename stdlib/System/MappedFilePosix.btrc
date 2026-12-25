@@ -40,10 +40,10 @@ MappedFile platformMapFile(string path) {
 		try {
 			FileInfo info = posixInfo(fstat(fd.raw()));
 			if (info.isDirectory) {
-				throw PlatformError("MappedFile.openReadOnly", i32(EISDIR()), path, kind = ErrorKind.IsDirectory, detail = "cannot memory-map a directory");
+				throw PlatformError("MappedFile.openRead", i32(EISDIR()), path, kind = ErrorKind.IsDirectory, detail = "cannot memory-map a directory");
 			}
 			if (!info.isFile) {
-				throw PlatformError("MappedFile.openReadOnly", i32(EINVAL()), path, kind = ErrorKind.InvalidPath, detail = "MappedFile requires a regular file");
+				throw PlatformError("MappedFile.openRead", i32(EINVAL()), path, kind = ErrorKind.InvalidPath, detail = "MappedFile requires a regular file");
 			}
 			if (info.size == 0) {
 				return MappedFile(null, 0);

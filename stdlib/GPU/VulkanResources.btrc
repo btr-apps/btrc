@@ -51,27 +51,26 @@ class VkBufferEntry {
 	MemoryRange<u8> bytes() {
 		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
-		return self.mapped.asRange(owner).slice(self.place.offset, self.byteLength);
+		return self.mapped.asRange(owner).subrange(self.place.offset, self.byteLength);
 	}
 
-	/// Copies `count` bytes of `src`, from `srcOffset` on, to `offset`.
-	void write(i64 offset, MemoryRange<u8> src, i64 srcOffset, i64 count) {
-		requireByteRange(offset, count, self.alignedByteLength);
-		self.mapped.writeBytesRangeAt(self.place.offset + offset, src, srcOffset, count);
+	/// Copies `src` into the buffer from `at` on.
+	void write(i64 at, MemoryRange<u8> src) {
+		requireByteRange(at, src.length, self.alignedByteLength);
+		self.mapped.writeBytesAt(self.place.offset + at, src);
 	}
 
-	/// Copies `count` bytes from `offset` on to `dst`, at `dstOffset`.
-	void read(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
-		requireByteRange(offset, count, self.alignedByteLength);
-		self.mapped.copyBytesRangeAt(self.place.offset + offset, dst, dstOffset, count);
+	/// Fills `dst` with the bytes from `at` on.
+	void read(i64 at, MemoryRange<u8> dst) {
+		requireByteRange(at, dst.length, self.alignedByteLength);
+		self.mapped.copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
 	}
 
 	/// Writes zeros to all of it. The memory may have what a closed resource left there.
 	void clear() {
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(self.alignedByteLength, VK_ZEROS_BYTES));
-		zeros.fill(0);
 		for (i64 at = 0; at < self.alignedByteLength; at += zeros.length) {
-			self.write(at, zeros, 0, Math.min(zeros.length, self.alignedByteLength - at));
+			self.write(at, zeros.sliceTo(Math.min(zeros.length, self.alignedByteLength - at)));
 		}
 	}
 }

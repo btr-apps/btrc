@@ -63,8 +63,8 @@ class BlockRunner extends DeviceCallback {
 	private const IAudioCallback callback;
 	private const AudioBlock block;
 	/// The device's channel for each channel of the block.
-	private MemoryRange<i64> inputMap;
-	private MemoryRange<i64> outputMap;
+	private const MemoryRange<i64> inputMap;
+	private const MemoryRange<i64> outputMap;
 	private const i64 inputStride;
 	private const i64 outputStride;
 	private const f64 frameNanoseconds;
@@ -73,7 +73,7 @@ class BlockRunner extends DeviceCallback {
 	private const StreamFade fade;
 
 	/// `format` is what the samples in `input` and `output` have. The maps have the device's channel for each one of `block`.
-	BlockRunner(IAudioCallback callback, AudioBlock block, DeviceFormat format, MemoryRange<i64> inputMap, MemoryRange<i64> outputMap, StreamProgress progress, StreamFade fade) {
+	BlockRunner(IAudioCallback callback, AudioBlock block, DeviceFormat format, const MemoryRange<i64> inputMap, const MemoryRange<i64> outputMap, StreamProgress progress, StreamFade fade) {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
 		self.callback = callback;
 		self.block = block;
@@ -129,7 +129,7 @@ class BlockRunner extends DeviceCallback {
 
 	@dsp private void unpack(i64 start, i64 count) {
 		MemoryRange<f32> packed = self.input;
-		MemoryRange<i64> map = self.inputMap;
+		const MemoryRange<i64> map = self.inputMap;
 		Vector<MemoryRange<f32>> inputs = self.block.inputs;
 		for (i64 c = 0; c < inputs.length && c < map.length; c += 1) {
 			MemoryRange<f32> samples = inputs[c];
@@ -146,7 +146,7 @@ class BlockRunner extends DeviceCallback {
 		f32 from = self.gain;
 		f32 step = target < from ? -self.gainStep : self.gainStep;
 		MemoryRange<f32> packed = self.output;
-		MemoryRange<i64> map = self.outputMap;
+		const MemoryRange<i64> map = self.outputMap;
 		Vector<MemoryRange<f32>> outputs = self.block.outputs;
 		for (i64 c = 0; c < outputs.length && c < map.length; c += 1) {
 			MemoryRange<f32> samples = outputs[c];

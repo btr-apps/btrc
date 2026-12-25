@@ -102,6 +102,9 @@ rule c_volatile_spellings;
 rule c_const_spellings;
 @syntax("__transparent_union__", "transparent_union")
 syntax transparent_union_attr;
+// A struct with this attribute has nothing empty between its fields.
+@syntax("__packed__", "packed")
+syntax packed_attr;
 
 // Scalar type mappings from C types to btrc types (LP64 defaults; Windows overrides LLP64 `long`).
 @map(foreign = "void", to = "void")

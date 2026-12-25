@@ -53,6 +53,7 @@ class Groups:
         self.fresh: dict[Core, Local] = {}  # what each call gives with @exclusive
         self.lent: set[Local] = set()  # those of them that belong to a guard
         self.handed: dict[Core, set[Local]] = {}  # what each call takes with it, and all that leads there
+        self.leads: dict[Core, set[Local]] = {}  # by node, what its other operands lead to
         self.results: list[tuple[Word, set[Local]]] | None = [] if gives else None  # of a function that says it
         self.checker, self.suppose = checker, suppose
         self.asked: dict[Core | str, None] = {}
@@ -103,9 +104,8 @@ class Groups:
             if other := self.group(has) - self.own:
                 raise CheckError(word, exclusive.CODE, f"{exclusive.MARK} says that only the caller has the result, "
                                                        f"and {self.named(other)} leads to it too")
-        if self.handed or self.lent:
-            flow = exclusive.Handover(self.checker, self)
-            flow.stmts(code, {}, nodes[0].word) if isinstance(code, list) else flow.run(code)
+        for read in [None] * bool(self.handed or self.lent) + exclusive.taken(self.checker, nodes):
+            exclusive.Handover(self, read).follow(code, nodes[0].word)
 
     def named(self, locals: Iterable[Local]) -> str:
         """The first of some variables that the program itself declares, for a message."""
@@ -198,6 +198,7 @@ class Groups:
             for each in exclusive.handed(node) if function.get("exclusive_params") else ():
                 self.hand(node, each, next(has for other, has in operands if other is each))
                 operands = [(other, has) for other, has in operands if other is not each]
+            self.leads[node] = self.reach(values).union(*(has for each, has in operands if self.shares(each.type)))
             reached = {*matched}.union(self.reach(values), *(has for _, has in operands))
             reached |= {each for each in made if self.shares(each.type) or reached and self.runs(each.type)}
             shared = (field := layout.static_field(self.types, node)) and self.shares(node.type)

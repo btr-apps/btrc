@@ -50,13 +50,13 @@ public struct MIDIEvent {
 	/// Ticks from the start of its track, 0 or more.
 	public i64 tick;
 	/// What a meta event holds, or `null` when that's nothing and for every other event.
-	public MemoryRange<u8>? metaBytes;
+	public Optional<const MemoryRange<u8>> metaBytes;
 	public u8 status;
 	public u8 data1;
 	public u8 data2;
 	public u8 metaType;
 
-	@inline @noThrow public MIDIEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, MemoryRange<u8>? metaData = null) {
+	@inline @noThrow public MIDIEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, const MemoryRange<u8>? metaData = null) {
 		self.tick = tick < 0 ? 0 : tick;
 		self.metaBytes = metaData != null && metaData.isEmpty ? null : metaData;
 		self.status = status;
@@ -66,7 +66,7 @@ public struct MIDIEvent {
 	}
 
 	/// Meta payload bytes (returns an empty buffer when `metaBytes` is `null`).
-	@inline public MemoryRange<u8> metaData { get => self.metaBytes || MemoryRange.allocate<u8>(0); }
+	@inline public const MemoryRange<u8> metaData { get => self.metaBytes || MemoryRange.allocate<u8>(0); }
 
 	/// Creates a Note On event (`0x90 | ch`) with zero heap allocation (`@dsp`).
 	@inline @dsp public static MIDIEvent noteOn(i64 tick, i32 channel, i32 note, i32 velocity) {
@@ -138,13 +138,13 @@ public struct MIDIEvent {
 
 	/// Whether this event is an SMF Set Tempo meta event (`0xFF 0x51`).
 	@inline @dsp public bool isTempoEvent { get {
-		MemoryRange<u8>? p = self.metaBytes;
+		const MemoryRange<u8>? p = self.metaBytes;
 		return self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo) && p != null && p.length == 3;
 	} }
 
 	/// The microseconds in a quarter note that a Set Tempo meta event asks for, or those of 120 beats a minute.
 	@dsp @range(min = 1) public i64 tempoMicros { get {
-		MemoryRange<u8>? payload = self.metaBytes;
+		const MemoryRange<u8>? payload = self.metaBytes;
 		bool isTempo = self.status == MIDI_STATUS_META && self.metaType == u8(MIDIMetaType.SetTempo);
 		u32? found = isTempo && payload != null ? Bytes.tryReadU24BE(payload, 0) : null;
 		i64 micros = i64(found || 0);
@@ -248,7 +248,7 @@ public struct MIDIFile {
 				if (ev.status == MIDI_STATUS_META) {
 					body.writeU8(MIDI_STATUS_META);
 					body.writeU8(ev.metaType);
-					MemoryRange<u8> payload = ev.metaData;
+					const MemoryRange<u8> payload = ev.metaData;
 					MIDIFile.encodeVLQ(payload.length, body);
 					body.writeBytes(payload);
 					wroteEOT = wroteEOT || ev.metaType == u8(MIDIMetaType.EndOfTrack);
@@ -280,7 +280,7 @@ public struct MIDIFile {
 	}
 
 	/// Reads a Standard MIDI File of type 0 or 1.
-	public static MIDIFile decode(MemoryRange<u8> bytes) {
+	public static MIDIFile decode(const MemoryRange<u8> bytes) {
 		ByteReader source = ByteReader(bytes, "MIDI: the file ends too early");
 		MIDIMthdHeader header = source.read<MIDIMthdHeader>();
 		if (!header.isValid) {

@@ -34,9 +34,14 @@ struct WasapiFormat {
 		u32 front = channels == 1 ? u32(SPEAKER_FRONT_CENTER()) : (u32(1) << u32(Math.min(channels, 18))) - 1;
 		WAVEFORMATEXTENSIBLE format = WAVEFORMATEXTENSIBLE();
 		i64 more = WAVEFORMATEXTENSIBLE.byteSize() - WAVEFORMATEX.byteSize();
-		format.Format = WAVEFORMATEX(
-			u16(WAVE_FORMAT_EXTENSIBLE()), u16(channels), rate, rate * frameBytes, u16(frameBytes), u16(bytes * 8), u16(more),
-		);
+		WAVEFORMATEX usual = format.Format;
+		usual.wFormatTag = u16(WAVE_FORMAT_EXTENSIBLE());
+		usual.nChannels = u16(channels);
+		usual.nSamplesPerSec = rate;
+		usual.nAvgBytesPerSec = rate * frameBytes;
+		usual.nBlockAlign = u16(frameBytes);
+		usual.wBitsPerSample = u16(bytes * 8);
+		usual.cbSize = u16(more);
 		Bytes.writeU16LE(format.Samples, 0, u16(sample == WasapiSample.Int24In32 ? 24 : bytes * 8));
 		format.dwChannelMask = speakers != 0 ? speakers : front;
 		// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT and KSDATAFORMAT_SUBTYPE_PCM.
@@ -69,7 +74,7 @@ struct WasapiSamples {
 	}
 
 	/// Writes `frames` frames to the device's memory. `bytes` are the bytes of `packed`.
-	@dsp @send void write(ForeignWriteView target, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
+	@dsp @send void write(ForeignWriteView target, const MemoryRange<f32> packed, const MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			target.writeBytesRangeAt(0, bytes, 0, count * 4);

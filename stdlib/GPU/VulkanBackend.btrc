@@ -85,9 +85,9 @@ public class VulkanBackend implements IGPUBackend {
 		return id;
 	}
 
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
 		self.requireOpen();
-		self.objects.buffer(bufferId).write(dstOffset, src, srcOffset, byteCount);
+		self.objects.buffer(bufferId).write(at, src);
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
@@ -95,30 +95,30 @@ public class VulkanBackend implements IGPUBackend {
 		return self.objects.buffer(bufferId).bytes();
 	}
 
-	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		self.requireOpen();
 		VkBufferEntry buf = self.objects.buffer(bufferId);
-		if (byteCount == 0) {
+		if (dst.isEmpty) {
 			return;
 		}
-		if (buf.cached || byteCount <= VK_DIRECT_READ_BYTES) {
+		if (buf.cached || dst.length <= VK_DIRECT_READ_BYTES) {
 			self.submits.waitForSerial(buf.sync.lastSerial);
-			buf.read(srcOffset, dst, dstOffset, byteCount);
+			buf.read(at, dst);
 			return;
 		}
 		// The CPU reads device memory very slowly, so the GPU copies it to cached memory first.
-		VkBufferEntry staging = self.stagingOf(byteCount);
+		VkBufferEntry staging = self.stagingOf(dst.length);
 		try {
 			VkSubmitSlot slot = self.submits.begin();
 			try {
-				self.encoder.copy.bufferToBuffer(slot.commands, buf, srcOffset, staging, 0, byteCount);
+				self.encoder.copy.bufferToBuffer(slot.commands, buf, at, staging, 0, dst.length);
 				self.submits.submit(slot, 0, null);
 			} catch (IError err) {
 				self.submits.abandon();
 				throw err;
 			}
 			self.submits.waitForSerial(staging.sync.lastSerial);
-			staging.read(0, dst, dstOffset, byteCount);
+			staging.read(0, dst);
 		} finally {
 			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
 		}
@@ -174,7 +174,7 @@ public class VulkanBackend implements IGPUBackend {
 		MemoryRange<u8> copied = MemoryRange.allocate<u8>(staging.byteLength);
 		try {
 			// Row padding is not part of the copy, so it reads as zero.
-			staging.write(0, copied, 0, copied.length);
+			staging.write(0, copied);
 			VkSubmitSlot slot = self.submits.begin();
 			TextureRegion whole = TextureRegion(textureId, 0, 0, width, height, mipLevel, layer);
 			try {
@@ -189,7 +189,7 @@ public class VulkanBackend implements IGPUBackend {
 				throw err;
 			}
 			self.submits.waitForSerial(staging.sync.lastSerial);
-			staging.read(0, copied, 0, copied.length);
+			staging.read(0, copied);
 		} finally {
 			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
 		}
@@ -258,7 +258,7 @@ public class VulkanBackend implements IGPUBackend {
 	public Handle<GPUComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen();
 		GPUPipelineFacts facts = GPUPipelineFacts();
-		facts.addNeeds(shader.reflection, STAGE_FIRST);
+		facts.addNeeds(shader.reflection, BindingStage.First);
 		VkComputePipelineEntry entry = buildVkComputePipeline(self.gpu, self.layouts, shader, specializationConstants || [], facts, self.limits, self.resources.features);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.objects.computePipelines[id] = entry;
@@ -324,7 +324,7 @@ public class VulkanBackend implements IGPUBackend {
 		return self.submits.finishedTicket;
 	}
 
-	public i64 finishedNs(i64 ticket) {
+	public i64? finishedNs(i64 ticket) {
 		return self.submits.finishTimes.finishedNs(ticket);
 	}
 

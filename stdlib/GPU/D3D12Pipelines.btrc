@@ -52,12 +52,10 @@ struct D3D12StageSource {
 	}
 
 	/// Adds the stage's bindings to `found`.
-	void addNeeds(Vector<GPUBindingNeed> found, i32 stage) {
+	void addNeeds(Vector<GPUBindingNeed> found, BindingStage stage) {
 		for b in self.shader.bindings {
 			// The size counts whole rows of 16 bytes, and the last one may be used only in part.
-			GPUBindingNeed need = GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, Math.max(b.byteSize - 15, 0));
-			need.texture = b.texture;
-			found.push(need);
+			found.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, Math.max(b.byteSize - 15, 0), texture = b.texture));
 		}
 	}
 }
@@ -94,13 +92,13 @@ class D3D12StageLayout {
 			for b in source.shader.bindings {
 				if (b.kind == ShaderBindingKind.Sampler) {
 					samplers.push(b);
-					samplerTables.addBinding(GPU_BIND_SAMPLERS + i64(b.slot));
+					samplerTables.addBinding(bindingNumber(b.kind, b.slot));
 				} else if (b.kind == ShaderBindingKind.UniformBuffer && b.hasFixedReads && roots.length < D3D12_ROOT_UNIFORMS) {
 					roots.push(b);
 					rootReads |= bindingBit(i64(b.slot));
 				} else {
 					views.push(b);
-					viewTables.addBinding(bindingSpace(b.kind) == SPACE_TEXTURE ? GPU_BIND_TEXTURES + i64(b.slot) : i64(b.slot));
+					viewTables.addBinding(bindingNumber(b.kind, b.slot));
 				}
 			}
 		}
@@ -413,8 +411,8 @@ D3D12RenderPipelineEntry buildD3D12RenderPipeline(ID3D12Device dev, D3D12SubmitQ
 		pixel = source;
 	}
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-	vertex.addNeeds(found, STAGE_FIRST);
-	pixel?.addNeeds(found, STAGE_PIXEL);
+	vertex.addNeeds(found, BindingStage.First);
+	pixel?.addNeeds(found, BindingStage.Pixel);
 	facts.compiled(found);
 	requireInterfaces(desc, vertex.shader.inputs, null, null, pixel.shader.outputs);
 	facts.fixedVertexBase = vertex.shader.hasVertexId && !vertex.shader.readsStart ? d3d12FixedBase("SV_VertexID") : null;
@@ -494,7 +492,7 @@ D3D12ComputePipelineEntry buildD3D12ComputePipeline(ID3D12Device dev, D3D12Layou
 	D3D12StageSource source = D3D12StageSource(shader, "compute shader");
 	source.requireNoStart();
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-	source.addNeeds(found, STAGE_FIRST);
+	source.addNeeds(found, BindingStage.First);
 	facts.compiled(found);
 	D3D12Layout layout = layouts.layoutFor(dev, source, null, true);
 	D3D12_COMPUTE_PIPELINE_STATE_DESC desc = D3D12_COMPUTE_PIPELINE_STATE_DESC();

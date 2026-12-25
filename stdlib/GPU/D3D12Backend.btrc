@@ -91,17 +91,17 @@ public class D3D12Backend implements IGPUBackend {
 	}
 
 	/// Writes mapped memory directly. A write to GPU memory runs before the next submission's commands.
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
 		D3D12Objects d3d = self.live();
 		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
-		if (byteCount == 0) {
+		if (src.isEmpty) {
 			return;
 		}
 		ForeignWriteView? mapped = buf.mapped;
 		if (mapped != null && buf.heap == D3D12_HEAP_TYPE_UPLOAD) {
-			mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+			mapped.writeBytesAt(at, src);
 		} else {
-			d3d.submits.stage(buf, dstOffset, src, srcOffset, byteCount);
+			d3d.submits.stage(buf, at, src);
 		}
 	}
 
@@ -134,29 +134,29 @@ public class D3D12Backend implements IGPUBackend {
 
 	/// Reads a buffer after the last submission that uses it. A buffer in GPU memory is copied first, which
 	/// also waits for the submissions in between: `COPY_DST | MAP_READ` buffers have no such copy.
-	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		D3D12Objects d3d = self.live();
 		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
-		if (byteCount == 0) {
+		if (dst.isEmpty) {
 			return;
 		}
 		if (buf.heap != D3D12_HEAP_TYPE_DEFAULT) {
 			d3d.submits.waitForSerial(buf.sync.lastSerial);
-			self.requireMapped(buf).copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+			self.requireMapped(buf).copyBytesRangeAt(at, dst, 0, dst.length);
 			return;
 		}
-		D3D12BufferEntry staging = self.readbackOf(d3d, byteCount);
+		D3D12BufferEntry staging = self.readbackOf(d3d, dst.length);
 		D3D12SubmitSlot slot = d3d.submits.begin();
 		try {
 			d3d.submits.sync.nextCommand();
-			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, srcOffset, staging, 0, byteCount);
+			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, at, staging, 0, dst.length);
 			d3d.submits.submit(slot, 0);
 		} catch (IError err) {
 			d3d.submits.abandon();
 			throw err;
 		}
 		d3d.submits.waitForSerial(staging.sync.lastSerial);
-		self.requireMapped(staging).copyBytesRangeAt(0, dst, dstOffset, byteCount);
+		self.requireMapped(staging).copyBytesRangeAt(0, dst, 0, dst.length);
 	}
 
 	@noThrow public void destroyBuffer(Handle<GPUBuffer> bufferId) {
@@ -313,7 +313,7 @@ public class D3D12Backend implements IGPUBackend {
 	public Handle<GPUComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		D3D12Objects d3d = self.live();
 		GPUPipelineFacts facts = GPUPipelineFacts();
-		facts.addNeeds(shader.reflection, STAGE_FIRST);
+		facts.addNeeds(shader.reflection, BindingStage.First);
 		D3D12ComputePipelineEntry entry = buildD3D12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, facts);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		d3d.entries.computePipelines[id] = entry;
@@ -370,7 +370,7 @@ public class D3D12Backend implements IGPUBackend {
 		return d3d.submits.finishedTicket;
 	}
 
-	public i64 finishedNs(i64 ticket) {
+	public i64? finishedNs(i64 ticket) {
 		return self.finishTimes.finishedNs(ticket);
 	}
 

@@ -113,7 +113,7 @@ public class WAVCodec {
 		}
 	}
 
-	private static f32 readSample(MemoryRange<u8> bytes, i64 at, SampleFormat format) {
+	private static f32 readSample(const MemoryRange<u8> bytes, i64 at, SampleFormat format) {
 		switch (format) {
 			case SampleFormat.U8:
 				return f32(i64(bytes[at]) - 128) / 128.0;
@@ -176,7 +176,7 @@ public class WAVCodec {
 
 	/// Reads a WAV file and checks its sizes. A program that writes into a pipe can't go back to fill in the sizes of the file
 	/// and its data, and leaves the largest number there: both then reach to the end of `bytes`.
-	public static WAVAudio decode(MemoryRange<u8> bytes) {
+	public static WAVAudio decode(const MemoryRange<u8> bytes) {
 		i64 riffSize = Bytes.sizeOf<RIFFHeader>();
 		i64 chunkHdrSize = Bytes.sizeOf<WAVChunkHeader>();
 		i64 fmtSize = Bytes.sizeOf<WAVFmtPCM>();
@@ -196,7 +196,7 @@ public class WAVCodec {
 		i64 riffEnd = chunkHdrSize + riffPayload;
 		WAVFmtPCM? fmt = null;
 		i64 formatTag = 0;
-		MemoryRange<u8>? data = null;
+		Optional<const MemoryRange<u8>> data = null;
 		i64 pos = riffSize;
 		while (pos < riffEnd) {
 			if (riffEnd - pos < chunkHdrSize) {

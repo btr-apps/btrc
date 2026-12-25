@@ -21,7 +21,7 @@ const u16 EXIF_INTEROP_POINTER = 0xA005;
 const u16 EXIF_INTEROP_INDEX = 0x0001;
 
 /// Parsed value carried by a TIFF/EXIF IFD entry. An entry with several numbers is a `List`; several bytes are `Bytes`.
-public enum ExifValue { ASCII(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw), List(Vector<ExifValue> items) }
+public enum ExifValue { ASCII(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(const MemoryRange<u8> raw), List(Vector<ExifValue> items) }
 
 /// One entry of a TIFF or EXIF directory.
 public struct ExifEntry {
@@ -329,7 +329,7 @@ class ExifDirectories {
 	/// Where the main directory's entry for the orientation is.
 	i64? orientationEntry = null;
 
-	ExifDirectories(MemoryRange<u8> tiff) {
+	ExifDirectories(const MemoryRange<u8> tiff) {
 		TIFFBytes file = TIFFBytes(tiff, "EXIF");
 		self.tiff = file;
 		self.queue.push((file.directory, ExifDirectory.Main));
@@ -495,7 +495,7 @@ public class ExifReader {
 	}
 
 	/// How the picture of a file with the EXIF block `bytes` is stored, 1 to 8: 1 without a block, or if it doesn't say.
-	static i64 orientationOf(MemoryRange<u8>? bytes) {
+	static i64 orientationOf(const MemoryRange<u8>? bytes) {
 		if (bytes == null) {
 			return 1;
 		}
@@ -508,7 +508,7 @@ public class ExifReader {
 
 	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`. An entry or a directory that is
 	/// damaged is left out, and `ExifDocument.problems` names it. It's an error if nothing is left.
-	public static ExifDocument parse(MemoryRange<u8> bytes) {
+	public static ExifDocument parse(const MemoryRange<u8> bytes) {
 		return ExifDirectories(jpegExifWithoutPrefix(bytes)).read();
 	}
 
@@ -529,11 +529,11 @@ public class ExifReader {
 	}
 
 	/// The EXIF block `bytes` with its orientation set to `orientation`, or `null` if it doesn't have one.
-	public static MemoryRange<u8>? withOrientation(MemoryRange<u8> bytes, i64 orientation) {
+	public static MemoryRange<u8>? withOrientation(const MemoryRange<u8> bytes, i64 orientation) {
 		if (orientation < 1 || orientation > 8) {
 			throw InvalidArgumentError("an EXIF orientation is 1 to 8");
 		}
-		MemoryRange<u8> tiff = jpegExifWithoutPrefix(bytes);
+		const MemoryRange<u8> tiff = jpegExifWithoutPrefix(bytes);
 		try {
 			ExifDirectories directories = ExifDirectories(tiff);
 			directories.read();
@@ -554,11 +554,11 @@ public class ExifReader {
 
 	/// The EXIF data of a JPEG file, or `null` if it has none before its first scan. Throws `FormatError` if the segments before that
 	/// are damaged.
-	public static ExifDocument? parseJPEG(MemoryRange<u8> jpegBytes) {
+	public static ExifDocument? parseJPEG(const MemoryRange<u8> jpegBytes) {
 		JPEGSegments segments = JPEGSegments(jpegBytes);
 		JPEGSegment? segment = segments.next();
 		while (segment != null && segment.marker != JPEG_SOS) {
-			MemoryRange<u8>? exif = segment.exif;
+			const MemoryRange<u8>? exif = segment.exif;
 			if (exif != null) {
 				return ExifReader.parse(exif);
 			}

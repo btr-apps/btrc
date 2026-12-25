@@ -339,7 +339,7 @@ class Lexer {
 	}
 
 	string textBetween(i64 start, i64 end) {
-		return string.fromBytes(self.source.slice(start, end - start));
+		return string.fromBytes(self.source.subrange(start, end - start));
 	}
 
 	/// The character at a place in quotes, and one that nobody can see by its number.

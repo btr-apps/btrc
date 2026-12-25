@@ -6,7 +6,7 @@ stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Lib
 # One file per system for each module that differs between them.
 [platform]
 modules = [
-	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["PosixMetrics.btrc"] },
+	{ os = ["macos", "ios", "ipados", "linux", "android"], modules = ["MetricsPosix.btrc"] },
 	{ module = "Library.System.FileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "FilePosix.btrc" },
 	{ module = "Library.System.FileBackend", os = ["windows"], file = "FileWindows.btrc" },
 	{ module = "Library.System.FileBackend", os = ["web"], file = "FileWeb.btrc" },
@@ -45,23 +45,24 @@ modules = [
 	{ module = "Library.System.MetricsBackend", os = ["linux", "android"], file = "MetricsLinux.btrc" },
 	{ module = "Library.System.MetricsBackend", os = ["windows"], file = "MetricsWindows.btrc" },
 	{ module = "Library.System.MetricsBackend", os = ["web"], file = "MetricsWeb.btrc" },
-	{ module = "Library.System.ExecPathBackend", os = ["macos", "ios", "ipados"], file = "ProcessExecApple.btrc" },
-	{ module = "Library.System.ExecPathBackend", os = ["linux", "android"], file = "ProcessExecLinux.btrc" },
-	{ module = "Library.System.ExecPathBackend", os = ["windows"], file = "ProcessExecWindows.btrc" },
-	{ module = "Library.System.ExecPathBackend", os = ["web"], file = "ProcessExecWeb.btrc" },
+	{ module = "Library.System.ExecutablePathBackend", os = ["macos", "ios", "ipados"], file = "ExecutablePathApple.btrc" },
+	{ module = "Library.System.ExecutablePathBackend", os = ["linux", "android"], file = "ExecutablePathLinux.btrc" },
+	{ module = "Library.System.ExecutablePathBackend", os = ["windows"], file = "ExecutablePathWindows.btrc" },
+	{ module = "Library.System.ExecutablePathBackend", os = ["web"], file = "ExecutablePathWeb.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["windows"], file = "PowerWindows.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["web"], file = "PowerWeb.btrc" },
-	{ module = "Library.System.FileSync", os = ["macos", "ios", "ipados"], file = "FileSyncApple.btrc" },
-	{ module = "Library.System.FileSync", os = ["linux", "android"], file = "FileSyncLinux.btrc" },
+	{ module = "Library.System.FileTarget", os = ["macos", "ios", "ipados"], file = "FileApple.btrc" },
+	{ module = "Library.System.FileTarget", os = ["linux", "android"], file = "FileLinux.btrc" },
 	{ module = "Library.System.ProcessMux", os = ["macos", "ios", "ipados"], file = "ProcessKqueueMux.btrc" },
 	{ module = "Library.System.ProcessMux", os = ["linux", "android"], file = "ProcessEpollMux.btrc" },
-	{ module = "Library.System.SpawnTarget", os = ["macos"], file = "SpawnMac.btrc" },
-	{ module = "Library.System.SpawnTarget", os = ["ios", "ipados"], file = "SpawnAppleMobile.btrc" },
+	{ module = "Library.System.SpawnTarget", os = ["macos", "ios", "ipados"], file = "SpawnApple.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["linux"], file = "SpawnLinux.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
+	{ module = "Library.System.SpawnFolder", os = ["macos", "linux"], file = "SpawnFolder.btrc" },
+	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados", "android"], file = "SpawnFolderMobile.btrc" },
 	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
@@ -314,7 +315,7 @@ symbols = ["NoTime", "sigemptyset", "sigaddset", "sigismember", "sigpending", "p
 NoTime.of = "timespec"
 sigemptyset.parameters = { arg0 = "handle:sigset_t" }
 pthread_sigmask = { status = "nonZero", parameters = { arg2 = "nullable" } }
-sigtimedwait.parameters = { arg1 = "null" }
+sigtimedwait.parameters = { arg1 = "null", arg2 = "nullable_handle:NoTime" }
 
 [[native.bindings]]
 module = "Library.System.RawLibproc"
@@ -371,7 +372,7 @@ module = "Library.System.RawWinFs"
 os = ["windows"]
 sdk-header = ["windows.h", "winioctl.h", "sddl.h", "aclapi.h", "winternl.h"]
 symbols = [
-	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
+	"CreateFileW", "CreateDirectoryW", "CreateHardLinkW", "GetFileType", "FILE_TYPE_DISK", "FILE_TYPE_PIPE", "ReadFile", "WriteFile", "SetFilePointerEx", "FlushFileBuffers",
 	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW", "SetFileTime",
 	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1", "GetNamedSecurityInfoW", "SetFileSecurityW",
 	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
@@ -398,7 +399,7 @@ symbols = [
 	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
 	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
 	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
-	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE", "FILE_RENAME_INFO",
+	"VOLUME_NAME_DOS", "ERROR_ENVVAR_NOT_FOUND", "FILE_RENAME_INFO",
 ]
 
 [native.bindings.fields]
@@ -409,6 +410,7 @@ symbols = [
 "UNICODE_STRING.Buffer" = "bytes:Length"
 
 [native.bindings.resources]
+WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = true }
 WinEnvBlock = { types = ["LPWCH", "PWCH"], release = "FreeEnvironmentStringsW", closes = true, memory = "readOnly" }
 WinSecurityDescriptor = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
 WinSecurityId = { types = ["PSID"], ownership = "borrowed" }
@@ -431,8 +433,6 @@ arg4 = "nullable"
 [native.bindings.overrides.WriteFile.parameters]
 arg3 = "out"
 arg4 = "nullable"
-[native.bindings.overrides.GetFileSizeEx.parameters]
-arg1 = "out"
 [native.bindings.overrides.SetFilePointerEx.parameters]
 arg2 = "out"
 [native.bindings.overrides.MoveFileExW.parameters]
@@ -614,23 +614,12 @@ handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
 module = "Library.System.RawWinMapping"
 os = ["windows"]
 sdk-header = ["windows.h"]
-symbols = [
-	"CreateFileW", "GetFileInformationByHandle", "CreateFileMappingW", "MapViewOfFile",
-	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_DIRECTORY", "FILE_FLAG_BACKUP_SEMANTICS", "PAGE_READONLY", "FILE_MAP_READ",
-]
+symbols = ["CreateFileMappingW", "MapViewOfFile", "PAGE_READONLY", "FILE_MAP_READ"]
 
 [native.bindings.resources]
+WinHandle.module = "Library.System.RawWinFs"
 WinMappedView = { types = ["void *"], release = "UnmapViewOfFile", closes = true, memory = "readOnly" }
 
-[native.bindings.overrides.CreateFileW]
-status = "invalidWin"
-[native.bindings.overrides.CreateFileW.parameters]
-arg0 = "wide_text"
-arg3 = "nullable"
-arg6 = "nullable"
-[native.bindings.overrides.GetFileInformationByHandle.parameters]
-arg1 = "out"
 [native.bindings.overrides.CreateFileMappingW]
 status = "nullWin"
 [native.bindings.overrides.CreateFileMappingW.parameters]
