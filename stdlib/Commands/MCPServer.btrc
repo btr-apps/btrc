@@ -84,7 +84,7 @@ public class MCPServer {
 					"serverInfo": JSONValue.Object({"name": JSONValue.Text(self.name), "version": JSONValue.Text(self.version)})
 				});
 			case "ping":
-				return JSONValue.Object(Map<string, JSONValue>());
+				return JSONValue.Object({});
 			case "tools/list":
 				return JSONValue.Object({"tools": JSONValue.Array(self.tools()), "_meta": self.revision});
 			case "tools/call":
@@ -163,10 +163,14 @@ public class MCPServer {
 				return self.run(source, command, arguments || Map<string, JSONValue>());
 			}
 		}
-		if (name == "undo" || name == "redo") {
-			return self.reply(JSONValue.Bool(name == "undo" ? self.sources[0].undo() : self.sources[0].redo()));
+		switch (name) {
+			case "undo":
+				return self.reply(JSONValue.Bool(self.sources[0].undo()));
+			case "redo":
+				return self.reply(JSONValue.Bool(self.sources[0].redo()));
+			default:
+				throw RPCFailure(RPCError.InvalidArguments, f"there is no tool '{name}'");
 		}
-		throw RPCFailure(RPCError.InvalidArguments, f"there is no tool '{name}'");
 	}
 
 	private JSONValue run(Commands source, Command command, Map<string, JSONValue> given) {

@@ -56,8 +56,6 @@ const i64 ASN1_MAX_OID_ARCS = 64;
 const i64 ASN1_UTC_PIVOT_YEAR = 50;
 const i64 ASN1_UTC_YEAR_1900 = 1900;
 const i64 ASN1_UTC_YEAR_2000 = 2000;
-const i64 ASN1_ECDSA_P256_SCALAR_BYTES = 32;
-const i64 ASN1_ECDSA_P384_SCALAR_BYTES = 48;
 /// How many dashes end a PEM marker.
 const i64 PEM_DASHES = 5;
 const u8 ASN1_ASCII_MAX = 0x7F;
@@ -492,26 +490,6 @@ public class ASN1 {
 		raw.copyRange(scalarBytes - rBytes.length, rBytes, 0, rBytes.length);
 		raw.copyRange(scalarBytes * 2 - sBytes.length, sBytes, 0, sBytes.length);
 		return raw;
-	}
-
-	/// Encodes a 64-byte raw ECDSA P-256 `r || s` signature into DER `ECDSA-Sig-Value`.
-	public static MemoryRange<u8> encodeP256Signature(MemoryRange<u8> rawRS64) {
-		return ASN1.encodeECDSASignature(rawRS64, ASN1_ECDSA_P256_SCALAR_BYTES);
-	}
-
-	/// Strictly decodes a DER `ECDSA-Sig-Value` into 64-byte fixed-width `r || s` for P-256 verification.
-	public static MemoryRange<u8> decodeP256Signature(MemoryRange<u8> derSig) {
-		return ASN1.decodeECDSASignature(derSig, ASN1_ECDSA_P256_SCALAR_BYTES);
-	}
-
-	/// Encodes a 96-byte raw ECDSA P-384 `r || s` signature into DER `ECDSA-Sig-Value`.
-	public static MemoryRange<u8> encodeP384Signature(MemoryRange<u8> rawRS96) {
-		return ASN1.encodeECDSASignature(rawRS96, ASN1_ECDSA_P384_SCALAR_BYTES);
-	}
-
-	/// Strictly decodes a DER `ECDSA-Sig-Value` into 96-byte fixed-width `r || s` for P-384 verification.
-	public static MemoryRange<u8> decodeP384Signature(MemoryRange<u8> derSig) {
-		return ASN1.decodeECDSASignature(derSig, ASN1_ECDSA_P384_SCALAR_BYTES);
 	}
 
 	/// Decodes the RFC 7468 blocks of `pemText`, or only those whose label is `expectedLabel`.

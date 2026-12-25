@@ -213,9 +213,9 @@ public class X509Certificate {
 
 	/// Reads the extension `oid`. Returns whether it is understood in full.
 	private bool readExtension(string oid, MemoryRange<u8> value) {
-		if (oid == oidExtBasicConstraints()) {
+		if (oid == OID_EXT_BASIC_CONSTRAINTS) {
 			self.readBasicConstraints(value);
-		} else if (oid == oidExtKeyUsage()) {
+		} else if (oid == OID_EXT_KEY_USAGE) {
 			var (unused, bits) = ASN1.parseExact(value).asBitStringRaw();
 			if (bits.length == 0) {
 				throw FormatError("empty KeyUsage BIT STRING");
@@ -223,16 +223,16 @@ public class X509Certificate {
 			self.hasKeyUsage = true;
 			self.keyUsageDigitalSignature = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_DIGITAL_SIG_BIT);
 			self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
-		} else if (oid == oidExtExtendedKeyUsage()) {
+		} else if (oid == OID_EXT_EXTENDED_KEY_USAGE) {
 			self.hasExtendedKeyUsage = true;
 			for purpose in ASN1.parseItems(value, "ExtendedKeyUsage") {
 				self.extendedKeyUsages.push(purpose.asOIDString());
 			}
-		} else if (oid == oidExtSubjectAltName()) {
+		} else if (oid == OID_EXT_SUBJECT_ALT_NAME) {
 			self.readAlternativeNames(value);
-		} else if (oid == oidExtSubjectKeyId()) {
+		} else if (oid == OID_EXT_SUBJECT_KEY_ID) {
 			self.subjectKeyId = ASN1.parseExact(value).asOctetString();
-		} else if (oid == oidExtAuthorityKeyId()) {
+		} else if (oid == OID_EXT_AUTHORITY_KEY_ID) {
 			ASN1Element sequence = ASN1.parseExact(value);
 			sequence.expectTag(ASN1_TAG_SEQUENCE);
 			for field in sequence.children() {
@@ -241,15 +241,15 @@ public class X509Certificate {
 					break;
 				}
 			}
-		} else if (oid == oidExtNameConstraints()) {
+		} else if (oid == OID_EXT_NAME_CONSTRAINTS) {
 			self.nameConstraints = X509NameConstraints.parseDER(value);
-		} else if (oid == oidExtCertificatePolicies()) {
+		} else if (oid == OID_EXT_CERTIFICATE_POLICIES) {
 			return self.policies.readPolicies(value);
-		} else if (oid == oidExtPolicyMappings()) {
+		} else if (oid == OID_EXT_POLICY_MAPPINGS) {
 			self.policies.readMappings(value);
-		} else if (oid == oidExtPolicyConstraints()) {
+		} else if (oid == OID_EXT_POLICY_CONSTRAINTS) {
 			self.policies.readConstraints(value);
-		} else if (oid == oidExtInhibitAnyPolicy()) {
+		} else if (oid == OID_EXT_INHIBIT_ANY_POLICY) {
 			self.policies.readInhibitAny(value);
 		} else {
 			return false;
@@ -376,17 +376,17 @@ public class X509Certificate {
 
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {
-		self.auxRejectOIDs.push(oidEkuAny());
+		self.auxRejectOIDs.push(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {
-		return self.auxRejectOIDs.contains(oidEkuServerAuth()) || self.auxRejectOIDs.contains(oidEkuAny());
+		return self.auxRejectOIDs.contains(OID_EKU_SERVER_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate explicitly rejects `clientAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForClientAuth() {
-		return self.auxRejectOIDs.contains(oidEkuClientAuth()) || self.auxRejectOIDs.contains(oidEkuAny());
+		return self.auxRejectOIDs.contains(OID_EKU_CLIENT_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
@@ -394,13 +394,13 @@ public class X509Certificate {
 		if (self.isDistrustedForServerAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(oidEkuServerAuth()) && !self.auxTrustOIDs.contains(oidEkuAny())) {
+		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_SERVER_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
 			return true;
 		}
-		return self.extendedKeyUsages.contains(oidEkuServerAuth()) || self.extendedKeyUsages.contains(oidEkuAny());
+		return self.extendedKeyUsages.contains(OID_EKU_SERVER_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate permits TLS client authentication (`clientAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
@@ -408,18 +408,13 @@ public class X509Certificate {
 		if (self.isDistrustedForClientAuth()) {
 			return false;
 		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(oidEkuClientAuth()) && !self.auxTrustOIDs.contains(oidEkuAny())) {
+		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_CLIENT_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
 			return false;
 		}
 		if (!self.hasExtendedKeyUsage) {
 			return true;
 		}
-		return self.extendedKeyUsages.contains(oidEkuClientAuth()) || self.extendedKeyUsages.contains(oidEkuAny());
-	}
-
-	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher.
-	public static bool matchDNSPattern(string pattern, string hostname) {
-		return X509NameUtil.matchDNSPattern(pattern, hostname);
+		return self.extendedKeyUsages.contains(OID_EKU_CLIENT_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).

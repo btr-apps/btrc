@@ -10,18 +10,20 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 
 /// Parses comparator identifier (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`, operators, or PascalCase names), or returns `null`.
 @noThrow public GoalComparator? parseGoalComparator(string token) {
-	if (token == "lte" || token == "<=" || token == "LessOrEqual") {
-		return GoalComparator.LessOrEqual;
-	} else if (token == "gte" || token == ">=" || token == "GreaterOrEqual") {
-		return GoalComparator.GreaterOrEqual;
-	} else if (token == "eq" || token == "==" || token == "Equal") {
-		return GoalComparator.Equal;
-	} else if (token == "lt" || token == "<" || token == "LessThan") {
-		return GoalComparator.LessThan;
-	} else if (token == "gt" || token == ">" || token == "GreaterThan") {
-		return GoalComparator.GreaterThan;
+	switch (token) {
+		case "lte", "<=", "LessOrEqual":
+			return GoalComparator.LessOrEqual;
+		case "gte", ">=", "GreaterOrEqual":
+			return GoalComparator.GreaterOrEqual;
+		case "eq", "==", "Equal":
+			return GoalComparator.Equal;
+		case "lt", "<", "LessThan":
+			return GoalComparator.LessThan;
+		case "gt", ">", "GreaterThan":
+			return GoalComparator.GreaterThan;
+		default:
+			return null;
 	}
-	return null;
 }
 
 /// Canonical wire name for `cmp` (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`).

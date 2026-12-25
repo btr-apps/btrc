@@ -38,18 +38,18 @@ public class X509Policies {
 				throw FormatError("malformed PolicyInformation");
 			}
 			string policy = parts[0].asOIDString();
-			bool fresh = policy == oidAnyPolicy() ? !self.any : self.policies.add(policy);
+			bool fresh = policy == OID_ANY_POLICY ? !self.any : self.policies.add(policy);
 			if (!fresh) {
 				throw FormatError(f"certificatePolicies names '{policy}' twice");
 			}
-			self.any = self.any || policy == oidAnyPolicy();
+			self.any = self.any || policy == OID_ANY_POLICY;
 			if (parts.length == 2) {
 				parts[1].expectTag(ASN1_TAG_SEQUENCE);
 				for qualifier in parts[1].children() {
 					qualifier.expectTag(ASN1_TAG_SEQUENCE);
 					Vector<ASN1Element> fields = qualifier.children();
 					string kind = fields.isEmpty ? "" : fields[0].asOIDString();
-					understood = understood && (kind == oidPolicyQualifierCps() || kind == oidPolicyQualifierNotice());
+					understood = understood && (kind == OID_POLICY_QUALIFIER_CPS || kind == OID_POLICY_QUALIFIER_NOTICE);
 				}
 			}
 		}
@@ -66,7 +66,7 @@ public class X509Policies {
 			}
 			string issuers = pair[0].asOIDString();
 			string subjects = pair[1].asOIDString();
-			if (issuers == oidAnyPolicy() || subjects == oidAnyPolicy()) {
+			if (issuers == OID_ANY_POLICY || subjects == OID_ANY_POLICY) {
 				throw FormatError("policyMappings maps anyPolicy");
 			}
 			self.mappings.push((issuers, subjects));

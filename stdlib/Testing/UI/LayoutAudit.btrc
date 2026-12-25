@@ -33,7 +33,12 @@ const i64 AUDIT_HANDLE_MAP_MIN_CAP = 16;
 }
 
 @inline @realtime bool isTextBearingKind(ControlKind kind) {
-	return kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch;
+	switch (kind) {
+		case ControlKind.Label, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Switch:
+			return true;
+		default:
+			return false;
+	}
 }
 
 bool isChromeNode(UiInspectNode node) {

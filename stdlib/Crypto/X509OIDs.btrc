@@ -2,181 +2,109 @@
 //! `ASN1Element.asOIDString` gives.
 
 /// X.500 `commonName` (`2.5.4.3`).
-@inline string oidCommonName() {
-	return "2.5.4.3";
-}
+const string OID_COMMON_NAME = "2.5.4.3";
 
 /// Digest algorithm `id-sha256` (`2.16.840.1.101.3.4.2.1`).
-@inline string oidSHA256() {
-	return "2.16.840.1.101.3.4.2.1";
-}
+const string OID_SHA256 = "2.16.840.1.101.3.4.2.1";
 
 /// Digest algorithm `id-sha384` (`2.16.840.1.101.3.4.2.2`).
-@inline string oidSHA384() {
-	return "2.16.840.1.101.3.4.2.2";
-}
+const string OID_SHA384 = "2.16.840.1.101.3.4.2.2";
 
 /// Digest algorithm `id-sha512` (`2.16.840.1.101.3.4.2.3`).
-@inline string oidSHA512() {
-	return "2.16.840.1.101.3.4.2.3";
-}
+const string OID_SHA512 = "2.16.840.1.101.3.4.2.3";
 
 /// Public key / PKCS#8 `rsaEncryption` (`1.2.840.113549.1.1.1`).
-@inline string oidRSAEncryption() {
-	return "1.2.840.113549.1.1.1";
-}
+const string OID_RSA_ENCRYPTION = "1.2.840.113549.1.1.1";
 
 /// Mask generation function `id-mgf1` (`1.2.840.113549.1.1.8`).
-@inline string oidMgf1() {
-	return "1.2.840.113549.1.1.8";
-}
+const string OID_MGF1 = "1.2.840.113549.1.1.8";
 
 /// Signature / SPKI `id-RSASSA-PSS` (`1.2.840.113549.1.1.10`).
-@inline string oidRSAPSS() {
-	return "1.2.840.113549.1.1.10";
-}
+const string OID_RSA_PSS = "1.2.840.113549.1.1.10";
 
 /// Signature `sha256WithRSAEncryption` (`1.2.840.113549.1.1.11`).
-@inline string oidSHA256WithRSA() {
-	return "1.2.840.113549.1.1.11";
-}
+const string OID_SHA256_WITH_RSA = "1.2.840.113549.1.1.11";
 
 /// Signature `sha384WithRSAEncryption` (`1.2.840.113549.1.1.12`).
-@inline string oidSHA384WithRSA() {
-	return "1.2.840.113549.1.1.12";
-}
+const string OID_SHA384_WITH_RSA = "1.2.840.113549.1.1.12";
 
 /// Signature `sha512WithRSAEncryption` (`1.2.840.113549.1.1.13`).
-@inline string oidSHA512WithRSA() {
-	return "1.2.840.113549.1.1.13";
-}
+const string OID_SHA512_WITH_RSA = "1.2.840.113549.1.1.13";
 
 /// Public key / PKCS#8 `id-ecPublicKey` (`1.2.840.10045.2.1`).
-@inline string oidEcPublicKey() {
-	return "1.2.840.10045.2.1";
-}
+const string OID_EC_PUBLIC_KEY = "1.2.840.10045.2.1";
 
 /// Named curve `prime256v1` / `secp256r1` (`1.2.840.10045.3.1.7`).
-@inline string oidPrime256v1() {
-	return "1.2.840.10045.3.1.7";
-}
+const string OID_PRIME256V1 = "1.2.840.10045.3.1.7";
 
 /// Named curve `secp384r1` (`1.3.132.0.34`).
-@inline string oidSecp384r1() {
-	return "1.3.132.0.34";
-}
+const string OID_SECP384R1 = "1.3.132.0.34";
 
 /// Signature `ecdsa-with-SHA256` (`1.2.840.10045.4.3.2`).
-@inline string oidECDSAWithSHA256() {
-	return "1.2.840.10045.4.3.2";
-}
+const string OID_ECDSA_WITH_SHA256 = "1.2.840.10045.4.3.2";
 
 /// Signature `ecdsa-with-SHA384` (`1.2.840.10045.4.3.3`).
-@inline string oidECDSAWithSHA384() {
-	return "1.2.840.10045.4.3.3";
-}
+const string OID_ECDSA_WITH_SHA384 = "1.2.840.10045.4.3.3";
 
 /// Signature `ecdsa-with-SHA512` (`1.2.840.10045.4.3.4`).
-@inline string oidECDSAWithSHA512() {
-	return "1.2.840.10045.4.3.4";
-}
+const string OID_ECDSA_WITH_SHA512 = "1.2.840.10045.4.3.4";
 
 /// Public key & signature `id-Ed25519` (`1.3.101.112`).
-@inline string oidEd25519() {
-	return "1.3.101.112";
-}
+const string OID_ED25519 = "1.3.101.112";
 
 /// Extension `id-ce-subjectKeyIdentifier` (`2.5.29.14`).
-@inline string oidExtSubjectKeyId() {
-	return "2.5.29.14";
-}
+const string OID_EXT_SUBJECT_KEY_ID = "2.5.29.14";
 
 /// Extension `id-ce-keyUsage` (`2.5.29.15`).
-@inline string oidExtKeyUsage() {
-	return "2.5.29.15";
-}
+const string OID_EXT_KEY_USAGE = "2.5.29.15";
 
 /// Extension `id-ce-subjectAltName` (`2.5.29.17`).
-@inline string oidExtSubjectAltName() {
-	return "2.5.29.17";
-}
+const string OID_EXT_SUBJECT_ALT_NAME = "2.5.29.17";
 
 /// Extension `id-ce-basicConstraints` (`2.5.29.19`).
-@inline string oidExtBasicConstraints() {
-	return "2.5.29.19";
-}
+const string OID_EXT_BASIC_CONSTRAINTS = "2.5.29.19";
 
 /// Extension `id-ce-nameConstraints` (`2.5.29.30`).
-@inline string oidExtNameConstraints() {
-	return "2.5.29.30";
-}
+const string OID_EXT_NAME_CONSTRAINTS = "2.5.29.30";
 
 /// Extension `id-ce-authorityKeyIdentifier` (`2.5.29.35`).
-@inline string oidExtAuthorityKeyId() {
-	return "2.5.29.35";
-}
+const string OID_EXT_AUTHORITY_KEY_ID = "2.5.29.35";
 
 /// Extension `id-ce-extKeyUsage` (`2.5.29.37`).
-@inline string oidExtExtendedKeyUsage() {
-	return "2.5.29.37";
-}
+const string OID_EXT_EXTENDED_KEY_USAGE = "2.5.29.37";
 
 /// EKU `anyExtendedKeyUsage` (`2.5.29.37.0`).
-@inline string oidEkuAny() {
-	return "2.5.29.37.0";
-}
+const string OID_EKU_ANY = "2.5.29.37.0";
 
 /// EKU `id-kp-serverAuth` (`1.3.6.1.5.5.7.3.1`).
-@inline public string oidEkuServerAuth() {
-	return "1.3.6.1.5.5.7.3.1";
-}
+public const string OID_EKU_SERVER_AUTH = "1.3.6.1.5.5.7.3.1";
 
 /// EKU `id-kp-clientAuth` (`1.3.6.1.5.5.7.3.2`).
-@inline public string oidEkuClientAuth() {
-	return "1.3.6.1.5.5.7.3.2";
-}
+public const string OID_EKU_CLIENT_AUTH = "1.3.6.1.5.5.7.3.2";
 
 /// Public key `id-X25519` (`1.3.101.110`).
-@inline string oidX25519() {
-	return "1.3.101.110";
-}
+const string OID_X25519 = "1.3.101.110";
 
 /// Subject attribute `emailAddress` (PKCS #9) (`1.2.840.113549.1.9.1`).
-@inline string oidEmailAddress() {
-	return "1.2.840.113549.1.9.1";
-}
+const string OID_EMAIL_ADDRESS = "1.2.840.113549.1.9.1";
 
 /// Extension `id-ce-certificatePolicies` (`2.5.29.32`).
-@inline string oidExtCertificatePolicies() {
-	return "2.5.29.32";
-}
+const string OID_EXT_CERTIFICATE_POLICIES = "2.5.29.32";
 
 /// Policy `anyPolicy` (`2.5.29.32.0`).
-@inline string oidAnyPolicy() {
-	return "2.5.29.32.0";
-}
+const string OID_ANY_POLICY = "2.5.29.32.0";
 
 /// Extension `id-ce-policyMappings` (`2.5.29.33`).
-@inline string oidExtPolicyMappings() {
-	return "2.5.29.33";
-}
+const string OID_EXT_POLICY_MAPPINGS = "2.5.29.33";
 
 /// Extension `id-ce-policyConstraints` (`2.5.29.36`).
-@inline string oidExtPolicyConstraints() {
-	return "2.5.29.36";
-}
+const string OID_EXT_POLICY_CONSTRAINTS = "2.5.29.36";
 
 /// Extension `id-ce-inhibitAnyPolicy` (`2.5.29.54`).
-@inline string oidExtInhibitAnyPolicy() {
-	return "2.5.29.54";
-}
+const string OID_EXT_INHIBIT_ANY_POLICY = "2.5.29.54";
 
 /// Policy qualifier `id-qt-cps` (`1.3.6.1.5.5.7.2.1`).
-@inline string oidPolicyQualifierCps() {
-	return "1.3.6.1.5.5.7.2.1";
-}
+const string OID_POLICY_QUALIFIER_CPS = "1.3.6.1.5.5.7.2.1";
 
 /// Policy qualifier `id-qt-unotice` (`1.3.6.1.5.5.7.2.2`).
-@inline string oidPolicyQualifierNotice() {
-	return "1.3.6.1.5.5.7.2.2";
-}
+const string OID_POLICY_QUALIFIER_NOTICE = "1.3.6.1.5.5.7.2.2";

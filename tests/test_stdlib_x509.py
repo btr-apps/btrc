@@ -346,9 +346,9 @@ void main() {
 	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOID(NamedCurve.P384) == "1.3.132.0.34";
 	MemoryRange<u8> sig1 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
 	MemoryRange<u8> sig2 = NistCurve.p384().sign(a.secretKey, "p384-message".toBytes());
-	MemoryRange<u8> der384 = ASN1.encodeP384Signature(sig1);
+	MemoryRange<u8> der384 = ASN1.encodeECDSASignature(sig1, 48);
 	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
-		&& ConstantTime.equals(ASN1.decodeP384Signature(der384), sig1)
+		&& ConstantTime.equals(ASN1.decodeECDSASignature(der384, 48), sig1)
 		&& NistCurve.p384().verify(a.publicKey, "p384-message".toBytes(), sig1)
 		&& !NistCurve.p384().verify(a.publicKey, "tampered".toBytes(), sig1);
 	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);

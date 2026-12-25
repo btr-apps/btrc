@@ -71,7 +71,7 @@ struct ModelBytes {
 
 	/// The tensor stored from `offset` on. `what` names it in errors, and `typeName` is its type as the file has it.
 	Tensor load(string what, string typeName, DType? dtype, Vector<i64> shape, i64 offset) {
-		if (dtype == null || !(dtypeIsFloat(dtype) || dtypeIsQuantized(dtype))) {
+		if (dtype == null || !(dtypeStorage(dtype).isFloat || dtypeIsQuantized(dtype))) {
 			throw FormatError(f"{what} has type {typeName}, which can't be loaded as f32");
 		}
 		for extent in shape {

@@ -50,11 +50,6 @@ struct DTypeStorage {
 	return dtypeStorage(dt).ggufType;
 }
 
-/// Whether `dt` is a floating-point scalar type (`F32`, `F16`, `BF16`).
-@inline @realtime bool dtypeIsFloat(DType dt) {
-	return dtypeStorage(dt).isFloat;
-}
-
 /// Whether `dt` is a block-quantized format (`Q4_0`, `Q8_0`).
 @inline @realtime public bool dtypeIsQuantized(DType dt) {
 	return dtypeStorage(dt).elements > 1;
@@ -89,25 +84,22 @@ struct DTypeStorage {
 
 /// Maps a Safetensors dtype string to a `DType`, or `null` if unsupported.
 @noThrow public DType? dtypeFromSafetensorsName(string name) {
-	if (name == "F32") {
-		return DType.F32;
+	switch (name) {
+		case "F32":
+			return DType.F32;
+		case "F16":
+			return DType.F16;
+		case "BF16":
+			return DType.BF16;
+		case "I8":
+			return DType.I8;
+		case "I32":
+			return DType.I32;
+		case "I64":
+			return DType.I64;
+		default:
+			return null;
 	}
-	if (name == "F16") {
-		return DType.F16;
-	}
-	if (name == "BF16") {
-		return DType.BF16;
-	}
-	if (name == "I8") {
-		return DType.I8;
-	}
-	if (name == "I32") {
-		return DType.I32;
-	}
-	if (name == "I64") {
-		return DType.I64;
-	}
-	return null;
 }
 
 /// Maps a GGUF `ggml_type` code to a `DType`, or `null` if unsupported.
@@ -157,28 +149,25 @@ StoredType? safetensorsStoredType(string name) {
 	if (dtype != null) {
 		return storedType(dtype);
 	}
-	if (name == "F4") {
-		return StoredType(name, 2, 1);
+	switch (name) {
+		case "F4":
+			return StoredType(name, 2, 1);
+		case "F6_E2M3", "F6_E3M2":
+			return StoredType(name, 4, 3);
+		case "BOOL", "U8", "F8_E5M2", "F8_E4M3", "F8_E8M0", "F8_E4M3FNUZ", "F8_E5M2FNUZ":
+			return StoredType(name, 1, 1);
+		case "I16", "U16":
+			return StoredType(name, 1, 2);
+		case "U32":
+			return StoredType(name, 1, 4);
+		case "F64", "U64", "C64":
+			return StoredType(name, 1, 8);
+		default:
+			return null;
 	}
-	if (name == "F6_E2M3" || name == "F6_E3M2") {
-		return StoredType(name, 4, 3);
-	}
-	if (name == "BOOL" || name == "U8" || name == "F8_E5M2" || name == "F8_E4M3" || name == "F8_E8M0" || name == "F8_E4M3FNUZ" || name == "F8_E5M2FNUZ") {
-		return StoredType(name, 1, 1);
-	}
-	if (name == "I16" || name == "U16") {
-		return StoredType(name, 1, 2);
-	}
-	if (name == "U32") {
-		return StoredType(name, 1, 4);
-	}
-	if (name == "F64" || name == "U64" || name == "C64") {
-		return StoredType(name, 1, 8);
-	}
-	return null;
 }
 
-/// Any `ggml_type`, or `null` for a number that ggml has no type for or no longer reads.
+/// Any `ggml_type`, or `null` for a number that ggml reads no type for.
 StoredType? ggufStoredType(u32 code) {
 	DType? dtype = dtypeFromGgufType(code);
 	if (dtype != null) {

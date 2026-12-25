@@ -85,10 +85,10 @@ class WindowsChainVerifier implements ICertificateVerifier {
 		X509Certificate leaf = checkedPeerLeaf(certChainDER, serverName, now, requireServerAuth, requireClientAuth);
 		Vector<string> usages = [];
 		if (requireServerAuth) {
-			usages.push(oidEkuServerAuth());
+			usages.push(OID_EKU_SERVER_AUTH);
 		}
 		if (requireClientAuth) {
-			usages.push(oidEkuClientAuth());
+			usages.push(OID_EKU_CLIENT_AUTH);
 		}
 		u32 errors = 0;
 		try {

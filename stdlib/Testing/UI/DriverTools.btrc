@@ -57,7 +57,7 @@ public void validateDriverOutputPath(string path) {
 		throw InvalidArgumentError("output path must end with a valid filename component");
 	}
 	for seg in parts {
-		if (seg == ".." || seg.contains("..")) {
+		if (seg.contains("..")) {
 			throw InvalidArgumentError("output path must not contain '..' traversal segments");
 		}
 		if (seg.endsWith(":") || (seg.length >= 2 && ASCII.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {

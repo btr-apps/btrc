@@ -197,16 +197,19 @@ public class CommandLine {
 		return number != null && Math.isFinite(number);
 	}
 
-	private CommandParameter? parameterWith(CommandCall call, string letter) {
+	/// What `call` can be given: the parameters of its command first, then those of the program.
+	private Vector<CommandParameter> parametersOf(CommandCall call) {
+		Vector<CommandParameter> all = [];
 		Command? command = call.command || self.standard;
 		if (command != null) {
-			for each in command.parameters {
-				if (each.letter == letter) {
-					return each;
-				}
-			}
+			all.extend(command.parameters);
 		}
-		for each in self.program.parameters {
+		all.extend(self.program.parameters);
+		return all;
+	}
+
+	private CommandParameter? parameterWith(CommandCall call, string letter) {
+		for each in self.parametersOf(call) {
 			if (each.letter == letter) {
 				return each;
 			}
@@ -215,15 +218,7 @@ public class CommandLine {
 	}
 
 	private CommandParameter? parameterNamed(CommandCall call, string option) {
-		Command? command = call.command || self.standard;
-		if (command != null) {
-			for each in command.parameters {
-				if (each.name == option || CommandLine.option(each.name) == option) {
-					return each;
-				}
-			}
-		}
-		for each in self.program.parameters {
+		for each in self.parametersOf(call) {
 			if (each.name == option || CommandLine.option(each.name) == option) {
 				return each;
 			}

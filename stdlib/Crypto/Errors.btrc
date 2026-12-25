@@ -57,12 +57,12 @@ public enum NamedCurve { X25519, Ed25519, P256, P384 }
 @noThrow public string namedCurveOID(NamedCurve curve) {
 	switch (curve) {
 		case NamedCurve.X25519:
-			return oidX25519();
+			return OID_X25519;
 		case NamedCurve.Ed25519:
-			return oidEd25519();
+			return OID_ED25519;
 		case NamedCurve.P256:
-			return oidPrime256v1();
+			return OID_PRIME256V1;
 		case NamedCurve.P384:
-			return oidSecp384r1();
+			return OID_SECP384R1;
 	}
 }

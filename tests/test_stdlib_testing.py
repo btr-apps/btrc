@@ -253,7 +253,7 @@ class PlayerModel {
 
 void main() {
 	PlayerModel m = PlayerModel();
-	QaBudget budget144 = QaBudget.forRefreshHz(144.0).withMaxFrameAllocs(0).withMaxRssBytes(512000000).withMaxHitches(0);
+	QaBudget budget144 = QaBudget(144.0).withMaxFrameAllocs(0).withMaxRssBytes(512000000).withMaxHitches(0);
 	Expect.near(budget144.displayRefreshHz, 144.0, 1e-6);
 	Expect.equal(budget144.frameBudgetNanos, 6944444);
 
@@ -642,8 +642,8 @@ void main() {
 	TelemetryStats st = tel.summarize();
 	Vector<FrameMetrics> frames = [fm];
 	Vector<TelemetryStats> stats = [st];
-	Vector<QaBudget> budgets = [QaBudget.forRefreshHz(144.0)];
-	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QaBudget.forRefreshHz(144.0));
+	Vector<QaBudget> budgets = [QaBudget(144.0)];
+	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QaBudget(144.0));
 	UiWatchdog wd = UiWatchdog(10, 5);
 	try {
 		wd.beatAt(1000, 1, QaPhase.Input, 0);
@@ -663,7 +663,7 @@ void main() {
 		Expect.isTrue(threw);
 	}
 	Vector<string> at = ["a"];
-	QaSuite qa = QaSuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QaBudget.forRefreshHz(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
+	QaSuite qa = QaSuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QaBudget(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
 	qa.recordFrameSample(4000000, 0, 16000000);
 	Expect.isTrue(qa.verifyFullCoverage().passed);
 	GoalRegistry reg = GoalRegistry().addGoal(GoalSpec("g", "Canvas", "design", "ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "test"));
