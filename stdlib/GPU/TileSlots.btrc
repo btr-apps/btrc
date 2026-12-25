@@ -12,8 +12,7 @@ struct TileSlot {
 	public i64 key = -1;
 	// The last view that showed it.
 	public i64 shownIn = 0;
-	// The frame of the `TileStore` that uploaded it.
-	public i64 uploadedIn = 0;
+	// How many tiles it has had.
 	public i64 generation = 0;
 	public i64 newer = -1;
 	// The next free slot, if this one is free.
@@ -149,16 +148,15 @@ class TileSlots {
 		self.count -= 1;
 		slot.key = -1;
 		slot.shownIn = 0;
-		slot.uploadedIn = 0;
 		slot.newer = -1;
 		slot.older = self.free[stage];
 		self.slots[place] = slot;
 		self.free[stage] = place;
 	}
 
-	/// Takes a slot of `stage` for a tile that `frame` uploads, in place of the coarser one that it may have. Returns -1, and
-	/// changes nothing, if every tile in the pool must stay.
-	i64 claim(i64 key, TileLodState stage, i64 frame) {
+	/// Takes a slot of `stage` for a tile, in place of the coarser one that it may have. Returns -1, and changes nothing, if
+	/// every tile in the pool must stay.
+	i64 claim(i64 key, TileLodState stage) {
 		i64 pool = i64(tileLodRank(stage)) - 1;
 		if (self.free[pool] < 0) {
 			i64 gone = self.oldestToGo(pool);
@@ -177,7 +175,6 @@ class TileSlots {
 		self.free[pool] = slot.older;
 		slot.key = key;
 		slot.shownIn = self.view;
-		slot.uploadedIn = frame;
 		slot.generation += 1;
 		self.slots[place] = slot;
 		self.linkNewest(place);
@@ -186,14 +183,24 @@ class TileSlots {
 		return place;
 	}
 
-	/// Empties every slot that `frame` uploaded.
-	void releaseUploadedIn(i64 frame) {
-		for (i64 place = 0; place < self.slots.length; place += 1) {
-			TileSlot slot = self.slots[place];
-			if (slot.key >= 0 && slot.uploadedIn == frame) {
-				self.release(place);
-			}
+	/// A number for the tile that is at `place` now. No other tile gets it, there or elsewhere.
+	i64 uploadAt(i64 place) {
+		return self.slots[place].generation * self.slots.length + place;
+	}
+
+	/// The place that `uploadAt` gave this number.
+	i64 placeOf(i64 upload) {
+		return upload % self.slots.length;
+	}
+
+	/// Empties the slot of the tile with this number of `uploadAt`, if it is still there.
+	bool releaseUpload(i64 upload) {
+		i64 place = self.placeOf(upload);
+		if (self.slots[place].key < 0 || self.uploadAt(place) != upload) {
+			return false;
 		}
+		self.release(place);
+		return true;
 	}
 
 	/// Empties every slot.
