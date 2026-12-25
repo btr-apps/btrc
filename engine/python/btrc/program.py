@@ -452,7 +452,8 @@ class Program(Embedded, Stages):
         if cross := next((file["cross"] for file in files if "cross" in file), ""):
             return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
         if not entries and not library:
-            return result
+            name = packages[-1]["name"]
+            return {**result, "why": f"{name} has no {self.entry}, so there's no program: all of its code compiles"}
         if library:
             files += yield [("runtime object",)]
         made, beside = yield from self.link(packages[-1]["name"], files, next(answers))
