@@ -291,7 +291,7 @@ public struct BLEAdvPacket {
 		}
 		u8 hdrLen = actualLen > 255 ? u8(255) : u8(actualLen);
 		BLEAdvPacket pkt = BLEAdvPacket(BLEAdvHeader(0, hdrLen), null);
-		pkt.readEntries(bytes.slice(offset, actualLen).clone());
+		pkt.readEntries(bytes.subrange(offset, actualLen).clone());
 		return pkt;
 	}
 
@@ -306,7 +306,7 @@ public struct BLEAdvPacket {
 		u64 addrBits = (u64(Bytes.readU16LE(pdu, bodyStart + 4)) << 32) | u64(Bytes.readU32LE(pdu, bodyStart));
 		BLEAddressType addrType = (hdr.pduFlags & BLE_PDU_FLAG_TX_RANDOM) != 0 ? BLEAddressType.Random : BLEAddressType.Public;
 		BLEAdvPacket pkt = BLEAdvPacket(hdr, BLEAddress(addrBits, addrType));
-		pkt.readEntries(pdu.slice(bodyStart + 6, payloadLen - 6).clone());
+		pkt.readEntries(pdu.subrange(bodyStart + 6, payloadLen - 6).clone());
 		return pkt;
 	}
 
@@ -408,7 +408,7 @@ public class BLEDevice {
 	}
 
 	~BLEDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireConnected() {
@@ -416,9 +416,6 @@ public class BLEDevice {
 			throw StateError("BLE device is not connected");
 		}
 	}
-
-	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => !self.isClosed; }
 
 	/// Whether this device handle has been closed.
 	@realtime public bool isClosed { get; private set; } = false;
@@ -441,16 +438,12 @@ public class BLEDevice {
 		self.transport.writeCharacteristic(uuid, data);
 	}
 
-	@noThrow private void dispose() {
+	/// Disconnects and closes this BLE device handle.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
 		}
-	}
-
-	/// Disconnects and closes this BLE device handle.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 

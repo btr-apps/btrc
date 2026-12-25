@@ -452,7 +452,7 @@ class BindCallbackTests(unittest.TestCase):
                 "\ti32 m3 = pthread_mutex_unlock(mu);\n"
                 f"\ti32 fd = open(\"{out_file}\", i32(O_CREAT() | O_RDWR() | O_TRUNC()), 420);\n"
                 "\tMemoryRange<u8> payload = \"ok\".toNullTerminatedBytes();\n"
-                "\ti64 wn = write(fd, payload.slice(0, 2));\n"
+                "\ti64 wn = write(fd, payload.subrange(0, 2));\n"
                 "\tclose(fd);\n"
                 "\tVector<string> argv = Vector<string>();\n"
                 f"\targv.push(\"{true_bin}\");\n"

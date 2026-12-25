@@ -777,7 +777,7 @@ class LanguageFilesMore(Case):
             "MemoryRange<i64> r = MemoryRange.allocate<i64>(4);",
             "r.fill(7);",
             "r[2] = 99;",
-            "MemoryRange<i64> s = r.slice(1, 2);",
+            "MemoryRange<i64> s = r.subrange(1, 2);",
             "Console.print(s.length);",
             "Console.print(s[0]);",
             "Console.print(s[1]);",

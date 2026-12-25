@@ -123,6 +123,7 @@ class WasapiLink {
 		return self.request.tryTake();
 	}
 
+	// A getter, since only one thread could use an object with a field that other code sees.
 	@send WinHandle wake { get => self.signal; }
 
 	/// The order that waits, on the other thread. Without one, this costs one atomic read.
@@ -692,7 +693,7 @@ class WasapiStream extends DeviceStream {
 	}
 
 	~WasapiStream() {
-		self.dispose();
+		self.close();
 	}
 
 	override bool deviceIsLost() {
@@ -712,7 +713,7 @@ class WasapiStream extends DeviceStream {
 	}
 
 	/// The thread stops the device and releases everything of COM's before it ends.
-	@noThrow private void dispose() {
+	@closes @noThrow public override void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -721,10 +722,6 @@ class WasapiStream extends DeviceStream {
 			self.link.tell(WasapiOrder.End);
 			self.thread.join();
 		} catch (IError deviceLost) {}
-	}
-
-	@closes @noThrow public override void close() {
-		self.dispose();
 	}
 }
 

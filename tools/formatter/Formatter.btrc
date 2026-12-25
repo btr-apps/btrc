@@ -89,7 +89,7 @@ public class Formatter {
 			plain[length] = text[at] == '\r' ? u8('\n') : text[at];
 			length += 1;
 		}
-		return plain.slice(0, length);
+		return plain.subrange(0, length);
 	}
 }
 

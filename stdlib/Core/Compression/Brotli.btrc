@@ -39,7 +39,7 @@ public class Brotli {
 			bw.writeBitsLSB(0, 2); // MNIBBLES = 4 (16-bit MLEN-1)
 			bw.writeBitsLSB(u64(chunk - 1), 16);
 			bw.writeBitsLSB(1, 1); // ISUNCOMPRESSED = 1
-			bw.writeAlignedBytes(input.slice(off, chunk));
+			bw.writeAlignedBytes(input.subrange(off, chunk));
 			off += chunk;
 		}
 		bw.writeBitsLSB(1, 1); // ISLAST = 1

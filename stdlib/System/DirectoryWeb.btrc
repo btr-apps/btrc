@@ -32,11 +32,6 @@ void platformSetCurrentDirectory(string path) {
 	throw noFolders("Directory.setCurrent", path);
 }
 
-/// Never called: `platformTempDirectory` throws before that.
-@inline @realtime i32 platformDirCurrentPid() {
-	return 0;
-}
-
 i64 platformFreeBytes(string path) {
 	throw noFiles("Directory.freeBytes", path);
 }
