@@ -59,7 +59,8 @@ def name_errors(surf: Surface, functions: list[BoundFunc], names: list[str]) -> 
             given = [had.get(p.handle, "") if p.role == "handle" else surf.part("cb", "castExpr").format(
                 type=p.btrc_type, expr="raw_res") * (p.role == "scalar") for p in text.params]
             if all(given):
-                said = surf.part("wrapper", "ownErrorOf").format(call=f"{text.safe_name}({', '.join(given)})", other=said)
+                call = f"{text.safe_name}({', '.join(given)})"
+                said = surf.part("wrapper", "ownErrorOf").format(call=call, other=said)
         fn.status = {**fn.status, "text": said}
 
 
