@@ -61,7 +61,8 @@ def build_handle_meta(entry: dict, mod: ClassifiedModule, surf: Surface, conv: C
         ct, rel = brec.norm_c_abi(rec["c-type"], "record type"), rec.get("release", "")
         own = "unique" if rel else ("rec_alloc" if bool(rec.get("alloc", not rel)) else "borrowed")
         if can_set(rec["name"]):
-            meta[rec["name"]] = HandleSpec(rec["name"], own, raw_ptr, f"{ct} *", "", rel, bool(rec.get("closes")))
+            meta[rec["name"]] = HandleSpec(rec["name"], own, raw_ptr, f"{ct} *", "", rel, bool(rec.get("closes")),
+                                           lent="lent" in rec)
         if rec.get("array") and can_set(an := f"{rec['name']}Array"):
             ahc = brec.norm_c_abi(rec.get("array-handle-c-type", f"{ct} *"), "array-handle-c-type")
             meta[an] = HandleSpec(an, "rec_alloc", raw_ptr, ahc)
@@ -90,7 +91,7 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
                       spec.get("retain", ""), spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
                       spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""), mem, sig,
                       "_synthetic" in spec, spec.get("send", "").startswith("t"), raw_t == raw_ptr,
-                      spec.get("module", ""))
+                      spec.get("module", ""), "_lent" in spec)
 
 
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:

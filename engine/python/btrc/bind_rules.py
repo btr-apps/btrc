@@ -200,7 +200,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,
             cur.is_promise or tgt.is_promise, cur.seq_elem or tgt.seq_elem,
             cur.in_nonnull_region or tgt.in_nonnull_region, cur.sal_bytes or tgt.sal_bytes,
-            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c,
+            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c, (*cur.dims, *tgt.dims),
         )
     return cur
 
@@ -315,6 +315,13 @@ def function_of(ref: RawTypeRef, unit: RawUnit) -> RawFunc | None:
     known = None if ref.c_tag else unit.types.get(ref.base)
     return ref.fn_ptr or (known.target.fn_ptr if known is not None and known.kind == "callable_sig" and known.target
                           else None)
+
+
+def function_named(name: str, unit: RawUnit) -> RawFunc | None:
+    """The function type of a typedef, or of a field, as in `pw_stream_events.process`."""
+    owner, _, field = name.rpartition(".")
+    fields = fields_of(RawTypeRef(owner, owner, c_tag="" if owner in unit.types else owner), unit)
+    return function_of(next((each.type for each in fields if each.name == field), RawTypeRef("", name)), unit)
 
 
 def norm_handle_key(raw: str, const_tok: str) -> str:

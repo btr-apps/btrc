@@ -442,6 +442,8 @@ def inherits(checker: Checker, core: Core) -> None:
                 used = (declaring, function)
             if not type.shape["abstract"] and used[1].get("abstract") and used[0] is not type:
                 raise CheckError(name, "E0130", f"'{type.word}' needs code for '{word}' of '{declaring.word}'")
+            if used[1].get("closes") and type.shape.get("closing") and used[0] is not type:
+                raise CheckError(name, "E0141", f"'{type.word}' needs its own '{word}', since it has a field to close")
             if declaring not in chain and (used[1]["access"], used[0].signature(used[1])) != (
                     function["access"], declaring.signature(function)):
                 raise CheckError(name, "E0131", f"'{word}' of '{used[0].word}' must match '{word}' of "

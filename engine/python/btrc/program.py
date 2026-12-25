@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import jobs, parts, tools
+from . import jobs, parts, replaced, tools
 from .build import joined
 from .effect_queries import EffectQueries
 from .embedded import Embedded
@@ -32,7 +32,6 @@ from .stages import Stages
 from .store import digest
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
-QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
 
 
 class Program(Embedded, EffectQueries, Stages):
@@ -197,12 +196,6 @@ class Program(Embedded, EffectQueries, Stages):
         return [[self.display(path), *place(label, n, token), code or default, message]
                 for label, n, token, code, message in items if code or default]
 
-    def answered(self, text: str):
-        """A file's text with the answers to its questions: effect_graph.keeps."""
-        asked = sorted({*QUESTION.findall(text)})
-        found = dict(zip(asked, (yield [("keeps", each) for each in asked]) if asked else ()))
-        return QUESTION.sub(lambda each: str(int(found[each[1]])), text)
-
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))
         both = [*made, *forward]
@@ -252,7 +245,7 @@ class Program(Embedded, EffectQueries, Stages):
             extra.update(zip(ones, items))
         all_made = [*(extra[one] for one in placed), *made]
         text = self.render_module(module, all_made, [each["forward"] for each in all_made])
-        return (yield from self.answered(text)), [], []
+        return (yield from replaced.answered(text)), [], []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -278,7 +271,7 @@ class Program(Embedded, EffectQueries, Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        return (yield from self.answered(self.render_module(module, made, forward, absent)))
+        return (yield from replaced.answered(self.render_module(module, made, forward, absent)))
 
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then

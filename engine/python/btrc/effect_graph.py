@@ -126,10 +126,11 @@ def ends(key: tuple) -> bool:
 
 
 def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) -> list[str]:
-    """Which of the questions that `asking` wrote have the answer yes: nothing that the calls reach assigns one of the
-    fields, in any object, and nothing in the program takes the address of one. What code with @endsLater lets go of,
-    on any thread, can end wherever an object ends."""
-    nodes, rows, _, known = graph(modules)
+    """Which of the questions that replaced.asking wrote have the answer yes: nothing that the calls reach assigns one
+    of the fields, in any object, and nothing in the program takes the address of one. What code with @endsLater lets
+    go of, on any thread, can end wherever an object ends."""
+    nodes, rows, pairs, known = graph(modules)
+    others = {tuple(base[:3]) for base, _ in pairs}  # the methods that a class has another one for
     asks = {text: json.loads(text) for text in asked}
     bits = {name: 1 << at for at, name in enumerate(sorted({name for names, _ in asks.values() for name in names}))}
     starts = {text: (sum(bits[name] for name in {*names}), [known([*call[:3], 0, 0, *call[3:]])[0] for call in calls])
@@ -160,13 +161,8 @@ def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) 
             if (more := found.get(caller, 0) | found[key]) != found.get(caller, 0):
                 found[caller] = more
                 todo.append(caller)
-    return sorted(text for text, (mask, calls) in starts.items()
-                  if not mask & taken and not any(found.get(each, 0) & mask for each in calls))
-
-
-def asking(names: Iterable[str], calls: Iterable[tuple]) -> str:
-    """The question whether some fields keep what they have while some calls run."""
-    return json.dumps([sorted(names), sorted(map(list, calls), key=str)], separators=(",", ":"))
+    return sorted(text for text, (mask, calls) in starts.items() if not mask & taken and not any(
+        found.get(each, 0) & mask if mask else each[:3] in others for each in calls))
 
 
 def plainly(row: list, token: int = 0) -> tuple:

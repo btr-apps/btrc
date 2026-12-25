@@ -211,6 +211,8 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
     changed = [each for each in (*given, *([own] if fn.get("mutating") else ())) if isinstance(each, (Core, Local))]
     names = ({""} if fn.get("mutating") else set()).union(*(
         named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
+    if node.feature.counted is not None:  # who read the field has to be counted by now: see intervals.place_key
+        names.add(field(node.values[node.feature.counted])[1])
     for p_i, _ in node.feature.assigns:
         if isinstance(place := node.values[p_i], Core):
             root = layout.root(types, place)
