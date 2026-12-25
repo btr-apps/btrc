@@ -102,10 +102,8 @@ def check_compatible(checker, core: Core, wanted: str, value: Core) -> None:
 
 def match_shape(checker, core: Core, target: str, value: Core) -> bool:
     """Checks arity and explicitly typed parameters of a deferred closure against a target type."""
-    forbids, base = qualifiers(target)
+    forbids, base = qualifiers(checker.language.present(target))
     head, args = split(base)
-    if head in checker.language.flattens and args:
-        return match_shape(checker, core, args[0], value)
     if head != split(value.feature.result)[0]:
         return False
     if "params" in value.closure:
@@ -212,14 +210,13 @@ def infer(checker, value: Core, expected_type: str) -> None:
             raise checker.unexpected(value, expected_type)
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
-    own = value.closure["forbids"] | judged(checker.language, value, forbids)
-    if not covers(own, forbids):
+    if not match_shape(checker, value, expected_type, value):
         raise checker.unexpected(value, expected_type)
-    if not checker.binds(value, value.feature.result, base, value.word):
-        raise checker.unexpected(value, expected_type)
+    checker.bind(value, value.feature.result, base, value.word)
     for name in value.closure["fn"].get("generics", {}):
         if name not in value.types:
             raise CheckError(value.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
+    own = value.closure["forbids"] | judged(checker.language, value, forbids)
     value.type = qualify_type(own, value.resolve(value.feature.result)[1])
     value.pending = None
 

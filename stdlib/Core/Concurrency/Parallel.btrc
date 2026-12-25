@@ -1,6 +1,9 @@
 //! Parallel: loops whose items run on all processors, which `parallel for` stands for.
 
+import Library.Core.Error;
 import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
 import Library.Core.Concurrency.Pool;
 import Library.Core.Vector;
 
@@ -31,6 +34,26 @@ class ParallelItems<T> implements ILoopItems {
 	@send public void run(i64 first, i64 end) {
 		for (i64 i = first; i < end; i += 1) {
 			self.body(self.all[i]);
+		}
+	}
+}
+
+/// The parts of a range, and what a loop does with each. No two calls have the same part.
+class ParallelParts<T> implements ILoopItems {
+	private MemoryRange<T> whole;
+	private i64 partLength;
+	private @send Function<void(i64, MemoryRange<T>)> body;
+
+	ParallelParts(MemoryRange<T> whole, i64 partLength, @send Function<void(i64, MemoryRange<T>)> body) {
+		self.whole = whole;
+		self.partLength = partLength;
+		self.body = body;
+	}
+
+	@send public void run(i64 first, i64 end) {
+		for (i64 i = first; i < end; i += 1) {
+			i64 from = i * self.partLength;
+			self.body(from, self.whole.subrange(from, Math.min(self.partLength, self.whole.length - from)));
 		}
 	}
 }
@@ -67,6 +90,30 @@ public class Parallel {
 			work.body = body;
 			work.first = first;
 			Pool.ofProgram().run(end - first, work);
+		}
+	}
+
+	/// Runs `body` for each part of `whole` that is `partLength` long, as `forEach` does for items. The last part can be
+	/// shorter. `body` gets where the part begins, and the part itself. Only that call has it, so it can write there.
+	///
+	/// ```btrc
+	/// void main() {
+	/// 	MemoryRange<i64> squares = MemoryRange.allocate<i64>(1000);
+	/// 	Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {
+	/// 		for (i64 i = 0; i < part.length; i += 1) { part[i] = (first + i) * (first + i); }
+	/// 	});
+	/// 	Console.print(squares[999]); // => 998001
+	/// }
+	/// ```
+	@blocking(spawn, threadWait) public static void forParts<T>(MemoryRange<T> whole, i64 partLength, @send Function<void(i64, MemoryRange<T>)> body) {
+		if (partLength <= 0) {
+			throw InvalidArgumentError("a part needs at least one element");
+		}
+		i64 count = (whole.length - 1) / partLength + 1;
+		if (!whole.isEmpty) {
+			LoopWork work = LoopWork();
+			work.items = ParallelParts<T>(whole, partLength, body);
+			Pool.ofProgram().run(count, work);
 		}
 	}
 }

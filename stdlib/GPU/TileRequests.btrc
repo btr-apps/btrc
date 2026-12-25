@@ -26,22 +26,21 @@ class TileRequest {
 	Atomic<i64> score = Atomic<i64>(0);
 	TileKey key = TileKey(0, 0, 0);
 	TileLODState stage = TileLODState.LowRes;
-	// Writes the pixels to `into`, with rows `rowPitch` bytes apart.
+	// Writes the pixels into the first `byteCount` bytes of `slot`, with rows `rowPitch` bytes apart.
 	@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>? fill = null;
-	MemoryRange<u8> into;
+	i64 slot = 0;
+	i64 byteCount = 0;
 	i64 rowPitch = 0;
 	IError? error = null;
 
-	TileRequest(MemoryRange<u8> nowhere) {
-		self.into = nowhere;
-	}
+	TileRequest() {}
 
 	/// Makes the pixels, on a worker.
-	@send void run() {
+	@send void run(UploadViews views) {
 		try {
 			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)>? fill = self.fill;
 			if (fill != null) {
-				fill(self.key, self.stage, self.into, self.rowPitch);
+				fill(self.key, self.stage, views.at(self.slot).sliceTo(self.byteCount), self.rowPitch);
 			}
 			// In this order the processor also sends on what it holds back of the pixels, before the frame's thread submits.
 			self.state.set(i32(TileRequestState.Ready), MemoryOrder.SequentiallyConsistent);
@@ -56,17 +55,13 @@ class TileRequest {
 /// after the constructor, only methods for any thread touch the fields, and the states say whose turn it is.
 class TileRequests {
 	private Vector<TileRequest> all;
-	// Where a request that is free writes.
-	private MemoryRange<u8> nowhere;
 
 	TileRequests(i64 count) {
-		MemoryRange<u8> nowhere = MemoryRange.allocate<u8>(0);
 		Vector<TileRequest> requests = Vector<TileRequest>(count);
 		for (i64 i = 0; i < count; i += 1) {
-			requests.push(TileRequest(nowhere));
+			requests.push(TileRequest());
 		}
 		self.all = requests;
-		self.nowhere = nowhere;
 	}
 
 	@inline @send i64 count { get => self.all.length; }
@@ -102,12 +97,13 @@ class TileRequests {
 	}
 
 	/// Fills in a request that is `Free`, for a worker to run.
-	@send void queue(i64 at, TileKey key, TileLODState stage, @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fill, MemoryRange<u8> into, i64 rowPitch, i64 score) {
+	@send void queue(i64 at, TileKey key, TileLODState stage, @send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fill, i64 slot, i64 byteCount, i64 rowPitch, i64 score) {
 		TileRequest one = self.all[at];
 		one.key = key;
 		one.stage = stage;
 		one.fill = fill;
-		one.into = into;
+		one.slot = slot;
+		one.byteCount = byteCount;
 		one.rowPitch = rowPitch;
 		one.score.set(score, MemoryOrder.Relaxed);
 		one.state.set(i32(TileRequestState.Queued), MemoryOrder.SequentiallyConsistent);
@@ -128,14 +124,13 @@ class TileRequests {
 		TileRequest one = self.all[at];
 		one.fill = null;
 		one.error = null;
-		one.into = self.nowhere;
 		one.state.set(i32(TileRequestState.Free), MemoryOrder.Release);
 	}
 
 	/// Runs a request, on a worker, unless it was dropped or another job has it.
-	@send void run(i64 at) {
+	@send void run(i64 at, UploadViews views) {
 		if (self.all[at].state.trySet(i32(TileRequestState.Queued), i32(TileRequestState.Running), MemoryOrder.SequentiallyConsistent)) {
-			self.all[at].run();
+			self.all[at].run(views);
 		}
 	}
 }
@@ -144,6 +139,7 @@ class TileRequests {
 struct TileJob {
 	public const TileRequests requests;
 	public const i64 at;
+	public const UploadViews views;
 }
 
 // Stands for the view of a request that `dropAll` has dropped.
@@ -200,7 +196,7 @@ class TileQueue {
 		self.parts = parts;
 		// A job whose lane has a new generation keeps its room until its turn comes, so there is some to spare.
 		self.jobs = JobQueue<TileJob>(group, count * 2, (TileJob job, RunningJob running) => {
-			job.requests.run(job.at);
+			job.requests.run(job.at, job.views);
 		});
 		self.uploads = UploadPool(device, inFlight + count, shape.uploadBytes(0));
 	}
@@ -249,7 +245,7 @@ class TileQueue {
 		if (self.jobs.move(self.given[at], priority, score) || !self.pool.isIn(at, TileRequestState.Queued)) {
 			return true;
 		}
-		Handle<TileJob> job = self.jobs.add(TileJob(self.pool, at), priority, score, self.lane, now);
+		Handle<TileJob> job = self.jobs.add(TileJob(self.pool, at, self.uploads.views), priority, score, self.lane, now);
 		self.given[at] = job;
 		return !job.isNone;
 	}
@@ -296,7 +292,7 @@ class TileQueue {
 		self.askedIn[at] = self.frame;
 		self.asked[TileQueue.requestKey(key, stage)] = at;
 		i32 mip = tileMipLevel(stage);
-		self.pool.queue(at, key, stage, fill, self.uploads.bytesOf(part).sliceTo(self.shape.uploadBytes(mip)), self.shape.rowPitch(mip), score);
+		self.pool.queue(at, key, stage, fill, part.slot, self.shape.uploadBytes(mip), self.shape.rowPitch(mip), score);
 		return self.place(at, score) || !self.drop(at);
 	}
 

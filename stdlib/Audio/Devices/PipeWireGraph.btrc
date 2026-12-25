@@ -257,7 +257,7 @@ class PipeWireInbox {
 }
 
 /// A copy of a text of the daemon's. The control thread makes a `string` of it.
-@send MemoryRange<u8> copyOf(ForeignReadView text) {
+@exclusive @send MemoryRange<u8> copyOf(ForeignReadView text) {
 	i64 length = 0;
 	while (!text.isNull() && text.readByteAt(length) != 0) {
 		length += 1;
@@ -386,7 +386,7 @@ class PipeWireSetting implements IPipeWireNews {
 	const MemoryRange<u8> key;
 	const MemoryRange<u8> value;
 
-	@send PipeWireSetting(const MemoryRange<u8> key, const MemoryRange<u8> value) {
+	@send PipeWireSetting(@exclusive const MemoryRange<u8> key, @exclusive const MemoryRange<u8> value) {
 		self.key = key;
 		self.value = value;
 	}
