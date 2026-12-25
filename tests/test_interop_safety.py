@@ -572,13 +572,13 @@ class Lengths(Interop):
 
     def test_length_from_a_field(self):
         self.prints(
-            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 2 0", "0: 0 0 false 0"],
+            ["8: 7 2055 true 7", "8: 8 0 false 0", "8: 0.5 2 0", "0: 0 0 false 0"],
             'symbols = ["chunk_of"]\n[native.bindings.fields]\n"Chunk.data" = "bytes:length"\n'
             '"Chunk.levels" = "count:level_count"\n', SAMPLES,
             SHOW + "void main() {\n\tChunkView? chunk = chunk_of(8);\n\tif (chunk == null) { return; }\n"
             "\tConsole.print(show(chunk.data, 6));\n\tConsole.print(show(chunk.data, 7));\n"
             "\tForeignReadView levels = chunk.levels;\n"
-            '\tConsole.print(f"{levels.length()}: {levels.readF32At(4)} {levels.readF32At(8)}");\n'
+            '\tConsole.print(f"{levels.length()}: {levels.readF32At(0)} {levels.readF32At(4)} {levels.readF32At(8)}");\n'
             "\tChunkView? empty = chunk_of(-8);\n\tif (empty == null) { return; }\n"
             "\tConsole.print(show(empty.data, 0));\n}\n")
 

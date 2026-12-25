@@ -44,12 +44,15 @@ class ViewWriter:
         if kind == "text" and ref.pointers == 1 and not ref.dims and self.cls._buf_elem(ref) == self.cls._mp("rawU16"):
             of_class = partial(self.cls.surf.part, "struct_class")
             return of_class("wide").format(**at, memory=of_class("lentStart"), set="")
-        if self.cls._has_rule("text", ref, "inp"):
-            return write("text")
-        if kind == "bytes" and ref.pointers == 1:
+        if ref.pointers == 1 and not ref.dims and (kind == "bytes" or kind == "count" and self.cls._buf_elem(ref)):
             view = self.cls.surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
             self.cls.used_views.add(view)
+            if kind == "count" and self.cls.conv.type_maps.get(ref.base, {}).get("to") != self.cls._mp("rawVoid"):
+                element = self.cls._c_abi(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag))
+                length += self.cls.surf.part("cb", "viewSize").format(c_type=element)
             return write("memory", type=view, length=length)
+        if self.cls._has_rule("text", ref, "inp"):
+            return write("text")
         if ref.pointers < 2 and (view := self.views.get(self.structs.c_type(ref))):
             return write("there" if ref.pointers else "inside", type=view, length=length)
         return ""
