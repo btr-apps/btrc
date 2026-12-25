@@ -1,4 +1,4 @@
-//! EntryTable: the entries of one kind of value, whose places stay the same while they are in use.
+//! EntryTable: tables whose entries keep their places while they are in use.
 
 const i64 ENTRY_TABLE_FIRST_ROOM = 64;
 
@@ -124,5 +124,38 @@ class EntryTable<T : plain> {
 	/// Whether there is an entry at `place` that `collection` didn't find.
 	bool isLost(i64 place, i32 collection) {
 		return self.marks[place] >= 0 && self.marks[place] != collection;
+	}
+}
+
+/// Objects by number. The number of one that is gone is used again.
+class FreeListTable<T> {
+	/// Each object at its number, or `null` at a free one.
+	Vector<T?> all = [];
+	private Vector<i64> free = [];
+
+	/// Adds an object and returns its number.
+	i64 add(T value) {
+		i64? number = self.free.pop();
+		if (number == null) {
+			self.all.push(value);
+			return self.all.length - 1;
+		}
+		self.all[number] = value;
+		return number;
+	}
+
+	void drop(i64 number) {
+		// The object ends after its number is free: its destructor may need numbers.
+		T? last = self.all[number];
+		self.all[number] = null;
+		self.free.push(number);
+	}
+
+	T get(i64 number) {
+		T? value = self.all[number];
+		if (value == null) {
+			throw StateError("the script engine lost the contents of a value, which is an error in the engine");
+		}
+		return value;
 	}
 }

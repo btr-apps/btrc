@@ -59,10 +59,11 @@ def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,
     return wp("wrapOptHandle").format(type=hname, out=out, cond=cond, retain=ret, expr=expr, length=length)
 
 
-def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, str, str]:
+def dispatch_params(surf: Surface, params: list[dict], closed: str) -> tuple[list[str], str, str, str]:
     """How a dispatch function passes foreign `params` on: `(handler types, raw parameters, wrapping code, arguments)`.
 
-    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped.
+    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped. Without memory
+    for the copy of a text C gets `closed`, as from a callback that is closed.
     """
     types, wraps, args = [], [], []
     for p in params:
@@ -71,6 +72,10 @@ def dispatch_params(surf: Surface, params: list[dict]) -> tuple[list[str], str, 
             args.append(f"{p['name']}_h")
             wraps.append(wrap_opt_handle(surf, p["type"], p["is_ptr"], p["retain"], p["name"], args[-1],
                                          bool(p["retain"]), p.get("length", "")) + "\n")
+        elif p["role"] in ("text", "texts"):
+            types.append(p["type"])
+            args.append(f"{p['name']}_text")
+            wraps.append(surf.part("cb", f"{p['role']}Copy").format(name=p["name"], length=p["length"], closed=closed))
         else:
             types.append(p["type"])
             args.append(surf.part("wrapper", "wrapHandle").format(type=p["type"], expr=p["name"] + p.get("length", ""))

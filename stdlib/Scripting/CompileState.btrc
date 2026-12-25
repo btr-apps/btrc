@@ -1,0 +1,291 @@
+//! CompileState: where the compiler is in a script, and the functions that it is making.
+
+import Library.Scripting.{Bytecode, Error, Lexer, OpcodeTable, TokenTable, Usage, Value};
+
+const i64 MAX_COMPILER_NESTING = 64;
+
+/// How many branches one chain of `if` and `else if`, or of `?` and `:`, may have.
+const i64 MAX_CHAIN_BRANCHES = 100;
+
+/// A variable that has a name now, and how many blocks of its function are around it.
+struct LocalBinding {
+	string name;
+	i64 depth;
+	i64 slot;
+}
+
+/// What a name means in the function that uses it: the instructions that read and write it, and their operand.
+struct NameMeaning {
+	ScriptOpcode read;
+	ScriptOpcode write;
+	i64 number;
+}
+
+/// A loop that is being compiled: the jumps whose way isn't known yet, those out of it and those to its next iteration.
+struct LoopScope {
+	/// How many `try` blocks of the function are around it.
+	i64 tryDepth;
+	Vector<i64> breakJumps = [];
+	Vector<i64> continueJumps = [];
+}
+
+/// A function that is being compiled.
+class FuncCompileState {
+	CompiledFunction fn;
+	FuncCompileState? enclosing;
+	Vector<LocalBinding> locals = [];
+	i64 scopeDepth = 0;
+	i64 nextSlot = 0;
+	i64 tryDepth = 0;
+
+	/// The variables that a function inside this one uses.
+	Set<i64> captured = Set<i64>();
+
+	/// The instruction that gives each variable its first value.
+	Map<i64, i64> firstValues = {};
+	Vector<LoopScope> loops = [];
+
+	FuncCompileState(CompiledFunction fn, FuncCompileState? enclosing) {
+		self.fn = fn;
+		self.enclosing = enclosing;
+	}
+}
+
+/// The tokens of a script, the functions made of them so far, and the one that the next instruction belongs to.
+class ScriptCompileState {
+	private Vector<ScriptToken> tokens;
+	private i64 pos = 0;
+	Vector<CompiledFunction> functions;
+	FuncCompileState current;
+	private i64 nestingDepth = 0;
+
+	/// What counts the work, if anything does.
+	private WorkCounts? usage;
+
+	ScriptCompileState(Vector<ScriptToken> tokens, WorkCounts? usage) {
+		CompiledFunction top = CompiledFunction("<script>");
+		self.tokens = tokens;
+		self.usage = usage;
+		self.functions = [top];
+		self.current = FuncCompileState(top, null);
+	}
+
+	// Tokens.
+
+	/// The token `offset` after the next one, or the last one, which is `Eof`.
+	ScriptToken peek(i64 offset = 0) {
+		return self.tokens[Math.min(self.pos + offset, self.tokens.length - 1)];
+	}
+
+	/// Goes past the next token and returns it.
+	ScriptToken advance() {
+		ScriptToken token = self.peek();
+		self.pos = Math.min(self.pos + 1, self.tokens.length - 1);
+		WorkCounts? usage = self.usage;
+		if (usage != null) {
+			usage.line = token.line;
+		}
+		return token;
+	}
+
+	bool check(ScriptTokenKind kind) {
+		return self.peek().kind == kind;
+	}
+
+	/// Goes past the next token if it is a `kind`, and says whether it was.
+	bool match(ScriptTokenKind kind) {
+		if (!self.check(kind)) {
+			return false;
+		}
+		self.advance();
+		return true;
+	}
+
+	/// Goes past the next token, which has to be a `kind`.
+	ScriptToken expect(ScriptTokenKind kind, string message) {
+		if (!self.check(kind)) {
+			throw self.error(self.peek(), f"{message} (got '{tokenLabel(self.peek().kind)}')");
+		}
+		return self.advance();
+	}
+
+	ScriptCompileError error(ScriptToken token, string message) {
+		return ScriptCompileError(message, token.line, token.column);
+	}
+
+	/// Starts a statement, a block or an expression inside another one. `leaveNesting` ends it. After an error nothing does,
+	/// since that ends the compiler too.
+	void enterNesting(ScriptToken token) {
+		self.nestingDepth += 1;
+		if (self.nestingDepth > MAX_COMPILER_NESTING) {
+			throw self.error(token, f"expression or statement nesting too deep (max {MAX_COMPILER_NESTING})");
+		}
+	}
+
+	@inline @realtime void leaveNesting() {
+		self.nestingDepth -= 1;
+	}
+
+	/// Checks the number of branches in a chain.
+	void countBranch(i64 count, ScriptToken token) {
+		if (count > MAX_CHAIN_BRANCHES) {
+			throw self.error(token, f"more than {MAX_CHAIN_BRANCHES} branches in one chain");
+		}
+	}
+
+	// Instructions.
+
+	/// Emits an instruction and returns its place.
+	i64 emit(ScriptOpcode op, i64 line, i64 operand = 0) {
+		self.usage?.work(1);
+		return self.current.fn.chunk.emit(op, operand, 0, line);
+	}
+
+	void emitConstant(ScriptValue value, i64 line) {
+		self.emit(ScriptOpcode.Const, line, self.addConst(value));
+	}
+
+	/// Moves the last operand into the variable `slot`.
+	void emitStore(i64 slot, i64 line) {
+		self.emit(ScriptOpcode.SetLocal, line, slot);
+		self.emit(ScriptOpcode.Pop, line);
+	}
+
+	/// The place of the instruction that is emitted next.
+	@inline i64 here { get => self.current.fn.chunk.length; }
+
+	/// Lets the instruction `jump` go to the one that is emitted next.
+	void jumpHere(i64 jump) {
+		self.current.fn.chunk.patchA(jump, self.here);
+	}
+
+	/// The number that the function has for a constant.
+	i64 addConst(ScriptValue value) {
+		return self.current.fn.chunk.addConstant(value);
+	}
+
+	// Variables.
+
+	void beginScope() {
+		self.current.scopeDepth += 1;
+	}
+
+	/// Ends a block, whose variables have no name any more.
+	void endScope() {
+		Vector<LocalBinding> locals = self.current.locals;
+		while (!locals.isEmpty && locals[locals.length - 1].depth >= self.current.scopeDepth) {
+			locals.pop();
+		}
+		self.current.scopeDepth -= 1;
+	}
+
+	/// Whether two names are the same, which goes through their bytes only if they are equally long.
+	private bool isSameName(string a, string b) {
+		if (a.length != b.length) {
+			return false;
+		}
+		self.usage?.workOnText(a.length);
+		return a == b;
+	}
+
+	/// Declares a variable in the innermost block and returns its number. `token` is where an error is.
+	i64 addLocal(string name, ScriptToken token) {
+		Vector<LocalBinding> locals = self.current.locals;
+		i64 compared = 0;
+		while (compared < locals.length && locals[locals.length - 1 - compared].depth >= self.current.scopeDepth) {
+			if (self.isSameName(locals[locals.length - 1 - compared].name, name)) {
+				throw self.error(token, f"duplicate variable '{name}' in the same scope");
+			}
+			compared += 1;
+		}
+		self.usage?.workOnValues(compared);
+		i64 slot = self.addUnnamed();
+		locals.push(LocalBinding(name, self.current.scopeDepth, slot));
+		return slot;
+	}
+
+	/// The number of a new variable that the script has no name for.
+	i64 addUnnamed() {
+		FuncCompileState current = self.current;
+		if (current.nextSlot >= MAX_FUNCTION_LOCALS) {
+			throw self.error(self.peek(), f"a function has more than {MAX_FUNCTION_LOCALS} variables");
+		}
+		current.nextSlot += 1;
+		current.fn.localCount = Math.max(current.fn.localCount, current.nextSlot);
+		return current.nextSlot - 1;
+	}
+
+	/// Emits what gives the variable `slot` its first value, which is on the stack. Every time this runs it makes a new variable
+	/// if a function inside this one uses it, so functions that are made in a loop have the variables of their iteration.
+	void emitFirstValue(i64 slot, i64 line) {
+		ScriptOpcode op = self.isCaptured(slot) ? ScriptOpcode.NewLocal : ScriptOpcode.SetLocal;
+		self.current.firstValues[slot] = self.emit(op, line, slot);
+		self.emit(ScriptOpcode.Pop, line);
+	}
+
+	/// Whether a function inside the current one uses its variable `slot`.
+	bool isCaptured(i64 slot) {
+		return self.current.captured.has(slot);
+	}
+
+	/// What `name` means in the current function. A name that no function around it has is that of a global.
+	NameMeaning meaningOf(string name) {
+		i64? slot = self.localOf(self.current, name);
+		if (slot != null) {
+			return NameMeaning(ScriptOpcode.GetLocal, ScriptOpcode.SetLocal, slot);
+		}
+		i64? captured = self.captureOf(self.current, name);
+		if (captured != null) {
+			return NameMeaning(ScriptOpcode.GetUpvalue, ScriptOpcode.SetUpvalue, captured);
+		}
+		return NameMeaning(ScriptOpcode.GetGlobal, ScriptOpcode.SetGlobal, self.addConst(ScriptValue.ofText(name)));
+	}
+
+	/// The variable of `function` that has the name `name`.
+	private i64? localOf(FuncCompileState function, string name) {
+		self.usage?.workOnValues(function.locals.length);
+		for (i64 i = function.locals.length - 1; i >= 0; i -= 1) {
+			if (self.isSameName(function.locals[i].name, name)) {
+				return function.locals[i].slot;
+			}
+		}
+		return null;
+	}
+
+	/// The number that `function` has for the variable `name` of a function around it.
+	private i64? captureOf(FuncCompileState function, string name) {
+		FuncCompileState? around = function.enclosing;
+		if (around == null) {
+			return null;
+		}
+		i64? slot = self.localOf(around, name);
+		if (slot != null) {
+			if (around.captured.add(slot)) {
+				i64? first = around.firstValues[slot];
+				if (first != null) {
+					around.fn.chunk.patchOp(first, ScriptOpcode.NewLocal);
+				}
+			}
+			return self.addCapture(function, (slot, true));
+		}
+		i64? captured = self.captureOf(around, name);
+		return captured == null ? null : self.addCapture(function, (captured, false));
+	}
+
+	private i64 addCapture(FuncCompileState function, (i64, bool) capture) {
+		Vector<(i64, bool)> captures = function.fn.captures;
+		self.usage?.workOnValues(captures.length);
+		var (number, isLocal) = capture;
+		for (i64 i = 0; i < captures.length; i += 1) {
+			var (other, isOtherLocal) = captures[i];
+			if (other == number && isOtherLocal == isLocal) {
+				return i;
+			}
+		}
+		if (captures.length >= MAX_FUNCTION_CAPTURES) {
+			throw self.error(self.peek(), f"a function uses more than {MAX_FUNCTION_CAPTURES} variables of the functions around it");
+		}
+		captures.push(capture);
+		return captures.length - 1;
+	}
+}
