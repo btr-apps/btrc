@@ -63,7 +63,7 @@ static inline int32_t path(Lamp *lamp, const Point *points, uint32_t count) {
 }
 static inline int32_t owner(Lamp *lamp, Window window, Window rest) { (void)lamp; return (int32_t)(uintptr_t)window + (rest != NULL); }
 static inline const uint16_t *text(Lamp *lamp) { static const uint16_t said[] = { 65, 66, 67 }; (void)lamp; return said; }
-static inline uint64_t length(Lamp *lamp) { (void)lamp; return 6; }
+static inline uint64_t length(Lamp *lamp) { (void)lamp; return 3; }
 static inline Lamp *lamp_new(uint32_t level) {
 	static const LampMethods methods = { find, brighter, room, path, owner, text, length, NULL };
 	Lamp *made = malloc(sizeof *made); if (made) { *made = (Lamp){ &methods, level }; lamps += 1; } return made;

@@ -67,6 +67,9 @@ IAudioCaptureClient = { send = true }
 IAudioSessionControl = { send = true }
 
 [native.bindings.overrides]
+IMMDeviceEnumerator_UnregisterEndpointNotificationCallback.blocking = "threadWait"
+IAudioClient_Start.blocking = "io"
+IAudioClient_Stop.blocking = "io"
 CreateEventW = { status = "nullWin", parameters = { arg0 = "nullable", arg3 = "nullable_wide_text" } }
 SetEvent = { status = "none" }
 WaitForSingleObject = { status = "none" }
@@ -77,22 +80,22 @@ freeText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView"
 freeFormat = { of = "CoTaskMemFree", parameters = { arg0 = "view:WaveFormatExtensibleView" } }
 CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
 # In a method, arg0 is the object.
-IMMDeviceEnumerator_EnumAudioEndpoints = { parameters = { arg3 = "out_handle:IMMDeviceCollection" } }
-IMMDeviceEnumerator_GetDefaultAudioEndpoint = { parameters = { arg3 = "out_handle:IMMDevice" } }
-IMMDeviceEnumerator_GetDevice = { parameters = { arg1 = "wide_text", arg2 = "out_handle:IMMDevice" } }
+IMMDeviceEnumerator_EnumAudioEndpoints = { blocking = "io", parameters = { arg3 = "out_handle:IMMDeviceCollection" } }
+IMMDeviceEnumerator_GetDefaultAudioEndpoint = { blocking = "io", parameters = { arg3 = "out_handle:IMMDevice" } }
+IMMDeviceEnumerator_GetDevice = { blocking = "io", parameters = { arg1 = "wide_text", arg2 = "out_handle:IMMDevice" } }
 IMMDeviceCollection_GetCount = { parameters = { arg1 = "out" } }
 IMMDeviceCollection_Item = { parameters = { arg2 = "out_handle:IMMDevice" } }
-IMMDevice_Activate = { parameters = { arg3 = "null", arg4 = "out_handle:IAudioClient" } }
+IMMDevice_Activate = { blocking = "io", parameters = { arg3 = "null", arg4 = "out_handle:IAudioClient" } }
 IMMDevice_GetId = { parameters = { arg1 = "out_view:ForeignWriteView" } }
-IMMDevice_OpenPropertyStore = { parameters = { arg2 = "out_handle:IPropertyStore" } }
+IMMDevice_OpenPropertyStore = { blocking = "io", parameters = { arg2 = "out_handle:IPropertyStore" } }
 audioClient2 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_handle:IAudioClient2" } }
 audioClient3 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_handle:IAudioClient3" } }
-IAudioClient_Initialize = { parameters = { arg6 = "null" } }
-tryInitialize = { of = "IAudioClient_Initialize", status = "none", parameters = { arg6 = "null" } }
+IAudioClient_Initialize = { blocking = "io", parameters = { arg6 = "null" } }
+tryInitialize = { blocking = "io", of = "IAudioClient_Initialize", status = "none", parameters = { arg6 = "null" } }
 IAudioClient_GetBufferSize = { parameters = { arg1 = "out" } }
 IAudioClient_GetStreamLatency = { parameters = { arg1 = "out" } }
 IAudioClient_GetCurrentPadding = { status = "none", parameters = { arg1 = "out" } }
-IAudioClient_IsFormatSupported = { status = "none", parameters = { arg3 = "null" } }
+IAudioClient_IsFormatSupported = { blocking = "io", status = "none", parameters = { arg3 = "null" } }
 IAudioClient_GetMixFormat = { parameters = { arg1 = "out_view:WaveFormatExtensibleView" } }
 IAudioClient_GetDevicePeriod = { parameters = { arg1 = "out", arg2 = "out" } }
 audioRenderClient = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioRenderClient" } }
@@ -101,7 +104,7 @@ audioClock = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle
 audioSessionControl = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioSessionControl" } }
 IAudioClient2_SetClientProperties = { status = "none" }
 IAudioClient3_GetSharedModeEnginePeriod = { status = "none", parameters = { arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
-IAudioClient3_InitializeSharedAudioStream = { status = "none", parameters = { arg4 = "null" } }
+IAudioClient3_InitializeSharedAudioStream = { blocking = "io", status = "none", parameters = { arg4 = "null" } }
 IAudioSessionControl_SetDisplayName = { parameters = { arg1 = "wide_text", arg2 = "null" } }
 IAudioClock_GetFrequency = { parameters = { arg1 = "out" } }
 IAudioClock_GetPosition = { status = "none", parameters = { arg1 = "out", arg2 = "out" } }

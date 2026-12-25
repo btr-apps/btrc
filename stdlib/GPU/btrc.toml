@@ -739,6 +739,7 @@ handle-arrays = [
 WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+IDXGISwapChain3_Present.blocking = "gpuWait"
 D3D12CreateDevice = { blocking = "io", parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
 CreateDXGIFactory2 = { blocking = "io", parameters = { factory = "out_handle:IDXGIFactory4" } }
@@ -747,8 +748,8 @@ DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable
 # In a method, arg0 is the object.
 ID3D12Device_CreateCommandQueue = { parameters = { arg3 = "out_handle:ID3D12CommandQueue" } }
 ID3D12Device_CreateCommandAllocator = { parameters = { arg1 = "as:u32", arg3 = "out_handle:ID3D12CommandAllocator" } }
-ID3D12Device_CreateGraphicsPipelineState = { parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
-ID3D12Device_CreateComputePipelineState = { parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
+ID3D12Device_CreateGraphicsPipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
+ID3D12Device_CreateComputePipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
 checkArchitecture = { of = "ID3D12Device_CheckFeatureSupport", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12ArchitectureData" } }
 checkFormatSupport = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12FormatSupport" } }
 checkSampleLevels = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12SampleLevels" } }
@@ -780,7 +781,7 @@ ID3D12GraphicsCommandList_ClearRenderTargetView = { parameters = { arg2 = "in_ar
 ID3D12GraphicsCommandList_EndQuery = { parameters = { arg2 = "as:u32" } }
 ID3D12GraphicsCommandList_ResolveQueryData = { parameters = { arg2 = "as:u32" } }
 ID3D12Resource_Map = { parameters = { arg2 = "null", arg3 = "out_view:ForeignWriteView" } }
-ID3D12Fence_SetEventOnCompletion = { parameters = { arg2 = "null" } }
+ID3D12Fence_SetEventOnCompletion = { blocking = "gpuWait", parameters = { arg2 = "null" } }
 ID3DBlob_GetBufferPointer = { result = "view:ForeignReadView" }
 IDXGIFactory4_EnumAdapterByLuid = { parameters = { arg3 = "out_handle:IDXGIAdapter1" } }
 IDXGIFactory4_QueryInterface = { parameters = { arg2 = "out_handle:IDXGIFactory5" } }

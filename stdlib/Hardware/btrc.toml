@@ -203,13 +203,17 @@ parameters = { arg3 = "out", arg4 = "raw_buffer" }
 
 # In a method, arg0 is the object.
 [native.bindings.overrides]
+IOUSBDeviceInterface182_USBDeviceOpen.blocking = "io"
+IOUSBDeviceInterface182_SetConfiguration.blocking = "io"
+IOUSBInterfaceInterface190_USBInterfaceOpen.blocking = "io"
+IOUSBInterfaceInterface190_ClearPipeStallBothEnds.blocking = "io"
 usbDevice = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbDevice" } }
 usbInterface = { of = "IOCFPlugInInterface_QueryInterface", status = "negative", parameters = { arg2 = "out_handle:IoUsbInterface" } }
 IOUSBDeviceInterface182_GetConfigurationDescriptorPtr = { parameters = { arg2 = "out_view:ForeignReadView" } }
 IOUSBInterfaceInterface190_GetNumEndpoints = { parameters = { arg1 = "out" } }
 IOUSBInterfaceInterface190_GetPipeProperties = { parameters = { arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out", arg6 = "out" } }
-IOUSBInterfaceInterface190_ReadPipeTO = { parameters = { arg2 = "inout_buffer:arg3" } }
-IOUSBInterfaceInterface190_WritePipeTO = { parameters = { arg2 = "buffer:arg3" } }
+IOUSBInterfaceInterface190_ReadPipeTO = { blocking = "io", parameters = { arg2 = "inout_buffer:arg3" } }
+IOUSBInterfaceInterface190_WritePipeTO = { blocking = "io", parameters = { arg2 = "buffer:arg3" } }
 
 [[native.bindings.records]]
 name = "CfUuidBytes"
