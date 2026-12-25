@@ -154,6 +154,7 @@ class PlatformMenuItems {
 
 /// Live macOS `NSMenu` + `NSMenuItem` peer dispatching actions through `BtrcUiActionTarget`.
 class PlatformMenuPeer {
+	const bool isNative = true;
 	NSMenu nativeMenu;
 	Function<void(string)>? invokeCb;
 	/// What runs before the menu opens.
@@ -200,8 +201,6 @@ class PlatformMenuPeer {
 		NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
 		self.shown.places[id] = MenuPlace(place.index, enabled);
 	}
-
-	@inline @realtime bool isNative { get => true; }
 
 	i64 nativeItemCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
 
@@ -373,6 +372,7 @@ void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedE
 
 /// Live macOS `NSStatusBar` / `NSStatusItem` peer (`@closes`, removing item on close).
 class PlatformTrayPeer {
+	const bool isNative = true;
 	NSStatusBar? statusBar;
 	NSStatusItem? item;
 	bool isClosed = false;
@@ -399,8 +399,6 @@ class PlatformTrayPeer {
 			self.setSymbolIcon(symbolIcon);
 		}
 	}
-
-	@inline @realtime bool isNative { get => true; }
 
 	string nativeTitle { get {
 		NSStatusItem? st = self.item;

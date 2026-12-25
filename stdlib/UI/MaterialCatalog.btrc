@@ -78,38 +78,3 @@ public const i64 MATERIAL_KIND_COUNT = 7;
 @inline @realtime public Color materialBorder(ThemeMode mode, MaterialKind mat) {
 	return borderOf(mat).inMode(mode);
 }
-
-/// How `NSVisualEffectView` draws a material: an `NSVisualEffectMaterial` and an `NSVisualEffectBlendingMode`.
-struct VisualEffect {
-	i64 material;
-	i64 blending;
-}
-
-@inline @realtime VisualEffect visualEffect(MaterialKind mat) {
-	switch (mat) {
-		case MaterialKind.None:
-			return VisualEffect(12, 0);
-		case MaterialKind.Hud:
-			return VisualEffect(13, 0);
-		case MaterialKind.Sidebar:
-			return VisualEffect(7, 0);
-		case MaterialKind.Popover:
-			return VisualEffect(6, 0);
-		case MaterialKind.Sheet:
-			return VisualEffect(11, 0);
-		case MaterialKind.Toolbar:
-			return VisualEffect(3, 1);
-		case MaterialKind.Overlay:
-			return VisualEffect(15, 1);
-	}
-}
-
-/// macOS `NSVisualEffectMaterial` enum scalar for `mat`.
-@inline @realtime public i64 appkitVisualEffectMaterial(MaterialKind mat) {
-	return visualEffect(mat).material;
-}
-
-/// macOS `NSVisualEffectBlendingMode` scalar for `mat` (`0` = behind window, `1` = within window).
-@inline @realtime public i64 appkitVisualEffectBlending(MaterialKind mat) {
-	return visualEffect(mat).blending;
-}

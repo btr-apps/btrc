@@ -38,6 +38,7 @@ class PlatformMenuItems {
 
 /// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
 class PlatformMenuPeer {
+	const bool isNative = false;
 	string title;
 	Function<void(string)>? invokeCb;
 	/// What runs before the menu opens, which only a system's menu does.
@@ -50,8 +51,6 @@ class PlatformMenuPeer {
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems();
 	}
-
-	@inline @realtime bool isNative { get => false; }
 	i64 nativeItemCount { get => self.shown.ids.length; }
 
 	/// Items for this menu, with none in them yet.
@@ -105,6 +104,7 @@ class PlatformMenuPeer {
 
 /// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
 class PlatformTrayPeer {
+	const bool isNative = false;
 	string nativeTitle;
 	string nativeTooltip;
 	string curIcon;
@@ -115,8 +115,6 @@ class PlatformTrayPeer {
 		self.nativeTooltip = tooltip;
 		self.curIcon = symbolIcon;
 	}
-
-	@inline @realtime bool isNative { get => false; }
 	bool hasNativeIcon { get => !self.curIcon.isEmpty; }
 
 	void setTitle(string title) {
