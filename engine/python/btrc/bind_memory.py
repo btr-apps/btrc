@@ -74,14 +74,14 @@ def inout_len_type(cls, p: RawParam) -> str:
 
 def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_name: dict[str, int],
                       p_ov: dict[str, str], skip: set[int], sym_key: str) -> dict[int, tuple[str, int]]:
-    """Pre-pass pairing non-adjacent `buffer:<len>`, `text:<len>` and `[nullable_]inout_buffer:<len>` overrides."""
+    """Pre-pass pairing non-adjacent `text:<len>`, `[nullable_]buffer:<len>` and `[nullable_]inout_buffer:<len>`."""
     pairs: dict[int, tuple[str, int]] = {}
     for i, p in enumerate(raw_params):
         if i in skip:
             continue
         okey = next((k for k in (p.name, pnames[i], f"arg{i}") if k in p_ov), "")
         po = p_ov.get(okey, "")
-        if not po.startswith(("buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:")):
+        if not po.startswith(("buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:")):
             continue
         if p.type.sal_count:
             raise cls._err(f"buffer override conflicts with SAL count on '{p.name or pnames[i]}' in '{sym_key}'")
@@ -91,7 +91,7 @@ def prepass_buf_pairs(cls, raw_params: list[RawParam], pnames: list[str], by_nam
         lidx = by_name[lname]
         if lidx == i or lidx in skip:
             raise cls._err(f"invalid paired length parameter '{lname}' in '{sym_key}'")
-        if mode in ("buffer", "text"):
+        if mode in ("buffer", "nullable_buffer", "text"):
             if not cls._int_len_type(raw_params[lidx]):
                 raise cls._err(f"buffer length parameter '{lname}' must be integer in '{sym_key}'")
         elif not inout_len_type(cls, raw_params[lidx]):
