@@ -72,8 +72,8 @@ class WasapiFactory {
 	ComGuid enumeratorClass = comGuid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E);
 	ComGuid enumeratorId = comGuid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6);
 	ComGuid clientId = comGuid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2);
-	ComGuid modernClientId = comGuid(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
-	ComGuid shortClientId = comGuid(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
+	ComGuid client2Id = comGuid(0x726778CD, 0xF60A, 0x4EDA, 0x82DEE47610CD78AA);
+	ComGuid client3Id = comGuid(0x7ED4EE07, 0x8E67, 0x4CD4, 0x8C1A2B7A5987AD42);
 
 	public WasapiFactory() {}
 
@@ -87,27 +87,27 @@ class WasapiFactory {
 
 	/// The endpoint with this ID, in null-terminated UTF-16.
 	@send public IMMDevice device(MemoryRange<u16> deviceId) {
-		return deviceEnumGetDevice(self.enumerator(), deviceId);
+		return IMMDeviceEnumerator_GetDevice(self.enumerator(), deviceId);
 	}
 
 	/// A client that isn't initialized yet. A client can be initialized only once, also when that fails.
 	@send public IAudioClient client(IMMDevice device) {
-		return deviceActivate(device, self.clientId, COM_IN_PROCESS, null);
+		return IMMDevice_Activate(device, self.clientId, COM_IN_PROCESS);
 	}
 
-	/// The same as an `IAudioClient2`, which can be told what it is for, or `null` before Windows 8.
-	@send public IAudioClient? modernClient(IMMDevice device) {
+	/// The same client as an `IAudioClient2`, which can be told what it is for, or `null` before Windows 8.
+	@send public IAudioClient2? client2(IAudioClient client) {
 		try {
-			return deviceActivate(device, self.modernClientId, COM_IN_PROCESS, null);
+			return audioClient2(client, self.client2Id);
 		} catch (IError olderWindows) {
 			return null;
 		}
 	}
 
-	/// The same as an `IAudioClient3`, which has short periods, or `null` before Windows 10.
-	@send public IAudioClient? shortClient(IMMDevice device) {
+	/// The same client as an `IAudioClient3`, which has short periods, or `null` before Windows 10.
+	@send public IAudioClient3? client3(IAudioClient client) {
 		try {
-			return deviceActivate(device, self.shortClientId, COM_IN_PROCESS, null);
+			return audioClient3(client, self.client3Id);
 		} catch (IError olderWindows) {
 			return null;
 		}
@@ -116,28 +116,25 @@ class WasapiFactory {
 
 /// What the endpoints of Windows are called and what they run with.
 class WasapiDevices {
-	private static u32 flow(bool isInput) {
-		return u32(isInput ? eCapture() : eRender());
+	private static i32 flow(bool isInput) {
+		return i32(isInput ? eCapture() : eRender());
 	}
 
 	/// ID of the default endpoint in one direction, or empty when there is none, as after the last one was unplugged.
 	public static string defaultId(IMMDeviceEnumerator devices, bool isInput) {
 		try {
-			return WasapiDevices.idOf(deviceEnumGetDefaultEndpoint(devices, WasapiDevices.flow(isInput), u32(eConsole())));
+			return WasapiDevices.idOf(IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, WasapiDevices.flow(isInput), i32(eConsole())));
 		} catch (PlatformError noDefault) {
 			return "";
 		}
 	}
 
 	private static string idOf(IMMDevice device) {
-		ForeignWriteView text = deviceGetId(device);
+		ForeignWriteView text = IMMDevice_GetId(device);
 		try {
 			return UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, WASAPI_MAX_TEXT_UNITS));
 		} finally {
-			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
-			if (allocator != null) {
-				comMallocFreeText(allocator, text);
-			}
+			freeText(text);
 		}
 	}
 
@@ -151,7 +148,7 @@ class WasapiDevices {
 		key.setData4(group.data4());
 		key.setPid(14);
 		PropVariant value = PropVariant();
-		propertyStoreGetValue(deviceOpenPropertyStore(device, u32(STGM_READ())), key, value);
+		IPropertyStore_GetValue(IMMDevice_OpenPropertyStore(device, u32(STGM_READ())), key, value);
 		try {
 			ForeignWriteView text = value.text();
 			if (i64(value.kind()) != VT_LPWSTR() || text.isNull()) {
@@ -165,7 +162,7 @@ class WasapiDevices {
 
 	public static WasapiMixFormat mixFormat(IAudioClient client) {
 		WasapiMixFormat mix = WasapiMixFormat();
-		WaveFormatExtensibleView format = audioClientGetMixFormat(client);
+		WaveFormatExtensibleView format = IAudioClient_GetMixFormat(client);
 		try {
 			mix.sampleRate = f64(format.sampleRate());
 			mix.channels = i64(format.channels());
@@ -173,21 +170,18 @@ class WasapiDevices {
 				mix.speakers = format.speakers();
 			}
 		} finally {
-			IMalloc? allocator = CoGetMalloc(u32(MEMCTX_TASK()));
-			if (allocator != null) {
-				comMallocFreeFormat(allocator, format);
-			}
+			freeFormat(format);
 		}
-		var (period, least) = audioClientGetDevicePeriod(client);
+		var (period, least) = IAudioClient_GetDevicePeriod(client);
 		mix.period = period;
 		mix.leastPeriod = least;
 		return mix;
 	}
 
-	/// The periods of a client that `shortClient` made.
-	public static WasapiPeriods periods(IAudioClient client, WasapiFormat format) {
+	/// The periods that a client can have for sound in this format.
+	public static WasapiPeriods periods(IAudioClient3 client, WasapiFormat format) {
 		WasapiPeriods periods = WasapiPeriods();
-		var (status, usual, step, least, most) = audioClientGetSharedModeEnginePeriod(client, format.wave);
+		var (status, usual, step, least, most) = IAudioClient3_GetSharedModeEnginePeriod(client, format.wave);
 		if (status >= 0) {
 			periods.usual = i64(usual);
 			periods.step = i64(step);
@@ -212,7 +206,7 @@ class WasapiDevices {
 		WasapiMixFormat mix = WasapiDevices.mixFormat(client);
 		i64 usual = mix.periodFrames(mix.sampleRate);
 		i64 least = usual;
-		IAudioClient? short = factory.shortClient(device);
+		IAudioClient3? short = factory.client3(client);
 		if (short != null) {
 			WasapiPeriods periods = WasapiDevices.periods(short, WasapiFormat(WasapiSample.Float32, mix.channels, mix.sampleRate, mix.speakers));
 			usual = periods.usual > 0 ? periods.usual : usual;
@@ -225,15 +219,15 @@ class WasapiDevices {
 	private static void list(bool isInput, Vector<AudioDevice> found) {
 		WasapiFactory factory = WasapiFactory();
 		IMMDeviceEnumerator devices = factory.enumerator();
-		IMMDeviceCollection active = deviceEnumAudioEndpoints(devices, WasapiDevices.flow(isInput), u32(DEVICE_STATE_ACTIVE()));
-		u32 count = deviceCollGetCount(active);
+		IMMDeviceCollection active = IMMDeviceEnumerator_EnumAudioEndpoints(devices, WasapiDevices.flow(isInput), u32(DEVICE_STATE_ACTIVE()));
+		u32 count = IMMDeviceCollection_GetCount(active);
 		if (count == 0) {
 			return;
 		}
 		string defaultId = WasapiDevices.defaultId(devices, isInput);
 		for (u32 i = 0; i < count; i += 1) {
 			try {
-				IMMDevice device = deviceCollItem(active, i);
+				IMMDevice device = IMMDeviceCollection_Item(active, i);
 				string id = WasapiDevices.idOf(device);
 				string name = WasapiDevices.nameOf(device);
 				AudioDeviceChannels channels = WasapiDevices.channels(factory, device, id == defaultId);

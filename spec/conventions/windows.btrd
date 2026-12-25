@@ -26,6 +26,9 @@ syntax words_header;
 syntax nullable;
 @syntax("_Ret_notnull_", "_COM_Outptr_")
 syntax nonnull;
+// What headers for C call the address, after the object, at which a method leaves the structure that it returns.
+@syntax("__ret", "RetVal")
+syntax result_address;
 
 // Windows LLP64 scalar overrides (`long` is 32-bit on Windows) and Win32 typedefs.
 @map(foreign = "long", to = "i32")

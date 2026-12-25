@@ -322,24 +322,27 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "static inline void child_rel(IMatChild *c) { if (c) { g_child_rel += 1; free(c); } }\n"
             "static inline void child_addref(IMatChild *c) { (void)c; }\n"
             "static inline int32_t child_rel_count(void) { return g_child_rel; }\n"
-            "static inline val_pair_t vt_add_pair(void *self, val_pair_t p, const val_pair_t *q, com_arg_t *a,\n"
+            "static inline val_pair_t vt_add_pair(com_root_t *self, val_pair_t p, const val_pair_t *q, com_arg_t *a,\n"
             "                                     val_pair_t *out_p) {\n"
             "    (void)self;\n"
             "    val_pair_t r = { p.x + q->x + a->bias, p.y + q->y };\n"
             "    *out_p = r;\n"
             "    return r;\n"
             "}\n"
-            "static inline int32_t vt_create_mat(void *self, IMatChild **out_c) {\n"
+            "static inline int32_t vt_create_mat(com_root_t *self, IMatChild **out_c) {\n"
             "    (void)self;\n"
             "    IMatChild *c = (IMatChild *)calloc(1, sizeof(IMatChild)); c->tag = 99; *out_c = c; return 0;\n"
             "}\n"
             "static inline val_pair_t rt_fn_pair(com_arg_t *a, val_pair_t *out_p) {\n"
             "    val_pair_t r = { a->bias, a->bias * 2 }; *out_p = r; return r;\n"
             "}\n"
-            "typedef struct { void (*slots[6])(void); } root_vtbl_t;\n"
+            "typedef struct {\n"
+            "    void (*unused)(com_root_t *self);\n"
+            "    val_pair_t (*add_pair)(com_root_t *self, val_pair_t p, const val_pair_t *q, com_arg_t *a, val_pair_t *out_p);\n"
+            "    int32_t (*create_mat)(com_root_t *self, IMatChild **out_c);\n"
+            "} root_vtbl_t;\n"
             "struct com_root { const root_vtbl_t *vtbl; };\n"
-            "static const root_vtbl_t g_rvtbl = {{ NULL, NULL, NULL,\n"
-            "    (void (*)(void))vt_add_pair, (void (*)(void))vt_create_mat, NULL }};\n"
+            "static const root_vtbl_t g_rvtbl = { NULL, vt_add_pair, vt_create_mat };\n"
             "static inline com_root_t *root_new(void) {\n"
             "    com_root_t *o = (com_root_t *)calloc(1, sizeof(com_root_t)); o->vtbl = &g_rvtbl; return o;\n"
             "}\n"
@@ -356,27 +359,20 @@ class XplatBinderRound1Tests(unittest.TestCase):
         )
         toml = (
             '[[native.bindings]]\nmodule = "MatApp.Raw"\nconventions = "mconv"\nconventions-file = "m.btrd"\n'
-            'header = ["m.h"]\nsymbols = ["root_new", "arg_new", "child_rel_count", "rt_fn_pair"]\n\n'
+            'header = ["m.h"]\nsymbols = ["root_new", "arg_new", "child_rel_count", "rt_fn_pair", '
+            '"com_root_t_add_pair", "com_root_t_create_mat"]\n\n'
+            '[native.bindings.overrides.com_root_t_add_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
+            '[native.bindings.overrides.com_root_t_create_mat]\nstatus = "negative"\n'
+            'parameters = { out_c = "out_handle:IMatChild" }\n\n'
             '[native.bindings.overrides.rt_fn_pair]\nrealtime = true\nparameters = { out_p = "out" }\n\n'
             '[[native.bindings.records]]\nname = "ValPair"\nc-type = "val_pair_t"\nby-value = true\n'
-            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n\n'
-            '[[native.bindings.com-calls]]\nname = "comAddPair"\nhandle = "ComRoot"\nslot = 3\n'
-            'result = "ValPair"\nrealtime = true\n'
-            'params = [\n'
-            '    { name = "p", role = "value", type = "ValPair" },\n'
-            '    { name = "q", role = "value", type = "ValPair", c-type = "const val_pair_t *" },\n'
-            '    { name = "a", role = "handle", handle = "ComArg", c-type = "com_arg_t *" },\n'
-            '    { name = "outP", role = "out_scalar", type = "ValPair", c-type = "val_pair_t *" },\n'
-            ']\n\n'
-            '[[native.bindings.com-calls]]\nname = "comCreateMat"\nhandle = "ComRoot"\nslot = 4\n'
-            'c-result = "int32_t"\nresult = "i32"\nstatus = "negative"\n'
-            'params = [{ name = "outC", role = "out_handle", handle = "IMatChild", c-type = "IMatChild **" }]\n'
+            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n'
         )
         main_src = (
             "import MatApp.Raw;\n"
             "class ArgBox {\n\tpublic ComArg a;\n\tpublic ArgBox(ComArg a) { self.a = a; }\n}\n"
             "@realtime @noThrow (ValPair, ValPair) rtCallCom(ComRoot r, ComArg a) {\n"
-            "\treturn comAddPair(r, ValPair(1, 2), ValPair(3, 4), a);\n"
+            "\treturn com_root_t_add_pair(r, ValPair(1, 2), ValPair(3, 4), a);\n"
             "}\n"
             "@realtime @noThrow (ValPair, ValPair) rtCallC(ComArg a) {\n"
             "\treturn rt_fn_pair(a);\n"
@@ -394,8 +390,8 @@ class XplatBinderRound1Tests(unittest.TestCase):
             "\t\tsum1 = p1.x + p1.y + p2.x + p2.y;\n"
             "\t\tvar (cp1, cp2) = rtCallC(arg);\n"
             "\t\tc1 = cp1.x + cp2.y;\n"
-            "\t\t// B1: IMatChild was never in symbols=[], materialized directly by comCreateMat!\n"
-            "\t\tIMatChild mc = comCreateMat(root);\n"
+            "\t\t// B1: IMatChild was never in symbols=[], materialized directly by the method!\n"
+            "\t\tIMatChild mc = com_root_t_create_mat(root);\n"
             "\t\tbool mcOk = mc.rawAddress() != u64(0);\n"
             "\t\tif (!mcOk) { return; }\n"
             "\t} finally {\n"

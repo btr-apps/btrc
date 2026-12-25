@@ -4,7 +4,7 @@
 3. Android `JNI_OnLoad`/`JNI_OnUnload` + atomic `JavaVM *` + `pthread_key_t` thread-exit detach (live C11+pthread)
 4. Zero-alloc `@realtime` value `struct` views (`ForeignReadView`, `ForeignWriteView`, `{Rec}View`) & handle `memory`
 5. Expanded `[[native.bindings.records]]`: indexed paths, `byteSize()`, `view`, `array`, 6 new pointer/handle fields
-6. Expanded `[[native.bindings.com-calls]]`: all param roles, `result-handle`/`result-view`, `realtime` null guard
+6. The methods of a C object by the header's names: all param roles, handle and view results, `realtime` null guard
 7. C-FFI upgrades: named C `enum`, callback `view`/`handle`, `realtime`/`view:` overrides, `callback_ctx:`,
    `in_array`, non-adjacent `buffer:`/`[nullable_]inout_buffer:`, `emit_cb_call` nullable handle.
 """
@@ -651,8 +651,8 @@ class XplatBinderTests(unittest.TestCase):
                 r_bad, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(r_bad, "E0144", expect), f"{expect}: {r_bad.diagnostics}")
 
-    def test_expanded_com_calls(self):
-        """Pillar 5: expanded com-calls (all param roles, out_handle leak guard, result-view/handle, realtime guard)."""
+    def test_methods_of_an_object(self):
+        """Pillar 5: methods (all param roles, out_handle leak guard, results that are views and handles, realtime guard)."""
         hdr = (
             "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n"
             "typedef struct com_obj com_obj_t;\n"
@@ -663,7 +663,7 @@ class XplatBinderTests(unittest.TestCase):
             "static inline void child_release(child_obj_t *c) { if (c) { g_child_freed += 1; free(c); } }\n"
             "static inline int32_t child_tag(child_obj_t *c) { return c ? c->tag : -1; }\n"
             "static inline int32_t child_freed(void) { return g_child_freed; }\n"
-            "static inline int32_t vt_mixed(void *self, int32_t a, child_obj_t *h, const void *v, uint8_t *buf,\n"
+            "static inline int32_t vt_mixed(com_obj_t *self, int32_t a, child_obj_t *h, const void *v, uint8_t *buf,\n"
             "                               const char *cs, const uint16_t *ws, int32_t *out_s, void **out_v) {\n"
             "    (void)self;\n"
             "    int32_t tot = a + (h ? h->tag : 0) + (v ? ((const uint8_t *)v)[0] : 0) + (buf ? buf[0] : 0);\n"
@@ -672,25 +672,30 @@ class XplatBinderTests(unittest.TestCase):
             "    *out_s = tot; *out_v = g_view_mem;\n"
             "    return 0;\n"
             "}\n"
-            "static inline int32_t vt_make_child(void *self, int32_t fail, child_obj_t **out_c) {\n"
+            "static inline int32_t vt_make_child(com_obj_t *self, int32_t fail, child_obj_t **out_c) {\n"
             "    (void)self;\n"
             "    child_obj_t *c = (child_obj_t *)calloc(1, sizeof(child_obj_t)); c->tag = 77;\n"
             "    *out_c = c;\n"
             "    return fail ? -1 : 0;\n"
             "}\n"
-            "static inline child_obj_t *vt_ret_child(void *self, int32_t make_null) {\n"
+            "static inline child_obj_t *vt_ret_child(com_obj_t *self, int32_t make_null) {\n"
             "    (void)self;\n"
             "    if (make_null) return NULL;\n"
             "    child_obj_t *c = (child_obj_t *)calloc(1, sizeof(child_obj_t)); c->tag = 88; return c;\n"
             "}\n"
-            "static inline void *vt_rt_view(void *self, int32_t off) {\n"
+            "static inline void *vt_rt_view(com_obj_t *self, int32_t off) {\n"
             "    (void)self; return g_view_mem + off;\n"
             "}\n"
-            "typedef struct { void (*slots[8])(void); } com_vtbl_t;\n"
+            "typedef struct {\n"
+            "    void (*unused)(com_obj_t *self);\n"
+            "    int32_t (*mixed)(com_obj_t *self, int32_t a, child_obj_t *h, const void *v, uint8_t *buf,\n"
+            "                     const char *cs, const uint16_t *ws, int32_t *out_s, void **out_v);\n"
+            "    int32_t (*make_child)(com_obj_t *self, int32_t fail, child_obj_t **out_c);\n"
+            "    child_obj_t *(*ret_child)(com_obj_t *self, int32_t make_null);\n"
+            "    void *(*rt_view)(com_obj_t *self, int32_t off);\n"
+            "} com_vtbl_t;\n"
             "struct com_obj { const com_vtbl_t *vtbl; };\n"
-            "static const com_vtbl_t g_vtbl = {{ NULL, NULL, NULL,\n"
-            "    (void (*)(void))vt_mixed, (void (*)(void))vt_make_child,\n"
-            "    (void (*)(void))vt_ret_child, (void (*)(void))vt_rt_view, NULL }};\n"
+            "static const com_vtbl_t g_vtbl = { NULL, vt_mixed, vt_make_child, vt_ret_child, vt_rt_view };\n"
             "static inline com_obj_t *com_new(void) {\n"
             "    com_obj_t *o = (com_obj_t *)calloc(1, sizeof(com_obj_t)); o->vtbl = &g_vtbl; return o;\n"
             "}\n"
@@ -708,31 +713,15 @@ class XplatBinderTests(unittest.TestCase):
         toml = (
             '[[native.bindings]]\nmodule = "ComApp.Raw"\nconventions = "comconv"\n'
             'conventions-file = "com.btrd"\nheader = ["com.h"]\n'
-            'symbols = ["com_new", "child_tag", "child_freed"]\n\n'
-            '[[native.bindings.com-calls]]\nname = "comMixed"\nhandle = "ComObj"\nslot = 3\n'
-            'c-result = "int32_t"\nresult = "i32"\nstatus = "negative"\n'
-            'params = [\n'
-            '    { name = "a", c-type = "int32_t", type = "i32" },\n'
-            '    { name = "h", role = "handle", handle = "ChildObj", c-type = "child_obj_t *", nullable = true },\n'
-            '    { name = "v", role = "view", view = "ForeignReadView", c-type = "const void *" },\n'
-            '    { name = "buf", role = "buffer", elem = "u8", c-type = "uint8_t *", nullable = true },\n'
-            '    { name = "cs", role = "cstr", c-type = "const char *", nullable = true },\n'
-            '    { name = "ws", role = "wstr", c-type = "const uint16_t *", nullable = true },\n'
-            '    { name = "outS", role = "out_scalar", type = "i32", c-type = "int32_t *" },\n'
-            '    { name = "outV", role = "out_view", view = "ForeignReadView", c-type = "void **" },\n'
-            ']\n\n'
-            '[[native.bindings.com-calls]]\nname = "comMakeChild"\nhandle = "ComObj"\nslot = 4\n'
-            'c-result = "int32_t"\nresult = "i32"\nstatus = "negative"\n'
-            'params = [\n'
-            '    { name = "fail", c-type = "int32_t", type = "i32" },\n'
-            '    { name = "outC", role = "out_handle", handle = "ChildObj", c-type = "child_obj_t **" },\n'
-            ']\n\n'
-            '[[native.bindings.com-calls]]\nname = "comRetChild"\nhandle = "ComObj"\nslot = 5\n'
-            'result-handle = "ChildObj"\nnullable = true\n'
-            'params = [{ name = "makeNull", c-type = "int32_t", type = "i32" }]\n\n'
-            '[[native.bindings.com-calls]]\nname = "comRtView"\nhandle = "ComObj"\nslot = 6\n'
-            'result-view = "ForeignReadView"\nrealtime = true\n'
-            'params = [{ name = "off", c-type = "int32_t", type = "i32" }]\n'
+            'symbols = ["com_new", "child_tag", "child_freed", "com_obj_t_mixed", "com_obj_t_make_child", '
+            '"com_obj_t_ret_child", "com_obj_t_rt_view"]\n\n'
+            '[native.bindings.overrides]\n'
+            'com_obj_t_mixed = { status = "negative", parameters = { h = "nullable", v = "view:ForeignReadView", '
+            'buf = "nullable_raw_buffer", cs = "nullable_text", ws = "nullable_wide_text", out_s = "out", '
+            'out_v = "out_view:ForeignReadView" } }\n'
+            'com_obj_t_make_child = { status = "negative", parameters = { out_c = "out_handle:ChildObj" } }\n'
+            'com_obj_t_ret_child = { result = "owned" }\n'
+            'com_obj_t_rt_view = { result = "view:ForeignReadView", realtime = true }\n'
         )
         main_src = (
             "import ComApp.Raw;\n"
@@ -741,7 +730,7 @@ class XplatBinderTests(unittest.TestCase):
             "\tpublic ComHolder(ComObj obj) { self.obj = obj; }\n"
             "}\n"
             "@realtime @noThrow u8 rtPeek(ComObj obj, i32 off) {\n"
-            "\tForeignReadView v = comRtView(obj, off);\n"
+            "\tForeignReadView v = com_obj_t_rt_view(obj, off);\n"
             "\treturn v.isNull() ? u8(0) : v.readByteAt(0);\n"
             "}\n"
             "void main() {\n"
@@ -754,17 +743,17 @@ class XplatBinderTests(unittest.TestCase):
             "\ttry {\n"
             "\t\tif (obj == null) { return; }\n"
             "\t\thold = ComHolder(obj);\n"
-            "\t\tc = comMakeChild(obj, 0);\n"
-            "\t\ttry { ChildObj leaked = comMakeChild(obj, 1); leaked.close(); } catch (PlatformError e) { failThrew = true; }\n"
+            "\t\tc = com_obj_t_make_child(obj, 0);\n"
+            "\t\ttry { ChildObj leaked = com_obj_t_make_child(obj, 1); leaked.close(); } catch (PlatformError e) { failThrew = true; }\n"
             "\t\tfreedAfterThrow = child_freed();\n"
-            "\t\tForeignReadView rv0 = comRtView(obj, 0);\n"
+            "\t\tForeignReadView rv0 = com_obj_t_rt_view(obj, 0);\n"
             "\t\tMemoryRange<u8> b = MemoryRange.allocate<u8>(1); b[0] = u8(5);\n"
             "\t\tMemoryRange<u16> ws = MemoryRange.allocate<u16>(2); ws[0] = u16(65); ws[1] = u16(0);\n"
-            '\t\tvar (mv, mview) = comMixed(obj, 1, c, rv0, b, "hi", ws);\n'
+            '\t\tvar (mv, mview) = com_obj_t_mixed(obj, 1, c, rv0, b, "hi", ws);\n'
             "\t\tmxVal = mv; mxB2 = mview.readByteAt(2);\n"
-            "\t\trc1 = comRetChild(obj, 0);\n"
+            "\t\trc1 = com_obj_t_ret_child(obj, 0);\n"
             "\t\trc1Ok = rc1 != null;\n"
-            "\t\tChildObj? rcNull = comRetChild(obj, 1);\n"
+            "\t\tChildObj? rcNull = com_obj_t_ret_child(obj, 1);\n"
             "\t\trcNullOk = rcNull == null;\n"
             "\t\tif (rcNull != null) { rcNull.close(); }\n"
             "\t\tpeek1 = rtPeek(obj, 1);\n"
@@ -785,24 +774,24 @@ class XplatBinderTests(unittest.TestCase):
             # 1 + 77 + 11 + 5 + 100 + 1000 = 1194
             self.assertEqual(out.strip(), "true:1:1194:33:true:true:22:0")
 
-            # Negative E0144 checks on com-calls.
+            # What an override can't say of a method.
             (pkg / "Main.btrc").write_text("import ComApp.Raw;\nvoid main() {}\n")
-            for bad_com, expect in (
-                ('[[native.bindings.records]]\nname = "AllocR"\nc-type = "struct child_obj"\nfields = []\n'
-                 '[[native.bindings.com-calls]]\nname = "badOut"\nhandle = "ComObj"\nslot = 3\n'
-                 'params = [{ name = "o", role = "out_handle", handle = "AllocR", c-type = "void **" }]\n',
-                 "invalid out_handle"),
-                ('[[native.bindings.com-calls]]\nname = "badRt"\nhandle = "ComObj"\nslot = 3\n'
-                 'realtime = true\nparams = [{ name = "s", role = "cstr", c-type = "const char *" }]\n',
-                 "forbids role"),
-                ('[[native.bindings.com-calls]]\nname = "badMulti"\nhandle = "ComObj"\nslot = 3\n'
-                 'c-result = "int32_t"\nresult = "i32"\n'
-                 'params = [{ name = "o", role = "out_handle", handle = "ChildObj", c-type = "child_obj_t **" }]\n',
+            for bad, expect in (
+                ('"com_obj_t_make_child"]\n[native.bindings.overrides.com_obj_t_make_child]\n'
+                 'parameters = { out_c = "out_handle:AllocR" }\n'
+                 '[[native.bindings.records]]\nname = "AllocR"\nc-type = "struct child_obj"\nfields = []\n',
+                 "out_handle override"),
+                ('"com_obj_t_mixed"]\n[native.bindings.overrides.com_obj_t_mixed]\nrealtime = true\n'
+                 'parameters = { h = "nullable", v = "view:ForeignReadView", buf = "nullable_raw_buffer", cs = "text", '
+                 'ws = "nullable_wide_text", out_s = "out", out_v = "out_view:ForeignReadView" }\n',
+                 "forbids parameter 'cs'"),
+                ('"com_obj_t_make_child"]\n[native.bindings.overrides.com_obj_t_make_child]\nstatus = "none"\n'
+                 'parameters = { out_c = "out_handle:ChildObj" }\n',
                  "@closes"),
             ):
                 tables(pkg,
                     '[[native.bindings]]\nmodule = "ComApp.Raw"\nconventions = "comconv"\n'
-                    'conventions-file = "com.btrd"\nheader = ["com.h"]\nsymbols = ["com_new", "child_tag"]\n\n' + bad_com
+                    'conventions-file = "com.btrd"\nheader = ["com.h"]\nsymbols = ["com_new", "child_tag", ' + bad
                 )
                 r_bad, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(r_bad, "E0144", expect), f"{expect}: {r_bad.diagnostics}")

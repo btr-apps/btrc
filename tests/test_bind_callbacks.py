@@ -243,23 +243,29 @@ class BindCallbackTests(unittest.TestCase):
             res_alloc = build.build(pkg, tmp / "store", language=LANGUAGE)
             self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
 
-    def test_com_sink_and_com_calls_live_c11(self):
+    def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
-        custom vtable methods) invoked through `@externComCall` with HRESULT status checks."""
+        methods of its own), called by the names that the header gives the methods, with HRESULT status checks."""
         hdr = (
             "#include <stdint.h>\n"
-            "typedef struct probe_com_obj *probe_com_t;\n"
-            "static inline int32_t probe_qi(probe_com_t obj, int use_custom) {\n"
+            "typedef struct probe_com probe_com;\n"
+            "typedef struct {\n"
+            "    int32_t (*QueryInterface)(probe_com *self, const void *riid, void **out);\n"
+            "    uint32_t (*AddRef)(probe_com *self);\n"
+            "    uint32_t (*Release)(probe_com *self);\n"
+            "    int32_t (*AddPair)(probe_com *self, int32_t a, int32_t b);\n"
+            "    int32_t (*CheckHr)(probe_com *self, int32_t code);\n"
+            "} probe_com_methods;\n"
+            "struct probe_com { const probe_com_methods *lpVtbl; };\n"
+            "static inline int32_t probe_qi(probe_com *obj, int use_custom) {\n"
             "    const uint8_t custom[16] = { 204, 138, 145, 36, 179, 100, 193, 55, 140, 169, 116, 166, 110, 153, 87, 168 };\n"
             "    const uint8_t iunk[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70 };\n"
             "    const uint8_t bad[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };\n"
             "    const uint8_t *riid = use_custom == 1 ? custom : (use_custom == 0 ? iunk : bad);\n"
-            "    typedef struct { void (* const *lpVtbl)(void); } iface_t;\n"
-            "    const iface_t *o = (const iface_t *)obj;\n"
             "    void *out = 0;\n"
-            "    int32_t hr = ((int32_t (*)(void *, const void *, void **))o->lpVtbl[0])(obj, riid, &out);\n"
+            "    int32_t hr = obj->lpVtbl->QueryInterface(obj, riid, &out);\n"
             "    if (hr == 0 && out != 0) {\n"
-            "        ((uint32_t (*)(void *))o->lpVtbl[2])(out);\n"
+            "        ((probe_com *)out)->lpVtbl->Release((probe_com *)out);\n"
             "    }\n"
             "    return hr;\n"
             "}\n"
@@ -269,34 +275,20 @@ class BindCallbackTests(unittest.TestCase):
             'module = "ComApp.Raw"\n'
             'conventions = "c"\n'
             'header = ["com_probe.h"]\n'
-            'symbols = ["probe_qi"]\n'
+            'symbols = ["probe_qi", "probe_com_AddPair", "probe_com_CheckHr"]\n'
+            '\n'
+            '[native.bindings.overrides.probe_com_CheckHr]\n'
+            'status = "negative"\n'
             '\n'
             '[[native.bindings.com-sinks]]\n'
             'name = "CalcSink"\nthread = "caller"\n'
             'iids = ["24918ACC-64B3-37C1-8CA9-74A66E9957A8"]\n'
-            "handle-pattern = '^probe_com_t$'\n"
-            'handle-c-type = "probe_com_t"\n'
+            "handle-pattern = '^probe_com \\*$'\n"
+            'handle-c-type = "probe_com *"\n'
             'methods = [\n'
             '    { name = "addPair", c-result = "int32_t", result = "i32", closed-value = "-7", params = [{ name = "a", c-type = "int32_t", type = "i32" }, { name = "b", c-type = "int32_t", type = "i32" }] },\n'
             '    { name = "checkHr", c-result = "int32_t", result = "i32", closed-value = "-2147467259", params = [{ name = "code", c-type = "int32_t", type = "i32" }] },\n'
             ']\n'
-            '\n'
-            '[[native.bindings.com-calls]]\n'
-            'name = "callAddPair"\n'
-            'handle = "CalcSink"\n'
-            'slot = 3\n'
-            'c-result = "int32_t"\n'
-            'result = "i32"\n'
-            'params = [{ name = "a", c-type = "int32_t", type = "i32" }, { name = "b", c-type = "int32_t", type = "i32" }]\n'
-            '\n'
-            '[[native.bindings.com-calls]]\n'
-            'name = "callCheckHr"\n'
-            'handle = "CalcSink"\n'
-            'slot = 4\n'
-            'c-result = "int32_t"\n'
-            'result = "i32"\n'
-            'status = "negative"\n'
-            'params = [{ name = "code", c-type = "int32_t", type = "i32" }]\n'
         )
         main_src = (
             "import ComApp.Raw;\n"
@@ -304,13 +296,13 @@ class BindCallbackTests(unittest.TestCase):
             "\ti32 sum = 0; i32 q0 = -1; i32 q1 = -1; i32 q2 = 0; i32 caught = 0;\n"
             "\tCalcSink sink = CalcSink((i32 a, i32 b) => a + b * 10, (i32 code) => code);\n"
             "\ttry {\n"
-            "\t\tsum = callAddPair(sink, 4, 5);\n"
+            "\t\tsum = probe_com_AddPair(sink, 4, 5);\n"
             "\t\tq0 = probe_qi(sink, 0);\n"
             "\t\tq1 = probe_qi(sink, 1);\n"
             "\t\tq2 = probe_qi(sink, 2);\n"
-            "\t\tcallCheckHr(sink, 0);\n"
+            "\t\tprobe_com_CheckHr(sink, 0);\n"
             "\t\ttry {\n"
-            "\t\t\tcallCheckHr(sink, -5);\n"
+            "\t\t\tprobe_com_CheckHr(sink, -5);\n"
             "\t\t} catch (PlatformError e) {\n"
             "\t\t\tcaught = e.code;\n"
             "\t\t}\n"
@@ -546,6 +538,8 @@ class BindCallbackTests(unittest.TestCase):
             "static inline void box_free(box_t *b) { free(b); }\n"
             "static inline int32_t box_consume(box_t *b) { int32_t v = b->v; free(b); return v; }\n"
             "static inline int32_t scalar_fn(int32_t x) { return x; }\n"
+            "typedef struct shelf shelf_t;\n"
+            "struct shelf { const struct { uint32_t (*count)(shelf_t *self); } *methods; };\n"
             "static inline int32_t reg_var(ok_cb_t fn, void *ctx, ...) { (void)fn; (void)ctx; return 0; }\n"
             "static inline int32_t run_kw(ok_cb_t in, void *var, int32_t x) { return in(var, x); }\n"
             "static inline int32_t run_struct_ctx(ctx_cb_t fn, struct my_ctx *ctx, int32_t x) { return fn(ctx, x); }\n"
@@ -610,14 +604,12 @@ class BindCallbackTests(unittest.TestCase):
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nc-result = "void *"\n'
                  'params = [{ name = "c", c-type = "void *", role = "context" }]\n'),
-                # Void mismatch on com-call rejected (M2)
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
-                 '[[native.bindings.com-calls]]\nname = "callF"\nhandle = "MySink"\nslot = 3\nc-result = "int32_t"\nresult = "void"\n'),
-                # Unsigned status = "negative" on com-call rejected (M3)
-                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
-                 '[[native.bindings.com-sinks]]\nname = "MySink"\nthread = "caller"\nmethods = [{ name = "f", c-result = "int32_t", result = "i32" }]\n'
-                 '[[native.bindings.com-calls]]\nname = "callF"\nhandle = "MySink"\nslot = 3\nc-result = "uint32_t"\nresult = "u32"\nstatus = "negative"\n'),
+                # A method that gives a number gives no text (M2)
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["shelf_t_count"]\n'
+                 '[native.bindings.overrides.shelf_t_count]\nresult = "text"\n'),
+                # An unsigned result of a method is never negative (M3)
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["shelf_t_count"]\n'
+                 '[native.bindings.overrides.shelf_t_count]\nstatus = "negative"\n'),
                 # Variadic / double-pointer / nested callable sig-types rejected (M5)
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.callbacks]]\nname = "Cb"\nthread = "caller"\nsig-type = "var_cb_t"\n'),

@@ -270,17 +270,6 @@ public class Animator {
 		}
 	}
 
-	/// Ends the animation in `slot`, if one runs there. Its value stays where it is.
-	@realtime public void cancelSlot(i64 slot) {
-		MemoryRange<Motion> all = self.motions;
-		if (slot >= 0 && slot < all.length) {
-			Motion now = all[slot];
-			now.target = now.value;
-			all[slot] = now;
-			self.end(slot);
-		}
-	}
-
 	@realtime private void stepSpring(i64 i, f64 dt) {
 		MemoryRange<Motion> all = self.motions;
 		MemoryRange<Spring> springs = self.springs;
@@ -345,11 +334,5 @@ public class Animator {
 	@inline @realtime public f64 velocityOf(i64 slot) {
 		MemoryRange<Motion> all = self.motions;
 		return slot >= 0 && slot < all.length ? all[slot].velocity : 0.0;
-	}
-
-	/// Whether an animation runs in `slot`.
-	@inline @realtime public bool isSlotActive(i64 slot) {
-		MemoryRange<Motion> all = self.motions;
-		return slot >= 0 && slot < all.length && all[slot].kind != MotionKind.None;
 	}
 }
