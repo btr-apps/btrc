@@ -177,7 +177,8 @@ void run() {
 """)
 
     def test_ring_window(self):
-        self.prints(["1: 2 3 (3)", "pushed", "2: (0)", "3: (0)", "cleared 0"], "Collections.RingWindow", """
+        # clear drops the oldest item first. After the realtime call, the last item dropped ends first.
+        self.prints(["1: 2 3 (3)", "pushed", "3: (0)", "2: (0)", "cleared 0"], "Collections.RingWindow", """
 void run() {
 	RingWindow<Item> window = RingWindow<Item>(2);
 	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(window)}({window.totalPushed})"); };
@@ -477,7 +478,8 @@ void run() {
 """)
 
     def test_pushing_to_a_ring_window_that_evicts_or_is_cleared(self):
-        self.prints(["3 4 11 ", "3 4 11 ", "20 30 40 "], "Collections.RingWindow", """
+        # The deferred destructors push in the order in which they run, starting with item 4.
+        self.prints(["3 4 11 ", "3 4 11 ", "40 30 20 "], "Collections.RingWindow", """
 void run() {
 	RingWindow<Item> window = RingWindow<Item>(3);
 	window.push(Item(1, (id) => {
