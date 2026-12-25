@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from functools import cache
 
 from . import sharing
-from .effects import OWN, WRITE, matching_forbid, plain
+from .effects import OWN, SELF, WRITE, matching_forbid, plain
 from .reader import covers
 
 
@@ -51,7 +51,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     roots: list[tuple] = []
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
-    makes: list[tuple] = []  # the type of the object that a constructor makes, and a method that it uses on it
+    makers: dict[tuple, tuple] = {}  # each constructor, with the type that it makes an object of
     places: dict[tuple, tuple] = {}  # where a type replaces a method, or says which one it extends
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
     for path, mod, summary in modules:
@@ -63,8 +63,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             pairs += info.get("under", ())
             facts += info.get("fields", ())
             asked = [(what, row) for what, *row in info.get("when", ())]
-            type = (mod, lbl.partition(".")[0] + "#", 0, *ctypes)
-            makes += [(type, lbl, plainly(row)) for row in info.get("makes", ())]
+            if len({*lbl.split(".")}) == 1:
+                makers[mod, lbl, n, *ctypes] = (mod, f"{lbl.partition('.')[0]}#", 0, *ctypes)
             places.update((plainly(end, 1), (path, lbl, n)) for _, end in info.get("under", ()))
             later += [((path, lbl, n), what, *row) for what, row in asked if len(row) > 1]
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
@@ -91,7 +91,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             nodes[key] = {}
             rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
                          else [*key[:3], False, 0]))
-        return key if key in nodes else key[:3], bool(row[3] & 1), row[3] >= OWN
+        return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN)
 
     rows += [(known(base)[0], end) for base, end in pairs]
     plain_pairs = [(plainly(base, 1), plainly(end, 1)) for base, end in pairs]
@@ -199,12 +199,23 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             todo += [end for end in sorted(below.get(each, ()), key=str) if end not in todo]
         return todo[1:]
 
-    for type, maker, method in makes:
-        for one in under(method) if below.get(type) and below.get(method) else ():
-            own = one[1].partition(".")[0]
-            if (one[0], f"{own}#", *one[2:]) in under(type):
-                found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
-                    f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker}', which makes the "
-                    f"object, uses '{method[1][:-1]}' on it: call it when the object is made, or let '{maker}' use a "
-                    f"private method")))
+    def used(key: tuple) -> list[tuple]:
+        """The methods that some code calls on its own object, by itself or on another thread. What another closure calls
+        is left out: the object keeps it for later, as it does with what a button calls."""
+        info = nodes.get(key) or nodes.get(key[:3], {})
+        return [plainly(row, 1) for calls in (info.get("calls", ()), *(inner[1] for inner in info.get("inner", ())))
+                for row in calls if row[3] & SELF]
+
+    for maker, type in makers.items():
+        kinds = under(type)
+        todo = used(maker) if kinds else []
+        for method in todo:
+            for one in under(method):
+                own = one[1].partition(".")[0]
+                if (one[0], f"{own}#", *one[2:]) in kinds:
+                    found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
+                        f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
+                        f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let '{maker[1]}' "
+                        f"use a private method")))
+            todo += [each for each in used((method[0], method[1].removesuffix("#"), *method[2:])) if each not in todo]
     return list(found.values())

@@ -362,7 +362,7 @@ class Program(Embedded, Stages):
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
         return {"module": module,
-                "has_forbids": any({"forbids", "inner", "makes"} & {*info} for *_, info in items), "items": items}
+                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""

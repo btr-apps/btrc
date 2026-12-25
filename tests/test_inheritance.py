@@ -355,6 +355,15 @@ class Inheritance(Case):
         self.reports("Program.btrc:20:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
                      "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
                      "let 'Base.Base' use a private method", "Console.print(Kid().n);", before=base + kid.format("start"))
+        # So it is if a private method calls it for the constructor. What a closure calls that the object keeps is right.
+        self.reports("Program.btrc:24:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
+                     "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
+                     "let 'Base.Base' use a private method", "Console.print(Kid().n);", before=base.replace(
+                         "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
+                         1) + kid.format("start"))
+        self.prints(["1"], "Console.print(Kid().n);", before=base.replace("self.start();", "self.n = 1;\n\t\tself.kept.push("
+                    "() => { self.start(); });").replace("i64 n = 0;", "i64 n = 0;\n\tVector<Function<void()>> kept = [];")
+                    + kid.format("start"))
 
     def test_an_abstract_class_has_no_objects_of_its_own(self):
         self.prints(["5", "2", "4"], "Clip clip = B();", "Console.print(clip.seconds());", "Console.print(clip.plays);",

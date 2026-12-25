@@ -10,14 +10,14 @@ from collections.abc import Iterable, Iterator
 from functools import cache, partial
 from itertools import product
 
-from . import changes, exclusive, groups, layout, releases, sharing
-from .flow_analysis import catches_all, declared, every, given, marked, origin
+from . import exclusive, groups, layout, releases, sharing
+from .flow_analysis import catches_all, declared, every, given, marked, origin, variable
 from .inference import Core
 from .reader import PLACE, covers
-from .symbol_table import CheckError, TypeParameter, UserType, Word
+from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
-OWN = 2  # added to a call's `caught`: what the call has can't be changed by another thread
+OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
 
 
 def plain(effect: str) -> str:
@@ -155,17 +155,16 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
-    `calls` are what it calls, each as [module, label, n, caught + OWN, token, type arguments...]. Some
+    `calls` are what it calls, each as [module, label, n, caught + OWN + SELF, token, type arguments...]. Some
     labels are more than a declaration: `Vector.push#` is whichever method a call of `Vector.push`
     can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
     are those that this declaration alone can describe, `inner` the closures with a restriction, each
     with a text that says what it takes that other threads could change, and `under` pairs of one of
     those labels and one of the methods or types that it is. `fields` are the facts of sharing.py, and
-    `makes` the methods that a constructor uses on the object that it makes, and `when` what is an
-    error only if other code can change what a type's @send methods use, or if a function changes what
-    it's given: groups.py says which types and calls to `suppose` that of. Each begins with a list of
-    all that has to be so."""
+    `when` what is an error only if other code can change what a type's @send methods use, or if a
+    function changes what it's given: groups.py says which types and calls to `suppose` that of. Each
+    begins with a list of all that has to be so."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -209,7 +208,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         module, name, n, *given = function.get("nearest") or (
             function["module"], function.get("declared_in", function["name"]), function["n"],
             *(core.resolve(each)[1] for each in function.get("generics", ())))
-        return target(module, name + mark, n, given, caught)
+        on = next((each for each in core.values if isinstance(each, Core | Local)), None)
+        me = on and (on if isinstance(on, Local) else variable(on))
+        return target(module, name + mark, n, given, caught + SELF * (me is not None and me is checker.object))
 
     def dropped(each: Core | str) -> list[tuple]:
         """The keys of what losing the last reference to an object of a type, or to a call's result, runs."""
@@ -419,7 +420,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                         call(item, callee(item, val, mark="'"))
                     if forbids and not val.get("abstract"):
                         key, taken = callee(item, val), risk_of(item, val["parameters"])
-                        row = [*key[:3], OWN * (taken == ""), origin(item.word), *key[4:]]
+                        row = [*key[:3], key[3] + OWN * (taken == ""), origin(item.word), *key[4:]]
                         inners.append([forbids, [row], taken, True])
                     continue
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
@@ -451,9 +452,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         """Which types, functions or fields something that groups.py asked can be about, one of which is enough."""
         if isinstance(what, str):
             return [(release(each),) for each in releases.objects(types, what)]
-        if function := releases.called(what):
-            return [(callee(what, function),)]
-        return [field[:2] for field in [fields.field(what)] if field]
+        function = releases.called(what)
+        return [(callee(what, function),)] if function else [field[:2] for field in [fields.field(what)] if field]
 
     outer: list[groups.Groups] = []
     made = summary(declaration, own_forbids, bool(own_forbids))
@@ -476,7 +476,6 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     for type, each in pair) for pair in checker.replaced for mark in ("#", "#$")}
     return {**({"forbids": own_forbids} if own_forbids else {}), **made, **{k: v for k, v in (
         ("vouches", sharing.vouches(checker.language, own)),
-        ("makes", sorted({callee(*each) for each in changes.used_by_maker(checker, declaration, outer)})),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
         ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
             [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}
