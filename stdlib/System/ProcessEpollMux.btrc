@@ -34,6 +34,17 @@ class QuietPipeWriter {
 	}
 
 	@send i64 write(const MemoryRange<u8> data) {
+		while (true) {
+			try {
+				return self.tryWrite(data);
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return 0;
+	}
+
+	@send private i64 tryWrite(const MemoryRange<u8> data) {
 		sigpending(self.found);
 		if (sigismember(self.found, i32(SIGPIPE())) != 0) {
 			// The program holds one back itself, and a second one changes nothing.

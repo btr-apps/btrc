@@ -201,9 +201,7 @@ i32 waitPosixPid(i32 pid) {
 			var (_, rawStatus) = waitProcess(pid);
 			return rawStatus;
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 	return 0;
@@ -241,13 +239,10 @@ class PosixOutputReader {
 				run.keep(self.kept, got);
 				self.isAtEnd = got == 0;
 			} catch (PlatformError e) {
-				ErrorKind kind = e.kind;
-				if (kind == ErrorKind.WouldBlock) {
+				if (e.kind == ErrorKind.WouldBlock) {
 					return;
 				}
-				if (kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				throw e;
 			}
 		}
 		if (self.isAtEnd) {
@@ -308,10 +303,7 @@ class PosixInputWriter {
 			try {
 				self.sent += self.writer.write(self.data.subrange(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
 			} catch (PlatformError e) {
-				ErrorKind kind = e.kind;
-				if (kind != ErrorKind.Interrupted) {
-					return kind == ErrorKind.WouldBlock;
-				}
+				return e.kind == ErrorKind.WouldBlock;
 			}
 		}
 		return self.sent < self.data.length;
