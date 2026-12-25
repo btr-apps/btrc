@@ -417,19 +417,17 @@ class SymbolTable:
 
     def component(self, core, type: Type, word: Word) -> str:
         """Resolves a `@components` swizzle field on a vector type, filling unwritten lane numbers."""
-        num_idxs = [i for i, p in enumerate(core.feature.parameters) if p.has("components")]
-        if not type.components or len(word.text) != len(num_idxs):
-            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", False)
-        alpha = next((a for a in core.feature.components
-                      if all(ch in a and a.index(ch) < type.components for ch in word.text)), None)
-        if alpha is None:
-            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'")
-        canonical = core.feature.components[0]
-        lanes = [alpha.index(ch) for ch in word.text]
-        for idx, lane in zip(num_idxs, lanes):
-            core.values[idx] = Word(str(lane), word.token, word.expansion)
-        field_idx = next(i for i, p in enumerate(core.feature.parameters) if p.takes == "Field")
-        core.values[field_idx] = Word("".join(canonical[lane] for lane in lanes), word.token, word.expansion)
+        places = [index for index, each in enumerate(core.feature.parameters) if each.has("components")]
+        fits = type.components > 0 and len(word.text) == len(places)
+        letters = next((each for each in core.feature.components
+                        if fits and {*word.text} <= {*each[:type.components]}), None)
+        if letters is None:
+            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", fits)
+        lanes = [letters.index(each) for each in word.text]
+        field = next(index for index, each in enumerate(core.feature.parameters) if each.takes == "Field")
+        name = "".join(core.feature.components[0][lane] for lane in lanes)
+        for index, text in zip([*places, field], [*map(str, lanes), name]):
+            core.values[index] = Word(text, word.token, word.expansion)
         return next(iter(type.arguments.values()))
 
     def open(self) -> None:
