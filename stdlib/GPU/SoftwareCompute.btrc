@@ -588,9 +588,9 @@ struct SoftwareComputePipelineData {
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
-class SoftwareComputeRunner {
-	SoftwareComputeContext ctx;
-	private CpuRun cpuRun;
+struct SoftwareComputeRunner {
+	private const SoftwareComputeContext ctx;
+	private const CpuRun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
 		self.cpuRun = CpuRun(resources);
