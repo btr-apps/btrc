@@ -25,6 +25,7 @@ const i64 INFLATE_MAX_RUN = 3;
 const i64 INFLATE_MAX_LITERALS = 286;
 const i64 INFLATE_FIXED_LITERALS = 288;
 const i64 INFLATE_MAX_DISTANCES = 32;
+const i64 INFLATE_FIXED_DISTANCE_BITS = 5;
 const i64 INFLATE_END_OF_BLOCK = 256;
 const i64 INFLATE_FIRST_LENGTH = 257;
 
@@ -47,6 +48,11 @@ const CodeRange[30] DISTANCES = [
 	CodeRange(1025, 9), CodeRange(1537, 9), CodeRange(2049, 10), CodeRange(3073, 10), CodeRange(4097, 11),
 	CodeRange(6145, 11), CodeRange(8193, 12), CodeRange(12289, 12), CodeRange(16385, 13), CodeRange(24577, 13),
 ];
+
+/// The length of a symbol's code in a block with fixed codes (RFC 1951, section 3.2.6).
+@inline u8 fixedCodeLength(i64 symbol) {
+	return symbol < 144 ? 8 : (symbol < 256 ? 9 : (symbol < 280 ? 7 : 8));
+}
 
 /// The order in which a block gives the lengths of its code-length codes (RFC 1951, section 3.2.7).
 const u8[19] CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
@@ -334,9 +340,9 @@ public class Inflater {
 			return;
 		}
 		for (i64 symbol = 0; symbol < INFLATE_FIXED_LITERALS; symbol += 1) {
-			self.lengths[symbol] = symbol < 144 ? 8 : (symbol < 256 ? 9 : (symbol < 280 ? 7 : 8));
+			self.lengths[symbol] = fixedCodeLength(symbol);
 		}
-		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
+		self.lengths.fillRange(u8(INFLATE_FIXED_DISTANCE_BITS), INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
 		self.literals.set(self.lengths.sliceTo(INFLATE_FIXED_LITERALS));
 		self.distances.set(self.lengths.subrange(INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES));
 		self.findRuns();

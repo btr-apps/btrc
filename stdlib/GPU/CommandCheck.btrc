@@ -11,7 +11,7 @@
 //! - Within one render pass or one dispatch a resource is written in one way, or it is only read.
 //! - Vertices, instances and indexes that a draw names itself lie inside their buffers. A strip starts again after
 //!   index 0xFFFF or 0xFFFFFFFF; a list has no such index.
-//! - The scissor lies inside the attachments, and the viewport within twice the largest texture around the origin.
+//! - The viewport lies within twice the largest texture around the origin.
 //! - A copy stays inside both resources, and doesn't overlap itself. Textures are copied between equal formats,
 //!   or between a format and its sRGB form.
 //! - What the device lacks, as `GPUDevice.features` says, isn't asked for.
