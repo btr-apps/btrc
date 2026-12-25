@@ -78,11 +78,6 @@ public void changeDirectory(string path) {
 public struct FolderItem {
 	public string name;
 	public u8 type;
-
-	public FolderItem(string name, u8 type) {
-		self.name = name;
-		self.type = type;
-	}
 }
 
 /// Reads what is left in `stream`, without `.` and `..`, and closes it.

@@ -75,11 +75,6 @@ public struct Regex {
 	public const string pattern;
 	const RegexProgram program;
 
-	Regex(string pattern, RegexProgram program) {
-		self.pattern = pattern;
-		self.program = program;
-	}
-
 	/// Compiles `pattern`. Throws a `FormatError` that says what is wrong with it and where.
 	public static Regex compile(string pattern) {
 		RegexCompiler compiler = RegexCompiler(pattern);

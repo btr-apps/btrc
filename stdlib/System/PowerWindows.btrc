@@ -1,6 +1,6 @@
 //! Windows live battery, AC line, and Battery Saver telemetry provider for `Library.System.Power` via by-value `GetSystemPowerStatus`.
 
-import Library.System.PowerTypes;
+import Library.System.Power;
 import Library.System.RawWinFs;
 
 const u8 WIN_AC_OFFLINE = 0;
@@ -13,12 +13,12 @@ const u8 WIN_BAT_MAX_PERCENT = 100;
 const u8 WIN_BATTERY_SAVER_ON = 1;
 
 /// Queries live Windows AC, battery, and Battery Saver (`SystemStatusFlag`) status via `GetSystemPowerStatus`.
-(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
+PowerState platformPowerState() {
 	WinSystemPowerStatus st = WinSystemPowerStatus();
 	try {
 		st = GetSystemPowerStatus();
 	} catch (PlatformError ignored) {
-		return (BatteryStatus.Unknown, null, false, false, false);
+		return PowerState(BatteryStatus.Unknown, null, false, false);
 	}
 	u8 ac = st.acLineStatus;
 	u8 flag = st.batteryFlag;
@@ -26,24 +26,21 @@ const u8 WIN_BATTERY_SAVER_ON = 1;
 	bool lowPower = (st.systemStatusFlag & WIN_BATTERY_SAVER_ON) != 0;
 	u8? pct = rawPct <= WIN_BAT_MAX_PERCENT ? rawPct : null;
 	if (flag == WIN_BAT_UNKNOWN && ac == WIN_AC_UNKNOWN && pct == null) {
-		return (BatteryStatus.Unknown, null, false, lowPower, false);
+		return PowerState(BatteryStatus.Unknown, null, false, lowPower);
 	}
 	if (flag != WIN_BAT_UNKNOWN && (flag & WIN_BAT_NONE) != 0) {
-		return (BatteryStatus.NotPresent, null, false, lowPower, true);
+		return PowerState(BatteryStatus.NotPresent, null, false, lowPower, true);
 	}
 	bool charging = flag != WIN_BAT_UNKNOWN && (flag & WIN_BAT_CHARGING) != 0;
 	if (charging) {
-		return (BatteryStatus.Charging, pct, true, lowPower, true);
+		return PowerState(BatteryStatus.Charging, pct, true, lowPower, true);
 	}
 	if (ac == WIN_AC_ONLINE) {
-		u8? optPct = pct;
-		if (pct != null && pct == WIN_BAT_MAX_PERCENT) {
-			return (BatteryStatus.Full, optPct, true, lowPower, true);
-		}
-		return (BatteryStatus.Unknown, optPct, false, lowPower, true);
+		bool full = pct == WIN_BAT_MAX_PERCENT;
+		return PowerState(full ? BatteryStatus.Full : BatteryStatus.Unknown, pct, full, lowPower, true);
 	}
 	if (ac == WIN_AC_OFFLINE) {
-		return (BatteryStatus.Discharging, pct, false, lowPower, true);
+		return PowerState(BatteryStatus.Discharging, pct, false, lowPower, true);
 	}
-	return (BatteryStatus.Unknown, pct, false, lowPower, true);
+	return PowerState(BatteryStatus.Unknown, pct, false, lowPower, true);
 }

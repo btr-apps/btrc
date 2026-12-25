@@ -1,9 +1,9 @@
 //! iOS/iPadOS power state provider reading `NSProcessInfo.lowPowerModeEnabled` via `Library.Interop.Apple`.
 
 import Library.Interop.Apple.Foundation;
-import Library.System.PowerTypes;
+import Library.System.Power;
 
 /// Queries `NSProcessInfo.lowPowerModeEnabled` on iOS/iPadOS (`isSupported = false` without `UIDevice` battery monitoring).
-(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
-	return (BatteryStatus.Unknown, null, false, nsLowPowerModeEnabled(), false);
+PowerState platformPowerState() {
+	return PowerState(BatteryStatus.Unknown, null, false, nsLowPowerModeEnabled());
 }

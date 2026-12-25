@@ -6,13 +6,21 @@ import Library.Scripting.Error;
 import Library.Scripting.Lexer;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.TokenTable;
+import Library.Scripting.Usage;
 import Library.Scripting.Value;
 
 const i64 PREC_ASSIGN = 1;
 const i64 PREC_UNARY = 9;
 
 /// Pratt expression parser and bytecode emitter driven by `TokenTable` precedences.
-class ScriptExprCompiler {
+abstract class ScriptExprCompiler extends ScriptCompileState {
+	ScriptExprCompiler(Vector<ScriptToken> tokens, WorkCounts? usage) {
+		super(tokens, usage);
+	}
+
+	/// Compiles a `{ ... }` block statement with its own lexical scope.
+	abstract void compileBlock();
+
 	private static i64 parseIntToken(ScriptToken tok) {
 		string text = tok.text;
 		if (text.startsWith("0x") || text.startsWith("0X")) {
@@ -38,22 +46,22 @@ class ScriptExprCompiler {
 		return parsed;
 	}
 
-	private static bool looksLikeArrowLambda(ScriptCompileState st) {
+	private bool looksLikeArrowLambda() {
 		i64 offset = 1;
-		if (st.peek(offset).kind == ScriptTokenKind.RParen) {
-			return st.peek(offset + 1).kind == ScriptTokenKind.Arrow;
+		if (self.peek(offset).kind == ScriptTokenKind.RParen) {
+			return self.peek(offset + 1).kind == ScriptTokenKind.Arrow;
 		}
 		while (true) {
-			if (st.peek(offset).kind != ScriptTokenKind.Ident) {
+			if (self.peek(offset).kind != ScriptTokenKind.Ident) {
 				return false;
 			}
 			offset += 1;
-			if (st.peek(offset).kind == ScriptTokenKind.Comma) {
+			if (self.peek(offset).kind == ScriptTokenKind.Comma) {
 				offset += 1;
 				continue;
 			}
-			if (st.peek(offset).kind == ScriptTokenKind.RParen) {
-				return st.peek(offset + 1).kind == ScriptTokenKind.Arrow;
+			if (self.peek(offset).kind == ScriptTokenKind.RParen) {
+				return self.peek(offset + 1).kind == ScriptTokenKind.Arrow;
 			}
 			return false;
 		}
@@ -62,245 +70,242 @@ class ScriptExprCompiler {
 
 	/// Compiles a function or lambda body given its formal parameter names and `isBlockBody`. A function that a variable of the
 	/// function around it is named after has that one's `ownSlot`, or -1.
-	static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col, i64 ownSlot = -1) {
-		i64 fnIdx = st.pushFunction(name);
-		st.beginScope();
+	void compileLambdaBody(string name, Vector<string> params, bool isBlockBody, i64 line, i64 col, i64 ownSlot = -1) {
+		i64 fnIdx = self.pushFunction(name);
+		self.beginScope();
 		for p in params {
-			st.current.fn.params.push(p);
-			st.addLocal(p, line, col);
+			self.current.fn.params.push(p);
+			self.addLocal(p, line, col);
 		}
 		if (isBlockBody) {
-			Function<void(ScriptCompileState)>? blockFn = st.compileBlockFn;
-			if (blockFn == null) {
-				throw ScriptCompileError("internal error: block compiler hook missing", line, col);
-			}
-			blockFn(st);
-			st.emit(ScriptOpcode.LoadNull, 0, 0, line);
-			st.emit(ScriptOpcode.Return, 0, 0, line);
+			self.compileBlock();
+			self.emit(ScriptOpcode.LoadNull, 0, 0, line);
+			self.emit(ScriptOpcode.Return, 0, 0, line);
 		} else {
-			ScriptExprCompiler.compileExpression(st);
-			st.emit(ScriptOpcode.Return, 0, 0, line);
+			self.compileExpression();
+			self.emit(ScriptOpcode.Return, 0, 0, line);
 		}
-		st.endScope();
-		st.popFunction();
-		if (ownSlot >= 0 && st.isCaptured(ownSlot)) {
+		self.endScope();
+		self.popFunction();
+		if (ownSlot >= 0 && self.isCaptured(ownSlot)) {
 			// The function calls itself, so its variable has to be a new one before the function captures it.
-			st.emit(ScriptOpcode.LoadNull, 0, 0, line);
-			st.emitFirstValue(ownSlot, line);
+			self.emit(ScriptOpcode.LoadNull, 0, 0, line);
+			self.emitFirstValue(ownSlot, line);
 		}
-		st.emit(ScriptOpcode.MakeClosure, fnIdx, 0, line);
+		self.emit(ScriptOpcode.MakeClosure, fnIdx, 0, line);
 	}
 
-	private static Vector<string> parseParamList(ScriptCompileState st) {
+	/// The names of a function's parameters, with the `)` after them.
+	Vector<string> parseParamList() {
 		Vector<string> ps = Vector<string>();
-		if (!st.check(ScriptTokenKind.RParen)) {
-			ps.push(st.expect(ScriptTokenKind.Ident, "expected parameter name").text);
-			while (st.match(ScriptTokenKind.Comma)) {
-				ps.push(st.expect(ScriptTokenKind.Ident, "expected parameter name").text);
+		if (!self.check(ScriptTokenKind.RParen)) {
+			ps.push(self.expect(ScriptTokenKind.Ident, "expected parameter name").text);
+			while (self.match(ScriptTokenKind.Comma)) {
+				ps.push(self.expect(ScriptTokenKind.Ident, "expected parameter name").text);
 			}
 		}
-		st.expect(ScriptTokenKind.RParen, "expected ')' after parameters");
+		self.expect(ScriptTokenKind.RParen, "expected ')' after parameters");
 		return ps;
 	}
 
-	private static void emitVarGet(ScriptCompileState st, i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
+	private void emitVarGet(i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
 		if (localSlot >= 0) {
-			st.emit(ScriptOpcode.GetLocal, localSlot, 0, line);
+			self.emit(ScriptOpcode.GetLocal, localSlot, 0, line);
 		} else if (upSlot >= 0) {
-			st.emit(ScriptOpcode.GetUpvalue, upSlot, 0, line);
+			self.emit(ScriptOpcode.GetUpvalue, upSlot, 0, line);
 		} else {
-			st.emit(ScriptOpcode.GetGlobal, globalConst, 0, line);
+			self.emit(ScriptOpcode.GetGlobal, globalConst, 0, line);
 		}
 	}
 
-	private static void emitVarSet(ScriptCompileState st, i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
+	private void emitVarSet(i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
 		if (localSlot >= 0) {
-			st.emit(ScriptOpcode.SetLocal, localSlot, 0, line);
+			self.emit(ScriptOpcode.SetLocal, localSlot, 0, line);
 		} else if (upSlot >= 0) {
-			st.emit(ScriptOpcode.SetUpvalue, upSlot, 0, line);
+			self.emit(ScriptOpcode.SetUpvalue, upSlot, 0, line);
 		} else {
-			st.emit(ScriptOpcode.SetGlobal, globalConst, 0, line);
+			self.emit(ScriptOpcode.SetGlobal, globalConst, 0, line);
 		}
 	}
 
-	private static void compileIdentifier(ScriptCompileState st, ScriptToken tok, bool allowAssign) {
-		if (st.check(ScriptTokenKind.Arrow)) {
-			st.advance();
+	private void compileIdentifier(ScriptToken tok, bool allowAssign) {
+		if (self.check(ScriptTokenKind.Arrow)) {
+			self.advance();
 			Vector<string> ps = Vector<string>(1);
 			ps.push(tok.text);
-			bool isBlock = st.check(ScriptTokenKind.LBrace);
-			ScriptExprCompiler.compileLambdaBody(st, "<lambda>", ps, isBlock, tok.line, tok.column);
+			bool isBlock = self.check(ScriptTokenKind.LBrace);
+			self.compileLambdaBody("<lambda>", ps, isBlock, tok.line, tok.column);
 			return;
 		}
-		i64 localSlot = st.resolveLocal(st.current, tok.text);
-		i64 upSlot = localSlot < 0 ? st.resolveUpvalue(st.current, tok.text) : -1;
-		i64 globalConst = (localSlot < 0 && upSlot < 0) ? st.addConst(ScriptValue.ofText(tok.text)) : -1;
-		if (allowAssign && isAssignToken(st.peek(0).kind)) {
-			ScriptToken opTok = st.advance();
+		i64 localSlot = self.resolveLocal(self.current, tok.text);
+		i64 upSlot = localSlot < 0 ? self.resolveUpvalue(self.current, tok.text) : -1;
+		i64 globalConst = (localSlot < 0 && upSlot < 0) ? self.addConst(ScriptValue.ofText(tok.text)) : -1;
+		if (allowAssign && isAssignToken(self.peek(0).kind)) {
+			ScriptToken opTok = self.advance();
 			ScriptOpcode? cop = tokenCompoundOpcode(opTok.kind);
 			if (cop != null) {
-				ScriptExprCompiler.emitVarGet(st, localSlot, upSlot, globalConst, tok.line);
-				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
-				st.emit(cop, 0, 0, opTok.line);
+				self.emitVarGet(localSlot, upSlot, globalConst, tok.line);
+				self.parsePrecedence(PREC_ASSIGN);
+				self.emit(cop, 0, 0, opTok.line);
 			} else {
-				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
+				self.parsePrecedence(PREC_ASSIGN);
 			}
-			ScriptExprCompiler.emitVarSet(st, localSlot, upSlot, globalConst, opTok.line);
+			self.emitVarSet(localSlot, upSlot, globalConst, opTok.line);
 			return;
 		}
-		ScriptExprCompiler.emitVarGet(st, localSlot, upSlot, globalConst, tok.line);
+		self.emitVarGet(localSlot, upSlot, globalConst, tok.line);
 	}
 
-	private static void parsePrefix(ScriptCompileState st, bool allowAssign) {
-		ScriptToken tok = st.advance();
+	private void parsePrefix(bool allowAssign) {
+		ScriptToken tok = self.advance();
 		switch (tokenPrefixKind(tok.kind)) {
 			case ScriptPrefixKind.IntLit:
-				i64 ci = st.addConst(ScriptValue.ofInt(ScriptExprCompiler.parseIntToken(tok)));
-				st.emit(ScriptOpcode.Const, ci, 0, tok.line);
+				i64 ci = self.addConst(ScriptValue.ofInt(ScriptExprCompiler.parseIntToken(tok)));
+				self.emit(ScriptOpcode.Const, ci, 0, tok.line);
 			case ScriptPrefixKind.FloatLit:
 				f64? fv = tok.text.parseF64();
 				if (fv == null) {
 					throw ScriptCompileError(f"invalid float literal '{tok.text}'", tok.line, tok.column);
 				}
-				i64 cf = st.addConst(ScriptValue.ofFloat(fv));
-				st.emit(ScriptOpcode.Const, cf, 0, tok.line);
+				i64 cf = self.addConst(ScriptValue.ofFloat(fv));
+				self.emit(ScriptOpcode.Const, cf, 0, tok.line);
 			case ScriptPrefixKind.StringLit:
-				i64 cs = st.addConst(ScriptValue.ofText(tok.text));
-				st.emit(ScriptOpcode.Const, cs, 0, tok.line);
+				i64 cs = self.addConst(ScriptValue.ofText(tok.text));
+				self.emit(ScriptOpcode.Const, cs, 0, tok.line);
 			case ScriptPrefixKind.TrueLit:
-				st.emit(ScriptOpcode.LoadTrue, 0, 0, tok.line);
+				self.emit(ScriptOpcode.LoadTrue, 0, 0, tok.line);
 			case ScriptPrefixKind.FalseLit:
-				st.emit(ScriptOpcode.LoadFalse, 0, 0, tok.line);
+				self.emit(ScriptOpcode.LoadFalse, 0, 0, tok.line);
 			case ScriptPrefixKind.NullLit:
-				st.emit(ScriptOpcode.LoadNull, 0, 0, tok.line);
+				self.emit(ScriptOpcode.LoadNull, 0, 0, tok.line);
 			case ScriptPrefixKind.Neg:
-				ScriptExprCompiler.parsePrecedence(st, PREC_UNARY);
-				st.emit(ScriptOpcode.Neg, 0, 0, tok.line);
+				self.parsePrecedence(PREC_UNARY);
+				self.emit(ScriptOpcode.Neg, 0, 0, tok.line);
 			case ScriptPrefixKind.Not:
-				ScriptExprCompiler.parsePrecedence(st, PREC_UNARY);
-				st.emit(ScriptOpcode.Not, 0, 0, tok.line);
+				self.parsePrecedence(PREC_UNARY);
+				self.emit(ScriptOpcode.Not, 0, 0, tok.line);
 			case ScriptPrefixKind.Ident:
-				ScriptExprCompiler.compileIdentifier(st, tok, allowAssign);
+				self.compileIdentifier(tok, allowAssign);
 			case ScriptPrefixKind.GroupOrLambda:
-				st.pos -= 1;
-				bool isLambda = ScriptExprCompiler.looksLikeArrowLambda(st);
-				st.advance();
+				self.pos -= 1;
+				bool isLambda = self.looksLikeArrowLambda();
+				self.advance();
 				if (isLambda) {
-					Vector<string> ps = ScriptExprCompiler.parseParamList(st);
-					st.expect(ScriptTokenKind.Arrow, "expected '=>' after lambda parameters");
-					bool isBlock = st.check(ScriptTokenKind.LBrace);
-					ScriptExprCompiler.compileLambdaBody(st, "<lambda>", ps, isBlock, tok.line, tok.column);
+					Vector<string> ps = self.parseParamList();
+					self.expect(ScriptTokenKind.Arrow, "expected '=>' after lambda parameters");
+					bool isBlock = self.check(ScriptTokenKind.LBrace);
+					self.compileLambdaBody("<lambda>", ps, isBlock, tok.line, tok.column);
 				} else {
-					ScriptExprCompiler.compileExpression(st);
-					st.expect(ScriptTokenKind.RParen, "expected ')' after expression");
+					self.compileExpression();
+					self.expect(ScriptTokenKind.RParen, "expected ')' after expression");
 				}
 			case ScriptPrefixKind.FnExpr:
-				st.expect(ScriptTokenKind.LParen, "expected '(' after 'fn'");
-				Vector<string> ps = ScriptExprCompiler.parseParamList(st);
-				ScriptExprCompiler.compileLambdaBody(st, "<fn>", ps, true, tok.line, tok.column);
+				self.expect(ScriptTokenKind.LParen, "expected '(' after 'fn'");
+				Vector<string> ps = self.parseParamList();
+				self.compileLambdaBody("<fn>", ps, true, tok.line, tok.column);
 			case ScriptPrefixKind.ListLit:
 				i64 count = 0;
-				if (!st.check(ScriptTokenKind.RBracket)) {
-					ScriptExprCompiler.compileExpression(st);
+				if (!self.check(ScriptTokenKind.RBracket)) {
+					self.compileExpression();
 					count += 1;
-					while (st.match(ScriptTokenKind.Comma)) {
-						if (st.check(ScriptTokenKind.RBracket)) {
+					while (self.match(ScriptTokenKind.Comma)) {
+						if (self.check(ScriptTokenKind.RBracket)) {
 							break;
 						}
-						ScriptExprCompiler.compileExpression(st);
+						self.compileExpression();
 						count += 1;
 					}
 				}
-				st.expect(ScriptTokenKind.RBracket, "expected ']' after list literal");
-				st.emit(ScriptOpcode.MakeList, count, 0, tok.line);
+				self.expect(ScriptTokenKind.RBracket, "expected ']' after list literal");
+				self.emit(ScriptOpcode.MakeList, count, 0, tok.line);
 			case ScriptPrefixKind.MapLit:
 				i64 pairs = 0;
-				if (!st.check(ScriptTokenKind.RBrace)) {
+				if (!self.check(ScriptTokenKind.RBrace)) {
 					while (true) {
-						ScriptToken keyTok = st.peek(0);
+						ScriptToken keyTok = self.peek(0);
 						if (keyTok.kind == ScriptTokenKind.StringLit || keyTok.kind == ScriptTokenKind.Ident) {
-							st.advance();
-							i64 kc = st.addConst(ScriptValue.ofText(keyTok.text));
-							st.emit(ScriptOpcode.Const, kc, 0, keyTok.line);
+							self.advance();
+							i64 kc = self.addConst(ScriptValue.ofText(keyTok.text));
+							self.emit(ScriptOpcode.Const, kc, 0, keyTok.line);
 						} else {
 							throw ScriptCompileError("map literal key must be a string or identifier", keyTok.line, keyTok.column);
 						}
-						st.expect(ScriptTokenKind.Colon, "expected ':' after map key");
-						ScriptExprCompiler.compileExpression(st);
+						self.expect(ScriptTokenKind.Colon, "expected ':' after map key");
+						self.compileExpression();
 						pairs += 1;
-						if (!st.match(ScriptTokenKind.Comma)) {
+						if (!self.match(ScriptTokenKind.Comma)) {
 							break;
 						}
-						if (st.check(ScriptTokenKind.RBrace)) {
+						if (self.check(ScriptTokenKind.RBrace)) {
 							break;
 						}
 					}
 				}
-				st.expect(ScriptTokenKind.RBrace, "expected '}' after map literal");
-				st.emit(ScriptOpcode.MakeMap, pairs, 0, tok.line);
+				self.expect(ScriptTokenKind.RBrace, "expected '}' after map literal");
+				self.emit(ScriptOpcode.MakeMap, pairs, 0, tok.line);
 			case ScriptPrefixKind.Unexpected:
 				throw ScriptCompileError(f"unexpected token '{tokenLabel(tok.kind)}' in expression", tok.line, tok.column);
 		}
 	}
 
-	private static void finishIndexOrProp(ScriptCompileState st, bool allowAssign, i64 line) {
-		if (allowAssign && isAssignToken(st.peek(0).kind)) {
-			ScriptToken opTok = st.advance();
+	private void finishIndexOrProp(bool allowAssign, i64 line) {
+		if (allowAssign && isAssignToken(self.peek(0).kind)) {
+			ScriptToken opTok = self.advance();
 			ScriptOpcode? cop = tokenCompoundOpcode(opTok.kind);
 			if (cop == null) {
-				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
-				st.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
+				self.parsePrecedence(PREC_ASSIGN);
+				self.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
 			} else {
-				i64 keyTmp = st.allocTempSlot();
-				i64 objTmp = st.allocTempSlot();
-				st.emit(ScriptOpcode.SetLocal, keyTmp, 0, opTok.line);
-				st.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
-				st.emit(ScriptOpcode.SetLocal, objTmp, 0, opTok.line);
-				st.emit(ScriptOpcode.GetLocal, keyTmp, 0, opTok.line);
-				st.emit(ScriptOpcode.GetLocal, objTmp, 0, opTok.line);
-				st.emit(ScriptOpcode.GetLocal, keyTmp, 0, opTok.line);
-				st.emit(ScriptOpcode.GetIndex, 0, 0, opTok.line);
-				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
-				st.emit(cop, 0, 0, opTok.line);
-				st.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
+				i64 keyTmp = self.allocTempSlot();
+				i64 objTmp = self.allocTempSlot();
+				self.emit(ScriptOpcode.SetLocal, keyTmp, 0, opTok.line);
+				self.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
+				self.emit(ScriptOpcode.SetLocal, objTmp, 0, opTok.line);
+				self.emit(ScriptOpcode.GetLocal, keyTmp, 0, opTok.line);
+				self.emit(ScriptOpcode.GetLocal, objTmp, 0, opTok.line);
+				self.emit(ScriptOpcode.GetLocal, keyTmp, 0, opTok.line);
+				self.emit(ScriptOpcode.GetIndex, 0, 0, opTok.line);
+				self.parsePrecedence(PREC_ASSIGN);
+				self.emit(cop, 0, 0, opTok.line);
+				self.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
 			}
 		} else {
-			st.emit(ScriptOpcode.GetIndex, 0, 0, line);
+			self.emit(ScriptOpcode.GetIndex, 0, 0, line);
 		}
 	}
 
 	/// Compiles `? a : b` after a condition. A `b` that is a choice again belongs to the same chain and isn't nested.
-	private static void compileChoices(ScriptCompileState st, ScriptToken question, i64 prec) {
+	private void compileChoices(ScriptToken question, i64 prec) {
 		Vector<i64> endJumps = [];
 		ScriptToken tok = question;
 		bool goesOn = true;
 		while (goesOn) {
-			i64 elseJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, tok.line);
-			ScriptExprCompiler.compileExpression(st);
-			endJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
-			st.countBranch(endJumps.length, tok);
-			st.expect(ScriptTokenKind.Colon, "expected ':' in ternary expression");
-			st.current.fn.chunk.patchA(elseJump, st.current.fn.chunk.length);
-			ScriptExprCompiler.parsePrecedence(st, prec + 1);
-			goesOn = st.check(tok.kind);
+			i64 elseJump = self.emit(ScriptOpcode.JumpIfFalse, 0, 0, tok.line);
+			self.compileExpression();
+			endJumps.push(self.emit(ScriptOpcode.Jump, 0, 0, tok.line));
+			self.countBranch(endJumps.length, tok);
+			self.expect(ScriptTokenKind.Colon, "expected ':' in ternary expression");
+			self.jumpHere(elseJump);
+			self.parsePrecedence(prec + 1);
+			goesOn = self.check(tok.kind);
 			if (goesOn) {
-				tok = st.advance();
+				tok = self.advance();
 			}
 		}
 		for jump in endJumps {
-			st.current.fn.chunk.patchA(jump, st.current.fn.chunk.length);
+			self.jumpHere(jump);
 		}
 	}
 
 	/// Compiles an expression using Pratt precedence climbing driven by `TokenTable.infixPrecedence`.
-	static void parsePrecedence(ScriptCompileState st, i64 minPrec) {
-		ScriptToken head = st.peek(0);
-		st.enterNesting(head.line, head.column);
+	void parsePrecedence(i64 minPrec) {
+		ScriptToken head = self.peek(0);
+		self.enterNesting(head.line, head.column);
 		try {
 			bool allowAssign = minPrec <= PREC_ASSIGN;
-			ScriptExprCompiler.parsePrefix(st, allowAssign);
+			self.parsePrefix(allowAssign);
 			while (true) {
-				ScriptToken opTok = st.peek(0);
+				ScriptToken opTok = self.peek(0);
 				i64 prec = infixPrecedence(opTok.kind);
 				if (prec == 0 || prec < minPrec) {
 					break;
@@ -308,60 +313,60 @@ class ScriptExprCompiler {
 				if (isAssignToken(opTok.kind)) {
 					throw ScriptCompileError("invalid assignment target", opTok.line, opTok.column);
 				}
-				st.advance();
+				self.advance();
 				i64 nextPrec = isRightAssoc(opTok.kind) ? prec : (prec + 1);
 				switch (tokenInfixKind(opTok.kind)) {
 					case ScriptInfixKind.Call:
 						i64 argCount = 0;
-						if (!st.check(ScriptTokenKind.RParen)) {
-							ScriptExprCompiler.compileExpression(st);
+						if (!self.check(ScriptTokenKind.RParen)) {
+							self.compileExpression();
 							argCount += 1;
-							while (st.match(ScriptTokenKind.Comma)) {
-								ScriptExprCompiler.compileExpression(st);
+							while (self.match(ScriptTokenKind.Comma)) {
+								self.compileExpression();
 								argCount += 1;
 							}
 						}
-						st.expect(ScriptTokenKind.RParen, "expected ')' after arguments");
-						st.emit(ScriptOpcode.Call, argCount, 0, opTok.line);
+						self.expect(ScriptTokenKind.RParen, "expected ')' after arguments");
+						self.emit(ScriptOpcode.Call, argCount, 0, opTok.line);
 					case ScriptInfixKind.Index:
-						ScriptExprCompiler.compileExpression(st);
-						st.expect(ScriptTokenKind.RBracket, "expected ']' after index");
-						ScriptExprCompiler.finishIndexOrProp(st, allowAssign, opTok.line);
+						self.compileExpression();
+						self.expect(ScriptTokenKind.RBracket, "expected ']' after index");
+						self.finishIndexOrProp(allowAssign, opTok.line);
 					case ScriptInfixKind.Prop:
-						ScriptToken prop = st.expect(ScriptTokenKind.Ident, "expected property name after '.'");
-						i64 pc = st.addConst(ScriptValue.ofText(prop.text));
-						st.emit(ScriptOpcode.Const, pc, 0, prop.line);
-						ScriptExprCompiler.finishIndexOrProp(st, allowAssign, prop.line);
+						ScriptToken prop = self.expect(ScriptTokenKind.Ident, "expected property name after '.'");
+						i64 pc = self.addConst(ScriptValue.ofText(prop.text));
+						self.emit(ScriptOpcode.Const, pc, 0, prop.line);
+						self.finishIndexOrProp(allowAssign, prop.line);
 					case ScriptInfixKind.And:
-						i64 endJump = st.emit(ScriptOpcode.JumpIfFalsePeek, 0, 0, opTok.line);
-						st.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
-						ScriptExprCompiler.parsePrecedence(st, nextPrec);
-						st.current.fn.chunk.patchA(endJump, st.current.fn.chunk.length);
+						i64 endJump = self.emit(ScriptOpcode.JumpIfFalsePeek, 0, 0, opTok.line);
+						self.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
+						self.parsePrecedence(nextPrec);
+						self.jumpHere(endJump);
 					case ScriptInfixKind.Or:
-						i64 endJump = st.emit(ScriptOpcode.JumpIfTruePeek, 0, 0, opTok.line);
-						st.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
-						ScriptExprCompiler.parsePrecedence(st, nextPrec);
-						st.current.fn.chunk.patchA(endJump, st.current.fn.chunk.length);
+						i64 endJump = self.emit(ScriptOpcode.JumpIfTruePeek, 0, 0, opTok.line);
+						self.emit(ScriptOpcode.Pop, 0, 0, opTok.line);
+						self.parsePrecedence(nextPrec);
+						self.jumpHere(endJump);
 					case ScriptInfixKind.Ternary:
-						ScriptExprCompiler.compileChoices(st, opTok, prec);
+						self.compileChoices(opTok, prec);
 					case ScriptInfixKind.Binary:
 						ScriptOpcode? binOp = tokenBinaryOpcode(opTok.kind);
 						if (binOp == null) {
 							throw ScriptCompileError(f"unsupported operator '{tokenLabel(opTok.kind)}'", opTok.line, opTok.column);
 						}
-						ScriptExprCompiler.parsePrecedence(st, nextPrec);
-						st.emit(binOp, 0, 0, opTok.line);
+						self.parsePrecedence(nextPrec);
+						self.emit(binOp, 0, 0, opTok.line);
 					case ScriptInfixKind.Unsupported:
 						throw ScriptCompileError(f"unsupported operator '{tokenLabel(opTok.kind)}'", opTok.line, opTok.column);
 				}
 			}
 		} finally {
-			st.leaveNesting();
+			self.leaveNesting();
 		}
 	}
 
 	/// Compiles a complete expression starting at the lowest precedence level.
-	static void compileExpression(ScriptCompileState st) {
-		ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
+	void compileExpression() {
+		self.parsePrecedence(PREC_ASSIGN);
 	}
 }

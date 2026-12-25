@@ -36,21 +36,14 @@ public enum HashAlgorithm { SHA256, SHA384, SHA512, BLAKE2b256, BLAKE2b512 }
 /// Supported elliptic curves for key agreement and signatures.
 public enum NamedCurve { X25519, Ed25519, P256, P384 }
 
-/// Supported digital signature schemes.
-public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPSSSHA256 }
-
 /// How many bytes a digest of `algo` has.
 @realtime @noThrow public i64 hashDigestSize(HashAlgorithm algo) {
 	switch (algo) {
-		case HashAlgorithm.SHA256:
+		case HashAlgorithm.SHA256, HashAlgorithm.BLAKE2b256:
 			return 32;
 		case HashAlgorithm.SHA384:
 			return 48;
-		case HashAlgorithm.SHA512:
-			return 64;
-		case HashAlgorithm.BLAKE2b256:
-			return 32;
-		case HashAlgorithm.BLAKE2b512:
+		case HashAlgorithm.SHA512, HashAlgorithm.BLAKE2b512:
 			return 64;
 	}
 }

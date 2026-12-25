@@ -90,15 +90,11 @@ class JpegHuffDecTable {
 
 /// The next bits of a scan, the first one highest. Code that reads many keeps a copy of its own.
 struct JpegBitWindow {
+	/// The next byte. It never gets past a marker, which ends the data.
+	i64 pos;
 	u64 bits = 0;
 	/// How many of `bits` came from the file. Zeros follow, and a count below 0 says that more were used than there were.
 	i64 count = 0;
-	/// The next byte. It never gets past a marker, which ends the data.
-	i64 pos;
-
-	@noThrow JpegBitWindow(i64 pos) {
-		self.pos = pos;
-	}
 
 	/// Takes bytes until more than 56 bits are there or the data ends.
 	@mut @inline @noThrow void refill(MemoryRange<u8> data) {
