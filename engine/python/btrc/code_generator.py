@@ -51,6 +51,8 @@ class Writer(Control):
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
         self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
         self.skip_weak, self.current_word, self.struct_info = None, None, None
+        self.only_called: frozenset[Local] = frozenset()  # the parameters that it only calls
+        self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
         # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
         self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
@@ -203,6 +205,8 @@ class Writer(Control):
             return lit, 0, ""
         if core.feature.otherwise and not core.checked:
             raise AssertionError(f"nothing checked the index of '{core.feature.name}'")
+        if called and core.values:
+            closure_emit.lend(self, core, called)
         emit = self.target.emit(core, self.types)
         template = closure_emit.chosen(self, core, emit)
         throws, function = self.throws(core), called_function(core)
@@ -279,6 +283,10 @@ class Writer(Control):
         if index is None:
             if (lv := layout.slot_value(self, core, slot)) is not None:
                 return lv, 0, ""
+            if slot.name in ("lent", "calls"):
+                [local] = flow_analysis.declared(core)
+                return (closure_emit.lent(self, self.enclosing, local.text) if slot.name == "lent"
+                        else str(int(local in self.only_called))), 0, ""
             if slot.name in ("owner", "inside"):
                 return ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
@@ -414,7 +422,7 @@ class Writer(Control):
                 parameter.has("retains") or parameter.has("result"))
             hoisted = source in self.hoisted or value in self.held
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
-            new = False if (hoisted or static_fn) else (
+            new = False if (hoisted or static_fn or source in self.lent) else (
                 owns(source.feature) or is_weak_expr(self.types, source))
             boxed_recv = (type.heap and core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))

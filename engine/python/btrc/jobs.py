@@ -9,7 +9,7 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
+from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
                meta, ownership, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber
@@ -419,6 +419,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
+        if not job.get("profile_tpl"):  # another version of the function can come while the program runs
+            writer.only_called = closure_emit.only_called(checked)
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:

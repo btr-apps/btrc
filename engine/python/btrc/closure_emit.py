@@ -4,6 +4,8 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 `@callable` and `@synthesized(cell)` templates.
 """
 
+from collections import Counter
+
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
 from .flow_analysis import marked
@@ -175,6 +177,40 @@ def hooks(writer, promised) -> dict[str, list[str]]:
     return found
 
 
+def only_called(declaration: Core) -> frozenset[Local]:
+    """The parameters of a function that it does nothing with but call them, itself and not in a lambda. What its caller
+    gives for one ends with the call, so a lambda can stay in the caller's frame."""
+    nodes, read = flow_analysis.every(declaration), Counter()
+    for node in nodes:
+        read.update(each for each in node.values or () if isinstance(each, Local))
+        read.update((node.closure or {}).get("captures", ()))
+        if node.feature.callable == "apply":
+            read[flow_analysis.variable(releases.applied(node))] -= 1
+    declares = {each for node in nodes for each in flow_analysis.declared(node)}
+    return frozenset(each for each in declares if read[each] == 1)  # its declaration
+
+
+def lent(writer, function: str, parameter: str) -> str:
+    """The name in the target that says whether a function only calls a parameter."""
+    sep = writer.target.separator
+    return f"{function}{sep}lent{sep}{parameter}{sep}"
+
+
+def lend(writer, core: Core, called: tuple[int, int]) -> None:
+    """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the name that says whether
+    the function only calls it."""
+    function = core.values[called[0]]
+    if any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")) or (
+            function.get("virtual") and not function.get("exclusive")):  # another method can be in its place
+        return
+    for parameter, given in zip(function["labels"], core.values[called[1]]):
+        source = releases.source(writer.types, given)
+        if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
+                each.weak for each in captures):
+            name = writer.value(core, core.feature.parameters[called[0]], function, Slot("", None, None, "", None))[0]
+            writer.lent[source] = lent(writer, name, parameter)
+
+
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     """Emits a hoisted closure or function-value thunk and returns its expression."""
     sep = writer.target.separator
@@ -235,8 +271,14 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         writer.raw_cell = cap.boxed
         extra["captureArgs"].append(emit_local(writer, cap.source if made else cap))
         writer.raw_cell = False
-    return written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
-                   emit.named["heapExpr"])
+    made, *rest = written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
+                          emit.named["heapExpr"])
+    if core not in writer.lent:
+        return made, *rest
+    # In this frame it counts nothing: the variables that it takes are there until the statement ends.
+    extra |= {"lent": [writer.lent[core]], "made": [writer.hold_temp(core.type, made, False)]}
+    return emit.named["lentExpr"].fill(
+        lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, extra)), 0, ""
 
 
 def fill_lambda_slot(writer, core: Core, slot: Slot, env: str, params: list[str], body: list[str],
