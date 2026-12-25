@@ -39,9 +39,7 @@ class ClosesFlow:
                 for loc in live[0] if all(loc in each for each in live)} if live else None
 
     def root_local(self, core) -> Local | None:
-        while isinstance(core, Core) and core.values and self.checker.language.converts(core.feature):
-            core = core.values[0]
-        return flow_analysis.variable(core, True)
+        return flow_analysis.variable(isinstance(core, Core) and releases.itself(self.checker.language, core), True)
 
     def refuse(self, word: Word, text: str) -> None:
         raise CheckError(word, "E0141", text)

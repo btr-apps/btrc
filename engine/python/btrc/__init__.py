@@ -7,6 +7,7 @@ reducible feature, the body that replaces it. A target's file has a template for
 irreducible feature. The compiler's phases read those files and know no language:
 
     reader.py          reads one btrd file into its declarations and features
+    restrictions.py    what the restrictions of a function say of an effect and of each other
     loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
@@ -40,6 +41,7 @@ irreducible feature. The compiler's phases read those files and know no language
     constant_rules.py  and those for constants: which are numbers, and which are stored as data
     program.py         the build's queries for the program: the instances of generic functions it uses,
                        its files in the target, its objects and its executable
+    effect_queries.py  and those for what the declarations of the whole program do together: effect_graph.py
     sections.py        the order of the declarations in a file of the target
 
 The build, which knows no language either:
