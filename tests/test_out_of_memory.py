@@ -852,10 +852,18 @@ void main() {
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
 		for (i64 again = 0; again < 2; again += 1) {
 			i64 at = 1;
-			while (isFailingToMake(kind, at, again, wrong)) { at += 1; failures += 1; }
-			for isFirst in [false, true] {
-				at = 1;
-				while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; failures += 1; }
+			string step = "mount";
+			try {
+				while (isFailingToMake(kind, at, again, wrong)) { at += 1; failures += 1; }
+				for isFirst in [false, true] {
+					step = isFirst ? "first items" : "replace items";
+					at = 1;
+					while (isFailingToSet(kind, isFirst, at, again, wrong)) { at += 1; failures += 1; }
+				}
+			} catch (OutOfMemory error) {
+				failAt(0);
+				Console.print(f"unexpected failure during {step}, view {kind}, storage {at}, again {again}");
+				throw error;
 			}
 		}
 	}
