@@ -178,9 +178,10 @@ class StructEquality(Case):
                  "public MemoryRange<i32>? line = null; }\nstruct Line { public MemoryRange<i32> line; }\n")
         self.prints(["false", "true"], "MemoryRange<i32> a = MemoryRange.allocate<i32>(1);", "Rows rows = Rows();",
                     "MemoryRange<i32> b = MemoryRange.allocate<i32>(1);", "b[0] = 2;",
-                    "Console.print(Line(a) == Line(b));", "a[0] = 2;", "Console.print(Line(a) == Line(b));", before=types)
-        self.reports("Program.btrc:8:21: error E0106: no '==' takes (Rows, Rows)", "Rows rows = Rows();",
-                     "Console.print(rows == rows);", before=types)
+                    "Console.print(Line(a) == Line(b));", "a[0] = 2;", "Console.print(Line(a) == Line(b));", before=types,
+                    corpus="Gallery")
+        self.reports("Program.btrc:6:21: error E0106: no '==' takes (Rows, Rows)", "Rows rows = Rows();",
+                     "Console.print(rows == rows);", before=types, corpus="Gallery")
 
     def test_a_key_says_which_type_in_it_lacks_what(self):
         own, none = "has an '==' of its own, but no 'IHashable.hashCode'", "has no '=='"
