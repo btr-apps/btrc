@@ -2,26 +2,26 @@
 
 import Library.Interop.Apple.Foundation;
 import Library.Interop.Apple.MacPowerSources;
-import Library.System.PowerTypes;
+import Library.System.Power;
 
 /// Queries live macOS IOKit power sources and `NSProcessInfo.lowPowerModeEnabled`.
-(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
+PowerState platformPowerState() {
 	bool lowPower = nsLowPowerModeEnabled();
 	MacPowerSnapshot snap = queryMacPowerSnapshot();
 	if (!snap.isSupported) {
-		return (BatteryStatus.Unknown, null, false, lowPower, false);
+		return PowerState(BatteryStatus.Unknown, null, false, lowPower);
 	}
 	if (!snap.hasBattery) {
-		return (BatteryStatus.NotPresent, null, false, lowPower, true);
+		return PowerState(BatteryStatus.NotPresent, null, false, lowPower, true);
 	}
 	if (snap.isCharged) {
-		return (BatteryStatus.Full, snap.batteryPercent, snap.isCharging || snap.onAcPower, lowPower, true);
+		return PowerState(BatteryStatus.Full, snap.batteryPercent, snap.isCharging || snap.onAcPower, lowPower, true);
 	}
 	if (snap.isCharging) {
-		return (BatteryStatus.Charging, snap.batteryPercent, true, lowPower, true);
+		return PowerState(BatteryStatus.Charging, snap.batteryPercent, true, lowPower, true);
 	}
 	if (!snap.onAcPower) {
-		return (BatteryStatus.Discharging, snap.batteryPercent, false, lowPower, true);
+		return PowerState(BatteryStatus.Discharging, snap.batteryPercent, false, lowPower, true);
 	}
-	return (BatteryStatus.Unknown, snap.batteryPercent, false, lowPower, true);
+	return PowerState(BatteryStatus.Unknown, snap.batteryPercent, false, lowPower, true);
 }

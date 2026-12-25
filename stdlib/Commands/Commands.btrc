@@ -33,13 +33,6 @@ struct RegisteredCommand {
 	/// The value that it sets, if it sets one.
 	const Function<JSONValue()>? value;
 
-	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler, Function<bool()>? isEnabled, Function<JSONValue()>? value) {
-		self.command = command;
-		self.handler = handler;
-		self.isEnabled = isEnabled;
-		self.value = value;
-	}
-
 	bool canRun() {
 		Function<bool()>? isEnabled = self.isEnabled;
 		return isEnabled == null || isEnabled();
@@ -56,11 +49,6 @@ struct RegisteredCommand {
 struct LoggedCommand {
 	const string name;
 	const string arguments;
-
-	LoggedCommand(string name, string arguments) {
-		self.name = name;
-		self.arguments = arguments;
-	}
 }
 
 /// Every command of a program. A menu, a button, a shortcut, the command line and MCP all run the same ones, and undo knows of
@@ -111,8 +99,6 @@ public class Commands implements IUndoLog {
 	private i64 depth = 0;
 	/// Whether the command that opened the run can't be undone, so that it may run others like it.
 	private bool destroys = false;
-	private i64 runs = 0;
-	private i64 changes = 0;
 
 	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
@@ -243,7 +229,7 @@ public class Commands implements IUndoLog {
 		}
 		self.end();
 		self.journal.add(command.destructive ? JournalKind.Destroy : JournalKind.Run, command.name, given);
-		self.changes += 1;
+		self.revision += 1;
 		if (command.destructive) {
 			self.history.clear();
 		} else if (!entry.steps.isEmpty) {
@@ -301,7 +287,7 @@ public class Commands implements IUndoLog {
 			self.journal.add(JournalKind.Run, each.name, each.arguments);
 		}
 		if (!log.isEmpty || !entry.steps.isEmpty) {
-			self.changes += 1;
+			self.revision += 1;
 		}
 		if (!entry.steps.isEmpty) {
 			self.history.add(entry);
@@ -322,10 +308,10 @@ public class Commands implements IUndoLog {
 
 	/// Another number for each run. All calls of `preview` for one drag have the same, so a value needs to record its old state
 	/// only once for each number.
-	@inline @realtime public i64 runNumber { get => self.runs; }
+	@realtime public i64 runNumber { get; private set; } = 0;
 
 	/// Counts every change: a command that ran, an undo and a redo.
-	@inline @realtime public i64 revision { get => self.changes; }
+	@realtime public i64 revision { get; private set; } = 0;
 
 	@inline @realtime @range(min = 0) public i64 undoCount { get => self.history.undoCount; }
 	@inline @realtime @range(min = 0) public i64 redoCount { get => self.history.redoCount; }
@@ -373,7 +359,7 @@ public class Commands implements IUndoLog {
 			self.undoing = false;
 		}
 		self.journal.add(kind, entry.command, "{}");
-		self.changes += 1;
+		self.revision += 1;
 		return true;
 	}
 
@@ -418,7 +404,7 @@ public class Commands implements IUndoLog {
 		self.history.reserve();
 		self.end();
 		self.journal.add(JournalKind.Run, name, given);
-		self.changes += 1;
+		self.revision += 1;
 		if (!entry.steps.isEmpty) {
 			self.history.add(entry);
 		}
@@ -468,7 +454,7 @@ public class Commands implements IUndoLog {
 		self.open = entry;
 		self.destroys = destroys;
 		self.depth = 0;
-		self.runs += 1;
+		self.runNumber += 1;
 		self.running = true;
 		return entry;
 	}

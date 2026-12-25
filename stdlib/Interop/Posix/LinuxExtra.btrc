@@ -19,7 +19,7 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 	i64 offset = 0;
 	while (offset < out.length) {
 		try {
-			i64 got = getrandom(out.slice(offset, out.length - offset), 0);
+			i64 got = getrandom(out.sliceFrom(offset), 0);
 			if (got <= 0) {
 				throw PlatformError("getrandom", 0);
 			}

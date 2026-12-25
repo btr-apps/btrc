@@ -112,10 +112,10 @@ class JpegBlocks {
 			i64 size = count * JPEG_BLOCK_SIZE;
 			MemoryRange<i16> part = self.coeffs[component.index];
 			part.copyRange(0, before.coeffs[component.index], place * size, size);
-			part.slice(size, part.length - size).fill(0);
+			part.sliceFrom(size).fill(0);
 			MemoryRange<u64> used = self.used[component.index];
 			used.copyRange(0, before.used[component.index], place * count, count);
-			used.slice(count, used.length - count).fill(0);
+			used.sliceFrom(count).fill(0);
 		}
 		self.firstRow = row - 1;
 	}

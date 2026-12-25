@@ -13,7 +13,8 @@ from test_language import Case
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import docs, formatter, ide, jobs  # noqa: E402
+import tool_commands  # noqa: E402
+from btrc import formatter, ide, jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
 
 SHAPES = '[package]\nname = "Shapes"\n'
@@ -172,7 +173,7 @@ class AppEffectTools(Case):
         workspace = self.workspace("Gallery")
         workspace.add("Shapes", SHAPES, Rules=RULES)
         workspace.main("mix();", before=IMPORT + "@audioSafe void mix() {}\n\n")
-        text = "\n".join(docs.render_markdown(each, "btrc") for each in docs.collect_docs([workspace.root / "Shapes"]))
+        text = "\n".join(page.read_text() for page in tool_commands.write_docs([workspace.root / "Shapes"], workspace.root / "pages"))
         self.assertIn("## `@audioSafe`\n\n```btrc\n@effect(forbids = [@blocking, @network, @inner])\n"
                       "public annotation @audioSafe\n```\n\nFor the audio thread", text)
         server = ide.IdeWorkspace(workspace.package, workspace.store, workspace.language)
