@@ -323,9 +323,6 @@ class GpuRuleTests(unittest.TestCase):
     def test_software_device_keeps_the_rules(self):
         self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED])
 
-    # E0136 today: a new device takes its number from a counter, which is a static that changes. The counter can be an
-    # `Atomic` when a static may have one, which is E0103 today.
-    @unittest.expectedFailure
     def test_a_device_opens_beside_the_first_frame(self):
         self.assertEqual(run_gpu_app("Beside", BESIDE_SRC), ["4096 bytes on another thread"])
 
