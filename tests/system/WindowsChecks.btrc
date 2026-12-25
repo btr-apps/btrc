@@ -19,11 +19,18 @@ public void checkWindows(Checks check, string own, string top) {
 	checkErrno(check);
 }
 
-/// The C library numbers its errors otherwise than Windows does. It shares these numbers with the other systems.
+/// The same number can mean different things in `errno` and `GetLastError`.
 void checkErrno(Checks check) {
-	check.that(hostErrorFacts(5).kind == ErrorKind.Other && errorFacts(ErrorPlatform.Windows, 5).kind == ErrorKind.PermissionDenied, "error 5 of the C library");
-	check.that(hostErrorFacts(13).kind == ErrorKind.PermissionDenied, "error 13 of the C library");
-	check.that(PlatformError("open", 17, "file").message() == "open 'file': file already exists (code 17)", "the text of an error of the C library");
+	ErrorFacts readError = errorFacts(ErrorPlatform.Posix, 5);
+	check.that(readError.kind == ErrorKind.Other && readError.symbol == "EIO", "error 5 of the C library");
+	ErrorFacts denied = hostErrorFacts(5);
+	check.that(denied.kind == ErrorKind.PermissionDenied && denied.symbol == "ERROR_ACCESS_DENIED", "Windows error 5");
+	check.that(errorFacts(ErrorPlatform.Posix, 13).kind == ErrorKind.PermissionDenied, "error 13 of the C library");
+
+	ErrorFacts exists = errorFacts(ErrorPlatform.Posix, 17);
+	PlatformError openError = PlatformError("open", 17, "file", exists.kind, exists.text);
+	check.that(openError.kind == ErrorKind.AlreadyExists && openError.message() == "open 'file': file already exists (code 17)", "the text of errno 17");
+	check.that(PlatformError("MoveFileExW", 17, "file").message() == "MoveFileExW 'file': cross-device link (code 17)", "the text of Windows error 17");
 }
 
 string output(string program, Vector<string> args) {
