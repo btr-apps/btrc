@@ -210,13 +210,16 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
         env.types[k] = (1, t_iv[1]) if isinstance(k, str) else t_iv
         return only(k)
-    role = cur.feature.bounds
+    role, given = cur.feature.bounds, cur.values
+    if parts is not None and (shorthand := next((each.expansion.feature for each in given if isinstance(
+            each, Word)), None)) is not None:  # a / b stands for a call, since it can throw
+        role, given = shorthand.bounds, parts[3]
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
-    elif role not in ("plus", "minus", "times", "bitAnd", "rightShift") or len(cur.values) != 2:
+    elif role not in ("plus", "minus", "times", "dividedBy", "remainder", "bitAnd", "rightShift") or len(given) != 2:
         return number(*t_iv)
     else:
-        a, b = (form(each, env, checker) for each in cur.values)
+        a, b = (form(each, env, checker) for each in given)
         la, lb = env.ends(a), env.ends(b)
         prods = [one * other for one in la for other in lb]
         if role in ("plus", "minus"):
@@ -225,12 +228,34 @@ def form(node: Core, env: Env, checker) -> Sum | None:
             made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
         elif role == "rightShift":  # by a count that the type has, a value keeps its sign and never grows
             count = lb[0] if 0 <= lb[0] == lb[1] < (t_iv[1] - t_iv[0]).bit_length() else 0
-            made = number(la[0] >> count, la[1] >> count) if count else number(min(la[0], 0), max(la[1], 0))
+            made = limited(cur, env, *((la[0] >> count, la[1] >> count) if count else (min(la[0], 0), max(la[1], 0))),
+                           a if la[0] >= 0 else None)
+        elif role == "dividedBy":  # a divisor of 0 gives no value
+            by = max(1, lb[0])
+            made = limited(cur, env, -(-min(la[0], 0) // by), max(la[1], 0) // by, a if la[0] >= 0 else None) if (
+                lb[0] >= 0) else number(*t_iv)
+        elif role == "remainder":
+            most = max(0, abs(lb[0]) - 1, abs(lb[1]) - 1)
+            made = limited(cur, env, max(min(la[0], 0), -most), min(max(la[1], 0), most),
+                           a if la[0] >= 0 else None, plus(b, number(1), -1) if lb[0] >= 0 else None)
         else:
-            made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
-                    else number(*t_iv))
+            sides = [side for side, (low, _) in ((a, la), (b, lb)) if low >= 0]
+            made = limited(cur, env, 0, min(env.ends(side)[1] for side in sides), *sides) if sides else number(*t_iv)
     low, high = env.ends(made)
     return made if t_iv[0] <= low and high <= t_iv[1] else number(*t_iv)
+
+
+def limited(node: Core, env: Env, low: int, high: int, *limits: Sum | None) -> Sum:
+    """The value of a node that is from `low` to `high`, and at most each of some sums. If one of those has a variable
+    in it, the node is a variable of the proof itself."""
+    if not any(each and each[0] for each in limits):
+        return number(low, high)
+    key = "fixed", node, ""  # nothing changes a value that is worked out, until it's worked out again
+    env.drop(lambda each: each == key)
+    env.iv[key], made = (low, high), only(key)
+    for each in filter(None, limits):
+        env.learn(plus(made, each, -1))
+    return made
 
 
 def eval_iv(node: Core, env: Env, checker) -> tuple[int, int] | None:
