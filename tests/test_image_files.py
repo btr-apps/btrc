@@ -66,7 +66,7 @@ void main() {
 	MemoryRange<u8> many = File.readBytes("DIR/400.icc");
 	Console.print(allocations(many) - allocations(File.readBytes("DIR/2.icc")));
 	ICCProfile profile = ICCProfile.parse(many);
-	Console.print(f"{profile.tagCount} tags, {profile.description}");
+	Console.print(f"{profile.header.tagCount} tags, {profile.description}");
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines, ["0", f"{count + 400} tags, Wide"])
@@ -246,9 +246,6 @@ void decode(string name, i64 most) {
 		Console.print(f"{name}: {image.problem || "whole"}");
 	} catch (OutOfMemory error) {
 		Console.print(f"{error.message()} ({error.requested})");
-	} catch (FormatError error) {
-		// What a PNG says when it is too large is an error of the file.
-		Console.print(error.message());
 	} catch (InvalidArgumentError error) {
 		Console.print(error.message());
 	}
@@ -273,7 +270,7 @@ void main() {
         image = lambda kind, size: f"{kind}: the image takes {size} bytes, and maxBytes allows 4095"
         work = lambda kind, size: f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})"
         self.assertEqual(lines, ["maxBytes must be positive"] * 12 + [
-            f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", image("PNG", 4096), f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
+            f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", f"{image('PNG', 4096)} (4096)", f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
             "one.jpg: whole", work("JPEG", 26112), "many.jpg: whole", "a.png: whole", "a.tif: whole", "a.qoi: whole", work("TIFF", 1024), "tiles.tif: whole"])
 
 
@@ -392,10 +389,10 @@ void main() {
             "color.jpg": f"47 rows, then nothing: {ends(47)}",
             "swapped.jpg": "48 rows, then 48 more: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole",
             "start.jpg": "JPEG: the data of a scan ends too early",
-            "end.jpg": "96 rows, then nothing: whole",
+            "end.jpg": "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)",
             "fine.jpg": f"40 rows, then less detail: {ends(40)}",
             "fine-start.jpg": f"0 rows, then less detail: {ends(0)}",
-            "fine-end.jpg": "96 rows, then nothing: whole",
+            "fine-end.jpg": "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)",
             "fine-header.jpg": "0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole",
             "soft.jpg": f"0 rows, then less detail: {ends(0)}",
         })
@@ -535,8 +532,8 @@ import Library.Image.{ColorProfile, ColorSpace, Resize, TIFFCodec};
 void main() {
 	Image image = JPEGCodec.decode(File.readBytes("DIR/cut.jpg"));
 	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
-	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toRGBA16(),
-		image.toRGBA8(), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
+	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toFormat(PixelFormat.RGBA16),
+		image.toFormat(PixelFormat.RGBA8), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
 		image.rotate180(), image.rotate90CW(), image.resized(20, 24, ResizeFilter.Bilinear), image.resized(20, 24), image.generateMipmaps()[1]];
 	if (profile != null) { all.push(image.tagged(profile)); }
 	string problem = image.problem || "whole";
@@ -658,13 +655,13 @@ void main() {
 		Image other = TIFFCodec.decode(File.readBytes(f"DIR/{turn}.tif"));
 		// What is written is upright too, since none of these files says how to turn it.
 		Image again = PNGCodec.decode(PNGCodec.encode(image));
-		Image tiff = TIFFCodec.decode(TIFFCodec.encode(image.toRGBA16()));
+		Image tiff = TIFFCodec.decode(TIFFCodec.encode(image.toFormat(PixelFormat.RGBA16)));
 		Image qoi = QOICodec.decode(QOICodec.encode(image));
 		Console.print(f"{image.orientation} {PNGCodec.readInfo(file).orientation} {other.orientation} {upright.orientation} {upright.width} x {upright.height} {pixels(upright) == shown} {pixels(other.upright()) == shown} {pixels(again) == shown} {pixels(tiff) == shown} {pixels(qoi) == shown}");
 	}
 	MemoryRange<u8> photo = File.readBytes("DIR/6.jpg");
 	var (image, meta) = JPEGCodec.decodeWithMetadata(photo);
-	Console.print(f"{image.orientation} {JPEGCodec.decodeScaled(photo, 1, 1).orientation} {JPEGCodec.readInfo(photo).orientation} {image.toRGBA32F().orientation}");
+	Console.print(f"{image.orientation} {JPEGCodec.decodeScaled(photo, 1, 1).orientation} {JPEGCodec.readInfo(photo).orientation} {image.toFormat(PixelFormat.RGBA32F).orientation}");
 	// The EXIF that goes with a decoded picture into a new file says how that is stored.
 	Console.print(JPEGCodec.decode(JPEGCodec.encode(image, 90, false, meta.exifPayload)).orientation);
 	Console.print(JPEGCodec.decode(JPEGCodec.encode(image.upright(), 90, false, meta.exifPayload)).orientation);

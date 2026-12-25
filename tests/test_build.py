@@ -61,7 +61,7 @@ class Workspace:
         test.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.package = self.root / corpus
-        shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True)
+        shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
         if "../Core" in (self.package / "btrc.toml").read_text():
             self.core()
         self.store = store or self.root / "store"

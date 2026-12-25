@@ -337,7 +337,7 @@ void main() {
     def test_a_program_that_did_not_look_for_long_makes_a_new_picture_and_its_stream_plays_on(self):
         with self.daemon(), TemporaryDirectory() as raw, unittest.mock.patch.dict(os.environ, native_sdks.host_audio(self, Path(raw))):
             package = Path(raw) / "Devices"
-            shutil.copytree(Path(__file__).parents[1] / "stdlib/Audio/Devices", package)
+            shutil.copytree(Path(__file__).parents[1] / "stdlib/Audio/Devices", package, ignore=shutil.ignore_patterns("build"))
             (package / "Main.btrc").write_text(IMPORTS + """import Library.Audio.Devices.PipeWireBackend;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.System.Process;

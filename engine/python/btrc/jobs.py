@@ -294,7 +294,7 @@ class Declarations:
                 type, has = self.add(None, renumber(whole, own.index) if members else whole, base, own), []
                 type.update({"end": end[0]} if end else {})
                 plain, declared = loaded.default_constructor, type["declares"]
-                stored = {name.split(".")[1] for name, *_ in declared["fields"] if "." in name}  # with no code to write
+                stored = {name.split(".")[1]: name for name, *_ in declared["fields"] if "." in name}  # with no code
                 for each, stub in members:  # where a member was, the type's tree names the declaration that it became
                     first = each[3]
                     last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
@@ -302,7 +302,7 @@ class Declarations:
                     added.update(last)
                     if (known := added["declares"]).get("accessor") and known["name"] in stored:
                         added["tree"] = [NODE, loaded.inline_member, *added["tree"][2:4], [added["tree"]]]
-                        known.update(inline=True, stored=known.pop("virtual", False))
+                        known.update(inline=True, stored=known.pop("virtual", False), backing=stored[known["name"]])
                     stub += [added["label"], added["n"]]
                     has.append(added["declares"])
                 first = base + (own[declared["token"]] if own else declared.get("token") or 0)
@@ -449,6 +449,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.owned, writer.taken = checker.owned, checker.taken
+        ownership.read_fields(checker, checked)
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked, writer.taken)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
             writer.only_called, writer.reached = closure_emit.only_called(checker, checked), checker.reached

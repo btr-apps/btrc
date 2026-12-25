@@ -58,7 +58,7 @@ void main() {
         file = dct_jpeg([flat], [(1, 1)], progressive=True)
         again = segment(0xDA, bytes([1, 1, 0, 0, 0, 0x10])) + b"\x0f"
         got = self.decode({"few": file[:-2] + again * 500 + file[-2:], "many": file[:-2] + again * 1100 + file[-2:]})
-        self.assertRegex(got["few"], "^16 x 16, ")
+        self.assertEqual(got["few"], "JPEG: a scan comes again, so only 0 of 16 rows are whole")
         self.assertEqual(got["many"], "JPEG: its scans go over more than 4096 blocks of the image")
 
     def test_a_component_without_a_scan_is_an_error(self):
@@ -150,7 +150,8 @@ void main() {
         files, wanted = {}, {}
 
         def add(name: str, restart: int, first: int, lost: range | list, change, problem="mismatched restart marker sequence", progressive=False):
-            """Interval `first` is the first one that can't be told to be right, and `lost` ones have other pixels."""
+            """Interval `first` is the first one that can't be told to be right, and `lost` ones have other pixels. If a marker is
+            missing, that is the interval before it: some of its data can be gone too."""
             whole = dct_jpeg([light], [(1, 1)], restart=restart, progressive=progressive)
             starts = [0] + [i + 2 for i in range(len(whole)) if whole[i] == 0xFF and 0xD0 <= whole[i + 1] <= 0xD7]
             files[name] = whole, change(whole, starts)
@@ -162,16 +163,16 @@ void main() {
             return lambda file, starts: b"".join(file[a:b - 2 if n + 1 in markers else b] for n, (a, b) in enumerate(zip(starts, starts[1:] + [len(file)])))
 
         early = "expected restart marker"
-        add("one", 6, 5, [5], without(5), early)
-        add("short", 4, 7, [7], without(7), early)
-        add("long", 9, 3, [3], without(3), early)
-        add("first", 6, 1, [1], without(1), early)
-        add("two", 6, 5, [5, 6], without(5, 6), early)
-        add("apart", 6, 2, [2, 9], without(2, 9), early)
-        add("last", 4, 17, [17], without(17), early)
-        add("end", 6, 11, [11], without(11), early)
+        add("one", 6, 4, [5], without(5), early)
+        add("short", 4, 6, [7], without(7), early)
+        add("long", 9, 2, [3], without(3), early)
+        add("first", 6, 0, [1], without(1), early)
+        add("two", 6, 4, [5, 6], without(5, 6), early)
+        add("apart", 6, 1, [2, 9], without(2, 9), early)
+        add("last", 4, 16, [17], without(17), early)
+        add("end", 6, 10, [11], without(11), early)
         add("number", 6, 5, [], lambda file, starts: file[:starts[5] - 1] + b"\xd1" + file[starts[5]:])
-        add("fine", 6, 5, [5], without(5), early, True)
+        add("fine", 6, 4, [5], without(5), early, True)
         got = self.wrong_blocks(files)
         self.assertEqual(got, wanted)
         # An interval whose own data is damaged costs no other one.
@@ -183,21 +184,108 @@ void main() {
             self.assertRegex(said, "^24 rows, JPEG: .*, so only 24 of 96 rows are whole$")
             self.assertTrue(blocks and set(blocks) <= set(range(18, 24)), blocks)
 
+    def test_damage_counts_from_where_it_can_have_begun(self):
+        light = [[round(128 + 40 * math.sin(x / 5) + 30 * math.cos(y / 7)) for x in range(self.WIDTH)] for y in range(self.HEIGHT)]
+        plain = dct_jpeg([light], [(1, 1)])
+        marked = dct_jpeg([light], [(1, 1)], restart=6)
+        fine = dct_jpeg([light], [(1, 1)], progressive=True)
+        begin = plain.index(b"\xff\xda") + 10
+        middle = (begin + len(plain)) // 2
+        starts = [0] + [i + 2 for i in range(len(marked)) if marked[i] == 0xFF and 0xD0 <= marked[i + 1] <= 0xD7]
+        scans = [i for i in range(len(fine)) if fine[i:i + 2] == b"\xff\xda"]
+        end = b"\xff\xd9"
+        more = "JPEG: a scan has more data than the image"
+        unsure = lambda problem, shown: f"0 rows, {problem}, so only 0 of 96 rows are whole, and no checksum confirms {shown} others that are shown"
+        got = self.wrong_blocks({
+            # A few bytes are missing in the middle: they can be missing anywhere before the place where the data ends.
+            "gone": (plain, plain[:middle] + plain[middle + 9:]),
+            "more": (plain, plain[:-2] + bytes(9) + end),
+            "more-marked": (marked, marked[:-2] + bytes(9) + end),
+            "again": (marked, marked[:-2] + marked[starts[-1] - 2:]),
+            "no-end": (plain, plain[:-2]),
+            "no-end-marked": (marked, marked[:-2]),
+            "no-end-fine": (fine, fine[:-2]),
+            "no-scan": (fine, fine[:scans[-2]] + fine[scans[-1]:]),
+        })
+        self.assertRegex(got["gone"][0], "^0 rows, JPEG: .*, so only 0 of 96 rows are whole, and no checksum confirms [1-9][0-9]* others that are shown$")
+        self.assertTrue(got["gone"][1], got["gone"])
+        whole = lambda problem: (f"96 rows, {problem}", [])
+        self.assertEqual({name: said for name, said in got.items() if name not in ("gone", "no-scan")}, {
+            "more": (unsure(more, 96), []),
+            "more-marked": (f"88 rows, {more}, so only 88 of 96 rows are whole", []),
+            "again": (f"88 rows, {more}, so only 88 of 96 rows are whole", []),
+            **dict.fromkeys(["no-end", "no-end-marked", "no-end-fine"], whole("JPEG: the file ends without an end marker (EOI)")),
+        })
+        self.assertEqual(got["no-scan"][0], "0 rows, JPEG: a scan is missing, so only 0 of 96 rows are whole")
+        # The sixth scan has the last bits of the coefficients whose bits before these are in the fourth.
+        file = next(base64.b64decode(data) for name, _, _, _, data in FILES if name == "progressive gray")
+        scans = [i for i in range(len(file)) if file[i:i + 2] == b"\xff\xda"]
+        self.path("no-bits.jpg", file[:scans[3]] + file[scans[4]:])
+        self.assertEqual(self.run_media("""
+void main() { Image image = JPEGCodec.decode(File.readBytes("DIR/no-bits.jpg")); Console.print(image.problem || "whole"); }
+""".replace("DIR", self._tmp.name)), ["JPEG: a scan is missing, so only 0 of 27 rows are whole"])
+
+
+class WrittenJpegs(_ImageTestCase):
+    def test_quality_100_gives_back_noise_and_the_largest_coefficients(self):
+        """All divisors are 1 there, so what a picture loses is only the rounding of its coefficients and colors."""
+        lines = self.run_media("""
+i64 worst(Image image) {
+	Image again = JPEGCodec.decode(JPEGCodec.encode(image, 100));
+	i64 most = 0;
+	for (i64 y = 0; y < image.height; y += 1) {
+		for (i64 x = 0; x < image.width; x += 1) {
+			Color a = image.colorAt(x, y);
+			Color b = again.colorAt(x, y);
+			most = Math.max(most, Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.max(Math.abs(i64(a.g) - i64(b.g)), Math.abs(i64(a.b) - i64(b.b)))));
+		}
+	}
+	return most;
+}
+
+/// A block for each frequency, with `low` where its cosines are negative and `high` elsewhere.
+Image waves(Color low, Color high, PixelFormat format) {
+	Image image = Image.allocate(64, 64, format);
+	for (i64 y = 0; y < 64; y += 1) {
+		for (i64 x = 0; x < 64; x += 1) {
+			f64 across = Math.cos(f64((x % 8 * 2 + 1) * (x / 8)) * Math.pi() / 16.0);
+			f64 down = Math.cos(f64((y % 8 * 2 + 1) * (y / 8)) * Math.pi() / 16.0);
+			image.setColorAt(x, y, across * down < 0.0 ? low : high);
+		}
+	}
+	return image;
+}
+
+void main() {
+	Image noise = Image.allocate(37, 29);
+	u32 random = 1;
+	for (i64 i = 0; i < noise.bytes.length; i += 1) {
+		random = random * 1664525 + 1013904223;
+		noise.bytes[i] = i % 4 == 3 ? 255 : u8(random >> 24);
+	}
+	Console.print(worst(noise));
+	Console.print(worst(noise.toFormat(PixelFormat.Gray8)));
+	Console.print(worst(waves(Color(0, 0, 0), Color(255, 255, 255), PixelFormat.Gray8)));
+	Console.print(worst(waves(Color(0, 0, 255), Color(255, 255, 0), PixelFormat.RGBA8)));
+	Console.print(worst(waves(Color(255, 0, 0), Color(0, 255, 255), PixelFormat.RGBA8)));
+}
+""")
+        for name, most, line in zip(["noise", "gray noise", "black and white", "blue and yellow", "red and cyan"], [3, 1, 1, 1, 1], lines, strict=True):
+            self.assertLessEqual(int(line), most, name)
+
 
 class JpegThreads(_ImageTestCase):
     # Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
     def test_several_threads_give_the_same_pixels_and_errors(self):
-        # With 67200 pixels all processors decode an image. A header that says 408 of its 420 rows makes it 65280, which one does.
+        # With 67200 pixels all processors decode an image. Its first 408 of 420 rows are 65280, which one does.
         width, height, fewer = 160, 420, 408
         light = [[round(128 + 60 * math.sin(x / 11) + 50 * math.cos(y / 9)) for x in range(width)] for y in range(height)]
         names = []
 
-        def store(name, file):
+        def store(name, change=lambda file: file):
             names.append(name)
-            self.path(f"{name}.jpg", file)
-            size = struct.pack(">HH", height, width)
-            self.assertEqual(file.count(size), 1)
-            self.path(f"{name}-fewer.jpg", file.replace(size, struct.pack(">HH", fewer, width)))
+            self.path(f"{name}.jpg", change(whole))
+            self.path(f"{name}-fewer.jpg", change(start))
 
         for h, v in ((1, 1), (2, 1), (1, 2), (2, 2)):
             small = [[[round(128 + sign * 80 * math.sin((x + y) / 7)) for x in range(-(-width // h))] for y in range(-(-height // v))]
@@ -206,17 +294,20 @@ class JpegThreads(_ImageTestCase):
             for kind, options in {"plain": {}, "row": {"restart": columns}, "half": {"restart": 5}, "rows": {"restart": 3 * columns},
                                   "odd": {"restart": 7 * columns + 1}, "progressive": {"progressive": True, "restart": 5}}.items():
                 name = f"{h}{v}{kind}"
-                file = dct_jpeg([light, *small], [(h, v), (1, 1), (1, 1)], **options)
-                store(name, file)
+                sampling = [(h, v), (1, 1), (1, 1)]
+                whole = dct_jpeg([light, *small], sampling, **options)
+                start = dct_jpeg([light[:fewer], *(plane[:-(-fewer // v)] for plane in small)], sampling, **options)
+                store(name)
                 if kind in ("plain", "row"):
                     # Two thirds of the data, and one restart marker out of order.
-                    store(f"{name}cut", file[:len(file) * 2 // 3])
-                    store(f"{name}swapped", file.replace(b"\xff\xd3", b"\xff\xd5", 1))
+                    end = len(whole) * 2 // 3
+                    store(f"{name}cut", lambda file: file[:end])
+                    store(f"{name}swapped", lambda file: file.replace(b"\xff\xd3", b"\xff\xd5", 1))
         lines = self.run_media("""
-/// The rows that don't touch those which the smaller image lacks, and what is wrong with them.
+/// The first 384 of the rows, all from blocks that are whole in both files, and what is wrong with them.
 string decode(string name, i64 least) {
 	Image image = JPEGCodec.decodeScaled(File.readBytes(f"DIR/{name}.jpg"), least, 1);
-	i64 rows = image.width * 5 / 2;
+	i64 rows = image.width * 12 / 5;
 	u64 sum = 0;
 	for (i64 at = 0; at < rows * image.width * 4; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
 	string? problem = image.problem;

@@ -200,7 +200,7 @@ string showFrame(Rig rig, IGPUSwapchain chain, bool apart = false) {
 i64 submitFrame(Rig rig, IGPUSwapchain chain, SwapchainFrame frame, bool apart) {
 	try {
 		GPUCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.beginRenderPass(ColorAttachmentDesc(frame.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
+		enc.beginRenderPass(ColorAttachmentDesc(frame.textureId, clearColor = f64x4(0.2, 0.4, 0.6, 1.0)));
 		enc.endRenderPass();
 		enc.copyTextureToBuffer(TextureRegion(frame.textureId, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256));
 		if (!apart) {

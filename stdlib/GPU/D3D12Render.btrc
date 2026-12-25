@@ -17,6 +17,7 @@ import Library.GPU.Device;
 import Library.GPU.DXILReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
@@ -151,7 +152,7 @@ class D3D12Encoder {
 	private void record(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, GPUCommandBuffer cmdBuf, GPUCommand cmd) {
 		switch (cmd) {
 			case GPUCommand.BeginRenderPass(index):
-				self.beginPass(cl, cmdBuf.passDescAt(index));
+				self.beginPass(slot, cl, cmdBuf.passDescAt(index));
 			case GPUCommand.EndRenderPass:
 				self.endPass(cl);
 			case GPUCommand.SetRenderPipeline(pipelineId):
@@ -225,11 +226,6 @@ class D3D12Encoder {
 				self.countCopy();
 				// The device says that it has no command for this, so only a texture without a use gets here.
 				self.entries.texture(textureId);
-			case GPUCommand.BufferBarrier(_, _, _):
-				// What the commands do decides which barriers there are.
-				self.counts.barriers += 1;
-			case GPUCommand.TextureBarrier(_, _, _):
-				self.counts.barriers += 1;
 		}
 	}
 
@@ -271,7 +267,7 @@ class D3D12Encoder {
 	}
 
 	/// Sets the attachments of `desc`, clears them, and sets the pass's first viewport and state.
-	private void beginPass(ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
+	private void beginPass(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
 		self.resolves.clear();
 		self.colorCount = 0;
 		self.sync.nextCommand();
@@ -284,7 +280,7 @@ class D3D12Encoder {
 		}
 		self.prepareUses(cl);
 		ID3D12GraphicsCommandList_OMSetRenderTargets(cl, u32(self.colorCount), self.colorCount > 0 ? self.targetHandles : null, 0, depth != null ? self.depthHandle : null);
-		self.clearAttachments(cl, desc);
+		self.clearAttachments(slot, cl, desc);
 		self.resetBindings();
 		self.renderPipeline = null;
 		self.vertexSources = [D3D12VertexSource(); MAX_VERTEX_BUFFER_SLOTS];
@@ -321,12 +317,29 @@ class D3D12Encoder {
 		self.color[3] = color.w;
 	}
 
-	private void clearAttachments(ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
+	/// Clears one color attachment. Direct3D 12 takes the color as `f32`, so whole numbers that it doesn't hold are copied
+	/// over the cleared texels.
+	private void clearColor(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, D3D12_CPU_DESCRIPTOR_HANDLE target, ColorAttachmentDesc c) {
+		D3D12TextureEntry tex = self.entries.texture(c.textureId);
+		f64x4 clear = c.clearColor;
+		bool whole = isInteger(tex.format);
+		u32x4 bits = integerClear(clear, tex.format);
+		self.fillColor(whole ? integerToFloat(bits, isSignedInteger(tex.format)) : f32x4(f32(clear.x), f32(clear.y), f32(clear.z), f32(clear.w)));
+		ID3D12GraphicsCommandList_ClearRenderTargetView(cl, target, self.color, 0);
+		if (whole && !fitsFloats(bits, tex.format)) {
+			self.sync.nextCommand();
+			self.copy.fill(cl, slot.pushes, tex, TextureRegion(c.textureId, 0, 0, self.passWidth, self.passHeight, c.mipLevel, c.arrayLayer), bits);
+			self.sync.nextCommand();
+			tex.prepareSlice(self.sync, cl, c.mipLevel, c.arrayLayer, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			self.sync.flush(cl);
+		}
+	}
+
+	private void clearAttachments(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, RenderPassDesc desc) {
 		for (i64 i = 0; i < self.colorCount; i += 1) {
 			ColorAttachmentDesc c = desc.colorAttachments[i];
 			if (c.loadOp == GPULoadOp.Clear) {
-				self.fillColor(c.clearColor);
-				ID3D12GraphicsCommandList_ClearRenderTargetView(cl, self.targetHandles[i], self.color, 0);
+				self.clearColor(slot, cl, self.targetHandles[i], c);
 			}
 		}
 		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;

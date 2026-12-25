@@ -11,10 +11,9 @@
 //! - Within one render pass or one dispatch a resource is written in one way, or it is only read.
 //! - Vertices, instances and indexes that a draw names itself lie inside their buffers. A strip starts again after
 //!   index 0xFFFF or 0xFFFFFFFF; a list has no such index.
-//! - The scissor lies inside the attachments, and the viewport within twice the largest texture around the origin.
+//! - The viewport lies within twice the largest texture around the origin.
 //! - A copy stays inside both resources, and doesn't overlap itself. Textures are copied between equal formats,
 //!   or between a format and its sRGB form.
-//! - `beforeState` is the tracked state or `Undefined`.
 //! - What the device lacks, as `GPUDevice.features` says, isn't asked for.
 //!
 //! `PipelineCheck` has the rules for making a pipeline.
@@ -28,6 +27,7 @@ import Library.GPU.Device;
 import Library.GPU.DrawCheck;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineCheck;
 import Library.GPU.Settings;
@@ -36,13 +36,6 @@ import Library.GPU.ResourceTable;
 
 // Drivers count the bytes of a row in 32 bits.
 const i64 MAX_ROW_PITCH = 0xFFFFFFFF;
-
-/// A state that a refused command buffer has to give back.
-struct StateChange {
-	bool isBuffer;
-	i64 slot;
-	GPUResourceState before;
-}
 
 /// Checks command buffers against the open resources of one device. It keeps its lists, so a frame allocates nothing.
 class GPUCommandCheck {
@@ -58,7 +51,6 @@ class GPUCommandCheck {
 	i64 passSampleBytes = 0;
 	// What the pass draws into: by texture, mip level and layer.
 	Vector<i64> drawnInto = [];
-	Vector<StateChange> journal = [];
 
 	GPUCommandCheck(GPUResourceTable table, GPULimits limits) {
 		self.table = table;
@@ -66,10 +58,8 @@ class GPUCommandCheck {
 		self.draws = GPUDrawCheck(table, limits);
 	}
 
-	/// Checks every command of `cmdBuf` and applies its barriers to the tracked states. Throws at the first command
-	/// that breaks a rule, with the states as they were.
+	/// Checks every command of `cmdBuf`. Throws at the first one that breaks a rule.
 	void check(GPUCommandBuffer cmdBuf) {
-		self.journal.clear();
 		self.table.uses.restart(self.table.buffers.length, self.table.textures.length);
 		self.draws.begin();
 		Vector<GPUCommand> commands = cmdBuf.list.commands;
@@ -80,40 +70,10 @@ class GPUCommandCheck {
 				self.command(cmdBuf, commands[at]);
 			}
 		} catch (InvalidArgumentError err) {
-			self.undo();
 			throw InvalidArgumentError(whichCommand(err, commands[at], at));
 		} catch (StateError err) {
-			self.undo();
 			throw StateError(whichCommand(err, commands[at], at));
-		} catch (IError err) {
-			self.undo();
-			throw err;
 		}
-	}
-
-	/// Takes back the state changes of the last checked command buffer, for one that a backend refused.
-	void undo() {
-		for (i64 i = self.journal.length - 1; i >= 0; i -= 1) {
-			StateChange change = self.journal[i];
-			if (change.isBuffer) {
-				self.setBufferState(change.slot, change.before);
-			} else {
-				self.setTextureState(change.slot, change.before);
-			}
-		}
-		self.journal.clear();
-	}
-
-	private void setBufferState(i64 slot, GPUResourceState state) {
-		GPUBufferFacts facts = self.table.buffers[slot];
-		facts.state = state;
-		self.table.buffers[slot] = facts;
-	}
-
-	private void setTextureState(i64 slot, GPUResourceState state) {
-		GPUTextureFacts facts = self.table.textures[slot];
-		facts.state = state;
-		self.table.textures[slot] = facts;
 	}
 
 	private void command(GPUCommandBuffer cmdBuf, GPUCommand cmd) {
@@ -175,10 +135,6 @@ class GPUCommandCheck {
 				self.copyTexture(source, target);
 			case GPUCommand.GenerateMipmaps(id):
 				self.generateMipmaps(id);
-			case GPUCommand.TextureBarrier(id, before, after):
-				self.textureBarrier(id, before, after);
-			case GPUCommand.BufferBarrier(id, before, after):
-				self.bufferBarrier(id, before, after);
 		}
 	}
 
@@ -201,6 +157,10 @@ class GPUCommandCheck {
 		self.table.uses.begin();
 		for color in desc.colorAttachments {
 			GPUTextureFacts facts = self.colorAttachment(color.textureId, color.mipLevel, color.arrayLayer);
+			// Direct3D 12 clears samples only with floats.
+			if (facts.sampleCount > 1 && isInteger(facts.format) && !fitsFloats(integerClear(color.clearColor, facts.format), facts.format)) {
+				throw InvalidArgumentError("the clearColor of an attachment with several samples has a whole number that an f32 doesn't hold");
+			}
 			if (!color.resolveTargetId.isNone) {
 				self.resolveTarget(color, facts);
 			}
@@ -394,35 +354,11 @@ class GPUCommandCheck {
 			throw InvalidArgumentError("mipmaps need a color format that the device can filter, one sample, and more than one dimension");
 		}
 	}
-
-	// Barriers
-
-	private void textureBarrier(Handle<GPUTexture> id, GPUResourceState before, GPUResourceState after) {
-		GPUTextureFacts facts = self.table.textureFacts(id, "the barrier's texture");
-		requireBefore(facts.state, before);
-		i64 slot = id.slot;
-		self.journal.push(StateChange(false, slot, facts.state));
-		self.setTextureState(slot, after);
-	}
-
-	private void bufferBarrier(Handle<GPUBuffer> id, GPUResourceState before, GPUResourceState after) {
-		GPUBufferFacts facts = self.table.bufferFacts(id, "the barrier's buffer");
-		requireBefore(facts.state, before);
-		i64 slot = id.slot;
-		self.journal.push(StateChange(true, slot, facts.state));
-		self.setBufferState(slot, after);
-	}
 }
 
 /// The error's text, with the place of the command in its command buffer, counted from 0.
 string whichCommand(IError err, GPUCommand cmd, i64 at) {
 	return f"{err.message()} (command {at}, {commandName(cmd)})";
-}
-
-void requireBefore(GPUResourceState tracked, GPUResourceState before) {
-	if (before != GPUResourceState.Undefined && before != tracked) {
-		throw StateError("the barrier's beforeState isn't the state that the resource is in");
-	}
 }
 
 void requireSubresource(GPUTextureFacts facts, i32 mipLevel, i32 layer) {

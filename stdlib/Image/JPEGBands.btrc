@@ -30,11 +30,8 @@ class JPEGBandDrawer {
 	/// The coefficients of all rows, or room for those of a band, which it reads from `scan`.
 	JPEGBlocks blocks;
 	JPEGScan? scan;
-	/// The first row that it couldn't read, and why, and the first that is damaged though others after it are there.
-	i64 stopRow = I64_MAX;
-	i64 damagedRow = I64_MAX;
-	string? stopProblem = null;
-	string? damage = null;
+	/// The first row that it couldn't read, and why.
+	JPEGDamage stop = JPEGDamage();
 
 	JPEGBandDrawer(Atomic<i64> next, i64 count, i64 rows, i64 mcuRows, JPEGPixels pixels, JPEGBlocks blocks, JPEGScan? scan) {
 		self.next = next;
@@ -64,21 +61,13 @@ class JPEGBandDrawer {
 		if (scan == null) {
 			return end;
 		}
-		i64 readTo = end;
 		try {
 			scan.readBand(self.blocks, from, end);
+			return end;
 		} catch (FormatError error) {
-			readTo = scan.nextRow;
-			if (readTo < self.stopRow) {
-				self.stopRow = readTo;
-				self.stopProblem = error.text;
-			}
+			self.stop.note(scan.nextRow, error.text);
+			return scan.nextRow;
 		}
-		if (scan.damagedRow < self.damagedRow) {
-			self.damagedRow = scan.damagedRow;
-			self.damage = scan.problem;
-		}
-		return readTo;
 	}
 }
 
@@ -173,11 +162,9 @@ class JPEGBands {
 	i64 dim;
 	MemoryRange<u8> out;
 	/// The first row of MCUs that could not be read, and why. No row after it is there.
-	i64 stopRow = I64_MAX;
-	string? stopProblem = null;
-	/// The first row of MCUs that is damaged or lacks detail while others after it are there, and why, if that isn't known elsewhere.
-	i64 damagedRow = I64_MAX;
-	string? damage = null;
+	JPEGDamage stop = JPEGDamage();
+	/// The first row of MCUs that is damaged or lacks detail, though it or others after it are there.
+	JPEGDamage damage = JPEGDamage();
 	/// Once the image was drawn: how many of its lines are whole and how many are there, from the top, and what was wrong with the
 	/// data. Lines after those can have been drawn too, so whoever has the image makes them empty.
 	i64 wholeLines = 0;
@@ -199,11 +186,10 @@ class JPEGBands {
 
 	private bool isSmall { get => self.frame.width * self.frame.height < JPEG_MIN_SHARED_PIXELS; }
 
-	/// Draws an image from the coefficients of all of its rows. The row of MCUs `damaged` is the first that lacks any of its detail,
-	/// and `stop` the first without any.
-	void draw(JPEGBlocks all, i64 damaged, i64 stop) {
-		self.damagedRow = damaged;
-		self.stopRow = stop;
+	/// Draws an image from the coefficients of all of its rows. `stop` is the first row of MCUs without any.
+	void draw(JPEGBlocks all, JPEGDamage damage, i64 stop) {
+		self.damage = damage;
+		self.stop.row = stop;
 		self.drawBands(all, null, JPEG_BAND_ROWS);
 	}
 
@@ -219,10 +205,7 @@ class JPEGBands {
 		} else {
 			self.decodeInTurns(scan);
 		}
-		if (scan.damagedRow < self.damagedRow) {
-			self.damagedRow = scan.damagedRow;
-			self.damage = scan.problem;
-		}
+		self.damage.add(scan.damage);
 		self.conclude();
 	}
 
@@ -243,10 +226,10 @@ class JPEGBands {
 			}
 		}
 		for drawer in drawers {
-			self.stopAt(drawer.stopRow, drawer.stopProblem);
-			if (drawer.damagedRow < self.damagedRow) {
-				self.damagedRow = drawer.damagedRow;
-				self.damage = drawer.damage;
+			self.stop.add(drawer.stop);
+			JPEGScan? own = drawer.scan;
+			if (own != null) {
+				self.damage.add(own.damage);
 			}
 		}
 		self.conclude();
@@ -265,7 +248,7 @@ class JPEGBands {
 				pixels.add(blocks, row);
 			}
 		} catch (FormatError error) {
-			self.stopAt(scan.nextRow, error.text);
+			self.stop.note(scan.nextRow, error.text);
 		}
 	}
 
@@ -290,7 +273,7 @@ class JPEGBands {
 			}
 		}
 		if (batches[read].stopProblem != null) {
-			self.stopAt(scan.nextRow, batches[read].stopProblem);
+			self.stop.note(scan.nextRow, batches[read].stopProblem);
 		}
 	}
 
@@ -302,19 +285,11 @@ class JPEGBands {
 		return steps;
 	}
 
-	/// Notes why the row of MCUs `row` can't be read. The first of these rows counts.
-	private void stopAt(i64 row, string? problem) {
-		if (row < self.stopRow) {
-			self.stopRow = row;
-			self.stopProblem = problem;
-		}
-	}
-
 	/// Says how much of the image is there.
 	private void conclude() {
 		JPEGPixels pixels = self.newPixels();
-		self.shownLines = pixels.linesBefore(self.stopRow);
-		self.wholeLines = pixels.linesBefore(Math.min(self.damagedRow, self.stopRow));
-		self.problem = self.stopRow < self.damagedRow ? self.stopProblem : self.damage;
+		self.shownLines = pixels.linesBefore(self.stop.row);
+		self.wholeLines = pixels.linesBefore(Math.min(self.damage.row, self.stop.row));
+		self.problem = self.stop.row < self.damage.row ? self.stop.problem : self.damage.problem;
 	}
 }

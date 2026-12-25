@@ -55,7 +55,19 @@ void main() {{
 }}
 """
 
-VULKAN_MAIN = """
+# What reads a shader's bindings refuses a damaged file before the driver gets it.
+DAMAGED_CODE = """
+void damagedCode(GPUDevice dev, MemoryRange<u8> code, Function<ShaderModule(MemoryRange<u8>)> moduleOf) {
+	MemoryRange<u8> renamed = code.clone();
+	renamed[0] = 0x41;
+	wrong("a shader file of another format", () => dev.createComputePipeline(moduleOf(renamed)).close());
+	wrong("a shader file without all of its header", () => dev.createComputePipeline(moduleOf(code.subrange(0, 16))).close());
+	wrong("a shader file with little more than its header", () => dev.createComputePipeline(moduleOf(code.subrange(0, 40))).close());
+}
+"""
+DAMAGED_EXPECTED = [f"a shader file {what}: InvalidArgumentError" for what in ("of another format", "without all of its header", "with little more than its header")]
+
+VULKAN_MAIN = DAMAGED_CODE + """
 ShaderModule spirv(string name, GPUShaderStage stage, i32 x = 1, i32 y = 1, i32 z = 1) {
 	string folder = Env.get("RULES_SPIRV") || "";
 	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"{folder}/{name}.spv"), x, y, z);
@@ -75,6 +87,7 @@ void main() {
 		runValues(dev, other, k);
 		strideOfNothing(Canvas(dev), k);
 		startNumbers(Canvas(dev), k.numbered, k.shaded);
+		damagedCode(dev, File.readBytes(f"{Env.get("RULES_SPIRV") || ""}/copyWords.spv"), (MemoryRange<u8> code) => ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, code));
 	} finally { other.close(); } } finally { dev.close(); }
 }
 """
@@ -110,7 +123,7 @@ void leftConstants(Canvas c, Kernels k) {{
 }}
 """
 
-D3D12_MAIN = HLSL_KERNEL_SRC + f"""
+D3D12_MAIN = HLSL_KERNEL_SRC + DAMAGED_CODE + f"""
 ShaderModule dxil(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GPUShaderStage.Vertex ? "vs_5_0" : (stage == GPUShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
@@ -134,6 +147,7 @@ void main() {{
 		startNumbers(Canvas(dev), withStart("b0"), k.shaded);
 		wrongStart(Canvas(dev), k);
 		leftConstants(Canvas(dev), k);
+		damagedCode(dev, compileHlsl("copyWords", "cs_5_0", {json.dumps(HLSL["copyWords"][1])}), (MemoryRange<u8> code) => ShaderModule.fromDXIL("copyWords", GPUShaderStage.Compute, code));
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
 	layer.finish();
 }}
@@ -262,9 +276,8 @@ EXPECTED = [
     "buffer not bound: StateError",
     "too many workgroups: InvalidArgumentError",
     "too many invocations: InvalidArgumentError",
-    "wrong state before: StateError",
     "refused after a copy: IndexError",
-    "after it: 0, true",
+    "after it: 0",
     "sampled texture as storage: InvalidArgumentError",
     "storage texture as sampled: InvalidArgumentError",
     "texture sampled and stored: InvalidArgumentError",
@@ -292,7 +305,7 @@ EXPECTED = [
 D3D12_MISSING = {"first numbers": "first numbers: InvalidArgumentError", "mipmaps": "mipmaps: InvalidArgumentError"}
 D3D12_EXPECTED = [
     D3D12_MISSING.get(line.partition(":")[0], line) for line in EXPECTED if not line.startswith((f"first numbers: {eight('000cc000')}", "mipmaps: 0"))
-] + [STRIDE_EXPECTED, STARTS_EXPECTED, "the start in another register: InvalidArgumentError", "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}"]
+] + [STRIDE_EXPECTED, STARTS_EXPECTED, "the start in another register: InvalidArgumentError", "push constants of 16 bytes: InvalidArgumentError", f"part of a row of push constants: {eight('00600000')}", *DAMAGED_EXPECTED]
 # Wine copies a texture's depth to a buffer, but leaves its stencil out. Direct3D 12 of Windows 11 copies both.
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
@@ -355,7 +368,7 @@ class GpuRuleTests(unittest.TestCase):
                     proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
                     if "Vulkan found no GPU" in proc.stderr:
                         self.skipTest(proc.stderr.strip())
-                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED], proc.stderr)
+                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED, *DAMAGED_EXPECTED], proc.stderr)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
 

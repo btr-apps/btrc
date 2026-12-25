@@ -13,9 +13,9 @@ public class Bytes {
 	// `length`, says so to the runtime at its start and at its end, and that would cost more than the word.
 
 	/// Whether `need` bytes from `off` on are in a range of `length` bytes. The subtraction can't overflow, as an addition
-	/// could.
+	/// could, and is done once for a loop over one range.
 	@inline @realtime private static bool isInside(i64 length, i64 off, i64 need) {
-		return off >= 0 && off <= length && length - off >= need;
+		return off >= 0 && off <= length - need;
 	}
 
 	/// The word at a byte offset that the caller has checked. The address needn't be aligned: an element is loaded byte

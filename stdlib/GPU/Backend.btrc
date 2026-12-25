@@ -27,11 +27,9 @@ public struct GPUCounts {
 	public i64 draws = 0;
 	public i64 dispatches = 0;
 	public i64 copies = 0;
-	/// The barriers that the program recorded, without those that a backend adds.
-	public i64 barriers = 0;
 
 	@inline @noThrow @realtime public GPUCounts operator +(GPUCounts more) {
-		return GPUCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies, self.barriers + more.barriers);
+		return GPUCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies);
 	}
 }
 

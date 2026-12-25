@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -99,8 +100,7 @@ void main() {
 		&& webgpuFormatName(GPUFormat.D24PlusStencil8) == "depth24plus-stencil8";
 
 	// The numbers for each system that no header has. test_gpu_codes compares the others.
-	bool pipeOk = metalResourceState(GPUResourceState.RenderTarget) == 3
-		&& shaderTarget(GPUBackendKind.CUDA) == "ptx" && shaderTarget(GPUBackendKind.Metal) == "metal";
+	bool pipeOk = shaderTarget(GPUBackendKind.CUDA) == "ptx" && shaderTarget(GPUBackendKind.Metal) == "metal";
 
 	Console.print(fmtOk && pitchOk && namesOk);
 	Console.print(pipeOk);
@@ -139,50 +139,6 @@ void main() {}
                     self.assertTrue(any(f"error E0141: 'open{kind}'" in d for d in res.diagnostics), res.diagnostics)
         finally:
             td.cleanup()
-
-    def test_container_headers_binary_codecs_and_errors(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Bytes;
-import Library.GPU.ContainerHeaders;
-
-void main() {
-	SPIRVHeader spv = SPIRVHeader(0x07230203, 0x00010500, 0x00000000, 64, 0);
-	MemoryRange<u8> spvRaw = spv.encode();
-	SPIRVHeader spvDec = SPIRVHeader.decode(spvRaw);
-	bool spvOk = Bytes.sizeOf<SPIRVHeader>() == 20 && spvRaw.length == 20
-		&& spvDec.magic == 0x07230203 && spvDec.version == 0x00010500 && spvDec.bound == 64;
-
-	DXBCHeader dx = DXBCHeader(0x43425844, [0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00], 1, 512, 4);
-	MemoryRange<u8> dxRaw = dx.encode();
-	DXBCHeader dxDec = DXBCHeader.decode(dxRaw);
-	bool dxOk = Bytes.sizeOf<DXBCHeader>() == 32 && dxRaw.length == 32
-		&& dxRaw[0] == 0x44 && dxRaw[1] == 0x58 && dxRaw[2] == 0x42 && dxRaw[3] == 0x43
-		&& dxDec.version == 1 && dxDec.totalSize == 512 && dxDec.partCount == 4 && dxDec.checksum[1] == 0x55667788;
-
-	GPUShaderBundleHeader bun = GPUShaderBundleHeader(0x53475442, 1, 5, 0x0003, 4096, 0x123456789ABCDEF0);
-	MemoryRange<u8> bunRaw = bun.encode();
-	GPUShaderBundleHeader bunDec = GPUShaderBundleHeader.decode(bunRaw);
-	bool bunOk = Bytes.sizeOf<GPUShaderBundleHeader>() == 24 && bunRaw.length == 24
-		&& bunDec.version == 1 && bunDec.targetCount == 5 && bunDec.payloadBytes == 4096
-		&& bunDec.checksum == 0x123456789ABCDEF0;
-
-	bool badMagic = true;
-	spvRaw[0] = 0;
-	try { SPIRVHeader.decode(spvRaw); badMagic = false; } catch (FormatError e) {}
-	dxRaw[0] = 0x41;
-	try { DXBCHeader.decode(dxRaw); badMagic = false; } catch (FormatError e) {}
-	bunRaw[3] = 0;
-	try { GPUShaderBundleHeader.decode(bunRaw); badMagic = false; } catch (FormatError e) {}
-
-	bool badTrunc = true;
-	try { SPIRVHeader.decode(spvRaw.subrange(0, 16)); badTrunc = false; } catch (FormatError e) {}
-	try { DXBCHeader.decode(dxRaw.subrange(0, 28)); badTrunc = false; } catch (FormatError e) {}
-	try { GPUShaderBundleHeader.decode(bunRaw.subrange(0, 20)); badTrunc = false; } catch (FormatError e) {}
-
-	Console.print(spvOk && dxOk && bunOk);
-	Console.print(badMagic && badTrunc);
-}
-""")
-        self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
@@ -321,20 +277,18 @@ void main() {
 
 					// A clear color outside 0 to 1 is clamped.
 					GPUCommandEncoder clearEnc = dev.createCommandEncoder("clear");
-					clearEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, -0.5, 2.5, 1.0)));
+					clearEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(0.0, -0.5, 2.5, 1.0)));
 					clearEnc.endRenderPass();
-					clearEnc.beginRenderPass(ColorAttachmentDesc(r8Tex.id, clearColor = f32x4(0.5, 0.0, 0.0, 1.0)));
+					clearEnc.beginRenderPass(ColorAttachmentDesc(r8Tex.id, clearColor = f64x4(0.5, 0.0, 0.0, 1.0)));
 					clearEnc.endRenderPass();
 					dev.queue.submit(clearEnc.finish());
 					MemoryRange<u8> clearPx = tex.readMipBytes(0, 0);
 					MemoryRange<u8> r8Px = r8Tex.readMipBytes(0, 0);
 					bool clearOk = clearPx[0] == 0 && clearPx[1] == 0 && clearPx[2] == 255 && clearPx[3] == 255 && r8Px[0] == 128 && r8Px[3] == 128;
 
-					// Full render + indexed draw + compute + mip upload + readback + typed barriers.
+					// Full render + indexed draw + compute + mip upload + readback.
 					GPUCommandEncoder enc = dev.createCommandEncoder("frame");
-					enc.bufferBarrier(padBuf.id, GPUResourceState.Undefined, GPUResourceState.CopySrc);
-					enc.textureBarrier(tex.id, GPUResourceState.Undefined, GPUResourceState.RenderTarget);
-					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
+					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f64x4(1.0, 0.5, 0.0, 1.0)));
 					enc.setRenderPipeline(rp.id);
 					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
 					enc.setScissor(Rect(0.0, 0.0, 4.0, 4.0));
@@ -343,9 +297,7 @@ void main() {
 					enc.draw(3);
 					enc.drawIndexed(6);
 					enc.endRenderPass();
-					enc.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.CopySrc);
 					enc.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 4, 4), BufferRows(dstBuf.id, 0, 256));
-					enc.textureBarrier(tex.id, GPUResourceState.CopySrc, GPUResourceState.CopyDst);
 					enc.copyBufferToTexture(BufferRows(padBuf.id, 0, 16), TextureRegion(tex.id, 0, 0, 2, 2, 1));
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
@@ -361,18 +313,11 @@ void main() {
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
-						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2 && built.counts.barriers == 4
+						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2
 						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
-						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
-						&& dev.textureState(tex.id) == GPUResourceState.CopyDst
-						&& dev.bufferState(padBuf.id) == GPUResourceState.CopySrc
-						&& dev.bufferState(Handle<GPUBuffer>()) == null;
+						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255;
 
-					// Mismatched barrier, bindGroup/vertexSlot limit OOB, huge rowPitch.
-					GPUCommandEncoder badB = dev.createCommandEncoder("badB");
-					badB.textureBarrier(tex.id, GPUResourceState.RenderTarget, GPUResourceState.ShaderRead);
-					try { dev.queue.submit(badB.finish()); guardsOk = false; } catch (StateError e) {}
-
+					// bindGroup/vertexSlot limit OOB, huge rowPitch.
 					GPUCommandEncoder badSlot = dev.createCommandEncoder("badSlot");
 					badSlot.beginRenderPass(ColorAttachmentDesc(tex.id, GPULoadOp.Load));
 					badSlot.setVertexBuffer(dev.limits.maxVertexBuffers, padBuf.id, 0);
@@ -564,17 +509,17 @@ void main() {
 	} finally { dev.close(); }
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.
-	bool fsBoundsOk = FrameStream.frameBudgetNs(60) == 16666666
-		&& FrameStream.frameBudgetNs(120) == 8333333
-		&& FrameStream.frameBudgetNs(0) == 0;
-	try { FrameStream(1000000001, 3); fsBoundsOk = false; } catch (InvalidArgumentError e) {}
+	bool fsBoundsOk = FrameStream(null).refreshPeriodNs == 0.0;
+	for rate in [0.0, -60.0, 1000000001.0, Math.nan()] {
+		try { FrameStream(rate); fsBoundsOk = false; } catch (InvalidArgumentError e) {}
+	}
 
-	FrameStream fs = FrameStream(120, 3, 16);
+	FrameStream fs = FrameStream(120.0, 3, 16);
 	// Negative timestamps must be rejected BEFORE mutating slot/counter state in acquireNextFrame and present.
 	bool negTsOk = true;
 	try { fs.acquireNextFrame(0, -1); negTsOk = false; } catch (InvalidArgumentError e) {}
 	if (fs.inFlightCount != 0 || fs.retireAndCountInFlight(0) != 0 || fs.droppedFrameCount != 0) { negTsOk = false; }
-	FrameStream otherFs = FrameStream(120, 3, 16);
+	FrameStream otherFs = FrameStream(120.0, 3, 16);
 	FrameSlot? s1 = fs.acquireNextFrame(0, 1000000);
 	if (s1 != null) {
 		try { fs.present(s1, 1, -50); negTsOk = false; } catch (InvalidArgumentError e) {}
@@ -602,15 +547,15 @@ void main() {
 		FrameTiming? tLatest = fs.latestTiming();
 		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
 		FrameSlot? s4 = fs.acquireNextFrame(1, 13000000);
-		fs.refreshRateHz = 60;
+		fs.displayRateHz = 60.0;
 		fsOk = p1Ok && p2Ok && p3Ok && pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
 			&& tLatest != null && tLatest.frameDurationNs == 3000000
 			&& fs.historyLength == 3 && fs.presentedCount == 3 && fs.missedDeadlineCount == 1
-			&& s4 != null && s4.slotIndex == 0 && fs.refreshRateHz == 60 && fs.targetBudgetNs == 16666666
+			&& s4 != null && s4.slotIndex == 0 && fs.displayRateHz == 60.0 && i64(fs.refreshPeriodNs) == 16666666
 			&& fs.averageFrameNs == 5666666 && fs.maxFrameNs == 10000000;
 	}
 	// Overflow-safe averageFrameNs across huge durations (~I64_MAX/2 each).
-	FrameStream bigFs = FrameStream(60, 2, 8);
+	FrameStream bigFs = FrameStream(60.0, 2, 8);
 	i64 hugeDur = 4000000000000000000;
 	FrameSlot? b1 = bigFs.acquireNextFrame(0, 0);
 	FrameSlot? b2 = bigFs.acquireNextFrame(0, 0);
@@ -709,32 +654,22 @@ void main() {
 
             self.assertIsNotNone(spv_path)
             self.assertIsNotNone(dxil_path)
-            spv_hdr_hex = ", ".join(str(b) for b in spv_path.read_bytes()[:20])
-            dxil_hdr_hex = ", ".join(str(b) for b in dxil_path.read_bytes()[:32])
-            lines = _run_gpu_prog(f"""import Library.GPU.ContainerHeaders;
-import Library.GPU.KernelMath;
+            magic, version, _, bound = struct.unpack("<4I", spv_path.read_bytes()[:16])
+            self.assertEqual((hex(magic), hex(version)), ("0x7230203", "0x10500"))
+            self.assertGreater(bound, 0)
+            dxil = dxil_path.read_bytes()
+            version, size, parts = struct.unpack("<3I", dxil[20:32])
+            self.assertEqual((dxil[:4], version, size, parts), (b"DXBC", 1, len(dxil), 5))
+            lines = _run_gpu_prog("""import Library.GPU.KernelMath;
 
-void main() {{
-	Vector<u8> sb = [{spv_hdr_hex}];
-	MemoryRange<u8> sm = MemoryRange.allocate<u8>(20);
-	for (i64 i = 0; i < 20; i += 1) {{ sm[i] = sb[i]; }}
-	SPIRVHeader sh = SPIRVHeader.decode(sm);
-
-	Vector<u8> db = [{dxil_hdr_hex}];
-	MemoryRange<u8> dm = MemoryRange.allocate<u8>(32);
-	for (i64 i = 0; i < 32; i += 1) {{ dm[i] = db[i]; }}
-	DXBCHeader dh = DXBCHeader.decode(dm);
-
+void main() {
 	f32 toneHi = acesFilmicChannel(4.0);
 	f32x4 toneVec = acesToneMapRGBA(f32x4(2.0, 1.0, 0.5, 1.5), 1.0);
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
-
-	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
-	Console.print(dh.magic == 0x43425844 && dh.version == 1 && dh.partCount == 5 && dh.totalSize > 32);
 	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
-}}
+}
 """)
-            self.assertEqual(lines, ["true", "true", "true"])
+            self.assertEqual(lines, ["true"])
 
 
 if __name__ == "__main__":

@@ -217,7 +217,7 @@ class Stages(Annotations, Constants, Run):
                                                       "closes", "closes_params", "exclusive", "exclusive_params",
                                                       "lazy", "placed", "constraints", "param_ranges",
                                                       "result_range", "proven", "mutating", "memberwise", "derived",
-                                                      "stored", "test")
+                                                      "stored", "backing", "test")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")

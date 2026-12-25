@@ -34,14 +34,6 @@ public class ICCProfile {
 		return buf.toString();
 	}
 
-	/// Number of parsed tag records in this ICC profile.
-	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tags.length; }
-
-	/// Returns tag record at `index`.
-	public ICCTagRecord tagAt(i64 index) {
-		return self.tags[index];
-	}
-
 	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
 	public string colorSpaceTag { get => ICCProfile.fourCC(self.header.colorSpace); }
 
@@ -138,32 +130,6 @@ public class ICCProfile {
 			if (e.signature == signature) {
 				return e;
 			}
-		}
-		return null;
-	}
-
-	/// The `ColorSpace` that the profile's curves and matrix describe, or `null` if they are none of them. A profile without
-	/// curves and a matrix is judged by its description. `ColorProfile.fromICC` never judges by the description.
-	public ColorSpace? inferColorSpace() {
-		ColorProfile measured = ColorProfile.fromICC(self.fileBytes);
-		if (measured.problem == null) {
-			return measured.colorSpace;
-		}
-		string low = self.description.toLowerASCII();
-		if (low.contains("display p3")) {
-			return ColorSpace.DisplayP3;
-		}
-		if (low.contains("2020")) {
-			return ColorSpace.Rec2020;
-		}
-		if (low.contains("adobe")) {
-			return ColorSpace.AdobeRGB;
-		}
-		if (low.contains("prophoto") || low.contains("romm")) {
-			return ColorSpace.ProPhotoRGB;
-		}
-		if (low.contains("srgb")) {
-			return ColorSpace.SRGB;
 		}
 		return null;
 	}

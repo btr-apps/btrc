@@ -11,7 +11,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import native_sdks
+import real_headers
 from gpu_debug_layer import add_debug_layer, without_layer
 from test_stdlib_gpu_xplat import (
     FRAME_COUNT_SRC,
@@ -307,25 +310,16 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
                         self.assertGreater(obj.stat().st_size, 0, f"{cf.name} emitted empty COFF object")
 
     def test_linux_vulkan_and_cuda_emits_strict_c11(self):
-        """Linux dispatch (`Vulkan` default + `CUDA` compute) compiles cleanly and passes strict ISO C11 `-pedantic-errors`."""
-        with tempfile.TemporaryDirectory() as td:
+        """Linux dispatch (`Vulkan` default + `CUDA` compute) passes strict ISO C11 `-pedantic-errors` with musl's headers."""
+        with tempfile.TemporaryDirectory() as td, real_headers.system("linux", self) as sdk:
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "LinuxGpuTest", LINUX_VK_CUDA_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc:
-                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux")
-                self.assertEqual(res.diagnostics, [], res.diagnostics)
-                # On Linux the build links the program and leaves its C in the target folder.
-                c_files = list((pkg / "build" / "linux").rglob("*.c"))
-                self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
-                cc = build.executable_on_path("cc") or build.executable_on_path("clang")
-                self.assertIsNotNone(cc)
-                for cf in sorted(c_files):
-                    cmd = [cc, "-std=c11", "-pedantic-errors", "-D_GNU_SOURCE", "-fsyntax-only"]
-                    if inc is not None:
-                        cmd.extend(["-isystem", str(inc)])
-                    cmd.append(str(cf))
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                    self.assertEqual(proc.returncode, 0, f"{cf.name}:\n{proc.stderr}")
+            with mock.patch.dict(os.environ, {"BTRC_CC": native_sdks._script(tmp / "cc-musl", sdk.compiler)}):
+                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            c_files = sorted((pkg / "build" / f"linux-{sdk.processor}").glob("Library.GPU.*.c"))
+            self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
+            sdk.compile(list(map(str, c_files)), tmp)
 
 
 LIVE_KERNELS_SRC = """@gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> verts) {
@@ -370,7 +364,6 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.Rect;
-import Library.Core.Time.Clock;
 
 const i32 W = 64;
 const i32 H = 48;
@@ -431,7 +424,7 @@ MemoryRange<u8> runRender(GPUDevice dev, ShaderModule vs, ShaderModule fs) {
 \t\t}
 \t\tverts.writeBytes(0, v);
 \t\tGPUCommandEncoder enc = dev.createCommandEncoder("scene");
-\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f32x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
+\t\tenc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f64x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
 \t\tenc.setRenderPipeline(pipe.id);
 \t\tfor (i32 t = 0; t < 2; t += 1) {
 \t\t\tenc.bindBuffer(0, verts.id, i64(t) * 48);
@@ -537,7 +530,7 @@ void runLive(GPUDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule fr
 \t\tif (frames) {
 \t\t\trunFrames(gpu, spin);
 \t\t}
-\t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag, 4)}");
+\t\tConsole.print(f"allocations in 20 frames: {countDrawnFrames(gpu, mix, vert, frag)}");
 \t} finally { cpu.close(); }
 }
 """ + FRAME_COUNT_SRC
@@ -689,7 +682,7 @@ void main() {
 \t\tConsole.print(f"compute differs by {difference(runCompute(gpu, kernel(gpu, "mix")), runCompute(cpu, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64)))}");
 \t\trunQueue(gpu, kernel(gpu, "spin"));
 \t\trunWithoutArgument(gpu, kernel(gpu, "mix"));
-\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null, 0)}");
+\t\tConsole.print(f"allocations in 20 frames: {countFrames(gpu, kernel(gpu, "mix"), null, null, null)}");
 \t} finally { gpu.close(); } } finally { cpu.close(); }
 }
 """

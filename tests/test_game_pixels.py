@@ -627,7 +627,7 @@ void check(Stage stage) {
 	Scene scene = Scene();
 	Handle<Entity> moving = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	FrameStream stream = FrameStream(60, 3);
+	FrameStream stream = FrameStream(60.0);
 	while (stream.acquireNextFrame(0, 1000000) != null) {
 	}
 	i64 dropped = 0;
