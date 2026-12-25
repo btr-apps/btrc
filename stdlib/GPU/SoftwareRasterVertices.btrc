@@ -52,15 +52,9 @@ class SoftwareVertexPool {
 
 	private void grow() {
 		i64 room = self.positions.length * 2;
-		MemoryRange<f32x4> positions = MemoryRange.allocate<f32x4>(room);
-		MemoryRange<f32x4> floats = MemoryRange.allocate<f32x4>(room * SW_MAX_VARYINGS);
-		MemoryRange<i64> numbers = MemoryRange.allocate<i64>(room);
-		positions.copyRange(0, self.positions, 0, self.count);
-		floats.copyRange(0, self.floats, 0, self.count * SW_MAX_VARYINGS);
-		numbers.copyRange(0, self.numbers, 0, self.count);
-		self.positions = positions;
-		self.floats = floats;
-		self.numbers = numbers;
+		self.positions = self.positions.grown(room);
+		self.floats = self.floats.grown(room * SW_MAX_VARYINGS);
+		self.numbers = self.numbers.grown(room);
 	}
 
 	private void reserveBits() {

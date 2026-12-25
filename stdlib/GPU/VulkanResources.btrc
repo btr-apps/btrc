@@ -422,32 +422,27 @@ class VkObjects {
 	/// Destroys everything. The device must be idle.
 	void destroyAll(VkMemory memory) {
 		VkDevice dev = memory.device;
-		for (i64 slot = 0; slot < self.renderPipelines.slotCount; slot += 1) {
-			VkRenderPipelineEntry? p = self.renderPipelines.valueAt(slot);
+		for p in self.renderPipelines.slots {
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline);
 			}
 		}
-		for (i64 slot = 0; slot < self.computePipelines.slotCount; slot += 1) {
-			VkComputePipelineEntry? p = self.computePipelines.valueAt(slot);
+		for p in self.computePipelines.slots {
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline);
 			}
 		}
-		for (i64 slot = 0; slot < self.samplers.slotCount; slot += 1) {
-			VkSampler? s = self.samplers.valueAt(slot);
+		for s in self.samplers.slots {
 			if (s != null) {
 				vkDestroySampler(dev, s);
 			}
 		}
-		for (i64 slot = 0; slot < self.textures.slotCount; slot += 1) {
-			VkTextureEntry? t = self.textures.valueAt(slot);
+		for t in self.textures.slots {
 			if (t != null) {
 				VkRetired.ofTexture(0, t).destroy(memory);
 			}
 		}
-		for (i64 slot = 0; slot < self.buffers.slotCount; slot += 1) {
-			VkBufferEntry? b = self.buffers.valueAt(slot);
+		for b in self.buffers.slots {
 			if (b != null) {
 				VkRetired.ofBuffer(0, b).destroy(memory);
 			}
@@ -586,21 +581,15 @@ class VkRetireQueue {
 
 	/// Destroys everything whose last submission is `finishedSerial` or earlier, and over which no range is open.
 	void collect(VkMemory memory, i64 finishedSerial) {
-		i64 kept = 0;
 		self.waitsForRange = false;
-		for (i64 i = 0; i < self.waiting.length; i += 1) {
-			VkRetired item = self.waiting[i];
+		self.waiting.removeWhere((item) => {
 			bool isMapped = item.isMapped();
-			if (item.serial <= finishedSerial && !isMapped) {
-				item.destroy(memory);
-			} else {
-				self.waitsForRange = self.waitsForRange || isMapped;
-				self.waiting[kept] = item;
-				kept += 1;
+			self.waitsForRange = self.waitsForRange || isMapped;
+			if (item.serial > finishedSerial || isMapped) {
+				return false;
 			}
-		}
-		while (self.waiting.length > kept) {
-			VkRetired? dropped = self.waiting.pop();
-		}
+			item.destroy(memory);
+			return true;
+		});
 	}
 }

@@ -90,7 +90,7 @@ class ItemsView<T> {
 	/// Shows the items that are seen now. It runs again after a scroll, for another size, and when the items, the layout or
 	/// the selection have changed.
 	void show(ControlHost host) {
-		IItems<T> items = self.items();
+		IItems<T> items = self.items().soFar;
 		ItemLayout layout = self.layout();
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;

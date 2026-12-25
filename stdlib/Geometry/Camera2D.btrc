@@ -10,7 +10,7 @@
 //! }
 //! ```
 
-import Library.Geometry.{Bounds, Vectors};
+import Library.Geometry.Bounds;
 
 const f32 CAMERA_MIN_ZOOM = 0.001;
 const f32 CAMERA_MAX_ZOOM = 10000.0;
@@ -39,14 +39,14 @@ public struct Camera2D {
 	}
 
 	private static f32x2 checkedSize(f32 width, f32 height) {
-		if (!Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || width <= 0.0 || height <= 0.0) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width <= 0.0 || height <= 0.0) {
 			throw InvalidArgumentError("a camera's view needs a finite size above 0");
 		}
 		return f32x2(width, height);
 	}
 
 	private static f32 checkedZoom(f32 zoom, f32 low, f32 high) {
-		if (!Math.isFinite(f64(zoom)) || zoom <= 0.0) {
+		if (!Math.isFinite(zoom) || zoom <= 0.0) {
 			throw InvalidArgumentError("a camera's zoom must be finite and above 0");
 		}
 		return Math.clamp(zoom, low, high);
@@ -58,7 +58,7 @@ public struct Camera2D {
 	}
 
 	@set public void position(f32x2 value) {
-		if (!isFiniteVec2(value)) {
+		if (!Math.isFiniteVec2(value)) {
 			throw InvalidArgumentError("a camera's position must be finite");
 		}
 		self.center = value;
@@ -81,7 +81,7 @@ public struct Camera2D {
 	}
 
 	@set public void rotation(f32 value) {
-		if (!Math.isFinite(f64(value))) {
+		if (!Math.isFinite(value)) {
 			throw InvalidArgumentError("a camera's rotation must be finite");
 		}
 		self.angle = value;
@@ -123,7 +123,7 @@ public struct Camera2D {
 
 	/// Keeps the zoom between `low` and `high`, which can be 0.001 to 10,000.
 	@mut public void setZoomLimits(f32 low, f32 high) {
-		if (!Math.isFinite(f64(low)) || !Math.isFinite(f64(high)) || low <= 0.0 || high < low) {
+		if (!Math.isFinite(low) || !Math.isFinite(high) || low <= 0.0 || high < low) {
 			throw InvalidArgumentError("a camera's zoom limits must be finite and above 0, the lower one first");
 		}
 		self.minZoom = Math.clamp(low, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
@@ -140,7 +140,7 @@ public struct Camera2D {
 
 	/// The pixel that shows `worldPos`, or the center of the view if that isn't finite.
 	@inline @realtime public f32x2 worldToScreen(f32x2 worldPos) {
-		if (!isFiniteVec2(worldPos)) {
+		if (!Math.isFiniteVec2(worldPos)) {
 			return self.viewportSize * f32(0.5);
 		}
 		f32x2 d = worldPos - self.center;
@@ -151,7 +151,7 @@ public struct Camera2D {
 
 	/// The place that the pixel `screenPos` shows, or the camera's position if that isn't finite.
 	@inline @realtime public f32x2 screenToWorld(f32x2 screenPos) {
-		if (!isFiniteVec2(screenPos)) {
+		if (!Math.isFiniteVec2(screenPos)) {
 			return self.center;
 		}
 		f32 x = (screenPos.x - self.viewportSize.x * f32(0.5)) / self.scale;

@@ -3,7 +3,7 @@
 //! `FLACCodec.decode` reads a file with it.
 
 import Library.Audio.ContainerHeaders;
-import Library.Core.Bytes.{Bits, BitStream, Bytes};
+import Library.Core.Bytes.{Bits, BitStream, Bytes, CRC8, CRC16};
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -12,44 +12,6 @@ const u64 FLAC_SYNC = 0x3FFE;
 const i64 FLAC_MAX_PREDICTOR_ORDER = 32;
 const i64 FLAC_MAX_SAMPLE_RATE = 655350;
 const i64 FLAC_MD5_SIZE = 16;
-
-/// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
-struct FLACChecksums {
-	private MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
-	private MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
-
-	public FLACChecksums() {
-		for (i64 value = 0; value < 256; value += 1) {
-			self.headerTable[value] = u8(FLACChecksums.remainder(value, 8, 0x07));
-			self.frameTable[value] = u16(FLACChecksums.remainder(value << 8, 16, 0x8005));
-		}
-	}
-
-	private static i64 remainder(i64 value, i64 width, i64 polynomial) {
-		i64 top = 1 << (width - 1);
-		i64 crc = value;
-		for (i64 bit = 0; bit < 8; bit += 1) {
-			crc = (crc & top) != 0 ? (crc << 1) ^ polynomial : crc << 1;
-		}
-		return crc & ((top << 1) - 1);
-	}
-
-	public u8 ofHeader(const MemoryRange<u8> data) {
-		u8 crc = 0;
-		for (i64 i = 0; i < data.length; i += 1) {
-			crc = self.headerTable[i64(crc ^ data[i])];
-		}
-		return crc;
-	}
-
-	public u16 ofFrame(const MemoryRange<u8> data) {
-		u16 crc = 0;
-		for (i64 i = 0; i < data.length; i += 1) {
-			crc = (crc << 8) ^ self.frameTable[i64((crc >> 8) ^ u16(data[i]))];
-		}
-		return crc;
-	}
-}
 
 /// What the STREAMINFO block says about the whole stream.
 struct FLACStreamInfo {
@@ -88,7 +50,6 @@ struct FLACStreamInfo {
 class FLACFrameDecoder {
 	private const MemoryRange<u8> data;
 	private BitReader bits;
-	private FLACChecksums checksums = FLACChecksums();
 	private const FLACStreamInfo info;
 	private Vector<MemoryRange<i64>> blocks;
 	private MemoryRange<i64> coefficients = MemoryRange.allocate<i64>(FLAC_MAX_PREDICTOR_ORDER);
@@ -148,7 +109,7 @@ class FLACFrameDecoder {
 			throw FormatError("FLAC frame changes the bits per sample");
 		}
 		i64 headerEnd = self.bits.bytePosition;
-		if (self.read(8) != i64(self.checksums.ofHeader(self.data.subrange(start, headerEnd - start)))) {
+		if (self.read(8) != i64(CRC8.compute(self.data.subrange(start, headerEnd - start)))) {
 			throw FormatError("FLAC frame header CRC-8 mismatch");
 		}
 		// 8: left and difference, 9: difference and right, 10: middle and difference. The difference has one bit more.
@@ -162,7 +123,7 @@ class FLACFrameDecoder {
 		}
 		self.bits.alignToByte();
 		i64 end = self.bits.bytePosition;
-		if (self.read(16) != i64(self.checksums.ofFrame(self.data.subrange(start, end - start)))) {
+		if (self.read(16) != i64(CRC16.compute(self.data.subrange(start, end - start)))) {
 			throw FormatError("FLAC frame footer CRC-16 mismatch");
 		}
 		if (channelCode >= 8) {

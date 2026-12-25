@@ -82,7 +82,7 @@ public class RMSNormLayer implements ILayer {
 		if (dim <= 0) {
 			throw InvalidArgumentError("RMSNormLayer dim must be positive");
 		}
-		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+		if (!Math.isFinite(eps) || eps <= 0.0) {
 			throw InvalidArgumentError("RMSNormLayer eps must be finite and positive");
 		}
 		self.weight = Tensor.ones([dim]);

@@ -291,8 +291,8 @@ class MetalObjects {
 
 	/// Closes the swapchains, and lets go of everything. It needs an autorelease pool.
 	@noThrow void close() {
-		for (i64 slot = 0; slot < self.swapchains.slotCount; slot += 1) {
-			self.swapchains.valueAt(slot)?.close();
+		for swapchain in self.swapchains.slots {
+			swapchain?.close();
 		}
 		self.swapchains.clear();
 		self.buffers.clear();
