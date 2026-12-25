@@ -28,7 +28,7 @@ def cell_emit(writer, type_name: str, register: bool = True):
     emit = next((e for e in emits[:-1] if all(e.takes(g, t_obj) for g in e.when)), emits[-1])
     fill = partial(writer.fill, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
     if register:
-        writer.need(emit, fill, after=[writer.value_dep(base_name)])
+        writer.need(emit, (fill(each) for _, each in emit.needs), after=[writer.value_dep(base_name)])
     writer.includes.update(emit.includes)
     return emit, fill
 

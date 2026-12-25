@@ -16,7 +16,6 @@ The code generator does three things itself, so that no template has to:
 """
 
 import contextlib
-import copy
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
@@ -36,11 +35,6 @@ def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) ->
     for (name, text), meta in needs.items():
         found.setdefault(name, []).append([meta[0], list(meta[1]), text] if meta else text)
     return found
-
-
-# What a node or its named template sets while it is written.
-OWN = ("return_type", "fn_params", "in_weak", "in_inline", "failing", "scopes", "current_word", "struct_info",
-       "saved_emitted", "defer_locals", "item_number")
 
 
 class Writer(Control):
@@ -82,8 +76,9 @@ class Writer(Control):
 
     @contextlib.contextmanager
     def within(self, core: Core, name: str | None = None):
-        """What `OWN` names is as it was before when a node or its named template ends."""
-        saved = {each: getattr(self, each) for each in OWN}
+        """What a node or its named template sets while it is written is as it was before when it ends."""
+        saved = (self.return_type, self.fn_params, self.in_weak, self.in_inline, self.failing, self.scopes,
+                 self.current_word, self.struct_info, self.saved_emitted, self.defer_locals, self.item_number)
         self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
         self.current_word, self.struct_info = core.word, layout.struct_info_for(self, core)
         own = {}
@@ -93,13 +88,17 @@ class Writer(Control):
         for p, old in own.items():
             p.emitted = old
             self.boxed_active.discard(p)
-        vars(self).update(saved)
+        (self.return_type, self.fn_params, self.in_weak, self.in_inline, self.failing, self.scopes,
+         self.current_word, self.struct_info, self.saved_emitted, self.defer_locals, self.item_number) = saved
 
     def nested(self) -> "Writer":
         """The writer of a closure, which is a function of its own in the same declaration."""
-        inner = copy.copy(self)
-        inner.begin()
-        inner.item_number, inner.in_inline, inner.only_called, inner.lasting, inner.fails = "", False, set(), {}, set()
+        inner = Writer(self.target, self.types, self.enclosing, self.borrowed_locals, self.emit_lines, self.profile_tpl,
+                       self.own)
+        inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
+        inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
+        inner.reached, inner.asks = self.reached, self.asks
+        inner.in_weak, inner.current_word = self.in_weak, self.current_word
         return inner
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
@@ -240,7 +239,7 @@ class Writer(Control):
                 return self.emit_hoisted(core, emit)
         if emit.needs:
             saved_lines, self.emit_lines = self.emit_lines, False
-            self.need(emit, lambda each: each.fill(lambda slot: self.slot(core, slot)[0]),
+            self.need(emit, (each.fill(lambda slot: self.slot(core, slot)[0]) for _, each in emit.needs),
                       after=[self.value_dep(each) for each in core.types.values() if isinstance(each, str)])
             self.emit_lines = saved_lines
         with self.within(core):

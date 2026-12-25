@@ -372,7 +372,7 @@ class Control(TypeWriter):
             return self.helper(slot.named) if slot.name != COMPILED else (
                 f"\x00C{slot.named}\x00{slot.separator}\x00{slot.empty}\x00")
 
-        self.need(emit, lambda each: each.fill(fill))
+        self.need(emit, (each.fill(fill) for _, each in emit.needs))
         return emit.template.fill(fill)
 
     def source(self, core: Core) -> Core:

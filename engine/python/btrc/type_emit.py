@@ -1,12 +1,12 @@
 """Types in a target's code: their names, their named templates and the helpers that are written for a type."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 
 from . import layout, releases
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
-from .templates import WRITTEN, Emit, Slot, Template
+from .templates import WRITTEN, Emit, Slot
 
 
 class TypeWriter:
@@ -68,19 +68,18 @@ class TypeWriter:
         text = template.fill(fill)
         if type.instance_of:
             after += self.type_deps(type)
-            self.need(emit, lambda each: each.fill(fill), symbol, after)
+            self.need(emit, [each.fill(fill) for _, each in emit.needs], symbol, after)
         else:  # its declaration has the rest
             self.includes.update(emit.includes)
         return text
 
-    def need(self, emit: Emit, fill: Callable[[Template], str], symbol: str = "",
-             after: Iterable[str | None] = ()) -> None:
-        """Adds the headers of a template and its lines for the sections of the file, after what those lines need
-        themselves. `symbol` is what they declare, and `after` has the names that must be declared before them."""
+    def need(self, emit: Emit, texts: Iterable[str], symbol: str = "", after: Iterable[str | None] = ()) -> None:
+        """Adds the headers of a template and its `texts` for the sections of the file. Each comes after what filling it
+        has added. `symbol` is what they declare, and `after` has the names that must be declared before them."""
         self.includes.update(emit.includes)
-        made = [(section, fill(needed)) for section, needed in emit.needs]
-        names = tuple(sorted({*after} - {None}))
-        self.needs.update(dict.fromkeys(made, (symbol, names) if symbol or names else None))
+        for (section, _), text in zip(emit.needs, texts):
+            names = tuple(sorted({*after} - {None}))
+            self.needs[section, text] = (symbol, names) if symbol or names else None
 
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
@@ -123,5 +122,5 @@ class TypeWriter:
             sizes = {"size": layout.type_layout(self.types, type_name, True)[0], "offset": offset}
             return str(sizes.get(slot.name, number))
 
-        self.need(emit, lambda each: each.fill(fill))
+        self.need(emit, (each.fill(fill) for _, each in emit.needs))
         return emit.template.fill(fill)
