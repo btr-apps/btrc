@@ -12,11 +12,11 @@ class Settings {
 	Settings() {}
 
 	void read(Form form) {
-		for each in form.items.slice(1, form.items.length) {
+		for each in form.itemsFrom(1) {
 			if (each.head == "tpl") {
-				self.templates[each.word(1)] = each.items.slice(2, each.items.length);
+				self.templates[each.word(1)] = each.itemsFrom(2);
 			} else {
-				self.words[each.head] = each.items.slice(1, each.items.length).map((Form word) => word.text);
+				self.words[each.head] = each.wordsFrom(1);
 			}
 		}
 	}
