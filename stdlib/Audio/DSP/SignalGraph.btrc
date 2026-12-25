@@ -34,24 +34,13 @@ public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Processor = 2, M
 public struct SignalEdge {
 	public const Handle<SignalNode> source;
 	public const Handle<SignalNode> target;
-	public const f32 gain;
-
-	@noThrow public SignalEdge(Handle<SignalNode> source, Handle<SignalNode> target, f32 gain = 1.0) {
-		self.source = source;
-		self.target = target;
-		self.gain = gain;
-	}
+	public const f32 gain = 1.0;
 }
 
 /// A node that feeds another one, and how loud.
 struct NodeInput {
 	SignalNode source;
 	f32 gain;
-
-	@inline @noThrow NodeInput(SignalNode source, f32 gain) {
-		self.source = source;
-		self.gain = gain;
-	}
 }
 
 /// A node of a `SignalGraph`. A program knows it by its `Handle<SignalNode>` alone.

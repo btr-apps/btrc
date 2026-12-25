@@ -171,20 +171,16 @@ struct D3d12LayoutCache {
 
 u32 d3d12RangeType(DxilBinding b) {
 	switch (b.kind) {
-		case ShaderBindingKind.UniformBuffer:
+		case ShaderBindingKind.UniformBuffer, ShaderBindingKind.Buffer:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
 		case ShaderBindingKind.StorageBuffer:
 			return b.readOnly ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-		case ShaderBindingKind.SampledTexture:
+		case ShaderBindingKind.SampledTexture, ShaderBindingKind.Texture:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		case ShaderBindingKind.StorageTexture:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		case ShaderBindingKind.Sampler:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
-		case ShaderBindingKind.Buffer:
-			return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
-		case ShaderBindingKind.Texture:
-			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	}
 }
 
@@ -359,11 +355,6 @@ class D3d12RenderPipelineEntry {
 struct D3d12ComputePipelineEntry {
 	const ID3D12PipelineState pipeline;
 	const D3d12Layout layout;
-
-	D3d12ComputePipelineEntry(ID3D12PipelineState pipeline, D3d12Layout layout) {
-		self.pipeline = pipeline;
-		self.layout = layout;
-	}
 }
 
 /// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.

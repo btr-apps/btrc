@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import queue
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -53,6 +54,19 @@ def changed(path: str, known: list | None) -> bool:
             return digest(file.read()) != known[3]
     except OSError:
         return True
+
+
+def keep(place: str, files: dict[str, bytes]) -> None:
+    """Writes a folder of files. It has its name only when it's complete."""
+    os.makedirs(os.path.dirname(place), exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".", dir=os.path.dirname(place)) as folder:
+        for path, data in files.items():
+            file = os.path.join(folder, "made", *path.split("/"))
+            os.makedirs(os.path.dirname(file), exist_ok=True)
+            with open(file, "xb") as out:
+                out.write(data)
+        if not os.path.isdir(place):  # another build can have been faster
+            os.rename(os.path.join(folder, "made"), place)
 
 
 class Store:

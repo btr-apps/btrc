@@ -77,7 +77,7 @@ public class JpegWriter {
 		if (exifPayload.isEmpty) {
 			return;
 		}
-		bool prefixed = jpegHasExifPrefix(exifPayload, 0, exifPayload.length);
+		bool prefixed = jpegHasExifPrefix(exifPayload);
 		i64 payloadLen = prefixed ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
 		if (payloadLen > JPEG_MAX_SEGMENT_PAYLOAD) {
 			throw InvalidArgumentError("JPEG: EXIF payload exceeds 65533-byte JPEG APP1 segment limit");

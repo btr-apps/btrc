@@ -24,7 +24,7 @@ from .loader import TYPE, VALUE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .reader import Parameter
-from .symbol_table import CheckError, Expansion, Local, Word
+from .symbol_table import CheckError, Expansion, Local, Word, resolved
 from .type_names import constant
 
 
@@ -44,8 +44,8 @@ class Flow(Members):
         if name is None or not isinstance(object, Core) or object.type is None:
             return None
         kind, base = self.types[object.type], self.tested(object)
-        if base is None or getattr(base, "by_ref", False) or name.text not in fixed_fields(self.types, kind) or not (
-                kind.heap or kind.shape.get("immutable")):
+        if base is None or isinstance(base, Local) and base.by_ref or (
+                name.text not in fixed_fields(self.types, kind)) or not (kind.heap or kind.shape.get("immutable")):
             return None
         return base, name.text
 
@@ -210,7 +210,7 @@ class Flow(Members):
 
     def commit_matches(self, core: Core, index: int, value: tuple) -> None:
         """Checks @matches branch arms against the enclosing scrutinee and joins narrowing."""
-        child, expansion = value
+        child, expansion = resolved(*value)
         before, items = self.narrowed, child[1] if child[0] == MANY else [child]
         made, afters = self.arms(items, expansion, before, "loop")
         afters = [self.unassigned(before, each, expansion) if escapes(arm, continues=False) else after

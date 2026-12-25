@@ -21,12 +21,6 @@ public struct AudioParameter {
 	/// What the numbers count, such as `Hz`, `dB` or `ms`, or nothing.
 	public const string unit;
 	public const ParameterRange range;
-
-	public AudioParameter(string name, string unit, ParameterRange range) {
-		self.name = name;
-		self.unit = unit;
-		self.range = range;
-	}
 }
 
 /// The settings of a processor with their values. A setting is known by its place in the list.

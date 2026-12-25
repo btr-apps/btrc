@@ -12,16 +12,17 @@ const i64 HASH_MAX_DEPTH = 3;
 const i64 HASH_MAX_LIST_ITEMS = 16;
 const i64 HASH_MAX_MAP_ENTRIES = 16;
 
-const u64 HASH_SEED_NULL = u64(0x6C62272E07BB0142);
-const u64 HASH_SEED_BOOL_FALSE = u64(0x9E3779B97F4A7C16);
-const u64 HASH_SEED_BOOL_TRUE = u64(0x9E3779B97F4A7C17);
-const u64 HASH_SEED_NUMBER = u64(0x9E3779B97F4A7C15);
-const u64 HASH_SEED_FLOAT_NONINT = u64(0xD1B54A32D192ED03);
-const u64 HASH_SEED_TEXT = u64(0x517CC1B727220A95);
-const u64 HASH_SEED_LIST = u64(0x243F6A8885A308D3);
-const u64 HASH_SEED_MAP = u64(0x13198A2E03707344);
-const u64 HASH_SEED_FUNC = u64(0xA4093822299F31D0);
-const u64 HASH_SEED_NATIVE = u64(0x082EFA98EC4E6C89);
+/// What tells the kinds of values apart in a hash.
+const u64 HASH_KIND_NULL = 1;
+const u64 HASH_KIND_BOOL_FALSE = 2;
+const u64 HASH_KIND_BOOL_TRUE = 3;
+const u64 HASH_KIND_NUMBER = 4;
+const u64 HASH_KIND_FLOAT = 5;
+const u64 HASH_KIND_TEXT = 6;
+const u64 HASH_KIND_LIST = 7;
+const u64 HASH_KIND_MAP = 8;
+const u64 HASH_KIND_FUNC = 9;
+const u64 HASH_KIND_NATIVE = 10;
 const u64 CANONICAL_NAN_BITS = u64(0x7FF8000000000000);
 const f64 I64_MIN_EXACT_F64 = -9223372036854775808.0;
 const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
@@ -43,35 +44,28 @@ class TraverseBudget {
 ///
 /// A value belongs to the thread of its engine. The compiler refuses to give one to another thread.
 public struct ScriptValue implements IFormattable, IHashable {
-	/// The value itself, or null for a list or map that `held` refers to.
-	private ScriptData payload;
-
+	/// The value itself, or null for a list or map that `reference` refers to.
+	const ScriptData own;
 	/// The list, map or function of a script that this is, or null for a value that the host made.
-	private HostReference? held = null;
+	HostReference? reference { get; private set; } = null;
 
 	/// Wraps a `ScriptData` variant.
 	@inline @noThrow public ScriptValue(ScriptData data) {
-		self.payload = data;
+		self.own = data;
 	}
 
 	/// A list, map or function of a script. `data` is the number of a function.
 	@inline @noThrow static ScriptValue referring(ScriptData data, HostReference reference) {
 		ScriptValue made = ScriptValue(data);
-		made.held = reference;
+		made.reference = reference;
 		return made;
 	}
 
-	/// The list, map or function of a script that this is, if it is one.
-	@inline @noThrow HostReference? reference { get => self.held; }
-
-	/// The value without that.
-	@inline @noThrow ScriptData own { get => self.payload; }
-
 	/// The value as one of the variants of `ScriptData`.
 	public ScriptData data { get {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held == null) {
-			return self.payload;
+			return self.own;
 		}
 		switch (held.slot.kind) {
 			case SlotKind.List:
@@ -79,7 +73,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 			case SlotKind.Map:
 				return ScriptData.Map(held.machine.heap.openMap(held));
 			default:
-				return self.payload;
+				return self.own;
 		}
 	} }
 
@@ -129,11 +123,11 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	@inline @noThrow private SlotKind kind { get {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held != null) {
 			return held.slot.kind;
 		}
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Null:
 				return SlotKind.Null;
 			case ScriptData.Bool(_):
@@ -191,7 +185,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Extracts `bool` or throws `ScriptRuntimeError`.
 	@inline public bool asBool() {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Bool(b):
 				return b;
 			default:
@@ -201,7 +195,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Extracts `i64` or throws `ScriptRuntimeError`.
 	@inline public i64 asInt() {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Int(i):
 				return i;
 			default:
@@ -211,7 +205,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Extracts `f64` from either `Int` or `Float`, or throws `ScriptRuntimeError`.
 	@inline public f64 asNumber() {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Int(i):
 				return f64(i);
 			case ScriptData.Float(f):
@@ -223,7 +217,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Extracts `string` or throws `ScriptRuntimeError`.
 	@inline public string asText() {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Text(s):
 				return s;
 			default:
@@ -256,11 +250,11 @@ public struct ScriptValue implements IFormattable, IHashable {
 	// The values in a list or map, without a move of all of them.
 
 	private i64 count() {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held != null) {
 			return held.machine.heap.lengthOf(held.slot);
 		}
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.List(items):
 				return items.length;
 			case ScriptData.Map(entries):
@@ -271,12 +265,12 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	private ScriptValue itemAt(i64 at) {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held != null) {
 			ScriptHeap heap = held.machine.heap;
 			return heap.valueOf(heap.itemOf(held.slot, at));
 		}
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.List(items):
 				return items[at];
 			case ScriptData.Map(entries):
@@ -287,11 +281,11 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	private string keyAt(i64 at) {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held != null) {
 			return held.machine.heap.keyOf(held.slot, at);
 		}
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Map(entries):
 				return entries.keyAt(at);
 			default:
@@ -300,13 +294,13 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	private ScriptValue? find(string key) {
-		HostReference? held = self.held;
+		HostReference? held = self.reference;
 		if (held != null) {
 			ScriptHeap heap = held.machine.heap;
 			Slot found = heap.read(held.slot, key);
 			return found.kind == SlotKind.Undefined ? null : heap.valueOf(found);
 		}
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Map(entries):
 				return entries[key];
 			default:
@@ -316,7 +310,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 
 	/// Script truthiness (`false`, `null`, `0`, `0.0`, `""`, empty list/map are falsy).
 	public bool isTruthy { get {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Bool(b):
 				return b;
 			case ScriptData.Int(i):
@@ -336,7 +330,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	private string format(i64 depth, TraverseBudget budget) {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Bool(b):
 				return b ? "true" : "false";
 			case ScriptData.Int(i):
@@ -385,7 +379,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	@inline @noThrow private static u64 hashInt(i64 i) {
-		return Hash.combine(HASH_SEED_NUMBER, u64(i));
+		return Hash.combine(HASH_KIND_NUMBER, u64(i));
 	}
 
 	@inline @noThrow private static u64 hashFloat(f64 f) {
@@ -393,32 +387,32 @@ public struct ScriptValue implements IFormattable, IHashable {
 			return ScriptValue.hashInt(i64(f));
 		}
 		u64 bits = Math.isNaN(f) ? CANONICAL_NAN_BITS : Math.f64ToBits(f);
-		return Hash.combine(HASH_SEED_FLOAT_NONINT, bits);
+		return Hash.combine(HASH_KIND_FLOAT, bits);
 	}
 
 	private u64 hashInside(i64 depth) {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Bool(b):
-				return b ? HASH_SEED_BOOL_TRUE : HASH_SEED_BOOL_FALSE;
+				return Hash.mix(b ? HASH_KIND_BOOL_TRUE : HASH_KIND_BOOL_FALSE);
 			case ScriptData.Int(i):
 				return ScriptValue.hashInt(i);
 			case ScriptData.Float(f):
 				return ScriptValue.hashFloat(f);
 			case ScriptData.Text(s):
-				return Hash.combine(HASH_SEED_TEXT, s.hashCode());
+				return Hash.combine(HASH_KIND_TEXT, s.hashCode());
 			case ScriptData.Func(index):
-				return Hash.combine(HASH_SEED_FUNC, u64(index));
+				return Hash.combine(HASH_KIND_FUNC, u64(index));
 			case ScriptData.Native(name):
-				return Hash.combine(HASH_SEED_NATIVE, name.hashCode());
+				return Hash.combine(HASH_KIND_NATIVE, name.hashCode());
 			default:
 				break;
 		}
 		if (self.isNull) {
-			return HASH_SEED_NULL;
+			return Hash.mix(HASH_KIND_NULL);
 		}
 		i64 count = self.count();
 		if (self.isList) {
-			u64 hash = Hash.combine(HASH_SEED_LIST, u64(count));
+			u64 hash = Hash.combine(HASH_KIND_LIST, u64(count));
 			for (i64 i = 0; depth < HASH_MAX_DEPTH && i < Math.min(count, HASH_MAX_LIST_ITEMS); i += 1) {
 				u64 item = self.itemAt(i).hashInside(depth + 1);
 				hash = Hash.combine(hash, item);
@@ -426,7 +420,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 			return hash;
 		}
 		// Two equal maps can have their keys in another order.
-		u64 hash = Hash.combine(HASH_SEED_MAP, u64(count));
+		u64 hash = Hash.combine(HASH_KIND_MAP, u64(count));
 		if (depth >= HASH_MAX_DEPTH || count > HASH_MAX_MAP_ENTRIES) {
 			return hash;
 		}
@@ -450,7 +444,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 	}
 
 	private bool equals(ScriptValue other, i64 depth, TraverseBudget budget) {
-		switch (self.payload) {
+		switch (self.own) {
 			case ScriptData.Bool(b):
 				return other.isBool && other.asBool() == b;
 			case ScriptData.Int(i):
@@ -460,14 +454,14 @@ public struct ScriptValue implements IFormattable, IHashable {
 			case ScriptData.Text(s):
 				return other.isText && other.asText() == s;
 			case ScriptData.Func(index):
-				switch (other.payload) {
+				switch (other.own) {
 					case ScriptData.Func(second):
 						return index == second;
 					default:
 						return false;
 				}
 			case ScriptData.Native(name):
-				switch (other.payload) {
+				switch (other.own) {
 					case ScriptData.Native(second):
 						return name == second;
 					default:

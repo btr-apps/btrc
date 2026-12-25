@@ -126,11 +126,6 @@ public class HTTPFraming {
 		return exchange.receive();
 	}
 
-	/// Reads one HTTP/1.1 response from `transport`, passing over `1xx`. RFC 9112, 6.3 says which responses have no body.
-	public static HTTPResponse readResponse(ITransport transport, HTTPMethod reqMethod, HTTPLimits? limits = null, bool handsOver = false) {
-		return HTTPExchange(transport, reqMethod, limits || HTTPLimits(), handsOver).receive();
-	}
-
 	/// The request target of RFC 9112, 3.2: `host:port` for CONNECT, and otherwise the path and the query.
 	public static string requestTarget(HTTPMethod method, URL url, u16 port) {
 		if (method == HTTPMethod.Connect) {

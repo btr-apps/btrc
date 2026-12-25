@@ -123,34 +123,33 @@ class ProcessMux {
 		return info.signalNumber() != 0;
 	}
 
-	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention. Returns its descriptor,
-	/// `CHILD_ENDED`, or `NOTHING_READY` when the time is up or a signal came, and whether a pipe is broken.
-	(i32, bool) waitOne(i64 nanos) {
+	/// Waits up to `nanos`, or without end if that's negative, for one of them to need attention.
+	ProcessEvent waitOne(i64 nanos) {
 		i64 left = nanos;
 		if (self.askedChild != 0) {
 			if (self.hasAskedChildEnded()) {
 				self.askedChild = 0;
-				return (CHILD_ENDED, false);
+				return ProcessEvent.ChildEnded;
 			}
 			left = nanos < 0 ? CHILD_POLL_NANOS : Math.min(nanos, CHILD_POLL_NANOS);
 		}
 		i32 millis = left < 0 ? -1 : i32(Math.min(Math.satAdd(left, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
 		try {
 			if (epoll_wait(self.epFd.raw(), self.event, 1, millis) == 0) {
-				return (NOTHING_READY, false);
+				return ProcessEvent.Nothing;
 			}
 		} catch (PlatformError e) {
 			if (e.code == i32(EINTR())) {
-				return (NOTHING_READY, false);
+				return ProcessEvent.Nothing;
 			}
 			throw e;
 		}
 		i32 fd = self.event.fd();
 		if (fd == self.childFd) {
 			self.remove(fd);
-			return (CHILD_ENDED, false);
+			return ProcessEvent.ChildEnded;
 		}
-		return (fd, (self.event.events() & u32(EPOLLERR())) != 0);
+		return ProcessEvent.PipeReady(fd, (self.event.events() & u32(EPOLLERR())) != 0);
 	}
 
 	@noThrow private void closeInternal() {

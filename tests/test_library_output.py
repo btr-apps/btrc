@@ -247,6 +247,18 @@ class LibraryOutput(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertRegex(said, r"^btrc-build: --as takes static or shared for \w+, not 'program'\n$")
 
+    def test_a_package_without_a_program_is_compiled_as_a_whole(self):
+        said = "btrc-build: Dsp has no `main`, so there's no program: all of its code compiles\n"
+        self.assertEqual(self.build(), (0, said))
+        made = {path.name for path in (self.package / "build").rglob("*.o")}
+        self.assertLessEqual({"Dsp.Gain.o", "Dsp.Scaled.o"}, made)
+        self.assertFalse((self.package / "build" / "bin").exists())
+        self.assertEqual(self.build(), (0, said))  # and when nothing has changed
+        (self.package / "Scaled.btrc").write_text(SCALED.replace("factor);", "factr);"))
+        status, wrong = self.build()
+        self.assertEqual(status, 1)
+        self.assertRegex(wrong, r"^Scaled\.btrc:2:\d+: error E0101: ")
+
     def test_a_target_without_a_compiler_is_an_error_that_says_what_is_missing(self):
         # A compiler that knows only this system.
         status, said = self.build("--target", "windows")

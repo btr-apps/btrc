@@ -155,7 +155,7 @@ public class RSAPrivateKey {
 	private RSAPrimes? primes = null;
 
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
-	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
+	@dataIndependentTiming public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
 		self.modulusBytes = validateRSAModulusAndExponent(n, e);
 		if (d.isZero || d >= n) {
 			throw InvalidKeyError("RSA private exponent must satisfy 1 <= d < n");
@@ -166,7 +166,7 @@ public class RSAPrivateKey {
 	}
 
 	/// Creates an RSA private key with PKCS#1 CRT parameters. Ones that don't fit the key aren't used: it then signs with `d` alone.
-	public static RSAPrivateKey fromCRT(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
+	@dataIndependentTiming public static RSAPrivateKey fromCRT(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		RSAPrivateKey key = RSAPrivateKey(n, e, d);
 		key.primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
 		return key;
@@ -209,9 +209,7 @@ public class RSA {
 				return Hex.decode("3041300d060960864801650304020205000430");
 			case HashAlgorithm.SHA512:
 				return Hex.decode("3051300d060960864801650304020305000440");
-			case HashAlgorithm.BLAKE2b256:
-				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
-			case HashAlgorithm.BLAKE2b512:
+			case HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512:
 				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
 		}
 	}
@@ -261,7 +259,7 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PKCS1-v1_5 using `algo` (`SHA256`, `SHA384`, or `SHA512`).
-	public static MemoryRange<u8> signPKCS1v15WithHash(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message) {
+	@dataIndependentTiming public static MemoryRange<u8> signPKCS1v15WithHash(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message) {
 		MemoryRange<u8> em = RSA.emsaPKCS1v15(algo, message, key.modulusBytes);
 		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
 		return s.toBigEndian(key.modulusBytes);
@@ -298,7 +296,7 @@ public class RSA {
 	}
 
 	/// Signs `message` with RSASSA-PSS using `algo` and explicit `salt`.
-	public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> salt) {
+	@dataIndependentTiming public static MemoryRange<u8> signPSSWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> salt) {
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = hashDigestSize(algo);

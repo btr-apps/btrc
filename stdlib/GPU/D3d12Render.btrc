@@ -31,13 +31,6 @@ struct D3d12Resolve {
 	i64 sourceSubresource;
 	D3d12TextureEntry target;
 	i64 targetSubresource;
-
-	@inline @noThrow D3d12Resolve(D3d12TextureEntry source, i64 sourceSubresource, D3d12TextureEntry target, i64 targetSubresource) {
-		self.source = source;
-		self.sourceSubresource = sourceSubresource;
-		self.target = target;
-		self.targetSubresource = targetSubresource;
-	}
 }
 
 /// The memory that a vertex buffer slot reads. Until a buffer is bound, its address is 0.

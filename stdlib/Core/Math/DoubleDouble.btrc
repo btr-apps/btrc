@@ -4,12 +4,7 @@
 /// The number `high + low`, where `low` is at most half a unit in the last place of `high`: about 106 bits.
 struct DoubleDouble {
 	f64 high;
-	f64 low;
-
-	@realtime DoubleDouble(f64 high, f64 low = 0.0) {
-		self.high = high;
-		self.low = low;
-	}
+	f64 low = 0.0;
 
 	/// `a + b`, exactly.
 	@inline @realtime static DoubleDouble sum(f64 a, f64 b) {

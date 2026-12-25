@@ -31,17 +31,17 @@ struct FlacChecksums {
 		return crc & ((top << 1) - 1);
 	}
 
-	public u8 ofHeader(MemoryRange<u8> data, i64 start, i64 end) {
+	public u8 ofHeader(MemoryRange<u8> data) {
 		u8 crc = 0;
-		for (i64 i = start; i < end; i += 1) {
+		for (i64 i = 0; i < data.length; i += 1) {
 			crc = self.headerTable[i64(crc ^ data[i])];
 		}
 		return crc;
 	}
 
-	public u16 ofFrame(MemoryRange<u8> data, i64 start, i64 end) {
+	public u16 ofFrame(MemoryRange<u8> data) {
 		u16 crc = 0;
-		for (i64 i = start; i < end; i += 1) {
+		for (i64 i = 0; i < data.length; i += 1) {
 			crc = (crc << 8) ^ self.frameTable[i64((crc >> 8) ^ u16(data[i]))];
 		}
 		return crc;
@@ -116,7 +116,7 @@ class FlacFrameDecoder {
 			throw FormatError("FLAC frame changes the bits per sample");
 		}
 		i64 headerEnd = self.bits.bytePosition;
-		if (self.read(8) != i64(self.checksums.ofHeader(self.data, start, headerEnd))) {
+		if (self.read(8) != i64(self.checksums.ofHeader(self.data.slice(start, headerEnd - start)))) {
 			throw FormatError("FLAC frame header CRC-8 mismatch");
 		}
 		// 8: left and difference, 9: difference and right, 10: middle and difference. The difference has one bit more.
@@ -130,7 +130,7 @@ class FlacFrameDecoder {
 		}
 		self.bits.alignToByte();
 		i64 end = self.bits.bytePosition;
-		if (self.read(16) != i64(self.checksums.ofFrame(self.data, start, end))) {
+		if (self.read(16) != i64(self.checksums.ofFrame(self.data.slice(start, end - start)))) {
 			throw FormatError("FLAC frame footer CRC-16 mismatch");
 		}
 		if (channelCode >= 8) {

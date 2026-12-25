@@ -15,15 +15,6 @@ struct VkWait {
 	u32 srcAccess;
 	u32 dstStages;
 	u32 dstAccess;
-
-	@inline @noThrow VkWait(bool needed, u32 oldLayout, u32 srcStages, u32 srcAccess, u32 dstStages, u32 dstAccess) {
-		self.needed = needed;
-		self.oldLayout = oldLayout;
-		self.srcStages = srcStages;
-		self.srcAccess = srcAccess;
-		self.dstStages = dstStages;
-		self.dstAccess = dstAccess;
-	}
 }
 
 /// Layout and outstanding accesses of one subresource.

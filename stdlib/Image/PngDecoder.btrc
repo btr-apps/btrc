@@ -114,12 +114,10 @@ class PngDecoder {
 
 	private i64 channels { get {
 		switch (self.colorType) {
-			case PngColorType.Gray:
+			case PngColorType.Gray, PngColorType.Indexed:
 				return 1;
 			case PngColorType.RGB:
 				return 3;
-			case PngColorType.Indexed:
-				return 1;
 			case PngColorType.GrayAlpha:
 				return 2;
 			case PngColorType.RGBA:
