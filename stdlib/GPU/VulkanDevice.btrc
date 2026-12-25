@@ -94,13 +94,10 @@ class VkOpenDevice {
 	VkMemory memory;
 	VkDeviceLimits limits;
 	GpuLimits promised;
-	string name;
-	string vendor;
-	bool unified;
-	bool isSoftware;
+	GpuAdapterInfo info;
 	bool canPresent;
 
-	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GpuLimits promised, string name, string vendor, bool unified, bool isSoftware, bool canPresent) {
+	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GpuLimits promised, GpuAdapterInfo info, bool canPresent) {
 		self.instance = instance;
 		self.physical = physical;
 		self.device = device;
@@ -110,10 +107,7 @@ class VkOpenDevice {
 		self.memory = memory;
 		self.limits = limits;
 		self.promised = promised;
-		self.name = name;
-		self.vendor = vendor;
-		self.unified = unified;
-		self.isSoftware = isSoftware;
+		self.info = info;
 		self.canPresent = canPresent;
 	}
 }
@@ -371,7 +365,8 @@ VkOpenDevice openVkDevice() {
 		VkDeviceLimits limits = VkDeviceLimits(chosenProps, chosenProps12, chosenProps13, chosenDivisor, enabled);
 		bool isSoftware = chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || chosenProps.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, VkMemory(dev, memory, chosenProps), limits, describeVkLimits(chosenProps, limits), chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), unified, isSoftware, canPresent);
+		GpuAdapterInfo info = GpuAdapterInfo(chosenProps.deviceName(), gpuVendorName(chosenProps.vendorID()), GpuBackendKind.Vulkan, isSoftware, unified);
+		return VkOpenDevice(inst, chosen, dev, queue, u32(chosenFamily), chosenTimestampBits, VkMemory(dev, memory, chosenProps), limits, describeVkLimits(chosenProps, limits), info, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
 			vkDestroyDevice(dev, null);
