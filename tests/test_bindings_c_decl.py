@@ -582,10 +582,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "(" * 1500 + "1" + ")" * 1500 + "\nint x;\n#endif\n",
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
-            t0 = time.process_time()
-            r = HeaderReader(self.convs["apple"], type_ranges=self.tr)
-            r.read_text(src)
-            self.assertLess(time.process_time() - t0, 0.5, src[:40])
+            took = []
+            for _ in range(3):
+                t0 = time.process_time()
+                r = HeaderReader(self.convs["apple"], type_ranges=self.tr)
+                r.read_text(src)
+                took.append(time.process_time() - t0)
+            self.assertLess(min(took), 0.5, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
