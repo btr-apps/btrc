@@ -469,6 +469,10 @@ Handle<View> button(UISession session, string title) {
 	return Handle();
 }
 
+void state(UISession session, i64 cleared, string what) {
+	Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
+}
+
 void main() {
 	UISession session = UISession.headless(800, 600, 120.0);
 	try {
@@ -480,28 +484,25 @@ void main() {
 		});
 		View start = UI.button(clear).id("start");
 		UI.window("Song", 800, 600).body(UI.column([start])).mount(session.host);
-		Function<void(string)> state = (what) => {
-			Console.print(f"{what}: asks {!button(session, "Cancel").isNone}, cleared {cleared}");
-		};
-		state("at first");
+		state(session, cleared, "at first");
 		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
-		state("clicked");
+		state(session, cleared, "clicked");
 		Console.print(f"Cancel has the focus: {session.host.focusedHandle == button(session, "Cancel")}");
 		session.dispatchEvent(UISyntheticEvent.Click(button(session, "Cancel")));
-		state("cancelled");
+		state(session, cleared, "cancelled");
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
-		state("by its keys");
+		state(session, cleared, "by its keys");
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
-		state("Escape");
+		state(session, cleared, "Escape");
 		session.dispatchEvent(UISyntheticEvent.Click(start.handle));
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+K"));
-		state("asked twice");
+		state(session, cleared, "asked twice");
 		for node in session.inspectTree() {
 			if (node.handle != start.handle && node.kind == ControlKind.Button && node.title == "Clear Song") {
 				session.dispatchEvent(UISyntheticEvent.Click(node.handle));
 			}
 		}
-		state("confirmed");
+		state(session, cleared, "confirmed");
 	} finally {
 		session.close();
 	}

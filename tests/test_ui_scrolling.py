@@ -310,7 +310,7 @@ string seen(ControlHost host, View list) {
 		Handle<View> one = host.tree.firstChildOf(cell);
 		rows.push(f"{host.tree.textOf(one)}/{host.tree.textOf(host.tree.nextSiblingOf(one))}");
 	}
-	return " ".join(rows);
+	return string.join(rows, " ");
 }
 
 void main() {

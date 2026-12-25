@@ -30,6 +30,14 @@ from manifests import manifest  # noqa: E402
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
 
+SCROLL_TO = """
+void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {
+	session.tree.setViewportCamera(list.handle, 0.0, f64(row) * rowHeight);
+	session.host.dispatchScroll(list.handle, 0.0, 0.0);
+	session.sync();
+}
+"""
+
 
 class UiProgram(unittest.TestCase):
     """Builds and runs a program with Library.UI."""
@@ -127,6 +135,7 @@ import Library.UI.Tree.Session;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
+""" + SCROLL_TO + """
 /// The cells of `list` that can be seen, with their texts.
 i64 seen(ControlHost host, View list, i64 first, i64 end) {
 	i64 found = 0;
@@ -156,11 +165,6 @@ void main() {
 			return UI.row([UI.label(f"row-{item.value}"), UI.textField(note)]);
 		}, ItemLayout.Rows(20.0));
 		UI.window("Rows", 200, 200).body(list).mount(host);
-		Function<void(i64)> scrollTo = (row) => {
-			host.tree.setViewportCamera(list.handle, 0.0, f64(row) * 20.0);
-			host.dispatchScroll(list.handle, 0.0, 0.0);
-			session.sync();
-		};
 		Function<Handle<View>(string)> fieldOf = (text) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
 			while (!cell.isNone && host.tree.textOf(host.tree.firstChildOf(cell)) != text) {
@@ -173,13 +177,13 @@ void main() {
 		Console.print(f"at first: {seen(host, list, 0, 10)} of 10");
 		host.setFocus(fieldOf("row-2"));
 		host.capturedHandle = fieldOf("row-3");
-		scrollTo(100);
+		scrollTo(session, list, 100, 20.0);
 		Console.print(f"far away: {seen(host, list, 100, 110)} of 10, in use {seen(host, list, 2, 4)}, others {seen(host, list, 0, 2) + seen(host, list, 4, 20)}");
 		host.setFocus(Handle());
-		scrollTo(200);
+		scrollTo(session, list, 200, 20.0);
 		Console.print(f"without the focus: {seen(host, list, 200, 210)} of 10, in use {seen(host, list, 2, 4)}");
 		host.capturedHandle = Handle();
-		scrollTo(300);
+		scrollTo(session, list, 300, 20.0);
 		Console.print(f"let go: {seen(host, list, 300, 310)} of 10, in use {seen(host, list, 2, 4)}");
 		Console.print(f"at most two more cells: {built <= builtAtFirst + 2}");
 	} finally {
@@ -362,6 +366,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.LODRefinery;
 
+""" + SCROLL_TO + """
 void main() {
 	UISession session = UISession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
 	bool millionOk = false;
@@ -380,11 +385,6 @@ void main() {
 		}, ItemLayout.Rows(32.0));
 		UI.window("Rows", 640, 480).body(list).mount(host);
 		session.sync();
-		Function<void(i64)> scrollTo = (row) => {
-			host.tree.setViewportCamera(list.handle, 0.0, f64(row) * 32.0);
-			host.dispatchScroll(list.handle, 0.0, 0.0);
-			session.sync();
-		};
 		Function<Rect?(string)> placeOf = (name) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
 			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(cell) != name)) {
@@ -392,7 +392,7 @@ void main() {
 			}
 			return cell.isNone ? null : host.layout.frame.rectOf(host.tree, cell);
 		};
-		scrollTo(999500);
+		scrollTo(session, list, 999500, 32.0);
 		Rect? top = placeOf("#999500");
 		// The row that a person types in is kept when it's scrolled away, above the others, and never over them.
 		Handle<View> cell = host.tree.firstChildOf(list.handle);
@@ -400,7 +400,7 @@ void main() {
 			cell = host.tree.nextSiblingOf(cell);
 		}
 		host.setFocus(cell);
-		scrollTo(999520);
+		scrollTo(session, list, 999520, 32.0);
 		Rect? kept = placeOf("#999500");
 		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
 	} finally {
