@@ -8,9 +8,8 @@ from functools import partial
 
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
-from .flow_analysis import marked
 from .intervals import assigned_locals
-from .symbol_table import CheckError, Local
+from .symbol_table import Local
 from .templates import Slot, Template
 
 
@@ -20,11 +19,8 @@ def cell_emit(writer, type_name: str, register: bool = True):
     t_obj = writer.types[type_name]
     base_name = t_obj.base_type or type_name
     cell_id = writer.target.identifier(base_name)
-    emits = writer.target.emits.get(cell_feat.name)
-    if not emits:
-        raise CheckError(writer.current_word, "E0143",
-                         f"target '{writer.target.name}' doesn't support '{cell_feat.label}'")
-    emit = next((e for e in emits[:-1] if all(e.takes(g, t_obj) for g in e.when)), emits[-1])
+    emit = writer.target.first(writer.target.emits.get(cell_feat.name, ()), lambda e: all(
+        e.takes(g, t_obj) for g in e.when), writer.current_word, lambda: f"'{cell_feat.label}'")
     fill = partial(writer.fill, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
     if register:
         writer.need(emit, (fill(each) for _, each in emit.needs), after=[writer.value_dep(base_name)])

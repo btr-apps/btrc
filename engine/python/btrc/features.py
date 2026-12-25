@@ -10,8 +10,7 @@ from collections import Counter
 from functools import cache
 
 from .meta import META, parse_derives
-from .reader import (GROUP, LENGTH, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
-                     part_literals, part_parameters, qualify_type)
+from .reader import LENGTH, Bare, Feature, LanguageError, parse_pattern, part_literals, qualify_type
 
 ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
