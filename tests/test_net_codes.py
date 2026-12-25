@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import http
 import re
+import shutil
 import subprocess
 import unittest
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_net_xplat import STDLIB
 
-NUMBERED = ("TLSCipherSuite", "TLSNamedGroup", "TLSSignatureScheme", "TLSExtensionType", "TLSAlertDescription")
+WIRE = (STDLIB / "Net" / "TLSWireTable.btrc").read_text()
+NUMBERED = re.findall(r"enum (\w+) : (u8|u16) \{", WIRE)
 
 
 def values(enum: str) -> dict[str, int]:
     """The members of an enum and their numbers, from its source."""
-    found = re.search(rf"enum {enum} : \w+ \{{(.*?)\}}", (STDLIB / "Net" / "TLSWireTable.btrc").read_text(), re.S)
+    found = re.search(rf"enum {enum} : \w+ \{{(.*?)\}}", WIRE, re.S)
     return {name: int(number, 0) for name, number in re.findall(r"(\w+) = (\w+)", found[1])}
 
 
@@ -32,8 +34,7 @@ class TestNetCodes(LimitsTestCase):
     def test_every_number_of_tls_comes_back(self) -> None:
         body = ""
         expected = []
-        for enum in NUMBERED:
-            size = "u8" if enum == "TLSAlertDescription" else "u16"
+        for enum, size in NUMBERED:
             body += f"""	for (i64 i = 0; i <= {255 if size == "u8" else 65535}; i += 1) {{
 		{enum}? found = {enum}.of({size}(i));
 		if (found != null) {{
@@ -42,11 +43,17 @@ class TestNetCodes(LimitsTestCase):
 	}}
 """
             expected += [f"{enum} {number} {number}" for number in sorted(values(enum).values())]
-        self.assertEqual(self.run_program("TlsNumbers", "TLSWireTable", body), expected)
+        # The extension type is private to Net. Exercise it alongside the public wire types.
+        net = shutil.copytree(STDLIB / "Net", self.tmp / "Net", ignore=shutil.ignore_patterns("build", "*.md"))
+        (net / "Probe.btrc").write_text(f"import Library.Net.TLSWireTable;\npublic void checkNumbers() {{\n{body}}}\n")
+        program = self.build("TlsNumbers", "import Library.Net.Probe;\nvoid main() { checkNumbers(); }\n", {"Library.Net": net})
+        done = subprocess.run([program], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
+        self.assertEqual(done.stdout.splitlines(), expected)
 
     def test_an_alert_has_its_name_in_the_rfc(self) -> None:
         alerts = values("TLSAlertDescription")
-        names = {number: re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() for name, number in alerts.items()}
+        boundary = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+        names = {number: boundary.sub("_", name).lower() for name, number in alerts.items()}
         lines = self.run_program("AlertNames", "TLSWireTable", "	for (i64 i = 0; i < 256; i += 1) {\n		Console.print(tlsAlertName(u8(i)));\n	}\n")
         self.assertEqual(lines, [names.get(number, "unknown_alert") for number in range(256)])
 
