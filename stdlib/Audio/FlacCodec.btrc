@@ -108,7 +108,7 @@ public class FlacCodec {
 		while (number >> (5 * more + 6) != 0) {
 			more += 1;
 		}
-		out.writeU8(u8((0xFF << (6 - more)) & 0xFF | number >> (6 * more)));
+		out.writeU8(u8((0xFF << (7 - more)) & 0xFF | number >> (6 * more)));
 		for (i64 i = more - 1; i >= 0; i -= 1) {
 			out.writeU8(u8(0x80 | (number >> (6 * i)) & 0x3F));
 		}
