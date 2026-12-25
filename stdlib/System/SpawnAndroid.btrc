@@ -1,8 +1,6 @@
 //! What starting a child takes on Android.
 
 import Library.System.OpenDescriptors;
-import Library.System.ProcessRun;
-import Library.System.RawPosix;
 import Library.System.RawSpawn;
 
 /// None: Android has no flag that keeps the other descriptors from the child.
@@ -12,11 +10,6 @@ import Library.System.RawSpawn;
 
 /// Nothing to do: the child gets what isn't marked.
 @inline void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {}
-
-/// Android has a call for it only since version 14, and this package runs from version 9.
-void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
-	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
-}
 
 /// Closes every other descriptor in the child.
 void closeOthers(posix_spawn_file_actions_t actions) {

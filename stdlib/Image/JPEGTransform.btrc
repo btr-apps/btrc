@@ -38,14 +38,14 @@ class JPEGTransform {
 	i64 width;
 	i64 height;
 	/// The quantization table in natural order.
-	MemoryRange<i32> quant;
+	const MemoryRange<i32> quant;
 	MemoryRange<i32> work = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 	MemoryRange<i32> turned = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
 	/// For a reduced size, what each of the 8 frequencies adds to each sample, a row for a sample.
 	MemoryRange<i32> across;
 	MemoryRange<i32> down;
 
-	JPEGTransform(i64 width, i64 height, MemoryRange<i32> quant) {
+	JPEGTransform(i64 width, i64 height, const MemoryRange<i32> quant) {
 		self.width = width;
 		self.height = height;
 		self.quant = quant;
@@ -71,7 +71,7 @@ class JPEGTransform {
 
 	/// Transforms the 64 coefficients of a block into the samples at the start of `out`, in rows that are `stride` apart. If it
 	/// `isFlat`, all but the first are 0.
-	@send void inverse(MemoryRange<i16> coeffs, bool isFlat, MemoryRange<u8> out, i64 stride) {
+	@send void inverse(const MemoryRange<i16> coeffs, bool isFlat, MemoryRange<u8> out, i64 stride) {
 		i64 width = self.width;
 		i64 height = self.height;
 		if (width < 0 || width > JPEG_BLOCK_DIM || height < 1 || height > JPEG_BLOCK_DIM || stride < width || stride > JPEG_MAX_SIDE * 2 || (height - 1) * stride + width > out.length) {
@@ -110,8 +110,8 @@ class JPEGTransform {
 		}
 	}
 
-	@send private void dequantize(MemoryRange<i16> coeffs) {
-		MemoryRange<i32> quant = self.quant;
+	@send private void dequantize(const MemoryRange<i16> coeffs) {
+		const MemoryRange<i32> quant = self.quant;
 		MemoryRange<i32> work = self.work;
 		if (coeffs.length < JPEG_BLOCK_SIZE || quant.length < JPEG_BLOCK_SIZE || work.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(JPEG_BLOCK_SIZE - 1, coeffs.length);
@@ -169,7 +169,7 @@ class JPEGTransform {
 	}
 
 	/// Makes the rows of `from` the columns of `to`.
-	private static void turn(MemoryRange<i32> from, MemoryRange<i32> to) {
+	private static void turn(const MemoryRange<i32> from, MemoryRange<i32> to) {
 		if (from.length < JPEG_BLOCK_SIZE || to.length < JPEG_BLOCK_SIZE) {
 			throw IndexError(JPEG_BLOCK_SIZE, from.length);
 		}

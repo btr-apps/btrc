@@ -339,7 +339,7 @@ void main() {
 	badCrc[16] = badCrc[16] ^ 0xFF;
 	bool caughtCrc = false;
 	try { PNGCodec.decode(badCrc); } catch (FormatError e) { caughtCrc = true; }
-	Image truncated = PNGCodec.decode(adaptivePNG.slice(0, adaptivePNG.length - 10));
+	Image truncated = PNGCodec.decode(adaptivePNG.subrange(0, adaptivePNG.length - 10));
 	bool toldTrunc = truncated.problem != null && truncated.completeRows == truncated.height;
 	MemoryRange<u8> bigPNG = PNGCodec.encode(Image.allocate(64, 64), PNGFilterMode.None);
 	bool caughtBomb = false;
@@ -349,7 +349,7 @@ void main() {
 	i64 idatCrcOff = badAdler.length - 16;
 	badAdler[idatCrcOff - 1] = badAdler[idatCrcOff - 1] ^ 1;
 	i64 idatStart = 8 + 25 + 13;
-	Bytes.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
+	Bytes.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.subrange(idatStart + 4, idatCrcOff - (idatStart + 4))));
 	Image unsure = PNGCodec.decode(badAdler);
 	bool toldAdler = unsure.problem != null && unsure.completeRows == 0;
 	Console.print(caughtCrc && toldTrunc && caughtBomb && toldAdler);
@@ -379,8 +379,8 @@ void main() {
 	bool cDupIHDR = false; try { PNGCodec.decode(dupIHDR.toMemoryRange()); } catch (FormatError e) { cDupIHDR = true; }
 
 	ByteWriter splitIdat = ByteWriter(); splitIdat.writeBytes(pngSig);
-	appendChunk(splitIdat, CHUNK_IHDR, ihdr1); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.slice(0, 2));
-	appendChunk(splitIdat, 0x74455874, emptyBuf); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.slice(2, onePxIdat.length - 2));
+	appendChunk(splitIdat, CHUNK_IHDR, ihdr1); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.subrange(0, 2));
+	appendChunk(splitIdat, 0x74455874, emptyBuf); appendChunk(splitIdat, CHUNK_IDAT, onePxIdat.subrange(2, onePxIdat.length - 2));
 	appendChunk(splitIdat, CHUNK_IEND, emptyBuf);
 	bool cSplitIdat = false; try { PNGCodec.decode(splitIdat.toMemoryRange()); } catch (FormatError e) { cSplitIdat = true; }
 

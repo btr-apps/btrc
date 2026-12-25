@@ -98,7 +98,7 @@ struct HIDGlobalState {
 /// Pure-btrc USB HID 1.11 item stream parser with strict subtraction-safe bounds and depth limits.
 public class HIDReportDescriptorParser {
 	/// Decodes raw HID 1.11 short and long items from `bytes` without evaluating collection semantics.
-	public static Vector<HIDReportItem> parseItems(MemoryRange<u8> bytes) {
+	public static Vector<HIDReportItem> parseItems(const MemoryRange<u8> bytes) {
 		if (bytes.isEmpty) {
 			throw FormatError("empty HID report descriptor");
 		}
@@ -142,7 +142,7 @@ public class HIDReportDescriptorParser {
 
 	/// Usage page and usage of the first top-level collection, which say what the device is: `(1, 6)` is a keyboard.
 	/// Both are `0` for a descriptor without a collection.
-	public static (u16, u16) topLevelUsage(MemoryRange<u8> bytes) {
+	public static (u16, u16) topLevelUsage(const MemoryRange<u8> bytes) {
 		u32 page = 0;
 		u32 usage = 0;
 		for item in HIDReportDescriptorParser.parseItems(bytes) {
@@ -227,7 +227,7 @@ public class HIDReportDescriptorParser {
 	}
 
 	/// Parses a complete USB HID 1.11 descriptor into items and structured Input/Output/Feature fields.
-	public static HIDParsedDescriptor parse(MemoryRange<u8> bytes, i32 maxDepth = HID_DEFAULT_MAX_DEPTH) {
+	public static HIDParsedDescriptor parse(const MemoryRange<u8> bytes, i32 maxDepth = HID_DEFAULT_MAX_DEPTH) {
 		if (maxDepth < 1) {
 			throw InvalidArgumentError("maxDepth must be at least 1");
 		}
@@ -355,10 +355,10 @@ public interface IHIDTransport {
 	MemoryRange<u8>? readReport();
 
 	/// Writes an output report to the device and returns the number of bytes written.
-	i64 writeReport(MemoryRange<u8> report);
+	i64 writeReport(const MemoryRange<u8> report);
 
 	/// Sends a feature report keyed by `reportId`.
-	void sendFeatureReport(u8 reportId, MemoryRange<u8> payload);
+	void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload);
 
 	/// Retrieves a copy of the feature report keyed by `reportId`, or `null` when the device has no payload for it. A device
 	/// that refuses the request is an error.
@@ -384,7 +384,7 @@ public class HIDDevice {
 	}
 
 	~HIDDevice() {
-		self.dispose();
+		self.close();
 	}
 
 	private void requireOpen() {
@@ -418,7 +418,7 @@ public class HIDDevice {
 	}
 
 	/// Sends an output report to the device, returning the byte count written.
-	public i64 writeReport(MemoryRange<u8> report) {
+	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireOpen();
 		if (report.isEmpty) {
 			throw InvalidArgumentError("HID output report must not be empty");
@@ -429,7 +429,7 @@ public class HIDDevice {
 	}
 
 	/// Stores a feature report keyed by `reportId`.
-	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireOpen();
 		self.transport.sendFeatureReport(reportId, payload);
 	}
@@ -441,7 +441,7 @@ public class HIDDevice {
 	}
 
 	/// Encodes a `HIDReportHeader` + `payload` frame.
-	public static MemoryRange<u8> encodeReportFrame(u8 reportId, HIDReportKind kind, MemoryRange<u8> payload) {
+	public static MemoryRange<u8> encodeReportFrame(u8 reportId, HIDReportKind kind, const MemoryRange<u8> payload) {
 		if (payload.length > 65535) {
 			throw InvalidArgumentError("HID report payload exceeds u16 maximum");
 		}
@@ -451,16 +451,12 @@ public class HIDDevice {
 		return buf.toMemoryRange();
 	}
 
-	@noThrow private void dispose() {
+	/// Closes the device handle and tears down its underlying transport.
+	@closes @noThrow public void close() {
 		if (!self.isClosed) {
 			self.isClosed = true;
 			self.transport.closeTransport();
 		}
-	}
-
-	/// Closes the device handle and tears down its underlying transport.
-	@closes @noThrow public void close() {
-		self.dispose();
 	}
 }
 

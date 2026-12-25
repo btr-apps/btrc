@@ -49,18 +49,8 @@ class PlatformChildProcess {
 		self.pid = pid;
 	}
 
-	@noThrow private void reapInternal() {
-		if (!self.isClosed) {
-			try {
-				self.wait();
-			} catch (IError ignored) {
-				self.isClosed = true;
-			}
-		}
-	}
-
 	~PlatformChildProcess() {
-		self.reapInternal();
+		self.close();
 	}
 
 	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
@@ -100,7 +90,13 @@ class PlatformChildProcess {
 	}
 
 	@closes @noThrow void close() {
-		self.reapInternal();
+		if (!self.isClosed) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.isClosed = true;
+			}
+		}
 	}
 }
 
@@ -351,7 +347,7 @@ class PosixRun {
 	}
 
 	~PosixRun() {
-		self.closeInternal();
+		self.close();
 	}
 
 	void start(string path) {
@@ -422,7 +418,7 @@ class PosixRun {
 		}
 	}
 
-	@noThrow private void closeInternal() {
+	@closes @noThrow void close() {
 		if (self.pid != 0) {
 			try {
 				self.breakOff();
@@ -433,10 +429,6 @@ class PosixRun {
 		self.input?.close();
 		self.output.close();
 		self.errors.close();
-	}
-
-	@closes @noThrow void close() {
-		self.closeInternal();
 	}
 }
 

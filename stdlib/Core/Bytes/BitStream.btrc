@@ -158,7 +158,7 @@ public class BitReader {
 			throw FormatError("unexpected end of byte-aligned stream");
 		}
 		self.position += count * 8;
-		return self.data.slice(from, count);
+		return self.data.subrange(from, count);
 	}
 }
 

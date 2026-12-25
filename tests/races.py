@@ -877,4 +877,46 @@ i64 look(Item item) { return item.c.n; }
     ),
 }
 
-SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES, "statics": STATICS}
+# A parameter that is handed over on one way through a function, from where another thread can have it.
+GIVEN = {
+    "types": """
+class Item { public i64 n = 0; public void add() { self.n += 1; } }
+class Sealed { private i64 n; public Sealed(i64 n) { self.n = n; } @send public i64 value() { return self.n; } }
+""",
+    "begin": "", "end": 'Console.print("end");',
+    "RACES": (
+        ("one arm of an if, and a use after it", "void give(Slot<Item> slot, @exclusive Item item, bool yes) { if (yes) { slot.put(item); } item.add(); }",
+         "give(Slot<Item>(), Item(), true);"),
+        ("each round of a loop", "void give(Slot<Item> slot, @exclusive Item item) { for (i64 k = 0; k < 2; k += 1) { slot.put(item); } }",
+         "give(Slot<Item>(), Item());"),
+        ("a loop, and a use after it", "void give(Slot<Item> slot, @exclusive Item item, bool yes) { while (yes) { slot.put(item); break; } item.add(); }",
+         "give(Slot<Item>(), Item(), true);"),
+        ("a try, and a use in its catch", "void give(Slot<Item> slot, @exclusive Item item, bool yes) { try { if (yes) { slot.put(item); } throw StateError(\"late\"); } catch (IError error) { item.add(); } }",
+         "give(Slot<Item>(), Item(), true);"),
+        ("a case of a switch, and a use after it", "void give(Slot<Item> slot, @exclusive Item item, i64 way) { switch (way) { case 1: slot.put(item); default: { } } item.add(); }",
+         "give(Slot<Item>(), Item(), 1);"),
+        ("what a case has, and a use after an if", "enum Order { Stop, Play(Item item) } void give(Slot<Item> slot, @exclusive Order order, bool yes) { switch (order) { case Order.Play(item): if (yes) { slot.put(item); } item.add(); default: { } } }",
+         "give(Slot<Item>(), Order.Play(Item()), true);"),
+    ),
+    "RIGHT": (
+        ("both arms of an if", "void give(Slot<Item> slot, Slot<Item> other, @exclusive Item item, bool yes) { if (yes) { slot.put(item); } else { other.put(item); } }",
+         "give(Slot<Item>(), Slot<Item>(), Item(), true);"),
+        ("an arm that returns, and a use after it", "void give(Slot<Item> slot, @exclusive Item item, bool yes) { if (yes) { slot.put(item); return; } item.add(); }",
+         "give(Slot<Item>(), Item(), true);"),
+        ("a loop that has a new one in each round", "void give(Slot<Item> slot, i64 rounds) { Item item = Item(); for (i64 k = 0; k < rounds; k += 1) { slot.put(item); item = Item(); } item.add(); }",
+         "give(Slot<Item>(), 2);"),
+        ("a try, and no use in its catch", "void give(Slot<Item> slot, @exclusive Item item, bool yes) { try { if (yes) { slot.put(item); } throw StateError(\"late\"); } catch (IError error) { Console.print(error.message()); } }",
+         "give(Slot<Item>(), Item(), true);"),
+        ("a case of a switch, and a use in another one", "void give(Slot<Item> slot, @exclusive Item item, i64 way) { switch (way) { case 1: slot.put(item); default: item.add(); } }",
+         "give(Slot<Item>(), Item(), 1);"),
+        ("a use after it that any thread can have", "void give(Slot<Sealed> slot, @exclusive Sealed item, bool yes) { if (yes) { slot.put(item); } Console.print(item.value()); }",
+         "give(Slot<Sealed>(), Sealed(1), true);"),
+    ),
+    "MISSED": (
+    ),
+    "TOO_STRICT": (
+    ),
+}
+
+SETS = {"objects": OBJECTS, "texts": TEXTS, "closures": CLOSURES, "counters": COUNTERS, "types": TYPES,
+        "statics": STATICS, "given": GIVEN}
