@@ -276,7 +276,6 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
          f"'{feature.label}' is for a non-overriding member function"),
         (feature.closes and fine and not (on_parameter or closed or (function and found["object"] and not accessor)),
          f"'{feature.label}' is for a function or a field of an object, or a parameter"),
-        (const and fine and not consts, f"'{feature.label}' is for a field"),
         (lazy and fine and (found.get("kind") != "Function" or not reads(language, found["parameters"][-1])),
          f"'{feature.label}' is for a parameter that is a function with a result"),
         (feature.bounds in ("min", "range") and fine and not (consts or on_parameter or function),

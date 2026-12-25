@@ -38,7 +38,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		return @loadElement(self.rangeAddr, index);
 	}
 
-	@inline @realtime void setUnchecked(i64 index, T value) {
+	@inline @realtime @writes void setUnchecked(i64 index, T value) {
 		@storeElement(self.rangeAddr, index, value);
 	}
 
@@ -59,7 +59,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Writes `value` at `index`.
-	@proven(index < length => setUnchecked) @inline public void operator []=(i64 index, T value) {
+	@proven(index < length => setUnchecked) @inline @writes public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.length) {
 			throwOutside<T>(index, self.length);
 			return;
@@ -68,14 +68,14 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Where the element at `index` is, for a change to a part of it: `bodies[0].x = 5`.
-	@proven(index < length => placeUnchecked) @inline Address<T> place(i64 index) {
+	@proven(index < length => placeUnchecked) @inline @writes Address<T> place(i64 index) {
 		if (index < 0 || index >= self.length) {
 			return throwOutside<Address<T>>(index, self.length);
 		}
 		return Memory.offset(self.rangeAddr, index);
 	}
 
-	@inline @realtime Address<T> placeUnchecked(i64 index) {
+	@inline @realtime @writes Address<T> placeUnchecked(i64 index) {
 		return Memory.offset(self.rangeAddr, index);
 	}
 
@@ -89,7 +89,10 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Alias for `subrange(offset, length)`: returns a sub-range starting at `offset` with `length` elements.
 	@inline @send public MemoryRange<T> slice(i64 offset, i64 length) {
-		return self.subrange(offset, length);
+		if (offset < 0 || length < 0 || offset > self.length - length) {
+			return throwOutsideRange<MemoryRange<T>>(offset, length, self.length);
+		}
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length);
 	}
 
 	/// Returns a sub-range from `offset` through the end of this range.
@@ -109,14 +112,14 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Fills every slot of this range with `value`.
-	@inline @dsp public void fill(T value) {
+	@inline @dsp @writes public void fill(T value) {
 		for (i64 i = 0; i < self.length; i += 1) {
 			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
 	/// Fills `count` elements starting at `offset` with `value`, returning `false` without throwing if out of range.
-	@inline @dsp public bool tryFillRange(T value, i64 offset, i64 count) {
+	@inline @dsp @writes public bool tryFillRange(T value, i64 offset, i64 count) {
 		if (offset < 0 || count < 0 || offset > self.length || self.length - offset < count) {
 			return false;
 		}
@@ -127,7 +130,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Fills `count` elements starting at `offset` with `value`, throwing `RangeError` if out of range.
-	@send public void fillRange(T value, i64 offset, i64 count) {
+	@send @writes public void fillRange(T value, i64 offset, i64 count) {
 		if (!self.tryFillRange(value, offset, count)) {
 			throwOutsideRange<bool>(offset, count, self.length);
 		}
@@ -135,7 +138,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, safe for overlapping slices.
 	/// Returns `false` without throwing if either range is out of bounds.
-	@dsp public bool tryCopyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
+	@dsp @writes public bool tryCopyRange(i64 dstOffset, const MemoryRange<T> source, i64 srcOffset, i64 count) {
 		if (dstOffset < 0 || srcOffset < 0 || count < 0) {
 			return false;
 		}
@@ -173,7 +176,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`. The `RangeError` that
 	/// it throws has the numbers of the range that is too short: the source's, or else this one's.
-	@send public void copyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
+	@send @writes public void copyRange(i64 dstOffset, const MemoryRange<T> source, i64 srcOffset, i64 count) {
 		if (self.tryCopyRange(dstOffset, source, srcOffset, count)) {
 			return;
 		}
@@ -185,7 +188,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Copies elements from `source` into this range (up to the shorter length), safe for overlapping slices.
-	@realtime @send public void copyFrom(MemoryRange<T> source) {
+	@realtime @send @writes public void copyFrom(const MemoryRange<T> source) {
 		i64 n = Math.min(self.length, source.length);
 		self.tryCopyRange(0, source, 0, n);
 	}
@@ -199,7 +202,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
 	/// memory again. It allocates nothing, so a destructor can call it. `@wipe(self.state)` does it for an array in an object.
-	@when(T : bitwise) @realtime @send public void wipe() {
+	@when(T : bitwise) @realtime @send @writes public void wipe() {
 		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), self.length * @sizeOf<T>());
 	}
 
@@ -261,14 +264,14 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Puts the bytes of a struct with a `@layout` at byte `offset`. A `FormatError` if they don't fit, and none are changed.
-	@when(T : bitwise) @inline public void write<S : record>(i64 offset, S value) {
+	@when(T : bitwise) @inline @writes public void write<S : record>(i64 offset, S value) {
 		if (!self.tryWrite<S>(offset, value)) {
 			throwIncomplete<bool>();
 		}
 	}
 
 	/// The same for code that can't throw. Says whether the bytes fit.
-	@when(T : bitwise) @inline @realtime public bool tryWrite<S : record>(i64 offset, S value) {
+	@when(T : bitwise) @inline @realtime @writes public bool tryWrite<S : record>(i64 offset, S value) {
 		if (!self.hasRoom<S>(offset)) {
 			return false;
 		}
@@ -277,7 +280,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Elementwise equality comparison against `other`.
-	@when(T : IEquatable) public bool operator ==(MemoryRange<T> other) {
+	@when(T : IEquatable) public bool operator ==(const MemoryRange<T> other) {
 		if (self.length != other.length) {
 			return false;
 		}

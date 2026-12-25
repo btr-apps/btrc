@@ -3,7 +3,7 @@
 import Library.Commands.{Command, CommandArguments, Commands};
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Background;
 import Library.Core.Time.Clock;
@@ -103,6 +103,12 @@ struct TakenPicture {
 	const i64 pngBytes;
 	const string pixelsHash;
 	const string pngHash;
+}
+
+/// What `telemetry` reads in the background.
+struct SampledProcess {
+	const ProcessSnapshot process;
+	const JSONValue? watchdog;
 }
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
@@ -413,10 +419,10 @@ class DriverTools {
 		i64 width = self.captured.width;
 		i64 height = self.captured.height;
 		f64 scale = self.captured.backingScale;
-		BlockingQueue<MemoryRange<u8>> captured = BlockingQueue<MemoryRange<u8>>();
-		captured.push(self.captured.pixels());
+		AtomicSlot<MemoryRange<u8>> captured = AtomicSlot<MemoryRange<u8>>();
+		captured.tryPut(self.captured.pixels());
 		return Run.start<TakenPicture>(() => {
-			MemoryRange<u8> pixels = captured.tryPop() || MemoryRange.allocate<u8>(0);
+			MemoryRange<u8> pixels = captured.tryTake() || MemoryRange.allocate<u8>(0);
 			if (path != null) {
 				refuseLinks(path);
 			}
@@ -434,12 +440,15 @@ class DriverTools {
 		});
 	}
 
-	/// Asks the system in the background, which on Linux means to read files.
+	/// Asks the system in the background, which on Linux means to read files, and the watchdog, which its thread can have locked.
 	private Run measured(CommandArguments args) {
-		return Run.start<ProcessSnapshot>(() => ProcessMetrics.sample(), (process) => { args.answer(self.measurement(process)); });
+		@send Function<JSONValue()>? watched = self.watchdog?.reporter();
+		return Run.start<SampledProcess>(() => SampledProcess(ProcessMetrics.sample(), watched != null ? watched() : null), (sampled) => {
+			args.answer(self.measurement(sampled.process, sampled.watchdog));
+		});
 	}
 
-	private JSONValue measurement(ProcessSnapshot sample) {
+	private JSONValue measurement(ProcessSnapshot sample, JSONValue? watchdog) {
 		Map<string, JSONValue> process = JSON.asObject(sample.toJSONValue()) || Map<string, JSONValue>();
 		process.remove("heap_allocs"); // nothing counts them for the whole process
 		UITelemetry? tel = self.telemetry;
@@ -454,9 +463,8 @@ class DriverTools {
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();
 		}
-		IUIWatchdog? wd = self.watchdog;
-		if (wd != null) {
-			res["watchdog"] = wd.toJSONValue();
+		if (watchdog != null) {
+			res["watchdog"] = watchdog;
 		}
 		return JSONValue.Object(res);
 	}

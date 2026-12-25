@@ -12,12 +12,13 @@ shorthand's body and a variable of the program never collide, whatever they are 
 
 from collections.abc import Callable
 
+from . import read_only
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived, value_parts
 from .reader import LENGTH, Feature, qualifiers
-from .restrictions import covers, ends_later
+from .restrictions import ends_later
 
 
 class Expansion:
@@ -177,15 +178,9 @@ class Types(dict):
             inner = self.get(base)
             if inner is None:
                 return self.instance(base, written)
-            cat = self.language.closure_category
-            if cat and cat not in inner.categories:
-                return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
-            made = self[name] = Type(name, inner.categories)
-            made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
-            made.arguments, made.void = inner.arguments, inner.void
-            made.reference_counted, made.heap = inner.reference_counted, inner.heap
-            made.forbids, made.base_type = forbids, inner.base_type or inner.name
-            made.word = made.described = self.language.spell(name)
+            made = read_only.restricted(self, name, inner)
+            if isinstance(made, Type):
+                self[name] = made
             return made
         if name and (name[0].isdecimal() or name[0] in "-@"):  # a length, which is a type argument too
             unknown = next((n for n in TYPE_NAME.findall(name) if not n[0].isdecimal() and n not in self), name)
@@ -248,8 +243,9 @@ class Types(dict):
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
-        already has ends it, as one that extends itself does."""
+        already has ends it, as one that extends itself does. A read-only type is the type itself here."""
         found: list[UserType] = []
+        name = name and qualifiers(name)[1]
         while isinstance(self.get(name), UserType) and self[name] not in found:
             found.append(self[name])
             name = found[-1].extends
@@ -272,7 +268,7 @@ class Types(dict):
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
-            return one.forbids != other.forbids and covers(one.forbids, other.forbids) and (
+            return one.forbids != other.forbids and read_only.allows(self.language, one.forbids, other.forbids) and (
                 other.forbids <= self.language.box_effects or ends_later(self.language, other.forbids)
                 or not ends_later(self.language, one.forbids))
         if one is not None and other is not None and one.instance_of is not None and (
@@ -281,7 +277,7 @@ class Types(dict):
                 return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
-        return other in self.inherited(found)
+        return other in self.inherited(found) and not (qualifiers(found)[0] and read_only.writers(self, wanted))
 
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
@@ -328,6 +324,7 @@ class SymbolTable:
                         settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
+        read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc, self.tokens = False, "tokens" in job  # whether to say where each call is: Program.calls_of
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
@@ -401,7 +398,12 @@ class SymbolTable:
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
                 if hidden is not None or (extended and found[0].get("abstract")):
                     raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
-                return each, found[0] if field or extended else self.promised(type, found[0], word.text, accessor)
+                if field:
+                    return each, read_only.field_type(self.types, type, each, word.text, found)
+                function = found[0] if extended else self.promised(type, found[0], word.text, accessor)
+                if (refusal := read_only.refused(self.types, type, function)) is not None:
+                    raise CheckError(word, "E0108", refusal)
+                return each, read_only.given(self.types, type, each, function)
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         accessors = {fn.get("accessor") for each in searched for fn in each.functions.get(word.text, ())}

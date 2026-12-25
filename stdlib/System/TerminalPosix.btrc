@@ -18,11 +18,11 @@ void flushConsole() {
 }
 
 /// Writes a part of `bytes`, which has at least one, and returns how many.
-i64 writePosixFd(i32 fd, MemoryRange<u8> bytes) {
+i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
 	flushConsole();
 	while (true) {
 		try {
-			i64 wrote = write(fd, oneTransfer(bytes));
+			i64 wrote = write(fd, bytes.sliceTo(oneTransfer(bytes.length)));
 			if (wrote <= 0) {
 				throw PlatformError("write", kind = ErrorKind.Other, detail = "a standard stream took no bytes");
 			}
@@ -45,7 +45,7 @@ void writeAllPosixFd(i32 fd, string text) {
 }
 
 /// Writes a part of `data`, which has at least one byte, to standard output, and returns how many.
-i64 platformStdioWrite(MemoryRange<u8> data) {
+i64 platformStdioWrite(const MemoryRange<u8> data) {
 	return writePosixFd(i32(STDOUT_FILENO()), data);
 }
 
@@ -67,7 +67,7 @@ i64 platformStdioRead(MemoryRange<u8> buffer) {
 	flushConsole();
 	while (true) {
 		try {
-			return read(i32(STDIN_FILENO()), oneTransfer(buffer));
+			return read(i32(STDIN_FILENO()), buffer.sliceTo(oneTransfer(buffer.length)));
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.Interrupted) {
 				throw e;

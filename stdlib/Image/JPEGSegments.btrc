@@ -6,7 +6,7 @@ import Library.Image.{ImageHeaders, JPEGMarkers};
 /// One part of a JPEG: what its marker says that it is, and its bytes. The first two are its length.
 struct JPEGSegment {
 	const u8 marker;
-	const MemoryRange<u8> bytes;
+	MemoryRange<u8> bytes { get; private set; }
 
 	/// Its bytes without its length.
 	MemoryRange<u8> content { get => self.bytes.sliceFrom(2); }

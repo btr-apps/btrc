@@ -13,7 +13,7 @@ class PlatformChildPipe {
 		throw noChildren("ChildPipe.read");
 	}
 
-	@send i64 write(MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		throw noChildren("ChildPipe.write");
 	}
 
