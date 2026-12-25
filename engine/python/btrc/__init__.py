@@ -29,12 +29,14 @@ irreducible feature. The compiler's phases read those files and know no language
     promises.py        the checks of a contract, of handlers, and of what an override keeps of its function
     workgroups.py      what the threads of a GPU's workgroup do together, and how a CPU runs them in turn
     templates.py       a target's file, read once: its operators, its reserved names and its templates
+    slots.py           and the text of a template: its lines, and the slots in them
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
     manifest.py        a package's btrc.toml and btrc.lock, checked against spec/manifest.toml
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
+    descriptions.py    and what `check` gets besides the code: the shape of a type, and the declaration itself
     constant_rules.py  and those for constants: which are numbers, and which are stored as data
     program.py         the build's queries for the program: the instances of generic functions it uses,
                        its files in the target, its objects and its executable
