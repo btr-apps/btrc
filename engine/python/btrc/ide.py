@@ -405,9 +405,6 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q == "files":
             ending = f".{ws.prog.language.name}"
             return {"id": req_id, "result": [p for p in ws.prog.listing[ws.package] if p.endswith(ending)]}, False
-        if q == "words":  # for the colors of a text before it's checked
-            return {"id": req_id, "result": {"keywords": sorted(ws.prog.language.keywords),
-                                             "types": sorted(ws.prog.language.types)}}, False
         if q == "format":
             text = ws.prog.read(ws.norm(params["path"]))
             return {"id": req_id, "result": format_source(text, ws.prog.language)}, False

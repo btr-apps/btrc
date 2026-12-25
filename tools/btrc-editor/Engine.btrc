@@ -1,9 +1,10 @@
 //! Engine: a `btrc-build` that answers questions about one package while the editor has files of it open.
 
+import EngineClient.EngineClient;
 import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.JSON;
 import Library.Net.RPCReader;
-import Library.System.{ChildPipe, Env, Process, Terminal};
+import Library.System.{ChildPipe, Process, Terminal};
 
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
@@ -87,7 +88,7 @@ class Engine {
 	const string package;
 	/// The system that it checks the package for, or an empty text for the one that it runs on.
 	const string target;
-	private const ChildProcess child;
+	private const EngineClient client;
 	private const BlockingQueue<string> questions = BlockingQueue<string>();
 	private Map<i64, Question> waiting = Map<i64, Question>();
 	private i64 asked = 0;
@@ -99,14 +100,10 @@ class Engine {
 		self.number = number;
 		self.package = package;
 		self.target = target;
-		Vector<string> command = Engine.command(package);
-		if (!target.isEmpty) {
-			command.extend(["--target", target]);
-		}
-		ChildProcess child = Process.spawn(command[0], command.slice(1, command.length), pipes = true);
-		self.child = child;
-		ChildPipe input = child.input;
-		ChildPipe output = child.output;
+		EngineClient client = EngineClient(package, target);
+		self.client = client;
+		ChildPipe input = client.child.input;
+		ChildPipe output = client.child.output;
 		BlockingQueue<string> questions = self.questions;
 		spawn(() => {
 			string? question = questions.pop();
@@ -119,20 +116,6 @@ class Engine {
 		spawn(() => {
 			Arrival.follow((room) => output.read(room), number, arrivals);
 		}).detach();
-	}
-
-	/// The program that answers questions about a package, and its arguments. `btrc-build` gives the first of them to the tools that
-	/// it starts.
-	static Vector<string> command(string package) {
-		Vector<string> words = [];
-		for word in JSON.asArray(JSON.parse(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]"))) || Vector<JSONValue>() {
-			words.push(JSON.asString(word) || "");
-		}
-		if (words.isEmpty) {
-			throw InvalidArgumentError("BTRC_ENGINE must be a JSON list with the command that starts the engine");
-		}
-		words.extend(["queries", package]);
-		return words;
 	}
 
 	/// Whether it has answered everything.
@@ -172,8 +155,8 @@ class Engine {
 	~Engine() {
 		self.questions.close();
 		try {
-			self.child.kill();
+			self.client.child.kill();
 		} catch (IError ignored) {}
-		self.child.close();
+		self.client.close();
 	}
 }
