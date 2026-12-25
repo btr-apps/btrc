@@ -108,7 +108,7 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
                                           or (not hm.is_ptr and stars != 0))
             lent = hm is not None and (bool(hm.retain) if hm.ownership == "rc"
                                        else hm.ownership == "borrowed" and not hm.release)
-            check_bind(realtime or not lent or bad_ptr,
+            check_bind(realtime and not (hm and hm.lent) or not lent or bad_ptr,
                        f"callback param '{pname}' needs a non-realtime borrowed or reference-counted handle")
             out.append({"name": pname, "role": "handle", "c_type": ct, "type": hn, "raw_type": hm.raw_type,
                         "is_ptr": hm.is_ptr, "retain": hm.retain if hm.ownership == "rc" else "",

@@ -21,36 +21,37 @@ symbols = [
 	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
+# This union is one number, and also the two halves of it.
+[native.bindings.fields]
+LARGE_INTEGER = "as:QuadPart"
+
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"
 [native.bindings.overrides.CreateFileW.parameters]
 arg0 = "wide_text"
-arg3 = "nullable"
-arg6 = "nullable"
+arg3 = "null"
+arg6 = "null"
 
 [native.bindings.overrides.DeleteFileW.parameters]
 arg0 = "wide_text"
 
 [native.bindings.overrides.CreateDirectoryW.parameters]
 arg0 = "wide_text"
-arg1 = "nullable"
+arg1 = "null"
 
 [native.bindings.overrides.RemoveDirectoryW.parameters]
 arg0 = "wide_text"
 
 [native.bindings.overrides.ReadFile.parameters]
 arg3 = "out"
-arg4 = "nullable"
+arg4 = "null"
 
 [native.bindings.overrides.WriteFile.parameters]
 arg3 = "out"
-arg4 = "nullable"
+arg4 = "null"
 
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
-
-[native.bindings.overrides.GetSystemInfo.parameters]
-arg0 = "out"
 
 [native.bindings.overrides.GetSystemPowerStatus.parameters]
 arg0 = "out"
@@ -65,42 +66,6 @@ parameters = { arg0 = "out" }
 status = "none"
 realtime = true
 parameters = { arg0 = "out" }
-
-[[native.bindings.records]]
-name = "LargeInteger"
-c-type = "LARGE_INTEGER"
-by-value = true
-fields = [
-	{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" },
-]
-
-[[native.bindings.records]]
-name = "SystemPowerStatus"
-c-type = "SYSTEM_POWER_STATUS"
-by-value = true
-fields = [
-	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8" },
-	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8" },
-	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8" },
-]
-
-[[native.bindings.records]]
-name = "SystemInfo"
-c-type = "SYSTEM_INFO"
-by-value = true
-fields = [
-	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "SecurityAttributes"
-c-type = "SECURITY_ATTRIBUTES"
-alloc = false
-
-[[native.bindings.records]]
-name = "Overlapped"
-c-type = "OVERLAPPED"
-alloc = false
 
 [[native.bindings]]
 module = "Library.Interop.Windows.RawPath"

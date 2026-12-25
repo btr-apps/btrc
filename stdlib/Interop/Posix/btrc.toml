@@ -68,15 +68,15 @@ status = "endErrno"
 status = "nonZero"
 [native.bindings.overrides.posix_spawn.parameters]
 arg0 = "out"
-arg2 = "nullable"
-arg3 = "nullable"
+arg2 = "null"
+arg3 = "null"
 
 [native.bindings.overrides.posix_spawnp]
 status = "nonZero"
 [native.bindings.overrides.posix_spawnp.parameters]
 arg0 = "out"
-arg2 = "nullable"
-arg3 = "nullable"
+arg2 = "null"
+arg3 = "null"
 
 # glibc gives these two results types with names of its own, which the convention doesn't know.
 [native.bindings.overrides.lseek]
@@ -91,49 +91,7 @@ realtime = true
 parameters = { arg1 = "out" }
 
 [native.bindings.overrides.poll.parameters]
-arg0 = "nullable"
-
-[[native.bindings.records]]
-name = "DirEntry"
-c-type = "struct dirent"
-alloc = false
-fields = [
-	{ name = "d_name", btrc = "name", kind = "cstr" },
-	{ name = "d_type", btrc = "entryType", type = "u8", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "Timespec"
-c-type = "struct timespec"
-by-value = true
-fields = [
-	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
-	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
-]
-
-[[native.bindings.records]]
-name = "SignalInfo"
-c-type = "siginfo_t"
-fields = [{ name = "si_signo", btrc = "signalNumber", type = "i32", read-only = true }]
-
-[[native.bindings.records]]
-name = "SpawnFileActions"
-c-type = "posix_spawn_file_actions_t"
-alloc = false
-
-[[native.bindings.records]]
-name = "SpawnAttr"
-c-type = "posix_spawnattr_t"
-alloc = false
-
-[[native.bindings.records]]
-name = "PollFd"
-c-type = "struct pollfd"
-fields = [
-	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
-	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
-	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
-]
+arg0 = "buffer:arg1"
 
 [[native.bindings]]
 module = "Library.Interop.Posix.RawLinux"
@@ -142,92 +100,36 @@ conventions = "posix"
 sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
 symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
 
-# File metadata. Only the names of the fields differ between the systems.
+# File metadata. Two of the fields have other names on Apple's systems: see StatFields.
 [[native.bindings]]
 module = "Library.Interop.Posix.RawStat"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/param.h", "sys/mount.h"]
-symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+symbols = ["statPath", "lstat", "fstat", "fstatat", "statVolume"]
 
-[native.bindings.overrides.stat.parameters]
-arg1 = "out"
-[native.bindings.overrides.lstat.parameters]
-arg1 = "out"
-[native.bindings.overrides.fstat.parameters]
-arg1 = "out"
-[native.bindings.overrides.fstatat.parameters]
-arg2 = "out"
-[native.bindings.overrides.statfs.parameters]
-arg1 = "out"
-
-[[native.bindings.records]]
-name = "FileStat"
-c-type = "struct stat"
-by-value = true
-fields = [
-	{ name = "st_size", btrc = "size", type = "i64" },
-	{ name = "st_mode", btrc = "mode", type = "u32" },
-	{ name = "st_uid", btrc = "uid", type = "u32" },
-	{ name = "st_gid", btrc = "gid", type = "u32" },
-	{ name = "st_nlink", btrc = "links", type = "u64" },
-	{ name = "st_dev", btrc = "device", type = "u64" },
-	{ name = "st_ino", btrc = "file", type = "u64" },
-	{ name = "st_mtimespec.tv_sec", btrc = "modifiedSec", type = "i64" },
-	{ name = "st_mtimespec.tv_nsec", btrc = "modifiedNsec", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "VolumeStat"
-c-type = "struct statfs"
-by-value = true
-fields = [
-	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
-	{ name = "f_bsize", btrc = "blockSize", type = "u64" },
-]
+# C has a struct with the name of the function here, which keeps it.
+[native.bindings.overrides]
+statPath = { of = "stat", parameters = { arg1 = "out" } }
+lstat = { parameters = { arg1 = "out" } }
+fstat = { parameters = { arg1 = "out" } }
+fstatat = { parameters = { arg2 = "out" } }
+statVolume = { of = "statfs", parameters = { arg1 = "out" } }
 
 [[native.bindings]]
 module = "Library.Interop.Posix.RawStat"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/stat.h", "sys/vfs.h"]
-symbols = ["stat", "lstat", "fstat", "fstatat", "statfs"]
+symbols = ["statPath", "lstat", "fstat", "fstatat", "statVolume"]
 
-[native.bindings.overrides.stat.parameters]
-arg1 = "out"
-[native.bindings.overrides.lstat.parameters]
-arg1 = "out"
-[native.bindings.overrides.fstat.parameters]
-arg1 = "out"
-[native.bindings.overrides.fstatat.parameters]
-arg2 = "out"
-[native.bindings.overrides.statfs.parameters]
-arg1 = "out"
-
-[[native.bindings.records]]
-name = "FileStat"
-c-type = "struct stat"
-by-value = true
-fields = [
-	{ name = "st_size", btrc = "size", type = "i64" },
-	{ name = "st_mode", btrc = "mode", type = "u32" },
-	{ name = "st_uid", btrc = "uid", type = "u32" },
-	{ name = "st_gid", btrc = "gid", type = "u32" },
-	{ name = "st_nlink", btrc = "links", type = "u64" },
-	{ name = "st_dev", btrc = "device", type = "u64" },
-	{ name = "st_ino", btrc = "file", type = "u64" },
-	{ name = "st_mtim.tv_sec", btrc = "modifiedSec", type = "i64" },
-	{ name = "st_mtim.tv_nsec", btrc = "modifiedNsec", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "VolumeStat"
-c-type = "struct statfs"
-by-value = true
-fields = [
-	{ name = "f_bavail", btrc = "freeBlocks", type = "u64" },
-	{ name = "f_frsize", btrc = "blockSize", type = "u64" },
-]
+# C has a struct with the name of the function here, which keeps it.
+[native.bindings.overrides]
+statPath = { of = "stat", parameters = { arg1 = "out" } }
+lstat = { parameters = { arg1 = "out" } }
+fstat = { parameters = { arg1 = "out" } }
+fstatat = { parameters = { arg2 = "out" } }
+statVolume = { of = "statfs", parameters = { arg1 = "out" } }
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
@@ -236,3 +138,13 @@ modules = ["FileDescriptor.btrc", "FileSystem.btrc", "Process.btrc"]
 [[platform.modules]]
 os = ["linux", "android"]
 modules = ["LinuxExtra.btrc"]
+
+[[platform.modules]]
+module = "Library.Interop.Posix.StatFields"
+os = ["macos", "ios", "ipados"]
+file = "StatFieldsApple.btrc"
+
+[[platform.modules]]
+module = "Library.Interop.Posix.StatFields"
+os = ["linux", "android"]
+file = "StatFieldsLinux.btrc"

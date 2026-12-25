@@ -24,6 +24,7 @@ from btrc import bind_gen
 from btrc.build import alone, executable_on_path
 from btrc.run import Run
 from manifests import manifest
+from shared_tools import own_store
 
 BUILD = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom btrc.build import build\n"
          "result = build(sys.argv[2], sys.argv[3])\nprint(*result.diagnostics, sep='\\n', end='')\n"
@@ -35,6 +36,7 @@ WORK = "btrc.program.Program"  # what a build loads only if it has work to do
 
 class SharedStore(unittest.TestCase):
     def setUp(self):
+        own_store(self)
         directory = tempfile.TemporaryDirectory(prefix="btrc-test-")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
@@ -59,7 +61,7 @@ class SharedStore(unittest.TestCase):
     def checkout(self, *folders: str) -> Path:
         """A copy of btrc in a folder of its own."""
         made = self.root.joinpath(*folders)
-        for part in ("engine", "spec", "stdlib/Core"):
+        for part in ("engine", "spec", "tools", "stdlib/Core"):
             shutil.copytree(ROOT / part, made / part, ignore=shutil.ignore_patterns("build", "__pycache__"))
         return made
 
@@ -88,6 +90,53 @@ class SharedStore(unittest.TestCase):
     @staticmethod
     def finds(folder: Path) -> dict:
         return {"PATH": os.pathsep.join((str(folder), os.environ["PATH"])), "BTRC_CC": ""}
+
+    def counts(self, number: int, package: Path | None = None) -> None:
+        """Makes the package one that prints a number. It uses nothing of Core, so a build has a few jobs."""
+        package = package or self.package
+        (package / "btrc.toml").write_text(manifest("Hello"))
+        (package / "Program.btrc").write_text(f"void main() {{\n\tConsole.print(i64({number}));\n}}\n")
+
+    def made_by(self, checkout: Path) -> list[str]:
+        """The kinds of jobs that the build of a checkout runs."""
+        times = self.root / "times"
+        times.write_text("")
+        with mock.patch.dict(os.environ, {"BTRC_JOB_TIMES": str(times)}):
+            self.built_by(checkout)
+        return [line.split("\t")[0] for line in times.read_text().splitlines()]
+
+    # What the C compiler and the linker get is in their keys, and of the engine only the code that starts them.
+    def test_a_change_of_the_engine_compiles_no_c_again(self):
+        checkout = self.checkout("btrc")
+        self.counts(1)
+        self.assertEqual(self.made_by(checkout), ["probe", "parse", "check", "compile", "link"])
+        for file, expected in (("types.py", ["parse", "check"]),
+                               ("toolchain.py", ["probe", "parse", "check", "compile", "link"])):
+            with (checkout / "engine" / "python" / "btrc" / file).open("a") as code:
+                code.write("\n# An edit.\n")
+            self.assertEqual(self.made_by(checkout), expected, file)
+
+    def test_a_store_that_builds_read_and_never_write(self):
+        shared, copy = self.root / "shared", self.root / "Copy"
+        self.counts(1)
+        shutil.copytree(self.package, copy)
+        self.assertEqual(build(self.package, shared).diagnostics, [])
+        left = {path: path.stat().st_mtime_ns for path in shared.rglob("*")}
+        with mock.patch.dict(os.environ, {"BTRC_SHARED_STORE": str(shared)}):
+            self.assertEqual(build(copy, self.store).ran(), [])
+            self.counts(2, copy)
+            self.assertEqual(build(copy, self.store, keep_days=0).ran(), [
+                "parse Hello.Program", "check Hello.Program.main", "compile Hello.Program", "link Hello"])
+            self.assertEqual(self.prints(copy), "2")
+            self.assertEqual({path: path.stat().st_mtime_ns for path in shared.rglob("*")}, left)
+            self.assertLess(sum(path.is_file() for path in self.store.rglob("*")), 12)
+            for path in left:  # what is damaged there counts as not there
+                if path.is_file():
+                    path.write_bytes(b"something else")
+            shutil.rmtree(copy / "build")
+            self.assertEqual(self.prints(copy), "2")
+            shutil.rmtree(copy / "build")
+            self.assertEqual(build(copy, self.store).ran(), [])
 
     # The package's saved graph has the first one's stdlib.
     def test_two_checkouts_of_btrc_build_one_package(self):

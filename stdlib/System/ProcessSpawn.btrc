@@ -17,7 +17,7 @@ struct ChildStreams {
 	const ChildStream errors;
 }
 
-void addStream(SpawnFileActions actions, ChildStream from, i32 to) {
+void addStream(posix_spawn_file_actions_t actions, ChildStream from, i32 to) {
 	switch (from) {
 		case ChildStream.Shared:
 			shareDescriptor(actions, to);
@@ -41,10 +41,10 @@ bool mayRunOrEnter(string path) {
 /// Starts the program `path` in the folder `cwd` and returns its process id. It stays in the process group of this program: a
 /// terminal sends Ctrl-C to that group, and stops every other one that reads from it.
 i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams) {
-	SpawnFileActions actions = SpawnFileActions();
+	posix_spawn_file_actions_t actions = posix_spawn_file_actions_t();
 	posix_spawn_file_actions_init(actions);
 	try {
-		SpawnAttr attr = SpawnAttr();
+		posix_spawnattr_t attr = posix_spawnattr_t();
 		posix_spawnattr_init(attr);
 		try {
 			posix_spawnattr_setflags(attr, spawnFlags());

@@ -10,6 +10,8 @@ from .symbol_table import CheckError, Local, Word
 
 CLOSED, STORED, ABSENT, OPEN, MAYBE, LENT = range(6)  # LENT: open, in a closure that only runs before that ends
 UNCLOSED = (OPEN, MAYBE)
+OTHER = Local("", "", False)  # stands for a @closes field that this code can't close
+LOST, FAILS = " before being overwritten", " if an error occurs"
 
 
 def join_state(a: int, b: int, optional: bool) -> int:
@@ -19,14 +21,28 @@ def join_state(a: int, b: int, optional: bool) -> int:
         return OPEN
     if a in (ABSENT, STORED, CLOSED) and b in (ABSENT, STORED, CLOSED):
         return CLOSED if CLOSED in (a, b) else STORED
-    return MAYBE
+    return CLOSED if isinstance(a, Local) or isinstance(b, Local) else MAYBE  # it isn't always the object of that field
+
+
+def closing(types, name: str | None) -> dict[str, str]:
+    """The fields that an object of a type has to close, with their types where this code can use them."""
+    return {f: each.fields.get(f, [""])[0] for each in types.chain(name) for f in each.shape.get("closing", ())}
+
+
+def own_fields(checker) -> dict[str, Local]:
+    """What stands for each of those fields of the object that a function is called on."""
+    given = closing(checker.types, checker.table.owner) if checker.object is not None else {}
+    return {name: Local(f"{checker.object.text}.{name}", type, False) for name, type in given.items()}
 
 
 class ClosesFlow:
-    """Path-sensitive linear resource obligation analyzer for `@closes` types (`E0141`)."""
+    """Path-sensitive linear resource obligation analyzer for `@closes` types (`E0141`). `fields` has what stands for
+    each `@closes` field of the object that the function is called on, and that is the state of a variable that has the
+    same object as the field."""
 
-    def __init__(self, checker, closes_params: list[Local], info_fn, tag: str):
+    def __init__(self, checker, closes_params: list[Local], info_fn, tag: str, fields: dict[str, Local] | None = None):
         self.checker, self.closes_params, self.info_fn, self.tag = checker, closes_params, info_fn, tag
+        self.fields, self.own, self.ends = fields or {}, [*(fields or {}).values()], False
         self.declaration: Core | None = None
         self.receivers = cache(lambda: releases.receivers(checker, self.declaration))
         self.info = cache(lambda name: info_fn(checker, name) if name else (False, False))
@@ -38,8 +54,13 @@ class ClosesFlow:
         return {loc: reduce(partial(join_state, optional=self.info(loc.type)[1]), (each[loc] for each in live))
                 for loc in live[0] if all(loc in each for each in live)} if live else None
 
-    def root_local(self, core) -> Local | None:
-        return flow_analysis.variable(isinstance(core, Core) and releases.itself(self.checker.language, core), True)
+    def root_local(self, core, env: dict | None = None) -> Local | None:
+        core = releases.itself(self.checker.language, core) if isinstance(core, Core) else core
+        name = marked(core, "memberOf", "Field") if isinstance(core, Core) else None
+        if name and isinstance(on := core.values[0], Core) and name.text in closing(self.checker.types, on.type):
+            return self.fields.get(name.text if flow_analysis.variable(on, True) is self.checker.object else "", OTHER)
+        loc = core if isinstance(core, Local) else flow_analysis.variable(core, True)
+        return held if isinstance(held := (env or {}).get(loc), Local) else loc
 
     def refuse(self, word: Word, text: str) -> None:
         raise CheckError(word, "E0141", text)
@@ -57,7 +78,11 @@ class ClosesFlow:
 
     def ensure_closed(self, env: dict[Local, int], locs, word: Word, tail: str) -> None:
         for loc in locs:
-            if (st := env.get(loc)) in UNCLOSED:
+            stays = loc in self.own and not (
+                self.ends or tail == LOST or tail == FAILS and self.checker.table.own.get("constructor"))
+            if (st := env.get(loc)) in (CLOSED, MAYBE) and stays:
+                self.refuse(word, f"'{loc.text}' is closed{tail}: only a function with '{self.tag}' can leave it so")
+            if st in UNCLOSED and not stays:
                 verb = "may not be" if st == MAYBE or tail.startswith(" if") else "must be"
                 self.refuse(word, f"'{loc.text}' {verb} closed{tail}")
 
@@ -68,6 +93,10 @@ class ClosesFlow:
     def check_own(self, env: dict[Local, int], loc: Local, word: Word) -> None:
         if env.get(loc) == LENT:
             self.refuse(word, f"'{loc.text}' is closed by the code that this closure is in")
+
+    def check_given(self, loc: Local | None, word: Word) -> None:
+        if loc is not None and loc.borrowed and loc not in self.closes_params:
+            self.refuse(word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
 
     def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
         """A lambda and a @weak variable take no obligation, and could close the object a second time."""
@@ -81,7 +110,14 @@ class ClosesFlow:
                           and marked(n, "body", "code") is not None), None)
         if body_node is None:
             return
-        after = self.stmts(marked(body_node, "body"), dict.fromkeys(self.closes_params, OPEN), body_node.word)
+        own, type, env = self.checker.table.own, self.checker.table.owner, dict.fromkeys(self.closes_params, OPEN)
+        destroys = not body_node.feature.declares
+        self.ends = destroys or bool(own.get("closes"))
+        for name, loc in self.fields.items():
+            field = own.get("constructor") and self.checker.types[type].fields.get(name)
+            empty = field and (field[2] or self.info(loc.type)[1])
+            env[loc] = STORED if destroys and self.info(type)[0] else ABSENT if empty else OPEN
+        after = self.stmts(marked(body_node, "body"), env, body_node.word)
         if after is not None:
             self.ensure_closed(after, list(after), body_node.word, " before leaving this function")
 
@@ -94,14 +130,15 @@ class ClosesFlow:
         outer = next((each for each in reversed(self.handlers) if kind == "err" or each["fin"] and (
             loop is None or each["loops"] > loop["depth"])), None)
         env, frame = dict(env), outer or loop or {"outer": ()}  # what ends on this way out goes on where the code does
-        self.ensure_closed(env, [each for each in env if each not in frame["outer"]], word, " if an error occurs" if (
+        self.ensure_closed(env, [each for each in env if each not in frame["outer"]], word, FAILS if (
             kind == "err") else " before exiting" if loop is None else " before leaving")
         if frame is outer or loop:
             env = self.within(env, frame["outer"])
             frame[kind].append((env, word) if frame is outer else env)
 
     def apply_truth(self, env: dict[Local, int], cond: Core, truth: bool) -> dict[Local, int]:
-        null = self.checker.facts(cond, truth, True)
+        null = {self.fields.get(each[1] if each[0] is self.checker.object else "") if isinstance(each, tuple) else
+                self.root_local(each, env) for each in self.checker.facts(cond, truth, True)}
         return {loc: ABSENT if loc in null and self.info(loc.type)[1] else state for loc, state in env.items()}
 
     def stmts(self, items: list, env: dict[Local, int] | None, word: Word) -> dict[Local, int] | None:
@@ -165,6 +202,8 @@ class ClosesFlow:
                  self.apply_truth(env, cond, truth)) for truth in (True, False)]
 
     def eval_init(self, init: Core, env: dict[Local, int]) -> int:
+        if (held := self.root_local(init, env)) in self.own and self.expr(init, env, False) is not None:
+            return held
         res = self.expr(init, env, "transfer")
         return res if res in (ABSENT, STORED, OPEN) else (OPEN if self.info(init.type)[0] else STORED)
 
@@ -232,7 +271,8 @@ class ClosesFlow:
         if feat.callable == "statements" and node.closure is not None:
             lent = {}
             for cap in node.closure["captures"]:
-                loc, given = cap.source or cap, None
+                loc = cap.source or cap
+                given = () if isinstance(env.get(loc), Local) else None  # nothing but the object of the field closes it
                 if env.get(loc) in (*UNCLOSED, LENT) and not (
                         cap.boxed or cap.weak or self.checker.language.box_effects <= node.closure["forbids"]):
                     given = self.receivers()(node)
@@ -280,10 +320,13 @@ class ClosesFlow:
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
         if self.checker.language.converts(feat):
             return self.expr(node.values[0], env, consume)
-        if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
-            loc = node.values[0]
+        if (loc := self.root_local(node, env)) is not None:
+            self.operands(node, env)
             self.check_alive(env, loc, node.word)
             state = env.get(loc, STORED)
+            if loc is OTHER and consume or loc in self.own and state != ABSENT and consume in ("transfer", "store"):
+                self.refuse(node.word, f"'{(marked(node, "memberOf", "Field") or loc).text}' belongs to its object, "
+                                       f"which has to close it: no other code can close, keep or replace it")
             if consume:
                 self.check_own(env, loc, node.word)
             if state == OPEN and consume in ("close", "transfer", "store"):
@@ -313,11 +356,16 @@ class ClosesFlow:
         for p, v in flow_analysis.in_order(node):
             self.expr(v, env, "close" if v in closed else "recv_close" if ends and p is feat.parameters[0] else False)
         if ends:
-            loc = recv if isinstance(recv, Local) else self.root_local(recv)
-            if loc is not None and loc.borrowed and loc not in self.closes_params:
-                if loc is not self.checker.object or not self.checker.table.own.get("closes"):
-                    self.refuse(node.word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
-            elif loc in env:
+            loc, own = self.root_local(recv, env), self.checker.table.own
+            if loc is not self.checker.object or not (own.get("closes") or own.get("constructor") and self.own):
+                self.check_given(loc, node.word)
+            else:
+                parents = any(p.has("super") for p in feat.parameters)
+                for name, each in self.fields.items():
+                    if not parents or name not in self.checker.types[self.checker.table.owner].fields:
+                        self.check_alive(env, each, node.word)
+                        env[each] = CLOSED
+            if loc in env:
                 self.check_alive(env, loc, node.word)
                 self.check_own(env, loc, node.word)
                 env[loc] = CLOSED
@@ -337,12 +385,15 @@ class ClosesFlow:
             self.expr(node.values[p_idx], env, False)
             return STORED
         left, rhs = node.values[p_idx], node.values[v_idx]
-        if (loc := flow_analysis.variable(left, True)) is not None:
-            st = self.eval_init(rhs, env)
-            self.ensure_closed(env, [loc], node.word, " before being overwritten")
+        if (loc := self.root_local(left)) is not None and loc is not OTHER:
+            self.check_given(source := self.root_local(rhs, env) if loc in self.own else None, node.word)
+            st = self.eval_init(rhs, env) if loc not in self.own else (
+                ABSENT if self.expr(rhs, env, "transfer") == ABSENT else OPEN)
+            self.ensure_closed(env, [loc], node.word, LOST)
+            env.update({v: loc if v is source else CLOSED for v, held in env.items() if v is source or held is loc})
             if self.info(loc.type)[0]:
                 env[loc] = st
             return STORED
-        self.operands(left, env)
+        self.expr(left, env, "store") if loc is OTHER else self.operands(left, env)
         self.expr(rhs, env, not releases.is_weak_expr(self.checker.types, left) and "store")
         return STORED

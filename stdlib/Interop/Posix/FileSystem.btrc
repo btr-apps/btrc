@@ -84,11 +84,11 @@ public struct FolderItem {
 public Vector<FolderItem> readFolder(@closes DirectoryStream stream) {
 	try {
 		Vector<FolderItem> items = [];
-		DirEntry? entry = readdir(stream);
+		direntView? entry = readdir(stream);
 		while (entry != null) {
-			string name = entry.name();
+			string name = entry.d_name;
 			if (name != "." && name != "..") {
-				items.push(FolderItem(name, entry.entryType()));
+				items.push(FolderItem(name, entry.d_type));
 			}
 			entry = readdir(stream);
 		}

@@ -237,6 +237,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         {each[0] for each in named} if const else found.get("consts", {}).keys())
     if consts and (const or feature.bounds in ("min", "range")):
         found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
+    closed = [e[0] for e in named if feature.closes and "." not in e[0] and found.get("reference_counted") is True]
     lazy, exclusive = feature.annotation("lazy") is not None, feature.annotation("exclusive")
     fine, alone = len(found["errors"]) == before, by_itself(language, node) is not None
     on_parameter, of_type = not alone and len(found["parameters"]) > before_params, found.get("kind") == "TypeName"
@@ -273,8 +274,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (feature.constraint and fine and (not function or found.get("overrides")
                                           or (not found.get("body") and "names" not in found)),
          f"'{feature.label}' is for a non-overriding member function"),
-        (feature.closes and fine and not (on_parameter or (function and found["object"] and not accessor)),
-         f"'{feature.label}' is for an object function or parameter"),
+        (feature.closes and fine and not (on_parameter or closed or (function and found["object"] and not accessor)),
+         f"'{feature.label}' is for a function or a field of an object, or a parameter"),
         (lazy and fine and (found.get("kind") != "Function" or not reads(language, found["parameters"][-1])),
          f"'{feature.label}' is for a parameter that is a function with a result"),
         (feature.bounds in ("min", "range") and fine and not (consts or on_parameter or function),
@@ -294,6 +295,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
          f"'{feature.label}' is for a function that other packages can use, without type parameters and not inline"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
+    if closed:
+        found.setdefault("closing", []).extend(closed)
     if feature.contract:
         found.setdefault("contracts", []).append(node[2])
     if lazy:
@@ -390,6 +393,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         fields.uses(language, node, found)
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
+    if node[1] in language.pattern_library:
+        found.setdefault("Library", set()).add("")
     if language.pattern_members[node[1]]:
         found.setdefault("Member", set()).update(language.pattern_members[node[1]])
     if node[1] in language.pattern_named:

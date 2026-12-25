@@ -160,8 +160,10 @@ text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw
 # stands for any letters: "p*s" = "count:*Count" says that pBindings goes to as many as bindingCount says.
 # `any` is a pointer to any struct of the library, `own name` an enumerator with the name of the struct, `size`
 # the size of the struct in bytes, `bytes` a count that is one of bytes, and `null` a pointer that is never given.
+# `handle:X` is the object that a `void *` goes to, `text` UTF-16 that ends with a 0, and `memory` the field in place.
+# `LARGE_INTEGER = "as:QuadPart"` says which member of a union is all of it, which makes the union a value.
 [native.bindings.fields]
-"*" = "count:{text}|bytes:{text}|any|own name|size|null"
+"*" = "count:{text}|bytes:{text}|as:{text}|handle:{name}|any|own name|size|memory|text|null"
 
 [[native.bindings.records]]
 "name!" = "{name}"
