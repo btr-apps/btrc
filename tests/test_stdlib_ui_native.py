@@ -730,45 +730,36 @@ void main() {
 	string? afterClear = Clipboard.readTextNamed(board);
 	bool clipOk = wOk && rVal == "btrc-native-clip" && afterClear == null;
 
-	// Menu + real NSMenuItem.separatorItem + submenu + disabled item + MenuBar + ContextMenu -> Commands.
+	// Menu, with a line between two sections and a command that can't run, a second Menu, and MenuBar with a menu in a menu.
 	Commands cmds = Commands();
 	i64 newCount = 0;
 	i64 subCount = 0;
 	i64 disabledCount = 0;
-	cmds.action("doc.new", "New", () => { newCount += 1; });
-	cmds.action("doc.export", "Export", () => { subCount += 1; });
-	cmds.action("doc.locked", "Locked", () => { disabledCount += 1; });
-
-	Vector<MenuItemSpec> subSpecs = Vector<MenuItemSpec>();
-	subSpecs.push(MenuItemSpec.item("doc.export", "Export PNG", "Mod+Shift+E"));
-
-	Vector<MenuItemSpec> fileSpecs = Vector<MenuItemSpec>();
-	fileSpecs.push(MenuItemSpec.item("doc.new", "New", "Mod+N"));
-	fileSpecs.push(MenuItemSpec.separator());
-	fileSpecs.push(MenuItemSpec.item("doc.locked", "Locked", "", false));
-	fileSpecs.push(MenuItemSpec.submenuItem("doc.sub", "Export", subSpecs));
+	Command newDoc = cmds.action("doc.new", "New", () => { newCount += 1; }, "Mod+N", "File", "new");
+	Command locked = cmds.action("doc.locked", "Locked", () => { disabledCount += 1; }, "", "File", "more", () => false);
+	Command exported = cmds.action("doc.export", "Export PNG", () => { subCount += 1; }, "Mod+Shift+E", "File/Export", "more");
 
 	bool menuOk = false;
 	bool trayOk = false;
-	Menu fileMenu = Menu("File", fileSpecs, cmds);
+	Menu fileMenu = Menu("File", [newDoc, locked, exported], cmds);
 	try {
 		bool sepOk = !fileMenu.isSeparatorAt(0) && fileMenu.isSeparatorAt(1) && !fileMenu.isSeparatorAt(2);
 		bool trigMain = fileMenu.triggerItem("doc.new");
 		bool trigSub = fileMenu.triggerItem("doc.export");
 		bool trigLocked = fileMenu.triggerItem("doc.locked");
-		bool trigSubParent = fileMenu.triggerItem("doc.sub");
+		bool trigUnknown = fileMenu.triggerItem("doc.sub");
 
 		MenuBar bar = MenuBar(cmds);
 		try {
-			bar.addMenu("File", fileSpecs);
 			bar.install();
-			bool barOk = bar.isNative && bar.menuCount == 1 && bar.triggerItem("doc.new");
+			bool trigSubParent = bar.triggerItem("Export");
+			bool barOk = bar.isNative && bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
 
-			ContextMenu ctx = ContextMenu("Ctx", subSpecs, cmds);
+			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
 				bool ctxOk = ctx.isNative && ctx.itemCount == 1 && ctx.triggerItem("doc.export");
-				menuOk = fileMenu.isNative && fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigSubParent
-					&& newCount == 2 && subCount == 2 && disabledCount == 0 && barOk && ctxOk;
+				menuOk = fileMenu.isNative && fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
+					&& newCount == 2 && subCount == 3 && disabledCount == 0 && barOk && ctxOk;
 			} finally {
 				ctx.close();
 			}
@@ -785,7 +776,7 @@ void main() {
 			tray.tooltip = "Idle";
 			bool mutated = tray.nativeTitle == "VPN2" && tray.nativeTooltip == "Idle";
 			tray.menu = null;
-			ClosedMenuBox deadBox = ClosedMenuBox(Menu("Dead", Vector<MenuItemSpec>()));
+			ClosedMenuBox deadBox = ClosedMenuBox(Menu("Dead", [], cmds));
 			deadBox.closeMenu();
 			bool rejectedClosedMenu = false;
 			try {
@@ -825,7 +816,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_e0141_native_closes_obligations(self):
-        """Enforces E0141 linear resource leak and double-close checks across TrayItem, Menu, MenuBar, ContextMenu, and AppKit."""
+        """Enforces E0141 linear resource leak and double-close checks across TrayItem, Menu, MenuBar and AppKit."""
         leak_cases = [
             ("TrayItemLeak", """import Library.UI.Services.TrayItem;
 void main() { TrayItem t = TrayItem("VPN"); }
@@ -837,20 +828,13 @@ void main() {
 	t.close();
 }
 """),
-            ("MenuLeak", """import Library.UI.Services.Menu;
-void main() {
-	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
-	Menu m = Menu("File", items);
-}
+            ("MenuLeak", """import Library.Commands.Commands;
+import Library.UI.Services.Menu;
+void main() { Menu m = Menu("File", [], Commands()); }
 """),
-            ("MenuBarLeak", """import Library.UI.Services.Menu;
-void main() { MenuBar b = MenuBar(); }
-"""),
-            ("ContextMenuLeak", """import Library.UI.Services.Menu;
-void main() {
-	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
-	ContextMenu c = ContextMenu("Ctx", items);
-}
+            ("MenuBarLeak", """import Library.Commands.Commands;
+import Library.UI.Services.Menu;
+void main() { MenuBar b = MenuBar(Commands()); }
 """),
         ]
         if sys.platform == "darwin":
@@ -936,10 +920,7 @@ void main() {
 	Clipboard.clear();
 
 	Commands cmds = Commands();
-	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
-	items.push(MenuItemSpec.item("a", "A"));
-	items.push(MenuItemSpec.separator());
-	Menu m = Menu("M", items, cmds);
+	Menu m = Menu("M", [cmds.action("a", "A", () => {}, section = "one"), cmds.action("b", "B", () => {}, section = "two")], cmds);
 	try {
 		bool _sep = m.isSeparatorAt(1);
 		TrayItem t = TrayItem("T");

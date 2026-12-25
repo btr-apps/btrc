@@ -118,7 +118,7 @@ symbols = [
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
-	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.performActionForItemAtIndex:",
+	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.setAutoenablesItems:", "NSMenu.setDelegate:", "NSMenu.performActionForItemAtIndex:",
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
 	"NSMenuItem.isSeparatorItem", "NSMenuItem.setTarget:", "NSMenuItem.setAction:", "NSMenuItem.setEnabled:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
@@ -155,6 +155,7 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
+"NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UiMenuOpening" } }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -220,6 +221,19 @@ thread = "ui"
 super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
+]
+
+# AppKit calls it on the main thread before a menu opens. The program's own functions say there what its commands can do.
+[[native.bindings.delegates]]
+name = "UiMenuOpening"
+objc-name = "BtrcUiMenuOpening"
+thread = "caller"
+super = "NSObject"
+protocols = ["NSMenuDelegate"]
+methods = [
+	{ name = "onNeedsUpdate", selector = "menuNeedsUpdate:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "menu", c-type = "uintptr_t", type = "u64" },
+	] },
 ]
 
 # AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for

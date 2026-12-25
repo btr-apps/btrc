@@ -27,11 +27,11 @@ class PlatformMenuItems {
 		self.isSep.push(true);
 	}
 
-	void addItem(string id, string label, string shortcut, bool enabled, bool checkedState, PlatformMenuPeer? submenu) {
+	void addItem(string id, string label, string shortcut, PlatformMenuPeer? submenu) {
 		self.ids.push(id);
 		self.isSep.push(false);
 		if (submenu == null && !id.isEmpty) {
-			self.enabledMap[id] = enabled;
+			self.enabledMap[id] = true;
 		}
 	}
 }
@@ -40,6 +40,8 @@ class PlatformMenuItems {
 class PlatformMenuPeer {
 	string title;
 	Function<void(string)>? invokeCb;
+	/// What runs before the menu opens, which only a system's menu does.
+	Function<void()>? onOpen = null;
 	PlatformMenuItems shown;
 	bool closedFlag = false;
 
@@ -62,6 +64,13 @@ class PlatformMenuPeer {
 		self.shown = items;
 	}
 
+	/// Notes whether the item `id` can be chosen.
+	void setState(string id, bool enabled, bool _isOn) {
+		if (self.shown.enabledMap.has(id)) {
+			self.shown.enabledMap[id] = enabled;
+		}
+	}
+
 	bool isSeparatorAt(i64 index) {
 		return index >= 0 && index < self.shown.isSep.length && self.shown.isSep[index];
 	}
@@ -82,6 +91,7 @@ class PlatformMenuPeer {
 	@closes @noThrow void close() {
 		self.closedFlag = true;
 		self.invokeCb = null;
+		self.onOpen = null;
 	}
 }
 

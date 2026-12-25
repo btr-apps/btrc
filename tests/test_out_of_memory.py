@@ -554,23 +554,35 @@ void main() {
 
     @(live_session if sys.platform == "darwin" else lambda test: test)
     def test_a_menu_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", "UI.Services.Menu", """
+        self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", """
 class Count { public i64 count = 0; }
 class Holder {
+	public Commands commands = Commands();
+	public Vector<string> chosen = [];
 	public Menu menu;
-	public Vector<string> chosen;
-	public Holder(Vector<MenuItemSpec> items) {
-		Vector<string> chosen = Vector<string>();
-		self.chosen = chosen;
-		self.menu = Menu("File", items, null, (string id) => { chosen.push(id); });
+	public Holder(i64 size) {
+		self.menu = Menu("File", [], self.commands);
+		self.menu.setCommands(self.of("old", size));
 	}
 	~Holder() { self.menu.close(); }
-	/// Whether the menu has the items of `itemsOf(name, size)` and no others.
+	/// Two commands in each of `size` sections.
+	public Vector<Command> of(string name, i64 size) {
+		Vector<string> chosen = self.chosen;
+		Vector<Command> made = [];
+		for (i64 index = 0; index < size; index += 1) {
+			for kind in ["item", "other"] {
+				string id = f"{name} {kind} {index}";
+				made.push(self.commands.action(id, "Item", () => { chosen.push(id); }, kind == "item" ? "Cmd+K" : "", section = f"{index}"));
+			}
+		}
+		return made;
+	}
+	/// Whether the menu has the commands of `of(name, size)` and no others, and the lines between their sections.
 	public bool has(string name, i64 size) {
-		bool isRight = self.menu.itemCount == size * 3;
+		bool isRight = self.menu.itemCount == Math.max(0, size * 3 - 1);
 		for other in ["old", "new"] {
 			for (i64 index = 0; index < 4; index += 1) {
-				for kind in ["item", "under"] {
+				for kind in ["item", "other"] {
 					string id = f"{other} {kind} {index}";
 					self.chosen.clear();
 					bool isThere = self.menu.triggerItem(id);
@@ -581,29 +593,82 @@ class Holder {
 		return isRight;
 	}
 }
-Vector<MenuItemSpec> itemsOf(string name, i64 size) {
-	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
-	for (i64 index = 0; index < size; index += 1) {
-		items.push(MenuItemSpec.item(f"{name} item {index}", "Item", "Cmd+K"));
-		items.push(MenuItemSpec.separator());
-		items.push(MenuItemSpec.submenuItem(f"{name} more {index}", "More", [MenuItemSpec.item(f"{name} under {index}", "Under")]));
-	}
-	return items;
-}
 bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
-	Holder holder = Holder(itemsOf("old", size));
-	Vector<MenuItemSpec> items = itemsOf("new", size + 1);
+	Holder holder = Holder(size);
+	Vector<Command> commands = holder.of("new", size + 1);
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		holder.menu.setItems(items);
+		holder.menu.setCommands(commands);
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
 	bool isRight = hasFailed ? holder.has("old", size) : holder.has("new", size + 1);
-	holder.menu.setItems(items);
+	holder.menu.setCommands(commands);
 	wrong.count += isRight && holder.has("new", size + 1) ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 size = 0; size < 3; size += 1) {
+		for (i64 again = 0; again < 2; again += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    @(live_session if sys.platform == "darwin" else lambda test: test)
+    def test_a_menu_bar_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Commands UI.Services.Menu", """
+class Count { public i64 count = 0; }
+class Holder {
+	public Commands commands = Commands();
+	public Vector<string> chosen = [];
+	public MenuBar bar;
+	public Holder(i64 size) {
+		self.bar = MenuBar(self.commands);
+		for (i64 index = 0; index < size; index += 1) { self.add(index); }
+		self.bar.update();
+	}
+	~Holder() { self.bar.close(); }
+	/// Adds a menu with a command in it, and one in a menu in it.
+	public void add(i64 index) {
+		Vector<string> chosen = self.chosen;
+		for path in [f"Menu {index}", f"Menu {index}/More"] {
+			self.commands.action(path, "Item", () => { chosen.push(path); }, "Cmd+K", path);
+		}
+	}
+	/// Whether the bar has `size` menus, and all their commands can be chosen.
+	public bool has(i64 size) {
+		bool isRight = self.bar.menuCount == size;
+		for (i64 index = 0; index < size; index += 1) {
+			for path in [f"Menu {index}", f"Menu {index}/More"] {
+				self.chosen.clear();
+				isRight = isRight && self.bar.triggerItem(path) && self.chosen.length == 1;
+			}
+		}
+		return isRight;
+	}
+}
+bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
+	Holder holder = Holder(size);
+	holder.add(size);
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		holder.bar.update();
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
+	holder.bar.update();
+	wrong.count += isRight && holder.has(size + 1) ? 0 : 1;
 	return hasFailed;
 }
 void main() {
