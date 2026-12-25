@@ -335,23 +335,6 @@ def qualify_type(forbids, base: str) -> str:
     return f"{''.join(f'@{t}' for t in tags)}!{base}" if tags else base
 
 
-def covers(forbids, others) -> bool:
-    """Whether some effects include all of some others: `blocks` is of every kind, so it includes `blocks:io`."""
-    return all(each in forbids or each.partition(":")[0] in forbids for each in others)
-
-
-def ends_later(language, forbids) -> bool:
-    """Whether no object ends in code with some restrictions: it ends in the code after it (@endsLater)."""
-    return any(each <= {*forbids} for each in language.ends_later)
-
-
-def advice(language, forbids, effect) -> str:
-    """What to do about an effect that some code may not have, if the restriction that forbids it says so. What a
-    restriction says is left out where the code has a wider one."""
-    return next((f": {text}" for tags, text in language.advice if tags <= {*forbids} and covers(tags, (effect,))
-                 and not any(tags < wider <= {*forbids} for wider, _ in language.forbid_labels)), "")
-
-
 def a(word: str) -> str:
     """A word with its article, for an error message: a statement, an expression, an IEquatable."""
     shown = word if word[0].isupper() and len(word) > 1 and word[1].isupper() else word.lower()

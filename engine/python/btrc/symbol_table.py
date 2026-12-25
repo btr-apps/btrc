@@ -16,7 +16,8 @@ from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
 from .parser import MANY, PARAMETER
 from .derived import lacks, resolve_derived, value_parts
-from .reader import LENGTH, Feature, covers, ends_later, qualifiers
+from .reader import LENGTH, Feature, qualifiers
+from .restrictions import covers, ends_later
 
 
 class Expansion:

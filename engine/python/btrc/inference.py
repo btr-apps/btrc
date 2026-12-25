@@ -20,7 +20,7 @@ from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, UserType, Word
-from .type_names import TypeCode, both_ways
+from .type_names import TypeCode, both_ways, unknown
 from .type_text import given
 
 
@@ -113,12 +113,6 @@ class Core:
     def unbound(self, type: str) -> list[str]:
         """The type parameters in a type that have no type yet."""
         return [name for name in TYPE_NAME.findall(type) if name in self.generics and name not in self.types]
-
-    def unknown(self) -> CheckError:
-        """The error for an expression with a type parameter that nothing gives a type."""
-        own = [name for name in self.generics if name not in self.types and name not in self.feature.generics]
-        what = f"'{own[0].lstrip('$')}' is: write it out in the call" if own else "this is"
-        return CheckError(self.word, "E0104", f"can't infer which type {what}")
 
 
 class Wider(Exception):
@@ -461,7 +455,7 @@ class Inference(TypeCode):
                     + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             if any(name not in core.types and name not in core.feature.generics for name in core.generics):
-                raise core.unknown()
+                raise unknown(core)
 
     def supercategory(self, categories: list[str]) -> str | None:
         """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""

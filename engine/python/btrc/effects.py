@@ -13,24 +13,14 @@ from . import changes, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable
 from .inference import Core
 from .loader import split
-from .reader import PLACE, advice, covers, ends_later
+from .reader import PLACE
+from .restrictions import advice, covers, ends_later, matching_forbid, plain
 from .symbol_table import CheckError, Local, TypeParameter, Types, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 STATIC = "~"  # what a function does that reaches a static field whose object the program changes
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
-
-
-def plain(effect: str) -> str:
-    """An effect as a message names it: one that a program declares without its module."""
-    return effect.rpartition(".")[2]
-
-
-def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
-    """The first of some forbidden effects that `effect` is, or can be: `blocks` forbids `blocks:io`, and code of which
-    only `blocks` is known can be `blocks:io`."""
-    return next((each for each in forbids if covers((each,), (effect,)) or covers((effect,), (each,))), None)
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
@@ -285,12 +275,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
 
         def give(item: Core, key: tuple, is_caught: bool) -> None:
             """Notes the closures that a call gives, which count here if the function runs them."""
-            for at, value in enumerate(releases.gets(item)):
-                value = releases.itself(checker.language, value)
+            for at, value in enumerate(releases.itself(checker.language, each) for each in releases.gets(item)):
                 if (type := function_in(value.type)) is None:
                     continue
                 names = releases.called(value) if value.feature.callable in ("reference", "bound") else {}
-                function = code.get(value) or names.get("module") and "names" not in names and callee(value, names)
+                function = code.get(value) or names.get("module") and callee(value, names)
                 named = variable(value, True)
                 place = None if enforced else lent.get(named)
                 what = [*function[:3], 0, 0, *function[4:]] if function else place if place is not None else [
