@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bitstream, encoder  # noqa: E402
+from btrc import tools  # noqa: E402
 from btrc.build import build  # noqa: E402
 from dxil_container import verify_dxil  # noqa: E402
 from ptx_text import verify_ptx_files  # noqa: E402
@@ -269,6 +270,13 @@ def verify_dxil_files(paths) -> dict[str, dict]:
     return found
 
 
+def written(nodes: str) -> bytes:
+    """The file that tools/shader-writer makes for an entry point with these nodes and nothing to do."""
+    text = ("(cfg (bit_cfg 2 1 0 3 8 4 6) (tpl br (ins 11 $dst)) (tpl ret_void (ins 10)))"
+            f" (entry main () (seq) {nodes})")
+    return tools.ask(tempfile.gettempdir(), "shader-writer", b"bitstream", b"_q", text.encode())[1]
+
+
 class GpuTargets(unittest.TestCase):
     def make_pkg(self, files: dict[str, str], name: str = "Shaders",
                  deps: tuple[tuple[str, str], ...] = ()) -> tuple[Path, Path]:
@@ -455,20 +463,23 @@ class GpuTargets(unittest.TestCase):
                 self.assertTrue(any(want in d for d in br.diagnostics), br.diagnostics)
 
     def test_binary_all_stages_md5_vectors_incremental_and_determinism(self):
-        # Independent MD5 verification + exact single-rounding pack_f16 (zero double rounding via f32).
-        self.assertEqual(bitstream.pack_f16(1.0014648428186774), 0x3C01)
-        self.assertEqual(bitstream.pack_f16(1.0004882803186774), 0x3C00)
+        def digest(mode: str, data: bytes) -> bytes:
+            made = written(f"(digest {mode}) (bytes {' '.join(map(str, data))})")
+            self.assertEqual(made[16:], data)
+            return made[:16]
+
+        # Independent MD5 verification, and an f16 that is rounded once and not first to an f32.
+        self.assertEqual(written("fl16:1.0014648428186774 fl16:1.0004882803186774"), struct.pack("<2I", 0x3C01, 0x3C00))
         for length in (0, 1, 3, 55, 56, 63, 64, 127, 128):
             msg = bytes((i * 37 + 11) & 0xFF for i in range(length))
-            self.assertEqual(bitstream.md5_digest(msg, "rfc"), hashlib.md5(msg).digest())
-        self.assertEqual(bitstream.md5_digest(b"ABCD" * 8, "framed").hex(), "564576a696e03e8a0c488d732ecb769c")
-        self.assertEqual(bitstream.md5_digest(b"ABCD" * 15, "framed").hex(), "2badd77399c8b60aeba7ae45cc157342")
-        with self.assertRaises(ValueError):
-            encoder.parse_sexp("(a (b)")
-        with self.assertRaises(ValueError):
-            encoder.parse_sexp("(a))")
-        with self.assertRaises(ValueError):
-            encoder.parse_sexp('(a b) "')
+            self.assertEqual(digest("rfc", msg), hashlib.md5(msg).digest())
+        self.assertEqual(digest("framed", b"ABCD" * 8).hex(), "564576a696e03e8a0c488d732ecb769c")
+        self.assertEqual(digest("framed", b"ABCD" * 15).hex(), "2badd77399c8b60aeba7ae45cc157342")
+        for damaged, words in (("(a (b)", "unclosed '('"), ("(a))", "unmatched ')'"),
+                               ('(a b) "', "unexpected token near ' \"'")):
+            with self.assertRaises(tools.Refused) as refused:
+                written(damaged)
+            self.assertEqual(refused.exception.args, (words,))
 
         # Full all-stages binary verification + multi-target coexistence + 0-file no-op + parallel determinism.
         pkg, store = self.make_pkg({"Kernels.btrc": SHADER_ALL_STAGES})
