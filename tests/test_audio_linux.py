@@ -549,12 +549,13 @@ void main() {
 	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256);
 	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(both, Swap(frames));
 	try {
+		i64 primed = stream.outputLatency;
 		stream.start();
 		while (frames.get() < 50000 && stream.state == AudioStreamState.Running) {
 			Clock.sleepMillis(1);
 		}
 		stream.stop();
-		Console.print(f"{stream.bufferFrames} {stream.outputLatency} {stream.conversions.length} {frames.get() >= 50000}");
+		Console.print(f"{stream.bufferFrames} {primed} {stream.outputLatency} {stream.conversions.length} {frames.get() >= 50000}");
 	} finally {
 		stream.close();
 	}
@@ -564,12 +565,13 @@ void main() {
             whole = (folder / "out").read_bytes()
             played.frombytes(whole[:len(whole) // 8 * 8])
         self.assertEqual(lines[0], "47952.05 0")
-        block, latency, conversions, enough = lines[1].split()
-        self.assertEqual([block, conversions, enough], ["256", "0", "true"])
-        # The silence that keeps the output from running dry comes first, then every frame once. A stream fades in, so the
-        # first 10 ms are quieter.
-        start = 2 * int(latency)
+        block, primed, latency, conversions, enough = lines[1].split()
+        # The null device drains immediately. Only the latency before start counts the silence queued for duplex startup.
+        self.assertEqual([block, latency, conversions, enough], ["256", "0", "0", "true"])
+        start = 2 * int(primed)
+        self.assertGreater(start, 0)
         self.assertEqual(set(played[:start]), {0.0})
+        # Skip the 10 ms fade-in and check every later frame in order.
         self.assertEqual([-v for v in played[start + 960:start + 80000]], list(recorded[960:80000]))
 
 
