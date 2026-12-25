@@ -121,7 +121,7 @@ class VkEncoder {
 				case GpuCommand.EndRenderPass:
 					vkCmdEndRendering(cb);
 				case GpuCommand.SetRenderPipeline(pipelineId):
-					self.renderPipeline = cb, pipelineId;
+					self.setRenderPipeline(cb, pipelineId);
 				case GpuCommand.BindBuffer(slotIndex, bufferId, offset, stages):
 					bindBufferIn(stages, self.first.binds, self.pixel.binds, i64(slotIndex), bufferId, offset);
 					self.touched = true;
@@ -132,22 +132,22 @@ class VkEncoder {
 					bindIn(stages, self.first.binds, self.pixel.binds, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
 					self.touched = true;
 				case GpuCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
-					self.pushConstants = slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf;
+					self.setPushConstants(slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf);
 					self.touched = true;
 				case GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
-					self.viewport = cb, x, y, width, height, minDepth, maxDepth;
+					self.setViewport(cb, x, y, width, height, minDepth, maxDepth);
 				case GpuCommand.SetScissor(x, y, width, height):
-					self.scissor = cb, x, y, width, height;
+					self.setScissor(cb, x, y, width, height);
 				case GpuCommand.SetBlendColor(color):
-					self.blend = cb, color;
+					self.setBlend(cb, color);
 				case GpuCommand.SetStencilReference(frontRef, backRef):
-					self.stencil = cb, frontRef, backRef;
+					self.setStencil(cb, frontRef, backRef);
 				case GpuCommand.SetDepthBias(bias):
-					self.bias = cb, bias;
+					self.setBias(cb, bias);
 				case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
-					self.vertexBuffer = cb, slotIndex, bufferId, offset;
+					self.setVertexBuffer(cb, slotIndex, bufferId, offset);
 				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
-					self.indexBuffer = cb, bufferId, offset, index32;
+					self.setIndexBuffer(cb, bufferId, offset, index32);
 				case GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance):
 					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
 					vkCmdDraw(cb, u32(vertexCount), u32(instanceCount), u32(firstVertex), u32(firstInstance));
@@ -162,7 +162,7 @@ class VkEncoder {
 					VkComputePipelineEntry? found = self.objects.computePipelines[pipelineId];
 					if (found != null) {
 						vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, found.pipeline);
-						self.layout = found.layout;
+						self.setLayout(found.layout);
 					}
 				case GpuCommand.Dispatch(groupsX, groupsY, groupsZ):
 					self.prepareUses(cb, VK_STAGE_COMPUTE_SHADER_BIT);
@@ -300,11 +300,11 @@ class VkEncoder {
 		self.rendering.renderArea = VkRect2D(extent = VkExtent2D(width = u32(self.passWidth), height = u32(self.passHeight)));
 		self.rendering.colorAttachmentCount = u32(self.colorCount);
 		vkCmdBeginRendering(cb, self.rendering);
-		self.viewport = cb, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0;
-		self.scissor = cb, 0, 0, self.passWidth, self.passHeight;
-		self.blend = cb, f32x4(0.0);
-		self.stencil = cb, 0, 0;
-		self.bias = cb, DepthBias();
+		self.setViewport(cb, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0);
+		self.setScissor(cb, 0, 0, self.passWidth, self.passHeight);
+		self.setBlend(cb, f32x4(0.0));
+		self.setStencil(cb, 0, 0);
+		self.setBias(cb, DepthBias());
 	}
 
 	private void setViewport(VkCommandBuffer cb, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
@@ -340,8 +340,8 @@ class VkEncoder {
 		VkRenderPipelineEntry? found = self.objects.renderPipelines[pipelineId];
 		if (found != null) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
-			self.layout = found.layout;
-			self.bias = cb, found.depthBias;
+			self.setLayout(found.layout);
+			self.setBias(cb, found.depthBias);
 		}
 	}
 
