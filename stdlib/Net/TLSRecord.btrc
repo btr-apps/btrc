@@ -44,14 +44,6 @@ class TLSRecordEngine {
 	private TLSRecordCipher? writeCipher = null;
 	private MemoryRange<u8> exporterSecret;
 	private HashAlgorithm negotiatedHashAlgo = HashAlgorithm.SHA256;
-	private TLSCipherSuite negotiatedSuite = TLSCipherSuite.Aes128GcmSha256;
-	private TLSNamedGroup negotiatedGroup = TLSNamedGroup.X25519;
-	private string negotiatedALPN = "";
-	private string negotiatedSNI = "";
-	private X509Certificate? verifiedPeerCert = null;
-	private X509Certificate? unverifiedPeerCert = null;
-	private MemoryRange<u8>? ocspResponse = null;
-	private bool didHRR = false;
 	private i64 keyUpdateCount = 0;
 	private i64 consecKeyUpdateCount = 0;
 	private i64 nstCount = 0;
@@ -78,7 +70,6 @@ class TLSRecordEngine {
 	private i32 readTimeoutMs = -1;
 	private i32 writeTimeoutMs = -1;
 	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
-	private bool closed = false;
 	private bool allowCCS = false;
 	private i64 ccsReceived = 0;
 	private i64 earlyDataLeft = 0;
@@ -113,9 +104,9 @@ class TLSRecordEngine {
 	}
 
 	@noThrow private void releaseResources() {
-		if (!self.closed) {
+		if (!self.isClosed) {
 			self.sayGoodbye();
-			self.closed = true;
+			self.isClosed = true;
 			self.readCipher?.close();
 			self.writeCipher?.close();
 			self.readCipher = null;
@@ -129,26 +120,26 @@ class TLSRecordEngine {
 	}
 
 	/// Negotiated TLS 1.3 cipher suite.
-	@inline @realtime public TLSCipherSuite cipherSuite { get => self.negotiatedSuite; }
+	@realtime public TLSCipherSuite cipherSuite { get; private set; } = TLSCipherSuite.Aes128GcmSha256;
 
 	/// Negotiated ECDHE named group (`x25519`, `secp256r1`, or `secp384r1`).
-	@inline @realtime public TLSNamedGroup namedGroup { get => self.negotiatedGroup; }
+	@realtime public TLSNamedGroup namedGroup { get; private set; } = TLSNamedGroup.X25519;
 
 	/// Negotiated ALPN protocol string, or `""` if none was negotiated.
-	@inline @realtime public string alpnProtocol { get => self.negotiatedALPN; }
+	@realtime public string alpnProtocol { get; private set; } = "";
 
 	/// Peer SNI hostname observed on server connections, or target serverName on client connections.
-	@inline @realtime public string peerServerName { get => self.negotiatedSNI; }
+	@realtime public string peerServerName { get; private set; } = "";
 
-	@inline @realtime public X509Certificate? peerCertificate { get => self.verifiedPeerCert; }
+	@realtime public X509Certificate? peerCertificate { get; private set; } = null;
 
-	@inline @realtime public X509Certificate? unverifiedPeerCertificate { get => self.unverifiedPeerCert; }
+	@realtime public X509Certificate? unverifiedPeerCertificate { get; private set; } = null;
 
 	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
-	@inline @realtime public MemoryRange<u8>? peerOCSPResponse { get => self.ocspResponse; }
+	@realtime public MemoryRange<u8>? peerOCSPResponse { get; private set; } = null;
 
 	/// Whether this connection completed a HelloRetryRequest round trip.
-	@inline @realtime public bool usedHelloRetryRequest { get => self.didHRR; }
+	@realtime public bool usedHelloRetryRequest { get; private set; } = false;
 
 	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
 	@inline @realtime @range(min = 0) public i64 keyUpdates { get {
@@ -157,11 +148,11 @@ class TLSRecordEngine {
 	} }
 
 	/// Whether this TLS stream has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Exports `length` bytes of RFC 8446 §7.5 keying material bound to this connection's `exporter_master_secret`.
 	public MemoryRange<u8> exportKeyingMaterial(string label, MemoryRange<u8>? context = null, i64 length = 32) {
-		if (self.closed || self.poisoned || self.exporterSecret.length == 0) {
+		if (self.isClosed || self.poisoned || self.exporterSecret.length == 0) {
 			throw StateError("TLS exporter unavailable on closed or unestablished stream");
 		}
 		MemoryRange<u8> ctx = context || MemoryRange.allocate<u8>(0);
@@ -571,8 +562,8 @@ class TLSRecordEngine {
 
 	/// Notes what the ServerHello has settled.
 	void setNegotiated(TLSCipherSuite suite, TLSNamedGroup group) {
-		self.negotiatedSuite = suite;
-		self.negotiatedGroup = group;
+		self.cipherSuite = suite;
+		self.namedGroup = group;
 		self.negotiatedHashAlgo = tlsCipherUsesSHA384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
 	}
 
@@ -580,22 +571,22 @@ class TLSRecordEngine {
 	/// after the peer's (RFC 8446 appendix A), so that an alert in between is sealed with the key the peer expects.
 	void changeWriteKey(MemoryRange<u8> secret) {
 		self.writeCipher?.close();
-		self.writeCipher = TLSRecordCipher(self.negotiatedSuite, secret);
+		self.writeCipher = TLSRecordCipher(self.cipherSuite, secret);
 	}
 
 	/// Decrypts whatever arrives from now on under `secret`.
 	void changeReadKey(MemoryRange<u8> secret) {
 		self.requireHandshakeBoundary();
 		self.readCipher?.close();
-		self.readCipher = TLSRecordCipher(self.negotiatedSuite, secret);
+		self.readCipher = TLSRecordCipher(self.cipherSuite, secret);
 	}
 
 	/// Ends the handshake, both Finished messages being through.
 	void establish(MemoryRange<u8> exporterSecret, string alpn, string sni, bool hrr) {
 		self.exporterSecret = exporterSecret.clone();
-		self.negotiatedALPN = alpn;
-		self.negotiatedSNI = sni;
-		self.didHRR = hrr;
+		self.alpnProtocol = alpn;
+		self.peerServerName = sni;
+		self.usedHelloRetryRequest = hrr;
 		self.allowCCS = false;
 		self.earlyDataLeft = 0;
 		self.handshakeDeadlineNs = null;
@@ -605,11 +596,11 @@ class TLSRecordEngine {
 	/// Notes who the peer is, by a certificate that was verified or by one that nobody checked.
 	void setPeerCertificate(X509Certificate certificate, bool verified, MemoryRange<u8>? ocsp) {
 		if (verified) {
-			self.verifiedPeerCert = certificate;
+			self.peerCertificate = certificate;
 		} else {
-			self.unverifiedPeerCert = certificate;
+			self.unverifiedPeerCertificate = certificate;
 		}
-		self.ocspResponse = ocsp;
+		self.peerOCSPResponse = ocsp;
 	}
 
 	/// From now on until the peer's Finished a ChangeCipherSpec may arrive.
@@ -740,7 +731,7 @@ class TLSRecordEngine {
 		if (self.poisoned) {
 			throw StateError("TLSStream is closed after a fatal TLS error");
 		}
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TLSStream is closed");
 		}
 		if (!self.data.isEmpty) {
@@ -869,7 +860,7 @@ class TLSRecordEngine {
 	}
 
 	private void requireWritable() {
-		if (self.closed || self.poisoned) {
+		if (self.isClosed || self.poisoned) {
 			throw StateError("the TLS stream is closed or has failed");
 		}
 		if (self.writeFailure != null) {

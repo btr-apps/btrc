@@ -229,14 +229,15 @@ public interface ITlsKeyExchange {
 
 /// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
 public class ECDHEKeyExchange implements ITlsKeyExchange {
-	private const TLSNamedGroup used;
+	/// Negotiated TLS named group.
+	public const TLSNamedGroup group;
 	/// Null for X25519.
 	private NistCurve? curve;
 	private KeyPair kp;
 	private bool closed = false;
 
 	private ECDHEKeyExchange(TLSNamedGroup group, NistCurve? curve) {
-		self.used = group;
+		self.group = group;
 		self.curve = curve;
 		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
@@ -264,9 +265,6 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 		}
 	}
 
-	/// Negotiated TLS named group.
-	@inline @realtime public TLSNamedGroup group { get => self.used; }
-
 	/// Returns the public key share bytes to send in `key_share`.
 	public MemoryRange<u8> publicKey() {
 		return self.kp.publicKey;
@@ -277,7 +275,7 @@ public class ECDHEKeyExchange implements ITlsKeyExchange {
 		if (self.closed) {
 			throw TLSError("ephemeral ECDHE key exchange already closed", TLSAlertDescription.InternalError);
 		}
-		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.used)) {
+		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.group)) {
 			throw TLSError("peer key_share length does not match negotiated named group", TLSAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> sk = self.kp.secretKey;
@@ -486,8 +484,6 @@ public class TLSRecordCipher {
 	private AESGCMKey? aesKey;
 	private AESGCMScratch? aesScratch;
 	private ChaCha20Poly1305Scratch? chachaScratch;
-	private u64 seq = 0;
-	private bool closed = false;
 
 	/// Installs a new directional TLS 1.3 record cipher derived from `secret`.
 	public TLSRecordCipher(TLSCipherSuite suite, MemoryRange<u8> secret) {
@@ -514,8 +510,8 @@ public class TLSRecordCipher {
 	}
 
 	@noThrow private void releaseKeys() {
-		if (!self.closed) {
-			self.closed = true;
+		if (!self.isClosed) {
+			self.isClosed = true;
 			self.trafficSecret.wipe();
 			self.keyBytes.wipe();
 			self.ivBytes.wipe();
@@ -527,23 +523,23 @@ public class TLSRecordCipher {
 	}
 
 	/// Current 64-bit record sequence number.
-	@inline @realtime public u64 sequenceNumber { get => self.seq; }
+	@realtime public u64 sequenceNumber { get; private set; } = 0;
 
 	/// Whether this cipher has been closed and wiped.
-	@inline @realtime public bool isClosed { get => self.closed; }
+	@realtime public bool isClosed { get; private set; } = false;
 
 	/// Whether an AES-GCM cipher has reached the RFC 8446 §5.5 `2^24` record confidentiality rekey threshold.
-	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.seq >= TLS_AES_GCM_REKEY_LIMIT; }
+	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.sequenceNumber >= TLS_AES_GCM_REKEY_LIMIT; }
 
 	/// Makes the nonce of the next record: the key's own, with the record's number in its last eight bytes (RFC 8446 section 5.3).
 	private void prepareNonce() {
 		self.nonceScratch.copyFrom(self.ivBytes);
-		Bytes.writeU64BE(self.nonceScratch, TLS_SEQ_OFFSET, Bytes.readU64BE(self.ivBytes, TLS_SEQ_OFFSET) ^ self.seq);
+		Bytes.writeU64BE(self.nonceScratch, TLS_SEQ_OFFSET, Bytes.readU64BE(self.ivBytes, TLS_SEQ_OFFSET) ^ self.sequenceNumber);
 	}
 
 	/// Performs RFC 8446 §7.2 `KeyUpdate` rekeying (`application_traffic_secret_N+1`), resetting sequence number to `0`.
 	public void rekey() {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("cannot rekey a closed TLSRecordCipher");
 		}
 		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -561,13 +557,13 @@ public class TLSRecordCipher {
 		self.keyBytes = nextKey;
 		self.ivBytes = nextIV;
 		self.aesKey = nextAES;
-		self.seq = 0;
+		self.sequenceNumber = 0;
 	}
 
 	/// Encrypts a record in place and returns it, the first part of `buffer`. That has `length` bytes of content behind the room for the
 	/// header, and behind them room for the content type, `zeroPadBytes` of padding (RFC 8446 section 5.4) and the tag.
 	public MemoryRange<u8> seal(TLSContentType contentType, MemoryRange<u8> buffer, i64 length, i64 zeroPadBytes = 0) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
 		if (length < 0 || length > TLS_MAX_PLAINTEXT_BYTES) {
@@ -576,7 +572,7 @@ public class TLSRecordCipher {
 		if (zeroPadBytes < 0 || length + 1 + zeroPadBytes > TLS_MAX_INNER_PLAINTEXT_BYTES) {
 			throw TLSError("TLS padded inner plaintext exceeds 16624-byte limit", TLSAlertDescription.RecordOverflow);
 		}
-		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+		if (self.sequenceNumber >= TLS_MAX_RECORD_SEQ) {
 			throw TLSError("TLS record sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		i64 innerLen = length + 1 + zeroPadBytes;
@@ -600,14 +596,14 @@ public class TLSRecordCipher {
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
-		self.seq += 1;
+		self.sequenceNumber += 1;
 		return buffer.sliceTo(TLS_RECORD_HEADER_BYTES + ctLen);
 	}
 
 	/// Decrypts `record`, header included, in place, and returns the type of its content and the content, which is a part of `record`.
 	/// A record that was changed throws `AuthenticationError`; the next one may still be the one expected here. Allocates nothing.
 	public (u8, MemoryRange<u8>) open(MemoryRange<u8> record) {
-		if (self.closed) {
+		if (self.isClosed) {
 			throw StateError("TLSRecordCipher is closed");
 		}
 		i64 innerLen = record.length - TLS_RECORD_HEADER_BYTES - TLS_AEAD_TAG_BYTES;
@@ -617,7 +613,7 @@ public class TLSRecordCipher {
 		if (innerLen > TLS_MAX_INNER_PLAINTEXT_BYTES) {
 			throw TLSError("TLS ciphertext record exceeds 16640 bytes", TLSAlertDescription.RecordOverflow);
 		}
-		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+		if (self.sequenceNumber >= TLS_MAX_RECORD_SEQ) {
 			throw TLSError("TLS receive sequence number overflow", TLSAlertDescription.InternalError);
 		}
 		MemoryRange<u8> header = record.sliceTo(TLS_RECORD_HEADER_BYTES);
@@ -633,7 +629,7 @@ public class TLSRecordCipher {
 		} else {
 			throw StateError("TLS record key unavailable");
 		}
-		self.seq += 1;
+		self.sequenceNumber += 1;
 		// The content's type is the last byte that isn't padding.
 		i64 end = innerLen - 1;
 		while (end >= 0 && sealed[end] == 0) {
