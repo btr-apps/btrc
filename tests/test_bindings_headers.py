@@ -9,7 +9,7 @@ from pathlib import Path
 from test_bindings_tags import ROOT, THING, Bindings, binding
 from test_preprocessor import find_header
 
-from btrc import conventions, loader
+from btrc import conventions, loader, reader
 
 
 class Headers(Bindings):
@@ -47,8 +47,7 @@ class Headers(Bindings):
             return [d for d in res.diagnostics if "E0144" in d]
 
         self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
-            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `pattern` and valid "
-            "`ownership`"])
+            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `ownership`"])
         self.assertEqual(errors("NoName", "nothing"), [
             "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
 
@@ -87,8 +86,27 @@ class Headers(Bindings):
         self.assertIn("adw_style_manager_get_dark", unit.functions)
 
     def test_a_library_name_with_a_dot(self):
-        self.assertTrue(conventions._valid_link_flags("-lpipewire-0.3"))
-        self.assertFalse(conventions._valid_link_flags("-l.hidden"))
+        self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-lpipewire-0.3"'), "")
+        self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-l.hidden"'), (
+            "own.btrd:4: rule 'own_rule' has invalid `link_flags`: it can't have the `flags` '-l.hidden'"))
+
+    def test_a_number_and_a_kind_that_no_rule_can_have(self):
+        self.assertEqual(self.wrong_rule('kind = "status", fail = "-1"'), "")
+        self.assertEqual(self.wrong_rule('kind = "status", fail = "-1\u0662"'), (
+            "own.btrd:4: rule 'own_rule' has invalid `status`: it can't have the `fail` '-1\u0662'"))
+        self.assertEqual(self.wrong_rule('kind = "link_flag", flags = "-lm"'), (
+            "own.btrd:4: rule 'own_rule' needs a `kind` that exists, not 'link_flag'"))
+
+    def wrong_rule(self, fields: str) -> str:
+        """What is wrong with a file of conventions that has one rule."""
+        with tempfile.TemporaryDirectory() as folder:
+            own = Path(folder, "own.btrd")
+            own.write_text(f"@extends(c) @reader(c)\nconvention own;\n\n@map({fields})\nrule own_rule;\n")
+            try:
+                conventions.load_conventions(loader.load(ROOT / "spec"), [own])
+            except reader.LanguageError as error:
+                return str(error)
+        return ""
 
     def test_a_handle_whose_null_is_an_error_is_never_null(self):
         self.assert_prints("open", "NullErrno", (

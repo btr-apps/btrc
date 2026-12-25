@@ -2,6 +2,7 @@
 //! offscreen images without one. `FrameStream` paces it to the display.
 
 import Library.Core.Bytes.Bytes;
+import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.FrameRing;
@@ -174,12 +175,12 @@ GpuPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR windo
 
 /// What a program can do with images that Vulkan makes with `supported` usage.
 u32 swapchainUsage(u32 supported) {
-	u32 usage = GPU_TEXTURE_USAGE_RENDER_TARGET;
+	u32 usage = TEXTURE_USAGE_RENDER_TARGET;
 	if ((supported & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) {
-		usage |= GPU_TEXTURE_USAGE_COPY_SRC;
+		usage |= TEXTURE_USAGE_COPY_SRC;
 	}
 	if ((supported & VK_IMAGE_USAGE_SAMPLED_BIT) != 0) {
-		usage |= GPU_TEXTURE_USAGE_SAMPLED;
+		usage |= TEXTURE_USAGE_SAMPLED;
 	}
 	return usage;
 }
@@ -291,7 +292,7 @@ class VulkanSwapchainState {
 
 	/// Makes offscreen images. Those of the size before go when the device has finished with them.
 	private void makeOffscreen(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE | GPU_TEXTURE_USAGE_COPY_DST);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE | TEXTURE_USAGE_COPY_DST);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
@@ -383,7 +384,7 @@ class VulkanSwapchainState {
 
 	/// The frames' textures at a size. Each gets its image when the frame is acquired.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
 			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
@@ -668,7 +669,7 @@ u32 chooseVkAlpha(u32 supported, bool wantOpaque) {
 }
 
 /// A swapchain on a `VkSurfaceKHR`, or on offscreen images.
-public class VulkanSwapchain implements IGpuSwapchain {
+class VulkanSwapchain implements IGpuSwapchain {
 	VulkanSwapchainState state;
 
 	VulkanSwapchain(VulkanSwapchainState state) {

@@ -37,6 +37,17 @@ Vector<JSONNode> itemsOf(JSONNode list) {
 	return made;
 }
 
+/// The values of a table, or none if it isn't there.
+Vector<JSONNode> fieldsOf(JSONNode table) {
+	Vector<JSONNode> made = [];
+	if (table.exists) {
+		for each in table.fields {
+			made.push(each.value);
+		}
+	}
+	return made;
+}
+
 Vector<string> texts(JSONNode list) {
 	return itemsOf(list).map((JSONNode each) => each.text);
 }
@@ -116,10 +127,11 @@ class Header {
 	}
 
 	/// The C text of each name that a binding names and of all that these use, in the header's order. A name is empty if no library
-	/// can have it. `every` has the names that the binding uses on any system.
-	Map<string, string> declared(JSONNode entry, Set<string> every) {
+	/// can have it. `methods` has the types whose functions are in a table, each with the table's type, and `every` has the names that
+	/// the binding uses on any system.
+	Map<string, string> declared(JSONNode entry, JSONNode methods, Set<string> every) {
 		Map<string, string> rows = Map<string, string>();
-		self.choose(self.begin(entry, rows));
+		self.choose(self.begin(entry, methods, rows));
 		Set<string> used = every.unionWith(Set<string>());
 		for each in self.statements {
 			if (each.isChosen && !each.begins(self.enums)) {
@@ -146,7 +158,7 @@ class Header {
 	}
 
 	/// The declarations that a binding names itself. A macro, which is another name or a constant, gets its row at once.
-	private Vector<Statement> begin(JSONNode entry, Map<string, string> rows) {
+	private Vector<Statement> begin(JSONNode entry, JSONNode methods, Map<string, string> rows) {
 		Vector<Statement> todo = [];
 		Set<string> others = Set<string>();
 		for each in entry.fields {
@@ -155,26 +167,39 @@ class Header {
 				others.add(each.key);
 			}
 		}
-		for name in others {
-			self.use(name, todo);
-			for tag in self.tags {
-				self.use(f"{tag} {name}", todo);
-			}
-		}
-		Vector<string> named = texts(entry["symbols"]);
+		self.useTypes(others, todo);
+		Vector<string> named = texts(entry["symbols"]).map((string name) => entry["overrides"][name]["of"].textOr(name));
 		for table in itemsOf(entry["tables"]) {
 			named.push(table["lookup"].text);
 			named.extend(texts(table["functions"]));
 		}
+		for callback in itemsOf(entry["callbacks"]) {
+			for call in itemsOf(callback["calls"]) {
+				named.push(call["symbol"].text);
+				for value in fieldsOf(call["values"]) {
+					if (value.kind == JSONTapeKind.Text && self.constants[value.text].exists) {
+						named.push(value.text);
+					}
+				}
+			}
+		}
 		Set<string> givesBack = Set<string>();
-		for record in itemsOf(entry["records"]) {
-			addWords(givesBack, record["release"]);
-			addWords(givesBack, record["destroy"]);
+		Vector<JSONNode> owned = itemsOf(entry["records"]);
+		owned.extend(fieldsOf(entry["resources"]));
+		for each in owned {
+			for way in ["retain", "release", "destroy"] {
+				addWords(givesBack, each[way]);
+			}
 		}
 		Vector<string> last = givesBack.toVector();
 		last.sort();
 		named.extend(last);
 		for name in named {
+			Set<string> types = self.typesOf(name, methods);
+			if (!types.isEmpty) {
+				self.useTypes(types, todo);
+				continue;
+			}
 			string symbol = self.functions[name].textOr("");
 			string real = symbol.isEmpty ? name : symbol;
 			Statement? statement = self.stated[real];
@@ -188,6 +213,34 @@ class Header {
 			}
 		}
 		return todo;
+	}
+
+	/// The type of an object and that of its table, if a name is `<type>_<method>` and the table has the method. None otherwise.
+	private Set<string> typesOf(string name, JSONNode methods) {
+		Set<string> made = Set<string>();
+		string type = name;
+		while (made.isEmpty && type.contains("_")) {
+			type = type.slice(0, type.lastIndexOf("_"));
+			string method = name.slice(type.length + 1, name.length);
+			for rule in methods.items {
+				Statement? table = self.stated[rule.items[1].text];
+				if (rule.items[0].text == type && table != null && table.indexOf(method) >= 0) {
+					addNames(made, type);
+					addWords(made, rule.items[1]);
+				}
+			}
+		}
+		return made;
+	}
+
+	/// Adds the declarations of the types with these names, which can be tags.
+	private void useTypes(Set<string> names, Vector<Statement> todo) {
+		for name in names {
+			self.use(name, todo);
+			for tag in self.tags {
+				self.use(f"{tag} {name}", todo);
+			}
+		}
 	}
 
 	/// Chooses these declarations and all that they use.

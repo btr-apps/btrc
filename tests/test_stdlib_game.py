@@ -690,7 +690,7 @@ void main() {
 	SoftwareGpuBackend cpu = SoftwareGpuBackend();
 	cpu.registerVertexShader("sceneVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
 	cpu.registerPixelShader("sceneFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
-	GpuDevice dev = GpuDevice.create(cpu, GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(cpu, GpuLimits());
 	bool ok = false;
 	try {
 		GpuTexture rt = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
@@ -731,7 +731,7 @@ void main() {
 							&& renderer.visibleSlotCount == 2
 							&& renderer.culledSlotCount == 1
 							&& renderer.batchedDrawCount == 1
-							&& cmd1.drawCount == 1
+							&& cmd1.counts.draws == 1
 							&& renderer.slotRebuildCount == 1
 							&& renderer.commandRebuildCount == 1
 							&& renderer.cacheHitCount == 0
@@ -837,7 +837,7 @@ void main() {
 					} finally { devA.close(); }
 
 					bool nanClearErr = false;
-					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32(Math.nan())); } catch (InvalidArgumentError e) { nanClearErr = true; }
+					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32x4(f32(Math.nan()))); } catch (InvalidArgumentError e) { nanClearErr = true; }
 					// Verify all 3 FrameSlots remain acquirable (no leak on error).
 					FrameSlot? s0 = stream.acquireNextFrame(dev.queue.completedFence, 70000000);
 					FrameSlot? s1 = stream.acquireNextFrame(dev.queue.completedFence, 70000001);

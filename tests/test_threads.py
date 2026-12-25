@@ -674,7 +674,7 @@ class Threads(Programs):
             "BlockingQueue<string> q = BlockingQueue<string>(4);", "i64 i = 3;", 'spawn(() => { q.push(f"{i}"); }).join();',
             "spawn(() => { q.push(text(i)); }).join();", 'spawn(() => { string s = "a" + f"b{i}"; q.push(s); }).join();',
             'while (q.length > 0) { Console.print(q.pop() || "none"); }'), """
-        import Library.System.Sync;
+        import Library.Core.Concurrency.BlockingQueue;
         string text(i64 i) { return f"{i + 1}"; }
         """, "Gallery", {})
         workspace.write("btrc.toml", manifest("Gallery", folders={

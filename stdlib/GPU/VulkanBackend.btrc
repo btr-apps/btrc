@@ -53,19 +53,9 @@ public class VulkanGpuBackend implements IGpuBackend {
 	}
 
 	/// Opens the best Vulkan 1.3 GPU of this machine.
-	public static VulkanGpuBackend create() {
+	public static VulkanGpuBackend open() {
 		return VulkanGpuBackend(openVkDevice());
 	}
-
-	/// Opens the best Vulkan 1.3 GPU of this machine for `GpuDevice.fromBackend`.
-	public static OpenedBackend open() {
-		VulkanGpuBackend gpu = VulkanGpuBackend.create();
-		return OpenedBackend(gpu, gpu.deviceName, gpu.vendorName, gpu.hasUnifiedMemory, gpu.gpu.isSoftware);
-	}
-
-	@inline @realtime public string deviceName { get => self.gpu.name; }
-	@inline @realtime public string vendorName { get => self.gpu.vendor; }
-	@inline @realtime public bool hasUnifiedMemory { get => self.gpu.unified; }
 
 	/// The instance that a surface for `createSurfaceSwapchain` has to be made with.
 	@inline @realtime public VkInstance instance { get => self.gpu.instance; }
@@ -76,7 +66,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		self.requireOpen();
 		return vkFormatSupport(self.gpu.physical, format);
 	}
-	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Vulkan; }
+	@inline public GpuAdapterInfo adapterInfo { get => self.gpu.info; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
@@ -136,7 +126,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 
 	/// A buffer for the CPU to read what the GPU copies into it. Whoever asked for it retires it.
 	private VkBufferEntry stagingOf(i64 byteLength) {
-		return createVkBuffer(self.gpu.memory, byteLength, byteLength, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		return createVkBuffer(self.gpu.memory, byteLength, byteLength, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 	}
 
 	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
@@ -187,10 +177,12 @@ public class VulkanGpuBackend implements IGpuBackend {
 			// Row padding is not part of the copy, so it reads as zero.
 			staging.write(0, copied, 0, copied.length);
 			VkSubmitSlot slot = self.submits.begin();
+			TextureRegion whole = TextureRegion(textureId, 0, 0, width, height, mipLevel, layer);
 			try {
-				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), TextureRegion(mipLevel, layer, 0, 0), width, height, staging, 0, pitch);
+				// The staging buffer is the backend's own, so it has no ID.
+				self.encoder.copy.textureToBuffer(slot.commands, tex, toVkSingleAspect(tex.format), whole, staging, BufferRows(Handle<GpuBuffer>(), 0, pitch));
 				if (both) {
-					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, TextureRegion(mipLevel, layer, 0, 0), width, height, staging, firstBytes, i64(width));
+					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, whole, staging, BufferRows(Handle<GpuBuffer>(), firstBytes, i64(width)));
 				}
 				self.submits.submit(slot, 0, null);
 			} catch (IError err) {
@@ -265,11 +257,7 @@ public class VulkanGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		throw StateError("Vulkan has no shaders of its own by name: use createComputePipelineFromShader");
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);

@@ -291,11 +291,11 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	for (i32 i = 0; i < 3; i += 1) {{
 		shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
 	}}
-	enc.beginRenderPass(four.id, GpuLoadOp.Clear, GpuStoreOp.Store, 4.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(four.id, clearColor = f32x4(4.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
-	enc.beginRenderPass(six.id, GpuLoadOp.Clear, GpuStoreOp.Store, 6.0 / 15.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(six.id, clearColor = f32x4(6.0 / 15.0, 0.0, 0.0, 1.0)));
 	enc.endRenderPass();
-	enc.beginRenderPass(c.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(c.color.id));
 	enc.setRenderPipeline(filled.id);
 	enc.bindBuffer(1, shades.id);
 	drawAt(enc, 0.0);
@@ -321,7 +321,7 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	drawAt(enc, 7.0);
 	enc.endRenderPass();
 	// A new pass has no bindings, also none that are equal to the last ones.
-	enc.beginRenderPass(c.color.id, GpuLoadOp.Load, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(c.color.id, GpuLoadOp.Load));
 	enc.setRenderPipeline(filled.id);
 	enc.bindBuffer(1, shades.id, 512);
 	drawAt(enc, 0.0);
@@ -365,7 +365,7 @@ void main() {{
 	GpuRenderPipeline white = drawing(dev, "white"); try {{
 	GpuRenderPipeline filled = drawing(dev, "filled"); try {{
 	GpuRenderPipeline sampled = drawing(dev, "sampled"); try {{
-	GpuComputePipeline add = dev.createComputePipelineFromShader(own("add", GpuShaderStage.Compute)); try {{
+	GpuComputePipeline add = dev.createComputePipeline(own("add", GpuShaderStage.Compute)); try {{
 	GpuBuffer shades = dev.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST); try {{
 	GpuBuffer sums = dev.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {{
 	GpuTexture four = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
@@ -443,7 +443,7 @@ bool reads(GpuDevice dev, GpuComputePipeline pipe, GpuBuffer to, GpuTextureDesc 
 
 void readWith(GpuDevice dev, GpuBuffer to, string name) {
 	ShaderModule shader = ShaderModule(ShaderFormat.Msl, ShaderReflection("read_" + name.replace(" ", "_"), GpuShaderStage.Compute), readers());
-	GpuComputePipeline pipe = dev.createComputePipelineFromShader(shader); try {
+	GpuComputePipeline pipe = dev.createComputePipeline(shader); try {
 		Vector<string> read = Vector<string>();
 		for each in textures() {
 			var (kind, desc) = each;
@@ -488,7 +488,7 @@ void main() {
 READERS_EXPECTED = [
     *(f"{name}: {allowed}" for name, (_, _, allowed) in READERS.items()),
     "shorts: texture 0 of the Metal function holds 16-bit integers, and Metal binds no 32-bit format to it: declare it with int or uint",
-    "two: the shader's texture 1 isn't bound",
+    "two: the shader's texture 1 isn't bound (command 4, dispatch)",
     "all three: ok",
     "two: the vertex shader reads attribute 2, which the pipeline doesn't describe",
     "whole numbers: vertex attribute 2 has another kind of number than the vertex shader reads",
@@ -568,7 +568,7 @@ string source() {
 
 void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
 	enc.reset();
-	enc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(target));
 	for (i32 i = 0; i < draws; i += 1) {
 		enc.setRenderPipeline(pipe.id);
 		enc.setVertexBuffer(0, corners.id);

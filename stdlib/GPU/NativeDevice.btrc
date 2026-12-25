@@ -26,20 +26,20 @@ import Library.GPU.PipelineState;
 /// It can't catch a missing Vulkan library on Linux, because a program that imports this module is linked with
 /// `libvulkan.so.1`. Without Vulkan's headers its build ends with E0144, and on a computer without the library
 /// the program doesn't start: the system says that it can't open `libvulkan.so.1` before `main` runs.
-public GpuDevice openNativeDevice(GpuLimits? customLimits = null) {
-	return GpuDevice.fromBackend(openNativeBackend(), customLimits);
+public GpuDevice openNativeDevice(GpuLimits? limits = null) {
+	return GpuDevice.create(openNativeBackend(), limits);
 }
 
 /// Opens the software device or this system's own GPU.
 ///
 /// Every other backend links a library that a program may not want, so a program that does want it
-/// imports it: `GpuDevice.fromBackend(CudaGpuBackend.open())`.
-public GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
+/// imports it: `GpuDevice.create(CudaGpuBackend.open())`.
+public GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? limits = null) {
 	if (kind == GpuBackendKind.Software) {
-		return GpuDevice.createSoftware("btrc Software Reference GPU", customLimits);
+		return GpuDevice.createSoftware(limits);
 	}
 	if (kind != nativeKind()) {
-		throw StateError("createForBackend opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.fromBackend");
+		throw StateError("createForBackend opens the software device and this system's own GPU backend: open another one through its module and pass it to GpuDevice.create");
 	}
-	return openNativeDevice(customLimits);
+	return openNativeDevice(limits);
 }

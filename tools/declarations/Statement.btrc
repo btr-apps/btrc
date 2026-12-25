@@ -107,7 +107,12 @@ class Statement {
 	string text(Vector<string> names) {
 		string made = "";
 		string before = "";
-		for word in self.tokens {
+		for (i64 i = 0; i < self.tokens.length; i += 1) {
+			string word = self.tokens[i];
+			if (before == "[" && word == "0" && self.tokens[i + 1] == "]") {
+				before = word; // GNU C's array at the end of a structure, which C11 writes as []
+				continue;
+			}
 			bool isTight = ["", "(", "[", "*"].contains(before) || [",", ";", ")", "[", "]"].contains(word) || word == "(" && (before == ")" || names.contains(before));
 			made += isTight ? word : f" {word}";
 			before = word;

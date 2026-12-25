@@ -515,10 +515,20 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "static inline int32_t take_foo_struct(Foo f) { return f.v; }\n"
             "static inline void fill_small(enum SmallE *arr, uint32_t n) { (void)arr; (void)n; }\n"
             "static inline int32_t out_ulong(my_ulong_t *out) { *out = 42UL; return 0; }\n"
-            "static inline int32_t vt_out_ulong(void *self, my_ulong_t *out) { (void)self; *out = 99UL; return 0; }\n"
-            "typedef struct { void (*slots[4])(void); } vt2_t;\n"
+            "static inline int32_t vt_out_ulong(com_o_t *self, my_ulong_t *out) { (void)self; *out = 99UL; return 0; }\n"
+            "typedef struct {\n"
+            "    int32_t (*out_ulong)(com_o_t *self, my_ulong_t *out);\n"
+            "    void const *(*ro_mem)(com_o_t *self);\n"
+            "    void (*pair_list)(com_o_t *self, const pair_a_t **p);\n"
+            "    void (*pair_b)(com_o_t *self, const pair_b_t *p);\n"
+            "    void (*rw_mem)(com_o_t *self, void *v);\n"
+            "    void (*fixed_mem)(com_o_t *self, void * const *v);\n"
+            "    void (*out_ro_mem)(com_o_t *self, void const **v);\n"
+            "    void (*child)(com_o_t *self, child_o_t *o);\n"
+            "    void (*text)(com_o_t *self, int32_t *s);\n"
+            "} vt2_t;\n"
             "struct com_o { const vt2_t *vtbl; };\n"
-            "static const vt2_t g_vt2 = {{ NULL, NULL, NULL, (void (*)(void))vt_out_ulong }};\n"
+            "static const vt2_t g_vt2 = { .out_ulong = vt_out_ulong };\n"
             "static inline com_o_t *mk_com2(void) { com_o_t *o = calloc(1, sizeof(com_o_t)); o->vtbl = &g_vt2; return o; }\n"
             "static inline void free_com2(com_o_t *o) { free(o); }\n"
             "static inline void free_child(child_o_t *c) { free(c); }\n"
@@ -552,51 +562,19 @@ class XplatBinderRound2Tests(unittest.TestCase):
                  '{ name = "c", role = "context", c-type = "void *" }]\n'
                  'calls = [{ symbol = "take_erased", fn = "fn", ctx = "ctx", fn-c-type = "void_cb_t" }]\n',
                  "E0144", "not bindable"),
-                # B9: COM result-view ForeignWriteView with `void const*` rejected
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c1"\nhandle = "ComO"\nslot = 3\n'
-                 'result-view = "ForeignWriteView"\nc-result = "void const*"\n', "E0144", "incompatible"),
-                # B9: COM value valrec double pointer & wrong struct rejected
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.records]]\nname = "PairA"\nc-type = "pair_a_t"\nby-value = true\n'
-                 'fields = [{ name = "x", type = "i32" }]\n'
-                 '[[native.bindings.com-calls]]\nname = "c2"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "p", role = "value", type = "PairA", c-type = "const pair_a_t **" }]\n',
-                 "E0144", "mismatches"),
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.records]]\nname = "PairA"\nc-type = "pair_a_t"\nby-value = true\n'
-                 'fields = [{ name = "x", type = "i32" }]\n'
-                 '[[native.bindings.com-calls]]\nname = "c3"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "p", role = "value", type = "PairA", c-type = "const pair_b_t *" }]\n',
-                 "E0144", "mismatches"),
-                # B9: COM view ForeignReadView on non-const void * rejected
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c4"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "v", role = "view", view = "ForeignReadView", c-type = "void *" }]\n',
-                 "E0144", "incompatible view"),
-                # B9: COM out_view mid_const & `void const**` rejected
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c5"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "v", role = "out_view", view = "ForeignReadView", c-type = "void * const *" }]\n',
-                 "E0144", "invalid out_view"),
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c6"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "v", role = "out_view", view = "ForeignWriteView", c-type = "void const**" }]\n',
-                 "E0144", "invalid out_view"),
-                # B9: COM out_handle missing star & cstr non-const & out_scalar mismatched valrec rejected
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c7"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "o", role = "out_handle", handle = "ChildO", c-type = "child_o_t *" }]\n',
-                 "E0144", "invalid out_handle"),
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.com-calls]]\nname = "c8"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "s", role = "cstr", c-type = "char *" }]\n', "E0144", "invalid cstr"),
-                (base_hdr + 'symbols = ["mk_com2"]\n'
-                 '[[native.bindings.records]]\nname = "PairA"\nc-type = "pair_a_t"\nby-value = true\n'
-                 'fields = [{ name = "x", type = "i32" }]\n'
-                 '[[native.bindings.com-calls]]\nname = "c9"\nhandle = "ComO"\nslot = 3\n'
-                 'params = [{ name = "o", role = "out_scalar", type = "PairA", c-type = "int32_t *" }]\n',
-                 "E0144", "mismatches"),
+                # B9: what an override says of a method has to be what the header says
+                *((base_hdr + f'symbols = ["com_o_t_{method}"]\n[native.bindings.overrides.com_o_t_{method}]\n{said}\n',
+                   "E0144", why) for method, said, why in (
+                    ("ro_mem", 'result = "view:ForeignWriteView"', "incompatible"),
+                    ("rw_mem", 'parameters = { v = "view:ForeignReadView" }', "incompatible"),
+                    ("fixed_mem", 'parameters = { v = "out_view:ForeignReadView" }', "out_view override"),
+                    ("out_ro_mem", 'parameters = { v = "out_view:ForeignWriteView" }', "out_view override"),
+                    ("child", 'parameters = { o = "out_handle:ChildO" }', "out_handle override"),
+                    ("text", 'parameters = { s = "text" }', "text override"))),
+                # B9: a pointer to pointers to records, and a record that the manifest doesn't have
+                *((base_hdr + f'symbols = ["com_o_t_{method}"]\n'
+                   '[[native.bindings.records]]\nname = "PairA"\nc-type = "pair_a_t"\nby-value = true\n'
+                   'fields = [{ name = "x", type = "i32" }]\n', "E0144", "cannot classify") for method in ("pair_list", "pair_b")),
                 # B10: `void const*` on callback ForeignWriteView & record view & record callback read-only rejected
                 (base_hdr + 'symbols = []\n'
                  '[[native.bindings.callbacks]]\nname = "BadConstCb"\nthread = "caller"\n'
@@ -632,13 +610,11 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 rb, _ = _run_pkg(pkg, store)
                 self.assertTrue(_has_diag(rb, code, substr), f"expected {code}/{substr}: {rb.diagnostics}")
 
-            # B9 positive: live C11 run verifying `@abiInout` bridges C-FFI & COM `out_scalar` (unsigned long * -> u32)!
+            # B9 positive: live C11 run verifying `@abiInout` bridges the `out` of a function and of a method (unsigned long * -> u32)!
             tables(pkg,
-                base_hdr + 'symbols = ["out_ulong", "mk_com2"]\n'
-                '[native.bindings.overrides.out_ulong]\nstatus = "negative"\nparameters = { out = "out" }\n\n'
-                '[[native.bindings.com-calls]]\nname = "comOutUlong"\nhandle = "ComO"\nslot = 3\n'
-                'c-result = "int32_t"\nresult = "i32"\nstatus = "negative"\n'
-                'params = [{ name = "out", role = "out_scalar", type = "u64", c-type = "my_ulong_t *" }]\n'
+                base_hdr + 'symbols = ["out_ulong", "mk_com2", "com_o_t_out_ulong"]\n'
+                '[native.bindings.overrides]\nout_ulong = { status = "negative", parameters = { out = "out" } }\n'
+                'com_o_t_out_ulong = { status = "negative", parameters = { out = "out" } }\n'
             )
             (pkg / "Main.btrc").write_text(
                 "import R2App.Raw;\n"
@@ -646,7 +622,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 "\tu64 a = out_ulong();\n"
                 "\tu64 b = u64(0);\n"
                 "\tComO? o = mk_com2();\n"
-                "\ttry { if (o != null) { b = comOutUlong(o); } } finally { if (o != null) { o.close(); } }\n"
+                "\ttry { if (o != null) { b = com_o_t_out_ulong(o); } } finally { if (o != null) { o.close(); } }\n"
                 '\tConsole.print(f"{a}:{b}");\n'
                 "}\n"
             )
@@ -671,6 +647,11 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "typedef interface ID3D12Resource ID3D12Resource;\n"
             "typedef interface ID3D12CommandList ID3D12CommandList;\n"
             "typedef interface ID3D12CommandQueue ID3D12CommandQueue;\n"
+            "typedef struct ID3D12CommandQueueVtbl {\n"
+            "    void (STDMETHODCALLTYPE *ExecuteCommandLists)(ID3D12CommandQueue *This, UINT NumCommandLists, "
+            "ID3D12CommandList * const *ppCommandLists);\n"
+            "} ID3D12CommandQueueVtbl;\n"
+            "interface ID3D12CommandQueue { const struct ID3D12CommandQueueVtbl *lpVtbl; };\n"
             "interface IUnknown { const void *lpVtbl; };\n"
             "__forceinline static int win_inline_hlp(int x) { return x + 1; }\n"
             "enum IBadTag { IB_A = 1 };\n"
@@ -687,7 +668,8 @@ class XplatBinderRound2Tests(unittest.TestCase):
         )
         toml = (
             '[[native.bindings]]\nmodule = "Dx3App.Raw"\nconventions = "windows"\nheader = ["dx3.h"]\n'
-            'symbols = ["CoInitializeEx", "CoCreateInstance", "D3D12CreateDevice", "CreateCmdList", "ShowWindow"]\n\n'
+            'symbols = ["CoInitializeEx", "CoCreateInstance", "D3D12CreateDevice", "CreateCmdList", "ShowWindow", '
+            '"ID3D12CommandQueue_ExecuteCommandLists"]\n\n'
             '[native.bindings.overrides.CoInitializeEx]\nparameters = { pvReserved = "nullable_raw_buffer" }\n\n'
             '[native.bindings.overrides.CoCreateInstance]\n'
             'parameters = { rclsid = "view:ForeignReadView", pUnkOuter = "nullable", '
@@ -696,12 +678,6 @@ class XplatBinderRound2Tests(unittest.TestCase):
             'parameters = { pAdapter = "nullable", riid = "view:ForeignReadView", ppDevice = "out_handle:ID3D12Device" }\n\n'
             '[[native.bindings.handle-arrays]]\nname = "ID3D12CommandListArray"\nhandle = "ID3D12CommandList"\n'
             'c-type = "ID3D12CommandList *"\n\n'
-            '[[native.bindings.com-calls]]\nname = "executeCommandLists"\nhandle = "ID3D12CommandQueue"\nslot = 10\n'
-            'params = [\n'
-            '    { name = "num", c-type = "UINT", type = "u32" },\n'
-            '    { name = "lists", role = "handle", handle = "ID3D12CommandListArray", '
-            'c-type = "ID3D12CommandList * const *" },\n'
-            ']\n\n'
             '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\n'
             'fields = [{ name = "v", type = "i32" }]\n\n'
             '[[native.bindings.callbacks]]\nname = "PlainCb"\nthread = "caller"\n'
@@ -721,7 +697,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     "\tID3D12CommandList cl = CreateCmdList();\n"
                     "\tID3D12CommandListArray arr = ID3D12CommandListArray(1);\n"
                     "\tarr.set(0, cl);\n"
-                    "\texecuteCommandLists(q, u32(1), arr);\n"
+                    "\tID3D12CommandQueue_ExecuteCommandLists(q, u32(1), arr);\n"
                     "}\nvoid main() {}\n"
                 ),
             })
@@ -782,21 +758,31 @@ class XplatBinderRound2Tests(unittest.TestCase):
             "#include <stdint.h>\n#include <stdlib.h>\n"
             "typedef struct IMockList IMockList;\n"
             "typedef struct IMockQueue IMockQueue;\n"
-            "typedef struct { void (*slots[4])(void); } mvt_t;\n"
-            "struct IMockList { const mvt_t *lpVtbl; int32_t refs; int32_t tag; };\n"
-            "struct IMockQueue { const mvt_t *lpVtbl; int32_t refs; };\n"
+            "typedef struct {\n"
+            "    int32_t (*QueryInterface)(IMockList *self, const void *riid, void **out);\n"
+            "    uint32_t (*AddRef)(IMockList *self);\n"
+            "    uint32_t (*Release)(IMockList *self);\n"
+            "} list_methods_t;\n"
+            "typedef struct {\n"
+            "    int32_t (*QueryInterface)(IMockQueue *self, const void *riid, void **out);\n"
+            "    uint32_t (*AddRef)(IMockQueue *self);\n"
+            "    uint32_t (*Release)(IMockQueue *self);\n"
+            "    void (*Execute)(IMockQueue *self, uint32_t n, IMockList * const *lists);\n"
+            "} queue_methods_t;\n"
+            "struct IMockList { const list_methods_t *lpVtbl; int32_t refs; int32_t tag; };\n"
+            "struct IMockQueue { const queue_methods_t *lpVtbl; int32_t refs; };\n"
             "typedef struct { int32_t val; } box_r_t;\n"
             "typedef void (*box_cb_t)(void *ctx);\n"
             "static int32_t g_l_rels = 0, g_exec_sum = 0, g_cb_hits = 0;\n"
-            "static uint32_t ml_add(void *p) { return (uint32_t)(++((IMockList *)p)->refs); }\n"
-            "static uint32_t ml_rel(void *p) { g_l_rels++; if (--((IMockList *)p)->refs == 0) free(p); return 0; }\n"
-            "static const mvt_t g_lvt = {{ NULL, (void (*)(void))ml_add, (void (*)(void))ml_rel, NULL }};\n"
-            "static void mq_exec(void *self, uint32_t n, IMockList * const *lists) {\n"
+            "static uint32_t ml_add(IMockList *p) { return (uint32_t)(++p->refs); }\n"
+            "static uint32_t ml_rel(IMockList *p) { g_l_rels++; if (--p->refs == 0) free(p); return 0; }\n"
+            "static const list_methods_t g_lvt = { NULL, ml_add, ml_rel };\n"
+            "static void mq_exec(IMockQueue *self, uint32_t n, IMockList * const *lists) {\n"
             "    (void)self; for (uint32_t i = 0; i < n; i++) if (lists[i]) g_exec_sum += lists[i]->tag;\n"
             "}\n"
-            "static uint32_t mq_add(void *p) { return (uint32_t)(++((IMockQueue *)p)->refs); }\n"
-            "static uint32_t mq_rel(void *p) { if (--((IMockQueue *)p)->refs == 0) free(p); return 0; }\n"
-            "static const mvt_t g_qvt = {{ NULL, (void (*)(void))mq_add, (void (*)(void))mq_rel, (void (*)(void))mq_exec }};\n"
+            "static uint32_t mq_add(IMockQueue *p) { return (uint32_t)(++p->refs); }\n"
+            "static uint32_t mq_rel(IMockQueue *p) { if (--p->refs == 0) free(p); return 0; }\n"
+            "static const queue_methods_t g_qvt = { NULL, mq_add, mq_rel, mq_exec };\n"
             "static inline int32_t mk_list_vpp(int32_t fail, int32_t tag, void **ppv) {\n"
             "    IMockList *o = calloc(1, sizeof(IMockList)); o->lpVtbl = &g_lvt; o->refs = 1; o->tag = tag;\n"
             "    *ppv = o; return fail ? -1 : 0;\n"
@@ -814,16 +800,13 @@ class XplatBinderRound2Tests(unittest.TestCase):
                 "l.h": live_hdr,
                 "btrc.toml": (
                     '[[native.bindings]]\nmodule = "R3Live.Raw"\nconventions = "windows"\nheader = ["l.h"]\n'
-                    'symbols = ["mk_list_vpp", "mk_queue_vpp", "bump_cb", "stat_out"]\n\n'
+                    'symbols = ["mk_list_vpp", "mk_queue_vpp", "bump_cb", "stat_out", "IMockQueue_Execute"]\n\n'
                     '[native.bindings.overrides.mk_list_vpp]\nstatus = "negative"\n'
                     'parameters = { ppv = "out_handle:IMockList" }\n\n'
                     '[native.bindings.overrides.mk_queue_vpp]\nstatus = "negative"\n'
                     'parameters = { ppv = "out_handle:IMockQueue" }\n\n'
                     '[[native.bindings.handle-arrays]]\nname = "IMockListArray"\nhandle = "IMockList"\n'
                     'c-type = "IMockList *"\n\n'
-                    '[[native.bindings.com-calls]]\nname = "execLists"\nhandle = "IMockQueue"\nslot = 3\n'
-                    'params = [{ name = "n", c-type = "uint32_t", type = "u32" }, '
-                    '{ name = "lists", role = "handle", handle = "IMockListArray", c-type = "IMockList * const *" }]\n\n'
                     '[[native.bindings.records]]\nname = "BoxR"\nc-type = "box_r_t"\n'
                     'fields = [{ name = "val", type = "i32" }]\n\n'
                     '[[native.bindings.callbacks]]\nname = "BoxCb"\nthread = "caller"\n'
@@ -841,7 +824,7 @@ class XplatBinderRound2Tests(unittest.TestCase):
                     "\t\ttry { IMockList bad = mk_list_vpp(1, 99); } catch (PlatformError e) { failThrew = true; }\n"
                     "\t\tIMockListArray arr = IMockListArray(2);\n"
                     "\t\tarr.set(0, l1); arr.set(1, l2);\n"
-                    "\t\texecLists(q, u32(2), arr);\n"
+                    "\t\tIMockQueue_Execute(q, u32(2), arr);\n"
                     "\t}\n"
                     "\tBoxR br = BoxR(); br.setVal(5);\n"
                     "\tBoxCb cb = BoxCb(() => { bump_cb(); });\n"

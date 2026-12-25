@@ -4,6 +4,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
+import Library.GPU.D3d12Copies;
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Frames;
 import Library.GPU.D3d12Helpers;
@@ -35,9 +36,6 @@ import Library.GPU.ShaderModule;
 /// The depth bias is part of a pipeline here, so a bias that a command sets compiles a variant of the pipeline at its
 /// first use, in whole steps.
 public class D3d12GpuBackend implements IGpuBackend {
-	public const string deviceName;
-	public const string vendorName;
-	public const bool hasUnifiedMemory;
 	private D3d12Objects? objects;
 	private FinishTimes finishTimes;
 	// The last finished ticket when the backend closed.
@@ -46,9 +44,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	D3d12BufferEntry? readback = null;
 
 	private D3d12GpuBackend(D3d12OpenDevice gpu) {
-		self.deviceName = gpu.name;
-		self.vendorName = gpu.vendor;
-		self.hasUnifiedMemory = gpu.unified;
+		self.adapterInfo = gpu.info;
 		self.limits = gpu.limits;
 		GpuResourceTable table = GpuResourceTable();
 		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
@@ -64,14 +60,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 	}
 
 	/// Opens the system's default Direct3D 12 adapter.
-	public static D3d12GpuBackend create() {
+	public static D3d12GpuBackend open() {
 		return D3d12GpuBackend(openD3d12Device());
-	}
-
-	/// Opens the system's default Direct3D 12 adapter for `GpuDevice.fromBackend`.
-	public static OpenedBackend open() {
-		D3d12OpenDevice gpu = openD3d12Device();
-		return OpenedBackend(D3d12GpuBackend(gpu), gpu.name, gpu.vendor, gpu.unified, gpu.isSoftware);
 	}
 
 	@realtime public GpuLimits limits { get; private set; }
@@ -79,7 +69,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return self.live().gpu.formatSupport(format);
 	}
-	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.D3D12; }
+	public GpuAdapterInfo adapterInfo { get; private set; }
 	@inline @realtime public bool isClosed { get => self.objects == null; }
 	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
@@ -125,7 +115,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		if (have != null && have.allocated >= byteCount) {
 			return have;
 		}
-		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.memory, D3D12_HEAP_TYPE_READBACK, byteCount, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.memory, D3D12_HEAP_TYPE_READBACK, byteCount, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 		if (have != null) {
 			// A read that failed may have left a copy into it on its way.
 			d3d.submits.retire(have.sync.lastSerial, have.placed, null);
@@ -217,14 +207,14 @@ public class D3d12GpuBackend implements IGpuBackend {
 		i64 stencilPitch = d3d12AlignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
 		i64 stencilAt = d3d12AlignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
 		D3d12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
-		TextureRegion whole = TextureRegion(mipLevel, layer, 0, 0);
+		TextureRegion whole = TextureRegion(textureId, 0, 0, i32(width), i32(height), mipLevel, layer);
 		D3d12SubmitSlot slot = d3d.submits.begin();
 		try {
 			d3d.submits.sync.nextCommand();
-			d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 0, whole, i32(width), i32(height), staging, 0, pitch);
+			d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 0, whole, staging, ownRows(pitch));
 			if (both) {
 				d3d.submits.sync.nextCommand();
-				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, i32(width), i32(height), staging, stencilAt, stencilPitch);
+				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, staging, ownRows(stencilPitch, stencilAt));
 			}
 			d3d.submits.submit(slot, 0);
 		} catch (IError err) {
@@ -274,7 +264,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		D3d12Objects d3d = self.live();
 		D3d12SamplerDesc described = describeD3d12Sampler(desc);
 		i32 index = d3d.heaps.samplers.take();
-		D3D12Device_createSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
+		ID3D12Device_CreateSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
 		Handle<GpuSampler> id = self.resources.addSampler();
 		d3d.entries.samplers[id] = index;
 		return id;
@@ -321,11 +311,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		throw StateError("Direct3D 12 has no shaders of its own by name: use createComputePipelineFromShader");
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		D3d12Objects d3d = self.live();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);

@@ -19,7 +19,7 @@ void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 	wrong("texture without a mip level", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 0)));
 	wrong("texture without a layer", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 0)));
 	wrong("one dimension with a height", () => makeWith(dev, GpuTextureDesc(16, 2, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)));
-	wrong("sampler from level 4 to 2", () => dev.createSamplerFromDesc(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
+	wrong("sampler from level 4 to 2", () => dev.createSampler(SamplerDesc(lodMinClamp = 4.0, lodMaxClamp = 2.0)).close());
 	wrong("swapchain without a width", () => dev.createSwapchain(SwapchainDesc(0, N, 60.0)).close());
 	wrong("swapchain of integers", () => dev.createSwapchain(SwapchainDesc(N, N, 60.0, GpuFormat.R32Uint)).close());
 }
@@ -59,7 +59,7 @@ void wrongOffsets(GpuDevice dev, GpuComputePipeline copy, GpuBuffer a, GpuBuffer
 }
 
 void wrongBindings(GpuDevice dev, Kernels k) {
-	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = dev.createComputePipeline(k.copy); try {
 	GpuBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED); try {
 	GpuBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED); try {
 		wrongOffsets(dev, copy, a, b);
@@ -72,7 +72,7 @@ void wrongSizesBound(GpuDevice dev, GpuComputePipeline copy, GpuBuffer a, GpuBuf
 }
 
 void wrongBindingSizes(GpuDevice other, Kernels k) {
-	GpuComputePipeline copy = other.createComputePipelineFromShader(k.copy); try {
+	GpuComputePipeline copy = other.createComputePipeline(k.copy); try {
 	GpuBuffer a = other.createBuffer(4096, BUFFER_USAGE_STORAGE); try {
 	GpuBuffer b = other.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 		wrongSizesBound(other, copy, a, b);
@@ -82,7 +82,7 @@ void wrongBindingSizes(GpuDevice other, Kernels k) {
 void wrongFetches(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
 	wrong("vertex buffer in slot 99", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setVertexBuffer(99, c.corners.id)));
 	wrong("vertex buffer from byte 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setVertexBuffer(0, c.corners.id, 2)));
-	wrong("index buffer from byte 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setIndexBuffer(indexes.id, 2)));
+	wrong("index buffer from byte 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setIndexBuffer(indexes.id, offset = 2)));
 	wrong("viewport from depth 2", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 8.0, 8.0), 2.0)));
 	wrong("indexed draw without indexes", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
 		c.bind(enc);
@@ -93,12 +93,12 @@ void wrongFetches(Canvas c, GpuRenderPipeline pipe, GpuBuffer indexes) {
 void biasedLines(Canvas c, GpuRenderPipeline lines) {
 	wrong("depth bias set for lines", () => drawWith(c, lines, (GpuCommandEncoder enc) => {
 		c.bind(enc);
-		enc.setDepthBias(4.0, 0.0, 0.0);
+		enc.setDepthBias(DepthBias(4.0));
 		enc.draw(2);
 	}));
 	wrong("lines without a depth bias", () => drawWith(c, lines, (GpuCommandEncoder enc) => {
 		c.bind(enc);
-		enc.setDepthBias(0.0, 0.0, 0.0);
+		enc.setDepthBias(DepthBias(0.0));
 		enc.draw(2);
 	}));
 }
@@ -138,10 +138,10 @@ ColorAttachmentDesc resolved(GpuTexture from, GpuTexture to) {
 void wrongAttachments(GpuDevice dev, GpuTexture plain, GpuTexture next, GpuTexture samples, GpuTexture more) {
 	wrong("mip level 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, mipLevel = 1)])));
 	wrong("layer 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, arrayLayer = 1)])));
-	wrong("clear color that is no number", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, clearR = f32(Math.nan()))])));
+	wrong("clear color that is no number", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, clearColor = f32x4(f32(Math.nan()), 0.0, 0.0, 1.0))])));
 	wrong("the same for a simple pass", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginRenderPass(plain.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, f32(Math.nan()));
+		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f32x4(0.0, f32(Math.nan()), 0.0, 1.0)));
 		enc.endRenderPass();
 		dev.queue.submit(enc.finish());
 	});
@@ -155,7 +155,7 @@ void wrongCopyUses(GpuDevice dev, GpuBuffer from, GpuBuffer to, GpuTexture plain
 	wrong("copy without COPY_DST", () => copyBytes(dev, from, 0, from, 128, 4));
 	wrong("samples to a buffer", () => {
 		GpuCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyTextureToBuffer(samples.id, 0, 0, 0, 1, 1, to.id, 0, 256);
+		enc.copyTextureToBuffer(TextureRegion(samples.id, 0, 0, 1, 1), BufferRows(to.id, 0, 256));
 		dev.queue.submit(enc.finish());
 	});
 	wrong("part of a depth texture", () => copyWidth(dev, depth, depths, 4));
@@ -166,7 +166,7 @@ void wrongCopyUses(GpuDevice dev, GpuBuffer from, GpuBuffer to, GpuTexture plain
 
 void copyWidth(GpuDevice dev, GpuTexture from, GpuTexture to, i32 width) {
 	GpuCommandEncoder enc = dev.createCommandEncoder();
-	enc.copyTextureToTexture(from.id, 0, 0, 0, 0, to.id, 0, 0, 0, 0, width, N);
+	enc.copyTextureToTexture(TextureRegion(from.id, 0, 0, width, N), TextureRegion(to.id, 0, 0, width, N));
 	dev.queue.submit(enc.finish());
 }
 

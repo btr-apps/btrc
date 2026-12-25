@@ -52,7 +52,7 @@ void drawOnce(Rig rig, RenderPassDesc pass, GpuRenderPipeline pipe, MemoryRange<
 
 /// A target that is cleared to transparent black, and resolved into another one if there is one.
 ColorAttachmentDesc cleared(Handle<GpuTexture> id, Handle<GpuTexture> into = Handle<GpuTexture>()) {
-	return ColorAttachmentDesc(id, clearA = 0.0, resolveTargetId = into);
+	return ColorAttachmentDesc(id, clearColor = f32x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = into);
 }
 
 /// The bytes of the 32-bit words in some texts, which have a space between any two numbers.
@@ -99,7 +99,7 @@ void shapes(
 	GpuTexture many = rig.dev.createTextureWithDesc(GpuTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = samples)); try {
 		for (i64 first = 0; first < all.length; first += some.length) {
 			some.copyRange(0, all, first, some.length);
-			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, clearR = clear[0], clearG = clear[1], clearB = clear[2], clearA = clear[3]);
+			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, clearColor = f32x4(clear[0], clear[1], clear[2], clear[3]));
 			drawOnce(rig, RenderPassDesc([into]), pipe, some, with);
 			printTexels(name, tex);
 		}
@@ -115,7 +115,7 @@ class Rig {
 	Rig() {
 		SoftwareGpuBackend sw = SoftwareGpuBackend();
 		self.sw = sw;
-		self.dev = GpuDevice.create(sw, GpuAdapterInfo("software", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+		self.dev = GpuDevice.create(sw, GpuLimits());
 		sw.registerVertexShader("plain", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 32);
 			out.setVarying(0, inp.readBufferF32x4(0, i64(inp.vertexId) * 32 + 16));
@@ -159,7 +159,7 @@ class Rig {
 	}
 
 	GpuComputePipeline compute(string shader) {
-		return self.dev.createComputePipelineFromShader(ShaderModule.fromSoftware(shader, GpuShaderStage.Compute, 1, 1, 1));
+		return self.dev.createComputePipeline(ShaderModule.fromSoftware(shader, GpuShaderStage.Compute, 1, 1, 1));
 	}
 
 	void close() {
@@ -263,7 +263,7 @@ class Rig {
 	}
 
 	GpuComputePipeline compute(string shader) {
-		return self.dev.createComputePipelineFromShader(self.module(shader, GpuShaderStage.Compute));
+		return self.dev.createComputePipeline(self.module(shader, GpuShaderStage.Compute));
 	}
 
 	void close() {
@@ -277,7 +277,7 @@ PAST_THE_END = """
 /// Writes that go partly past the end of a buffer leave all of it as it was.
 void pastTheEnd(Rig rig) {
 	rig.sw.registerComputeShader("late", (SoftwareComputeContext ctx) => { ctx.writeBufferF32x4(0, 52, f32x4(9.0)); });
-	GpuComputePipeline pipe = rig.dev.createComputePipelineFromShader(ShaderModule.fromSoftware("late", GpuShaderStage.Compute)); try {
+	GpuComputePipeline pipe = rig.dev.createComputePipeline(ShaderModule.fromSoftware("late", GpuShaderStage.Compute)); try {
 	GpuBuffer words = rig.dev.createBuffer(64, WORDS); try {
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
 		enc.beginComputePass();
@@ -314,7 +314,7 @@ void integers(Rig rig) {
 		inp.emitU32(inp.varyingU32(0));
 		inp.emitU32At(1, inp.varyingU32(1));
 	});
-	GpuComputePipeline copy = rig.dev.createComputePipelineFromShader(ShaderModule.fromSoftware("texels", GpuShaderStage.Compute)); try {
+	GpuComputePipeline copy = rig.dev.createComputePipeline(ShaderModule.fromSoftware("texels", GpuShaderStage.Compute)); try {
 	GpuRenderPipeline draw = rig.dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("numbers", GpuShaderStage.Vertex, flatVaryingMask = 3), ShaderModule.fromSoftware("numbers", GpuShaderStage.Pixel),
 		colorTargets = [ColorTargetState(GpuFormat.RGBA32Uint), ColorTargetState(GpuFormat.R32Sint)],
 		vertexLayouts = [VertexBufferLayoutDesc(0, 20)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Uint4), VertexAttributeDesc(1, 0, 16, VertexFormat.Int)],
@@ -352,7 +352,7 @@ COLORS = """
 /// sampler at slot 2, and returns the buffer at slot 3.
 MemoryRange<u8> eachItem(Rig rig, string shader, GpuTexture tex, SamplerDesc how, MemoryRange<u8> input) {
 	GpuComputePipeline pipe = rig.compute(shader); try {
-	GpuSampler sampler = rig.dev.createSamplerFromDesc(how); try {
+	GpuSampler sampler = rig.dev.createSampler(how); try {
 	GpuBuffer given = rig.dev.createBuffer(input.length, WORDS); try {
 	GpuBuffer made = rig.dev.createBuffer(input.length, WORDS); try {
 		given.writeBytes(0, input);
@@ -377,7 +377,7 @@ void upload(Rig rig, GpuTexture tex, i32 mip, i32 layer, MemoryRange<u8> texels)
 	GpuBuffer from = rig.dev.createBuffer(texels.length, WORDS); try {
 		from.writeBytes(0, texels);
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.copyBufferToTextureLayer(from.id, 0, i64(width) * bytesPerPixel(tex.format), tex.id, mip, layer, 0, 0, width, height);
+		enc.copyBufferToTexture(BufferRows(from.id, 0, i64(width) * bytesPerPixel(tex.format)), TextureRegion(tex.id, 0, 0, width, height, mip, layer));
 		rig.dev.queue.submit(enc.finish());
 	} finally { from.close(); }
 }

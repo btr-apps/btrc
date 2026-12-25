@@ -144,12 +144,12 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	i64 completedTicket = 0;
 	FinishTimes finishTimes;
 
-	public SoftwareGpuBackend(GpuBackendKind backendKind = GpuBackendKind.Software) {
+	public SoftwareGpuBackend(GpuAdapterInfo adapterInfo = GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, isSoftware = true, unifiedMemory = true)) {
 		Map<Handle<GpuBuffer>, SoftwareBufferData> bufs = Map<Handle<GpuBuffer>, SoftwareBufferData>();
 		Map<Handle<GpuTexture>, SoftwareTextureData> texs = Map<Handle<GpuTexture>, SoftwareTextureData>();
 		Map<Handle<GpuSampler>, SamplerDesc> samps = Map<Handle<GpuSampler>, SamplerDesc>();
 		SoftwareResourceTable res = SoftwareResourceTable(bufs, texs, samps);
-		self.kind = backendKind;
+		self.adapterInfo = adapterInfo;
 		self.limits = GpuLimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE);
 		self.resources = GpuResourceTable();
 		self.buffers = bufs;
@@ -167,7 +167,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.finishTimes = FinishTimes();
 	}
 
-	@realtime public GpuBackendKind kind { get; private set; }
+	public GpuAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GpuLimits limits { get; private set; }
 	@realtime public GpuResourceTable resources { get; private set; }
@@ -322,12 +322,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.resources.removeRenderPipeline(pipelineId);
 	}
 
-	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		self.requireOpen("create compute pipeline");
-		return self.addCompute(ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ), null, null);
-	}
-
-	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+	public Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		self.requireOpen("create compute pipeline");
 		return self.addCompute(shader.reflection, shader.cpu, specializationConstants);
 	}
@@ -339,7 +334,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
-		Vector<ShaderSpecConstant> merged = mergeSoftwareSpecConstants(shader.specConstants, specializationConstants);
+		Vector<ShaderSpecConstant> merged = mergeSpecConstants(shader.specConstants, specializationConstants);
 		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.computePipelines[id] = SoftwareComputePipelineData(shader, kernel, cpu, merged);
 		return id;
@@ -391,17 +386,14 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.rasterizer.clearTargets();
 	}
 
-	private void attachColor(i32 index, ColorAttachmentDesc c) {
-		attachSoftwareColor(self.rasterizer, self.clearScratch, index, self.requireTexture(c.textureId), c.mipLevel, c.arrayLayer, c.loadOp, c.clearR, c.clearG, c.clearB, c.clearA);
-	}
-
-	private void beginDescribedPass(RenderPassDesc pass) {
+	private void attach(RenderPassDesc pass) {
 		for (i64 i = 0; i < pass.colorAttachments.length; i += 1) {
-			self.attachColor(i32(i), pass.colorAttachments[i]);
+			ColorAttachmentDesc c = pass.colorAttachments[i];
+			attachSoftwareColor(self.rasterizer, self.clearScratch, i32(i), self.requireTexture(c.textureId), c);
 		}
 		DepthStencilAttachmentDesc? d = pass.depthStencilAttachment;
 		if (d != null) {
-			attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(d.textureId), d.mipLevel, d.arrayLayer, d.depthLoadOp, d.clearDepth, d.stencilLoadOp, d.clearStencil);
+			attachSoftwareDepth(self.rasterizer, self.requireTexture(d.textureId), d);
 		}
 	}
 
@@ -410,7 +402,9 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		for c in pass.colorAttachments {
 			if (!c.resolveTargetId.isNone) {
 				SoftwareTextureData src = self.requireTexture(c.textureId);
-				copySoftwareTextureToTexture(src, TextureRegion(c.mipLevel, c.arrayLayer, 0, 0), self.requireTexture(c.resolveTargetId), TextureRegion(c.resolveMipLevel, c.resolveArrayLayer, 0, 0), textureMipExtent(src.width, c.mipLevel), textureMipExtent(src.height, c.mipLevel));
+				i32 width = textureMipExtent(src.width, c.mipLevel);
+				i32 height = textureMipExtent(src.height, c.mipLevel);
+				copySoftwareTexture(src, TextureRegion(c.textureId, 0, 0, width, height, c.mipLevel, c.arrayLayer), self.requireTexture(c.resolveTargetId), TextureRegion(c.resolveTargetId, 0, 0, width, height, c.resolveMipLevel, c.resolveArrayLayer));
 			}
 		}
 	}
@@ -427,26 +421,17 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		try {
 			for cmd in cmdBuf {
 				switch (cmd) {
-					case GpuCommand.BeginRenderPass(target, loadOp, storeOp, r, g, b, a):
-						self.beginPass();
-						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
-					case GpuCommand.BeginRenderPassWithDepth(target, loadOp, storeOp, r, g, b, a, depth, depthLoad, depthStore, clearDepth):
-						self.beginPass();
-						self.attachColor(0, ColorAttachmentDesc(target, loadOp, storeOp, r, g, b, a));
-						attachSoftwareDepth(self.rasterizer, self.clearScratch, self.requireTexture(depth), 0, 0, depthLoad, clearDepth, depthLoad, 0);
-					case GpuCommand.BeginRenderPassDesc(index):
-						self.beginPass();
+					case GpuCommand.BeginRenderPass(index):
 						pass = cmdBuf.passDescAt(index);
-						self.beginDescribedPass(cmdBuf.passDescAt(index));
+						self.beginPass();
+						self.attach(cmdBuf.passDescAt(index));
 					case GpuCommand.EndRenderPass:
 						if (pass != null) {
 							self.resolve(pass);
 						}
 						pass = null;
 						self.beginPass();
-					case GpuCommand.BeginComputePass:
-						self.beginPass();
-					case GpuCommand.EndComputePass:
+					case GpuCommand.BeginComputePass, GpuCommand.EndComputePass:
 						self.beginPass();
 					case GpuCommand.SetRenderPipeline(id):
 						self.rasterizer.depthBias = null;
@@ -471,12 +456,12 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						self.rasterizer.setViewport(x, y, w, h, near, far);
 					case GpuCommand.SetScissor(x, y, w, h):
 						self.rasterizer.setScissor(x, y, w, h);
-					case GpuCommand.SetBlendColor(r, g, b, a):
-						self.rasterizer.setBlendColor(r, g, b, a);
+					case GpuCommand.SetBlendColor(color):
+						self.rasterizer.blendColor = color;
 					case GpuCommand.SetStencilReference(front, back):
 						self.rasterizer.setStencilReference(front, back);
-					case GpuCommand.SetDepthBias(bias, slope, clamp):
-						self.rasterizer.depthBias = DepthBias(bias, slope, clamp);
+					case GpuCommand.SetDepthBias(bias):
+						self.rasterizer.depthBias = bias;
 					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);
@@ -495,16 +480,14 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 						self.requireBuffer(dst).bytes.copyRange(dstOffset, self.requireBuffer(src).bytes, srcOffset, count);
 						self.executed += GpuCounts(copies = 1);
-					case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, w, h):
-						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
-					case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, w, h):
-						self.copyRegion(true, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
-					case GpuCommand.CopyTextureToBuffer(texture, mip, x, y, w, h, buffer, offset, pitch):
-						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), w, h);
-					case GpuCommand.CopyTextureToBufferLayer(texture, mip, layer, x, y, w, h, buffer, offset, pitch):
-						self.copyRegion(false, buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), w, h);
-					case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, w, h):
-						copySoftwareTextureToTexture(self.requireTexture(src), TextureRegion(srcMip, srcLayer, srcX, srcY), self.requireTexture(dst), TextureRegion(dstMip, dstLayer, dstX, dstY), w, h);
+					case GpuCommand.CopyBufferToTexture(source, target):
+						copySoftwareRows(true, self.requireBuffer(source.buffer), source, self.requireTexture(target.texture), target);
+						self.executed += GpuCounts(copies = 1);
+					case GpuCommand.CopyTextureToBuffer(source, target):
+						copySoftwareRows(false, self.requireBuffer(target.buffer), target, self.requireTexture(source.texture), source);
+						self.executed += GpuCounts(copies = 1);
+					case GpuCommand.CopyTextureToTexture(source, target):
+						copySoftwareTexture(self.requireTexture(source.texture), source, self.requireTexture(target.texture), target);
 						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.GenerateMipmaps(id):
 						generateSoftwareMipmaps(self.requireTexture(id));
@@ -524,8 +507,4 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		}
 	}
 
-	private void copyRegion(bool bufToTex, Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion at, i32 width, i32 height) {
-		copySoftwareTexRegion(bufToTex, self.requireBuffer(buffer), offset, pitch, self.requireTexture(texture), at, width, height);
-		self.executed += GpuCounts(copies = 1);
-	}
 }

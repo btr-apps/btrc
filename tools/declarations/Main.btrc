@@ -45,7 +45,7 @@ void addFiles(Map<string, Declarations> files, JSONNode binding) {
 		if (!part["declarations"].exists) {
 			continue;
 		}
-		Map<string, string> rows = header.declared(before.isEmpty ? entry : binding["whole"], every);
+		Map<string, string> rows = before.isEmpty ? header.declared(entry, binding["methods"].items[0], every) : header.declared(binding["whole"], binding["methods"].items[1], every);
 		Map<string, string> fresh = Map<string, string>();
 		for name in rows.keys() {
 			string text = rows[name] || "";
