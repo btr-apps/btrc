@@ -181,7 +181,7 @@ class D3d12SyncRecorder {
 	/// Records every collected barrier.
 	void flush(ID3D12GraphicsCommandList cl) {
 		if (self.count > 0) {
-			D3D12CmdList_resourceBarrier(cl, u32(self.count), self.barriers);
+			ID3D12GraphicsCommandList_ResourceBarrier(cl, u32(self.count), self.barriers);
 			self.count = 0;
 		}
 	}

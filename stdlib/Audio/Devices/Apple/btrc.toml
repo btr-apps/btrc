@@ -67,7 +67,7 @@ symbols = [
 AudioComp = { types = ["AudioComponent"], ownership = "borrowed", nullable = true }
 # The callback comes "from the input I/O proc, in order to notify the host that input is available and may be obtained by
 # calling the AudioUnitRender function" (AudioUnitProperties.h, at `kAudioOutputUnitProperty_SetInputCallback`). So Apple
-# means the unit to be used on that thread for this one call, and `CoreAudioRenderState` makes no other: a second one needs
+# means the unit to be used on that thread for this one call, and `CoreAudioRun` makes no other: a second one needs
 # a reason of its own here. The control thread changes or disposes of a unit only after its last slice has returned.
 AudioUnitHandle = { types = ["AudioComponentInstance"], release = "AudioComponentInstanceDispose", closes = true, send = true }
 
