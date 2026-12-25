@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from header_text import HeaderReader
+from header_text import HeaderReader, with_macros
 from native_macos import live_macos
 from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
@@ -58,7 +58,7 @@ class Bindings(unittest.TestCase):
              thing: str = THING):
         with tempfile.TemporaryDirectory(prefix="btrc-tags-") as td:
             tmp = Path(td)
-            files = {"t.h": header, "btrc.toml": toml, "Main.btrc": f"import {name}.Raw;\n{main}"}
+            files = {"t.h": with_macros(header), "btrc.toml": toml, "Main.btrc": f"import {name}.Raw;\n{main}"}
             for file, text in (("thing.btrd", thing), ("bad.btrd", BAD_THING)):
                 if file in toml:
                     files[file] = text
@@ -74,7 +74,7 @@ class Bindings(unittest.TestCase):
 class Tags(Bindings):
     def test_com_call_takes_a_value_record_that_has_a_tag(self):
         self.assert_prints("7", "ComPair", COM_HEADER, binding(
-            "ComPair.Raw", ["thing_new"], "thing", COM_TABLES), COM_MAIN)
+            "ComPair.Raw", ["thing_new", "thing_t_add"], "thing", COM_TABLES), COM_MAIN)
 
     def test_an_ordinary_name_spelled_like_a_value_records_tag_is_not_the_record(self):
         self.assert_prints("3:9", "TagValue", (

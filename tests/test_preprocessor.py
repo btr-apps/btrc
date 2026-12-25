@@ -40,7 +40,7 @@ def in_folders(convention, folders) -> conventions.Convention:
 def find_header(name: str, convention: conventions.Convention) -> Path:
     """The file that is read for one of the headers in `$SDKROOT`."""
     convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
-    source = bind_pp.Source(convention, bind_pp.includes(convention, [(name, True)]))
+    source = bind_pp.Source(convention, bind_pp.includes(convention, [(name, True, "")]))
     return next(place[1] for _, kind, place in source.marks if kind == "enter" and place[1])
 
 
