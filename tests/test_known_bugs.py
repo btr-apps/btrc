@@ -21,16 +21,25 @@ class KnownBugs(Case):
     @unittest.expectedFailure  # E0136 treats the vector protected by the mutex as shared without a lock
     def test_a_queue_can_keep_a_mutex_of_a_list(self):
         self.prints(["7"], """
-            Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
-            JobGroup group = JobGroup();
-            JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 n, RunningJob job) => {
-                values.lock().value.push(n);
-            });
-            jobs.add(7);
-            while (group.doneCount == 0) { runNextJob(); }
-            jobs.close();
-            Console.print(values.lock().value[0]);""",
-                    before="import Library.Core.Concurrency.{JobQueue, Mutex};", corpus="Gallery")
+            Shared shared = Shared();
+            shared.jobs.add(7);
+            while (shared.group.doneCount == 0) { runNextJob(); }
+            shared.jobs.close();
+            Console.print(shared.values.lock().value[0]);""", before="""
+import Library.Core.Concurrency.{JobQueue, Mutex};
+class Shared {
+    public Mutex<Vector<i64>> values;
+    public JobGroup group = JobGroup();
+    public JobQueue<i64> jobs;
+    public Shared() {
+        Mutex<Vector<i64>> values = Mutex<Vector<i64>>([]);
+        self.values = values;
+        self.jobs = JobQueue<i64>(self.group, 1, (i64 n, RunningJob job) => {
+            values.lock().value.push(n);
+        });
+    }
+}
+""", corpus="Gallery")
 
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
