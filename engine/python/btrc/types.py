@@ -17,7 +17,7 @@ expressions that have none by themselves.
 """
 
 from . import arguments, closures, effects, layout, lengths, lowering, parts
-from .flow_analysis import Flow, variable
+from .flow_analysis import Flow, returns, variable
 from .inference import Core, Wider
 from .lexer import unescape
 from .loader import VALUE, Language, split
@@ -388,12 +388,10 @@ class Checker(Flow):
             return lowering.expand(self, core)
         if feature.unwritten:
             self.bind_self(core)
-        constructor, ends_ann = feature.annotation("constructor") is not None, feature.annotation("terminates")
-        returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
-                   and not (self.language.error_effect and self.language.error_effect in feature.effects))
-        if returns and self.inferred_returns is not None:
+        constructor, leaves = feature.annotation("constructor") is not None, returns(core)
+        if leaves and self.inferred_returns is not None:
             closures.record_return(self, core)
-        elif returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
+        elif leaves and self.result is not None and not any(each.has("result") for each in feature.parameters):
             want = self.language.spell(self.result)
             msg = f"'{feature.label}' needs a value here: '{self.declared.text}' returns {want}"
             raise CheckError(core.word, "E0109", msg)

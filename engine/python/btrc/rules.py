@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
 from .intervals import check_range_override, const_int, constant
-from .flow_analysis import ends, every, marked, steps, within
+from .flow_analysis import ends, every, marked, returns, steps, within
 from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
@@ -228,14 +228,6 @@ def check_exhaustive(checker: Checker, body) -> None:
                                  f"default branch is unreachable: all values of {scrut_type.word} are handled")
         if wildcard is None and checker.language.unreachable is not None:
             marked(node, "matches", "code").append(Core(checker.language.unreachable, [], node.word))
-
-
-def returns(core: Core) -> bool:
-    """Whether a node always leaves the function normally (excluding error raises)."""
-    annotation = core.feature.annotation("terminates")
-    err = core.feature.language.error_effect
-    return annotation is not None and not annotation.values and not annotation.named and not (
-        err and err in core.feature.effects)
 
 
 def default_parameters(checker: Checker, declaration: Core, own: dict | None = None, word: Word | None = None) -> None:
