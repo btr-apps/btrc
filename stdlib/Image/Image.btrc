@@ -220,27 +220,33 @@ public class Image {
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
 			throw InvalidArgumentError("an image has more than 0 pixels for each point");
 		}
-		Image shown = Image(self.width, self.height, self.format, self.bytes, self.colorSpace, self.profile).madeFrom(self, self.completeRows);
-		shown.backingScale = backingScale;
-		return shown;
+		return self.knownAs(self.statedOrientation, backingScale, self.fileProblem, self.wholeRows);
 	}
 
-	/// This image, whose pixels were made from those of `source`. Whatever makes one image from another says so here, so that the
-	/// new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That is the first
-	/// `whole` ones, if they come from whole rows of `source` only.
+	/// This image's pixels, without a copy, with all that is known besides them. An image never changes that itself, so any
+	/// thread can read it.
+	private Image knownAs(i64? orientation, f64 backingScale, string? problem, i64? wholeRows) {
+		Image made = Image(self.width, self.height, self.format, self.bytes, self.colorSpace, self.profile);
+		made.statedOrientation = orientation;
+		made.backingScale = backingScale;
+		made.fileProblem = problem;
+		made.wholeRows = wholeRows;
+		return made;
+	}
+
+	/// This image's pixels, without a copy, which were made from those of `source`. Whatever makes one image from another says so
+	/// here, so that the new one keeps what is known: how to turn it, what was wrong with the file, and which rows are whole. That
+	/// is the first `whole` ones, if they come from whole rows of `source` only.
 	Image madeFrom(Image source, i64 whole) {
-		self.statedOrientation = source.statedOrientation;
-		self.backingScale = source.backingScale;
 		// An image with a profile asks that one about its problem.
-		self.fileProblem = self.profile == null ? source.problem : source.fileProblem;
-		self.wholeRows = source.completeRows == source.height ? null : Math.clamp(whole, 0, self.height);
-		return self;
+		string? problem = self.profile == null ? source.problem : source.fileProblem;
+		i64? wholeRows = source.completeRows == source.height ? null : Math.clamp(whole, 0, self.height);
+		return self.knownAs(source.statedOrientation, source.backingScale, problem, wholeRows);
 	}
 
-	/// This image, whose file says how to turn it.
+	/// This image's pixels, without a copy, whose file says how to turn them.
 	Image oriented(i64 orientation) {
-		self.statedOrientation = orientation;
-		return self;
+		return self.knownAs(orientation, self.backingScale, self.fileProblem, self.wholeRows);
 	}
 
 	/// Makes every value 0 from the row `row` on.
@@ -248,11 +254,10 @@ public class Image {
 		self.bytes.sliceFrom(self.strideBytes * row).fill(0);
 	}
 
-	/// This image, whose file has a `problem`, and of which the first `rows` rows are whole. `DecodedRows` works both out.
+	/// This image's pixels, without a copy, whose file has a `problem`, and of which the first `rows` rows are whole. `DecodedRows`
+	/// works both out.
 	Image damaged(string problem, i64 rows) {
-		self.fileProblem = problem;
-		self.wholeRows = rows;
-		return self;
+		return self.knownAs(self.statedOrientation, self.backingScale, problem, rows);
 	}
 
 	/// What was wrong with the file that this image is from, or `null` if nothing was: its data was cut off or damaged, or
@@ -569,34 +574,19 @@ public class Image {
 	}
 
 	/// A copy whose colors look the same and are stored in another color space, of at most `maxBytes` bytes. Throws `FormatError`
-	/// if this image has a profile that btrc can't apply.
+	/// if this image has a profile that btrc can't apply. Any thread can make one.
 	@exclusive @send public Image toColorSpace(ColorSpace space, PixelFormat format = PixelFormat.RGBA32F, i64 maxBytes = IMAGE_MAX_BYTES) {
 		Image out = Image.allocate(self.width, self.height, format, space, maxBytes);
-		self.convertRows(out);
-		return out.madeFrom(self, self.completeRows);
-	}
-
-	/// Converts the pixels to the color space and the format of `target`, an image of the same size. `target` also gets the
-	/// orientation of this one, its `problem` and its `completeRows`.
-	public void convertInto(Image target) {
-		if (self.width != target.width || self.height != target.height) {
-			throw InvalidArgumentError("convertInto needs two images of the same size");
-		}
-		self.convertRows(target);
-		target.madeFrom(self, self.completeRows);
-	}
-
-	/// Writes the pixels into those of `target`, which has the same size.
-	@send private void convertRows(Image target) {
-		ColorConversion conversion = ColorConversion(self, target);
+		ColorConversion conversion = ColorConversion(self, out);
 		parallel for band in RowBand.of(self.width, self.height) {
 			MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(self.width);
 			for (i64 y = band.from; y < band.end; y += 1) {
 				self.readRow(y, row);
 				conversion.convert(row);
-				target.writeRow(y, row);
+				out.writeRow(y, row);
 			}
 		}
+		return out.madeFrom(self, self.completeRows);
 	}
 
 	/// This image itself, or a copy in the color space that a file stores its colors in. 16 bits can hold linear light.

@@ -32,9 +32,7 @@ public class QoiCodec {
 		Image img = image.upright();
 		bool known = image.colorSpace != null || image.profile != null;
 		if (known && image.colorSpace != ColorSpace.SRGB && image.colorSpace != ColorSpace.LinearSRGB) {
-			Image converted = Image.allocate(img.width, img.height, img.format, ColorSpace.SRGB, I64_MAX);
-			img.convertInto(converted);
-			img = converted;
+			img = img.toColorSpace(ColorSpace.SRGB, img.format, I64_MAX);
 		}
 		if (img.format != PixelFormat.RGBA8 && img.format != PixelFormat.RGB8) {
 			throw InvalidArgumentError("QoiCodec.encode supports RGB8 and RGBA8");

@@ -20,7 +20,7 @@ class ColorConversion {
 	ColorConversion(Image image, Image into) {
 		ColorSpace? target = into.colorSpace;
 		if (target == null) {
-			throw InvalidArgumentError("convertInto needs an image with a color space to convert to");
+			throw InvalidArgumentError("an image can only be converted to a known color space");
 		}
 		ColorSpace? named = image.colorSpace;
 		ColorProfile? profile = named == null ? image.profile : null;
