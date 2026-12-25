@@ -264,7 +264,7 @@ class IOKitUSBTransport implements IUSBTransport {
 			}
 			throw e;
 		}
-		return got > 0 ? raw.slice(0, got) : null;
+		return got > 0 ? raw.subrange(0, got) : null;
 	}
 
 	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {

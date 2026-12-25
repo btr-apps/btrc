@@ -214,7 +214,7 @@ void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 20)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA256, message, signature, 0)
 		|| RSA.verifyPSSWithHash(key, HashAlgorithm.SHA384, message, signature)
-		|| RSA.verifyPSS(key, message, signature.slice(1, signature.length - 1));
+		|| RSA.verifyPSS(key, message, signature.subrange(1, signature.length - 1));
 	signature[0] ^= 1;
 	bad = bad || RSA.verifyPSS(key, message, signature);
 	signature[0] ^= 1;
@@ -386,7 +386,7 @@ void open(SecretStreamPull pull, MemoryRange<u8> frame, MemoryRange<u8> aad) {{
 		frame[i] ^= 0x80;
 	}}
 	try {{
-		pull.pull(frame.slice(0, frame.length - 1), aad);
+		pull.pull(frame.subrange(0, frame.length - 1), aad);
 	}} catch (AuthenticationError e) {{
 		refused += 1;
 	}}
@@ -727,7 +727,7 @@ class TestSecureChannel(_SharedStoreTestCase):
 		s.run(a, b);
 		End atAlice = End(a);
 		End atBob = End(b);
-		Console.print(f"{Hex.encode(s.wire[2].slice(0, 32))} {Hex.encode(s.wire[1])} {atAlice.channel.pairingCode} {atBob.channel.pairingCode}");
+		Console.print(f"{Hex.encode(s.wire[2].subrange(0, 32))} {Hex.encode(s.wire[1])} {atAlice.channel.pairingCode} {atBob.channel.pairingCode}");
 	}
 """)
         attempts = [line.split() for line in lines]

@@ -156,6 +156,15 @@ class ReusableObjects(Case):
             "Console.print(kept.isUnused);",
         )
 
+    def test_an_object_that_another_thread_can_reach_counts_as_used(self):
+        self.lines(
+            ["before true", "in the thread false", "after it false"],
+            "Reusable<Page> kept = Reusable(Page());",
+            'Console.print(f"before {kept.isUnused}");',
+            'spawn(() => { Console.print(f"in the thread {kept.isUnused}"); }).join();',
+            'Console.print(f"after it {kept.isUnused}");',
+        )
+
     def test_whoever_reads_the_field_while_other_code_can_ask_counts(self):
         self.prints(
             ["variable false", "argument false", "result false", "object false", "loop false", "after 4 true true"],

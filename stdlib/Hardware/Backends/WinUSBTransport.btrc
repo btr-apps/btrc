@@ -77,7 +77,7 @@ class WinUSBTransport implements IUSBTransport {
 	private MemoryRange<u8> readDescriptor(USBDescriptorType kind, u8 index, u16 language, i64 capacity) {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(capacity);
 		u32 got = WinUsb_GetDescriptor(self.requireFirst().handle, u8(kind), index, language, raw);
-		return raw.slice(0, i64(got));
+		return raw.subrange(0, i64(got));
 	}
 
 	/// The string at `index`, or an empty one when the device has none there.
@@ -161,7 +161,7 @@ class WinUSBTransport implements IUSBTransport {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
 		try {
 			u32 got = WinUsb_ReadPipe(entry.handle, endpointAddress, raw);
-			return got > 0 ? raw.slice(0, i64(got)) : null;
+			return got > 0 ? raw.subrange(0, i64(got)) : null;
 		} catch (PlatformError e) {
 			if (i64(e.code) == ERROR_SEM_TIMEOUT()) {
 				return null;

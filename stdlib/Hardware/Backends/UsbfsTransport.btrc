@@ -98,7 +98,7 @@ class UsbfsTransport implements IUSBTransport {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(maxLength);
 		try {
 			i64 got = transferUsbfs(fd, endpointAddress, raw);
-			return got > 0 ? raw.slice(0, got) : null;
+			return got > 0 ? raw.subrange(0, got) : null;
 		} catch (PlatformError e) {
 			if (isUsbfsTimeout(e)) {
 				return null;
