@@ -9,12 +9,11 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import changes, exclusive, groups, layout, releases, sharing
+from . import exclusive, groups, layout, releases, replaced, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, variable
 from .inference import Core
-from .loader import split
 from .reader import PLACE, covers, ends_later
-from .symbol_table import CheckError, Local, TypeParameter, Types, UserType, Word
+from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 STATIC = "static"  # what a function does that reaches a static field whose object the program changes
@@ -118,51 +117,6 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
         else:
             yield from ((what, row) for row in made["inner"] if row not in known)
             todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
-
-
-def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
-    """The fields that a place is read through, each with its type, and "[]" for an element of a list or an array, or
-    only those of the object that has the place. A number is left out, since what is asked about here is an object or
-    what has one in it."""
-    names: set[str] = set()
-    last = place
-    while isinstance(place, Core) and place.values:
-        value, name = releases.field(place)
-        if name and (place is not last or not place.type or not changes.number(types, place.type)):
-            owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
-                          if name in each.fields), "")
-            names.add(f"{split(owner)[0]}.{name}")
-        elif not name and layout.projected(types, place) is not None or place.feature.otherwise:
-            names.add("[]")
-        place = through and value or layout.projected(types, place)
-    return names
-
-
-def sets(checker, node: Core) -> set[str] | None:
-    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
-    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
-    types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
-    makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
-    declares = {"Function", "TypeName"} & {*feature.declares}
-    if feature.callable == "apply" or feature.annotation("extern") is not None or not (
-            declares or feature.kind in language.effect_kinds or {*feature.effects} <= makes):
-        return None
-    names: set[str] = set()
-    if "names" in fn:
-        given = [types[each.type] for value in node.values for each in (value if isinstance(value, list) else [value])
-                 if isinstance(each, (Core, Local)) and each.type]
-        if not {*fn.get("effects", ())} <= makes or any(language.closure_category in each.categories for each in given):
-            return None
-        if any(each.native and not all(changes.number(types, one) for one in releases.arguments(each)) for each in given
-               ) and (not node.type or types[node.type].void or not types[node.type].native and not releases.written(
-                checker, node, "keep")):  # what it reads and leaves there is a new reference
-            names.add("[]")
-    for parameter, value in zip(feature.parameters, node.values):
-        if isinstance(value, Core) and not declares and (
-                parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
-            root = layout.root(types, value)
-            names |= path(types, value, False) if root is None or root.by_ref else set()
-    return names
 
 
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
@@ -412,7 +366,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(box_effs, item.word, feat.label, is_caught, (
                     "what this cast finds can be changed by other threads, so give the closure a "
                     f"'{checker.language.spell(groups.present(checker.language, item.type))}'"))
-            assigned.update({""} if (found := sets(checker, item)) is None else found)
+            assigned.update({""} if (found := replaced.sets(checker, item)) is None else found)
             if (named := layout.static_field(types, item)) and named.made:
                 key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)
                 calls[key] = origin(item.word)

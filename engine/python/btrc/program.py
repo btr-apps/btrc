@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, parts, tools
+from . import effect_graph, parts, replaced, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -30,7 +30,6 @@ from .stages import Stages
 from .store import digest
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
-QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
 
 
 def after(keys, needs) -> list:
@@ -219,12 +218,6 @@ class Program(Embedded, Stages):
         return [[self.display(path), *place(label, n, token), code or default, message]
                 for label, n, token, code, message in items if code or default]
 
-    def answered(self, text: str):
-        """A file's text with the answers to its questions: effect_graph.keeps."""
-        asked = sorted({*QUESTION.findall(text)})
-        found = dict(zip(asked, (yield [("keeps", each) for each in asked]) if asked else ()))
-        return QUESTION.sub(lambda each: str(int(found[each[1]])), text)
-
     def keeps(self, asked: str):
         [found] = yield [("kept",)]
         return asked in found
@@ -286,7 +279,7 @@ class Program(Embedded, Stages):
             extra.update(zip(ones, items))
         all_made = [*(extra[one] for one in placed), *made]
         text = self.render_module(module, all_made, [each["forward"] for each in all_made])
-        return (yield from self.answered(text)), [], []
+        return (yield from replaced.answered(text)), [], []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -312,7 +305,7 @@ class Program(Embedded, Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        return (yield from self.answered(self.render_module(module, made, forward, absent)))
+        return (yield from replaced.answered(self.render_module(module, made, forward, absent)))
 
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then

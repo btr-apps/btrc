@@ -111,6 +111,7 @@ class Language(Spelling):
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
         self.pattern_named: set[int] = set()
+        self.pattern_library: set[int] = set()  # patterns that can need a @prelude type where all values are numbers
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it

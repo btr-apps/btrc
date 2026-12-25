@@ -103,7 +103,7 @@ def harmless(run, path: str):
             limits = dict(made["generics"])
             found[each["label"]] = found.get(each["label"], True) and not (made["object"] or made.get("effects")) and {
                 *language.cell.effects} <= {*made.get("forbids", ())} and all(
-                limits.get(type, type) in plain for type in made["parameters"])
+                limits.get(type, type) in plain for type in (*made["parameters"], *filter(None, [made["result"]])))
     return cases + sorted(label for label, holds in found.items() if holds)
 
 
@@ -135,7 +135,8 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
         for each, used in own:
             mentions, static = each["mentions"], {*each["mentions"].get("Static", ())}
             owners = {name.partition(".")[0] for name in static}
-            plain = "Prelude" not in mentions  # which has what an error is made of
+            plain = "Prelude" not in mentions or "Library" not in mentions and all(
+                kind in language.types for name, kind, *_ in type["fields"] if name in used)  # what an error is made of
             inside = each["declares"].get("kind") == "Function" and "Other" not in mentions and not owners & here and (
                 static <= safe and used <= names) and known >= {*mentions["Function"], *mentions["TypeName"]} - owners
             for function in type["functions"].get(each["declares"]["name"], ()):

@@ -1,6 +1,7 @@
 """Objects that a call uses without a reference of its own, and lambdas in the caller's frame, where other code tries to end
 them. A destructor makes its object's number negative, so a use after the end shows in the output."""
 
+import re
 import unittest
 
 from test_language import Case
@@ -215,6 +216,12 @@ class Holder {
 	private i64 mine(Function<i64(i64)> f) { return f(7); }
 	public i64 both(Item item) { return self.mine((x) => x + item.n) + Holder.run((x) => x * item.n); }
 }
+class Runner { public Runner() {} public i64 open(Function<i64(i64)> f) { return f(1); } public i64 alone(Function<i64(i64)> f) { return f(2); } }
+class Keeper extends Runner {
+	public Function<i64(i64)>? last = null;
+	public Keeper() { super(); }
+	override public i64 open(Function<i64(i64)> f) { self.last = f; return f(3); }
+}
 i64 every(Item item, i64 from) {
 	i64 sum = from;
 	i64 made = twice((x) => { sum += x * item.n; return sum; });
@@ -244,6 +251,11 @@ void main() {
 	Console.print(f"nested {nested}");
 	bool some = item.n > 5 && twice((x) => x + item.n) > 3;
 	Console.print(f"some {some} {item.n > 50 ? twice((x) => x + item.n) : twice((x) => x - item.n)}");
+	Keeper keeper = Keeper();
+	Runner runner = keeper;
+	Console.print(f"open {runner.open((x) => x * item.n)} alone {runner.alone((x) => x * item.n)}");
+	Function<i64(i64)>? later = keeper.last;
+	if (later != null) { Console.print(f"later {later(8)}"); }
 	Vector<i64> list = [3, 1, 2];
 	Vector<i64> more = list.map((each) => each * item.n);
 	Vector<i64> few = list.filter((each) => each * item.n > 15);
@@ -254,14 +266,57 @@ void main() {
 }
 """
 
+LEFT = """class Item {
+	public i64 n;
+	public Item(i64 n) { self.n = n; }
+	~Item() { self.n = -self.n; }
+	public i64 dropping(Box box) { box.drop(); return self.n; }
+	public i64 ending(Box box) { box.other = null; return self.n; }
+	public i64 calling(@realtime Function<void()> f) { f(); return self.n; }
+	public i64 nested(Box box) { box.outer = null; return self.n; }
+}
+class Late {
+	Box box;
+	Item spare;
+	public Late(Box box, Item spare) { self.box = box; self.spare = spare; }
+	~Late() { self.box.item = self.spare; }
+}
+class Outer { Late late; public Outer(Late late) { self.late = late; } }
+class Other { i64 n = 0; public Other() {} ~Other() { self.n = 1; } }
+class Box {
+	public Item item = Item(1);
+	public Late? late = null;
+	public Other? other = null;
+	public Outer? outer = null;
+	public Box() {}
+	@realtime public void drop() { self.late = null; }
+	public i64 dropping() { return self.item.dropping(self); }
+	public i64 ending() { return self.item.ending(self); }
+	public i64 calling() { return self.item.calling(() => { self.late = null; }); }
+	public i64 nested() { return self.item.nested(self); }
+}
+void main() {
+	Box box = Box();
+	box.late = Late(box, Item(2));
+	Console.print(f"dropping {box.dropping()} {box.item.n}");
+	box.late = Late(box, Item(3));
+	Console.print(f"calling {box.calling()} {box.item.n}");
+	box.other = Other();
+	Console.print(f"ending {box.ending()} {box.item.n}");
+	box.outer = Outer(Late(box, Item(4)));
+	Console.print(f"nested {box.nested()} {box.item.n}");
+}
+"""
+
 
 class Stays(Case):
-    def runs(self, program: str, *lines: str) -> None:
+    def runs(self, program: str, *lines: str) -> str:
         workspace = self.workspace("Gallery")
         workspace.write("Program.btrc", program)
         result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), [*lines])
+        return workspace.c("Program")
 
     def test_a_method_can_replace_the_field_that_its_object_is_in(self):
         self.runs(
@@ -279,10 +334,16 @@ class Stays(Case):
             "called d4 f6 60", "called 4 60", "two 13 63", "both 671 671", "local 89 17", "compared true")
 
     def test_a_lambda_lasts_as_long_as_something_can_call_it(self):
-        self.runs(
+        """A public method that another class replaces, here `open`, can keep it."""
+        code = self.runs(
             LAMBDAS, "twice 30", "pair 70", "text 9", "kept 30", "last 90", "inside 14", "again 15", "passed 23",
             "both 77", "every 4231", "caught", "caught in it", "made 40 10", "nested 49", "some true -17",
-            "3 30 2 123", "loop 3", "loop 23", "ends 40", "ends 20", "ends 10")
+            "open 30 alone 20", "later 80", "3 30 2 123", "loop 3", "loop 23", "ends 40", "ends 20", "ends 10")
+        self.assertEqual(re.findall(r"\((\d) && \w+?__Runner__(open|alone)\w*?__lent__", code), [("0", "open"), ("1", "alone")])
+
+    def test_what_realtime_code_lets_go_of_can_end_in_any_call(self):
+        """Its destructor runs where another object ends, or where the realtime code returns to ordinary code."""
+        self.runs(LEFT, "dropping 1 2", "calling 2 3", "ending 3 3", "nested 3 4")
 
 
 if __name__ == "__main__":

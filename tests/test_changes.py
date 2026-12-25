@@ -60,6 +60,7 @@ name = "MathCb"
 c-result = "int32_t"
 result = "i32"
 closed-value = "-99"
+thread = "caller"
 params = [
     { name = "ctx", c-type = "void *", role = "context" },
     { name = "x", c-type = "int32_t", type = "i32" },
@@ -412,7 +413,7 @@ class Part {
     def test_the_default_value_of_a_parameter(self):
         """The caller works it out, so the function itself still runs no other code."""
         self.prints(["255", "26", "4"], "Console.print(pack());", "Console.print(other() + other(1));",
-                    'Console.print(count() + count("a"));', before="""
+                    'Console.print(count() + count("a"));', corpus="Gallery", before="""
 const i64 WIDE = 9;
 i64 seven() { return 7; }
 i64 pack(i64 a = 255) { return a; }
