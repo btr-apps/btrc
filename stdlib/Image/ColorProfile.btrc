@@ -372,7 +372,7 @@ public class ColorProfile {
 	}
 
 	/// The profile, with the color space it equals if there is one.
-	private static ColorProfile matched(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> bytes, bool isGray, string? tableProblem) {
+	private static ColorProfile matched(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> bytes, bool isGray, string? tableProblem = null) {
 		Vector<ColorSpace> named = [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3, ColorSpace.Rec2020, ColorSpace.AdobeRGB, ColorSpace.ProPhotoRGB];
 		ColorSpace? found = null;
 		for candidate in named {

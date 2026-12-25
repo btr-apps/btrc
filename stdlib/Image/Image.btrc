@@ -604,7 +604,7 @@ public class Image {
 			for (i64 y = band.from; y < band.end; y += 1) {
 				self.readRow(y, row);
 				conversion.convert(row);
-				target.writeRow(y, row);
+				out.writeRow(y, row);
 			}
 		}
 		return out.knownAs(self.factsOfCopy(self.height, self.completeRows, false));

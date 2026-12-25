@@ -16,12 +16,8 @@ class ColorConversion {
 	/// The way from light to the values of an image of 8 bits, or `null`.
 	TransferTable? shades = null;
 
-	/// From the colors of `image` to those of `into`.
-	ColorConversion(Image image, Image into) {
-		ColorSpace? target = into.colorSpace;
-		if (target == null) {
-			throw InvalidArgumentError("convertInto needs an image with a color space to convert to");
-		}
+	/// From the colors of `image` to those of an image of the format `format` in the color space `target`.
+	ColorConversion(Image image, ColorSpace target, PixelFormat format) {
 		ColorSpace? named = image.colorSpace;
 		ColorProfile? profile = named == null ? image.profile : null;
 		if (named == null && profile == null) {
@@ -39,7 +35,7 @@ class ColorConversion {
 		self.target = target;
 		self.matrix = profile == null ? from.matrixTo(target) : (target.gamut.fromXYZ * profile.matrix);
 		self.lights = MemoryRange.allocate<f32>(hasLights ? 256 : 0);
-		if (into.format.bitDepth == 8 && !target.isOklab && target.transfer.isPower && !target.isLinear) {
+		if (format.bitDepth == 8 && !target.isOklab && target.transfer.isPower && !target.isLinear) {
 			self.shades = TransferTable(target.transfer);
 		}
 		for (i64 i = 0; i < self.lights.length; i += 1) {
