@@ -5,10 +5,12 @@ constant validation from the `Classifier` orchestration pass.
 """
 
 import re
+from collections.abc import Iterable
+from dataclasses import replace
 
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import STATUS, check_bind
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -65,14 +67,16 @@ def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
 
 
 def _declared(name: str, c_tag: str, unit: RawUnit):
-    """The declaration of a name or a tag, and while it is a typedef, that of the type that it stands for."""
+    """The declaration of a name or a tag, and while it is a typedef, that of the type that it stands for. A name that
+    stands for itself again has None as its last."""
     seen = set()
-    while (name, bool(c_tag)) not in seen and (td := (unit.tags if c_tag else unit.types).get(name)) is not None:
-        yield td
-        seen.add((name, bool(c_tag)))
-        if c_tag or td.kind != "type_alias" or td.target is None:
+    while (known := (unit.tags if c_tag else unit.types).get(name)) is not None:
+        again = not c_tag and name in seen
+        yield None if again else known
+        if again or c_tag or known.kind != "type_alias" or known.target is None:
             return
-        name, c_tag = td.target.base, td.target.c_tag
+        seen.add(name)
+        name, c_tag = known.target.base, known.target.c_tag
 
 
 def format_declared(ref: RawTypeRef, const_tok: str) -> str:
@@ -85,7 +89,7 @@ def format_declared(ref: RawTypeRef, const_tok: str) -> str:
 def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
     """Returns `(is_top_const, explicit_nullable)` across typedef `name`'s alias chain."""
     top_c = nl = None
-    for tgt in (td.target for td in _declared(name, "", unit) if td.kind == "type_alias" and td.target is not None):
+    for tgt in (td.target for td in _declared(name, "", unit) if td and td.kind == "type_alias" and td.target):
         if top_c is None and (tgt.pointers > 0 or tgt.is_const or tgt.c_tag):
             top_c = tgt.top_const if tgt.pointers > 0 else (tgt.is_const and not tgt.c_tag)
         if nl is None and (tgt.nullable is not None or tgt.c_tag):
@@ -93,9 +97,11 @@ def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
     return bool(top_c), nl
 
 
-def _bad_c_tokens(conv: Convention) -> frozenset[str]:
-    return conv.syntax_set("c_type_kw") | (
+def _has_keyword(c_type: str, conv: Convention) -> bool:
+    """Whether a type has a keyword of C, or a token that isn't an identifier."""
+    own = conv.syntax_set("c_type_kw") | (
         conv.syntax_set("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
+    return any(word in own or not word.isidentifier() for word in c_type.split())
 
 
 def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tuple[int, int]] | None,
@@ -114,30 +120,20 @@ def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tu
             and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span)
 
 
-def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str],
-                   type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> bool:
-    if (tm_e := conv.type_maps.get(name, {})).get("valueRecord"):
-        return False
-    cur, seen = name, set()
-    while cur in unit.types:
-        td = unit.types[cur]
-        if cur in seen or (conv.reader == "c" and td.kind != "type_alias"):
+def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, type_ranges: dict[str, tuple[int, int]] | None,
+                   raw_bool: str) -> bool:
+    """Whether a header declares a type of the conventions as something else than the number that they have for it."""
+    known, is_c = conv.type_maps.get(name, {}), conv.reader == "c"
+    for td in () if known.get("valueRecord") else _declared(name, "", unit):
+        if td is None or td.kind != "type_alias" or td.target is None:
+            return td is None or is_c and td.kind != "type_alias"
+        tgt, number = td.target, conv.type_maps.get(td.target.base)
+        if is_c and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag):
             return True
-        if td.kind != "type_alias" or td.target is None:
-            return False
-        seen.add(cur)
-        tgt = td.target
-        if conv.reader == "c" and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag):
+        if number is None and (not tgt.base or _has_keyword(tgt.base, conv)):
             return True
-        if tgt.base in conv.type_maps:
-            if conv.reader == "c" and tm_e and not _compat_scalar(tm_e, conv.type_maps[tgt.base]["to"],
-                                                                  type_ranges, raw_bool):
-                return True
-        elif not tgt.base or any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
+        if number and is_c and known and not _compat_scalar(known, number["to"], type_ranges, raw_bool):
             return True
-        if tgt.c_tag:
-            return False
-        cur = tgt.base
     return False
 
 
@@ -163,26 +159,21 @@ def find_choice_type(sym: str, unit: RawUnit):
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,
                   type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
-    seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
+    seen, cur, const = set(), ref, conv.first_token("const_tok")
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         td, tm_e = unit.types[cur.base], conv.type_maps.get(cur.raw) or conv.type_maps.get(cur.base) or {}
         if conv.reader == "c" and td.kind != "type_alias" and tm_e and not tm_e.get("valueRecord"):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
-            cur.base, unit, conv, bad_toks, type_ranges, raw_bool)
+            cur.base, unit, conv, type_ranges, raw_bool)
         if has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h or in_tm:
             a_top_c, a_nl = _alias_props(cur.base, unit)
             mk_c = (cur.pointers > 0 or cur.array_len is not None) and not cur.is_const and a_top_c
             nl = cur.nullable if (cur.nullable is not None or cur.pointers > 0) else a_nl
             in_nl = cur.inner_null if (cur.inner_null is not None or cur.pointers == 0) else a_nl
-            if mk_c or nl != cur.nullable or in_nl != cur.inner_null:
-                c_tok = conv.first_token("const_tok")
-                raw = f"{c_tok} {cur.raw}" if mk_c and c_tok and cur.pointers else cur.raw
-                cur = RawTypeRef(raw, cur.base, cur.pointers, cur.is_const or mk_c, nl, cur.array_len, cur.fn_ptr,
-                                 cur.sal_dir, cur.sal_count, cur.ownership_attr, cur.is_promise, cur.seq_elem,
-                                 cur.in_nonnull_region, cur.sal_bytes, in_nl, cur.c_tag, cur.top_const, cur.mid_const)
-            break
+            raw = f"{const} {cur.raw}" if mk_c and const and cur.pointers else cur.raw
+            return replace(cur, raw=raw, is_const=cur.is_const or mk_c, nullable=nl, inner_null=in_nl)
         if td.kind != "type_alias" or td.target is None:
             break
         seen.add(cur.base)
@@ -194,13 +185,12 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         top_c = cur.top_const if cur.pointers > 0 else (cur.top_const or tgt.top_const)
         arr_len = (0 if cur.array_len is not None and tgt.array_len is not None
                    else (cur.array_len if cur.array_len is not None else tgt.array_len))
-        ct, c_tok = (conv.first_token("const_tok") if is_c and ptrs else ""), conv.first_token("const_tok")
         if tgt.seq_elem and not tgt.base:
             raw = tgt.raw
-        elif mid_c and c_tok:
-            raw = f"{c_tok + ' ' if tgt.is_const else ''}{tgt.base} * {c_tok} *"
+        elif mid_c and const:
+            raw = f"{const + ' ' if tgt.is_const else ''}{tgt.base} * {const} *"
         else:
-            raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
+            raw = f"{const + ' ' if const and is_c and ptrs else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
             raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
         in_nl = (cur.inner_null if cur.inner_null is not None
                  else ((tgt.nullable if tgt.nullable is not None else tgt.inner_null)
@@ -263,9 +253,8 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
 def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     """`borrowed` if an out parameter gives an object that something else owns. The header says, or else its type."""
     lent = ref.ownership_attr == "not_retained" or h.out_retain and ref.ownership_attr != "retained"
-    if lent and h.release and not h.retain:
-        raise BindingError("E0144", f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs "
-                                    "'retain'")
+    check_bind(lent and bool(h.release) and not h.retain,
+               f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs 'retain'")
     return "borrowed" if lent else ""
 
 
@@ -336,67 +325,47 @@ def norm_handle_key(raw: str, const_tok: str) -> str:
     return s
 
 
-def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
-                       c_tag: str = "", raw_type: str = "", raw_ptr: str = "", raw_void: str = "",
-                       allow_aggregate: bool = False, no_tag: bool = False) -> bool:
-    """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
-    s = raw.strip()
-    ptrs, has_ptr = s.count("*"), s.endswith("*")
-    is_ptr_h = bool(raw_ptr and raw_type == raw_ptr)
-    c_scalar_h = conv.reader == "c" and not is_ptr_h
-    bad_tag = {t for t in (conv.first_token("enum_kw"), conv.first_token("union_kw")) if t}
-    if ((no_aggregate or no_tag or c_scalar_h or (is_ptr_h and ptrs == 0)) and c_tag) or c_tag in bad_tag:
+def is_non_handle_type(raw: str, c_tag: str, unit: RawUnit, conv: Convention, raw_type: str, raw_ptr: str,
+                       raw_void: str, no_aggregate: bool, allow_union: bool, no_tag: bool) -> bool:
+    """Whether the C type `raw` is one that a class with a `raw_type` can't hold: an enum, a function, an array, a
+    number of another type, or a struct itself where the class has a pointer. A typedef counts as the type it means."""
+    stars, has_star = raw.count("*"), raw.strip().endswith("*")
+    is_c, is_ptr = conv.reader == "c", raw_type == raw_ptr
+    is_number, bad_tags = is_c and not is_ptr, {conv.first_token("enum_kw"), conv.first_token("union_kw")} - {""}
+    no_struct = lambda stars: no_aggregate or is_number or is_ptr and stars == 0
+    base = norm_handle_key(raw.strip().rstrip("*").strip(), conv.first_token("const_tok"))
+    if (c_tag in bad_tags or c_tag and (no_tag or no_struct(stars)) or is_number and stars > 0
+            or not c_tag and base in conv.type_maps or is_c and _has_keyword(base, conv)):
         return True
-    if c_scalar_h and ptrs > 0:
-        return True
-    base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
-    cur, seen, in_tag = base, set(), bool(c_tag)
-    while cur:
-        if (cur, in_tag) in seen:
+    for td in _declared(base, c_tag, unit):
+        if (td is None or td.kind in ("choice_set", "callable_sig", "union_agg")
+                or td.kind == "ptr_union" and not (is_ptr and allow_union)
+                or td.kind == "aggregate" and no_struct(stars)):
             return True
-        if not in_tag and cur in conv.type_maps:
-            mapped = conv.type_maps[cur].get("to", "")
-            if not seen:
-                return True
-            if is_ptr_h:
-                if has_ptr or ptrs == 0 or (raw_void and mapped != raw_void):
-                    return True
-            elif not c_scalar_h or ptrs > 0 or (raw_type and mapped != raw_type):
-                return True
-        elif conv.reader == "c" and any(p in bad_toks or not p.isidentifier() for p in cur.split()):
-            return True
-        tbl = unit.tags if in_tag else unit.types
-        if cur not in tbl:
-            break
-        seen.add((cur, in_tag))
-        td = tbl[cur]
-        if td.kind in ("choice_set", "callable_sig", "union_agg"):
-            return True
-        if td.kind == "ptr_union":
-            if not (is_ptr_h and allow_aggregate):
-                return True
-        elif td.kind == "aggregate" and (no_aggregate or c_scalar_h or (is_ptr_h and ptrs == 0)):
-            return True
-        if in_tag or td.kind != "type_alias" or td.target is None:
-            break
+        if td.kind != "type_alias" or td.target is None:
+            return False
         tgt = td.target
-        new_ptrs = ptrs + tgt.pointers
-        if (not tgt.base or tgt.fn_ptr is not None or tgt.array_len is not None
-                or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
-                or (c_scalar_h and (new_ptrs > 0 or tgt.c_tag)) or (is_ptr_h and new_ptrs >= 2)
-                or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))
-                or tgt.seq_elem or tgt.is_promise
-                or (conv.reader not in ("c", "java") and (tgt.nullable is True or not tgt.base.isidentifier()))):
+        stars += tgt.pointers
+        if (not tgt.base or tgt.fn_ptr is not None or tgt.array_len is not None or tgt.seq_elem or tgt.is_promise
+                or has_star and (tgt.pointers > 0 or tgt.is_const) or is_number and stars > 0 or is_ptr and stars >= 2
+                or tgt.c_tag in bad_tags or tgt.c_tag and no_struct(stars)
+                or conv.reader not in ("c", "java") and (tgt.nullable is True or not tgt.base.isidentifier())):
             return True
-        ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)
+        known = None if tgt.c_tag else conv.type_maps.get(tgt.base)
+        if known and is_ptr and (has_star or stars == 0 or known["to"] != raw_void):
+            return True
+        if known and not is_ptr and (not is_c or stars > 0 or known["to"] != raw_type):
+            return True
+        if known is None and is_c and _has_keyword(tgt.base, conv):
+            return True
     return False
 
 
 def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
     """True when `base` (walking typedef aliases) resolves by value to a C transparent pointer union."""
     for td in _declared(base, c_tag, unit):
-        if td.kind == "ptr_union" or td.target is None or td.target.pointers:
-            return td.kind == "ptr_union"
+        if td is None or td.kind == "ptr_union" or td.target is None or td.target.pointers:
+            return td is not None and td.kind == "ptr_union"
     return False
 
 
@@ -413,72 +382,54 @@ def argument_type(ref: RawTypeRef, unit: RawUnit, has_handle) -> RawTypeRef:
     return known.fields[0].type if known is not None and known.kind == "ptr_union" and known.fields else ref
 
 
-def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
-                        type_ranges: dict[str, tuple[int, int]], alias_fn,
-                        reserved: frozenset[str]) -> tuple[str, list[tuple[str, int]], str | None]:
-    """Validates a foreign `choice_set` enum's underlying type, non-emptiness, uniqueness, and range."""
-    if td.eval_failed:
-        return "", [], f"choice type '{sym}' has unevaluable variant expr"
-    if not td.variants:
-        return "", [], f"choice type '{sym}' has no variants"
+def validate_choice_set(cls, td, sym: str) -> tuple[str, list[tuple[str, int]]]:
+    """The integer type of a C enum in btrc, and its names, each with its value: one at least, and no value twice."""
+    check_bind(td.eval_failed, f"choice type '{sym}' has unevaluable variant expr")
+    check_bind(not td.variants, f"choice type '{sym}' has no variants")
+    under = cls._mp("rawI32")
     if td.underlying:
-        uref = alias_fn(RawTypeRef(td.underlying, td.underlying))
-        under = "" if uref.c_tag else conv.type_maps.get(uref.raw, {}).get("to", "")
-        if under not in int_types:
-            return "", [], f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
-    else:
-        under = raw_i32
-    seen_vals, rng, used_vs, safe_vs = set(), type_ranges.get(under), set(), []
-    for idx, (vn, vv) in enumerate(td.variants):
-        if vv in seen_vals:
-            return "", [], f"choice type '{sym}' has duplicate variant value {vv} on '{vn}'"
-        seen_vals.add(vv)
-        if rng is not None and not (rng[0] <= vv <= rng[1]):
-            return "", [], f"choice type '{sym}' variant '{vn}' value {vv} does not fit in '{under}'"
-        safe_vs.append((safe_name(vn, idx, used_vs, reserved), vv))
-    return under, safe_vs, None
+        ref = cls._resolve_alias(RawTypeRef(td.underlying, td.underlying))
+        under = "" if ref.c_tag else cls.conv.type_maps.get(ref.raw, {}).get("to", "")
+        check_bind(under not in cls.int_types, f"choice type '{sym}' has unsupported underlying type '{td.underlying}'")
+    limits, used, found = cls.type_ranges.get(under), set(), {}
+    for at, (name, value) in enumerate(td.variants):
+        check_bind(value in found, f"choice type '{sym}' has duplicate variant value {value} on '{name}'")
+        check_bind(limits is not None and not limits[0] <= value <= limits[1],
+                   f"choice type '{sym}' variant '{name}' value {value} does not fit in '{under}'")
+        found[value] = safe_name(name, at, used, cls.reserved)
+    return under, [(name, value) for value, name in found.items()]
 
 
-def int_lit_type(val_str: str, sym_key: str, raw_i64: str, raw_u64: str,
-                 type_ranges: dict[str, tuple[int, int]]) -> tuple[str, str | None]:
-    """Selects `raw_i64` then `raw_u64` for an integer macro literal, rejecting out-of-range values."""
-    ev = parse_const_int(val_str)
-    if ev is None:
-        return "", f"constant '{sym_key}' has non-literal value '{val_str}'"
-    for bt in (raw_i64, raw_u64):
-        rng = type_ranges.get(bt)
-        if rng is not None and rng[0] <= ev <= rng[1]:
-            return bt, None
-    return "", f"constant '{sym_key}' value '{val_str}' does not fit in '{raw_i64}' or '{raw_u64}'"
+def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
+    """The type of an integer macro, for which C has none, and its number: `i64`, or `u64` for what only that holds."""
+    number, types = parse_const_int(value), (cls._mp("rawI64"), cls._mp("rawU64"))
+    check_bind(number is None, f"constant '{sym}' has non-literal value '{value}'")
+    fits = [each for each in types if each in cls.type_ranges
+            and cls.type_ranges[each][0] <= number <= cls.type_ranges[each][1]]
+    check_bind(not fits, f"constant '{sym}' value '{value}' does not fit in '{types[0]}' or '{types[1]}'")
+    return fits[0], str(number)
 
 
-def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit: RawUnit) -> str | None:
-    """Verifies every emitted C retain/release helper is declared in a C11-included header or runtime prelude."""
-    preludes = {s.strip() for r in conv.rules_of("runtime_prelude")
-                for s in r.get("symbols", "").split(",") if s.strip()}
-    for h in handles.values():
+def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: RawUnit) -> None:
+    """Refuses a class whose retain or release function no header of the C file has, nor a prelude of the runtime."""
+    known = {"", *(s.strip() for r in conv.rules_of("runtime_prelude") for s in r["symbols"].split(","))}
+    for h in handles:
         for sym in (h.retain, h.release):
-            if not sym or sym in preludes:
-                continue
-            if unit.not_in_c(sym in unit.functions and unit.functions[sym].header_path or None):
-                return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
-    return None
+            fn = unit.functions.get(sym)
+            check_bind(sym not in known and unit.not_in_c(fn.header_path if fn else None),
+                       f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header")
 
 
-def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
-                       type_ranges: dict[str, tuple[int, int]]) -> str | None:
-    """Validates a non-C scalar constant literal against target ranges and JVM tag width."""
-    ev = parse_const_int(c.value)
-    if bt == surf.part("module", "rawBool"):
-        if c.value in (surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")):
-            return None
-        return None if (ev in (0, 1) and c.c_tag != "long") else (
-            f"constant '{sym_key}' has invalid flag literal '{c.value}'")
-    if ev is None:
-        return f"non-C constant '{sym_key}' has non-literal value '{c.value}'"
-    if (rng := type_ranges.get(bt)) is None:
-        return f"non-C constant '{sym_key}' cannot use scalar type '{bt}'"
-    if not (rng[0] <= ev <= rng[1]) or (c.c_tag == "long" and rng[1] < (1 << 62)) or (
-            c.c_tag == "int" and rng[1] >= (1 << 62)):
-        return f"constant '{sym_key}' value '{c.value}' mismatches type '{bt}'"
-    return None
+def scalar_literal(cls, c: RawConst, sym: str, kind: str) -> str:
+    """The number or flag of a constant that no C file can read, as btrc writes it."""
+    number, flags = parse_const_int(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
+    if kind == cls._mp("rawBool"):
+        check_bind(c.value not in flags and (number not in (0, 1) or c.c_tag == "long"),
+                   f"constant '{sym}' has invalid flag literal '{c.value}'")
+        return c.value if c.value in flags else flags[number]
+    check_bind(number is None, f"non-C constant '{sym}' has non-literal value '{c.value}'")
+    check_bind(kind not in cls.type_ranges, f"non-C constant '{sym}' cannot use scalar type '{kind}'")
+    low, high = cls.type_ranges[kind]
+    of_c = high >= 1 << 62 if c.c_tag == "int" else high < 1 << 62 if c.c_tag == "long" else False
+    check_bind(not low <= number <= high or of_c, f"constant '{sym}' value '{c.value}' mismatches type '{kind}'")
+    return str(number)
