@@ -26,6 +26,11 @@ class Node {
 		return Node(NodeKind.Atom, [text]);
 	}
 
+	/// The words of the nodes, by which two definitions are compared.
+	static string text(Vector<Node> nodes) {
+		return string.join(nodes.map((Node each) => f"({string.join(each.words, " ")} {Node.text(each.nodes)})"), "");
+	}
+
 	/// The atoms of the nodes, also of those in lists.
 	static Vector<string> atoms(Vector<Node> nodes) {
 		Vector<string> found = [];
