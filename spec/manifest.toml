@@ -142,7 +142,6 @@ status = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin
 result = "retained|borrowed|owned|text|copy|str_array|view:{name}|handle:{name}|nullable_handle:{name}"
 thread = "|ui|worker"
 blocking = "|{blockingKinds}"
-availability = "{text}"
 length = "{text}"
 realtime = false
 variadic = ["{c-type}"]

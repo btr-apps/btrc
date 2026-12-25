@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .bind_report import C_ABI_RE, STATUS, BindingError, MissingHeader, finalize_report  # noqa: F401
+from .bind_shared import C_ABI_RE, STATUS, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
 from .meta import extended, optional_only
 from .reader import Annotation, Declaration, LanguageError, read
 
@@ -43,8 +43,6 @@ class BoundParam:
     btrc_type: str
     raw_type: str
     c_type: str
-    raw_c: str
-    tier: str
     nullable: bool = False
     ownership: str = ""
     handle: str = ""
@@ -72,12 +70,11 @@ class BoundFunc:
     ret_nullable: bool
     ret_ownership: str
     ret_handle: str
-    ret_tier: str
+    ret_named: bool  # the manifest says what the result is
     status: dict[str, str]
     params: list[BoundParam] = field(default_factory=list)
     thread: str = ""
     blocking: str = ""
-    availability: str = ""
     header: str = ""
     safe_name: str = ""
     emitted_result: str = ""
@@ -116,8 +113,6 @@ class ClassifiedModule:
     tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
     link_flags: list[str] = field(default_factory=list)
     used_views: set[str] = field(default_factory=set)
-    report: dict = field(default_factory=dict)
-    report_json: str = ""
 
 
 @dataclass
@@ -258,9 +253,8 @@ class RawUnit:
             fn = self.functions.get(kind + key) or self.functions.get(key)
             if fn is None or kind and fn.is_static != (kind == "+"):
                 continue
-            if not kind and f"+{key}" in self.functions:
-                raise BindingError("E0144", f"'{owner}' itself and its objects both have '{selector}': "
-                                            f"bind '+{name}' or '-{name}'")
+            check_bind(not kind and f"+{key}" in self.functions,
+                       f"'{owner}' itself and its objects both have '{selector}': bind '+{name}' or '-{name}'")
             own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
             return replace(fn, owner=owner, result=own)
         return None
@@ -268,7 +262,7 @@ class RawUnit:
 
 def _macros(row: Annotation) -> list[str]:
     if wrong := [value for value in row.values if type(value) is not str or not MACRO_RE.match(value)]:
-        raise BindingError("E0144", f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
+        raise BindingError(f"{row.where}: @predefined takes macros as `-D` does, not '{wrong[0]}'")
     return row.texts()
 
 

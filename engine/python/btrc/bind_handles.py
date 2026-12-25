@@ -2,8 +2,8 @@
 
 import re
 
-from . import bind_params as bparams, bind_report as brep, bind_rules as br
-from .bind_report import check_bind
+from . import bind_params as bparams, bind_shared as bshare, bind_rules as br
+from .bind_shared import check_bind
 from .conventions import ClassifiedModule, Convention, HandleSpec, RawUnit, Surface
 
 BAD_TAG_KINDS = frozenset({"choice_set", "union_agg", "callable_sig"})
@@ -37,7 +37,7 @@ def prepare_handle_arrays(conv: Convention, entry: dict, surf: Surface, extra_ha
                 "unify": yes, "_synthetic": yes, "keyword": "*", "cType": surf.part("cb", "cVoidPtr")}
         if element:
             element = bparams.norm_c_abi(element, "handle-array c-type")
-            stars, base_const, _, top_const = brep.c_ptr_info(element, const)
+            stars, base_const, _, top_const = bshare.c_ptr_info(element, const)
             check_bind(top_const or base_const and not stars,
                        f"handle-array '{name}' c-type '{element}' cannot be top-level const")
             (tag, of), deep = tag_of(conv, element), element.endswith("*")
@@ -152,7 +152,7 @@ def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
 
 
 def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserved: frozenset[str],
-                      float_types: frozenset[str]) -> tuple[list[str], dict]:
+                      float_types: frozenset[str]) -> list[str]:
     """Emits a safe typed native handle array class (`[[native.bindings.handle-arrays]]`)."""
     cp, raw_void = lambda k: surf.part("cb", k), surf.part("module", "rawVoid")
     name, hname = ha["name"], ha["handle"]
@@ -164,16 +164,13 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str], reserv
     ct = bparams.norm_c_abi(ha.get("c-type", "") or hm.c_type, "handle-array c-type")
     check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
-    zero = brep.zero_literal(surf, hm.raw_type, float_types)
+    zero = bshare.zero_literal(surf, hm.raw_type, float_types)
     if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
         nc = cp("nullPointerCheck" if hm.is_ptr else "nullNumberCheck")
-        ret = cp("handleArrayRetain").format(retain_fn=brep.hlp_name(hm.retain)) if (
+        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if (
             hm.ownership == "rc" and hm.retain) else ""
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
     else:
         at_body = cp("harrAtPin")
-    cls = cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type,
-                                 zero=zero, at_body=at_body)
-    return [cls], {"name": name, "handle": hname, "c_type": ct,
-                   **({"handle_pattern": ha["handle-pattern"]} if ha.get("handle-pattern") else {}),
-                   **({"handle_c_type": ha["handle-c-type"]} if ha.get("handle-c-type") else {})}
+    return [cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type, zero=zero,
+                                   at_body=at_body)]

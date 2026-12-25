@@ -1,6 +1,5 @@
 """Live macOS SDK, MemoryRange pinning, and incremental binding-cache end-to-end tests."""
 
-import json
 import os
 import re
 import subprocess
@@ -438,8 +437,6 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIn("public u64 DISPATCH_TIME_FOREVER()", ds_btrc)
             self.assertIn('@abi("void *") Address<u8> object', ds_btrc)
             self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
-            rep = json.loads((pkg / "build" / "bindings" / here() / "MacOS.PowerProvider.report.json").read_text())
-            self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertTrue(out.startswith(
                 "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true fe=true asc=-1 url=true info="

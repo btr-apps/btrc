@@ -1,7 +1,6 @@
 """Where the headers of a system are, and what the readers need to find the end of a bracket in a list of tokens."""
 
 import os
-import re
 import subprocess
 from pathlib import Path
 

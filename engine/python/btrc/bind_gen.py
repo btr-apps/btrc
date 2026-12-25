@@ -16,7 +16,7 @@ from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
-from .bind_report import dedup_link_flags, finalize_report
+from .bind_shared import check_bind, dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 from .scheduler import Again, Job
@@ -59,7 +59,7 @@ def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
     return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
 
 
-def stated(wrong: list[str], code: str = "E0144") -> list[list]:
+def stated(wrong: list[str], code: str = BindingError.code) -> list[list]:
     return [["btrc.toml", 0, 0, code, why] for why in wrong]
 
 
@@ -181,7 +181,7 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
                 if missing and said.startswith(bind_pp.MANIFEST):  # it has the name of a file, and the line in it
                     name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]
                     said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
-                raise BindingError(err.code, said + sdk_note(target, other)) from None
+                raise BindingError(said + sdk_note(target, other)) from None
         finally:
             for source in sources:
                 note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
@@ -192,7 +192,7 @@ def stays_inside(source: bind_pp.Source, root: str) -> None:
     folders = [root, *(folder for folder, _ in source.folders)]
     for by, path in source.included:
         if by and by.is_relative_to(root) and not any(Path(path).is_relative_to(each) for each in folders):
-            raise BindingError("E0144", f"{by.relative_to(root)} includes {path}, which is outside of its package")
+            raise BindingError(f"{by.relative_to(root)} includes {path}, which is outside of its package")
 
 
 def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
@@ -235,7 +235,7 @@ def read_foreign(conv: conventions.Convention, store: str, names: list[str], pat
         [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
             part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
     except tools.Refused as error:
-        raise BindingError("E0144", ": ".join(error.args)) from None
+        raise BindingError(": ".join(error.args)) from None
     found = json.loads(said, object_hook=declared)
     return RawUnit(**{kind: dict(rows) for kind, rows in found.items()})
 
@@ -245,8 +245,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
-    if (conv := all_convs.get(job["conventions"])) is None:
-        raise BindingError("E0144", f"unknown convention '{job['conventions']}'")
+    check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
@@ -294,13 +293,13 @@ def run_bind_job(job: dict) -> bytes:
         scalar_types = int_types | native_floats | frozenset({
             surf.part("module", "rawBool"), surf.part("module", "rawVoid"),
         })
-        extra_blocks, cb_rep = bind_cb.emit_extras(
+        extra_blocks = bind_cb.emit_extras(
             surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
             signed_types, int_types, float_types)
         name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
         extra_blocks += structs
         facts.check()
-        finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
+        finalize_flags(classified, aug_conv)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
         skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
         classes = {}
@@ -308,14 +307,13 @@ def run_bind_job(job: dict) -> bytes:
             classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
                        for h in classified.handles.values()}
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges, more)
-        made = {"report": classified.report_json, "diagnostics": [], "link_flags": classified.link_flags,
-                "classes": classes,
+        made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
                                                 extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
-        code, name = (err.code, f"{job['module']}: ") if isinstance(err, BindingError) else ("E0144", "")
+        name = f"{job['module']}: " if isinstance(err, BindingError) else ""
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
-        made = {"diagnostics": stated([f"{name}{err}{note}"], code)}
+        made = {"diagnostics": stated([f"{name}{err}{note}"])}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
 
@@ -389,9 +387,6 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
         bkey, paths = key(bkey, found), sorted({*paths, *res["files"]})
     paths, absent = sorted({*paths, *res["files"]}), sorted({*absent, *res["absent"]})
     out_dir = Path(bind_dir(run, root))
-    rep_path = str(out_dir / f"{mod_name}.report.json")
-    if res.get("report"):
-        run.write(rep_path, res["report"].encode("utf-8"))
     for module, other in entry["shares"].items() if not res["diagnostics"] else ():
         [made] = yield [("bind entry", *other)]
         for name in entry["resources"].keys() & res["classes"].keys() if "classes" in made else ():

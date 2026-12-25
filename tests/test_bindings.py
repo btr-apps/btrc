@@ -1,6 +1,5 @@
 """End-to-end checks of SDK binding conventions, generated wrappers and error reports."""
 
-import json
 import subprocess
 import sys
 import tempfile
@@ -58,7 +57,7 @@ class BindingGeneratorTests(unittest.TestCase):
         clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, self.reserved,
                                        overrides or {}, self.byte_types, int_types, self.signed_types, self.type_ranges)
         mod = clf.classify_all(symbols, headers)
-        conventions.finalize_report(mod, conv, overrides or {})
+        conventions.finalize_flags(mod, conv)
         src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types, self.type_ranges)
         return mod, src
 
@@ -209,8 +208,6 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i32 getpid()", s_p)
         self.assertIn("public i32 dup(i32 oldfd)", s_p)
         self.assertIn("public (i32, i32) pipe()", s_p)
-        self.assertEqual(m_p.report["functions"][1]["result"], "i32")
-        self.assertEqual(m_p.report["functions"][2]["result"], "(i32, i32)")
         self.assertIn("public i64 read(i32 arg0, MemoryRange<u8> arg1)", s_p)
         self.assertIn("public (i64, i32) read_with_out(i32 fd)", s_p)
         self.assertIn("i32 err_code = @externErrno;\n\t\tthrow PlatformError(", s_p)
@@ -931,7 +928,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 self.assertTrue(any("E0144" in d for d in res_b.diagnostics), (bad_toml, res_b.diagnostics))
                 self.assertFalse(any("E0900" in d for d in res_b.diagnostics), (bad_toml, res_b.diagnostics))
 
-            # Valid build -> canonical path-free report -> edit header -> the report says it, with an error too
+            # Valid build -> path-free module -> edit header -> the module says it, with an error too
             tables(pkg,
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\n'
                 'header = ["bad.h"]\nsymbols = ["ok_add"]\n'
@@ -941,15 +938,14 @@ class BindingGeneratorTests(unittest.TestCase):
             )
             res2 = build.build(pkg, store, jobs=1)
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
-            rep_path = pkg / "build" / "bindings" / here() / "ErrApp.Bad.report.json"
-            rep_text = rep_path.read_text()
-            self.assertNotIn(str(tmp), rep_text)
+            module = pkg / "build" / "bindings" / here() / "ErrApp.Bad.btrc"
+            self.assertIn("public i32 ok_add(i32 a, i32 b)", module.read_text())
+            self.assertNotIn(str(tmp), module.read_text())
 
             (pkg / "bad.h").write_text("static inline long ok_add(long a, long b) { return a + b; }\n")
             res4 = build.build(pkg, store, jobs=1)
             self.assertTrue(res4.diagnostics)  # `ok_add` gives an i64 now
-            self.assertTrue(rep_path.is_file())
-            self.assertEqual(json.loads(rep_path.read_text())["functions"][0]["result"], "i64")
+            self.assertIn("public i64 ok_add(i64 a, i64 b)", module.read_text())
 
     def test_glibc_enum_identity_macro_preserved(self):
         """Glibc `enum { FOO = 0x4000, #define FOO FOO };` must keep enumerator constants while `#define X 1; #define X X` clears prior macros."""
@@ -987,7 +983,7 @@ class BindingGeneratorTests(unittest.TestCase):
         cfg = {"structs": structs}
         aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)
         mod = classifier(aug).classify_all(list(symbols), [("v.h", False)])
-        ex, _ = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit, self.reserved, int_t | self.float_types | {"bool", "void"}, self.type_ranges, self.signed_types, int_t)
+        ex = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit, self.reserved, int_t | self.float_types | {"bool", "void"}, self.type_ranges, self.signed_types, int_t)
         src = bind_gen.emit_module(self.surf, aug, mod, r.unit, self.float_types, self.type_ranges, frozenset(skip), ex)
         self.assertIn('public struct Pt', src)
         self.assertIn('@externStruct("struct Sz", Sz) {', src)

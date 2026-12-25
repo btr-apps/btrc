@@ -9,6 +9,7 @@ from functools import partial
 
 from . import bind_eval, bind_objc, bind_pp, bind_scan
 from .bind_c_decl import Base, Grammar, Named, Unreadable
+from .bind_shared import check_bind
 from .conventions import ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType, RawTypeRef
 
 MISSING = re.compile(r"file not found|No such file or directory")
@@ -43,7 +44,7 @@ class CReader(Grammar):
 
     def read(self, source: bind_pp.Source, logical: str = "") -> CReader:
         if source.error:
-            raise (MissingHeader if MISSING.search(source.error) else BindingError)("E0144", source.error)
+            raise (MissingHeader if MISSING.search(source.error) else BindingError)(source.error)
         self.source, self.unit.c_included_paths = source, source.files | {None} if logical else source.files
         self.toks, self.pos, self.header, end = [*source.toks, "", "", ""], 0, logical, len(source.toks)
         self.packs = source.packs
@@ -273,8 +274,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         full = objc.read(source(files, "objective-c")).unit
         # A declaration in the C file can't make a file-local definition visible. A known number can still be inlined.
         for name in sorted(objc.local - unit.functions.keys()):
-            if full.functions.pop(name, None) and name in wanted:
-                raise BindingError("E0144", f"'{name}' is local to an Objective-C header")
+            check_bind(full.functions.pop(name, None) and name in wanted, f"'{name}' is local to an Objective-C header")
             if (value := full.consts.get(name)) and value.is_variable:
                 full.consts[name] = replace(value, is_variable=False)
         for name, tokens in (full.statements or {}).items():

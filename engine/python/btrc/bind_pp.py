@@ -6,7 +6,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from .bind_report import check_lit
+from .bind_shared import check_lit
 from .bind_scan import C_TOKEN
 from .conventions import BindingError, Convention
 
@@ -61,7 +61,7 @@ def rows(path: str) -> list[str]:
     try:
         return [*map(str, tomllib.loads(Path(path).read_text()).values())]
     except ValueError as err:
-        raise BindingError("E0144", f"{Path(path).name}: {err}") from None
+        raise BindingError(f"{Path(path).name}: {err}") from None
 
 
 def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:

@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_report import STATUS, check_bind, listed
+from .bind_shared import STATUS, check_bind, listed
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
@@ -208,7 +208,7 @@ def checked(check: str, fail: str = "-1") -> dict[str, str]:
     """What a manifest says of an error by the name of its `check`."""
     kept = ("nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa")
     return {} if check == "none" else {"check": check, "ok": "0", "fail": fail,
-                                       "consumes": "f" if check in kept else "t", "tier": "manifest"}
+                                       "consumes": "f" if check in kept else "t"}
 
 
 def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -> dict[str, str]:
@@ -225,18 +225,18 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     for r in rules:
         types = listed(r, "types")
         if "*" in types or (not fn.result.c_tag and (fn.result.base in types or fn.result.raw in types)):
-            return {"tier": "convention", **r} if r.get("check") else {}
+            return r if r.get("check") else {}
     return {}
 
 
-def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tuple[str, str]:
-    """Determines whether a returned handle is `retained` (+1) or `borrowed` (+0) and which tier decided."""
+def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> str:
+    """Whether a returned handle is `retained` (+1) or `borrowed` (+0)."""
     if ov.get("result") in ("retained", "borrowed", "owned"):
-        return ("retained" if ov["result"] in ("retained", "owned") else "borrowed"), "manifest"
+        return "retained" if ov["result"] in ("retained", "owned") else "borrowed"
     if fn.result.ownership_attr in ("retained", "not_retained"):
-        return ("retained" if fn.result.ownership_attr == "retained" else "borrowed"), "decl"
+        return "retained" if fn.result.ownership_attr == "retained" else "borrowed"
     if h.ownership in ("unique", "borrowed"):
-        return ("retained" if h.ownership == "unique" else "borrowed"), "convention"
+        return "retained" if h.ownership == "unique" else "borrowed"
     words = set(WORD_SPLIT.findall(fn.name))
     for r in conv.rules_of("ownership_name"):
         if r.get("target") and r["target"] != fn.kind:
@@ -244,8 +244,8 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
         for tag, key in (("retained", "owned"), ("borrowed", "borrowed")):
             ws = listed(r, key)
             if prefix_hit(fn.name, ws) if r.get("match") == "prefix" else not words.isdisjoint(ws):
-                return tag, "convention"
-    return "borrowed", "convention"
+                return tag
+    return "borrowed"
 
 
 def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:

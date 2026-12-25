@@ -3,11 +3,11 @@
 import re
 from dataclasses import replace
 
-from . import bind_params as bparams, bind_report as brep, bind_rules as br
+from . import bind_params as bparams, bind_shared as bshare, bind_rules as br
 from .bind_c_decl import parse_variadic_types
 from .bind_const import c_number
 from .bind_eval import parse_const_int
-from .bind_report import check_bind
+from .bind_shared import check_bind
 from .bind_resources import STRUCT_KINDS
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
@@ -174,8 +174,8 @@ def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
     ), f"{record} {{ .{field}{f', .{own}' if own else ''}{rest}{''.join(f', .{name} = {empty}' for name in silent)} }}"
 
 
-def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: dict | None, cbn: str, sym_key: str,
-                         idx: int) -> BoundParam:
+def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: dict | None, cbn: str,
+                         sym_key: str) -> BoundParam:
     """Classifies what a function takes the declared callback `cbn` in: a function pointer, a block or a struct. An
     override has no `call` to say where the context goes, so there it's a block, which has its own."""
     cb, call = next((c for c in cls.callbacks if c["name"] == cbn), None), call or {}
@@ -195,12 +195,12 @@ def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: di
     elif cb.get("mode", "c") == "c":
         check_bind(not bparams.valid_fnptr(c_type), f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
         raw, abi = cls.surf.part("cb", "foreignFn"), c_type
-    return BoundParam(pname, "callback_fn", cbn, raw, abi, c_type, "manifest", handle=cbn, check=arg, orig_idx=idx)
+    return BoundParam(pname, "callback_fn", cbn, raw, abi, handle=cbn, check=arg)
 
 
 def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     """The C function of an entry in a callback's `calls`: its `fn` and `ctx` take that callback, which comes first."""
-    name, fn_only = cb["name"], not brep.takes_context(cb)
+    name, fn_only = cb["name"], not bshare.takes_context(cb)
     check_bind(not isinstance(call, dict) or bool(set(call) - CALL_KEYS), f"callback '{name}' call entry is invalid")
     sym, nulls, ctx = call.get("symbol", ""), call.get("nullable", ()), call.get("ctx", "")
     check_bind(not isinstance(nulls, (list, tuple)) or not all(isinstance(x, str) for x in nulls),

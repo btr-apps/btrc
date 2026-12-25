@@ -4,7 +4,7 @@ functions that the library finds for one object."""
 import re
 from dataclasses import replace
 
-from .bind_report import check_bind, rt_zero_return
+from .bind_shared import check_bind, rt_zero_return
 from .bind_rules import format_declared
 from .conventions import BoundFunc, ClassifiedModule, Convention, RawUnit, Surface
 

@@ -1,11 +1,11 @@
 """Safe `.btrc` binding source emitter driven exclusively by `spec/language/bindings.btrd` `@surface`."""
 
-from . import bind_load, bind_memory as bmem, bind_report as brep
+from . import bind_load, bind_memory as bmem, bind_shared as bshare
 from .bind_const import check_c_sym, emit_const
-from .bind_report import check_lit as _check_lit
+from .bind_shared import check_bind, check_lit as _check_lit
 from .bind_params import valid_fnptr
 from .bind_rules import OUT_ROLES, format_c_abi
-from .conventions import (C_ABI_RE, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
+from .conventions import (C_ABI_RE, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
 COPIES = ("text", "copy", "str_array")
@@ -19,8 +19,7 @@ def _indented(blocks: list[str]) -> str:
 
 
 def _check_c_abi(val: str, what: str = "abi") -> str:
-    if not (C_ABI_RE.match(val) or valid_fnptr(val)):
-        raise BindingError("E0144", f"unsafe C {what} '{val}'")
+    check_bind(not (C_ABI_RE.match(val) or valid_fnptr(val)), f"unsafe C {what} '{val}'")
     return val
 
 
@@ -29,7 +28,7 @@ def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, un
     if not sym or sym in emitted:
         return None
     emitted.add(sym)
-    hname, ap = brep.hlp_name(sym), surf.part("module", "abiParam")
+    hname, ap = bshare.hlp_name(sym), surf.part("module", "abiParam")
     if reader_kind != "c":
         p_str = ap.format(c_type=_check_lit(raw_arg, "abi"), raw_type=raw_arg, name="h_raw")
         tpl = "jniHelperBridge" if reader_kind == "java" else "wasmHelperBridge"
@@ -121,10 +120,10 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
                  "max_val": most, "len_type": p.len_type,
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
                  "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
-                 else brep.zero_literal(surf, p.elem_type or p.raw_type, float_types)}
+                 else bshare.zero_literal(surf, p.elem_type or p.raw_type, float_types)}
         flags = [flag for flag, on in (("Kept", has_c or p.nullable), ("Most", most < (1 << 63) - 1),
                                        ("Opt", p.nullable), ("Rt", fn.realtime), ("Jvm", fn.kind == "jvm_fn")) if on]
-        decl, prep, arg, paired, free = (brep.piece(surf, shape, flags, each).format(**given)
+        decl, prep, arg, paired, free = (bshare.piece(surf, shape, flags, each).format(**given)
                                          for each in ("Decl", "Prep", "Arg", "Paired", "Free"))
         for lines, line in ((decls, decl), (preps, prep), (frees, free)):
             lines.extend([line] * bool(line))
@@ -142,7 +141,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
         if p.ownership == "consumed":
             h, opt = handles[p.handle], "optHandle" if p.nullable else "handle"
             if h.ownership == "rc" and h.retain:
-                commits.append(wp(f"{opt}Retain").format(name=p.name, retain_fn=brep.hlp_name(h.retain)))
+                commits.append(wp(f"{opt}Retain").format(name=p.name, retain_fn=bshare.hlp_name(h.retain)))
             elif p.role != "objc_self":
                 commits.append(wp(f"{opt}Take").format(name=p.name))
     if fn.table or loaded is not None and fn.kind == "c_fn" and not fn.method:
@@ -174,7 +173,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     else:
         body_lines.extend(preps)
     if rt_guards:
-        zr = brep.rt_zero_return(surf, fn, outs, float_types, struct_types)
+        zr = bshare.rt_zero_return(surf, fn, outs, float_types, struct_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
     body_lines.extend(commits)
     if fn.status.get("check") == "endErrno":
@@ -189,7 +188,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
         if o.role == "out_handle":
             oh = handles[o.handle]
             if oh.raw_type == raw_ptr and oh.release and o.ownership != "borrowed":
-                body_lines.append(brep.wrap_opt_handle(surf, oh.name, True, oh.retain,
+                body_lines.append(bshare.wrap_opt_handle(surf, oh.name, True, oh.retain,
                                                        f"{o.name}_out", f"{o.name}_wrap", False,
                                                        fn.length if oh.memory else ""))
                 pre_wrapped.add(o.name)
@@ -226,9 +225,9 @@ def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bo
                  force_local: bool, length: str) -> tuple[list[str], str]:
     wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent else ""
     if nullable:
-        return [brep.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
+        return [bshare.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
                                      h.retain, expr, out, needs_ret, length)], out
-    pre = [wp("retainStmt").format(retain_fn=brep.hlp_name(h.retain), expr=expr)] if needs_ret else []
+    pre = [wp("retainStmt").format(retain_fn=bshare.hlp_name(h.retain), expr=expr)] if needs_ret else []
     if force_local:
         return [*pre, wp("wrapHandleLocal").format(type=h.name, out=out, expr=expr + length)], out
     return pre, wp("wrapHandle").format(type=h.name, expr=expr + length)
@@ -242,21 +241,21 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
         if (not fn.ret_nullable and h.raw_type == surf.part("module", "rawPtr")
-                and (fn.kind == "jvm_fn" or (fn.ret_tier == "manifest" and not fn.status))):
+                and (fn.kind == "jvm_fn" or fn.ret_named and not fn.status)):
             pl = [wp("nullResGuard").format(op=fn.name), *pl]
         return pl, pe
     listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
     given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
              "out": "str_out", "expr": "raw_res"}
     flags = [flag for flag, on in (("Opt", fn.ret_nullable), ("Jvm", fn.kind == "jvm_fn")) if on]
-    pre, expr = (brep.piece(surf, f"{fn.ret_role}Result", flags, each).format(**given) for each in ("Pre", "Expr"))
+    pre, expr = (bshare.piece(surf, f"{fn.ret_role}Result", flags, each).format(**given) for each in ("Pre", "Expr"))
     return [pre] * bool(pre), expr or "raw_res"
 
 
 def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                  handles: dict[str, HandleSpec], pre_wrapped: set[str] = frozenset()) -> tuple[str, list[str]]:
     wp, raw_ptr = lambda k: surf.part("wrapper", k), surf.part("module", "rawPtr")
-    ret_type, status_consumes = fn.emitted_result, brep.consumes_result(fn.status, bool(outs))
+    ret_type, status_consumes = fn.emitted_result, bshare.consumes_result(fn.status, bool(outs))
     if outs:
         r_exprs, handle_pre, guard_pre, text_pre = [], [], [], []
         has_throw_after = any(o.role == "out_handle" and not o.nullable
@@ -284,7 +283,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
             else:
                 r_exprs.append(f"{o.name}_out")
         pre_lines = [*handle_pre, *guard_pre, *text_pre]
-        return ret_type, [*pre_lines, wp("retStmt").format(expr=brep.together(surf, r_exprs))]
+        return ret_type, [*pre_lines, wp("retStmt").format(expr=bshare.together(surf, r_exprs))]
     if fn.ret_role == "unit" or status_consumes:
         return ret_type, []
     pl, pe = _wrap_primary(surf, fn, handles)
@@ -308,7 +307,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
              if '"' not in each or not each.startswith("#")]  # a constant text is in the module itself
     blocks, emitted_hlp, preludes = [], set(), set()
     raw_void = surf.part("module", "rawVoid")
-    given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in brep.listed(rule, "symbols")}
+    given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         if h.name in skip_handles:
             continue
@@ -322,7 +321,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
-    blocks.extend(bmem.emit_handle_class(surf, h, brep.hlp_name, float_types)
+    blocks.extend(bmem.emit_handle_class(surf, h, bshare.hlp_name, float_types)
                   for h in sorted(mod.handles.values(), key=lambda x: x.name)
                   if h.name not in skip_handles and not h.module)
     blocks.extend(extra_blocks)

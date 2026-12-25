@@ -5,7 +5,7 @@ from functools import partial
 from .bind_const import c_number
 from .bind_emit import _abi_order
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_report import c_base_type, check_bind, check_lit
+from .bind_shared import c_base_type, check_bind, check_lit
 from .bind_rules import format_c_abi, format_declared, resolve_alias
 from .conventions import ANON_TAG, ClassifiedModule, Convention, RawParam, RawTypeRef, RawUnit, Surface
 

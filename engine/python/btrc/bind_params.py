@@ -3,7 +3,7 @@
 import re
 
 from .bind_memory import lend_lengths
-from .bind_report import c_base_type, c_ptr_info, check_bind
+from .bind_shared import c_base_type, c_ptr_info, check_bind
 from .conventions import C_ABI_RE, Convention, RawUnit, Surface
 
 C_FIELD_RE = re.compile(

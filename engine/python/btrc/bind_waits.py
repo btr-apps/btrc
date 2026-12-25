@@ -1,6 +1,6 @@
 """Which functions of C, Objective-C and WebIDL can wait, as the conventions and the manifests say."""
 
-from .bind_report import check_bind, listed
+from .bind_shared import check_bind, listed
 from .conventions import Convention, RawFunc, RawUnit
 
 

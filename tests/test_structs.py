@@ -5,7 +5,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_structs
 """
 
-import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -589,12 +589,11 @@ void main() {
             self.assertIn("btrc__to_c__", geo_c)
             self.assertIn("btrc__from_c__", geo_c)
 
-            # The report names the fields of a value.
-            rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
+            # The module names the fields of a value.
+            module = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.btrc"
             def fields():
-                structs = json.loads(rep_path.read_text())["structs"]
-                vec = next(each for each in structs if each["name"] == "Vec2i")
-                return [field["name"] for field in vec["fields"]]
+                vec = module.read_text().partition("struct Vec2i {")[2].partition("}")[0]
+                return re.findall(r"i32 (\w+) = ", vec)
 
             self.assertEqual(fields(), ["x", "y"])
             (tmp / "ValRec" / "geo.h").write_text(GEO_H.replace("struct Vec2i { int x; int y; }", "struct Vec2i { int x; int y; int z; }"))

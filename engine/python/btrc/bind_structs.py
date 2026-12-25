@@ -11,7 +11,7 @@ from dataclasses import replace
 from functools import partial, reduce
 
 from .bind_com import find_method
-from .bind_report import check_bind, zero_literal
+from .bind_shared import check_bind, zero_literal
 from .bind_rules import enum_scalar, fields_of, format_c_abi, function_named, resolve_alias, safe_ident
 from .bind_values import buffer_elem, named_handle
 from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
