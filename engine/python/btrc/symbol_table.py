@@ -327,7 +327,8 @@ class SymbolTable:
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
         self.native: bool = job["native"]  # whether its package can declare what the target supplies
-        self.generated: bool = bool(job.get("generated"))  # compiler-generated binding module
+        # The modules whose classes the module of a binding can wrap a C object in: itself, and those in `resources`.
+        self.generated: list[str] = job.get("generated", [])
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each annotation of a program that is named here: its qualified name, and what its rule forbids if it is one.
         self.annotations: dict[str, list] = job.get("annotations", {})
@@ -372,10 +373,11 @@ class SymbolTable:
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
         """The error for a use of something that this declaration can't use: what is private is for its type and
-        that type's members, and what isn't exported is for its package, and for the bodies of the language."""
+        that type's members, and what isn't exported is for its package, for a binding that shares the class, and for the
+        bodies of the language."""
         if access == "private" and split(type)[0] != split(self.owner or f"{self.module}.{self.own['name']}")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.own["package"] and not (
+        if not access and package != self.own["package"] and split(type)[0].rpartition(".")[0] not in self.generated and not (
                 word and word.expansion and word.expansion.feature):
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None

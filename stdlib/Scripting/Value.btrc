@@ -374,7 +374,7 @@ public struct ScriptValue implements IFormattable, IHashable {
 		return text.toString();
 	}
 
-	@inline @noThrow private static bool intEqualsFloat(i64 i, f64 f) {
+	@inline @noThrow static bool intEqualsFloat(i64 i, f64 f) {
 		return Math.isFinite(f) && Math.trunc(f) == f && f >= I64_MIN_EXACT_F64 && f < I64_UPPER_BOUND_F64 && i64(f) == i;
 	}
 
