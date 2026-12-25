@@ -10,6 +10,7 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
+from test_gpu_math import GpuCase
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
@@ -37,6 +38,15 @@ class KnownBugs(Case):
     return all;
 }
 """, corpus="Gallery")
+
+
+class ShaderBugs(GpuCase):
+    @unittest.expectedFailure  # Vulkan on the RTX 4090 gives 0xFFFFFFFF for both low words
+    def test_the_low_word_of_a_float_converted_to_u64(self):
+        words = self.on_the_gpu("spirv", {"u64": "u32(u64(Math.f32FromBits(0x4F800000 + i)))"}, "")
+        if words is None:
+            self.skipTest("no Vulkan device here")
+        self.assertEqual(words[:2], [0, 512])  # 2^32 and the next f32
 
 
 if __name__ == "__main__":
