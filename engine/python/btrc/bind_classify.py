@@ -78,6 +78,9 @@ class Classifier:
         self.used_fns.update((cand, f"raw_{cand}") if reserve_raw else (cand,))
         return cand
 
+    def stands_for(self, name: str, ref: RawTypeRef) -> bool:
+        return bcom.stands_for(self, name, ref)
+
     def _seq_elem_type(self, raw_elem: str) -> str:
         res = None if raw_elem.endswith("?") else self._resolve_alias(RawTypeRef(raw_elem, raw_elem))
         if res is None or res.seq_elem or res.is_promise or res.nullable is True or res.fn_ptr is not None:
