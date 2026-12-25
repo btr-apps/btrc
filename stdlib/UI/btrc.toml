@@ -76,7 +76,7 @@ symbols = [
 	"NSApplication.postEvent:atStart:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
-	"NSApplication.sharedApplication", "NSApplication.running", "NSApplication.activationPolicy",
+	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.running", "NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
@@ -128,7 +128,8 @@ symbols = [
 	"NSOpenPanel.setAllowsMultipleSelection:", "NSOpenPanel.allowsMultipleSelection", "NSOpenPanel.URLs",
 	"NSSavePanel.savePanel", "NSSavePanel.setTitle:", "NSSavePanel.title", "NSSavePanel.setNameFieldStringValue:",
 	"NSSavePanel.nameFieldStringValue", "NSSavePanel.setAllowedFileTypes:", "NSSavePanel.setDirectoryURL:",
-	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.runModal", "NSSavePanel.URL",
+	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.beginWithCompletionHandler:",
+	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 ]
@@ -156,6 +157,8 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSControl.sendAction:to:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
 "NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:UiActionTarget" } }
+"NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
+"NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UiPanelAnswer" } }
 
 [[native.bindings.records]]
 name = "CgPoint"
@@ -222,6 +225,15 @@ super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
 ]
+
+# AppKit calls it once, when the user has closed a panel. The program's own function runs in it, so it isn't "ui".
+[[native.bindings.callbacks]]
+name = "UiPanelAnswer"
+thread = "caller"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "response", c-type = "NSModalResponse", type = "i64" }]
 
 # AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
 # a control runs in it, and nothing keeps that from blocking.

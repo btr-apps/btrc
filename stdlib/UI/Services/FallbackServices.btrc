@@ -1,5 +1,7 @@
 //! FallbackServices: portable non-macOS implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
 
+const string NO_FILE_DIALOG = "there is no file dialog for this system yet";
+
 string? platformClipboardReadText(string? boardName) {
 	return null;
 }
@@ -85,11 +87,19 @@ class PlatformMenuPeer {
 	}
 }
 
-(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+void platformAskOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, Function<void(Vector<string>)> _answer) {
+	throw PlatformError(NO_FILE_DIALOG, -1);
+}
+
+void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, Function<void(Vector<string>)> _answer) {
+	throw PlatformError(NO_FILE_DIALOG, -1);
+}
+
+(bool, Vector<string>) platformProbeOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
 	return (false, Vector<string>());
 }
 
-(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+(bool, string?) platformProbeSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
 	return (false, null);
 }
 

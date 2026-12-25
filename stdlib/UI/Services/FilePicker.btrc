@@ -1,5 +1,6 @@
-//! FilePicker: native open/save file and directory dialogs backed on macOS by `NSOpenPanel` and `NSSavePanel`.
+//! FilePicker: asks the user for files and folders, in the system's own dialogs.
 
+import Library.Core.Reactive.Background;
 import Library.System.Path;
 import Library.UI.Services.PlatformServices;
 
@@ -102,7 +103,7 @@ public struct FilePickerOptions {
 	}
 }
 
-/// Outcome of a `FilePicker.open` or `FilePicker.save` invocation.
+/// The settings that a panel has which was made without showing it.
 public struct FilePickerResult {
 	public Vector<string> paths;
 	public bool accepted;
@@ -112,41 +113,57 @@ public struct FilePickerResult {
 		self.paths = paths;
 	}
 
-	/// Returns the first selected path, or `null` if cancelled or empty.
 	public string? firstPath { get => self.paths.isEmpty ? null : self.paths[0]; }
 }
 
-/// Native open/save file dialog service (`NSOpenPanel` / `NSSavePanel` on macOS).
-public class FilePicker {
-	/// Presents the native open file/directory chooser (`NSOpenPanel.runModal` on macOS).
-	public static FilePickerResult open(FilePickerOptions options) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
-		var (ok, paths) = platformFilePickerOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, false);
-		return FilePickerResult(ok, paths);
-	}
-
-	/// Presents the native save file chooser (`NSSavePanel.runModal` on macOS).
-	public static FilePickerResult save(FilePickerOptions options) {
-		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
-		var (ok, path) = platformFilePickerSave(options.title, exts, options.defaultFileName, options.initialDirectory, false);
-		Vector<string> out = Vector<string>();
-		if (ok && path != null) {
-			out.push(path);
+/// Gives `chosen` the paths, and ends `run`: with an error if there are none, or if `chosen` fails.
+void endChoice(Run run, Vector<string> paths, Function<void(Vector<string>)> chosen) {
+	string error = "";
+	if (paths.isEmpty) {
+		error = "canceled";
+	} else {
+		try {
+			chosen(paths);
+		} catch (IError failed) {
+			error = failed.message();
 		}
-		return FilePickerResult(ok, out);
+	}
+	run.end(error);
+}
+
+/// The system's dialogs for files: `NSOpenPanel` and `NSSavePanel` on macOS. Other systems have none yet, and there a
+/// question is a `PlatformError`.
+///
+/// Nothing waits for the user. A question returns at once with a `Run`, which ends when they have answered, with the error
+/// "canceled" if they chose nothing. A command can return that `Run` as its own.
+public class FilePicker {
+	/// Asks for files or folders to open, and calls `chosen` with their paths.
+	public static Run open(FilePickerOptions options, Function<void(Vector<string>)> chosen) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
+		Run run = Run();
+		platformAskOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, chosen); });
+		return run;
 	}
 
-	/// Creates and configures a live `NSOpenPanel` without blocking on `runModal`, verifying native panel configuration.
+	/// Asks where to save a file, and calls `chosen` with its path.
+	public static Run save(FilePickerOptions options, Function<void(string)> chosen) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
+		Run run = Run();
+		platformAskSave(options.title, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, (chosenPaths) => { chosen(chosenPaths[0]); }); });
+		return run;
+	}
+
+	/// Makes a panel for opening files without showing it, and reads its settings.
 	public static FilePickerResult probeOpenPanel(FilePickerOptions options) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
-		var (ok, info) = platformFilePickerOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, true);
+		var (ok, info) = platformProbeOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory);
 		return FilePickerResult(ok, info);
 	}
 
-	/// Creates and configures a live `NSSavePanel` without blocking on `runModal`, verifying native panel configuration.
+	/// Makes a panel for saving a file without showing it, and reads its settings.
 	public static FilePickerResult probeSavePanel(FilePickerOptions options) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
-		var (ok, name) = platformFilePickerSave(options.title, exts, options.defaultFileName, options.initialDirectory, true);
+		var (ok, name) = platformProbeSave(options.title, exts, options.defaultFileName, options.initialDirectory);
 		Vector<string> out = Vector<string>();
 		if (name != null) {
 			out.push(name);
