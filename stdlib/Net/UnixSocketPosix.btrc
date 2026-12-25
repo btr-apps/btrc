@@ -129,7 +129,7 @@ class PlatformUnixStream {
 
 /// An `AF_UNIX` listener, which removes its socket file when it closes.
 class PlatformUnixListener {
-	private const FileDescriptor fd;
+	@closes private const FileDescriptor fd;
 	const string path;
 	private const Atomic<bool> stopped = Atomic<bool>(false);
 
