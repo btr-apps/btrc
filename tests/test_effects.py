@@ -114,15 +114,20 @@ class Effects(Case):
             "bad();",
             before="class Box {\n\tpublic i64 x = 1;\n}\n@alloc(arena)\nvoid bad() {\n\tBox b = Box();\n}\n\n",
             corpus="Gallery")
-        # @ui forbids @blocking(...) and Console.print (including transitive ConsoleOutput.writeLine -> Memory.writeLine).
+        # @ui forbids @blocking(...), also through what it calls. Console.print allocates, and a thread writes its lines.
         self.reports(
             "Program.btrc:5:2: error E0136: 'ioWork' has effect 'blocks:io', forbidden here (blocks)",
             "bad();",
             before="@blocking(io)\nvoid ioWork() {}\n@ui\nvoid bad() {\n\tioWork();\n}\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > ConsoleOutput.writeLine",
+            "Program.btrc:6:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn",
             "bad();",
-            before='@ui\nvoid bad() {\n\tConsole.print("hi");\n}\n\n', corpus="Gallery")
+            before='@blocking(io)\nvoid ioWork() {}\nvoid passOn() { ioWork(); }\n@ui\nvoid bad() {\n\tpassOn();\n}\n\n', corpus="Gallery")
+        self.prints(["hi", "3", "true"], "good();", before='@ui\nvoid good() {\n\tConsole.print("hi");\n\ti64 three = 3;\n\tConsole.print(three);\n\tConsole.print(true);\n}\n\n')
+        self.reports(
+            "Program.btrc:3:2: error E0136: 'bad' forbids 'allocates', reached 'allocates' via bad > ConsoleOutput.writeLine",
+            "bad();",
+            before='@realtime\nvoid bad() {\n\tConsole.print("hi");\n}\n\n', corpus="Gallery")
         # Self-contradictory annotations.
         self.reports(
             "Program.btrc:3:6: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'bad'",
@@ -404,9 +409,9 @@ class Effects(Case):
             "Console.print(bad());",
             before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
         self.reports(
-            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo > ConsoleOutput.writeLine",
+            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo",
             "Console.print(badUi());",
-            before='i64 doIo() { Console.print("hi"); return 1; }\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
+            before='i64 doIo() { ioWork(); return 1; } @blocking(io) void ioWork() {}\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
             corpus="Gallery")
 
     def test_an_object_read_from_a_structure_keeps_its_type(self):

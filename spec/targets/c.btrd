@@ -937,19 +937,18 @@ irreducible readProperty;
 	failing = "{field}__try__(&failed__{n}, {object}, {value})")
 irreducible writeProperty;
 
-// Writes a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
-@emit("btrc__put_number__",
-	helpers = "static inline void btrc__put_number__(char *text__) {{\n\tchar *end__ = text__;\n\tfor (const char *at__ = text__; *at__ != '\\0'; at__ = at__ + 1) {{\n\t\tif ((*at__ >= '0' && *at__ <= '9') || (*at__ >= 'a' && *at__ <= 'z') || *at__ == '+' || *at__ == '-') {{\n\t\t\t*end__ = *at__;\n\t\t\tend__ = end__ + 1;\n\t\t}} else if (end__ == text__ || end__[-1] != '.') {{\n\t\t\t*end__ = '.';\n\t\t\tend__ = end__ + 1;\n\t\t}}\n\t}}\n\t*end__ = '\\0';\n\tputs(text__);\n}}")
-@include("stdio.h")
-helper putNumber;
-@emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
+@emit("btrc__print__{T}__({value})",
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint length = snprintf(text, sizeof text, \"%\" {T.format}, value);\n\t{helper.line}((const uint8_t *)text, length, false);\n}}")
+@include("inttypes.h", "stdbool.h", "stdint.h", "stdio.h")
 irreducible print;
 @when(T, floating)
 @emit("btrc__print__{T}__({value})",
-	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\tputs(\"nan\");\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
-@include("stdio.h", "stdlib.h")
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tif (value != value) {{\n\t\t{helper.line}((const uint8_t *)\"nan\", 3, false);\n\t}} else {{\n\t\t{helper.putNumber}(text);\n\t}}\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
-@emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
+@emit("btrc__print_bool__({value})",
+	helpers = "static inline void btrc__print_bool__(bool value) {{\n\t{helper.line}((const uint8_t *)(value ? \"true\" : \"false\"), value ? 4 : 5, false);\n}}")
+@include("stdbool.h", "stdint.h")
 irreducible printBool;
 
 @emit("({T})(({T.math})0 - ({T.math}){a})")

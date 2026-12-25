@@ -133,7 +133,8 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
 def chosen(writer, core: Core, emit, name: str = ""):
     """The template of a node: its main one or the one with this name, or the form of it that the node needs."""
     if name:  # what an object's table has for an @inline method raises the realtime depth, if that can matter
-        entered = any(each.feature.forbids for each, _ in writer.fn_hooks) and core.values and emit.named.get(f"{name}Entered")
+        entered = any(each.feature.forbids for each, _ in writer.fn_hooks) and core.values and (
+            emit.named.get(f"{name}Entered"))
         body = next((value for each, value in zip(core.feature.parameters, core.values or ()) if each.has("body")), [])
         enters = entered and (writer.preconditions or writer.postconditions
                               or releases.may_release(writer.types, writer.borrowed_locals, body))
@@ -172,17 +173,24 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     writer.includes.update(emit.includes)
     param_texts, body_lines, extra = [], [], {}
 
+    def filled(template: Template) -> str:
+        # What follows the body is on the line of the function value again.
+        given = {"env": [env], "params": param_texts, "body": body_lines, **extra}
+        given["line"] = [writer.on_line(core, "\n")[:-1]]
+        return template.fill(lambda slot: slot.joined([text for text in given[slot.name] if text])
+                             if slot.name in given else writer.slot(core, slot)[0])
+
     def written(definition: Template, value: Template) -> tuple[str, int, str]:
-        filled, text = (each.fill(lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, extra))
-                        for each in (definition, value))
-        writer.closures.append(writer.on_line(core, filled))
+        code, text = filled(definition), filled(value)
+        writer.closures.append(writer.on_line(core, code))
         return text, value.precedence, value.operator
 
     if core.feature.callable in ("reference", "bound"):
         # A function raises the depth itself for what it promises, except an @inline one.
         function, asked = releases.called(core), writer.types[core.closure.get("given", core.type)].forbids
-        extra = dict(zip(("before", "after"), hooks(writer, lambda each: (
-            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()))
+        before, after = hooks(writer, lambda each: (
+            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()
+        extra = {"before": before, "after": after}
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
     body_core = marked(core, "body")
@@ -209,7 +217,6 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     if not flow_analysis.ends(stmts, "any"):
         body_lines += [inner.release(loc) for loc in reversed(inner.scopes[-1])]
         body_lines += list(reversed(inner.fn_leave))
-    body_lines = [line for line in body_lines if line]
     writer.closure_count = inner.closure_count
     if not captures:
         return written(emit.named["staticDef"], emit.template)
@@ -226,25 +233,6 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         writer.raw_cell = False
     return written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
                    emit.named["heapExpr"])
-
-
-def fill_lambda_slot(writer, core: Core, slot: Slot, env: str, params: list[str], body: list[str],
-                     extra: dict[str, list[str]]) -> str:
-    """Fills one slot inside a closure definition or expression template."""
-    if slot.name == "env":
-        return env
-    if slot.name == "params":
-        joined = "".join(slot.separator + p for p in params) if slot.prefix else slot.separator.join(params)
-        return joined or slot.empty
-    if slot.name == "body":
-        return slot.separator.join(body) or slot.empty
-    if slot.name == "line":  # what follows the body is on the line of the function value again
-        return writer.on_line(core, "\n")[:-1]
-    if slot.name in extra:
-        items = [x for x in extra[slot.name] if x]
-        joined = "".join(slot.separator + x for x in items) if slot.prefix else slot.separator.join(items)
-        return joined or slot.empty
-    return writer.slot(core, slot)[0]
 
 
 def prepend_closures(writer, text: str) -> str:

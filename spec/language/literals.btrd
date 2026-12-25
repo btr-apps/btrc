@@ -117,7 +117,12 @@ SourceLocation sourceLocation(@place(module) String module, @place(function) Str
 	SourceLocation(module, function, @sourceLine)
 }
 
-/// Prints text on a line of its own.
+/// Prints text on a line of its own. Lines that several threads print at once don't mix.
+///
+/// In a program without a window, a print waits until the line is written. A program with a window doesn't wait: from the
+/// first `UiSession` on, a thread writes the lines, in their order. So what a click runs can print. When the program ends,
+/// also through a failed check or an error that nobody catches, every line that it printed before is written first. A line
+/// that another thread prints at that moment can be lost, and so can those that still wait when a signal kills the program.
 @reducible("Console.print(value)")
 void printString(string value) {
 	ConsoleOutput.writeLine(value)

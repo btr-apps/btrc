@@ -11,7 +11,7 @@ from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
 from .intervals import lasts
-from .loader import HELPER, VALUE
+from .loader import VALUE
 from .lowering import repeatable
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
@@ -252,7 +252,8 @@ def place(writer, core: Core, emit) -> None:
     An array of equal elements would be on the stack twice before it is stored."""
     where = emit.named.get("place")
     value = writer.source(core.values[-1]) if where and where.slots and isinstance(core.values[-1], Core) else None
-    if value is not None and value not in writer.held and "into" in writer.target.emit(value, writer.types).named and all(
+    if value is not None and value not in writer.held and (
+            "into" in writer.target.emit(value, writer.types).named) and all(
             repeatable(writer.types, each) for each in core.values[:-1] if isinstance(each, Core)):
         writer.places[id(value)] = where.fill(lambda slot: writer.slot(core, slot)[0])
 
@@ -343,9 +344,9 @@ def named_twice(types: Types, core: Core, owner: Core) -> bool:
 
 
 def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
-    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
-    address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as `cross(a, b).y`,
-    is read from a copy."""
+    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes
+    its address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as
+    `cross(a, b).y`, is read from a copy."""
     return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
             or value is layout.projected(types, core) and value.feature.annotation("lvalue") is not None)
 
@@ -449,16 +450,8 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
         raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{label}'")
     emit = writer.target.emits[feat.name][-1]
     writer.includes.update(emit.includes)
-    tpl = emit.named[named]
-
-    def sub(slot: Slot) -> str:
-        if slot.name == HELPER:
-            return writer.helper(slot.named)
-        if slot.name in vals:
-            return vals[slot.name]
-        return writer.type(type_name, slot.named)
-
-    return tpl.fill(sub), tpl.precedence, tpl.operator
+    tpl, types = emit.named[named], dict.fromkeys(feat.generics, type_name)
+    return writer.fill(tpl, types=types, **vals), tpl.precedence, tpl.operator
 
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
@@ -489,7 +482,8 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
     if not own:  # who can't see a private field
-        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"] if name in consts and access != "private"}
+        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"]
+                  if name in consts and access != "private"}
         fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},

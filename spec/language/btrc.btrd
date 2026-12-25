@@ -688,11 +688,11 @@ R callStatic<O, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeA
 	Arguments arguments);
 
 /// Prints a number on a line of its own.
-@irreducible("Console.print(value)") @effect(blocks)
+@irreducible("Console.print(value)") @effect(allocates)
 void print<T : number>(T value);
 
 /// Prints true or false on a line of its own.
-@irreducible("Console.print(value)") @effect(blocks)
+@irreducible("Console.print(value)") @effect(allocates)
 void printBool(bool value);
 
 /// Negation. Negating the smallest value of an integer type gives it back.
