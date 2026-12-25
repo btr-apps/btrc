@@ -9,6 +9,8 @@ const u64 EXIF_SRGB = 1;
 
 /// The most entries in a TIFF's directory. The format has about 100 tags.
 const i64 TIFF_MAX_FIELDS = 4096;
+/// Maximum number of values read from a single TIFF tag array.
+const i64 TIFF_MAX_TAG_VALUES = 1048576;
 
 /// The strips and tiles of a TIFF may unpack to this many times the bytes of the decoded image, and to at least that many.
 /// They have more than the image if a pixel has samples that aren't colors, or if tiles reach beyond the right edge.
@@ -81,35 +83,54 @@ class TIFFDecoder {
 		}
 	}
 
+	private i64 readValueAt(TIFFField field, i64 size, i64 index) {
+		i64 at = field.offset + index * size;
+		return size == 1 ? i64(self.file.bytes[at]) : (size == 2 ? i64(self.file.u16At(at)) : i64(self.file.u32At(at)));
+	}
+
 	/// The numbers of a tag, or none if the file doesn't have it.
 	private Vector<i64> numbers(TIFFTag tag) {
 		TIFFField? field = self.fields[u16(tag)];
 		if (field == null) {
 			return [];
 		}
+		if (field.count > TIFF_MAX_TAG_VALUES) {
+			throw FormatError("TIFF: tag entry count exceeds limit");
+		}
 		i64 size = TIFFDecoder.typeSize(field.type);
 		Vector<i64> out = Vector<i64>(field.count);
 		for (i64 i = 0; i < field.count; i += 1) {
-			i64 at = field.offset + i * size;
-			out.push(size == 1 ? i64(self.file.bytes[at]) : (size == 2 ? i64(self.file.u16At(at)) : i64(self.file.u32At(at))));
+			out.push(self.readValueAt(field, size, i));
 		}
 		return out;
 	}
 
 	/// The first number of a tag.
 	private i64? number(TIFFTag tag) {
-		return self.numbers(tag).first();
+		TIFFField? field = self.fields[u16(tag)];
+		if (field == null || field.count == 0) {
+			return null;
+		}
+		return self.readValueAt(field, TIFFDecoder.typeSize(field.type), 0);
 	}
 
 	/// The one number that a tag has for every sample.
 	private i64? commonNumber(TIFFTag tag) {
-		Vector<i64> all = self.numbers(tag);
-		for v in all {
-			if (v != all[0]) {
+		TIFFField? field = self.fields[u16(tag)];
+		if (field == null || field.count == 0) {
+			return null;
+		}
+		if (field.count > TIFF_MAX_TAG_VALUES) {
+			throw FormatError("TIFF: tag entry count exceeds limit");
+		}
+		i64 size = TIFFDecoder.typeSize(field.type);
+		i64 first = self.readValueAt(field, size, 0);
+		for (i64 i = 1; i < field.count; i += 1) {
+			if (self.readValueAt(field, size, i) != first) {
 				throw FormatError("TIFF: samples of different kinds in one pixel aren't supported");
 			}
 		}
-		return all.first();
+		return first;
 	}
 
 	private void readLayout() {

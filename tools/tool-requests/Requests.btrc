@@ -6,6 +6,9 @@
 import Library.Core.Bytes.{ByteReader, ByteWriter};
 import ToolRequests.Pipes;
 
+const i64 MAX_REQUEST_PARTS = 65536;
+const i64 MAX_PART_BYTES = 268435456;
+
 /// Thrown by a tool that can't do what a request asks for. btrc gets the words, and says them at the place that it knows.
 public class Refusal extends Error {
 	public const Vector<string> words;
@@ -29,9 +32,20 @@ public class Refusal extends Error {
 public void answerRequests(Function<Vector<MemoryRange<u8>>(Vector<MemoryRange<u8>>)> answer) {
 	i64? count = readNumber();
 	while (count != null) {
+		if (count > MAX_REQUEST_PARTS) {
+			return;
+		}
 		Vector<MemoryRange<u8>> parts = [];
 		for (i64 i = 0; i < count; i += 1) {
-			parts.push(readExact(readNumber() || 0));
+			i64? length = readNumber();
+			if (length == null || length > MAX_PART_BYTES) {
+				return;
+			}
+			MemoryRange<u8> part = readExact(length);
+			if (part.length < length) {
+				return;
+			}
+			parts.push(part);
 		}
 		MemoryRange<u8> made = message(answered(answer, parts));
 		i64 done = 0;
@@ -55,9 +69,15 @@ Vector<MemoryRange<u8>> answered(Function<Vector<MemoryRange<u8>>(Vector<MemoryR
 }
 
 MemoryRange<u8> message(Vector<MemoryRange<u8>> parts) {
+	if (parts.length > i64(U32_MAX)) {
+		throw Error("tool response exceeds maximum part count");
+	}
 	ByteWriter all = ByteWriter();
 	all.writeU32LE(u32(parts.length));
 	for part in parts {
+		if (part.length > i64(U32_MAX)) {
+			throw Error("tool response part exceeds 4 GiB wire limit");
+		}
 		all.writeU32LE(u32(part.length));
 		all.writeBytes(part);
 	}
