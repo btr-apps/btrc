@@ -340,7 +340,6 @@ void main() {
             shutil.copytree(Path(__file__).parents[1] / "stdlib/Audio/Devices", package)
             (package / "Main.btrc").write_text(IMPORTS + """import Library.Audio.Devices.PipeWireBackend;
 import Library.Audio.Devices.PipeWireGraph;
-import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.System.Process;
 """ + LEVELS + """
 void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
@@ -356,9 +355,6 @@ void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
 }
 
 void main() {
-	if (!RawPipeWireLibrary.isLoaded()) {
-		throw StateError("PipeWire is unavailable");
-	}
 	PipeWireBackend backend = PipeWireBackend();
 	// Room for what the daemon has at the start, but not for a hundred settings more.
 	backend.graph = PipeWireGraph.open(64);
