@@ -1,6 +1,6 @@
 //! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
 
-import Library.Core.Bytes.{ASCII, ByteWriter};
+import Library.Core.Bytes.{ASCII, ByteWriter, Hex};
 import Library.Core.Text.UTF8;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
@@ -137,12 +137,6 @@ struct HTTPHeader {
 	public string name;
 	public string lowerName;
 	public string value;
-
-	@inline @noThrow public HTTPHeader(string name, string lowerName, string value) {
-		self.name = name;
-		self.lowerName = lowerName;
-		self.value = value;
-	}
 }
 
 /// Case-insensitive HTTP header collection preserving insertion order and validating RFC 9110 syntax.
@@ -338,7 +332,7 @@ public class HTTPCodec {
 		while (offset < body.length) {
 			i64 rem = body.length - offset;
 			i64 take = Math.min(rem, step);
-			out.writeString(formatHexTrimmed(u64(take)));
+			out.writeString(Hex.encodeNumber(u64(take)));
 			out.writeString("\r\n");
 			out.writeBytes(body.slice(offset, take));
 			out.writeString("\r\n");

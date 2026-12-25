@@ -41,7 +41,8 @@ const i64 RING_CELLS = 4;
 public class SPSCRing<T : plain> {
 	private Storage<T> items;
 	private Storage<AtomicCell<i64>> cells = LineCells.room(RING_CELLS);
-	private const i64 room;
+	/// How many items the ring has room for.
+	public const i64 capacity;
 	private Atomic<bool> isWriterTaken = Atomic<bool>(false);
 	private Atomic<bool> isReaderTaken = Atomic<bool>(false);
 
@@ -51,19 +52,16 @@ public class SPSCRing<T : plain> {
 			throw InvalidArgumentError("SPSCRing capacity must be in [1, 2^30]");
 		}
 		i64 room = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
-		self.room = room;
+		self.capacity = room;
 		self.items = Storage.zeroed<T>(room);
 	}
-
-	/// How many items the ring has room for.
-	@inline @dsp @send public i64 capacity { get => self.room; }
 
 	/// The end that puts items in. Only the first call returns it, and a later one throws an error.
 	@exclusive @send public SPSCWriter<T> takeWriter() {
 		if (!self.isWriterTaken.trySet(false, true)) {
 			throw StateError("the ring's writer was taken already");
 		}
-		return SPSCWriter<T>(self.items, self.cells, self.room);
+		return SPSCWriter<T>(self.items, self.cells, self.capacity);
 	}
 
 	/// The end that takes items out. Only the first call returns it, and a later one throws an error.
@@ -71,7 +69,7 @@ public class SPSCRing<T : plain> {
 		if (!self.isReaderTaken.trySet(false, true)) {
 			throw StateError("the ring's reader was taken already");
 		}
-		return SPSCReader<T>(self.items, self.cells, self.room);
+		return SPSCReader<T>(self.items, self.cells, self.capacity);
 	}
 }
 

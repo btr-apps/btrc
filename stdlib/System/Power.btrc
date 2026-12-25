@@ -1,27 +1,22 @@
-//! Honest cross-platform OS battery and Low Power Mode inspection (`isSupported` reports whether live telemetry was available).
+//! The battery and the power saving mode of the computer or phone.
 
 import Library.System.PowerBackend;
-import Library.System.PowerTypes;
 
-/// Snapshot of system battery state; `isSupported` is `false` when no live battery telemetry backend is present (packed 6B POD).
+/// What the battery does.
+public enum BatteryStatus : u8 { Unknown = 0, Charging = 1, Discharging = 2, Full = 3, NotPresent = 4 }
+
+/// The battery and the power saving mode at one moment.
 public struct PowerState {
-	public u8? percent;
-	public BatteryStatus status;
-	public bool isCharging;
-	public bool lowPowerMode;
-	public bool isSupported;
+	public const BatteryStatus status;
+	/// How full the battery is, from 0 to 100, or `null` when the system doesn't say.
+	public const u8? percent;
+	public const bool isCharging;
+	public const bool lowPowerMode;
+	/// Whether the system said anything about its power supply.
+	public const bool isSupported = false;
 
-	@inline @noThrow public PowerState(BatteryStatus status, u8? percent, bool isCharging, bool lowPowerMode, bool isSupported = false) {
-		self.percent = percent;
-		self.status = status;
-		self.isCharging = isCharging;
-		self.lowPowerMode = lowPowerMode;
-		self.isSupported = isSupported;
-	}
-
-	/// Queries live OS battery state (macOS IOKit + Low Power Mode, Linux/Android sysfs, Windows GetSystemPowerStatus, Web BatteryManager).
+	/// Asks the system: IOKit on macOS, sysfs on Linux and Android, `GetSystemPowerStatus` on Windows, and `BatteryManager` on the web.
 	public static PowerState current() {
-		var (status, pct, charging, lowPower, supported) = platformPowerSnapshot();
-		return PowerState(status, pct, charging, lowPower, supported);
+		return platformPowerState();
 	}
 }

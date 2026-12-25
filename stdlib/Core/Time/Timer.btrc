@@ -45,7 +45,6 @@ public class ManualClock {
 /// Measures time, with pauses and laps.
 public struct Stopwatch {
 	private ManualClock? clock;
-	private bool running = false;
 	private i64 startNanos = 0;
 	private i64 accumulatedNanos = 0;
 
@@ -62,30 +61,30 @@ public struct Stopwatch {
 	}
 
 	/// Whether the stopwatch is currently running.
-	@inline @realtime public bool isRunning { get => self.running; }
+	@realtime public bool isRunning { get; private set; } = false;
 
 	/// Starts or resumes timing.
 	@mut @realtime public void start() {
-		if (!self.running) {
+		if (!self.isRunning) {
 			self.startNanos = nanosOf(self.clock);
-			self.running = true;
+			self.isRunning = true;
 		}
 	}
 
 	/// Pauses timing and accumulates elapsed nanoseconds.
 	@mut @realtime public void stop() {
-		if (self.running) {
+		if (self.isRunning) {
 			i64 now = nanosOf(self.clock);
 			if (now > self.startNanos) {
 				self.accumulatedNanos += now - self.startNanos;
 			}
-			self.running = false;
+			self.isRunning = false;
 		}
 	}
 
 	/// Resets elapsed time to zero and stops the stopwatch.
 	@mut @inline @realtime public void reset() {
-		self.running = false;
+		self.isRunning = false;
 		self.startNanos = 0;
 		self.accumulatedNanos = 0;
 	}
@@ -94,13 +93,13 @@ public struct Stopwatch {
 	@mut @realtime public void restart() {
 		self.accumulatedNanos = 0;
 		self.startNanos = nanosOf(self.clock);
-		self.running = true;
+		self.isRunning = true;
 	}
 
 	/// Total elapsed duration measured so far.
 	@realtime public Duration elapsed() {
 		i64 total = self.accumulatedNanos;
-		if (self.running) {
+		if (self.isRunning) {
 			i64 now = nanosOf(self.clock);
 			if (now > self.startNanos) {
 				total += now - self.startNanos;

@@ -110,7 +110,7 @@ class TypeWriter:
                     self.types, type_name))
             if slot.name == "count":
                 return str(layout.length(self.types, type_name))
-            return {"size": str(layout.size_of(self.types, type_name)), "offset": str(offset)}.get(slot.name, number)
+            return {"size": str(layout.type_layout(self.types, type_name, True)[0]), "offset": str(offset)}.get(slot.name, number)
 
         for section, needed in emit.needs:
             self.needs[section, needed.fill(fill)] = None

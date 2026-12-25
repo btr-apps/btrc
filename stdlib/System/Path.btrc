@@ -146,7 +146,7 @@ public class Path {
 	/// else the system's own: `\` on Windows, where many programs read `/` as the start of an option.
 	public static string join(string a, string b, PathStyle style = hostPathStyle()) {
 		if (b.isEmpty) {
-			return a.isEmpty ? "" : a;
+			return a;
 		}
 		if (Path.isAbsolute(b, style)) {
 			return Path.normalize(b, style);

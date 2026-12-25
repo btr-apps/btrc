@@ -25,7 +25,7 @@ class Captures:
 
     def __init__(self, checker, declaration: Core):
         self.checker, self.types = checker, checker.types
-        self.assigned = layout.mutated_locals(checker.types, declaration, every, variable)
+        self.assigned = layout.mutated_locals(checker.types, declaration, every)
         self.made: dict[Local, Local] = {}  # the weak variable of each one that a lambda takes without keeping it
         self.starts: dict[Local, Core] = {}  # what each variable starts as
         self.changed: set[int] = set()  # the tokens of the variables from outside that a closure assigns

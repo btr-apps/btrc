@@ -176,12 +176,6 @@ struct MipLevelLayout {
 	i64 rowPitch;
 	// The bytes of one layer, or of one slice of a 3D texture.
 	i64 byteSize;
-
-	@inline @noThrow MipLevelLayout(i64 byteOffset, i64 rowPitch, i64 byteSize) {
-		self.byteOffset = byteOffset;
-		self.rowPitch = rowPitch;
-		self.byteSize = byteSize;
-	}
 }
 
 /// Computes the aligned mip layouts and the total bytes across `mipLevels` and `depthOrArrayLayers`.
