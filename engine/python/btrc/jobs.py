@@ -398,11 +398,13 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     own = job["own"]
     if tree[1] == loaded.inline_member and not own["inline"]:
         tree = tree[4][0]  # the program replaces a property of this name
+    if own.get("derived"):
+        own = checker.table.own = derived.resolved(checker.types[checker.table.owner], own)
+        if own is None:
+            return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
-    if own.get("derived") and derived.dropped(checker.types[checker.table.owner], own):
-        return encode({**NOTHING, "diagnostics": [], **checker.table.asked()})  # its type can't have it
     try:
         checked = checker.declaration(tree)
         if own.get("test"):

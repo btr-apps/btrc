@@ -44,8 +44,8 @@ class Flow(Members):
         if name is None or not isinstance(object, Core) or object.type is None:
             return None
         kind, base = self.types[object.type], self.tested(object)
-        if base is None or getattr(base, "by_ref", False) or name.text not in fixed_fields(self.types, kind) or not (
-                kind.heap or kind.shape.get("immutable")):
+        if base is None or isinstance(base, Local) and base.by_ref or (
+                name.text not in fixed_fields(self.types, kind)) or not (kind.heap or kind.shape.get("immutable")):
             return None
         return base, name.text
 
