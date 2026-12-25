@@ -119,10 +119,6 @@ public struct BluetoothUUID implements IFormattable, IHashable {
 
 	/// Constructs a `BluetoothUUID` for a standard `GATTService` from `BluetoothTables`.
 	public static BluetoothUUID fromService(GATTService svc) {
-		u16 s = gattUUID16(svc);
-		if (s != 0) {
-			return BluetoothUUID.fromShort16(s);
-		}
 		return BluetoothUUID.parse(gattUUID128(svc));
 	}
 
@@ -402,9 +398,9 @@ public class BLEDevice {
 	public const string name;
 	public const i32 rssi;
 	IBLETransport transport;
-	bool connected = true;
 
-	BLEDevice(BLEAddress address, string name, IBLETransport transport, i32 rssi) {
+	/// A session with the peripheral behind `transport`, which it closes.
+	public BLEDevice(BLEAddress address, string name, IBLETransport transport, i32 rssi = -55) {
 		self.address = address;
 		self.name = name;
 		self.transport = transport;
@@ -415,19 +411,14 @@ public class BLEDevice {
 		self.dispose();
 	}
 
-	/// Connects a BLE peripheral session over `transport` (OS provider or `VirtualBLETransport`).
-	public static BLEDevice connect(BLEAddress address, string name, IBLETransport transport, i32 rssi = -55) {
-		return BLEDevice(address, name, transport, rssi);
-	}
-
 	private void requireConnected() {
-		if (self.isClosed || !self.connected) {
+		if (self.isClosed) {
 			throw StateError("BLE device is not connected");
 		}
 	}
 
 	/// Whether this peripheral session is currently connected and open.
-	@inline @realtime public bool isConnected { get => self.connected && !self.isClosed; }
+	@inline @realtime public bool isConnected { get => !self.isClosed; }
 
 	/// Whether this device handle has been closed.
 	@realtime public bool isClosed { get; private set; } = false;
@@ -453,7 +444,6 @@ public class BLEDevice {
 	@noThrow private void dispose() {
 		if (!self.isClosed) {
 			self.isClosed = true;
-			self.connected = false;
 			self.transport.closeTransport();
 		}
 	}

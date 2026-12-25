@@ -7,6 +7,7 @@ reducible feature, the body that replaces it. A target's file has a template for
 irreducible feature. The compiler's phases read those files and know no language:
 
     reader.py          reads one btrd file into its declarations and features
+    restrictions.py    what the restrictions of a function say of an effect and of each other
     loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
@@ -29,15 +30,18 @@ irreducible feature. The compiler's phases read those files and know no language
     promises.py        the checks of a contract, of handlers, and of what an override keeps of its function
     workgroups.py      what the threads of a GPU's workgroup do together, and how a CPU runs them in turn
     templates.py       a target's file, read once: its operators, its reserved names and its templates
+    slots.py           and the text of a template: its lines, and the slots in them
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
     manifest.py        a package's btrc.toml and btrc.lock, checked against spec/manifest.toml
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
+    descriptions.py    and what `check` gets besides the code: the shape of a type, and the declaration itself
     constant_rules.py  and those for constants: which are numbers, and which are stored as data
     program.py         the build's queries for the program: the instances of generic functions it uses,
                        its files in the target, its objects and its executable
+    effect_queries.py  and those for what the declarations of the whole program do together: effect_graph.py
     sections.py        the order of the declarations in a file of the target
 
 The build, which knows no language either:

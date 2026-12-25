@@ -1,0 +1,119 @@
+//! Command lines as text: quoting, joining and splitting them.
+
+import Library.Core.Bytes.ASCII;
+
+/// Command lines as a POSIX shell reads them: words quoted, joined and split again.
+public class ShellWords {
+	/// Whether the shell takes `ch` as it is.
+	static bool isSafeChar(u8 ch) {
+		switch (ch) {
+			case '_', '@', '%', '+', '=', ':', ',', '.', '/', '-':
+				return true;
+			default:
+				return ASCII.isAlphaNum(ch);
+		}
+	}
+
+	/// `arg` as one word for a POSIX shell, in quotes if it needs them.
+	public static string quote(string arg) {
+		bool isSafe = !arg.isEmpty;
+		for (i64 i = 0; i < arg.length && isSafe; i += 1) {
+			isSafe = ShellWords.isSafeChar(arg.byteAt(i));
+		}
+		return isSafe ? arg : f"'{arg.replace("'", "'\\''")}'";
+	}
+
+	/// Quotes and joins `args` with spaces into a POSIX shell command string.
+	public static string join(Vector<string> args) {
+		Vector<string> quoted = Vector<string>(args.length);
+		for arg in args {
+			quoted.push(ShellWords.quote(arg));
+		}
+		return string.join(quoted, " ");
+	}
+
+	/// Splits a POSIX shell command line into words, honoring single quotes, double quotes, and escapes.
+	public static Vector<string> split(string line) {
+		Vector<string> out = Vector<string>();
+		StringBuilder cur = StringBuilder();
+		bool inToken = false;
+		i64 i = 0;
+		i64 n = line.length;
+		while (i < n) {
+			u8 ch = line.byteAt(i);
+			if (ASCII.isSpace(ch)) {
+				if (inToken) {
+					out.push(cur.toString());
+					cur.clear();
+					inToken = false;
+				}
+				i += 1;
+				continue;
+			}
+			inToken = true;
+			if (ch == '\'') {
+				i += 1;
+				bool closed = false;
+				while (i < n) {
+					u8 c = line.byteAt(i);
+					i += 1;
+					if (c == '\'') {
+						closed = true;
+						break;
+					}
+					cur.appendByte(c);
+				}
+				if (!closed) {
+					throw FormatError("unterminated single-quoted string");
+				}
+				continue;
+			}
+			if (ch == '"') {
+				i += 1;
+				bool closed = false;
+				while (i < n) {
+					u8 c = line.byteAt(i);
+					i += 1;
+					if (c == '"') {
+						closed = true;
+						break;
+					}
+					if (c == '\\' && i < n) {
+						u8 nxt = line.byteAt(i);
+						if (nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`') {
+							cur.appendByte(nxt);
+							i += 1;
+							continue;
+						}
+						if (nxt == '\n') {
+							i += 1;
+							continue;
+						}
+					}
+					cur.appendByte(c);
+				}
+				if (!closed) {
+					throw FormatError("unterminated double-quoted string");
+				}
+				continue;
+			}
+			if (ch == '\\') {
+				if (i + 1 >= n) {
+					throw FormatError("trailing backslash in shell command");
+				}
+				u8 nxt = line.byteAt(i + 1);
+				if (nxt != '\n') {
+					cur.appendByte(nxt);
+				}
+				i += 2;
+				continue;
+			}
+			cur.appendByte(ch);
+			i += 1;
+		}
+		if (inToken) {
+			out.push(cur.toString());
+		}
+		return out;
+	}
+}

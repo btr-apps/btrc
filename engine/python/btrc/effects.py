@@ -9,28 +9,17 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import changes, groups, layout, releases, sharing
-from .flow_analysis import catches_all, declared, every, given, marked, origin, variable
+from . import groups, layout, releases, replaced, sharing
+from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable
 from .inference import Core
-from .loader import split
-from .reader import PLACE, covers, ends_later
-from .symbol_table import CheckError, Local, TypeParameter, Types, UserType, Word
+from .reader import PLACE
+from .restrictions import advice, covers, ends_later, matching_forbid, plain
+from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
 STATIC = "~"  # what a function does that reaches a static field whose object the program changes
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
-
-
-def plain(effect: str) -> str:
-    """An effect as a message names it: one that a program declares without its module."""
-    return effect.rpartition(".")[2]
-
-
-def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
-    """The first of some forbidden effects that `effect` is, or can be: `blocks` forbids `blocks:io`, and code of which
-    only `blocks` is known can be `blocks:io`."""
-    return next((each for each in forbids if covers((each,), (effect,)) or covers((effect,), (each,))), None)
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
@@ -47,51 +36,6 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
             todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
 
 
-def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
-    """The fields that a place is read through, each with its type, and "[]" for an element of a list or an array, or
-    only those of the object that has the place. A number is left out, since what is asked about here is an object or
-    what has one in it."""
-    names: set[str] = set()
-    last = place
-    while isinstance(place, Core) and place.values:
-        value, name = releases.field(place)
-        if name and (place is not last or not place.type or not changes.number(types, place.type)):
-            owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
-                          if name in each.fields), "")
-            names.add(f"{split(owner)[0]}.{name}")
-        elif not name and layout.projected(types, place) is not None or place.feature.otherwise:
-            names.add("[]")
-        place = through and value or layout.projected(types, place)
-    return names
-
-
-def sets(checker, node: Core) -> set[str] | None:
-    """The fields that a node itself assigns or gives the address of, as `path` names them. None if it runs code that
-    its function's summary has no call for: C, a function value, or a function of the target that is given one."""
-    types, feature, language, fn = checker.types, node.feature, node.feature.language, releases.called(node)
-    makes = {*(language.cell.effects if language.cell else ()), language.error_effect}
-    declares = {"Function", "TypeName"} & {*feature.declares}
-    if feature.callable == "apply" or feature.annotation("extern") is not None or not (
-            declares or feature.kind in language.effect_kinds or {*feature.effects} <= makes):
-        return None
-    names: set[str] = set()
-    if "names" in fn:
-        given = [types[each.type] for value in node.values for each in (value if isinstance(value, list) else [value])
-                 if isinstance(each, (Core, Local)) and each.type]
-        if not {*fn.get("effects", ())} <= makes or any(language.closure_category in each.categories for each in given):
-            return None
-        if any(each.native and not all(changes.number(types, one) for one in releases.arguments(each)) for each in given
-               ) and (not node.type or types[node.type].void or not types[node.type].native and not releases.written(
-                checker, node, "keep")):  # what it reads and leaves there is a new reference
-            names.add("[]")
-    for parameter, value in zip(feature.parameters, node.values):
-        if isinstance(value, Core) and not declares and (
-                parameter.has("lvalue") or layout.is_mut_receiver(node, parameter)):
-            root = layout.root(types, value)
-            names |= path(types, value, False) if root is None or root.by_ref else set()
-    return names
-
-
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
@@ -105,8 +49,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     only calls or gives to other calls, as its place among the parameters and those calls. `fields` are the facts of
     sharing.py, and `when` what is an error only if other code can change what a type's @send methods use, or if a
     function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
-    list of all that has to be so. `sets` are the fields that it assigns, or [""] for code that nobody can see, and
-    the checker's `reached` gets what each node calls: effect_graph.keeps."""
+    list of all that has to be so. `runs` has the closures that code gets and calls, each as its place among the
+    parameters and whether what it throws is caught, and `given` a closure that a call gives, as the call, the place
+    there and what the closure is: effect_graph.run. `sets` are the fields that it assigns, or [""] for code that nobody
+    can see, and the checker's `reached` gets what each node calls: effect_graph.keeps."""
     own, err_eff, types = checker.table.own, checker.language.error_effect, checker.types
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
@@ -133,6 +79,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
     ends, results, moved = releases.lasts(checker, declaration)
+    code: dict[Core, tuple] = {}  # each closure without a restriction that this makes, with its node
+    function_in = cache(lambda name: next((types[each] for each in releases.objects(types, name) if (
+        checker.language.closure_category in types[each].categories)), None))  # also of one that can be absent
+    closures = {each: at for at, each in enumerate(given(inner) if own["parameters"] else ()) if function_in(each.type)}
+    # What calls the function counts what these do. A restriction of the function itself asks for closures with it.
+    lent = {} if own_forbids or not closures else {
+        each: at for each, at in closures.items() if each not in reassigned(declaration)}
 
     def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:
         """The key of a call. A type argument that is a type parameter leaves the instance open."""
@@ -184,6 +137,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
         vcalls: list[list] = []
+        runs: list[list] = []
         assigned: set[str] = set()
         new = sharing.alone(checker, declaration) if node is declaration else None
         limited = risk != "" and set(box_effs) & set(enforced)
@@ -248,26 +202,42 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     if any(each.otherwise == check for each in checker.language.features if each.otherwise):
                         raise CheckError(word.expansion.word, "E0136", "this index isn't proven to be in range, and "
                                          f"its check {why}: compare it with the length")
-                    raise CheckError(word, "E0136", hint or f"'{label}' {why}")
+                    raise CheckError(word, "E0136", hint or f"'{label}' {why}" + advice(
+                        checker.language, enforced, eff))
 
-        def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool,
-                   checked: Iterable[str] = enforced) -> None:
-            alone = at(item) == "" and name[-1] in "'#"  # it can change only what this code has alone
-            if checked is enforced:
-                vcalls.append([name, sorted({*forbids, *box_effs}) if alone else list(forbids), is_caught,
-                               origin(item.word) if tokens else 0])
-                if name[-1] != "#" and ends_later(checker.language, forbids):
-                    calls.setdefault((*VALUE, is_caught), origin(item.word))
-            called = name.rstrip("'#")
-            if name[-1] != "#" and not set(box_effs) <= set(forbids):
+        def unsure(name: str, forbids: Iterable[str], item: Core, is_caught: bool, lent: bool = False) -> None:
+            alone = at(item) == "" and name[-1] == "'"  # it can change only what this code has alone
+            vcalls.append([name, sorted({*forbids, *box_effs}) if alone else list(forbids), is_caught,
+                           origin(item.word) if tokens else 0, lent])
+            if ends_later(checker.language, forbids):
+                calls.setdefault((*VALUE, is_caught), origin(item.word))
+            called = name.rstrip("'")
+            if not set(box_effs) <= set(forbids):
                 statics.update(reach.statics.get(item, ()))
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"call to '{called}' isn't allowed here{why}")
-            for forbid in checked:
+            for forbid in enforced:
                 if not covers(forbids, (forbid,)) and not (is_caught and forbid == err_eff) and not (
-                        forbid in box_effs and (alone or name[-1] == "#")):
+                        alone and forbid in box_effs):
                     raise CheckError(item.word, "E0136",
                                      f"call to '{called}' can't guarantee avoiding '{plain(forbid)}'")
+
+        def give(item: Core, key: tuple, is_caught: bool) -> None:
+            """Notes the closures that a call gives, which count here if the function runs them."""
+            for at, value in enumerate(releases.itself(checker.language, each) for each in releases.gets(item)):
+                if (type := function_in(value.type)) is None:
+                    continue
+                names = releases.called(value) if value.feature.callable in ("reference", "bound") else {}
+                function = code.get(value) or names.get("module") and callee(value, names)
+                named = variable(value, True)
+                place = None if enforced else lent.get(named)
+                what = [*function[:3], 0, 0, *function[4:]] if function else place if place is not None else [
+                    named.text if named else releases.field(value)[1] or value.feature.label,
+                    sorted(value.closure["forbids"] if value.closure else type.forbids), False, 0]
+                nodes.append([label := f"{own['name']}@@{len(nodes)}", own["n"], {
+                    "given": [[*key[:3], 0, 0, *key[4:]], 0 if key == VALUE else at, what]}])
+                calls.setdefault(target(checker.table.module, label, own["n"], own.get("types", ()), is_caught),
+                                 origin(item.word))
 
         def walk(item, is_caught: bool) -> None:
             if isinstance(item, list):
@@ -284,7 +254,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(cell_effs if item.closure["captures"] else (), item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
                 taken = risk_of(item, (each.type for each in item.closure["param_locals"])) if lam_forbids else None
-                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids), taken)
+                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids) or checker.table.tokens, taken)
                 for each in item.closure["captures"] if set(box_effs) & set(lam_forbids) else ():
                     if each.boxed or (checker.language.closure_category in types[each.type].categories
                                       and not types[each.type].forbids.issuperset(box_effs)):
@@ -293,9 +263,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                         raise CheckError(item.word, "E0136", f"another thread can't use '{each.text}': {why}")
                 if lam_forbids and (taken := [*made.get("calls", ()), *read(item)]):
                     inners.append([lam_forbids, taken, "", True])
-                elif made and not lam_forbids:
+                elif not lam_forbids:
                     nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
-                    call(item, target(checker.table.module, label, own["n"], own.get("types", ())))
+                    code[item] = target(checker.table.module, label, own["n"], own.get("types", ()))
+                    call(item, code[item])
                 return
             if (feat.effects and "Variable" in feat.declares and item is not node
                     and any(p.takes == "value" for p in params)):  # a value that is made at its first use
@@ -339,7 +310,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(box_effs, item.word, feat.label, is_caught, (
                     "what this cast finds can be changed by other threads, so give the closure a "
                     f"'{checker.language.spell(groups.present(checker.language, item.type))}'"))
-            assigned.update({""} if (found := sets(checker, item)) is None else found)
+            assigned.update({""} if (found := replaced.sets(checker, item)) is None else found)
             if (named := layout.static_field(types, item)) and named.made:
                 key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)
                 calls[key] = origin(item.word)
@@ -356,8 +327,12 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 statics.update(reach.statics.get(item, ()))
                 if why := danger(item):
                     raise CheckError(item.word, "E0136", f"a write to an object isn't allowed here{why}")
-            if feat.callable == "apply":
-                unsure(f"{feat.label}'", sorted(types[releases.applied(item).type].forbids), item, is_caught)
+            gives = [VALUE] if feat.callable == "apply" else []  # the functions that this gives something
+            if gives:
+                value = releases.applied(item)
+                place = None if enforced else lent.get(variable(releases.itself(checker.language, value), True))
+                runs.extend([[place, is_caught]] if place is not None else [])
+                unsure(f"{feat.label}'", sorted(types[value.type].forbids), item, is_caught, place is not None)
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
                     and item.values[0].type and isinstance(tp := types[item.values[0].type], TypeParameter)
                     and tp.reference_counted and not op_cats.isdisjoint(tp.categories)):
@@ -378,13 +353,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):
                     forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
-                    missing = next((each for each in forbids if not covers(fn_forbids, (each,))), None)
-                    if val.get("abstract") and missing:
-                        raise CheckError(item.word, "E0136",
-                                         f"'{val['name']}' can't guarantee avoiding '{plain(missing)}'")
                     if open_ and not forbids:
                         call(item, callee(item, val, mark="'"))
-                    if forbids and not val.get("abstract"):
+                    if forbids:
                         key, taken = callee(item, val), risk_of(item, val["parameters"])
                         row = [*key[:3], key[3] + OWN * (taken == ""), origin(item.word), *key[4:]]
                         inners.append([forbids, [row, *read(item)], taken, True])
@@ -392,14 +363,14 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
                     call(item, (val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught))
-                elif val.get("abstract") and not val.get("constructor"):
-                    call(item, callee(item, val, is_caught))
-                    unsure(f"{val['name']}#", fn_forbids, item, is_caught)
                 elif open_:
-                    call(item, callee(item, val, is_caught))
+                    gives.append(callee(item, val, is_caught))
+                    call(item, gives[-1])
             for param, val in zip(params, item.values):
                 if isinstance(val, (Core, list)) and param.kind not in effect_kinds:
                     walk(val, is_caught)
+            for key in gives:
+                give(item, key, is_caught)
 
         if node is declaration:
             direct.update((eff, origin(decl_word)) for eff in own_effects)
@@ -409,7 +380,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         inners.extend([box_effs, sorted(map(list, uses)), why, bool(risk)] for why, uses in waiting.items())
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
-            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls),
+            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls), ("runs", runs),
             ("sets", [""] if "" in assigned else sorted(assigned))) if v}
 
     def rows(calls: dict[tuple, int]) -> list[list]:
@@ -423,7 +394,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         return [(callee(what, function),)] if function else [field[:2] for field in [fields.field(what)] if field]
 
     outer: list[groups.Groups] = []
-    made = summary(declaration, own_forbids, bool(own_forbids))
+    made = summary(declaration, own_forbids, bool(own_forbids) or checker.table.tokens)
     asked = outer[0].asked if outer else {}
     if suppose:
         return {"inner": inners, "asked": asked}
@@ -434,9 +405,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
              for call, at, word, text in checker.lent]
     receivers = cache(lambda: releases.receivers(checker, declaration))
     lends = [[at, [[callee(call, releases.called(call)), place] for call, place in found]]
-             for at, each in enumerate(given(inner) if own["parameters"] else ())
-             if checker.language.closure_category in types[each.type].categories
-             and (found := receivers()(each)) is not None]
+             for each, at in closures.items() if (found := receivers()(each)) is not None]
     under = {(release(to), release(each)) for to, each in moved}
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)

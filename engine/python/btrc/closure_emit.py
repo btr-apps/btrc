@@ -9,6 +9,7 @@ from collections import Counter
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
 from .flow_analysis import marked
+from .intervals import assigned_locals
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
 
@@ -46,8 +47,8 @@ def emit_local(writer, local: Local) -> str:
     base = writer.raw_local(local)
     if local.by_ref and not writer.raw_cell:
         return layout.deref_by_ref(writer, local.type, base)
-    if local in writer.fn_params and local not in writer.env_map and local not in writer.boxed_active and (
-            large := writer.target.by_address(writer.types, local.type)) is not None:
+    if (local in writer.fn_params or local in writer.renamed) and local not in writer.env_map and (
+            local not in writer.boxed_active) and (large := writer.target.by_address(writer.types, local.type)):
         return writer.addressed(large, "read", local.type, base)
     if local in writer.boxed_active and not writer.raw_cell:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
@@ -75,16 +76,16 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
     that is set to a module's constant is no variable of its own: from here on it is that one."""
     decl_idx = next((i for i, p in enumerate(core.feature.parameters)
                      if p.has("declares") and p.takes == "Variable"
-                     and isinstance(core.values[i], Local) and (core.values[i].boxed or core.values[i].immutable)
-                     and not core.values[i].borrowed), None)
+                     and isinstance(core.values[i], Local) and not core.values[i].borrowed), None)
     if decl_idx is None:
         return None
     local = core.values[decl_idx]
     if not local.boxed:
-        source = flow_analysis.variable(core.values[-1])
-        if (source is None or source.module is None or not source.immutable
-                or writer.types[local.type].reference_counted):
+        if writer.types[local.type].reference_counted or not isinstance(core.values[-1], Core):
             return None
+        source = flow_analysis.variable(core.values[-1])
+        if source is None or source.module is None or not source.immutable or not local.immutable:
+            return rename(writer, core, local)
         local.text, local.module = source.text, source.module
         return "", 0, ""
     val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "value"), None)
@@ -109,6 +110,19 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
     return None
 
 
+def rename(writer, core: Core, local: Local) -> tuple[str, int, str] | None:
+    """The declaration of a large variable that is never changed, as another name for the place that it is set to. Where
+    something in the program can change that place while the variable is used, the name is for a copy."""
+    large, (block, after) = writer.target.by_address(writer.types, local.type), writer.following.get(core, (None, 0))
+    if large is None or block is None or local in assigned_locals(rest := block[after:], writer.types) or not (
+            stays := writer.stays(rest, core.values[-1])):
+        return None
+    place = writer.emit(core.values[-1])[0]
+    writer.renamed.add(local)
+    made = writer.addressed(large, "either", local.type, place, check=stays, ret=place)
+    return writer.addressed(large, "variable", local.type, writer.raw_local(local), expr=made), 0, ""
+
+
 def boxed_name(writer, local: Local) -> str:
     """The name of a new boxed variable, which its scope releases at its end."""
     writer.boxed_active.add(local)
@@ -124,14 +138,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     local = next((each for each in flow_analysis.declared(core) if each.boxed), None)
     if local is None:
         return None
-    raw = boxed_name(writer, local)
-    emit = writer.target.emit(core, writer.types)
-    has_index = any(s.name in core.feature.by_name and core.feature.parameters[core.feature.by_name[s.name]].takes
-                    == "Number" for s in template.slots)
-    if has_index and "payloadExpr" in emit.named:
-        expr = emit.named["payloadExpr"].fill(lambda s: writer.slot(core, s)[0])
-        return fill_cell(writer, local.type, "makeParam", name=raw, expr=expr)
-    return fill_cell(writer, local.type, "declareBox", name=raw)
+    return fill_cell(writer, local.type, "declareBox", name=boxed_name(writer, local))
 
 
 def chosen(writer, core: Core, emit, name: str = ""):
@@ -189,18 +196,22 @@ def lent(writer, function: str, parameter: str) -> str:
 
 
 def lend(writer, core: Core, called: tuple[int, int]) -> None:
-    """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the name that says whether
-    the function only calls it."""
+    """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the text that says whether
+    the function only calls it, and whether no class has another method in its place."""
     function = core.values[called[0]]
-    if function is None or any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")) or (
-            function.get("virtual") and not function.get("exclusive")):  # another method can be in its place
+    if function is None or any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")):
+        return
+    chosen = function.get("virtual") and not function.get("exclusive")
+    if chosen and writer.reached is None:  # a method can be edited in a program that runs
         return
     for parameter, given in zip(function.get("labels", ()), core.values[called[1]]):
         source = releases.source(writer.types, given)
         if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
                 each.weak for each in captures):
             name = writer.value(core, core.feature.parameters[called[0]], function, Slot("", None, None, "", None))[0]
-            writer.lent[source] = lent(writer, name, parameter)
+            writer.lent[source] = lent(writer, name, parameter) if not chosen else "%s && %s" % (writer.asked((), [(
+                function["module"], function.get("declared_in", function["name"]) + "#", function["n"])]), lent(
+                    writer, name, parameter))
 
 
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:

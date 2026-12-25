@@ -120,7 +120,7 @@ class UsbfsTransport implements IUSBTransport {
 /// Opens a session over `transport`, which it closes when the device's descriptors cannot be read.
 USBDevice openUsbfsDevice(USBDeviceInfo info, UsbfsTransport transport) {
 	try {
-		return USBDevice.open(info, transport.readConfigurations(), transport);
+		return USBDevice(info, transport.readConfigurations(), transport);
 	} catch (IError e) {
 		transport.closeTransport();
 		throw e;

@@ -24,10 +24,8 @@ enum UploadPartState : u8 { Free = 0, Writable = 1, Recorded = 2 }
 
 /// Names a part that was taken from an `UploadPool`. Once the part is given back, the pool refuses this name.
 struct UploadPart {
-	public const i64 slot = -1;
-	public const i64 use = 0;
-
-	@inline @realtime public bool isNone { get => self.slot < 0; }
+	public const i64 slot;
+	public const i64 use;
 }
 
 /// What the pool knows of the part at a slot.
@@ -36,7 +34,7 @@ struct UploadPartRecord {
 	// Counts how often it was taken.
 	public i64 use = 0;
 	// The next free slot, if this one is free.
-	public i64 next = -1;
+	public i64? next = null;
 }
 
 /// A part that the GPU may read until it has passed `ticket`.
@@ -60,7 +58,7 @@ class UploadPool extends TransientMemory {
 	MemoryRange<u8>? bytes = null;
 	bool isMapped = false;
 	Vector<UploadPartRecord> parts;
-	i64 firstFree = 0;
+	i64? firstFree = 0;
 	// The parts that the GPU may still read, the oldest first.
 	Deque<UploadWait> waiting;
 	bool closedFlag = false;
@@ -74,9 +72,7 @@ class UploadPool extends TransientMemory {
 		i64 size = checkedAlignUp(partBytes, TEXTURE_COPY_ALIGNMENT);
 		Vector<UploadPartRecord> records = Vector<UploadPartRecord>(count);
 		for (i64 slot = 0; slot < count; slot += 1) {
-			UploadPartRecord one = UploadPartRecord();
-			one.next = slot + 1 < count ? slot + 1 : -1;
-			records.push(one);
+			records.push(UploadPartRecord(next = slot + 1 < count ? slot + 1 : null));
 		}
 		self.count = count;
 		self.queue = device.queue;
@@ -89,36 +85,29 @@ class UploadPool extends TransientMemory {
 		self.bytes = mapped || MemoryRange.allocate<u8>(count * size);
 	}
 
-	/// Whether `take` finds a part now.
-	bool hasFree() {
-		if (self.firstFree < 0) {
-			self.takeBack(self.queue.completedFence);
-		}
-		if (self.firstFree < 0) {
-			self.takeBack(self.queue.poll());
-		}
-		return self.firstFree >= 0;
-	}
-
-	/// Takes a part to write into, or returns one with `isNone` if all are in use: try again in a later frame.
-	UploadPart take() {
+	/// Takes a part to write into, or returns null if all are in use: try again in a later frame.
+	UploadPart? take() {
 		if (self.closedFlag) {
 			throw StateError("the UploadPool is closed");
 		}
-		if (!self.hasFree()) {
-			return UploadPart();
+		if (self.firstFree == null) {
+			self.takeBack(self.queue.completedFence);
 		}
-		i64 slot = self.firstFree;
-		UploadPartRecord record = self.parts[slot];
-		self.firstFree = record.next;
-		record.state = UploadPartState.Writable;
-		record.use += 1;
-		self.parts[slot] = record;
-		return UploadPart(slot, record.use);
+		if (self.firstFree == null) {
+			self.takeBack(self.queue.poll());
+		}
+		i64? slot = self.firstFree;
+		if (slot == null) {
+			return null;
+		}
+		self.firstFree = self.parts[slot].next;
+		self.parts[slot].state = UploadPartState.Writable;
+		self.parts[slot].use += 1;
+		return UploadPart(slot, self.parts[slot].use);
 	}
 
 	@inline private bool isWritable(UploadPart part) {
-		return part.slot >= 0 && part.slot < self.count && self.parts[part.slot].use == part.use && self.parts[part.slot].state == UploadPartState.Writable;
+		return self.parts[part.slot].use == part.use && self.parts[part.slot].state == UploadPartState.Writable;
 	}
 
 	/// The memory of a part that was taken, for one thread to write until the part is recorded or given back. It stays for as
@@ -144,15 +133,13 @@ class UploadPool extends TransientMemory {
 			throw IndexError(byteCount, self.partBytes);
 		}
 		if (!self.isMapped) {
-			self.memory.writeBytes(part.slot * self.partBytes, made, 0, byteCount);
+			self.memory.writeBytes(part.slot * self.partBytes, made.sliceTo(byteCount));
 		}
 		CommandList commands = enc.openList("the copy of a part of an UploadPool");
 		commands.reserveParts(1);
 		enc.copyBufferToTexture(BufferRows(self.memory.id, part.slot * self.partBytes, rowPitch), TextureRegion(dst.id, 0, 0, width, height, mipLevel, layer));
 		commands.usePart(self, part.slot);
-		UploadPartRecord record = self.parts[part.slot];
-		record.state = UploadPartState.Recorded;
-		self.parts[part.slot] = record;
+		self.parts[part.slot].state = UploadPartState.Recorded;
 	}
 
 	/// Returns a part that no thread writes into any more. It does nothing for one that was recorded: that comes back when
@@ -166,10 +153,8 @@ class UploadPool extends TransientMemory {
 	}
 
 	private void free(i64 slot) {
-		UploadPartRecord record = self.parts[slot];
-		record.state = UploadPartState.Free;
-		record.next = self.firstFree;
-		self.parts[slot] = record;
+		self.parts[slot].state = UploadPartState.Free;
+		self.parts[slot].next = self.firstFree;
 		self.firstFree = slot;
 	}
 
