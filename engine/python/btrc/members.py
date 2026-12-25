@@ -287,8 +287,10 @@ class Members(Inference):
                      else value.text)
             raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
         if type is not None and parameter.takes in ("Variable", "Field", "Function"):
-            layout.check_size(self, value, type, constructor or parameter.takes == "Field" or (
-                parameter.takes == "Variable" and not self.in_body and feature.kind in self.language.structural))
+            # read_in_place checks the stack limit on a local constant only when it needs a copy.
+            stored = parameter.takes == "Variable" and (
+                parameter.has("immutable") if self.in_body else feature.kind in self.language.structural)
+            layout.check_size(self, value, type, constructor or parameter.takes == "Field" or stored)
         if parameter.takes == "Function":
             if feature.annotation("variant") is not None and self.owner is not None:
                 fn = self.types[self.owner].functions[value.text][0]
