@@ -165,7 +165,7 @@ call.
 
 ### Add an annotation or a built-in node
 
-The owner's call. Once approved, declare it in `spec/schema.btrd`, or in `spec/schema/targets.btrd` if it goes in a target's file, with its doc comment, use it
+The owner's call. Once approved, declare it in `spec/schema.btrd`, or in `spec/schema/targets.btrd` if it goes in a target's file, with its doc comment, say in `spec/schema/features.toml` which features it is for, use it
 in `spec/`, and test it in `tests/test_language_files.py`, in the same commit: what it does, and
 what each misuse reports.
 

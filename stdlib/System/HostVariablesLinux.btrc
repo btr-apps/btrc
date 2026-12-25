@@ -1,0 +1,8 @@
+//! The environment variables of a program on Linux and Android.
+
+import Library.System.RawEnviron;
+
+/// The variables as they are now, as `NAME=value`.
+Vector<string> hostVariables() {
+	return environ();
+}

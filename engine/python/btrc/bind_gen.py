@@ -119,7 +119,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
             wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
         wrong.append(str(err))
-    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "webidl": ("idl",)}
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
     if not wrong and conv.reader == "c":  # the C compiler finds the headers
@@ -328,7 +328,7 @@ def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
 def disagreements(name: str, own: tuple[str, dict], other: tuple[str, dict | None]) -> list[str]:
     """What is wrong with a class that a binding takes from another one, each with its module and what it says."""
     if other[1] is None:
-        return [f"{other[0]} has no class '{name}', which {own[0]} takes from it"]
+        return [f"{other[0]} has no resource '{name}', which {own[0]} takes from it"]
     return [f"'{name}' has the {fact} '{said}' in {own[0]}, and '{other[1][fact]}' in {other[0]}"
             for fact, said in own[1].items() if other[1].get(fact, said) != said]
 
@@ -424,8 +424,8 @@ def shared_classes(run, root: str, entries: dict, entry: dict):
         if other is None or len(spec) > 1 or "module" in said:
             wrong.append(f"'{name}' of '{entry['module']}': " + (
                 f"no binding above and no package in 'uses' has the module '{module}'" if other is None else
-                f"it is a class of '{said['module']}', not of '{module}'" if "module" in said else
-                f"what holds for the class stands with '{module}', and here only 'module'"))
+                f"it is a resource of '{said['module']}', not of '{module}'" if "module" in said else
+                f"what holds for the resource stands with '{module}', and here only 'module'"))
             continue
         found[module] = [at, *other]
         entry["resources"] = {**entry["resources"], name: {**said, "module": module}}

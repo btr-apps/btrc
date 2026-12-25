@@ -3,6 +3,7 @@
 //! mipmap generation, texture blits, and display-paced swapchain rings.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
 import Library.Core.Gpu.CpuShader;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
@@ -45,12 +46,12 @@ public class SoftwareSwapchain implements IGpuSwapchain {
 
 	private void makeTextures(i32 width, i32 height) {
 		GpuTextureDesc desc = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE);
-		Vector<SoftwareTextureData> made = Vector<SoftwareTextureData>();
+		Vector<SoftwareTextureData> made = [];
 		for frame in self.ring.frames {
 			made.push(makeSoftwareTexture(desc, SW_DEFAULT_ROW_PITCH_ALIGN, SW_MAX_BYTES));
 		}
 		for (i64 i = 0; i < made.length; i += 1) {
-			self.backend.textures[self.ring.frames[i].textureId] = made[i];
+			self.backend.bindings.textures[self.ring.frames[i].textureId] = made[i];
 		}
 	}
 
@@ -129,48 +130,32 @@ SoftwareTextureData makeSoftwareTexture(GpuTextureDesc desc, i64 rowPitchAlignme
 
 /// Deterministic CPU software reference GPU backend implementing `IGpuBackend`.
 public class SoftwareGpuBackend implements IGpuBackend {
-	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
-	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
-	Map<Handle<GpuSampler>, SamplerDesc> samplers;
-	Map<Handle<GpuRenderPipeline>, SoftwareRenderPipelineData> renderPipelines;
-	Map<Handle<GpuComputePipeline>, SoftwareComputePipelineData> computePipelines;
-	Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders;
-	Map<string, @send Function<void(SoftwareFragmentInput)>> pixelShaders;
-	Map<string, Function<void(SoftwareComputeContext)>> computeShaders;
+	HandleMap<GpuRenderPipeline, SoftwareRenderPipelineData> renderPipelines = HandleMap<GpuRenderPipeline, SoftwareRenderPipelineData>();
+	HandleMap<GpuComputePipeline, SoftwareComputePipelineData> computePipelines = HandleMap<GpuComputePipeline, SoftwareComputePipelineData>();
+	Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders = {};
+	Map<string, @send Function<void(SoftwareFragmentInput)>> pixelShaders = {};
+	Map<string, Function<void(SoftwareComputeContext)>> computeShaders = {};
+	/// The buffers, textures and samplers, and which of them are bound.
 	SoftwareResourceTable bindings;
 	SoftwareComputeRunner computeRunner;
 	SoftwareRasterizer rasterizer;
-	MemoryRange<u8> clearScratch;
+	MemoryRange<u8> clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
 	i64 completedTicket = 0;
-	FinishTimes finishTimes;
+	FinishTimes finishTimes = FinishTimes();
 
 	public SoftwareGpuBackend(GpuAdapterInfo adapterInfo = GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, isSoftware = true, unifiedMemory = true)) {
-		Map<Handle<GpuBuffer>, SoftwareBufferData> bufs = Map<Handle<GpuBuffer>, SoftwareBufferData>();
-		Map<Handle<GpuTexture>, SoftwareTextureData> texs = Map<Handle<GpuTexture>, SoftwareTextureData>();
-		Map<Handle<GpuSampler>, SamplerDesc> samps = Map<Handle<GpuSampler>, SamplerDesc>();
-		SoftwareResourceTable res = SoftwareResourceTable(bufs, texs, samps);
+		SoftwareResourceTable bindings = SoftwareResourceTable();
 		self.adapterInfo = adapterInfo;
 		self.limits = GpuLimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE);
-		self.resources = GpuResourceTable();
-		self.buffers = bufs;
-		self.textures = texs;
-		self.samplers = samps;
-		self.renderPipelines = Map<Handle<GpuRenderPipeline>, SoftwareRenderPipelineData>();
-		self.computePipelines = Map<Handle<GpuComputePipeline>, SoftwareComputePipelineData>();
-		self.vertexShaders = Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>>();
-		self.pixelShaders = Map<string, @send Function<void(SoftwareFragmentInput)>>();
-		self.computeShaders = Map<string, Function<void(SoftwareComputeContext)>>();
-		self.bindings = res;
-		self.computeRunner = SoftwareComputeRunner(res);
-		self.rasterizer = SoftwareRasterizer(res);
-		self.clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
-		self.finishTimes = FinishTimes();
+		self.bindings = bindings;
+		self.computeRunner = SoftwareComputeRunner(bindings);
+		self.rasterizer = SoftwareRasterizer(bindings);
 	}
 
 	public GpuAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GpuLimits limits { get; private set; }
-	@realtime public GpuResourceTable resources { get; private set; }
+	@realtime public GpuResourceTable resources { get; private set; } = GpuResourceTable();
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		return everyFormatSupport(format);
 	}
@@ -206,16 +191,16 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		}
 	}
 
-	private SoftwareBufferData requireBuffer(Handle<GpuBuffer> id) {
-		SoftwareBufferData? data = self.buffers[id];
-		if (self.isClosed || data == null) {
+	private MemoryRange<u8> requireBuffer(Handle<GpuBuffer> id) {
+		MemoryRange<u8>? bytes = self.bindings.buffers[id];
+		if (self.isClosed || bytes == null) {
 			throw StateError("the buffer is closed");
 		}
-		return data;
+		return bytes;
 	}
 
 	private SoftwareTextureData requireTexture(Handle<GpuTexture> id) {
-		SoftwareTextureData? data = self.textures[id];
+		SoftwareTextureData? data = self.bindings.textures[id];
 		if (self.isClosed || data == null) {
 			throw StateError("the texture is closed");
 		}
@@ -226,26 +211,24 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.requireOpen("create buffer");
 		MemoryRange<u8> backing = MemoryRange.allocate<u8>(alignedByteLength);
 		Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
-		self.buffers[id] = SoftwareBufferData(backing.slice(0, byteLength));
+		self.bindings.buffers[id] = backing.sliceTo(byteLength);
 		return id;
 	}
 
 	public void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
-		self.requireBuffer(bufferId).bytes.copyRange(dstOffset, src, srcOffset, byteCount);
+		self.requireBuffer(bufferId).copyRange(dstOffset, src, srcOffset, byteCount);
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return self.requireBuffer(bufferId).bytes;
+		return self.requireBuffer(bufferId);
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
-		dst.copyRange(dstOffset, self.requireBuffer(bufferId).bytes, srcOffset, byteCount);
+		dst.copyRange(dstOffset, self.requireBuffer(bufferId), srcOffset, byteCount);
 	}
 
 	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
-		try {
-			self.buffers.remove(bufferId);
-		} catch (IError ignored) {}
+		self.bindings.buffers.remove(bufferId);
 		self.resources.removeBuffer(bufferId);
 	}
 
@@ -253,7 +236,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		self.requireOpen("create texture");
 		SoftwareTextureData made = makeSoftwareTexture(desc, rowPitchAlignment, maxMemoryBytes);
 		Handle<GpuTexture> id = self.resources.addTexture(desc);
-		self.textures[id] = made;
+		self.bindings.textures[id] = made;
 		return (id, made.bytes.length);
 	}
 
@@ -279,22 +262,18 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	}
 
 	@noThrow void forgetTexture(Handle<GpuTexture> textureId) {
-		try {
-			self.textures.remove(textureId);
-		} catch (IError ignored) {}
+		self.bindings.textures.remove(textureId);
 	}
 
 	public Handle<GpuSampler> createSampler(SamplerDesc desc) {
 		self.requireOpen("create sampler");
 		Handle<GpuSampler> id = self.resources.addSampler();
-		self.samplers[id] = desc;
+		self.bindings.samplers[id] = desc;
 		return id;
 	}
 
 	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) {
-		try {
-			self.samplers.remove(samplerId);
-		} catch (IError ignored) {}
+		self.bindings.samplers.remove(samplerId);
 		self.resources.removeSampler(samplerId);
 	}
 
@@ -316,9 +295,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	}
 
 	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {
-		try {
-			self.renderPipelines.remove(pipelineId);
-		} catch (IError ignored) {}
+		self.renderPipelines.remove(pipelineId);
 		self.resources.removeRenderPipeline(pipelineId);
 	}
 
@@ -341,9 +318,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 	}
 
 	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) {
-		try {
-			self.computePipelines.remove(pipelineId);
-		} catch (IError ignored) {}
+		self.computePipelines.remove(pipelineId);
 		self.resources.removeComputePipeline(pipelineId);
 	}
 
@@ -367,12 +342,12 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	@noThrow public void closeBackend() {
 		self.isClosed = true;
+		self.bindings.buffers.clear();
+		self.bindings.textures.clear();
+		self.bindings.samplers.clear();
+		self.renderPipelines.clear();
+		self.computePipelines.clear();
 		try {
-			self.buffers.clear();
-			self.textures.clear();
-			self.samplers.clear();
-			self.renderPipelines.clear();
-			self.computePipelines.clear();
 			self.vertexShaders.clear();
 			self.pixelShaders.clear();
 			self.computeShaders.clear();
@@ -414,8 +389,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		SoftwareRenderPipelineData? renderPipe = null;
 		SoftwareComputePipelineData? computePipe = null;
 		RenderPassDesc? pass = null;
-		SoftwareBufferData? indexes = null;
-		i64 indexOffset = 0;
+		MemoryRange<u8>? indexes = null;
 		bool index32 = true;
 		self.beginPass();
 		try {
@@ -439,18 +413,18 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					case GpuCommand.SetComputePipeline(id):
 						computePipe = self.computePipelines[id];
 					case GpuCommand.BindBuffer(slot, id, offset, stages):
-						self.bindings.bindBufferAt(slot, id, offset, stages);
+						self.bindings.bindBytes(slot, self.bindings.bytesFrom(id, offset), stages);
 					case GpuCommand.SetPushConstants(slot, stages, index):
-						self.bindings.bindPushConstants(slot, stages, cmdBuf.pushPayloadAt(index));
+						PushPayload payload = cmdBuf.pushPayloadAt(index);
+						self.bindings.bindBytes(slot, payload.bytes.subrange(payload.offset, payload.length), stages);
 					case GpuCommand.BindTexture(slot, id, stages):
 						self.bindings.bindTexture(slot, id, stages);
 					case GpuCommand.BindSampler(slot, id, stages):
 						self.bindings.bindSampler(slot, id, stages);
 					case GpuCommand.SetVertexBuffer(slot, id, offset):
-						self.rasterizer.setVertexBuffer(slot, id, offset);
+						self.rasterizer.vertexBuffers[slot] = self.bindings.bytesFrom(id, offset);
 					case GpuCommand.SetIndexBuffer(id, offset, wide):
-						indexes = self.requireBuffer(id);
-						indexOffset = offset;
+						indexes = self.requireBuffer(id).sliceFrom(offset);
 						index32 = wide;
 					case GpuCommand.SetViewport(x, y, w, h, near, far):
 						self.rasterizer.setViewport(x, y, w, h, near, far);
@@ -464,12 +438,12 @@ public class SoftwareGpuBackend implements IGpuBackend {
 						self.rasterizer.depthBias = bias;
 					case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
-							self.rasterizer.executeDraw(renderPipe, null, 0, true, vertices, instances, firstVertex, 0, firstInstance);
+							self.rasterizer.executeDraw(renderPipe, null, true, vertices, instances, firstVertex, 0, firstInstance);
 							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.DrawIndexed(count, instances, firstIndex, baseVertex, firstInstance):
 						if (renderPipe != null) {
-							self.rasterizer.executeDraw(renderPipe, indexes, indexOffset, index32, count, instances, firstIndex, baseVertex, firstInstance);
+							self.rasterizer.executeDraw(renderPipe, indexes, index32, count, instances, firstIndex, baseVertex, firstInstance);
 							self.executed += GpuCounts(draws = 1);
 						}
 					case GpuCommand.Dispatch(x, y, z):
@@ -478,7 +452,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 							self.executed += GpuCounts(dispatches = 1);
 						}
 					case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
-						self.requireBuffer(dst).bytes.copyRange(dstOffset, self.requireBuffer(src).bytes, srcOffset, count);
+						self.requireBuffer(dst).copyRange(dstOffset, self.requireBuffer(src), srcOffset, count);
 						self.executed += GpuCounts(copies = 1);
 					case GpuCommand.CopyBufferToTexture(source, target):
 						copySoftwareRows(true, self.requireBuffer(source.buffer), source, self.requireTexture(target.texture), target);

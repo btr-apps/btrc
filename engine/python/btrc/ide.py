@@ -411,8 +411,8 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q in ("hover", "definition", "completions"):
             fn = ws.hover if q == "hover" else (ws.definition if q == "definition" else ws.completions)
             return {"id": req_id, "result": fn(params["path"], params["line"], params["column"])}, False
-        if q in ("build", "dependencies", "live", "patch"):
-            return {"id": req_id, "result": getattr(ws, q)(**params)}, False
+        if fn := {"build": ws.build, "dependencies": ws.dependencies, "live": ws.live, "patch": ws.patch}.get(q):
+            return {"id": req_id, "result": fn(**params)}, False
         if q in ("language", "outline"):
             fn = outline.entry if q == "language" else outline.outline
             return {"id": req_id, "result": fn(ws.language, **params)}, False

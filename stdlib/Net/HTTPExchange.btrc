@@ -39,7 +39,7 @@ class HTTPExchange {
 		try {
 			// Whatever arrives before the server has the head is no answer to it.
 			i64 sent = Math.min(request.length, Math.max(HTTPExchange.headLength(request), HTTP_FIRST_WRITE_BYTES));
-			self.transport.writeAllBefore(request.slice(0, sent), writeNs);
+			self.transport.writeAllBefore(request.sliceTo(sent), writeNs);
 			bool isOut = sent == request.length;
 			while (!isOut) {
 				var (count, all) = self.transport.writeUntilReadable(request.sliceFrom(sent), writeNs);

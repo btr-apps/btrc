@@ -82,15 +82,13 @@ Vector<GpuBindingNeed> cudaParameters(CUfunction entry, string name) {
 	if (count > i64(CUDA_MAX_ARGUMENTS)) {
 		throw InvalidArgumentError(f"the CUDA kernel '{name}' has {count} parameters, and there are {CUDA_MAX_ARGUMENTS} slots");
 	}
-	Vector<GpuBindingNeed> needs = Vector<GpuBindingNeed>();
+	Vector<GpuBindingNeed> needs = [];
 	for (i64 i = 0; i < count; i += 1) {
 		var (_, size) = cuFuncGetParamInfo(entry, i);
 		if (size > CUDA_VALUE_BYTES) {
 			throw InvalidArgumentError(f"parameter {i} of the CUDA kernel '{name}' has {size} bytes, and a slot passes at most {CUDA_VALUE_BYTES}: put the data in a buffer");
 		}
-		GpuBindingNeed need = GpuBindingNeed(STAGE_FIRST, i32(i), ShaderBindingKind.Buffer, false, 0);
-		need.parameterBytes = size;
-		needs.push(need);
+		needs.push(GpuBindingNeed(STAGE_FIRST, i32(i), ShaderBindingKind.Buffer, false, parameterBytes = size));
 	}
 	return needs;
 }
@@ -118,9 +116,9 @@ public class CudaGpuBackend implements IGpuBackend {
 	Vector<CudaHostSlot> argumentMemory;
 	CudaParamArray arguments;
 	CudaArgument[CUDA_MAX_ARGUMENTS] slots = [CudaArgument(); CUDA_MAX_ARGUMENTS];
-	HandleMap<GpuBuffer, CudaBuffer> buffers;
-	HandleMap<GpuComputePipeline, CudaKernel> kernels;
-	Vector<CudaRetired> retired;
+	HandleMap<GpuBuffer, CudaBuffer> buffers = HandleMap<GpuBuffer, CudaBuffer>();
+	HandleMap<GpuComputePipeline, CudaKernel> kernels = HandleMap<GpuComputePipeline, CudaKernel>();
+	Vector<CudaRetired> retired = [];
 
 	private CudaGpuBackend(CUcontext ctx, string name, GpuLimits limits) {
 		CUstream stream = createCudaStream();
@@ -146,9 +144,6 @@ public class CudaGpuBackend implements IGpuBackend {
 		self.resources = table;
 		self.argumentMemory = memory;
 		self.arguments = arguments;
-		self.buffers = HandleMap<GpuBuffer, CudaBuffer>();
-		self.kernels = HandleMap<GpuComputePipeline, CudaKernel>();
-		self.retired = Vector<CudaRetired>();
 	}
 
 	/// Opens the first CUDA GPU of this computer. It throws a `StateError` on a computer without one or without NVIDIA's

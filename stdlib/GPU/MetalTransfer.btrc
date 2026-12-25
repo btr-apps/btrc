@@ -77,7 +77,6 @@ MemoryRange<u8> readMetalDepthStencilMipBytes(MtlObject dev, MetalCommandBatch b
 	MTLBuffer_contents(dStage).copyBytesAt(0, dHost);
 	MTLBuffer_contents(sStage).copyBytesAt(0, sHost);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
-	out.fill(0);
 	i64 bpp = bytesPerPixel(td.desc.format);
 	for (i32 y = 0; y < mh; y += 1) {
 		for (i32 x = 0; x < mw; x += 1) {
