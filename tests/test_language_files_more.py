@@ -619,6 +619,19 @@ class LanguageFilesMore(Case):
                     jobs.target_of({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
                 self.assertIn(expected, str(err.exception))
 
+    def test_a_language_without_weak_captures_still_reports_a_cycle(self):
+        workspace = self.workspace("Gallery")
+        ownership = workspace.own_language() / "language" / "ownership.btrd"
+        ownership.write_text(ownership.read_text().replace(" @weak(object)\nOptional<T> weakCapture", "\nOptional<T> weakCapture"))
+        workspace.main("Button().listen();", before="""class Button {
+    public Function<void()>? click = null;
+    public void listen() { self.click = () => self.listen(); }
+}
+""")
+        [error] = workspace.build().diagnostics
+        self.assertIn("error E0140: this function keeps 'self' for good, because nothing clears 'click': "
+                      "clear it when the work is done", error)
+
     def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):
         for expected, added in (
                 (f"language/btrc.btrd:{ADDED}: 'badWeakCat': @weak names a declared category",

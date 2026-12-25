@@ -18,20 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # Looking up a weak capture to suggest raises StopIteration.
-    def test_a_language_without_weak_captures_still_reports_a_cycle(self):
-        workspace = self.workspace("Gallery")
-        ownership = workspace.own_language() / "language" / "ownership.btrd"
-        ownership.write_text(ownership.read_text().replace(" @weak(object)\nOptional<T> weakCapture", "\nOptional<T> weakCapture"))
-        workspace.main("Button().listen();", before="""class Button {
-    public Function<void()>? click = null;
-    public void listen() { self.click = () => self.listen(); }
-}
-""")
-        [error] = workspace.build().diagnostics
-        self.assertIn("error E0140: this function keeps 'self' for good, because nothing clears 'click': "
-                      "clear it when the work is done", error)
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
