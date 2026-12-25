@@ -18,6 +18,15 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # the report omits the fields of a struct passed by value
+    def test_a_binding_report_lists_the_fields_of_a_struct(self):
+        from test_structs import GEO_H, GEO_MANIFEST, here, make_package, run_build
+        w = self.workspace()
+        p = make_package(w.root, "ValRec", {"geo.h": GEO_H, "btrc.toml": GEO_MANIFEST,
+                                             "Main.btrc": "import ValRec.Geo;\nvoid main() {}\n"})
+        self.assertEqual(run_build(p, w.store, jobs=1).diagnostics, [])
+        self.assertIn('"fields"', (p / "build" / "bindings" / here() / "ValRec.Geo.report.json").read_text())
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
