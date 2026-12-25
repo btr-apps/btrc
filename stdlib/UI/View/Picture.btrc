@@ -1,0 +1,55 @@
+//! The view that `UI.image` makes. It shows a picture in `RGBA8` and sRGB at once, and converts any other in the background.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.Reactive.Background;
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.ImageFit;
+import Library.UI.View.View;
+
+View pictureView(@ui Function<Image?()> picture, ImageFit fit) {
+	Background<Image?> converted = Background<Image?>(null);
+	return View(ControlKind.Image).with((host, node) => {
+		host.tree.setImageFit(node, fit);
+	}).bind<Image?>(picture, (host, node, now) => {
+		if (now == null || ViewTree.canShow(now)) {
+			converted.cancel();
+			host.tree.setImage(node, now);
+		} else {
+			convertPicture(converted, host, node, now);
+		}
+	});
+}
+
+/// A picture with the same pixels and colors, which nothing else has. So another thread can have it.
+@exclusive Image copyOf(Image picture) {
+	ColorProfile? profile = picture.profile;
+	ColorProfile? own = null;
+	if (profile != null && picture.colorSpace == null) {
+		own = ColorProfile.fromICC(profile.iccBytes(picture.format.channels < 3).clone());
+	}
+	return Image(picture.width, picture.height, picture.format, picture.bytes.clone(), picture.colorSpace, own).forDisplay(picture.backingScale);
+}
+
+/// Converts `picture` on another thread, and shows it then. That thread gets a copy, so the program can go on drawing in the
+/// picture. Throws in the frame after the conversion if the colors can't be converted.
+void convertPicture(Background<Image?> converted, ControlHost host, Handle<View> node, Image picture) {
+	AtomicSlot<Image> given = AtomicSlot<Image>();
+	given.tryPut(copyOf(picture));
+	converted.run(() => {
+		Image? copy = given.tryTake();
+		return copy == null ? null : copy.toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8);
+	}, (shown) => {
+		ControlHost? live = @weak(host);
+		if (live != null && live.tree.isValid(node)) {
+			live.tree.setImage(node, shown);
+		}
+	}).whenDone((run) => {
+		if (run.error != "" && !run.isCanceled) {
+			throw FormatError(f"this picture can't be shown: {run.error}");
+		}
+	});
+}

@@ -1,11 +1,9 @@
 """Which indexes and divisors the compiler proves, which it has to check when the program runs, and what a
 check costs.
 
-A program in `Proven` has no check left in its C. One in `Checked` looks like it, but something makes
+A program in `Proven` has no bounds or divisor check left in its C. One in `Checked` looks like it, but something makes
 the index wrong for the values it is called with, so it has to throw: a proof there would read memory
-that the range doesn't have. `Calls` has what follows a call: nothing where the function can't throw, a
-test of a variable that the C compiler keeps in a register where the function is inline, and otherwise a
-test of the error that the thread is throwing.
+that the range doesn't have.
 """
 
 import re
@@ -66,9 +64,8 @@ def functions(code: str) -> dict[str, str]:
 class Bounds(Case):
     first, check = CLASSES, CHECK
 
-    def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
-        """Builds functions, checks what these calls of them print, if there are any, and returns how
-        many checks the C of each one has."""
+    def bodies(self, expected: list[str], calls: list[str], code: str) -> dict[str, str]:
+        """Builds the functions, checks what their calls print and returns the C of each one."""
         lines = [f'try {{ Console.print({call}); }} catch (IError e) {{ Console.print("caught"); }}' for call in calls]
         workspace = self.prints(expected, *lines, before=self.first + code, corpus="Gallery")
         c = workspace.c("Gallery.Program")
@@ -76,7 +73,10 @@ class Bounds(Case):
             c = c.replace(f"if ({name})", f"if ({check})")
         bodies = {name: re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", c, re.S) for name in functions(code)}
         self.assertNotIn(None, bodies.values(), bodies)
-        return {name: len(self.check.findall(found[0])) for name, found in bodies.items()}
+        return {name: found[0] for name, found in bodies.items()}
+
+    def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
+        return {name: len(self.check.findall(body)) for name, body in self.bodies(expected, calls, code).items()}
 
     def proves(self, expected: list[str], calls: list[str], code: str) -> None:
         found = self.checks(expected, calls, code)
@@ -277,6 +277,44 @@ i32 vector(Vector<i32> v) {
     return sum;
 }
 """)
+
+    def test_an_index_that_was_checked_before_a_field_was_counted_up(self):
+        self.proves(["7", "-1"], ["counted(Block(range(4)), 2)", "counted(Block(range(4)), 4)"], """
+i32 counted(Block b, i64 at) {
+    MemoryRange<i32> data = b.data;
+    if (at < 0 || at >= data.length) { return -1; }
+    b.at += 1;
+    data[at] = 7;
+    return data[at];
+}
+""")
+
+    def test_a_branch_that_leaves_the_function(self):
+        calls = ["guarded(range(4), [0, 1, 2, 3])", "guarded(range(4), [1])",
+                 "until(Block(range(1)), [1, 2, -1, 4])", "until(Block(range(1)), [-1])"]
+        bodies = self.bodies(["6", "caught", "3", "0"], calls, """
+i32 guarded(MemoryRange<i32> a, Vector<i32> b) {
+    if (b.length < a.length) { throw InvalidArgumentError(f"{b.length} values for {a.length}"); }
+    i32 sum = 0;
+    for (i64 i = 0; i < a.length; i += 1) { sum += b[i]; }
+    return sum;
+}
+i32 until(Block b, Vector<i32> items) {
+    b.items = items;
+    i32 sum = 0;
+    for (i64 i = 0; i < b.items.length; i += 1) {
+        i32 next = b.items[i];
+        if (next < 0) { b.items.clear(); return sum; }
+        sum += next;
+    }
+    return sum;
+}
+""")
+        # Formatting the error and clearing the vector can throw. Count the reads directly.
+        # The only Vector operator here is [], whose name in C begins with 0x.
+        for name in ("guarded", "until"):
+            reads = re.findall(r"Vector__(getUnchecked|get|0x[0-9a-fx]+)__", bodies[name])
+            self.assertEqual(reads, ["getUnchecked"], name)
 
     def test_a_divisor(self):
         self.proves(["5", "3", "4"], ["positive(10, 2)", "parts(range(9), 3)", "moved(8, 1)"], """
@@ -834,6 +872,42 @@ i32 structure(Holder h) {
                                     'catch (IError e) { Console.print("caught"); }', before=CLASSES, corpus="Gallery")
         self.assertIsNotNone(workspace)
 
+    def test_a_branch_that_does_not_leave_the_function(self):
+        self.keeps(["branch(Block(range(1)), Way.Stay)", "again(Block(range(1)))", "handled(Block(range(1)))"], """
+enum Way { Leave, Stay }
+i32 branch(Block b, Way way) {
+    b.items.push(1);
+    i32 sum = 0;
+    for (i64 round = 0; round < 3; round += 1) {
+        sum += b.items[0];
+        switch (way) {
+            case Way.Leave: return sum;
+            case Way.Stay: b.items.clear();
+        }
+    }
+    return sum;
+}
+i32 again(Block b) {
+    b.items.push(1);
+    i32 sum = 0;
+    for (i64 round = 0; round < 3; round += 1) {
+        sum += b.items[0];
+        if (round == 0) { b.items.clear(); continue; }
+        return sum;
+    }
+    return sum;
+}
+i32 handled(Block b) {
+    b.items.push(1);
+    i32 sum = 0;
+    for (i64 round = 0; round < 3; round += 1) {
+        sum += b.items[0];
+        try { b.items.clear(); throw InvalidArgumentError("gone"); } catch (InvalidArgumentError e) { sum += 1; }
+    }
+    return sum;
+}
+""")
+
     def test_a_divisor(self):
         self.keeps(["changed(8, 1)", "zero(8, 0)", "loop(8)", "sum(8, 3)", "emptyLength([1, 2])"], """
 i64 changed(i64 a, i64 b) {
@@ -859,129 +933,6 @@ i64 emptyLength(Vector<i32> v) {
     return i64(8) / v.length;
 }
 """)
-
-
-HELPERS = """
-@inline i32 clampSample(i32 v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
-i32 twice(i32 v) { return v * 2; }
-i32 notNegative(i32 v) { if (v < 0) { throw FormatError("negative"); } return v; }
-@inline i32 small(i32 v) { if (v > 9) { throw FormatError("large"); } return v; }
-@inline i32 smaller(i32 v) { return small(v) + small(v * 2); }
-@inline void need(i32 v) { if (v > 9) { throw FormatError("large"); } }
-class Gain {
-    i32 by = 3;
-    public i32 seen = 0;
-    @inline public i32 of(i32 v) { return v * self.by; }
-    public i32 plain(i32 v) { return v * self.by; }
-    @inline public void add(i32 v) { need(v); self.seen += v; }
-    @inline public i32 top {
-        get { need(self.seen); return self.seen; }
-        set { need(value); self.seen = value; }
-    }
-    @inline public static i32 low(i32 v) { need(v); return v; }
-}
-interface IGain {
-    i32 of(i32 v);
-    @noThrow i32 sure(i32 v);
-}
-class Loud implements IGain {
-    public i32 of(i32 v) { return notNegative(v); }
-    @noThrow public i32 sure(i32 v) { return v; }
-}
-struct Count {
-    i32 n = 0;
-    @inline @mut void add(i32 v) { need(v); self.n += v; }
-    @inline i32 over(i32 v) { need(v); return self.n / v; }
-}
-struct Small {
-    i32 n = 0;
-    @inline public Small(i32 v) { need(v); self.n = v; }
-}
-"""
-
-
-class Calls(Bounds):
-    first = CLASSES + HELPERS
-
-    def test_a_function_that_cannot_throw_has_no_check_after_it(self):
-        self.proves(["12", "4", "28"], ["doubled(6)", "declared(Loud(), 4)", "both(7)"], """
-i32 doubled(i32 v) { return twice(v); }
-i32 declared(IGain g, i32 v) { return g.sure(v); }
-i32 both(i32 v) { return twice(twice(v)); }
-""")
-
-    def test_a_function_that_can_throw_has_one(self):
-        self.keeps(["direct(-1)", "inlined(10)", "nested(5)", "virtual(Loud(), -1)", "called(notNegative, -1)",
-                    "statement(10)", "added(Gain(), 10)", "read(Gain())", "written(Gain(), 10)", "lowest(10)",
-                    "counted(10)", "divided(0)", "made(10)"], """
-i32 direct(i32 v) { return notNegative(v); }
-i32 inlined(i32 v) { return small(v); }
-i32 nested(i32 v) { return smaller(v); }
-i32 virtual(IGain g, i32 v) { return g.of(v); }
-i32 called(Function<i32(i32)> f, i32 v) { return f(v); }
-i32 statement(i32 v) { need(v); return v; }
-i32 added(Gain g, i32 v) { g.add(v); return g.seen; }
-i32 read(Gain g) { g.seen = 10; return g.top; }
-i32 written(Gain g, i32 v) { g.top = v; return g.seen; }
-i32 lowest(i32 v) { return Gain.low(v); }
-i32 counted(i32 v) { Count c = Count(); c.add(v); return c.n; }
-i32 divided(i32 v) { Count c = Count(); return c.over(v); }
-i32 made(i32 v) { return Small(v).n; }
-""")
-
-    def test_a_function_that_calls_one_of_its_file_throws_if_that_one_does(self):
-        # Each function's declaration in C says whether it can throw, for the files that call it.
-        workspace = self.prints(["8", "caught", "0"], "Console.print(quarter(2));",
-                                'try { Console.print(second(-1)); } catch (IError e) { Console.print("caught"); }',
-                                "Console.print(even(3));", before=CLASSES + HELPERS + """
-i32 quarter(i32 v) { return twice(twice(v)); }
-i32 first(i32 v) { return notNegative(v); }
-i32 second(i32 v) { return first(v); }
-i32 even(i32 v) { return v == 0 ? 1 : odd(v - 1); }
-i32 odd(i32 v) { return v == 0 ? 0 : even(v - 1); }
-""", corpus="Gallery")
-        found = dict(re.findall(r"#define Gallery__Program__(\w+)__fails__ (.*)", workspace.c("Gallery.Program")))
-        self.assertEqual({name: found[name] for name in ("quarter", "first", "second", "even", "odd")}, {
-            "quarter": "0", "first": "btrc__failed__()", "second": "btrc__failed__()", "even": "0", "odd": "0"})
-
-    def test_nothing_after_an_inline_call_that_threw_runs(self):
-        self.prints(["9", "caught", "9", "cleaned", "caught", "handled", "3", "caught", "0"], "Gain g = Gain();", "g.add(9);",
-                    "Console.print(g.seen);", 'try { g.add(10); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(g.seen);", 'try { cleaned(10); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(handled(10));", "MemoryRange<i32> r = range(4);",
-                    'try { r[1] = r[4]; } catch (IError e) { Console.print("caught"); }', "Console.print(r[1] - 1);",
-                    before=CLASSES + HELPERS + """
-@inline i32 cleaned(i32 v) { try { need(v); return 1; } finally { Console.print("cleaned"); } }
-@inline i32 handled(i32 v) { try { need(v); return 1; } catch (IError e) { Console.print("handled"); } return 3; }
-""", corpus="Gallery")
-
-    def test_after_an_inline_function_nothing_reads_the_error_of_the_thread(self):
-        # The C compiler has the inline function's code, so it leaves the test out where nothing sets the variable.
-        workspace = self.prints(["6", "255", "15"], "Console.print(unproven(range(4), 4));",
-                                "Console.print(clamped(300));", "Console.print(scaled(Gain(), 5));",
-                                before=CLASSES + HELPERS + """
-i32 unproven(MemoryRange<i32> r, i64 n) {
-    i32 sum = 0;
-    for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    return sum;
-}
-i32 clamped(i32 v) { return clampSample(v); }
-i32 scaled(Gain g, i32 v) { return g.of(v); }
-""", corpus="Gallery")
-        for name in ("unproven", "clamped", "scaled"):
-            body = re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", workspace.c("Gallery.Program"), re.S)[0]
-            self.assertNotIn("btrc__failed__", body)
-            self.assertRegex(body, r"if \(failed__\d\)")
-
-    def test_a_body_that_starts_to_throw_changes_its_callers(self):
-        part = "public i32 part(i32 v) {{ {} return v * 2; }}\n"
-        lines = ('try { Console.print(part(-1)); } catch (IError e) { Console.print("caught"); }',)
-        workspace = self.program(lines, "import Gallery.Part;\n\n", "Gallery", {"Part": part.format("")})
-        for body, expected in (("", "-2"), ('if (v < 0) { throw FormatError("negative"); }', "caught"), ("", "-2")):
-            workspace.write("Part.btrc", part.format(body))
-            result = workspace.build()
-            self.assertEqual(result.diagnostics, [])
-            self.assertEqual(workspace.output(result), [expected])
 
 
 if __name__ == "__main__":

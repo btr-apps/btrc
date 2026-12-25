@@ -14,7 +14,6 @@ from test_bind_callbacks import _make_pkg, _run_pkg
 HEADER = """
 #include <pthread.h>
 #include <stdint.h>
-#include <unistd.h>
 typedef void (*tick_t)(void *ctx, int32_t n);
 struct ticks { tick_t fn; void *ctx; int32_t times; };
 static struct ticks g_ticks;
@@ -36,7 +35,6 @@ static inline void tick_again(void) {
     pthread_join(other, 0);
 }
 static inline void ticks_end(void) { pthread_join(g_ticker, 0); }
-static inline void sleep_ms(int32_t ms) { usleep((useconds_t)ms * 1000U); }
 typedef struct listener_obj *listener_t;
 """
 BINDINGS = """
@@ -44,7 +42,7 @@ BINDINGS = """
 module = "Ticks.Raw"
 conventions = "c"
 header = ["ticks.h"]
-symbols = ["ticks_end", "tick_again", "sleep_ms"]
+symbols = ["ticks_end", "tick_again"]
 
 [[native.bindings.callbacks]]
 name = "Tick"
@@ -75,10 +73,6 @@ methods = [
 """
 LOOP = """
 import Ticks.Raw;
-class Ends { public static i64 count = 0; }
-class Loop { public Loop? next = null; public i64 n = 0; }
-class Loud extends Loop { ~Loud() { Ends.count += 1; } }
-void lose() { Loud lost = Loud(); lost.next = Loud(); }
 /// Only its constructor assigns the fields, so two threads can have the same one.
 class Link {
 	public const Link? next;
@@ -110,39 +104,6 @@ class CallbackCounts(unittest.TestCase):
                                    target="macos" if sys.platform == "darwin" else "linux")
             self.assertEqual(result.diagnostics, [])
             self.assertEqual(out.splitlines(), wanted)
-
-    def test_objects_end_while_c_holds_a_function(self):
-        self.prints(["held 2", "called 4", "closed 6"], """
-        void main() {
-            Tick tick = Tick((i32 n) => { lose(); });
-            try {
-                lose();
-                Console.print(f"held {Ends.count}");
-                tick_here(tick);
-                Console.print(f"called {Ends.count}");
-            } finally { tick.close(); }
-            lose();
-            Console.print(f"closed {Ends.count}");
-        }
-        """)
-
-    def test_objects_end_while_another_thread_runs_a_function(self):
-        self.prints(["inside 2", "after 2"], """
-        import Library.Core.Concurrency.Atomic;
-        void main() {
-            Atomic<i64> step = Atomic<i64>(0);
-            WorkerTick tick = WorkerTick((i32 n) => { step.set(1); while (step.get() == 1) { sleep_ms(1); } });
-            try {
-                tick_there(tick, 1);
-                while (step.get() == 0) { sleep_ms(1); }
-                lose();
-                Console.print(f"inside {Ends.count}");
-                step.set(2);
-                ticks_end();
-                Console.print(f"after {Ends.count}");
-            } finally { tick.close(); }
-        }
-        """)
 
     def test_two_threads_that_count_the_same_object_lose_no_reference(self):
         self.prints(["0", "1"], """

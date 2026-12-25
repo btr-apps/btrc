@@ -89,11 +89,11 @@ def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
         codes.get(p["type"]) or codes.get(p["c_type"]) or pointer for p in params)
 
 
-def _effects(surf: Surface, kind: str, spec: dict) -> str:
-    """What a closure promises, by the thread that C calls it on."""
+def _effects(surf: Surface, kind: str, spec: dict) -> tuple[str, str]:
+    """What a closure promises, and what its end says, by the thread that C calls it on."""
     said = spec.get("thread", "")
     check_bind(bool(said) == bool(spec.get("realtime")), f"{kind} '{spec['name']}' {surf.main('thread')}")
-    return surf.part("thread", said or "realtime")
+    return surf.part("thread", said or "realtime"), surf.part("cbEnd", said or "realtime")
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:
@@ -185,11 +185,12 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> tuple[list
         check_bind("params" in cb, f"{what} cannot specify both 'sig-type' and 'params'")
         known = function_named(said, unit)
         check_bind(known is None, f"{what} sig-type '{said}' not found as function pointer")
+    effects, waits = _effects(surf, "callback", cb)
     fn_type, blocks, result, params = called(
-        what, cb, known, name, _effects(surf, "callback", cb), "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
+        what, cb, known, name, effects, "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
         else {}, "staticTrampDecl" if no_ctx else "trampDecl", takes_context(cb))
     blocks.append(surf.part("cb", "blkClass" if is_block else "cbStaticClass" if no_ctx else "cbClass").format(
-        name=name, fn_type=fn_type, tramp=f"_tramp_{name}",
+        name=name, fn_type=fn_type, tramp=f"_tramp_{name}", waits=waits,
         rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool")))
     return blocks, {
         "name": name, "mode": mode, **result, "realtime": realtime, "thread": cb.get("thread", ""),
@@ -201,7 +202,7 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
                called) -> tuple[list[str], dict]:
     """The class for objects of Objective-C or COM whose methods are closures of the program."""
     cp, name, is_objc = lambda k: surf.part("cb", k), spec["name"], kind == "delegate"
-    effects, holder, factory = _effects(surf, kind, spec), f"_Hold_{name}", f"_mk_{name}"
+    (effects, waits), holder, factory = _effects(surf, kind, spec), f"_Hold_{name}", f"_mk_{name}"
     parent, protocols = spec.get("super", cp("objcRoot")), list(spec.get("protocols", ()))
     check_bind(is_objc and not all(map(is_id, (parent, *protocols))),
                f"delegate '{name}' has invalid super/protocol identifier")
@@ -244,8 +245,9 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, unit: RawUnit, reserved: fr
         blocks.append(cp("comDecl").format(factory=factory, methods=methods, iids=", ".join(
             cp("comIid").format(bytes=parse_guid_bytes(each)) for each in iids)))
         report["iids"] = iids
-    blocks.append(cp("sinkClass").format(name=name, params=params, holder=holder, args=", ".join(fields),
-                                         factory=factory, release=cp("objcRelease" if is_objc else "comRelease")))
+    blocks.append(cp("sinkClass").format(
+        name=name, params=params, holder=holder, args=", ".join(fields), waits=waits, factory=factory,
+        release=cp("objcRelease" if is_objc else "comRelease")))
     return blocks, report
 
 

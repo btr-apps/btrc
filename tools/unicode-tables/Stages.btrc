@@ -14,14 +14,14 @@ public class Stages {
 	public Vector<i32> numbers = [];
 
 	/// `numbers` has one for each code point. Groups at the end that are the same as the one of `rest` are left out.
-	public Stages(MemoryRange<i32> numbers) {
+	public Stages(const MemoryRange<i32> numbers) {
 		Vector<i32> places = share(numbers, BLOCK, self.numbers);
 		self.groups = share(places.memoryRange(), GROUP, self.blocks);
 	}
 }
 
 /// The number of each part of `size` values, in the order in which they're first seen. The different ones go to `kept`.
-Vector<i32> share(MemoryRange<i32> values, i64 size, Vector<i32> kept) {
+Vector<i32> share(const MemoryRange<i32> values, i64 size, Vector<i32> kept) {
 	Vector<i32> places = [];
 	Map<string, i32> seen = Map<string, i32>();
 	for (i64 start = 0; start < values.length; start += size) {
@@ -52,7 +52,7 @@ public class Numbered {
 	public MemoryRange<i32> numbers = MemoryRange.allocate<i32>(i64(CODE_POINTS));
 	public Vector<u64> values = [];
 
-	public Numbered(MemoryRange<u64> each, u64 first) {
+	public Numbered(const MemoryRange<u64> each, u64 first) {
 		Map<u64, i64> counts = Map<u64, i64>();
 		counts.set(first, I64_MAX);
 		for (i64 start = 0; start < each.length; start += BLOCK) {

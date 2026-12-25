@@ -11,10 +11,10 @@ const i64 MOST_LAYOUT_PASSES = 4;
 
 /// The handler of one node, and the size that it knows.
 class SizeHandler {
-	Function<void(Handle<View>, Size)> handler;
+	@ui Function<void(Handle<View>, Size)> handler;
 	Size known = Size(-1.0, -1.0);
 
-	SizeHandler(Function<void(Handle<View>, Size)> handler) {
+	SizeHandler(@ui Function<void(Handle<View>, Size)> handler) {
 		self.handler = handler;
 	}
 }
@@ -25,7 +25,7 @@ class SizeHandlers {
 	/// The nodes to tell of one frame. Its memory stays.
 	private Vector<Handle<View>> changed = [];
 
-	void set(Handle<View> node, Function<void(Handle<View>, Size)> handler) {
+	void set(Handle<View> node, @ui Function<void(Handle<View>, Size)> handler) {
 		self.byNode[node] = SizeHandler(handler);
 	}
 
