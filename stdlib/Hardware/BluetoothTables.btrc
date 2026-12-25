@@ -24,11 +24,6 @@ public string bleGattUuid128(BleGattService service) {
 	return BLE_SERVICES[i64(service)].uuid128;
 }
 
-/// The 16 bits that the Bluetooth SIG gave `service`, or 0 for a service with a UUID of its own.
-u16 bleGattUuid16(BleGattService service) {
-	return BLE_SERVICES[i64(service)].uuid16;
-}
-
 /// The service with the 16 bits `uuid`, or `null` for one that `BleGattService` doesn't have.
 @realtime public BleGattService? bleGattServiceFromUuid16(u16 uuid) {
 	for row in BLE_SERVICES {

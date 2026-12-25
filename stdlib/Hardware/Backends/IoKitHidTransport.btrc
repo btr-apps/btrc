@@ -14,9 +14,7 @@ const i32 HID_REPORT_FEATURE = 2;
 const i64 MAX_QUEUED_REPORTS = 64;
 
 /// Run loop mode only `readReport` runs, so polling a device never dispatches unrelated events.
-string hidRunLoopMode() {
-	return "btrc.hardware.hid";
-}
+const string HID_RUN_LOOP_MODE = "btrc.hardware.hid";
 
 IoKitRef newCfString(string text) {
 	IoKitRef? s = CFStringCreateWithCString(null, text, kCFStringEncodingUTF8());
@@ -98,7 +96,7 @@ class IoKitHidTransport implements IHidTransport {
 			throw HardwareNotFoundError("IOKit HID: the device is no longer attached");
 		}
 		self.device = devices[0];
-		self.runLoopMode = newCfString(hidRunLoopMode());
+		self.runLoopMode = newCfString(HID_RUN_LOOP_MODE);
 		Deque<MemoryRange<u8>> queue = Deque<MemoryRange<u8>>();
 		self.inputQueue = queue;
 		IoHidInputCallback cb = IoHidInputCallback((i32 status, ForeignReadView sender, u32 kind, u32 reportId, ForeignReadView report, i64 length) => {
@@ -260,6 +258,6 @@ class IoKitHidProvider implements IHidProvider {
 	}
 
 	public HidDevice openDevice(HidDeviceInfo info) {
-		return HidDevice.open(info, self.openTransport(info));
+		return HidDevice(info, self.openTransport(info));
 	}
 }

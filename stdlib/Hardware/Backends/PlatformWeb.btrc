@@ -3,10 +3,6 @@
 
 import Library.Hardware.Backends.HardwareTypes;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.WebApi;
-}
-
 IHidProvider createPlatformHidProvider() {
 	return UnsupportedHidProvider(HardwareBackendKind.WebApi, "WebHID is not supported yet");
 }

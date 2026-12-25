@@ -2,10 +2,6 @@
 
 import Library.Hardware.Backends.HardwareTypes;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.AppleMobile;
-}
-
 IHidProvider createPlatformHidProvider() {
 	return UnsupportedHidProvider(HardwareBackendKind.AppleMobile, "iOS and iPadOS do not let an app open HID devices");
 }

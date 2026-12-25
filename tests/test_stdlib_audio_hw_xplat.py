@@ -80,7 +80,7 @@ void main() {
 \t\t}
 \t}
 \tHardwareHost hhost = HardwareHost.system();
-\tHardwareBackendKind hk = HardwareHost.platformBackendKind();
+\tHardwareBackendKind hk = hhost.usbProvider.kind;
 \tVector<HidDeviceInfo> hids = hhost.hidProvider.enumerateDevices();
 \tVector<UsbDeviceInfo> usbs = hhost.usbProvider.enumerateDevices();
 \tConsole.print(f"{u8(ak)},{adevs.length},{defOut != null},{defIn != null},{u8(hk)},{hids.length},{usbs.length}");

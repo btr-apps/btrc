@@ -4,10 +4,6 @@ import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.HidrawTransport;
 import Library.Hardware.Backends.LinuxUsbProvider;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.LinuxNative;
-}
-
 IHidProvider createPlatformHidProvider() {
 	return HidrawProvider();
 }

@@ -4,10 +4,6 @@ import Library.Hardware.Backends.HardwareTypes;
 import Library.Hardware.Backends.IoKitHidTransport;
 import Library.Hardware.Backends.IoKitUsbTransport;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.IoKit;
-}
-
 IHidProvider createPlatformHidProvider() {
 	return IoKitHidProvider();
 }

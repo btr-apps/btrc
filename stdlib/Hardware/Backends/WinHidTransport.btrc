@@ -236,6 +236,6 @@ class WinHidProvider implements IHidProvider {
 	}
 
 	public HidDevice openDevice(HidDeviceInfo info) {
-		return HidDevice.open(info, self.openTransport(info));
+		return HidDevice(info, self.openTransport(info));
 	}
 }

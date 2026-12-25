@@ -3,10 +3,6 @@
 import Library.Hardware.Backends.AndroidUsbProvider;
 import Library.Hardware.Backends.HardwareTypes;
 
-@inline @realtime HardwareBackendKind platformHardwareBackendKind() {
-	return HardwareBackendKind.AndroidNdk;
-}
-
 IHidProvider createPlatformHidProvider() {
 	return UnsupportedHidProvider(HardwareBackendKind.AndroidNdk, "Android does not let an app open HID devices; a USB one can be driven through AndroidUsbProvider");
 }

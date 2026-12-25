@@ -362,6 +362,6 @@ class IoKitUsbProvider implements IUsbProvider {
 
 	public UsbDevice openDevice(UsbDeviceInfo info) {
 		IoObject entry = IoKitUsbProvider.findDevice(info);
-		return UsbDevice.open(info, IoKitUsbProvider.readConfigurations(entry, info.numConfigurations), IoKitUsbTransport(entry));
+		return UsbDevice(info, IoKitUsbProvider.readConfigurations(entry, info.numConfigurations), IoKitUsbTransport(entry));
 	}
 }

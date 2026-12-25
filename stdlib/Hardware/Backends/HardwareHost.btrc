@@ -14,9 +14,4 @@ public struct HardwareHost {
 	public static HardwareHost system() {
 		return HardwareHost(createPlatformHidProvider(), createPlatformUsbProvider());
 	}
-
-	/// Which system's providers `system` gives.
-	@inline @realtime public static HardwareBackendKind platformBackendKind() {
-		return platformHardwareBackendKind();
-	}
 }
