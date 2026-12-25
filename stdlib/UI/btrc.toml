@@ -226,10 +226,10 @@ methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
 ]
 
-# AppKit calls it once, when the user has closed a panel. The program's own function runs in it, so it isn't "ui".
+# AppKit calls it once on the main thread, when the user has closed a panel.
 [[native.bindings.callbacks]]
 name = "UiPanelAnswer"
-thread = "caller"
+thread = "ui"
 mode = "objcBlock"
 c-result = "void"
 result = "void"
@@ -240,7 +240,7 @@ params = [{ name = "response", c-type = "long", type = "i64" }]
 [[native.bindings.delegates]]
 name = "UiMenuItemTarget"
 objc-name = "BtrcUiMenuItemTarget"
-thread = "caller"
+thread = "ui"
 super = "NSObject"
 protocols = ["NSMenuItemValidation"]
 methods = [
@@ -256,7 +256,7 @@ methods = [
 [[native.bindings.delegates]]
 name = "UiMenuOpening"
 objc-name = "BtrcUiMenuOpening"
-thread = "caller"
+thread = "ui"
 super = "NSObject"
 protocols = ["NSMenuDelegate"]
 methods = [
@@ -265,12 +265,11 @@ methods = [
 	] },
 ]
 
-# AppKit calls it on the main thread, inside its run loop. It isn't "ui", because the program's own handler for
-# a control runs in it, and nothing keeps that from blocking.
+# AppKit calls it on the main thread, inside its run loop, when a person uses a control.
 [[native.bindings.delegates]]
 name = "UiActionTarget"
 objc-name = "BtrcUiActionTarget"
-thread = "caller"
+thread = "ui"
 super = "NSObject"
 handle-pattern = "^NSObject\\s*\\*$"
 handle-c-type = "id"

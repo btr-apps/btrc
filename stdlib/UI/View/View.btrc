@@ -17,7 +17,7 @@ public class View {
 	ControlKind kind;
 	Vector<View> children;
 	/// What the view does to its node when it is mounted: each sets a property, or binds one to a function.
-	Vector<Function<void(ControlHost, Handle<View>)>> steps = [];
+	Vector<@ui Function<void(ControlHost, Handle<View>)>> steps = [];
 	string tag = "";
 	/// What a form writes beside the view, or nothing.
 	string caption = "";
@@ -36,13 +36,13 @@ public class View {
 	public Handle<View> handle { get; private set; } = Handle();
 
 	/// Adds a step for the mount, and returns the view.
-	View with(Function<void(ControlHost, Handle<View>)> step) {
+	View with(@ui Function<void(ControlHost, Handle<View>)> step) {
 		self.steps.push(step);
 		return self;
 	}
 
 	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
-	View bind<T>(Function<T()> read, Function<void(ControlHost, Handle<View>, T)> show) {
+	View bind<T>(@ui Function<T()> read, @ui Function<void(ControlHost, Handle<View>, T)> show) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
 				T now = read();
@@ -56,7 +56,7 @@ public class View {
 
 	/// Shows the text that `read` gives with `show`, now and whenever a state that `read` has read changes. An f-string is
 	/// written into the memory of the text before the last one, so a text that changes on every frame needs no new memory.
-	View bindText(Function<string(TextBuffer)> read, Function<void(ControlHost, Handle<View>, string)> show) {
+	View bindText(@ui Function<string(TextBuffer)> read, @ui Function<void(ControlHost, Handle<View>, string)> show) {
 		TextBuffer buffer = TextBuffer();
 		return self.bind<string>(() => buffer.write(read), show);
 	}
@@ -120,28 +120,28 @@ public class View {
 	}
 
 	/// Shows the view only while `shown` is true. A hidden view takes no room.
-	public View visible(@lazy Function<bool()> shown) {
+	public View visible(@lazy @ui Function<bool()> shown) {
 		return self.bind<bool>(shown, (host, node, now) => {
 			host.tree.setVisible(node, now);
 		});
 	}
 
 	/// Lets the view be used only while `usable` is true.
-	public View enabled(@lazy Function<bool()> usable) {
+	public View enabled(@lazy @ui Function<bool()> usable) {
 		return self.bind<bool>(usable, (host, node, now) => {
 			host.tree.setEnabled(node, now);
 		});
 	}
 
 	/// What a screen reader says for the view. A control with a label has one already.
-	public View describe(@lazy Function<string(TextBuffer)> text) {
+	public View describe(@lazy @ui Function<string(TextBuffer)> text) {
 		return self.bindText(text, (host, node, now) => {
 			host.tree.setAriaLabel(node, now);
 		});
 	}
 
 	/// How opaque the view is, from 0 to 1.
-	public View opacity(@lazy Function<f64()> amount) {
+	public View opacity(@lazy @ui Function<f64()> amount) {
 		return self.bind<f64>(amount, (host, node, now) => {
 			host.tree.setOpacity(node, now);
 		});
@@ -155,7 +155,7 @@ public class View {
 	}
 
 	/// The color of the view's text.
-	public View color(@lazy Function<Ink()> ink) {
+	public View color(@lazy @ui Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
 				live.tree.setForeground(node, themeColor(live.themeMode, ink()));
@@ -164,7 +164,7 @@ public class View {
 	}
 
 	/// The color behind the view.
-	public View background(@lazy Function<Ink()> ink) {
+	public View background(@lazy @ui Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
 				live.tree.setBackground(node, themeColor(live.themeMode, ink()));

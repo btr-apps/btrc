@@ -162,7 +162,7 @@ public class ControlHost {
 	} }
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
-	public void withQuiet(Function<void()> action) {
+	public void withQuiet(@ui Function<void()> action) {
 		self.beginQuiet();
 		try {
 			action();
@@ -181,7 +181,7 @@ public class ControlHost {
 	}
 
 	/// Creates a node under `parent`, if there is one, and lets `fill` set it up. After an error there is no new node.
-	public Handle<View> createChild(Handle<View> parent, ControlKind kind, string tag = "", Function<void(Handle<View>)>? fill = null) {
+	public Handle<View> createChild(Handle<View> parent, ControlKind kind, string tag = "", @ui Function<void(Handle<View>)>? fill = null) {
 		Handle<View> node = self.createNode(kind, tag);
 		try {
 			if (!parent.isNone) {
@@ -325,7 +325,7 @@ public class ControlHost {
 	/// Shows something in `node`: runs `show` now, and again before the next frame after a state that it read has changed.
 	/// `show` is given this host, so it needn't keep it. Handlers aren't called for what it sets. The binding ends with the
 	/// node, or before that with `close`.
-	public Binding bind(Handle<View> node, Function<void(ControlHost)> show) {
+	public Binding bind(Handle<View> node, @ui Function<void(ControlHost)> show) {
 		self.requireValidHandle(node);
 		Binding binding = self.bindings.add(() => {
 			ControlHost? host = @weak(self);
@@ -337,7 +337,7 @@ public class ControlHost {
 		return binding;
 	}
 
-	private void showBound(Function<void(ControlHost)> show) {
+	private void showBound(@ui Function<void(ControlHost)> show) {
 		self.beginQuiet();
 		try {
 			show(self);
@@ -407,42 +407,42 @@ public class ControlHost {
 		return own;
 	}
 
-	public void onClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
+	public void onClick(Handle<View> handle, @ui Function<void(Handle<View>)> handler) {
 		self.handlersFor(handle).click = handler;
 	}
-	public void onDoubleClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
+	public void onDoubleClick(Handle<View> handle, @ui Function<void(Handle<View>)> handler) {
 		self.handlersFor(handle).doubleClick = handler;
 	}
-	public void onTextChanged(Handle<View> handle, Function<void(Handle<View>, string)> handler) {
+	public void onTextChanged(Handle<View> handle, @ui Function<void(Handle<View>, string)> handler) {
 		self.handlersFor(handle).text = handler;
 	}
 	/// Calls `handler` with the text of a field when a change of it has ended. `isKept` is true after Return and when the
 	/// focus leaves, and false after Escape, when the field has its old text again.
-	public void onTextEnded(Handle<View> handle, Function<void(Handle<View>, string, bool)> handler) {
+	public void onTextEnded(Handle<View> handle, @ui Function<void(Handle<View>, string, bool)> handler) {
 		self.handlersFor(handle).textEnd = handler;
 	}
 	/// Calls `handler` with the value of a slider for each move of a drag, and once more when the drag ends or is cancelled.
-	public void onSliderChanged(Handle<View> handle, Function<void(Handle<View>, f64, DragPhase)> handler) {
+	public void onSliderChanged(Handle<View> handle, @ui Function<void(Handle<View>, f64, DragPhase)> handler) {
 		self.handlersFor(handle).slider = handler;
 	}
 	/// Calls `handler` for each move of a pointer that was pressed on `handle`, and once more when the drag ends.
-	public void onDragged(Handle<View> handle, Function<void(Handle<View>, Drag)> handler) {
+	public void onDragged(Handle<View> handle, @ui Function<void(Handle<View>, Drag)> handler) {
 		self.handlersFor(handle).drag = handler;
 	}
 	/// Calls `handler` when the layout has given `handle` another size, and for its first one. What the handler changes is
 	/// in the same frame.
-	public void onResized(Handle<View> handle, Function<void(Handle<View>, Size)> handler) {
+	public void onResized(Handle<View> handle, @ui Function<void(Handle<View>, Size)> handler) {
 		self.requireValidHandle(handle);
 		self.sizeHandlers.set(handle, handler);
 	}
-	public void onToggled(Handle<View> handle, Function<void(Handle<View>, bool)> handler) {
+	public void onToggled(Handle<View> handle, @ui Function<void(Handle<View>, bool)> handler) {
 		self.handlersFor(handle).toggle = handler;
 	}
-	public void onSelected(Handle<View> handle, Function<void(Handle<View>, i64)> handler) {
+	public void onSelected(Handle<View> handle, @ui Function<void(Handle<View>, i64)> handler) {
 		self.handlersFor(handle).select = handler;
 	}
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
-	public void onScroll(Handle<View> handle, Function<void(Handle<View>, f64, f64)> handler) {
+	public void onScroll(Handle<View> handle, @ui Function<void(Handle<View>, f64, f64)> handler) {
 		self.handlersFor(handle).scroll = handler;
 	}
 
@@ -677,7 +677,7 @@ public class ControlHost {
 	/// Calls the handler that a click on `target` is for, and returns whether there is one.
 	private bool callClickHandler(Handle<View> target, bool isDouble) {
 		Handle<View> node = self.handledBy(target, isDouble);
-		Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
+		@ui Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
 		if (handler != null && self.quietDepth == 0) {
 			handler(node);
 		}
@@ -726,7 +726,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, i64)>? cb = self.handlers[target].select;
+		@ui Function<void(Handle<View>, i64)>? cb = self.handlers[target].select;
 		if (cb != null) {
 			cb(target, index);
 		}
@@ -741,7 +741,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, f64, f64)>? cb = self.handlers[target].scroll;
+		@ui Function<void(Handle<View>, f64, f64)>? cb = self.handlers[target].scroll;
 		if (cb != null) {
 			cb(target, deltaX, deltaY);
 		}
@@ -770,7 +770,7 @@ public class ControlHost {
 		}
 		self.tree.setText(target, text);
 		self.editedNode = target;
-		Function<void(Handle<View>, string)>? cb = self.handlers[target].text;
+		@ui Function<void(Handle<View>, string)>? cb = self.handlers[target].text;
 		if (cb != null) {
 			cb(target, text);
 		}
@@ -796,7 +796,7 @@ public class ControlHost {
 		if (!isKept) {
 			self.tree.setText(field, self.textBefore);
 		}
-		Function<void(Handle<View>, string, bool)>? cb = self.handlers[field].textEnd;
+		@ui Function<void(Handle<View>, string, bool)>? cb = self.handlers[field].textEnd;
 		if (cb != null) {
 			cb(field, self.tree.textOf(field), isKept);
 		}
@@ -805,7 +805,7 @@ public class ControlHost {
 
 	/// Sends `target` a drag, and returns whether it takes one.
 	public bool dispatchDrag(Handle<View> target, Drag drag) {
-		Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.handlers[target].drag : null;
+		@ui Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.handlers[target].drag : null;
 		if (handler != null && self.quietDepth == 0) {
 			handler(target, drag);
 		}
@@ -822,7 +822,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
+		@ui Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
 		if (cb != null) {
 			cb(target, next);
 		}
@@ -861,7 +861,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
+		@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
 		if (cb != null) {
 			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
 		}
@@ -893,7 +893,7 @@ public class ControlHost {
 		self.tree.setValue(target, initial);
 		f64 restored = self.tree.valueOf(target);
 		if (self.quietDepth == 0) {
-			Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
+			@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
 			if (cb != null) {
 				cb(target, restored, DragPhase.Cancel);
 			}

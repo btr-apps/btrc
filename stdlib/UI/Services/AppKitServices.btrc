@@ -84,15 +84,15 @@ struct MenuTarget {
 /// The native items for a menu. They are made before the menu shows them, and those that no menu shows any more, or
 /// never did, do nothing when they are chosen.
 class PlatformMenuItems {
-	Function<void(string)>? invokeCb;
+	@ui Function<void(string)>? invokeCb;
 	/// Whether an item can be chosen now, and whether it has a mark.
-	Function<(bool, bool)(string)>? stateOf;
+	@ui Function<(bool, bool)(string)>? stateOf;
 	Vector<NSMenuItem> objs;
 	/// Where an item with an id is in its menu.
 	Map<string, i64> places;
 	Vector<MenuTarget> targets = [];
 
-	PlatformMenuItems(Function<void(string)>? onInvoke, Function<(bool, bool)(string)>? stateOf) {
+	PlatformMenuItems(@ui Function<void(string)>? onInvoke, @ui Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
 		self.stateOf = stateOf;
 		self.objs = Vector<NSMenuItem>();
@@ -122,8 +122,8 @@ class PlatformMenuItems {
 			self.objs.push(item);
 			return;
 		}
-		Function<void(string)>? cb = self.invokeCb;
-		Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		@ui Function<void(string)>? cb = self.invokeCb;
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
 		// AppKit asks before it shows the item, and before it takes the item's keys.
 		MenuTarget chosen = MenuTarget(UiMenuItemTarget((u64 _sender) => {
 			try {
@@ -175,16 +175,16 @@ class PlatformMenuItems {
 class PlatformMenuPeer {
 	const bool isNative = true;
 	NSMenu nativeMenu;
-	Function<void(string)>? invokeCb;
-	Function<(bool, bool)(string)>? stateOf;
+	@ui Function<void(string)>? invokeCb;
+	@ui Function<(bool, bool)(string)>? stateOf;
 	/// What runs before the menu opens, to give it other items.
-	Function<void()>? onUpdate = null;
+	@ui Function<void()>? onUpdate = null;
 	private const UiMenuOpening opening;
 	PlatformMenuItems shown;
 	bool isClosed = false;
 
 	/// `onInvoke` runs what a person chooses. `stateOf` says whether an item can be chosen now, and whether it has a mark.
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke, Function<(bool, bool)(string)> stateOf) {
+	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
 		ensureAppKitApplication();
 		NSMenu? made = NSMenu_alloc();
 		NSMenu? created = made != null ? NSMenu_initWithTitle(made, makeAppKitString(title)) : null;
@@ -204,7 +204,7 @@ class PlatformMenuPeer {
 	}
 
 	private void needsUpdate() {
-		Function<void()>? onUpdate = self.onUpdate;
+		@ui Function<void()>? onUpdate = self.onUpdate;
 		if (!self.isClosed && onUpdate != null) {
 			onUpdate();
 		}
@@ -341,11 +341,11 @@ class PanelQuestion {
 	const NSSavePanel panel;
 	/// Whether it's an `NSOpenPanel`, which can give several paths.
 	const bool opens;
-	private Function<void(Vector<string>)>? answer;
+	private @ui Function<void(Vector<string>)>? answer;
 	/// AppKit keeps a copy of the block, which does nothing any more once this is closed.
 	private UiPanelAnswer? block = null;
 
-	PanelQuestion(NSSavePanel panel, bool opens, Function<void(Vector<string>)> answer) {
+	PanelQuestion(NSSavePanel panel, bool opens, @ui Function<void(Vector<string>)> answer) {
 		self.panel = panel;
 		self.opens = opens;
 		self.answer = answer;
@@ -370,7 +370,7 @@ class PanelQuestion {
 
 	/// Passes on what the user chose, which is nothing if they didn't accept.
 	void end(bool accepted) {
-		Function<void(Vector<string>)>? answer = self.answer;
+		@ui Function<void(Vector<string>)>? answer = self.answer;
 		self.answer = null;
 		UiPanelAnswer? block = self.block;
 		self.block = null;
@@ -404,12 +404,12 @@ void addPath(Vector<string> paths, NSURL? url) {
 }
 
 /// Asks which files to open. `answer` gets their paths later, or none if the user didn't choose any.
-void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, Function<void(Vector<string>)> answer) {
+void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
 	PanelQuestion(makeOpenPanel(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir), true, answer).ask();
 }
 
 /// Asks where to save a file. `answer` gets one path later, or none.
-void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, Function<void(Vector<string>)> answer) {
+void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
 	PanelQuestion(makeSavePanel(title, allowedExtensions, defaultFileName, initialDir), false, answer).ask();
 }
 

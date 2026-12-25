@@ -26,7 +26,7 @@ import Library.Core.Vector;
 /// One function of `Bindings`. It runs until it's closed, or until the `Bindings` are gone.
 public class Binding {
 	/// What runs, or nothing once this is closed.
-	Function<void()>? work;
+	@ui Function<void()>? work;
 	@weak Bindings? owner;
 	/// Its place in the order in which bindings run.
 	i64 number;
@@ -34,7 +34,7 @@ public class Binding {
 	i64 firstRead = -1;
 	bool isMarked = false;
 
-	Binding(Bindings owner, Function<void()> work, i64 number) {
+	Binding(Bindings owner, @ui Function<void()> work, i64 number) {
 		self.owner = owner;
 		self.work = work;
 		self.number = number;
@@ -85,7 +85,7 @@ public class Bindings {
 	public Bindings() {}
 
 	/// Runs `work` now, and again in `runChanged` after a state that it read has changed. When it throws now, it isn't added.
-	public Binding add(Function<void()> work) {
+	public Binding add(@ui Function<void()> work) {
 		if (self.open == self.room) {
 			i64 room = Math.max(16, self.room * 2);
 			self.marked.reserve(room);
@@ -106,7 +106,7 @@ public class Bindings {
 
 	/// Runs `make`, in which reading the `value` of a state is an error, except in the function of a binding. Views are built
 	/// in it, because a view that is given a value in place of a function would never show a change.
-	public static void build(Function<void()> make) {
+	public static void build(@ui Function<void()> make) {
 		Recording outer = Reads.begin(building = true);
 		try {
 			make();
@@ -172,7 +172,7 @@ public class Bindings {
 	}
 
 	private void run(Binding binding) {
-		Function<void()>? work = binding.work;
+		@ui Function<void()>? work = binding.work;
 		if (work == null) {
 			return;
 		}

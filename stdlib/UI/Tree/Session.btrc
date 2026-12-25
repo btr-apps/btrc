@@ -114,7 +114,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	}
 
 	/// Asks in a dialog whether `command` should run, in place of a question that is still there.
-	private void ask(Command command, Function<void()> run) {
+	private void ask(Command command, @ui Function<void()> run) {
 		if (self.host.tree.isValid(self.question)) {
 			self.host.destroySubtree(self.question);
 		}

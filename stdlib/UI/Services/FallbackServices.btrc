@@ -37,13 +37,13 @@ class PlatformMenuItems {
 class PlatformMenuPeer {
 	const bool isNative = false;
 	string title;
-	Function<void(string)>? invokeCb;
+	@ui Function<void(string)>? invokeCb;
 	/// What runs before the menu opens, which only a system's menu does.
-	Function<void()>? onUpdate = null;
+	@ui Function<void()>? onUpdate = null;
 	PlatformMenuItems shown;
 	bool closedFlag = false;
 
-	PlatformMenuPeer(string title, Function<void(string)> onInvoke, Function<(bool, bool)(string)> _stateOf) {
+	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> _stateOf) {
 		self.title = title;
 		self.invokeCb = onInvoke;
 		self.shown = PlatformMenuItems();
@@ -68,7 +68,7 @@ class PlatformMenuPeer {
 		if (self.closedFlag || id.isEmpty || !self.shown.ids.contains(id)) {
 			return false;
 		}
-		Function<void(string)>? cb = self.invokeCb;
+		@ui Function<void(string)>? cb = self.invokeCb;
 		if (cb != null) {
 			cb(id);
 		}
@@ -84,11 +84,11 @@ class PlatformMenuPeer {
 	}
 }
 
-void platformAskOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, Function<void(Vector<string>)> _answer) {
+void platformAskOpen(string _title, bool _canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
 	throw PlatformError(NO_FILE_DIALOG, -1);
 }
 
-void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, Function<void(Vector<string>)> _answer) {
+void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
 	throw PlatformError(NO_FILE_DIALOG, -1);
 }
 

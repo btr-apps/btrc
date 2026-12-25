@@ -42,7 +42,7 @@ public interface IUndoLog {
 	i64 runNumber { get; }
 
 	/// Says how to take back what is about to change, and how to make the change again.
-	void record(Function<void()> undo, Function<void()> redo);
+	void record(@ui Function<void()> undo, @ui Function<void()> redo);
 }
 
 /// Items that a change puts into a list or takes out of it, with their keys.
@@ -220,12 +220,12 @@ public class StateList<T> implements IItems<T> {
 	}
 
 	/// Changes the items that are selected to what `change` returns for each.
-	public void change(Selection selection, Function<T(T)> change) {
+	public void change(Selection selection, @ui Function<T(T)> change) {
 		self.changeAt(self.placesOf(selection), change);
 	}
 
 	/// Changes the item with this key to what `change` returns for it. Does nothing when it isn't in the list.
-	public void changeItem(Handle<T> key, Function<T(T)> change) {
+	public void changeItem(Handle<T> key, @ui Function<T(T)> change) {
 		i64 place = self.find(key);
 		if (place >= 0) {
 			self.changeAt([place], change);
@@ -273,13 +273,13 @@ public class StateList<T> implements IItems<T> {
 	}
 
 	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
-	public Filtered<T> filtered(Function<bool(T)> isShown) {
+	public Filtered<T> filtered(@ui Function<bool(T)> isShown) {
 		return Filtered<T>(self, isShown);
 	}
 
 	/// The items as the rows of a tree. `numberOf` returns the number of a node, from 0, and `parentOf` that of the node above
 	/// it, or one that no node has. The nodes in `opened` show what is under them.
-	public Outline<T> outline(Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+	public Outline<T> outline(@ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf, Selection opened) {
 		return Outline<T>(self, numberOf, parentOf, opened);
 	}
 
@@ -296,14 +296,14 @@ public class StateList<T> implements IItems<T> {
 		return places;
 	}
 
-	private void record(Function<void()> undo, Function<void()> redo) {
+	private void record(@ui Function<void()> undo, @ui Function<void()> redo) {
 		IUndoLog? log = self.log;
 		if (log != null) {
 			log.record(undo, redo);
 		}
 	}
 
-	private void changeAt(Vector<i64> places, Function<T(T)> change) {
+	private void changeAt(Vector<i64> places, @ui Function<T(T)> change) {
 		if (places.isEmpty) {
 			return;
 		}

@@ -31,7 +31,7 @@ public class Outline<T> implements IItems<T> {
 	private Computed<Branches> branches;
 	private Computed<OutlineRows> rows;
 
-	Outline(StateList<T> nodes, Function<i64(T)> numberOf, Function<i64(T)> parentOf, Selection opened) {
+	Outline(StateList<T> nodes, @ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf, Selection opened) {
 		self.nodes = nodes;
 		self.opened = opened;
 		Computed<Branches> branches = Computed(() => Outline.branchesOf<T>(nodes, numberOf, parentOf));
@@ -39,7 +39,7 @@ public class Outline<T> implements IItems<T> {
 		self.rows = Computed(() => Outline.rowsOf<T>(nodes, branches.value, opened));
 	}
 
-	private static Branches branchesOf(StateList<T> nodes, Function<i64(T)> numberOf, Function<i64(T)> parentOf) {
+	private static Branches branchesOf(StateList<T> nodes, @ui Function<i64(T)> numberOf, @ui Function<i64(T)> parentOf) {
 		i64 count = nodes.length;
 		FlatIntMap placeOf = FlatIntMap();
 		placeOf.reserve(count);

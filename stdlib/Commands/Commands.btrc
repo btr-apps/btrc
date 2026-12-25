@@ -32,22 +32,22 @@ public class ConfirmationError extends Error {
 /// A command, the function that does it or the one that begins it, and those that tell what a menu shows of it.
 struct RegisteredCommand {
 	const Command command;
-	const Function<JSONValue(CommandArguments)>? handler;
+	const @ui Function<JSONValue(CommandArguments)>? handler;
 	/// Begins the work, for a command that works in the background. Such a command has no `handler`.
-	const Function<Run(CommandArguments)>? starter;
+	const @ui Function<Run(CommandArguments)>? starter;
 	/// Whether it can run now. It always can without this function.
-	const Function<bool()>? isEnabled;
+	const @ui Function<bool()>? isEnabled;
 	/// The value that it sets, if it sets one.
-	const Function<JSONValue()>? value;
+	const @ui Function<JSONValue()>? value;
 
 	bool canRun() {
-		Function<bool()>? isEnabled = self.isEnabled;
+		@ui Function<bool()>? isEnabled = self.isEnabled;
 		return isEnabled == null || isEnabled();
 	}
 
 	/// Whether the value that it sets is on. Null if that is another kind of value, or none.
 	bool? isOn() {
-		Function<JSONValue()>? value = self.value;
+		@ui Function<JSONValue()>? value = self.value;
 		return value != null ? JSON.asBool(value()) : null;
 	}
 }
@@ -127,9 +127,9 @@ public class Commands implements IUndoLog {
 	/// Changes with each command that is added or taken away, so that a menu knows when to make its items again.
 	public i64 listRevision { get; private set; } = 0;
 	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
-	public Function<void(Command, Function<void()>)>? askFirst = null;
+	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
 	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
-	public Function<void(Command, string)>? showError = null;
+	public @ui Function<void(Command, string)>? showError = null;
 	private const CommandHistory history;
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
@@ -160,7 +160,7 @@ public class Commands implements IUndoLog {
 	/// with `args.commands`; if it captured them, they would keep each other for ever.
 	///
 	/// The command can run only while `isEnabled` gives true. `value` gives the value that a command sets, as a call of it has it.
-	public void register(Command command, Function<JSONValue(CommandArguments)> handler, Function<bool()>? isEnabled = null, Function<JSONValue()>? value = null) {
+	public void register(Command command, @ui Function<JSONValue(CommandArguments)> handler, @ui Function<bool()>? isEnabled = null, @ui Function<JSONValue()>? value = null) {
 		self.add(RegisteredCommand(command, handler, null, isEnabled, value));
 	}
 
@@ -186,7 +186,7 @@ public class Commands implements IUndoLog {
 	/// 	Console.print(sum.value); // => 5050
 	/// }
 	/// ```
-	public void registerBackground(Command command, Function<Run(CommandArguments)> start, Function<bool()>? isEnabled = null) {
+	public void registerBackground(Command command, @ui Function<Run(CommandArguments)> start, @ui Function<bool()>? isEnabled = null) {
 		self.add(RegisteredCommand(command, null, start, isEnabled, null));
 	}
 
@@ -221,7 +221,7 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true.
-	public Command action(string name, string label, Function<void()> run, string shortcut = "", string menu = "", string section = "", Function<bool()>? isEnabled = null) {
+	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
 		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section);
 		self.register(command, (args) => {
 			run();
@@ -264,7 +264,7 @@ public class Commands implements IUndoLog {
 		}
 		bool? isOn = found.isOn();
 		Map<string, JSONValue>? arguments = isOn != null ? {"value": JSONValue.Bool(!isOn)} : null;
-		Function<void(Command, Function<void()>)>? askFirst = self.askFirst;
+		@ui Function<void(Command, @ui Function<void()>)>? askFirst = self.askFirst;
 		if (askFirst != null && found.command.needsConfirmation) {
 			askFirst(found.command, () => {
 				Commands? commands = @weak(self);
@@ -280,7 +280,7 @@ public class Commands implements IUndoLog {
 
 	/// Runs a command for a person who waits for no answer, but hears of an error.
 	private void startFor(Command command, Map<string, JSONValue>? arguments, bool confirmed) {
-		Function<void(Command, string)>? showError = self.showError;
+		@ui Function<void(Command, string)>? showError = self.showError;
 		if (showError == null) {
 			self.start(command.name, arguments, confirmed).whenDone((ended) => {
 				if (ended.error != "" && !ended.isCanceled) {
@@ -319,7 +319,7 @@ public class Commands implements IUndoLog {
 	public CommandRun start(string name, Map<string, JSONValue>? arguments = null, bool confirmed = false) {
 		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
-		Function<JSONValue(CommandArguments)>? handler = found.handler;
+		@ui Function<JSONValue(CommandArguments)>? handler = found.handler;
 		CommandRun run = CommandRun();
 		CommandArguments values = CommandArguments.check(command, arguments, self, handler == null ? run : null);
 		if (!found.canRun()) {
@@ -351,7 +351,7 @@ public class Commands implements IUndoLog {
 	/// Begins a command that works in the background. `run` ends when the work has ended and its result is used.
 	private void startBackground(RegisteredCommand each, CommandArguments values, string given, CommandRun run) {
 		Command command = each.command;
-		Function<Run(CommandArguments)>? starter = each.starter;
+		@ui Function<Run(CommandArguments)>? starter = each.starter;
 		if (starter == null) {
 			return;
 		}
@@ -406,7 +406,7 @@ public class Commands implements IUndoLog {
 
 	/// Calls `change`, which uses the result of a command that worked in the background, as that command. A preview that is open
 	/// stays open.
-	private void use(StartedCommand started, Function<void()> change) {
+	private void use(StartedCommand started, @ui Function<void()> change) {
 		Command command = started.command;
 		if (self.running || self.undoing) {
 			throw StateError(f"the result of '{command.name}' came while another command was running");
@@ -465,7 +465,7 @@ public class Commands implements IUndoLog {
 		}
 	}
 
-	private JSONValue executeInside(Command command, Function<JSONValue(CommandArguments)> handler, CommandArguments values) {
+	private JSONValue executeInside(Command command, @ui Function<JSONValue(CommandArguments)> handler, CommandArguments values) {
 		UndoEntry entry = self.openRun();
 		if (command.destructive && !self.destroys) {
 			throw StateError(f"'{command.name}' can't be undone, so it can't run inside something that can");
@@ -489,7 +489,7 @@ public class Commands implements IUndoLog {
 
 	/// Runs `body`, and makes one step of undo of all the commands that it runs and all that it records. When it throws, all of
 	/// that is taken back.
-	public void transaction(string label, Function<void()> body) {
+	public void transaction(string label, @ui Function<void()> body) {
 		if (self.running) {
 			UndoEntry outer = self.openRun();
 			i64 before = outer.steps.length;
@@ -522,7 +522,7 @@ public class Commands implements IUndoLog {
 
 	/// Says how to take back what the running command has just changed, and how to make the change again. Neither function may
 	/// run a command.
-	public void record(Function<void()> undo, Function<void()> redo) {
+	public void record(@ui Function<void()> undo, @ui Function<void()> redo) {
 		if (!self.isRunning) {
 			throw StateError("only a command that is running can record a step");
 		}
@@ -592,7 +592,7 @@ public class Commands implements IUndoLog {
 	/// Runs `change` as a part of the preview called `name`, which is a command's name. The first call opens the preview, and it
 	/// stays open until it's kept or dropped. Running a command, undoing, redoing and a preview of another name drop it. When
 	/// `change` throws, the whole preview is taken back.
-	public void preview(string name, Function<void()> change) {
+	public void preview(string name, @ui Function<void()> change) {
 		if (self.running || self.undoing) {
 			throw StateError("a preview can't run while a command runs");
 		}
@@ -709,24 +709,24 @@ public class Commands implements IUndoLog {
 
 	/// Declares a number of the document that a command of the same name sets. It starts with `initial` and stays between `min`
 	/// and `max`. With `read` and `write` it shows and changes something else, such as what is selected.
-	public Parameter number(string name, string label, f64 initial, f64 min = 0.0, f64 max = 1.0, Unit unit = Unit.None, Taper taper = Taper.Linear, f64 step = 0.0, Function<f64()>? read = null, Function<void(f64)>? write = null) {
+	public Parameter number(string name, string label, f64 initial, f64 min = 0.0, f64 max = 1.0, Unit unit = Unit.None, Taper taper = Taper.Linear, f64 step = 0.0, @ui Function<f64()>? read = null, @ui Function<void(f64)>? write = null) {
 		return Parameter(self, name, label, ParameterRange(min, max, initial, taper, step), unit, read, write);
 	}
 
 	/// Declares one of several options of the document. `initial` is the number of the first one, from 0. A call of its command
 	/// gives the option's text.
-	public Choice choice(string name, string label, Vector<string> options, i64 initial = 0, Function<i64()>? read = null, Function<void(i64)>? write = null) {
+	public Choice choice(string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null) {
 		return Choice(self, name, label, options, initial, read, write);
 	}
 
 	/// Declares something in the document that is on or off. In a menu it has a mark while it's on, and a click or its shortcut
 	/// switches it.
-	public Flag flag(string name, string label, bool initial = false, Function<bool()>? read = null, Function<void(bool)>? write = null, string shortcut = "", string menu = "", string section = "", Function<bool()>? isEnabled = null) {
+	public Flag flag(string name, string label, bool initial = false, @ui Function<bool()>? read = null, @ui Function<void(bool)>? write = null, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
 		return Flag(self, Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = [CommandParameter("value", ParameterKind.Flag)]), initial, read, write, isEnabled);
 	}
 
 	/// Declares a text of the document.
-	public Text text(string name, string label, string initial = "", Function<string()>? read = null, Function<void(string)>? write = null) {
+	public Text text(string name, string label, string initial = "", @ui Function<string()>? read = null, @ui Function<void(string)>? write = null) {
 		return Text(self, name, label, initial, read, write);
 	}
 

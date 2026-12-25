@@ -90,7 +90,7 @@ public class StateRing<T> implements IItems<T> {
 	}
 
 	/// The items for which `isShown` is true. They're followed, and so are the states that `isShown` reads.
-	public Filtered<T> filtered(Function<bool(T)> isShown) {
+	public Filtered<T> filtered(@ui Function<bool(T)> isShown) {
 		return Filtered<T>(self, isShown);
 	}
 }

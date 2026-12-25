@@ -9,7 +9,7 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 
-View pictureView(Function<Image?()> picture, ImageFit fit) {
+View pictureView(@ui Function<Image?()> picture, ImageFit fit) {
 	Background<MemoryRange<u8>?> converted = Background<MemoryRange<u8>?>(null);
 	return View(ControlKind.Image).with((host, node) => {
 		host.tree.setImageFit(node, fit);

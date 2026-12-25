@@ -117,7 +117,7 @@ public struct FilePickerResult {
 }
 
 /// Gives `chosen` the paths, and ends `run`: as canceled if there are none, or with an error if `chosen` fails.
-void endChoice(Run run, Vector<string> paths, Function<void(Vector<string>)> chosen) {
+void endChoice(Run run, Vector<string> paths, @ui Function<void(Vector<string>)> chosen) {
 	if (paths.isEmpty) {
 		run.end("canceled", isCanceled = true);
 	} else {
@@ -132,7 +132,7 @@ void endChoice(Run run, Vector<string> paths, Function<void(Vector<string>)> cho
 /// they chose nothing. A command can return that `Run` as its own, and what `chosen` changes is then a part of the command.
 public class FilePicker {
 	/// Asks for files or folders to open, and calls `chosen` with their paths.
-	public static Run open(FilePickerOptions options, Function<void(Vector<string>)> chosen) {
+	public static Run open(FilePickerOptions options, @ui Function<void(Vector<string>)> chosen) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
 		Run run = Run();
 		platformAskOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, chosen); });
@@ -140,7 +140,7 @@ public class FilePicker {
 	}
 
 	/// Asks where to save a file, and calls `chosen` with its path.
-	public static Run save(FilePickerOptions options, Function<void(string)> chosen) {
+	public static Run save(FilePickerOptions options, @ui Function<void(string)> chosen) {
 		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
 		Run run = Run();
 		platformAskSave(options.title, exts, options.defaultFileName, options.initialDirectory, (paths) => { endChoice(run, paths, (chosenPaths) => { chosen(chosenPaths[0]); }); });

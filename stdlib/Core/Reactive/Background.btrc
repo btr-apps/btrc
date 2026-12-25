@@ -41,16 +41,16 @@ public class Run {
 	public string error { get; private set; } = "";
 	/// Whether it failed only because newer work has replaced it, or because somebody has stopped it. Nobody has to hear of that.
 	public bool isCanceled { get; private set; } = false;
-	private Vector<Function<void(Run)>> waiting = [];
+	private Vector<@ui Function<void(Run)>> waiting = [];
 	/// What the use of the result is a part of, such as a command.
-	private Function<void(Function<void()>)>? around = null;
+	private @ui Function<void(@ui Function<void()>)>? around = null;
 
 	/// Work that has just begun. Who makes one also ends it: `run.end(run.use(...))`, or only `end` if there is no result.
 	public Run() {}
 
 	/// Does `work` on another thread, and then calls `done` on the main thread with what it returned. No newer work replaces
 	/// this, as it would in a `Background`.
-	public static Run start<T>(@send Function<T()> work, Function<void(T)> done) {
+	public static Run start<T>(@send Function<T()> work, @ui Function<void(T)> done) {
 		Background<Kept<T>?> once = Background<Kept<T>?>(null);
 		Run run = once.run(() => Kept<T>(work()), (made) => {
 			if (made != null) {
@@ -64,14 +64,14 @@ public class Run {
 
 	/// Lets `around` do what uses the result: it's given that as a function, and calls it. A command records its steps of undo
 	/// in this way.
-	public void wrap(Function<void(Function<void()>)> around) {
+	public void wrap(@ui Function<void(@ui Function<void()>)> around) {
 		self.around = around;
 	}
 
 	/// Calls `change`, which does something with the result, and returns why that failed, or "".
-	public string use(Function<void()> change) {
+	public string use(@ui Function<void()> change) {
 		try {
-			Function<void(Function<void()>)>? around = self.around;
+			@ui Function<void(@ui Function<void()>)>? around = self.around;
 			if (around != null) {
 				around(change);
 			} else {
@@ -85,7 +85,7 @@ public class Run {
 	}
 
 	/// Calls `then` when the work has ended, or at once if it has.
-	public void whenDone(Function<void(Run)> then) {
+	public void whenDone(@ui Function<void(Run)> then) {
 		if (self.isDone) {
 			then(self);
 		} else {
@@ -102,7 +102,7 @@ public class Run {
 		self.isCanceled = isCanceled;
 		self.error = error;
 		self.around = null;
-		Vector<Function<void(Run)>> waiting = self.waiting;
+		Vector<@ui Function<void(Run)>> waiting = self.waiting;
 		self.waiting = [];
 		IError? failed = null;
 		for then in waiting {
@@ -144,7 +144,7 @@ public class Background<T> {
 	private MainQueue<BackgroundResult<T>> results;
 	private Handle<BackgroundWork<T>> job = Handle();
 	private Run? current = null;
-	private Function<void(T)>? done = null;
+	private @ui Function<void(T)>? done = null;
 
 	/// Has the value `initial` until the first work is done. Work with a higher `priority` begins before other work that waits.
 	public Background(T initial, JobPriority priority = JobPriority.Critical) {
@@ -189,7 +189,7 @@ public class Background<T> {
 	/// Does `work` on another thread, and returns at once. What `work` returns is then the `value`, and `done` is called with
 	/// it on the main thread, unless newer work has replaced this. `work` can't use what another thread can change, so give
 	/// it a copy of what it needs, such as a text.
-	public Run run(@send Function<T()> work, Function<void(T)>? done = null) {
+	public Run run(@send Function<T()> work, @ui Function<void(T)>? done = null) {
 		Run? before = self.current;
 		Run run = Run();
 		self.jobs.cancel(self.job);
@@ -225,7 +225,7 @@ public class Background<T> {
 		if (run == null || result.generation != self.group.generation(0)) {
 			return;
 		}
-		Function<void(T)>? done = self.done;
+		@ui Function<void(T)>? done = self.done;
 		self.current = null;
 		self.done = null;
 		self.running.value = false;

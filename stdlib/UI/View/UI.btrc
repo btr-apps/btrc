@@ -175,7 +175,7 @@ public class UI {
 	}
 
 	/// Text: `UI.label("Tracks")`, or `UI.label(f"{tracks.value} tracks")`, which follows the state.
-	public static View label(@lazy Function<string(TextBuffer)> text) {
+	public static View label(@lazy @ui Function<string(TextBuffer)> text) {
 		return View(ControlKind.Label).bindText(text, (host, node, now) => {
 			host.tree.setText(node, now);
 		});
@@ -280,7 +280,7 @@ public class UI {
 	}
 
 	/// How much of something is done, from 0 to 1.
-	public static View progress(@lazy Function<f64()> share) {
+	public static View progress(@lazy @ui Function<f64()> share) {
 		return View(ControlKind.ProgressIndicator).bind<f64>(share, (host, node, now) => {
 			host.tree.setProgress(node, Math.clamp(now, 0.0, 1.0));
 		});
@@ -333,7 +333,7 @@ public class UI {
 	/// item. It runs once for each slot that can be seen, and not for each item. A click selects an item in `selection`.
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log.
-	public static View items<T>(@lazy Function<IItems<T>()> items, Function<View(Item<T>)> cell, @lazy Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy Function<bool()> followsEnd = () => false) {
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false) {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
@@ -423,13 +423,13 @@ public class UI {
 
 	/// A picture, or nothing while `picture` is null: `UI.image(photo.value.picture)`. One that isn't `RGBA8` in sRGB is
 	/// converted in the background, and the picture before it is seen until that's done.
-	public static View image(@lazy Function<Image?()> picture, ImageFit fit = ImageFit.Fit) {
+	public static View image(@lazy @ui Function<Image?()> picture, ImageFit fit = ImageFit.Fit) {
 		return pictureView(picture, fit);
 	}
 
 	/// A view that the app draws. `paint` runs again when a state that it read has changed, or when it read
 	/// `canvas.bounds` and the view got another size.
-	public static View canvas(Function<void(Canvas)> paint) {
+	public static View canvas(@ui Function<void(Canvas)> paint) {
 		Canvas canvas = Canvas();
 		return View(ControlKind.Canvas).with((host, node) => {
 			host.onResized(node, (_node, size) => {
