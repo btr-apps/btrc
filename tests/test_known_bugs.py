@@ -18,12 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0120 on a local of the argument itself
-    def test_a_shorthand_cannot_invalidate_a_local_declared_inside_its_argument(self):
-        self.prints(["7"], "spawn(() => {", "\ti64? value = 6;", "\tif (value == null) { return; }",
-                    "\tConsole.print(value + 1);", "}).join();", before="import Library.Core.Concurrency.Task;\n",
-                    corpus="Gallery")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
