@@ -108,16 +108,23 @@ class Writer(Control):
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
-        saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
-        sections = {}
-        for name in self.target.sections:
+        saved = self.includes, self.uses, self.needs
+        forward = self.apart(core, self.target.sections)
+        uses = self.includes, self.uses
+        if "exported" in self.own:
+            self.enclosing, _ = self.own["exported"]
+            forward["exported"] = self.apart(core, ["inlinePrototype", "inlineWrapper"])
+        self.includes, self.uses = saved[0] | uses[0], saved[1] | uses[1]
+        return definition, forward, grouped(saved[2]), entries
+
+    def apart(self, core: Core, names: list[str]) -> dict:
+        """Some of a declaration's named templates, with the headers and the other declarations that they need."""
+        self.includes, self.uses, self.needs, sections = set(), set(), {}, {}
+        for name in names:
             self.begin()
             sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
-        forward = {"sections": {name: text for name, text in sections.items() if text},
-                   "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
-        self.includes |= saved[0]
-        self.uses |= saved[1]
-        return definition, forward, grouped(saved[2]), entries
+        return {"sections": {name: text for name, text in sections.items() if text},
+                "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
 
     def named(self, core: Core, name: str) -> str:
         """One of a node's named templates, filled: what the node puts in a section of the file, or

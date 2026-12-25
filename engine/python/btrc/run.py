@@ -32,7 +32,8 @@ from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
 
-LIBRARIES = ("manifest", "libraries", "linked", "c source", "header", "runtime", "runtime object")  # in libraries.py
+LIBRARIES = (  # in libraries.py
+    "manifest", "libraries", "linked", "c source", "exports", "header", "runtime", "runtime object")
 
 
 class BuildError(RuntimeError):
