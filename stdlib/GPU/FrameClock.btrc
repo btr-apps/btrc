@@ -10,13 +10,10 @@ const i64 FINISH_TIMES_KEPT = 64;
 
 /// The finish times of the latest submissions.
 class FinishTimes implements IGpuClock {
-	MemoryRange<i64> tickets;
-	MemoryRange<i64> times;
+	MemoryRange<i64> tickets = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
+	MemoryRange<i64> times = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
 
-	FinishTimes() {
-		self.tickets = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
-		self.times = MemoryRange.allocate<i64>(FINISH_TIMES_KEPT);
-	}
+	FinishTimes() {}
 
 	void record(i64 ticket, i64 atNs) {
 		if (ticket <= 0) {
