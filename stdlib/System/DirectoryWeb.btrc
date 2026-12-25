@@ -1,36 +1,42 @@
-//! WebAssembly directory provider honestly reporting unsupported synchronous host directory calls.
+//! Folders on the web, where a program has none.
 
 import Library.System.Directory;
+import Library.System.FileBackend;
+
+/// The error for every call on folders.
+PlatformError noFolders(string operation, string path = "") {
+	return PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+}
 
 Vector<DirEntry> platformListDirectory(string path, bool followLink) {
-	throw PlatformError("Directory.list", path = path, kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.list", path);
 }
 
 void platformCreateDirectory(string path, u32 mode) {
-	throw PlatformError("Directory.create", path = path, kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.create", path);
 }
 
 void platformRemoveDirectory(string path) {
-	throw PlatformError("Directory.remove", path = path, kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.remove", path);
 }
 
 string platformCurrentDirectory() {
-	throw PlatformError("Directory.current", kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.current");
 }
 
 string platformTempDirectory() {
-	throw PlatformError("Directory.tempDir", kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.tempDir");
 }
 
 void platformSetCurrentDirectory(string path) {
-	throw PlatformError("Directory.setCurrent", path = path, kind = ErrorKind.Unsupported, detail = "host directories are not supported on WebAssembly");
+	throw noFolders("Directory.setCurrent", path);
 }
 
-/// Fills the process-ID part of a temporary directory name; creating that directory then throws `Unsupported`.
+/// Never called: `platformTempDirectory` throws before that.
 @inline @realtime i32 platformDirCurrentPid() {
 	return 0;
 }
 
 i64 platformFreeBytes(string path) {
-	throw PlatformError("Directory.freeBytes", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	throw noFiles("Directory.freeBytes", path);
 }

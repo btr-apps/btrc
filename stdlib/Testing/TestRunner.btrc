@@ -248,7 +248,7 @@ public class TestDir {
 		string full = self.root;
 		for segment in Path.split(normal) {
 			full = Path.join(full, segment);
-			if (File.isLink(full)) {
+			if (File.isSymlink(full)) {
 				throw InvalidArgumentError(f"TestDir rejects symlink component in \"{rel}\"");
 			}
 		}

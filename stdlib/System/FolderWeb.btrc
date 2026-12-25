@@ -1,9 +1,11 @@
-//! WebAssembly has no folders to replace a file in or to remove.
+//! A web page has no folders to replace a file in or to remove.
+
+import Library.System.FileBackend;
 
 void platformRemoveTree(string path) {
-	throw PlatformError("Directory.removeAll", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	throw noFiles("Directory.removeAll", path);
 }
 
 bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
-	throw PlatformError("File.replace", path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	throw noFiles("File.replace", path);
 }

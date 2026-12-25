@@ -27,8 +27,7 @@ import Library.GPU.VulkanBackend;
 /// Creates a surface that shows its frames nowhere.
 public VkSurfaceKHR createHeadlessSurface(VulkanBackend gpu) {
 \tVkHeadlessSurfaceCreateInfoEXT info = VkHeadlessSurfaceCreateInfoEXT();
-\tinfo.setSType(1000256000);
-\tVkSurfaceKHR? made = vkCreateHeadlessSurfaceEXT(gpu.instance, info, null);
+\tVkSurfaceKHR? made = vkCreateHeadlessSurfaceEXT(gpu.instance, info);
 \tif (made == null) {
 \t\tthrow StateError("vkCreateHeadlessSurfaceEXT returned null");
 \t}
@@ -37,16 +36,12 @@ public VkSurfaceKHR createHeadlessSurface(VulkanBackend gpu) {
 
 /// Destroys a surface of `createHeadlessSurface`.
 public void destroySurface(VulkanBackend gpu, VkSurfaceKHR surface) {
-\tvkDestroySurfaceKHR(gpu.instance, surface, null);
+\tvkDestroySurfaceKHR(gpu.instance, surface);
 }
 """
 HEADLESS_MANIFEST = [
     ('"vkQueuePresentKHR",\n', '"vkQueuePresentKHR", "vkCreateHeadlessSurfaceEXT", "vkDestroySurfaceKHR",\n'),
     ("vkCreateInstance = {", 'vkCreateHeadlessSurfaceEXT = { parameters = { pSurface = "out" } }\nvkCreateInstance = {'),
-    ('[[native.bindings.records]]\nname = "VkSurfaceCapabilitiesKHR"\n',
-     '[[native.bindings.records]]\nname = "VkHeadlessSurfaceCreateInfoEXT"\nc-type = "VkHeadlessSurfaceCreateInfoEXT"\n'
-     'fields = [{ name = "sType", type = "u32", c-type = "VkStructureType" }]\n'
-     '[[native.bindings.records]]\nname = "VkSurfaceCapabilitiesKHR"\n'),
     ('"VulkanBackend.btrc"]', '"VulkanBackend.btrc", "VulkanHeadless.btrc"]'),
 ]
 
