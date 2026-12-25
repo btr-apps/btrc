@@ -40,7 +40,7 @@ class OnSystems(Interop):
         "#ifdef __APPLE__\nstatic inline void with_macos(int32_t *more) { *more = 3; }\n"
         "#else\nstatic inline void with_linux(int32_t *more) { *more = 3; }\n#endif\n")
     MANIFEST = f'os = ["{HOST}", "{OTHER}"]\nsymbols = ["everywhere"]\n' + "".join(
-        f'[native.bindings.on.{system}]\nsymbols = ["with_{system}"]\n'
+        f'[native.bindings.on.{system}]\nconventions = "box"\nsymbols = ["with_{system}"]\n'
         f'[native.bindings.on.{system}.overrides.with_{system}]\nparameters = {{ more = "out" }}\n'
         for system in (HOST, OTHER))
 
@@ -58,8 +58,6 @@ class OnSystems(Interop):
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
                 (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
-                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.conventions' isn't one of its keys, which are ",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nconventions = "posix"\n'),
                 # A text takes the place of the entry's own, so it isn't there twice.
                 ("App.Raw: cannot locate conventions file 'away.btrd'",
                  f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
@@ -182,11 +180,11 @@ class LeftOut(Interop):
         for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
             with self.subTest(symbol=symbol, name=name):
                 self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
-        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal = "static inline int read(_In_ int *a) { return *a; }\n"
         sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
         rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
         for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
-            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules)
+            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules, check_only=True)
             self.assertIn(message, "\n".join(result.diagnostics))
             self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
 
@@ -339,7 +337,7 @@ class FieldTypes(Interop):
             "void main() {\n\tstate_t state = state_t();\n\tstate.at = u16(65535);\n\tstate.now = 1;\n"
             '\tstate.size = 3;\n\tConsole.print(f"{state.now} {state.at} {state.on}");\n\tchange(state);\n'
             '\tConsole.print(f"2 {state.at} {state.now} {state.size} {state.on}");\n'
-            "\tpair pair = turned(pair(f32(1.5), 2.5));\n"
+            "\tpair_t pair = turned(pair_t(f32(1.5), 2.5));\n"
             '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
 
     def test_a_fact_about_a_field_that_the_struct_has_not(self):
@@ -528,7 +526,8 @@ class Resources(Interop):
     def test_a_counted_object_is_retained_for_each_owner(self):
         self.runs(["6", "release 6, 1 left", "release 6, 0 left"], "lib_open lib_first", (
             '[native.bindings.resources]\nDatabase = { types = ["lib_db", "lib_row"], retain = "lib_retain", '
-            'release = "lib_release" }\n[native.bindings.overrides.lib_first]\nresult = "borrowed"\n'), (
+            'release = "lib_release" }\n[native.bindings.overrides]\n'
+            'lib_open = { result = "owned" }\nlib_first = { result = "borrowed" }\n'), (
             "\tDatabase? database = lib_open(6);\n\tif (database != null) {\n"
             "\t\tDatabase? again = lib_first(database);\n\t\tConsole.print(\"6\");\n\t}\n"))
 
@@ -545,9 +544,12 @@ class Resources(Interop):
 
     def test_what_does_not_fit_together_is_an_error(self):
         for message, line in (
-                ("resource 'Database' has unknown field 'close'", 'Database = { close = "lib_close" }'),
-                ("resource 'Database' has an invalid 'types'", 'Database = { types = "lib_db" }'),
-                ("resource 'Database' has unknown ownership", 'Database = { types = ["lib_db"], ownership = "shared" }'),
+                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.close' isn't one of its keys, "
+                 "which are module, types, prefixes, ownership, retain, release", 'Database = { close = "lib_close" }'),
+                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.types' has to be a list",
+                 'Database = { types = "lib_db" }'),
+                ("btrc.toml:12:1: error E0144: 'shared' in 'native.bindings.resources.Database.ownership' "
+                 "isn't one of unique, counted, borrowed", 'Database = { types = ["lib_db"], ownership = "shared" }'),
                 ("resource 'Database': 'release' ends the one owner",
                  'Database = { types = ["lib_db"], retain = "lib_retain" }'),
                 ("resource 'Database' needs 'release'", 'Database = { types = ["lib_db"] }'),
