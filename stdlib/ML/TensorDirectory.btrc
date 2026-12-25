@@ -19,7 +19,7 @@ class TextList {
 		i64 end = start + text.length;
 		if (end > self.bytes.length) {
 			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(end, self.bytes.length * 2));
-			grown.slice(0, start).copyFrom(self.bytes.slice(0, start));
+			grown.subrange(0, start).copyFrom(self.bytes.subrange(0, start));
 			self.bytes = grown;
 		}
 		text.copyIntoRange(self.bytes, start);
@@ -28,7 +28,7 @@ class TextList {
 
 	string operator [](i64 index) {
 		i64 start = self.startOf(index);
-		return string.fromBytes(self.bytes.slice(start, self.ends[index] - start));
+		return string.fromBytes(self.bytes.subrange(start, self.ends[index] - start));
 	}
 
 	/// Less than 0 if text `index` comes before `text` in the order of their bytes, 0 if they are the same.

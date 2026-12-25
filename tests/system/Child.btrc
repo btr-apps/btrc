@@ -33,7 +33,7 @@ void echo(StdioStream stream) {
 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(1000);
 	i64 got = stream.read(buffer);
 	while (got > 0) {
-		stream.writeAll(buffer.slice(0, got));
+		stream.writeAll(buffer.subrange(0, got));
 		got = stream.read(buffer);
 	}
 }
