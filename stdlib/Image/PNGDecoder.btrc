@@ -340,12 +340,7 @@ class PNGDecoder {
 		if (self.width > IMAGE_MAX_DIM || self.height > IMAGE_MAX_DIM) {
 			throw FormatError(f"PNG: the image has {self.width} x {self.height} pixels, and at most {IMAGE_MAX_DIM} are read in each direction");
 		}
-		try {
-			limit.requireImage(self.width, self.height, self.format);
-		} catch (DecodeLimitError error) {
-			// Too small a limit is an error of the file here, not a `DecodeLimitError`.
-			throw FormatError(error.message());
-		}
+		limit.requireImage(self.width, self.height, self.format);
 		i64 total = 0;
 		for (i64 n = 0; n < self.passCount; n += 1) {
 			PNGPass pass = self.passAt(n);
@@ -492,10 +487,13 @@ class PNGDecoder {
 		i32 largest = (1 << i32(self.depth)) - 1;
 		// Samples of fewer than 8 bits go up to 255 in even steps.
 		i32 scale = largest < 255 ? (255 / largest) : 1;
-		Vector<i32> clear = [];
+		// The color that is transparent. No sample is -1.
+		i32x3 clear = i32x3(-1);
 		if (!self.transparency.isEmpty && self.colorType != PNGColorType.Indexed) {
-			for (i64 c = 0; c < channels; c += 1) {
-				clear.push(i32(Bytes.readU16BE(self.transparency, c * 2)) & largest);
+			clear.x = i32(Bytes.readU16BE(self.transparency, 0)) & largest;
+			if (isColor) {
+				clear.y = i32(Bytes.readU16BE(self.transparency, 2)) & largest;
+				clear.z = i32(Bytes.readU16BE(self.transparency, 4)) & largest;
 			}
 		}
 		for (i64 i = 0; i < columns; i += 1) {
@@ -513,7 +511,7 @@ class PNGDecoder {
 				b = i32(self.palette[entry * 3 + 2]);
 				a = entry < self.transparency.length ? i32(self.transparency[entry]) : 255;
 			} else {
-				if (!clear.isEmpty && r == clear[0] && (!isColor || (g == clear[1] && b == clear[2]))) {
+				if (r == clear.x && (!isColor || (g == clear.y && b == clear.z))) {
 					a = 0;
 				}
 				r *= scale;

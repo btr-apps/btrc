@@ -246,9 +246,6 @@ void decode(string name, i64 most) {
 		Console.print(f"{name}: {image.problem || "whole"}");
 	} catch (OutOfMemory error) {
 		Console.print(f"{error.message()} ({error.requested})");
-	} catch (FormatError error) {
-		// What a PNG says when it is too large is an error of the file.
-		Console.print(error.message());
 	} catch (InvalidArgumentError error) {
 		Console.print(error.message());
 	}
@@ -273,7 +270,7 @@ void main() {
         image = lambda kind, size: f"{kind}: the image takes {size} bytes, and maxBytes allows 4095"
         work = lambda kind, size: f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})"
         self.assertEqual(lines, ["maxBytes must be positive"] * 12 + [
-            f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", image("PNG", 4096), f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
+            f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", f"{image('PNG', 4096)} (4096)", f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
             "one.jpg: whole", work("JPEG", 26112), "many.jpg: whole", "a.png: whole", "a.tif: whole", "a.qoi: whole", work("TIFF", 1024), "tiles.tif: whole"])
 
 
