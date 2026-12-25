@@ -2,7 +2,9 @@
 //! commands.
 
 import Library.Commands.{Commands, MCPServer};
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Data.{JSON, JSONRPC};
+import Library.Core.Time.Duration;
 import Library.Net.UnixSocket;
 import Library.System.Env;
 import Library.Testing.Goals;
@@ -88,12 +90,17 @@ public class UiDriver {
 	}
 
 	/// Answers one message of an MCP client, or returns null for one that wants no answer. The tools are the app's commands,
-	/// `undo` and `redo`, and those of the driver.
+	/// `undo` and `redo`, and those of the driver. It waits for a command that works in the background.
 	public string? answer(string message) {
 		if (message.length > self.maxLineBytes) {
 			return JSONRPC.error(JSONValue.Null, RPCError.InvalidRequest, f"the request has more than {self.maxLineBytes} bytes");
 		}
-		return self.server.answer(message);
+		string? answer = null;
+		bool isWanted = self.server.answer(message, (reply) => { answer = reply; });
+		while (isWanted && answer == null) {
+			MainThread.waitForValues(NANOS_PER_SECOND);
+		}
+		return answer;
 	}
 
 	/// Polls once for up to `timeoutMs` ms, servicing at most one JSON-RPC request; returns `true` if a request was processed.
