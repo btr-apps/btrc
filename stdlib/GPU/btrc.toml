@@ -88,7 +88,7 @@ symbols = [
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLCompileOptions.new", "MTLFunctionConstantValues.new", "MTLSamplerDescriptor.new", "MTLStencilDescriptor.new", "MTLRenderPipelineDescriptor.new",
 	"MTLDepthStencilDescriptor.new", "CAMetalLayer.new", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
 	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
-	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.used", "MTLBufferBinding.bufferDataSize",
+	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.isUsed", "MTLBufferBinding.bufferDataSize",
 	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
@@ -118,8 +118,8 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture",
-	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.depthTexture", "MTLTextureBinding.arrayLength",
-	"MTLFunction.vertexAttributes", "MTLVertexAttribute.active", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.isDepthTexture", "MTLTextureBinding.arrayLength",
+	"MTLFunction.vertexAttributes", "MTLVertexAttribute.isActive", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
 
@@ -139,37 +139,6 @@ RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" 
 "MTLComputeCommandEncoder.setBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
-
-[[native.bindings.records]]
-name = "MtlOrigin"
-c-type = "MTLOrigin"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "z", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlSize"
-c-type = "MTLSize"
-by-value = true
-fields = [{ name = "width", type = "u64" }, { name = "height", type = "u64" }, { name = "depth", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlViewport"
-c-type = "MTLViewport"
-by-value = true
-fields = [{ name = "originX", type = "f64" }, { name = "originY", type = "f64" }, { name = "width", type = "f64" }, { name = "height", type = "f64" }, { name = "znear", type = "f64" }, { name = "zfar", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlScissorRect"
-c-type = "MTLScissorRect"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "width", type = "u64" }, { name = "height", type = "u64" }]
-[[native.bindings.records]]
-name = "CgSize"
-c-type = "CGSize"
-by-value = true
-fields = [{ name = "width", type = "f64" }, { name = "height", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlClearColor"
-c-type = "MTLClearColor"
-by-value = true
-fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
 
 [[native.libraries]]
 os = ["linux", "android", "windows"]
@@ -239,11 +208,6 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
-# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
-# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
-vkFreeMemory = { realtime = true }
-vkDestroyDevice = { realtime = true }
-vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"

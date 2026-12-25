@@ -81,6 +81,11 @@ public class Mutex<T> {
 		return Memory.atomicCompareExchange(self.state, from, to, i32(MemoryOrder.Acquire));
 	}
 
+	/// Locks the mutex if it's free, and returns whether it was.
+	@inline @noThrow @realtime @send bool tryAcquire() {
+		return self.change(FREE, HELD);
+	}
+
 	/// Locks the mutex, however long that takes, and returns how much of `nanos` is left then.
 	@inline @noThrow @blocking(threadWait) @send i64 acquire(i64 nanos = I64_MAX) {
 		return self.change(FREE, HELD) ? nanos : self.wait(nanos);

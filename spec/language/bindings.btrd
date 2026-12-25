@@ -529,6 +529,10 @@ i64 externRecordCstrLen(String cType, String fieldName, Address<u8> ptr);
 @extern @irreducible("@externRecordMap(cType, structType) { fields ... }")
 Declaration externRecordMap<S : struct>(String cType, Type<S> structType, ExternRecordField fields);
 
+/// The same for a struct that has all fields of `cType`. The C compiler checks that both lay them out alike.
+@extern @irreducible("@externStruct(cType, structType) { fields ... }")
+Declaration externStruct<S : struct>(String cType, Type<S> structType, ExternRecordField fields);
+
 /// Maps one C field path `cField` (of C type `cFieldType`) to a field of `owner` inside `@externRecordMap`.
 @extern @irreducible("@recField(cField, cFieldType, owner, field)")
 ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldType, Type<S> owner,
@@ -570,7 +574,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	declared = "@externDeclaration(\"{text}\");",
 	cConstant = "#define {name} {value}",
 	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n/* The text of the last error in this thread, until it calls the library again. */\nconst char *{c_name}_error(void);\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
-	cErrorText = "BTRC_EXPORT const char *{c_name}_error(void) {{\n\treturn btrc__text__;\n}}",
+	cErrorText = "BTRC_EXPORT const char *{c_name}_error(void) {{\n\treturn (const char *)(btrc__error_text__ + 1);\n}}",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
@@ -926,6 +930,7 @@ surface thread;
 	valRecField = "\tpublic {type} {name} = {init};",
 	valRecZeroStruct = "{type}()",
 	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",
+	structMap = "@externStruct(\"{c_type}\", {name}) {{\n{fields}\n}}",
 	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})",
 	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length() {{\n\t\treturn self.count;\n\t}}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",

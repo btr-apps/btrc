@@ -118,7 +118,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
             made = conv.type_maps.get(c_base_type(ct, c_tok), {})
             check_bind(ct.count("*") != stars or made.get("element", made.get("to")) != surf.part("module", "rawByte"),
                        f"'{pname}' with role = '{role}' has the C type '{ct}'")
-            check_bind(stars > 1 and not p.get("length"), f"'{pname}' needs a 'length', the parameter with their number")
+            check_bind(stars > 1 and not p.get("length"),
+                       f"'{pname}' needs a 'length', the parameter with the number of texts")
             out.append({"name": pname, "role": role, "c_type": ct, "type": surf.part("cb", f"{role}Type"),
                         "raw_type": raw_ptr})
         elif role == "value":

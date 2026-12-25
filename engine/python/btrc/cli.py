@@ -1,17 +1,12 @@
-"""`btrc-build` CLI: build, run, check, test, fmt, docs, docs-test, lsp, watch, bundle, debug, live."""
+"""`btrc-build` CLI: build, run, check, test, fmt, docs, docs-test, lsp, watch, bundle, debug, live.
 
-from __future__ import annotations
+A build that changes nothing takes less time than the imports that the other commands need, so each command has its own.
+"""
 
-import json
 import os
-import subprocess
 import sys
-from pathlib import Path
 
-from . import formatter, ide, jobs, manifest, packages, tools
 from .build import ENGINE, LANGUAGE, Inputs, alone, build
-from .reader import LanguageError
-from .run import BuildError
 
 USAGE = """usage: btrc-build <command> <path...> [options]
 
@@ -20,8 +15,8 @@ Commands:
                     --processor one of its processors, such as aarch64
   run <pkg>         Build and run a package, with the arguments behind `--`
   check <pkg>       Type-check a package without C compilation or linking
-  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of the
-                    program are left that keep each other, which a debug build lists when it ends
+  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of
+                    the program are left that keep each other, which a debug build lists when it ends
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
@@ -35,6 +30,15 @@ Commands:
   bundle <pkg>      Build and write distributable outputs + bundle.json into --out DIR
   debug <pkg>       Build with debug profile and launch LLDB with generated init script
   live <pkg>        Run with live profile and hot-reload edited functions on save
+
+Options:
+  --jobs N          Workers (default: every core)
+  --store DIR       The cache directory (default: ~/.cache/btrc/store)
+  --keep-days N     How long the cache keeps results that no package's last build used (default: 30)
+  --language DIR    The btrd files that define the language the package is written in (default: btrc)
+  --target NAME     The target to build for (default: the one for this computer)
+  --profile NAME    Build profile (default, debug, release, live)
+  --trace           List every job and whether it ran or came from the cache
 """
 
 VAL_OPTS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--processor": str,
@@ -57,8 +61,19 @@ def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
     return options, words + arguments[end:]
 
 
-def run_tool(words: list[str], options: list[str]) -> int:
+def start(command: list[str], own: bool, variables: dict[str, str] | None = None) -> int:
+    """Runs a program. It takes the place of a process of its `own`, and gets its signals."""
+    sys.stdout.flush()  # what the build says comes before the program's own output
+    if own and os.name != "nt":
+        os.execve(command[0], command, variables or os.environ)
+    import subprocess
+    return subprocess.run(command, env=variables).returncode
+
+
+def run_tool(words: list[str], options: list[str], own: bool) -> int:
     """Runs a command that is a program of tools/. The program asks the engine, which it starts as BTRC_ENGINE says."""
+    import json
+    from . import tools
     vals, _, wrong = parse_args(options)
     if wrong is not None:
         print(f"btrc-build: {wrong}", file=sys.stderr)
@@ -66,9 +81,7 @@ def run_tool(words: list[str], options: list[str]) -> int:
     command = [tools.tool(vals["--store"], TOOLS[words[0]]), *(words[1:] if words[0] == "lsp" else words)]
     engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
     variables = {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}
-    if __name__ == "__main__" and os.name != "nt":  # it takes the place of this process, and gets its signals
-        os.execve(command[0], command, variables)
-    return subprocess.run(command, env=variables).returncode
+    return start(command, own, variables)
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
@@ -99,17 +112,22 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
     return vals, pos, None
 
 
-def built(pkg: str | Path, vals: dict, check_only: bool = False):
+def built(pkg: str, vals: dict, check_only: bool = False):
     """Builds `pkg` as the command line's options say, and prints what is wrong with it."""
-    library = ide.library_profile(vals["--as"], os.path.realpath(vals["--language"]), vals["--target"])
+    profile = vals["--profile"]
+    if vals["--as"]:
+        from .ide import library_profile
+        profile = library_profile(vals["--as"], os.path.realpath(vals["--language"]), vals["--target"])
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
-                vals["--target"], library or vals["--profile"], check_only, vals["--processor"])
+                vals["--target"], profile, check_only, vals["--processor"])
     for d in res.diagnostics:
         print(d, file=sys.stderr)
     return res
 
 
 def cmd_fmt(paths: list[str], vals: dict) -> int:
+    from pathlib import Path
+    from . import formatter, jobs
     loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "fmt"})
     suffix = f".{loaded.name}"
     check_only = "--check" in vals["_flags"]
@@ -135,24 +153,24 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
 
 
 def cmd_bind(pkg: str, vals: dict) -> int:
-    from . import declarations
+    from . import declarations, ide, tools
     workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
     try:
-        files = declarations.bind(workspace)
+        for line in declarations.bind(workspace):
+            print(line)
+    except tools.Refused as error:  # it names what the headers don't have
+        print(*error.args, sep="\n", file=sys.stderr)
+        return 1
     finally:
         workspace.shutdown()
-    inside = [(name, path) for path, (_, rows) in files.items() for name, text in rows.items() if not text]
-    for name, path in inside:
-        print(f"{path}: the headers have no '{name}' that a library could have", file=sys.stderr)
-    for path, (comment, rows) in files.items() if not inside else ():
-        Path(path).write_text(declarations.written(comment, rows))
-        print(f"{path}: {len(rows)} declarations")
-    return int(bool(inside))
+    return 0
 
 
 def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
     """Changes what a package depends on, while no build of it runs."""
+    from . import jobs, manifest, packages
     from .program import Program
+    from .run import BuildError
     root, lock = os.path.realpath(pkg), None
     if not os.path.isfile(os.path.join(root, manifest.MANIFEST)):
         raise BuildError("E0004", f"{pkg} has no {manifest.MANIFEST}")
@@ -161,19 +179,28 @@ def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
         run = Program(root, vals["--store"], 1, Inputs(root, os.path.realpath(vals["--language"])), 0, None)
         run.identify()
         run.language, run.stdlib, run.folders = jobs.language(run.base), manifest.stdlib_packages(), {}
-        print("\n".join((packages.add if cmd == "add" else packages.update)(run, *words)))
+        print("\n".join(packages.change(run, cmd, words)))
     finally:
         if lock is not None:
             os.close(lock)
     return 0
 
 
+def failures() -> tuple:
+    """What a command reports in one line. Python only asks when something was raised."""
+    from subprocess import TimeoutExpired
+    from .reader import LanguageError
+    from .run import BuildError
+    return BuildError, LanguageError, OSError, TimeoutExpired
+
+
 def main(arguments: list[str] | None = None) -> int:
+    """Runs a command: that of this process, or `arguments`."""
     args = sys.argv[1:] if arguments is None else arguments
     options, words = divided(args)
     try:
         if words and words[0] in TOOLS:
-            return run_tool(words, options)
+            return run_tool(words, options, arguments is None)
         if not args or "-h" in args or "--help" in args:
             print(USAGE, end="")
             return 0
@@ -181,30 +208,34 @@ def main(arguments: list[str] | None = None) -> int:
         if err is not None or not pos:
             print(f"btrc-build: {err or 'give a command'}", file=sys.stderr)
             return 2
-        return dispatch_cmd(pos[0], pos[1:], vals, args)
-    except (BuildError, LanguageError, OSError, subprocess.TimeoutExpired) as exc:
+        return dispatch_cmd(pos[0], pos[1:], vals, args, arguments is None)
+    except failures() as exc:
         print(f"btrc-build: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
 
 
-def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str]) -> int:
+def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bool) -> int:
     if cmd in ("build", "run") and len(rest) == 1:
         res = built(rest[0], vals)
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        if res.why:
+            print(f"{len(res.steps)} jobs, {len(res.ran())} ran ({res.in_workers} in workers), "
+                  f"{res.lookups} looked up, {res.files_read} files read, {res.seconds * 1000:.1f} ms")
+        if res.why and not res.outputs:
+            print(f"btrc-build: {res.why}", file=sys.stderr)
+        elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
                   f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
-        if res.diagnostics or res.why:
+        if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":
             if res.executable is None:
                 print("btrc-build: this target doesn't produce an executable", file=sys.stderr)
                 return 1
-            return subprocess.run([res.executable, *vals["--"]]).returncode
+            return start([res.executable, *vals["--"]], own)
         return 0
     if cmd == "check" and len(rest) == 1:
         return int(bool(built(rest[0], vals, check_only=True).diagnostics))
@@ -213,6 +244,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str]) -> int:
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
     if cmd == "queries" and len(rest) < 2:
+        from . import ide
         ws = ide.IdeWorkspace(rest[0] if rest else "", vals["--store"], vals["--language"], vals["--target"],
                               vals["--jobs"], vals["--keep-days"])
         try:

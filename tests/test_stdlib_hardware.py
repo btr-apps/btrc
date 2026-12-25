@@ -164,13 +164,20 @@ void main() {
 	}
 	Console.print(copyStateOk && s1 != null && s1.isPressed(GamepadButton.A) && Math.absFloat(f64(s1.leftX) - 0.5) < 1e-5);
 	Console.print(s2 != null && s2.isPressed(GamepadButton.X) && Math.absFloat(f64(s2[GamepadAxis.LeftTrigger]) - 0.75) < 1e-5 && provider.disconnect(p2) && provider.deviceCount == 1);
+	// A pad that is unplugged has no button down and doesn't rumble.
+	Handle<GamepadDevice> p4 = provider.connectDevice("Unplugged");
+	GamepadDevice? d4 = provider.device(p4);
+	provider.injectButton(p4, GamepadButton.B, true);
+	provider.setRumble(p4, RumbleCommand(f32(1.0), f32(0.5), 200));
+	Console.print(d4 != null && d4.id == p4 && d4.state.isPressed(GamepadButton.B) && d4.activeRumble != null);
+	Console.print(provider.disconnect(p4) && d4 != null && !d4.isConnected && d4.state.buttons == 0 && d4.activeRumble == null);
 	// The handle of a disconnected pad finds nothing, also when another pad has its place in the table.
 	Handle<GamepadDevice> p3 = provider.connectDevice("Third");
 	Vector<Handle<GamepadDevice>> ids = provider.connectedIds();
 	Console.print(provider.device(p2) == null && provider.state(p2) == null && !provider.disconnect(p2) && p3 != p2 && ids.length == 2 && ids[0] == p1 && ids[1] == p3);
 }
 """)
-        self.assertEqual(lines, ["true"] * 33)
+        self.assertEqual(lines, ["true"] * 35)
 
     def test_hid_report_descriptor_parser_and_transport_device(self):
         lines = _run_prog("""import Library.Core.Bytes.ByteWriter;

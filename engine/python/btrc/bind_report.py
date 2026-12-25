@@ -222,7 +222,7 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: di
             "result_raw": f.c_result, "result_ownership": f.ret_ownership, "result_tier": f.ret_tier,
             "status": f.status.get("check", ""), "thread": f.thread, "blocking": f.blocking,
             "availability": f.availability, **({"realtime": True} if f.realtime else {}), "length": f.length,
-            **({"method": f.method} if f.method else {}),
+            **({"in_table": f.method} if f.method else {}),
             "params": [{"name": p.name, "role": p.role, "type": p.btrc_type, "raw": p.raw_c,
                         "nullable": p.nullable, "ownership": p.ownership, "tier": p.tier} for p in f.params],
         } for f in mod.functions],

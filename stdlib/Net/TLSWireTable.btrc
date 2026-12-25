@@ -94,23 +94,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 	switch (scheme) {
 		case TLSSignatureScheme.RsaPkcs1Sha256, TLSSignatureScheme.RsaPkcs1Sha384, TLSSignatureScheme.RsaPkcs1Sha512:
 			return false;
-		case TLSSignatureScheme.EcdsaSecp256r1Sha256:
-			return true;
-		case TLSSignatureScheme.EcdsaSecp384r1Sha384:
-			return true;
-		case TLSSignatureScheme.RsaPssRsaeSha256:
-			return true;
-		case TLSSignatureScheme.RsaPssRsaeSha384:
-			return true;
-		case TLSSignatureScheme.RsaPssRsaeSha512:
-			return true;
-		case TLSSignatureScheme.Ed25519:
-			return true;
-		case TLSSignatureScheme.RsaPssPssSha256:
-			return true;
-		case TLSSignatureScheme.RsaPssPssSha384:
-			return true;
-		case TLSSignatureScheme.RsaPssPssSha512:
+		case TLSSignatureScheme.EcdsaSecp256r1Sha256, TLSSignatureScheme.EcdsaSecp384r1Sha384, TLSSignatureScheme.RsaPssRsaeSha256, TLSSignatureScheme.RsaPssRsaeSha384, TLSSignatureScheme.RsaPssRsaeSha512, TLSSignatureScheme.Ed25519, TLSSignatureScheme.RsaPssPssSha256, TLSSignatureScheme.RsaPssPssSha384, TLSSignatureScheme.RsaPssPssSha512:
 			return true;
 	}
 }
@@ -132,26 +116,12 @@ const u8 ANY_MESSAGE = 0xFF;
 		return ANY_MESSAGE;
 	}
 	switch (known) {
-		case TLSExtensionType.ServerName:
-			return CH | EE;
-		case TLSExtensionType.MaxFragmentLength:
+		case TLSExtensionType.ServerName, TLSExtensionType.MaxFragmentLength, TLSExtensionType.SupportedGroups, TLSExtensionType.UseSrtp, TLSExtensionType.Heartbeat, TLSExtensionType.ALPN, TLSExtensionType.ClientCertificateType, TLSExtensionType.ServerCertificateType:
 			return CH | EE;
 		case TLSExtensionType.StatusRequest, TLSExtensionType.SignedCertificateTimestamp:
 			return CH | CT | CR;
-		case TLSExtensionType.SupportedGroups:
-			return CH | EE;
 		case TLSExtensionType.SignatureAlgorithms, TLSExtensionType.CertificateAuthorities, TLSExtensionType.SignatureAlgorithmsCert:
 			return CH | CR;
-		case TLSExtensionType.UseSrtp:
-			return CH | EE;
-		case TLSExtensionType.Heartbeat:
-			return CH | EE;
-		case TLSExtensionType.ALPN:
-			return CH | EE;
-		case TLSExtensionType.ClientCertificateType:
-			return CH | EE;
-		case TLSExtensionType.ServerCertificateType:
-			return CH | EE;
 		case TLSExtensionType.Padding, TLSExtensionType.PSKKeyExchangeModes, TLSExtensionType.PostHandshakeAuth:
 			return CH;
 		case TLSExtensionType.PreSharedKey:

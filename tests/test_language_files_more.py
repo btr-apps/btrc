@@ -92,10 +92,10 @@ class LanguageFilesMore(Case):
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a `Function` feature names one or more pattern strings",
                  '\n@irreducible("operator ^^") @overload\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
-                 "or on a @reducible expression with no values",
+                 "or on a @reducible expression with no value but `last`",
                  '\n@irreducible("bad a") @overload("a + b")\ni64 bad(i64 a);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
-                 "or on a @reducible expression with no values",
+                 "or on a @reducible expression with no value but `last`",
                  '\n@reducible("bad a") @overload("a + b")\ni64 bad(i64 a) {\n\ta\n}\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @assignTarget 'nope'",
                  '\n@irreducible("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),

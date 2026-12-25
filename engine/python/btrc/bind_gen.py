@@ -13,8 +13,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, conventions, jobs, reader,
-               templates, tools)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, conventions, jobs,
+               reader, templates, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name, type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -266,14 +266,18 @@ def run_bind_job(job: dict) -> bytes:
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        extras_cfg = job.get("extras", {})
-        aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-        valid_views = bind_cb.collect_views(extras_cfg, surf)
-        clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
-        type_fields(clf, extras_cfg.get("records", ()))
+        extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"])])
+        while True:  # the structs of the header, once the first classifier has said which types are known without them
+            extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
+            aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
+            valid_views = bind_cb.collect_views(extras_cfg, surf)
+            clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
+                             int_types, signed_types, type_ranges, valid_views, extras_cfg.get("callbacks", ()))
+            if more or conv.reader != "c" or not (more := bind_structs.plain(clf, symbols)):
+                break
+        type_fields(clf, extras_cfg["records"])
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)
@@ -304,8 +308,8 @@ def run_bind_job(job: dict) -> bytes:
 
 def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
     """What two bindings that share a class have to agree on, and what each C type is that the class holds."""
-    return {"raw type": h.raw_type, "ownership": h.ownership, "retain": h.retain, "release": h.release, "memory": h.memory,
-            "closes": h.closes, "send": h.send, **{
+    return {"raw type": h.raw_type, "ownership": h.ownership, "retain": h.retain, "release": h.release,
+            "memory": h.memory, "closes": h.closes, "send": h.send, **{
                 f"C type {each}": c_name(clf, conventions.RawTypeRef(each, each))
                 for each in spec.get("types", [h.name]) if each in clf.unit.types}}
 
@@ -394,8 +398,8 @@ def bind_entry(run, root: str, host: str, entry_json: str):
 
 
 def shared_classes(run, root: str, entries: dict, entry: dict):
-    """Gives each class that an entry takes from another binding what that one says of it. The results are the entries of
-    these bindings by the names of their modules, and what is wrong."""
+    """Gives each class that an entry takes from another binding what that one says of it. The results are the entries
+    of these bindings by the names of their modules, and what is wrong."""
     [package] = yield [("package", root)]
     found, wrong, resources = {}, [], entry.get("resources", {})
     for name, spec in resources.items():
