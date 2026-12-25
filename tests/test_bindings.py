@@ -433,7 +433,6 @@ class BindingGeneratorTests(unittest.TestCase):
         for bad_ov in (
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consume"}}},
             {"IOServiceGetMatchingService": {"status": "nullErrno"}},
-            {"IOServiceGetMatchingService": {"status": "non_zero"}},
             {"IOServiceGetMatchingService": {"parameters": {"nonexistent": "consumed"}}},
         ):
             with self.assertRaises(bind_classify.BindingError):

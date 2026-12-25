@@ -32,10 +32,13 @@ public struct ProcessSnapshot {
 	/// is at least `rssBytes`.
 	@inline @noThrow public ProcessSnapshot(i64? rssBytes, i64? cpuNanos, i64 wallNanos, i64? heapAllocs = null, i64 peakRSSBytes = 0) {
 		self.hasUsage = rssBytes != null && cpuNanos != null;
-		self.rssBytes = Math.max(0, rssBytes || 0);
-		self.peakRSSBytes = Math.max(Math.max(0, rssBytes || 0), peakRSSBytes);
-		self.cpuNanos = Math.max(0, cpuNanos || 0);
-		self.wallNanos = Math.max(0, wallNanos);
+		i64 resident = rssBytes || 0;
+		i64 most = Math.max(resident, peakRSSBytes);
+		i64 used = cpuNanos || 0;
+		self.rssBytes = resident > 0 ? resident : 0;
+		self.peakRSSBytes = most > 0 ? most : 0;
+		self.cpuNanos = used > 0 ? used : 0;
+		self.wallNanos = wallNanos > 0 ? wallNanos : 0;
 		self.heapAllocs = heapAllocs != null ? Math.max(0, heapAllocs) : null;
 	}
 
@@ -66,8 +69,8 @@ public struct ProcessDelta {
 	/// Creates a `ProcessDelta`.
 	@inline @noThrow public ProcessDelta(i64 rssDeltaBytes, i64 cpuDeltaNanos, i64 wallDeltaNanos, i64? allocDelta) {
 		self.rssDeltaBytes = rssDeltaBytes;
-		self.cpuDeltaNanos = Math.max(0, cpuDeltaNanos);
-		self.wallDeltaNanos = Math.max(0, wallDeltaNanos);
+		self.cpuDeltaNanos = cpuDeltaNanos > 0 ? cpuDeltaNanos : 0;
+		self.wallDeltaNanos = wallDeltaNanos > 0 ? wallDeltaNanos : 0;
 		self.allocDelta = allocDelta;
 	}
 

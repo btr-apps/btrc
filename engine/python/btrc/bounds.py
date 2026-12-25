@@ -99,7 +99,7 @@ def ran(node: Core, cur: Env, checker) -> None:
         if not view.settled and isinstance(key, tuple) and isinstance(key[1], tuple):
             key = None  # the object that had the field may be another by now
         value = form(rhs, view, checker) if (limits := type_iv(checker, place.type)) is not None else None
-        object, name = field(place) if loc is None else (None, "")
+        object, name = field(place) if isinstance(place, Core) else (None, "")
         if object is not None and not checker.table.native and (
                 said := const_range(checker.types[object.type], name)) and isinstance(rhs, Core):
             proven(checker, rhs, *said, view, "value")

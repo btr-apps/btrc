@@ -22,9 +22,6 @@ class MissingHeader(BindingError):
 C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-STATUS = frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
-                    "wsa", "nullWin", "invalidWin", "invalidErrno", "endErrno"})
-
 
 def takes_context(cb: dict) -> bool:
     """Whether C passes a declared callback back its context, which says which callback it calls."""

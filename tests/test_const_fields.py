@@ -229,6 +229,24 @@ class ConstFields(Case):
         self.refused("error E0142: value isn't proven >= 0", more=song.format(""))
         self.shows(["4"], "Console.print(Song(4).count);", before=song.format("@range(min = 0) "))
 
+    def test_a_struct_keeps_the_range_of_a_const_field_whatever_makes_it(self):
+        """What code reads without a check trusts it, so memory that holds other bytes can't be read as such a struct,
+        and zeros can only if 0 is in the range."""
+        made = "struct Part {{\n\t@range(min = {}) public const i64 at{};\n{}}}\n\n"
+        own = "\n\tpublic Part(i64 at) {\n\t\tself.at = at;\n\t}\n"
+        self.refused("error E0142: argument isn't proven >= 0", "i64 below = -1;", "Part part = Part(below);",
+                     more=made.format(0, "", ""))
+        self.refused("error E0142: value isn't proven >= 1", more=made.format(1, " = 0", ""))
+        self.refused("error E0142: value isn't proven >= 0", more=made.format(0, "", own))
+        self.refused("error E0103: expected a bitwise, found Part", "MemoryRange<u8> bytes = MemoryRange.allocate(64);",
+                     "Console.print(bytes.reinterpret<Part>()[0].at);", more=made.format(0, "", ""))
+        self.refused("error E0103: expected MemoryRange<Part>, found MemoryRange<T>",
+                     "MemoryRange<Part> parts = MemoryRange.allocate(4);", more=made.format(1, " = 1", ""))
+        self.shows(["0 3 5 true"], "MemoryRange<Part> parts = MemoryRange.allocate(4);", "parts[1] = Part(3);",
+                   "Map<Part, i64> known = {Part(2): 5};",
+                   'Console.print(f"{parts[0].at} {parts[1].at} {known[Part(2)]} {Part(1) == Part(1)}");',
+                   before=made.format(0, "", ""))
+
     def test_a_length_that_another_package_tested_holds_across_calls(self):
         self.shows(["348", "42", "0"], *ROW_LINES, before=ROW.replace("public class", "class") + "\n")
         workspace = self.workspace("Gallery")
