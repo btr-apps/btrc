@@ -213,11 +213,6 @@ def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: 
                 seen[1][place] = None
 
 
-def _int_ranges(loaded) -> dict[str, tuple[int, int]]:
-    return {name: (t.lowest, t.highest) for name, t in loaded.types.items()
-            if t.lowest is not None and t.highest is not None and t.mantissa is None}
-
-
 def declared(each: dict):
     """One object of a tool's answer, which says of which kind it is."""
     kind = FOUND.get(each.pop("is", ""), dict)
@@ -249,7 +244,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
-    c_reader = read_c(job, conv, _int_ranges(loaded), surf.part("module", "rawBool"), seen, statements)
+    c_reader = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
     c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
     return c_reader.conv, c_reader.unit
 
@@ -261,13 +256,6 @@ def run_bind_job(job: dict) -> bytes:
     surf = conventions.load_surface(loaded)
     try:
         conv, unit = read_unit(job, loaded, surf, (read, absent))
-        type_ranges = _int_ranges(loaded)
-        int_types = frozenset(type_ranges.keys())
-        signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
-        byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
-        reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
-                             | set(loaded.prelude) | set(loaded.generic))
-        float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         extras_cfg, more = job.get("extras", {}), []
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
@@ -276,40 +264,29 @@ def run_bind_job(job: dict) -> bytes:
             "handle-arrays", ())], symbols)
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "structs": more}
-            aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-            clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}), byte_types,
-                             int_types, signed_types, type_ranges, bind_cb.memory_views(surf),
-                             extras_cfg.get("callbacks", ()), facts,
-                             {name: t.layout[:2] for name, t in loaded.types.items() if t.layout is not None})
+            aug_conv = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
+            clf = Classifier(job["module"], aug_conv, surf, unit, job.get("overrides", {}),
+                             extras_cfg.get("callbacks", ()), facts)
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))
             if not more:
                 break
-        structs = bind_structs.write(clf, more, float_types, bind_views.ViewWriter)
+        structs = bind_structs.write(clf, more, bind_views.ViewWriter)
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
-        native_floats = frozenset(name for name, t in loaded.types.items()
-                                  if t.mantissa is not None and t.mantissa >= 24)
-        scalar_types = int_types | native_floats | frozenset({
-            surf.part("module", "rawBool"), surf.part("module", "rawVoid"),
-        })
-        extra_blocks = bind_cb.emit_extras(
-            surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
-            signed_types, int_types, float_types)
+        extra_blocks = bind_cb.emit_extras(surf, aug_conv, extras_cfg, classified, unit)
         name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
         extra_blocks += structs
         facts.check()
         finalize_flags(classified, aug_conv)
         bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
-        skip_syn = frozenset(h.name for h in classified.handles.values() if h.is_synthetic)
         classes = {}
         if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
             classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
                        for h in classified.handles.values()}
-            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, type_ranges, more)
+            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
         made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
-                "source": bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges, skip_syn,
-                                                extra_blocks)}
+                "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""

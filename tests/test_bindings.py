@@ -10,8 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
-from header_text import HeaderReader, with_macros  # noqa: E402
+from btrc import bind_classify, bind_eval, bind_gen, build, conventions, jobs  # noqa: E402
+from header_text import HeaderReader, eval_int, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -42,50 +42,43 @@ class BindingGeneratorTests(unittest.TestCase):
         cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "bindings-unit"})
         cls.surf = conventions.load_surface(cls.loaded)
         cls.convs = conventions.load_conventions(cls.loaded)
-        cls.reserved = frozenset(cls.loaded.keywords | set(cls.loaded.types) | set(cls.loaded.aliases)
-                                 | set(cls.loaded.prelude) | set(cls.loaded.generic))
-        cls.float_types = frozenset(name for name, t in cls.loaded.types.items() if t.mantissa is not None)
         cls.type_ranges = {name: (t.lowest, t.highest) for name, t in cls.loaded.types.items()
                            if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        cls.byte_types = frozenset(name for name, (lo, hi) in cls.type_ranges.items() if lo >= -128 and hi <= 255)
-        cls.signed_types = frozenset(name for name, (lo, _) in cls.type_ranges.items() if lo < 0)
 
     def _classify_emit(self, conv_name: str, unit, symbols: list[str], headers: list[tuple[str, bool]],
                        overrides: dict | None = None):
         conv = self.convs[conv_name]
-        int_types = frozenset(self.type_ranges.keys())
-        clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, self.reserved,
-                                       overrides or {}, self.byte_types, int_types, self.signed_types, self.type_ranges)
+        clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, overrides or {})
         mod = clf.classify_all(symbols, headers)
         conventions.finalize_flags(mod, conv)
-        src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types, self.type_ranges)
+        src = bind_gen.emit_module(self.surf, conv, mod, unit)
         return mod, src
 
     def test_all_six_convention_families_and_edge_cases(self):
         # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, qualified casts, `~0U`.
-        cw, cr, dq = bind_scan.cast_spec(self.convs["c"], self.type_ranges)
-        self.assertEqual(bind_scan.eval_int("(1 << 0) | (1 << 2)", {}), 5)
-        self.assertEqual(bind_scan.eval_int("(uint32_t)0x10 + 4", {}, cw, cr, dq), 20)
-        self.assertEqual(bind_scan.eval_int("(uint32_t)-1", {}, cw, cr, dq), 0xFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("(const uint8_t)300", {}, cw, cr, dq), 44)
-        self.assertEqual(bind_scan.eval_int("~0U", {}), 0xFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("~(0U)", {}), 0xFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("-1U", {}), 0xFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(bind_scan.eval_int("1UL << 0", {}), 1)
-        self.assertEqual(bind_scan.eval_int("1UL << 32", {}, cw, cr, dq), 1 << 32)
-        self.assertEqual(bind_scan.eval_int("0x100000000U | 1", {}), 0x100000001)
-        self.assertEqual(bind_scan.eval_int("-1 >> 1U", {}), -1)
-        cw_w, cr_w, dq_w = bind_scan.cast_spec(self.convs["windows"], self.type_ranges)
-        self.assertIsNone(bind_scan.eval_int("1UL << 32", {}, cw_w, cr_w, dq_w))
-        self.assertIsNone(bind_scan.eval_int("~0UL", {}))
-        self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
-        self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
-        self.assertEqual(bind_scan.eval_int("'\\033'", {}), 27)
-        self.assertEqual(bind_scan.eval_int("'lpcm'", {}), 0x6C70636D)
-        self.assertIsNone(bind_scan.eval_int("1 << -1", {}))
-        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr, dq))
-        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
+        cw, cr, dq = bind_eval.cast_spec(self.convs["c"], self.type_ranges)
+        self.assertEqual(eval_int("(1 << 0) | (1 << 2)", {}), 5)
+        self.assertEqual(eval_int("(uint32_t)0x10 + 4", {}, cw, cr, dq), 20)
+        self.assertEqual(eval_int("(uint32_t)-1", {}, cw, cr, dq), 0xFFFFFFFF)
+        self.assertEqual(eval_int("(const uint8_t)300", {}, cw, cr, dq), 44)
+        self.assertEqual(eval_int("~0U", {}), 0xFFFFFFFF)
+        self.assertEqual(eval_int("~(0U)", {}), 0xFFFFFFFF)
+        self.assertEqual(eval_int("-1U", {}), 0xFFFFFFFF)
+        self.assertEqual(eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int("1UL << 0", {}), 1)
+        self.assertEqual(eval_int("1UL << 32", {}, cw, cr, dq), 1 << 32)
+        self.assertEqual(eval_int("0x100000000U | 1", {}), 0x100000001)
+        self.assertEqual(eval_int("-1 >> 1U", {}), -1)
+        cw_w, cr_w, dq_w = bind_eval.cast_spec(self.convs["windows"], self.type_ranges)
+        self.assertIsNone(eval_int("1UL << 32", {}, cw_w, cr_w, dq_w))
+        self.assertIsNone(eval_int("~0UL", {}))
+        self.assertEqual(eval_int("0b1010", {}), 10)
+        self.assertEqual(eval_int("'A'", {}), 65)
+        self.assertEqual(eval_int("'\\033'", {}), 27)
+        self.assertEqual(eval_int("'lpcm'", {}), 0x6C70636D)
+        self.assertIsNone(eval_int("1 << -1", {}))
+        self.assertIsNone(eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr, dq))
+        self.assertIsNone(eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
 
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
         rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
@@ -974,17 +967,14 @@ class BindingGeneratorTests(unittest.TestCase):
         r = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
-        int_t, facts = frozenset(self.type_ranges), bind_structs.Facts({})
-        layouts = {name: t.layout[:2] for name, t in self.loaded.types.items() if t.layout is not None}
-        classifier = lambda conv: bind_classify.Classifier(
-            "M.V", conv, self.surf, r.unit, self.reserved, {}, self.byte_types, int_t, self.signed_types,
-            self.type_ranges, facts=facts, layouts=layouts)
+        facts = bind_structs.Facts({})
+        classifier = lambda conv: bind_classify.Classifier("M.V", conv, self.surf, r.unit, {}, facts=facts)
         structs, symbols = bind_structs.read(classifier(self.convs["c"]), ["move_pt"])
         cfg = {"structs": structs}
-        aug, skip = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)
+        aug = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)
         mod = classifier(aug).classify_all(list(symbols), [("v.h", False)])
-        ex = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit, self.reserved, int_t | self.float_types | {"bool", "void"}, self.type_ranges, self.signed_types, int_t)
-        src = bind_gen.emit_module(self.surf, aug, mod, r.unit, self.float_types, self.type_ranges, frozenset(skip), ex)
+        ex = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit)
+        src = bind_gen.emit_module(self.surf, aug, mod, r.unit, ex)
         self.assertIn('public struct Pt', src)
         self.assertIn('@externStruct("struct Sz", Sz) {', src)
         self.assertIn('@externFn("move_pt", "Pt") Pt raw_move_pt(@abi("Pt") Pt a, @abi("struct Sz") Sz s);', src)

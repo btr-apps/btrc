@@ -100,7 +100,7 @@ class AnotherSystem(unittest.TestCase):
             source = self.source(target, text, [basic])
             self.assertEqual("", source.error, target)
             says = self.clang(target, text, "-P", "-ffreestanding", "-nostdinc", "-isystem", str(basic))
-            ours, theirs = source.toks, bind_scan.C_TOKEN.findall(says)
+            ours, theirs = source.toks, bind_eval.C_TOKEN.findall(says)
             self.assertEqual(theirs[theirs.index("MOST"):], ours[ours.index("MOST"):], target)
 
     def test_the_lines_that_count_are_the_ones_the_compiler_reads(self):
@@ -130,7 +130,7 @@ class AnotherSystem(unittest.TestCase):
             for target in TRIPLES:
                 reader = self.source(target, source, folders)
                 says = self.clang(target, source, "-P", "-iquote", folders[0], *(f"-I{each}" for each in folders))
-                self.assertEqual(" ".join(bind_scan.C_TOKEN.findall(says)).replace(" ;", ";"),
+                self.assertEqual(" ".join(bind_eval.C_TOKEN.findall(says)).replace(" ;", ";"),
                                  " ".join(reader.toks).replace(" ;", ";").replace(";;", ";"), target)
 
     def test_a_macro_is_replaced_where_the_compiler_replaces_it(self):
@@ -160,7 +160,7 @@ class AnotherSystem(unittest.TestCase):
         for target in TRIPLES:
             reader = self.source(target, source)
             says = re.sub(r"(?m)^#.*$", "", self.clang(target, source, "-P"))
-            self.assertEqual(" ".join(bind_scan.C_TOKEN.findall(says)), " ".join(reader.toks), target)
+            self.assertEqual(" ".join(bind_eval.C_TOKEN.findall(says)), " ".join(reader.toks), target)
 
     def test_a_header_with_another_name_includes_the_next_one(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,7 +170,7 @@ class AnotherSystem(unittest.TestCase):
                 (Path(folder) / path).parent.mkdir(exist_ok=True, parents=True)
                 (Path(folder) / path).write_text(text)
             source = "#include <api.h>\n"
-            says = bind_scan.C_TOKEN.findall(self.clang("linux", source, "-P", *(f"-I{each}" for each in folders)))
+            says = bind_eval.C_TOKEN.findall(self.clang("linux", source, "-P", *(f"-I{each}" for each in folders)))
             self.assertEqual("int first ; int more ; int third ;", " ".join(says))
             self.assertEqual("int first ; int more ; int third ;",
                              " ".join(self.source("linux", source, folders).toks).replace("; ;", ";"))

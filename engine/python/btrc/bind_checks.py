@@ -96,7 +96,7 @@ def _structs(conv: Convention, unit: RawUnit, structs: list[dict], blocks: dict[
 
 
 def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
-                type_ranges: dict[str, tuple[int, int]], structs: list[dict]) -> list[str]:
+                structs: list[dict]) -> list[str]:
     part, c_types, again = partial(surf.part, "module"), set(), {}
     _structs(conv, unit, structs, again, part)
     _declared(conv, unit, mod, again, part)
@@ -113,9 +113,9 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         while known.get("compat") and (alias := unit.types.get(raw)) is not None and alias.target is not None:
             raw = alias.target.raw  # the header has another width than the convention, which allows that
         known = conv.type_maps.get(raw, known)
-        limits = type_ranges.get(kind := known.get("to", ""))
+        limits = surf.ranges.get(kind := known.get("to", ""))
         if known.get("check") == "nonNegative" and limits:
-            kind = next(each for each, held in type_ranges.items() if held == (0, limits[1] - limits[0]))
+            kind = next(each for each, held in surf.ranges.items() if held == (0, limits[1] - limits[0]))
         if limits:
             blocks.append(part("numberCheck").format(c_type=name, type=kind))
     for const in mod.consts:

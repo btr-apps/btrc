@@ -97,13 +97,13 @@ def together(surf: Surface, parts: list[str], none: str = "") -> str:
     return surf.part("module", "pairType").format(elems=", ".join(parts))
 
 
-def zero_literal(surf: Surface, btrc_type: str, float_types: frozenset[str]) -> str:
+def zero_literal(surf: Surface, btrc_type: str) -> str:
     """Zero-value expression for a scalar or raw-pointer btrc type."""
     if btrc_type == surf.part("module", "rawPtr"):
         return surf.part("wrapper", "zeroPtr")
     if btrc_type == surf.part("module", "rawBool"):
         return surf.part("wrapper", "zeroBool")
-    return surf.part("wrapper", "zeroFloat" if btrc_type in float_types else "zeroInt")
+    return surf.part("wrapper", "zeroFloat" if btrc_type in surf.floats else "zeroInt")
 
 
 def strip_one_ptr(c_abi: str) -> str:
@@ -135,15 +135,14 @@ def piece(surf: Surface, shape: str, flags: list[str], name: str) -> str:
     return next((surf.part("wrapper", each) for each in names if surf.has_part("wrapper", each)), "")
 
 
-def rt_zero_return(surf: Surface, fn, outs: list, float_types: frozenset[str], struct_types: frozenset[str]) -> str:
+def rt_zero_return(surf: Surface, fn, outs: list, struct_types: frozenset[str]) -> str:
     """What a `@realtime` function returns where it can't make the call: zero for each value that it gives back."""
     def zero(role: str, kind: str) -> str:
         if kind.endswith(surf.part("module", "optType").format(inner="")):
             return surf.part("host", "leftOut")
         if role.endswith("view"):
             return surf.part("wrapper", "wrapHandle").format(type=kind, expr=surf.part("wrapper", "zeroPtr"))
-        return (surf.part("cb", "valueZero").format(type=kind) if kind in struct_types
-                else zero_literal(surf, kind, float_types))
+        return surf.part("cb", "valueZero").format(type=kind) if kind in struct_types else zero_literal(surf, kind)
 
     given = given_back(fn.ret_role, fn.ret_type, fn.ret_handle, fn.status, outs)
     expr = together(surf, [zero(role, kind) for role, kind, _ in given])

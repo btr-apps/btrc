@@ -96,9 +96,8 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     )
 
 
-def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], float_types: frozenset[str],
-               type_ranges: dict[str, tuple[int, int]] | None = None,
-               struct_types: frozenset[str] = frozenset(), loaded: RawUnit | None = None) -> str:
+def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], struct_types: frozenset[str],
+              loaded: RawUnit | None) -> str:
     wp = lambda k: surf.part("wrapper", k)
     raw_i64, raw_ptr = surf.part("module", "rawI64"), surf.part("module", "rawPtr")
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
@@ -114,13 +113,13 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
                 preps.append(wp("nonNegCheck").format(name=p.name, op=fn.name))
             elif p.check.startswith("choice_elem:"):
                 preps.append(wp("choiceElemCheck").format(c_elem=_check_c_abi(p.check[12:]), elem=p.elem_type))
-        most = (type_ranges or {}).get(p.len_type, (0, 1 << 63))[1]
+        most = surf.ranges.get(p.len_type, (0, 1 << 63))[1]
         cast = p.len_type != raw_i64 and (p.role == "inout_buffer" or bool(p.len_type) and fn.kind == "objc_msg")
         given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
                  "max_val": most, "len_type": p.len_type,
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
                  "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
-                 else bshare.zero_literal(surf, p.elem_type or p.raw_type, float_types)}
+                 else bshare.zero_literal(surf, p.elem_type or p.raw_type)}
         flags = [flag for flag, on in (("Kept", has_c or p.nullable), ("Most", most < (1 << 63) - 1),
                                        ("Opt", p.nullable), ("Rt", fn.realtime), ("Jvm", fn.kind == "jvm_fn")) if on]
         decl, prep, arg, paired, free = (bshare.piece(surf, shape, flags, each).format(**given)
@@ -145,7 +144,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
             elif p.role != "objc_self":
                 commits.append(wp(f"{opt}Take").format(name=p.name))
     if fn.table or loaded is not None and fn.kind == "c_fn" and not fn.method:
-        preps.insert(0, bind_load.check(surf, loaded, fn, outs, float_types, struct_types))
+        preps.insert(0, bind_load.check(surf, loaded, fn, outs, struct_types))
     u_handles = [p for p in fn.params if p.role == "handle" and handles[p.handle].ownership == "unique"]
     for idx_a, pa in enumerate(u_handles):
         for pb in u_handles[idx_a + 1:]:
@@ -173,7 +172,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     else:
         body_lines.extend(preps)
     if rt_guards:
-        zr = bshare.rt_zero_return(surf, fn, outs, float_types, struct_types)
+        zr = bshare.rt_zero_return(surf, fn, outs, struct_types)
         body_lines.extend(wp("rtGuard").format(missing=each, ret_zero=zr) for each in rt_guards)
     body_lines.extend(commits)
     if fn.status.get("check") == "endErrno":
@@ -291,9 +290,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
 
 
 def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
-                float_types: frozenset[str] = frozenset(),
-                type_ranges: dict[str, tuple[int, int]] | None = None,
-                skip_handles: frozenset[str] = frozenset(), extra_blocks: list[str] = ()) -> str:
+                extra_blocks: list[str] = ()) -> str:
     """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
@@ -308,9 +305,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     blocks, emitted_hlp, preludes = [], set(), set()
     raw_void = surf.part("module", "rawVoid")
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
-    for h in sorted(mod.handles.values(), key=lambda x: x.name):
-        if h.name in skip_handles:
-            continue
+    classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
+    for h in classes:
         for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
             rule = given.get(sym, {})
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
@@ -321,9 +317,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
-    blocks.extend(bmem.emit_handle_class(surf, h, bshare.hlp_name, float_types)
-                  for h in sorted(mod.handles.values(), key=lambda x: x.name)
-                  if h.name not in skip_handles and not h.module)
+    blocks.extend(bmem.emit_handle_class(surf, h) for h in classes if not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
@@ -331,11 +325,11 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     blocks.extend(emit_const(surf, "" if unit.declared and c.kind == "cstr" else mod.reader, c, mod.handles)
                   for c in mod.consts)
     struct_types = frozenset(tm["to"] for tm in conv.type_maps.values() if tm.get("value"))
-    blocks.extend(emit_func(surf, fn, mod.handles, float_types, type_ranges, struct_types, unit if mod.load else None)
+    blocks.extend(emit_func(surf, fn, mod.handles, struct_types, unit if mod.load else None)
                   for fn in mod.functions)
     for entry, of in mod.tables:
         blocks.extend(emit_extern(surf, conv, fn, unit) for fn in of)
-        made = [emit_func(surf, fn, mod.handles, float_types, type_ranges, struct_types, unit) for fn in of]
+        made = [emit_func(surf, fn, mod.handles, struct_types, unit) for fn in of]
         blocks.append(bind_load.table(surf, conv, mod, unit, entry, of, made))
     if mod.load:
         blocks = bind_load.library(surf, mod, unit, blocks)

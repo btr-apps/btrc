@@ -73,7 +73,7 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
         return BoundParam(pname, "scalar", to_t, to_t, ptm["foreign"], check="const_ptr")
     tm = type_map_for(cls.conv, ref)
     es = "" if tm or ref.pointers != 0 else br.enum_scalar(ref, cls.conv, cls.unit)
-    es = es if es in cls.int_types else ""
+    es = es if es in cls.surf.ranges else ""
     if not tm and not es:
         return None
     to_t, chk_s = (tm["to"], tm.get("check", "")) if tm else (es, "")
@@ -119,7 +119,7 @@ def register_values(conv: Convention, structs: list[dict], unit: RawUnit) -> dic
     return known
 
 
-def emit_value(surf: Surface, made: dict, values: set[str], int_types: frozenset[str]) -> list[str]:
+def emit_value(surf: Surface, made: dict, values: set[str]) -> list[str]:
     """The struct that btrc has for one of C, and what says that both are laid out the same."""
     fields, checks, used, raw_bool = [], [], set(), surf.part("module", "rawBool")
     for each in made["fields"]:
@@ -127,7 +127,7 @@ def emit_value(surf: Surface, made: dict, values: set[str], int_types: frozenset
         check_bind(not is_id(name) or name in used, f"'{name}' can't be the name of a field of '{made['name']}'")
         used.add(name)
         first = surf.part("cb", "valueZero").format(type=of) if of in values else surf.part(
-            "wrapper", "zeroBool" if of == raw_bool else "zeroInt" if of in int_types else "zeroFloat")
+            "wrapper", "zeroBool" if of == raw_bool else "zeroInt" if of in surf.ranges else "zeroFloat")
         for length in reversed(each["dims"]):
             first = surf.part("struct_class", "filled").format(value=first, length=length)
         fields.append(surf.part("cb", "valueField").format(
@@ -175,12 +175,12 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                           check=cls._buf_elem_check(ref), paired_idx=lidx, len_type=bmem.inout_len_type(cls, len_p),
                           len_c_type=len_c)
     if po.startswith("as:"):
-        tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.type_ranges
+        tm, new, ranges = type_map_for(cls.conv, ref) or {}, po[3:], cls.surf.ranges
         old = tm.get("to") or ("" if ref.pointers else br.enum_scalar(ref, cls.conv, cls.unit))
         if (h := cls._match_handle(ref.raw, ref.c_tag)) and h.ownership == "borrowed" and ranges.get(new) == (
                 0, (1 << 64) - 1):
             old = new  # the number of a window or a module, which the program has as a number only
-        check_bind(not {old, new} <= cls.int_types or ranges[new][1] - ranges[new][0] > ranges[old][1] - ranges[old][0],
+        check_bind(not {old, new} <= ranges.keys() or ranges[new][1] - ranges[new][0] > ranges[old][1] - ranges[old][0],
                    f"override '{po}' needs an integer type that fits in '{p.name or pname}' of '{sym_key}' "
                    f"(type '{ref.raw}')")
         return BoundParam(pname, "scalar", new, new, cls._c_abi(ref),
@@ -194,19 +194,19 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         inner = RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag)
         if not sc:
             es = br.enum_scalar(inner, cls.conv, cls.unit)
-            sc = es if es in cls.int_types else ""
+            sc = es if es in cls.surf.ranges else ""
         check_bind(not sc or sc == raw_void, f"inout override on non-scalar '{p.name or pname}' of '{sym_key}'")
         return BoundParam(pname, "inout_scalar", sc, cls._mp("addrType").format(elem=sc), cls._c_abi(inner),
                           elem_type=sc, check=chk_s)
     if po.startswith(("view:", "out_view:")):
         role, vn = po.split(":", 1)
         out = role == "out_view"
-        access = cls.valid_views.get(vn)
+        access = cls.surf.views.get(vn)
         if out:
             invalid = ref.pointers != 2 or ref.mid_const or (access == "rw" and ref.is_const)
         else:
             invalid = ref.pointers != 1 or (access == "ro" and not ref.is_const)
-        check_bind(vn not in cls.valid_views or ref.sal_count or invalid,
+        check_bind(vn not in cls.surf.views or ref.sal_count or invalid,
                    f"{role} override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         cls.used_views.add(vn)
         rp = cls._mp("rawPtr")
@@ -317,8 +317,8 @@ def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> 
     A function can also give the address of the variable with such a list, as `_NSGetEnviron` does."""
     vn, raw_ptr, texts = ov_res[5:], cls._mp("rawPtr"), ov_res == "str_array"
     check_bind(rref.pointers not in ((2, 3) if texts else (1,)) or rref.array_len is not None or (
-               cls._buf_elem(rref) not in cls.byte_types if not vn or texts
-               else vn not in cls.valid_views or (cls.valid_views[vn] == "rw" and rref.is_const)),
+               cls._buf_elem(rref) not in cls.surf.bytes if not vn or texts
+               else vn not in cls.surf.views or (cls.surf.views[vn] == "rw" and rref.is_const)),
                f"result override '{ov_res}' is incompatible with '{sym_key}'")
     if texts or not vn:
         return ov_res, "", raw_ptr, (cls._mp("vecType").format(elem=cls._mp("textType")) if texts else
@@ -339,7 +339,7 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
     for p in params:
         check_bind(p.role not in ok_roles or p.ownership == "consumed" or p.check == "nonNegative",
                    f"realtime override on '{sym_key}' forbids parameter '{p.name}' ({p.role})")
-        most = cls.type_ranges.get(p.len_type, (0, 1 << 63))[1]
+        most = cls.surf.ranges.get(p.len_type, (0, 1 << 63))[1]
         check_bind(p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and most < (1 << 63) - 1,
                    f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
 
@@ -355,9 +355,9 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
     ok = (cls._has_rule(kind, ref, "inp")
           or (kind == "text" and ref.pointers == 1 and not cls.has_handle(ref)
-              and cls._buf_elem(ref) in cls.byte_types)
+              and cls._buf_elem(ref) in cls.surf.bytes)
           or (kind == "wide_text" and ref.pointers == 1 and cls._buf_elem(ref) == u16)
-          or (kind == "str_array" and ref.pointers == 2 and cls._buf_elem(ref) in cls.byte_types))
+          or (kind == "str_array" and ref.pointers == 2 and cls._buf_elem(ref) in cls.surf.bytes))
     check_bind(not ok, f"{kind} override on incompatible '{p.name or pname}' of '{sym_key}'")
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (

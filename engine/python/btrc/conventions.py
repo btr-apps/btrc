@@ -7,6 +7,7 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 
 import re
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 from .bind_shared import C_ABI_RE, STATUS, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
@@ -325,11 +326,30 @@ class Convention:
         return [r for r in self.rules if r.get("kind") == kind]
 
 
-@dataclass
 class Surface:
-    """Loaded `@surface` safe-source generation templates from `spec/language/bindings.btrd`."""
+    """What the binder takes from the language: the `@surface` templates of `spec/language/bindings.btrd`, the types of
+    its numbers, and its names."""
 
-    templates: dict[str, tuple[str, dict[str, str]]] = field(default_factory=dict)
+    def __init__(self, templates: dict[str, tuple[str, dict[str, str]]], language) -> None:
+        self.templates, self.language, types = templates, language, language.types.items()
+        self.ranges = {name: (t.lowest, t.highest) for name, t in types
+                       if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        self.signed = frozenset(name for name, (low, _) in self.ranges.items() if low < 0)
+        self.bytes = frozenset(name for name, (low, high) in self.ranges.items() if low >= -128 and high <= 255)
+        self.floats = frozenset(name for name, t in types if t.mantissa is not None)
+        self.scalars = frozenset(name for name, t in types if name in self.ranges or (t.mantissa or 0) >= 24)
+        self.layouts = {name: t.layout[:2] for name, t in types if t.layout is not None}
+
+    @cached_property
+    def names(self) -> frozenset[str]:
+        """What nothing in a binding can be called. The language's files are all read when something first asks."""
+        own = self.language
+        return frozenset(own.keywords | {*own.types, *own.aliases, *own.prelude, *own.generic})
+
+    @cached_property
+    def views(self) -> dict[str, str]:
+        """The structs that show memory of C's: one can only read it."""
+        return {self.part("cb", "readViewName"): "ro", self.part("cb", "writeViewName"): "rw"}
 
     def main(self, role: str) -> str:
         return self.templates[role][0]
@@ -350,7 +370,7 @@ def load_surface(language) -> Surface:
         if len(anns := decl.all("surface")) != 1:
             raise LanguageError(f"{decl.where}: surface '{name}' must have one @surface annotation")
         out[name] = (anns[0].text(), {k: str(v) for k, v in anns[0].named.items()})
-    return Surface(out)
+    return Surface(out, language)
 
 
 def _group_declarations(declarations: list[Declaration],

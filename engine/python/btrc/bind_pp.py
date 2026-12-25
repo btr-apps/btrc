@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 from .bind_shared import check_lit
-from .bind_scan import C_TOKEN
+from .bind_eval import C_TOKEN
 from .conventions import BindingError, Convention
 
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers

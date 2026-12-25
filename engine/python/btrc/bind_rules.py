@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_shared import STATUS, check_bind, listed
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -103,24 +103,23 @@ def _has_keyword(c_type: str, conv: Convention) -> bool:
     return any(word in own or not word.isidentifier() for word in c_type.split())
 
 
-def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tuple[int, int]] | None,
-                   raw_bool: str) -> bool:
+def _compat_scalar(tm_entry: dict[str, str], got: str, surf: Surface | None) -> bool:
     exp = tm_entry.get("to", "")
     if got == exp:
         return True
-    if not type_ranges or got not in type_ranges:
+    if surf is None or got not in surf.ranges:
         return False
-    g_span = type_ranges[got][1] - type_ranges[got][0]
-    if exp == raw_bool:
-        return g_span == 255
-    if tm_entry.get("compat") == "sameSign" and exp in type_ranges:
-        return (type_ranges[got][0] < 0) == (type_ranges[exp][0] < 0)
-    return (tm_entry.get("check") == "nonNegative" and exp in type_ranges
-            and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span)
+    low, high = surf.ranges[got]
+    if exp == surf.part("module", "rawBool"):
+        return high - low == 255
+    if exp not in surf.ranges:
+        return False
+    if tm_entry.get("compat") == "sameSign":
+        return (got in surf.signed) == (exp in surf.signed)
+    return tm_entry.get("check") == "nonNegative" and surf.ranges[exp][1] - surf.ranges[exp][0] == high - low
 
 
-def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, type_ranges: dict[str, tuple[int, int]] | None,
-                   raw_bool: str) -> bool:
+def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, surf: Surface | None) -> bool:
     """Whether a header declares a type of the conventions as something else than the number that they have for it."""
     known, is_c = conv.type_maps.get(name, {}), conv.reader == "c"
     for td in () if known.get("value") else _declared(name, "", unit):
@@ -131,7 +130,7 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, type_ranges: dict
             return True
         if number is None and (not tgt.base or _has_keyword(tgt.base, conv)):
             return True
-        if number and is_c and known and not _compat_scalar(known, number["to"], type_ranges, raw_bool):
+        if number and is_c and known and not _compat_scalar(known, number["to"], surf):
             return True
     return False
 
@@ -156,7 +155,7 @@ def find_choice_type(sym: str, unit: RawUnit):
 
 
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,
-                  type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> RawTypeRef:
+                  surf: Surface | None = None) -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur, const = set(), ref, conv.first_token("const_tok")
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
@@ -165,7 +164,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
-            cur.base, unit, conv, type_ranges, raw_bool)
+            cur.base, unit, conv, surf)
         if has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h or in_tm:
             a_top_c, a_nl = _alias_props(cur.base, unit)
             mk_c = (cur.pointers > 0 or cur.array_len is not None) and not cur.is_const and a_top_c
@@ -256,9 +255,9 @@ def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     return "borrowed" if lent else ""
 
 
-def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw_ptr: str,
-                        signed_types: frozenset[str], int_types: frozenset[str]) -> bool:
+def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, surf: Surface) -> bool:
     """True when `chk` is incompatible with the function's kind and classified result type."""
+    raw_ptr, signed_types, int_types = surf.part("module", "rawPtr"), surf.signed, surf.ranges
     return bool(
         (chk in ("nullErrno", "nullWin", "invalidWin", "invalidErrno") and raw_res != raw_ptr)
         or (chk == "endErrno" and raw_res != raw_ptr and (ret_role != "scalar" or raw_res not in signed_types))
@@ -378,8 +377,9 @@ def validate_choice_set(cls, td, sym: str) -> tuple[str, list[tuple[str, int]]]:
     if td.underlying:
         ref = cls._resolve_alias(RawTypeRef(td.underlying, td.underlying))
         under = "" if ref.c_tag else cls.conv.type_maps.get(ref.raw, {}).get("to", "")
-        check_bind(under not in cls.int_types, f"choice type '{sym}' has unsupported underlying type '{td.underlying}'")
-    limits, used, found = cls.type_ranges.get(under), set(), {}
+        check_bind(under not in cls.surf.ranges,
+                   f"choice type '{sym}' has unsupported underlying type '{td.underlying}'")
+    limits, used, found = cls.surf.ranges.get(under), set(), {}
     for at, (name, value) in enumerate(td.variants):
         check_bind(value in found, f"choice type '{sym}' has duplicate variant value {value} on '{name}'")
         check_bind(limits is not None and not limits[0] <= value <= limits[1],
@@ -392,8 +392,8 @@ def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
     """The type of an integer macro, for which C has none, and its number: `i64`, or `u64` for what only that holds."""
     number, types = parse_const_int(value), (cls._mp("rawI64"), cls._mp("rawU64"))
     check_bind(number is None, f"constant '{sym}' has non-literal value '{value}'")
-    fits = [each for each in types if each in cls.type_ranges
-            and cls.type_ranges[each][0] <= number <= cls.type_ranges[each][1]]
+    fits = [each for each in types if each in cls.surf.ranges
+            and cls.surf.ranges[each][0] <= number <= cls.surf.ranges[each][1]]
     check_bind(not fits, f"constant '{sym}' value '{value}' does not fit in '{types[0]}' or '{types[1]}'")
     return fits[0], str(number)
 
@@ -416,8 +416,8 @@ def scalar_literal(cls, c: RawConst, sym: str, kind: str) -> str:
                    f"constant '{sym}' has invalid flag literal '{c.value}'")
         return c.value if c.value in flags else flags[number]
     check_bind(number is None, f"non-C constant '{sym}' has non-literal value '{c.value}'")
-    check_bind(kind not in cls.type_ranges, f"non-C constant '{sym}' cannot use scalar type '{kind}'")
-    low, high = cls.type_ranges[kind]
+    check_bind(kind not in cls.surf.ranges, f"non-C constant '{sym}' cannot use scalar type '{kind}'")
+    low, high = cls.surf.ranges[kind]
     of_c = high >= 1 << 62 if c.c_tag == "int" else high < 1 << 62 if c.c_tag == "long" else False
     check_bind(not low <= number <= high or of_c, f"constant '{sym}' value '{c.value}' mismatches type '{kind}'")
     return str(number)

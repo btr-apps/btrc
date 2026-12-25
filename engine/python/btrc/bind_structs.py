@@ -80,7 +80,7 @@ class Structs:
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
         self.made: dict[str, dict | None] = {}
         # the size of each type of a field, and what its address is a multiple of in btrc and in C
-        self.layouts = {name: (size, align, align) for name, (size, align) in cls.layouts.items()}
+        self.layouts = {name: (size, align, align) for name, (size, align) in cls.surf.layouts.items()}
         self.classes: dict[str, str] = {}
         self.lent: dict[str, bool] = {}  # the structs that C lends, and whether btrc can write into all of them
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
@@ -182,7 +182,7 @@ class Structs:
 
     def _field(self, field: RawParam) -> dict | None:
         ref = self._leaf(field.type)
-        if not field.name and field.bits == 0 and (number := self._known(ref).get("to")) in self.cls.int_types:
+        if not field.name and field.bits == 0 and (number := self._known(ref).get("to")) in self.cls.surf.ranges:
             return {"name": "", "type": number}
         if not field.name or field.bits is not None or ref.pointers or ref.fn_ptr is not None or 0 in ref.dims:
             return None
@@ -196,7 +196,7 @@ class Structs:
     def whole(self, field: RawParam) -> str:
         """The type of a field that says how many there are of something, how large a struct is, or what it is."""
         made = self._field(field)
-        check_bind(not made or bool(made["dims"]) or made["type"] not in self.cls.int_types,
+        check_bind(not made or bool(made["dims"]) or made["type"] not in self.cls.surf.ranges,
                    f"'{field.name}' is said to be a whole number, and it's none")
         return made["type"]
 
@@ -337,7 +337,7 @@ class ClassWriter(Writer):
     def pointer(self, ref: RawTypeRef, kind: str, count: str) -> dict[str, str] | None:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
         goes = lambda name, raw, address, given="": {"type": name, "raw": raw, "address": self.part(address),
-                                                     "zero": zero_literal(self.surf, raw, self.floats), "given": given}
+                                                     "zero": zero_literal(self.surf, raw), "given": given}
         if kind == "any":
             return goes(self.part("anyStruct"), self.module("rawPtr"), "ofStruct")
         if ref.pointers == 1 and not count and (own := self.classes.get(self.structs.c_type(ref))):
@@ -358,7 +358,7 @@ class ClassWriter(Writer):
         write = lambda part, **more: self.part(part).format(field=each.name, **at, **more)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims:
             return False
-        ranges = self.cls.type_ranges
+        ranges = self.cls.surf.ranges
         limit = ranges[self.structs.whole(self.fields[count])][1] if count else None
         at["limit"] = write("limit", limit=limit) if count and limit < ranges[self.module("rawI64")][1] else ""
         at["counted"] = write("counted", count=self.name_of(count)) if count else ""
@@ -386,7 +386,7 @@ class ClassWriter(Writer):
         elif self.cls._has_rule("text", ref, "inp"):
             self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
             self.members.append(write("text"))
-        elif ref.pointers == 2 and count and self.cls._buf_elem(ref) in self.cls.byte_types:
+        elif ref.pointers == 2 and count and self.cls._buf_elem(ref) in self.cls.surf.bytes:
             kept = self.module("vecType").format(elem=self.module("rangeType").format(elem=self.module("rawByte")))
             self.kept += [write("keptList"), write("kept", type=kept)]
             self.members.append(write("texts"))
@@ -407,9 +407,8 @@ class ClassWriter(Writer):
             return False
         return True
 
-    def text(self, lent: bool, tags: dict[str, int], floats: frozenset[str]) -> str:
-        self.tags, self.floats = tags, floats
-        self.kept, self.made, self.members = [], [], []
+    def text(self, lent: bool, tags: dict[str, int]) -> str:
+        self.tags, self.kept, self.made, self.members = tags, [], [], []
         self.counts = {count: [] for _, count in self.said.values() if count}
         _, left = self.properties()
         for found in self.counts.values():
@@ -423,7 +422,7 @@ class ClassWriter(Writer):
             members="".join([*self.members, *[self.part("view").format(name=self.name)] * lent]))
 
 
-def write(cls, structs: list[dict], floats: frozenset[str], view_writer) -> list[str]:
+def write(cls, structs: list[dict], view_writer) -> list[str]:
     """Writes the classes and views of the module, using one index of the header's types."""
     owners = {each["c-type"].rpartition(" ")[2] for each in structs}
     cls._used_ov |= {name for name, said in cls.overrides.items() if said.get("of") in owners}
@@ -431,7 +430,7 @@ def write(cls, structs: list[dict], floats: frozenset[str], view_writer) -> list
     views = {each["c-type"]: each["name"] for each in structs if "lent" in each}
     tags = tags_of(cls.unit, dict(cls.facts.said))
     types = Structs(cls) if classes or views else None
-    blocks = [ClassWriter(types, each, classes).text(each["c-type"] in views, tags, floats)
+    blocks = [ClassWriter(types, each, classes).text(each["c-type"] in views, tags)
               for each in structs if each["name"] in classes.values()]
     if blocks:
         blocks[:0] = [cls.surf.part("struct_class", "part"),

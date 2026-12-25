@@ -445,10 +445,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        int_t = frozenset(tr)
-        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
-        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         rw = HeaderReader(convs["windows"], type_ranges=tr)
         rw.read_text(
             "typedef const WCHAR *LPCWSTR;\n"
@@ -468,11 +464,10 @@ class BindCallbackTests(unittest.TestCase):
             "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
             "send": {"status": "wsa"},
         }
-        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, reserved, ovs,
-                                       byte_t, int_t, signed_t, tr)
+        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, ovs)
         mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
         conventions.finalize_flags(mod, convs["windows"])
-        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit, frozenset({"f32", "f64"}), tr)
+        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit)
         self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
@@ -628,7 +623,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         rp = HeaderReader(convs["posix"], type_ranges=tr)
         rp.read_text(
             "typedef struct __file FILE;\n"
@@ -639,8 +633,7 @@ class BindCallbackTests(unittest.TestCase):
             "int takes_carr(const cpchar_t *arr);\n"
             "void bad_out(const my_file_t *out);\n"
         )
-        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, reserved, {},
-                                       frozenset({"i8", "u8"}), frozenset(tr), frozenset({"i32", "i64"}), tr)
+        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, {})
         mod = clf.classify_all(["takes_arr", "takes_carr"], [("mid.h", False)])
         self.assertEqual(mod.functions[0].params[0].role, "str_array")
         self.assertEqual(mod.functions[1].params[0].role, "str_array")
@@ -760,9 +753,6 @@ class BindCallbackTests(unittest.TestCase):
         surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        int_t = frozenset(tr)
-        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
-        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
         objc_hdr = (
             "typedef signed long NSInteger;\n"
             "typedef enum NSApplicationActivationPolicy : NSInteger { NSAppRegular = 0, NSAppAccessory = 1 } "
@@ -778,7 +768,6 @@ class BindCallbackTests(unittest.TestCase):
             "+ (NSButton *)makeButton;\n"
             "@end\n"
         )
-        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
         # ObjC @property setters + readonly omission + enum return + unify = "true"
         apple_c = convs["apple"]
         unified = conventions.Convention(
@@ -792,8 +781,7 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
         self.assertIn("NSView.applyLevel:", r1.unit.functions)
         self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
-        clf = bind_classify.Classifier(
-            "Ui.Raw", unified, surf, r1.unit, reserved, {}, byte_t, int_t, signed_t, tr)
+        clf = bind_classify.Classifier("Ui.Raw", unified, surf, r1.unit, {})
         mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
                                 "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
                                [("ui.h", False)])

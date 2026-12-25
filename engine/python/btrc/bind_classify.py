@@ -25,20 +25,9 @@ class Classifier:
     """Classifies symbols of one `[[native.bindings]]` entry against `Convention` and overrides."""
 
     def __init__(self, module: str, conv: Convention, surface: Surface, unit: RawUnit,
-                 reserved: frozenset[str], overrides: dict[str, dict],
-                 byte_types: frozenset[str] = frozenset(), int_types: frozenset[str] = frozenset(),
-                 signed_types: frozenset[str] = frozenset(),
-                 type_ranges: dict[str, tuple[int, int]] | None = None,
-                 valid_views: dict[str, str] | None = None,
-                 callbacks: list[dict] = (), facts=None, layouts: dict[str, tuple[int, int]] | None = None):
+                 overrides: dict[str, dict], callbacks: list[dict] = (), facts=None):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
-        self.reserved, self.overrides, self.type_ranges = reserved | WRAPPER_LOCALS, overrides, type_ranges or {}
-        self.byte_types = byte_types or frozenset({self._mp("rawByte")})
-        self.signed_types = signed_types or frozenset({self._mp("rawI32"), self._mp("rawI64")})
-        self.int_types = int_types or (self.byte_types | self.signed_types)
-        self.handles, self.layouts = {}, layouts or {}  # the size and the alignment of each number
-        self.valid_views = (dict(valid_views) if valid_views is not None
-                            else {surface.part("cb", "readViewName"): "ro", surface.part("cb", "writeViewName"): "rw"})
+        self.reserved, self.overrides, self.handles = surface.names | WRAPPER_LOCALS, overrides, {}
         self.callbacks, self.used_views, self.facts = callbacks, set(), facts
         self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
@@ -65,8 +54,7 @@ class Classifier:
         return self._has_handle(ref.raw, c_tag=ref.c_tag)
 
     def _resolve_alias(self, ref: RawTypeRef) -> RawTypeRef:
-        return br.resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct),
-                                self.type_ranges, self._mp("rawBool"))
+        return br.resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct), self.surf)
 
     def _has_rule(self, kind: str, ref: RawTypeRef, direction: str) -> bool:
         return not ref.c_tag and any(
@@ -129,12 +117,12 @@ class Classifier:
         lref = self._resolve_alias(p.type)
         bt = ("" if lref.c_tag or lref.pointers != 0 or lref.array_len is not None or lref.sal_count
               else self.conv.type_maps.get(lref.raw, {}).get("to", ""))
-        return bt if bt in self.int_types else ""
+        return bt if bt in self.surf.ranges else ""
 
     def _buf_elem(self, ref: RawTypeRef) -> str | None:
         if not (mapped := "" if ref.c_tag else self.conv.element_type(ref.base)):
             es = br.enum_scalar(RawTypeRef(ref.base, ref.base, c_tag=ref.c_tag), self.conv, self.unit)
-            mapped = es if es in self.int_types else ""
+            mapped = es if es in self.surf.ranges else ""
         return None if not mapped else (self._mp("rawByte") if mapped == self._mp("rawVoid") else mapped)
 
     def _buf_elem_check(self, ref: RawTypeRef) -> str:
@@ -201,7 +189,7 @@ class Classifier:
                 return xp
             if ref.sal_count:
                 elem = self._buf_elem(ref) if (i in sal_pairs and ref.pointers == 1 and not po) else None
-                check_bind(elem is None or (ref.sal_bytes and elem not in self.byte_types),
+                check_bind(elem is None or (ref.sal_bytes and elem not in self.surf.bytes),
                            f"SAL buffer '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
                 return self._buf_param(pname, ref, elem, sal_pairs[i], raw_params[sal_pairs[i]])
             if (tp := bv.classify_text_like(self, pname, ref, p, po, sym_key)) is not None:
@@ -282,7 +270,7 @@ class Classifier:
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if fn.kind in ("jvm_fn", "idl_fn") else raw_res
         elif rtm or (rref.pointers == 0 and (res_es := br.enum_scalar(rref, self.conv, self.unit))
-                     and res_es in self.int_types):
+                     and res_es in self.surf.ranges):
             raw_res = rtm["to"] if rtm else res_es
             ret_role, ret_null = ("unit" if raw_res == raw_void else "scalar"), bool(rref.nullable is True)
             check_bind(ret_null and (ret_role == "unit" or fn.kind in ("c_fn", "objc_msg")),
@@ -290,7 +278,7 @@ class Classifier:
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
         elif known := self._by_rule(rref, "out", ov_res == "text" and rref.pointers == 1
-                                    and self._buf_elem(rref) in self.byte_types):
+                                    and self._buf_elem(rref) in self.surf.bytes):
             ret_null = not no_null_chk and rref.can_be_null
             ret_role, raw_res, ret_type = known[0], self._mp("rawPtr"), self._opt(known[1], ret_null)
         elif (h := bv.named_handle(self, ov_res, rref, sym_key) or self._match_handle(rref.raw, rref.c_tag)):
@@ -309,8 +297,7 @@ class Classifier:
             raise BindingError(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")
         check_bind(ov_res and not named and {ov_res, ret_role} != {"text"},
                    f"result override '{ov_res}' is incompatible with '{sym_key}'")
-        if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
-                                  self.signed_types, self.int_types):
+        if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self.surf):
             raise BindingError(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in br.OUT_ROLES]
         back = bshare.given_back(ret_role, ret_type, ret_h, status, outs)
@@ -352,7 +339,7 @@ class Classifier:
             else:
                 raise BindingError(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
-        bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
+        bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise BindingError(f"handle '{collide[0]}' collides with another symbol in module")
         br.check_helper_headers(self.handles.values(), self.conv, self.unit)

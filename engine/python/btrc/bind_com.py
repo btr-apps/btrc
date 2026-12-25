@@ -161,7 +161,7 @@ def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
     for name, value in values.items():
         if name in silent:
             continue
-        limits = cls.type_ranges.get(cls.conv.type_maps.get(fields[name].raw, {}).get("to"))
+        limits = cls.surf.ranges.get(cls.conv.type_maps.get(fields[name].raw, {}).get("to"))
         check_bind(limits is None, f"'{name}' of '{record}' is no number")
         known = unit.consts.get(str(value))
         number = value if type(value) is int else parse_const_int(known.value if known else "")
