@@ -284,7 +284,7 @@ def run_bind_job(job: dict) -> bytes:
             more, symbols = bind_structs.read(clf, list(symbols))
             if not more:
                 break
-        structs = [*bind_structs.write(clf, facts, more, float_types), *bind_views.write(clf, facts, more)]
+        structs = bind_structs.write(clf, more, float_types, bind_views.ViewWriter)
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)

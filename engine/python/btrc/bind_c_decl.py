@@ -133,20 +133,21 @@ class Grammar:
         return " ".join(self.toks[at] for span in spans for at in range(*span) if at not in self.dropped)
 
     def says(self, said: dict) -> bool:
-        """Takes a word that isn't part of the type, and puts what it says into `said`. Returns if there was one."""
-        start, tok = self.pos, self.toks[self.pos]
-        if (fact := self.facts.get(tok)) is None:
-            return False
-        self.pos += 1
-        if tok in self.grouped and self.toks[self.pos] == "(":
-            self.pos = self.close()
-            if "sal_dir" in fact:
-                said["sal_count"] = "".join(self.toks[start + 2:self.pos - 1])
-            elif tok in self.attributes:
-                self._attributes(start + 1, said)
-        said.update(fact)
-        self.dropped.update(range(start, self.pos))
-        return True
+        """Takes the consecutive words that annotate a declaration and records what they say."""
+        first = self.pos
+        while (tok := self.toks[self.pos]) in self.facts:
+            fact = self.facts[tok]
+            self.pos += 1
+            if tok in self.grouped and self.toks[self.pos] == "(":
+                start, self.pos = self.pos, self.close()
+                if "sal_dir" in fact:
+                    said["sal_count"] = "".join(self.toks[start + 1:self.pos - 1])
+                elif tok in self.attributes:
+                    self._attributes(start, said)
+            said.update(fact)
+        if first != self.pos:
+            self.dropped.update(range(first, self.pos))
+        return first != self.pos
 
     def _attributes(self, start: int, said: dict) -> None:
         """Only the names in the double parentheses are attributes. Their arguments can use the same names."""
@@ -179,17 +180,14 @@ class Grammar:
         """The type at the start of a declaration, among the words that C allows there in any order."""
         found, after, typed = Base(at=(self.pos, 0)), {}, False
         while True:
+            self.says(after if typed else said)
             tok = self.toks[self.pos]
-            if tok in self.facts:
-                self.says(after if typed else said)
-                continue
             kind = self.kinds.get(tok)
-            if kind == "tag" and not typed:
-                self._tag(found, said)
-                typed = True
-                continue
-            if kind == "namedEnum" and not typed:
-                self._named_enum(found)
+            if not typed and kind in ("tag", "namedEnum"):
+                if kind == "tag":
+                    self._tag(found, said)
+                else:
+                    self._named_enum(found)
                 typed = True
                 continue
             if kind == "wrapper" and self.toks[self.pos + 1] == "(":
@@ -223,12 +221,10 @@ class Grammar:
         is_enum, is_union = word in conv.syntax_set("enum_kw"), word in conv.syntax_set("union_kw")
         found.tag = word if is_enum or is_union else conv.first_token("struct_kw")
         self.pos += 1
-        while self.says(inner):
-            pass
+        self.says(inner)
         name = self.toks[self.pos] if self.toks[self.pos].isidentifier() else ""
         self.pos += bool(name)
-        while self.says(inner):
-            pass
+        self.says(inner)
         under = None
         if is_enum and self.toks[self.pos] == ":" and not self.toks[self.pos + 1].isdecimal():
             self.pos += 1
@@ -248,8 +244,7 @@ class Grammar:
         """The body of a struct or union. What the words after it say of the declaration goes into `said`."""
         limit, after = next(limit for at, limit in reversed(self.packs) if at <= self.pos), {}
         fields = self._fields()
-        while self.says(after):
-            pass
+        self.says(after)
         limit = after.pop("pack", before.get("pack", limit))
         said.update(after)
         return RawType(name, "union_agg" if is_union else "aggregate", fields=fields, header=self.header, c_tag=name,
@@ -277,13 +272,12 @@ class Grammar:
         fields = []
         while self.toks[self.pos] != "}":
             said = {}
-            while self.says(said):
-                pass
+            self.says(said)
             if self.toks[self.pos] == ";":
                 self.pos += 1
                 continue
             base = self.base(said)
-            names = [*self.names(base, said)]
+            names = [*self.names(said)]
             self.take(";")
             if base.made is not None and base.made.kind != "choice_set" and not names:
                 names = [Named("", [], said, (0, 0))]  # `union { int a; };`, whose fields bind_rules.fields_of has
@@ -291,7 +285,7 @@ class Grammar:
         self.pos += 1
         return fields
 
-    def names(self, base: Base, said: dict) -> Iterator[Named]:
+    def names(self, said: dict) -> Iterator[Named]:
         """The names of a declaration, up to what ends it. Each one can be known before the next is read."""
         while self.toks[self.pos] not in (";", "{", "}"):
             start, own = self.pos, dict(said)

@@ -73,16 +73,16 @@ def _read_property(reader, owner: str) -> None:
     for word in given:
         said |= reader.objc_words.get(word, {})
     base = reader.base(said)
-    for each in reader.names(base, said):
-        is_static = not role("objc_class_prop").isdisjoint(given)
-        getter, setter = (next((given[at + 2] for at, word in enumerate(given[:-2]) if word in role(name)), "")
-                          for name in ("objc_getter", "objc_setter"))
+    is_static = not role("objc_class_prop").isdisjoint(given)
+    getter, setter = (next((given[at + 2] for at, word in enumerate(given[:-2]) if word in role(name)), "")
+                      for name in ("objc_getter", "objc_setter"))
+    for each in reader.names(said):
         ref, said = reader.type_of(base, each), {"avail": each.said.get("avail", "")}
         _keep(reader, _method(reader, owner, getter or each.name, ref, [], said, is_static=is_static), each.name)
-        setter = f"{setter or 'set' + each.name[:1].upper() + each.name[1:]}:"
-        known = reader.unit.functions.get(f"{owner}.{setter}")
+        set_name = f"{setter or 'set' + each.name[:1].upper() + each.name[1:]}:"
+        known = reader.unit.functions.get(f"{owner}.{set_name}")
         if role("objc_readonly").isdisjoint(given) and (known is None or known.is_static != is_static):
-            _keep(reader, _method(reader, owner, setter, RawTypeRef(void, void), [RawParam(each.name, ref)], said,
+            _keep(reader, _method(reader, owner, set_name, RawTypeRef(void, void), [RawParam(each.name, ref)], said,
                                   is_static=is_static))
     reader.take(";")
 
@@ -103,8 +103,7 @@ def _type(reader, said: dict, owner: str = "") -> tuple[Base, Named]:
     base, start = reader.base(said), reader.pos
     shape, end = reader.declarator(said)[1], reader.pos
     reader.take(")")
-    while reader.says(said):
-        pass
+    reader.says(said)
     if owner and base.words[0] in reader.conv.syntax_set("objc_instancetype"):
         base, shape = Base([owner]), [POINTER]
     return base, Named("", shape, said, (start, end))

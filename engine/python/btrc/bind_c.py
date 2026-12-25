@@ -9,8 +9,7 @@ from functools import partial
 
 from . import bind_eval, bind_objc, bind_pp, bind_scan
 from .bind_c_decl import Base, Grammar, Named, Unreadable
-from .conventions import (ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType,
-                          RawTypeRef, RawUnit)
+from .conventions import ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType, RawTypeRef
 
 MISSING = re.compile(r"file not found|No such file or directory")
 OBJC = "objc_interface", "objc_protocol", "objc_class_fwd"
@@ -36,7 +35,7 @@ class CReader(Grammar):
 
     def __init__(self, conv: Convention, type_ranges: dict[str, tuple[int, int]] | None = None, bool_type: str = ""):
         super().__init__(conv)
-        self.bool_type, self.enum_vals, self.consts, self.real, self.stated = bool_type, {}, {}, None, []
+        self.bool_type, self.enum_vals, self.consts = bool_type, {}, {}
         words, self.cast_ranges, drop = bind_eval.cast_spec(conv, type_ranges)
         self.cast_words, self.local = set(words), set()
         self._casts = self.cast_words, self.cast_ranges, drop, conv.syntax_set("size_op"), conv.char_unsigned
@@ -75,8 +74,7 @@ class CReader(Grammar):
         start, kept, said, self.stated = self.pos, self.unit.statements, {}, []
         self.dropped.clear()
         try:
-            while self.says(said):
-                pass
+            self.says(said)
             if self.toks[self.pos] in self.conv.syntax_union(*OBJC):
                 bind_objc.read_class(self)
             else:
@@ -87,7 +85,7 @@ class CReader(Grammar):
         if kept is None:
             return
         words = self.toks[start:self.pos - (self.toks[self.pos - 1] == ";")]
-        for name in (each for each in self.stated if ANON_TAG not in each):
+        for name in self.stated:
             kept.pop(name, None)  # a struct has its place where it says its fields
             kept[name] = words
         if len(words) == 2 and self.kinds.get(words[0]) == "tag":
@@ -111,7 +109,7 @@ class CReader(Grammar):
         if self.toks[self.pos] == ";":  # `_Static_assert(...);`
             return
         base, each = self.base(said), None
-        for each in self.names(base, said):
+        for each in self.names(said):
             if "local" in each.said:
                 self.local.add(each.name)
             if "named" in each.said:
@@ -128,7 +126,8 @@ class CReader(Grammar):
 
     def know(self, table: dict, name: str, what: object, tag: str = "") -> None:
         if table.get(name) != what:
-            self.stated.append(f"{tag} {name}" if tag else name)
+            if self.unit.statements is not None and ANON_TAG not in name:
+                self.stated.append(f"{tag} {name}" if tag else name)
             table[name] = what
         if table is self.unit.types:  # a cast to it is one to the number that it stands for, if it is one
             base = what.target.raw if what.kind == "type_alias" else what.underlying
@@ -189,8 +188,7 @@ class CReader(Grammar):
             if not each.isidentifier():
                 raise Unreadable
             self.pos += 1
-            while self.says({}):
-                pass
+            self.says({})
             given = self.toks[self.pos] == "="
             self.pos += given
             items.append((each, self.until(",", "}") if given else None))
@@ -224,7 +222,8 @@ class CReader(Grammar):
             _, body, header, real = self.source.macros[name]
             const = partial(RawConst, name, header=header, nullable=False, is_macro=True, header_path=real)
             unit.consts.pop(name, None)
-            if len(toks) == 1 and toks[0] in self.local:
+            alias = toks[0] if len(toks) == 1 else None
+            if alias in self.local:
                 self.local.add(name)
             found = bind_eval.eval_int_typed(toks, self.enum_vals, *self._casts)
             if len(toks) > bind_eval.MAX_TOKENS:
@@ -236,10 +235,10 @@ class CReader(Grammar):
                     unit.consts[name] = const(str(found[0]), "<int_lit>")
             elif hit := bind_eval.match_str_macro(toks, bind_scan.matched_close, self._const_macros):
                 unit.consts[name] = const(*hit)
-            elif len(toks) == 1 and toks[0] in self.consts:
-                unit.consts[name] = replace(self.consts[toks[0]], name=name, header=header, header_path=real)
-            elif len(toks) == 1 and toks[0] in unit.functions:
-                unit.functions[name] = replace(unit.functions[toks[0]], name=name, symbol=toks[0])
+            elif alias in self.consts:
+                unit.consts[name] = replace(self.consts[alias], name=name, header=header, header_path=real)
+            elif alias in unit.functions:
+                unit.functions[name] = replace(unit.functions[alias], name=name, symbol=alias)
 
 
 def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set[str], named: set[str],
@@ -262,13 +261,12 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         text = source(left)
     conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(text.macros)})  # what the compiler really has
     reader = partial(CReader, conv.with_char("__CHAR_UNSIGNED__" in text.macros), type_ranges, bool_type)
-    plain, unit = reader(), RawUnit(statements=statements)
-    plain.unit = unit
-    plain.read(text)
+    plain = reader()
+    plain.unit.statements = statements
+    unit = plain.read(text).unit
     if not words:  # the declarations stand in no header
         unit.c_included_paths = {*unit.c_included_paths, None}
-    has = unit.functions.keys() | unit.consts.keys() | unit.sized.keys() | unit.types.keys() | unit.tags.keys()
-    if others or words and not has.issuperset(wanted):
+    if others or words and wanted.difference(unit.functions, unit.consts, unit.sized, unit.types, unit.tags):
         objc = reader()
         objc.unit.statements = None if statements is None else {}
         unit.classes = objc.objc_types
