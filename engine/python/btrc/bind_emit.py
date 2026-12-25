@@ -16,6 +16,10 @@ ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_valr
               "in_records": "abiArrayParam", "inout_records": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
 
 
+def _indented(blocks: list[str]) -> str:
+    return "\n".join("\t" + line for block in blocks for line in block.splitlines())
+
+
 def _check_c_abi(val: str, what: str = "abi") -> str:
     if not (C_ABI_RE.match(val) or valid_fnptr(val)):
         raise BindingError("E0144", f"unsafe C {what} '{val}'")
@@ -166,10 +170,9 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     lines = list(decls)
     body_lines: list[str] = []
     if has_c and preps:
-        ind = "\n".join("\t" + ln for blk in preps for ln in blk.splitlines())
         cl_lines = "\n".join(wp("closeOptParam" if cp.nullable else "closeParam").format(name=cp.name)
                              for cp in closes_ps)
-        body_lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
+        body_lines.append(wp("guardBlock").format(body=_indented(preps), closes=cl_lines))
     else:
         body_lines.extend(preps)
     if rt_guards:
@@ -203,15 +206,14 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
             fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name, failed=failed,
             text=fn.status.get("text", ""))
         body_lines.append(wp("guardBlock").format(
-            body="\n".join("\t" + ln for ln in st_blk.splitlines()),
+            body=_indented([st_blk]),
             closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else st_blk)
     if has_c:
         body_lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
     ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
     body_lines.extend(ret_lines)
     if frees:
-        ind = "\n".join("\t" + ln for blk in body_lines for ln in blk.splitlines())
-        lines.append(wp("finallyBlock").format(body=ind, cleanups="\n".join(frees)))
+        lines.append(wp("finallyBlock").format(body=_indented(body_lines), cleanups="\n".join(frees)))
     else:
         lines.extend(body_lines)
     attrs = ((wp("attrRealtime") if fn.realtime else "")
