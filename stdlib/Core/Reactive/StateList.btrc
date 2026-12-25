@@ -31,6 +31,10 @@ public interface IItems<T> extends IIterable<T> {
 
 	/// Where the item with this key is, or -1.
 	i64 placeOf(Handle<T> key);
+
+	/// What a view shows that can't wait: the items as far as they're known while a new filter still looks at them, and these items
+	/// themselves for anything but a `Filtered`. All other members give the whole answer, however long it takes.
+	IItems<T> soFar { get; }
 }
 
 /// What keeps the steps of undo for a list. The commands of a program do.
@@ -191,6 +195,9 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		self.follow();
 		return self.find(key);
 	}
+
+	/// These items, which are always known in full.
+	public IItems<T> soFar { get => self; }
 
 	override i64 find(Handle<T> key) {
 		return self.table.isValid(key) ? self.order.placeOf(key.slot) : -1;

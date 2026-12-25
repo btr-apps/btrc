@@ -88,9 +88,10 @@ void main() {
 		i64 runs = 0;
 		bindings.add(() => {
 			runs += 1;
-			i64 rows = Math.min(shown.length, 40);
+			IItems<i64> soFar = shown.soFar;
+			i64 rows = Math.min(soFar.length, 40);
 			firsts.clear();
-			for (i64 i = 0; i < rows; i += 1) { firsts.push(shown[i]); }
+			for (i64 i = 0; i < rows; i += 1) { firsts.push(soFar.get(i)); }
 		});
 		for (i64 turn = 0; turn < 4; turn += 1) {
 			least.value = turn * 2 + 1;
@@ -153,6 +154,107 @@ void main() {
 	}
 	fails.value = false;
 	Console.print(f"{failing.length == list.length}");
+}
+"""
+
+# What a program reads first after a new filter is right, wherever it reads it.
+WHOLE = """
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.{Bindings, Filtered, State, StateList};
+import Library.Core.Time.Clock;
+
+/// What should be shown.
+class Wanted {
+	public Vector<i64> rows = [];
+	public Handle<i64> lastKey = Handle();
+	public i64 sum = 0;
+	public Wanted(StateList<i64> list, i64 least) {
+		for (i64 i = 0; i < list.length; i += 1) {
+			if (list[i] % 10 >= least) {
+				self.rows.push(list[i]);
+				self.sum += list[i];
+				self.lastKey = list.keyAt(i);
+			}
+		}
+	}
+}
+
+i64 sumOf(Filtered<i64> some) {
+	i64 sum = 0;
+	for each in some { sum += each; }
+	return sum;
+}
+
+void main() {
+	StateList<i64> list = StateList<i64>();
+	Vector<i64> many = [];
+	for (i64 i = 0; i < ROWS; i += 1) { many.push(i * 7919 % 100003); }
+	list.addAll(many);
+	State<i64> least = State(5);
+	Filtered<i64> plain = list.filtered((each) => each % 10 >= least.value);
+	Filtered<i64> threads = list.filteredBy(() => {
+		i64 now = least.value;
+		return (each) => each % 10 >= now;
+	});
+	Vector<string> wrong = [];
+	for some in [plain, threads] {
+		// Each of these is the first read after a new filter.
+		Vector<@ui Function<bool(Wanted)>> reads = [
+			(wanted) => some[0] == wanted.rows[0],
+			(wanted) => some[wanted.rows.length - 1] == wanted.rows[wanted.rows.length - 1],
+			(wanted) => sumOf(some) == wanted.sum,
+			(wanted) => some.length == wanted.rows.length,
+			(wanted) => some.placeOf(wanted.lastKey) == wanted.rows.length - 1,
+			(wanted) => some.keyAt(wanted.rows.length - 1) == wanted.lastKey,
+			(wanted) => some.isEmpty == wanted.rows.isEmpty,
+		];
+		for (i64 read = 0; read < reads.length; read += 1) {
+			State<bool> isOn = State(false);
+			Wanted wanted = Wanted(list, 5);
+			Bindings bindings = Bindings();
+			bool isRight = false;
+			Computed<bool> computed = Computed<bool>(() => reads[read](wanted));
+			for (i64 place = 0; place < 3; place += 1) {
+				least.value = place;
+				wanted = Wanted(list, place);
+				if (place == 0) {
+					isRight = reads[read](wanted);
+				} else if (place == 1) {
+					isRight = false;
+					bindings.add(() => { isRight = reads[read](wanted); });
+					least.value = 9;
+					wanted = Wanted(list, 9);
+					isRight = false;
+					bindings.runChanged();
+				} else {
+					isRight = computed.value;
+				}
+				if (!isRight) { wrong.push(f"read {read} in place {place}"); }
+			}
+		}
+	}
+	Console.print(f"wrong {wrong}");
+
+	// A view shows a part of the rows while other code reads all of them, and then it gets the others too.
+	bool isSlow = true;
+	i64 looks = 0;
+	Filtered<i64> slow = list.filtered((each) => {
+		looks += 1;
+		i64 until = Clock.monotonicNanos() + 1000000;
+		while (isSlow && looks % 256 == 0 && Clock.monotonicNanos() < until) {}
+		return each % 10 >= least.value;
+	});
+	least.value = 4;
+	Bindings view = Bindings();
+	i64 rows = 0;
+	view.add(() => { rows = slow.soFar.length; });
+	i64 part = rows;
+	bool wasRunning = slow.isRunning;
+	isSlow = false;
+	i64 all = slow.length;
+	view.runChanged();
+	Console.print(f"{wasRunning} {part < all} {rows == all} {slow.isRunning} {all == Wanted(list, 4).rows.length}");
 }
 """
 
@@ -297,6 +399,9 @@ class ListParts(test_stdlib_ui.UiProgram):
 
     def test_a_filtered_list_is_what_a_new_one_would_be(self):
         self.assertEqual(self._run_ui_prog(FILTERED), ["true", *["40 true false"] * 8, "allocated 0", "no", "no", "true"])
+
+    def test_a_program_reads_all_rows_of_a_new_filter(self):
+        self.assertEqual(self._run_ui_prog(WHOLE.replace("ROWS", "100000")), ["wrong []", "true true true false true"])
 
     def test_a_tree_is_what_a_new_one_would_be(self):
         self.assertEqual(self._run_ui_prog(TREE), ["true", "true", "1019 1 253", "allocated 0"])

@@ -147,7 +147,7 @@ i32 main(Vector<string> args) {
 			scrollThrough(shown, session, UI.items<string>(list, (song) => UI.label(f"Track {100000 + song.index}").describe(f"{100000 + song.index}"), ItemLayout.Rows(40.0)), false, f64(rows) * 40.0, 100, 3);
 		} else if (shown == "filtered") {
 			Filtered<string> some = list.filtered((song) => song.endsWith("7"));
-			// A view gets the rows of a new filter in several frames. All of them are there once other code has asked for them.
+			// The filter has looked at every song before the scroll begins, so that only the scroll is measured.
 			i64 _all = some.length;
 			scrollThrough(shown, session, UI.items<string>(some, cell, ItemLayout.Rows(40.0), Selection()), false, f64(rows) * 4.0, 40);
 		} else if (shown == "grid") {
