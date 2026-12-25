@@ -10,7 +10,7 @@ import unittest
 
 from test_language import Case
 
-from btrc.manifest import FORM
+from btrc.manifest import FORM, OLD
 from manifests import manifest
 
 MAIN = "import Shapes.Boxes;\n\n"  # with this before `main`, the first line of its body is line 4
@@ -255,9 +255,17 @@ class Packages(Case):
                  "error E0004: btrc.toml:2: a package is named with names of the language, and 'class' isn't one"),
                 (manifest("Gallery."), "btrc.toml:2:1: error E0144: 'Gallery.' in 'package.name' isn't the name of a package"),
                 (manifest("Gallery.Rooms(i32 a)"), "btrc.toml:2:1: error E0144: 'Gallery.Rooms(i32 a)' in 'package.name' isn't "
-                 "the name of a package")):
+                 "the name of a package"),
+                ('[package]\nname = "Gallery"\nstdlib = [1]\n', "btrc.toml:3:1: error E0144: 'package.stdlib' has to be a text"),
+                ('[package]\nname = "Gallery"\nnative = 1\n',
+                 "btrc.toml:3:1: error E0144: 'package.native' has to be true or false"),
+                ('[package]\nname = "Gallery"\n[dependencies.Shapes]\npath = "../Shapes"\nbranch = "1"\n', "btrc.toml:5:1: "
+                 "error E0144: 'dependencies.Shapes.branch' isn't one of its keys, which are path, git, version")):
             workspace.write("btrc.toml", declared)
             self.assertEqual(workspace.build().diagnostics, [expected])
+        workspace.write(OLD, "")
+        self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
+        (workspace.package / OLD).unlink()
         workspace.write("btrc.toml", USES_SHAPES)
         workspace.main("Console.print(area(Box(2)));", before=MAIN)
         result = workspace.build()

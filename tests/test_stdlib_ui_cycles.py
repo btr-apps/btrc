@@ -158,10 +158,16 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 void bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	ViewTree tree = ViewTree(16);
 	Handle<View> lbl = tree.createNode(ControlKind.Label, "lbl");
-	tree.attachBinding(lbl, bindings.add(() => {
-		state.value;
-		hits.count += 1;
-	}));
+	Handle<View> gone = tree.createNode(ControlKind.Label, "gone");
+	// Two for each node. Those of the second end with it.
+	for node in [lbl, lbl, gone, gone] {
+		tree.attachBinding(node, bindings.add(() => {
+			state.value;
+			hits.count += 1;
+		}));
+	}
+	tree.destroySubtree(gone);
+	hits.count = 0;
 	state.value = 1;
 	bindings.runChanged();
 }
@@ -173,7 +179,7 @@ void main() {
 	WeakRef<ControlHost> weakHost = mountAllSixWidgetsAndDrop(cmds);
 	bool arcFreedImmediately = weakHost.value == null;
 
-	// (b) Dropping a ViewTree with a binding ends it, so a later write doesn't run it.
+	// (b) Dropping a ViewTree ends the bindings of its nodes, so a later write runs none.
 	Bindings bindings = Bindings();
 	State<i64> state = State(0);
 	BoxI64 hits = BoxI64();
@@ -247,7 +253,7 @@ void main() {
         self.assertEqual(lines, ["true:true:true:true"])
 
     def test_rect_helpers_sparse_images_and_ui_value_equality(self):
-        """Verifies Rect helpers, sparse NodeStorage.images lifecycle, and UI value-struct equality."""
+        """Verifies Rect helpers, what a slot has while its tree grows and after its node goes, and equality."""
         lines = self._run_prog("""import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
@@ -270,7 +276,7 @@ void main() {
 		&& off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0)
 		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
 
-	ViewTree vt = ViewTree();
+	ViewTree vt = ViewTree(4);
 	Handle<View> n1 = vt.createNode(ControlKind.Canvas, "c1");
 	Handle<View> n2 = vt.createNode(ControlKind.Label, "l1");
 	vt.clearDirty();
@@ -284,9 +290,17 @@ void main() {
 	vt.setImage(n1, null);
 	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
 	vt.setImage(n1, Image.allocate(1, 1));
+	vt.setOptions(n1, ["a", "b"]);
+	vt.setGridTrackColumns(n1, [GridTrack.fixed(10.0)]);
+	vt.setGridTrackRows(n1, [GridTrack.fixed(20.0)]);
+	// The node keeps them when the tree grows, and the next node in its slot has none of them.
+	for (i64 i = 0; i < 10; i += 1) { vt.createNode(ControlKind.Label, f"more {i}"); }
+	bool growOk = vt.imageOf(n1) != null && vt.optionsOf(n1).length == 2
+		&& vt.trackValueOf(n1, false, 0) == 10.0 && vt.trackValueOf(n1, true, 0) == 20.0;
 	vt.destroySubtree(n1);
 	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
-	bool imgRecycleOk = vt.imageOf(recycled) == null;
+	bool slotOk = growOk && vt.imageOf(recycled) == null && vt.optionsOf(recycled).isEmpty
+		&& vt.trackValueOf(recycled, false, 0) == null && vt.trackValueOf(recycled, true, 0) == null;
 
 	LODRefinery<f32x4> ref = createLocalLODRefinery<f32x4>(4, 4, 4, 4);
 	bool lodOk = false;
@@ -302,7 +316,7 @@ void main() {
 	bool eqOk = GridTrack.fixed(10.0) == GridTrack.fixed(10.0)
 		&& GridTrack.fixed(10.0) != GridTrack.fr(10.0);
 
-	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && imgRecycleOk}:{lodOk && eqOk}");
+	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && slotOk}:{lodOk && eqOk}");
 }
 """)
         self.assertEqual(lines, ["true:true:true"])

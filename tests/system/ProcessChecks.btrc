@@ -304,9 +304,12 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(got == wanted, f"arguments: {got}");
 
 	MemoryRange<u8> given = MemoryRange.allocate<u8>(3000000);
-	given.fill('y');
-	check.that(Process.run(own, ["cat"], stdinData = given).stdout.length == 3000000, "3 MB through the child");
+	for (i64 i = 0; i < given.length; i += 1) {
+		given[i] = u8(65 + i % 26);
+	}
+	check.that(Process.run(own, ["cat"], stdinData = given).stdout == string.fromBytes(given), "3 MB through the child");
 	check.that(Process.run(own, ["code", "4"], stdinData = given).exitCode == 4, "a child that doesn't read its input");
+	check.that(Process.runStatus(own, ["code", "4"], stdinData = given) == 4, "the status of a child that doesn't read its input");
 	check.that(Process.run(own, ["cat"], stdinData = MemoryRange.allocate<u8>(0)).stdout == "", "empty input");
 	check.that(Process.run(own, ["cat"]).stdout == "", "no input");
 	string shared = Process.run(own, ["sharer"], stdinData = "shared".toBytes()).stdout.trim();
@@ -323,6 +326,9 @@ public void checkProcesses(Checks check, string own, string top) {
 	i64 began = Clock.monotonicNanos();
 	check.kind(ErrorKind.TimedOut, "deadline", () => {
 		Process.run(own, ["sleep", "60000"], timeoutMs = 500);
+	});
+	check.kind(ErrorKind.TimedOut, "deadline while the child leaves its input unread", () => {
+		Process.run(own, ["sleep", "60000"], stdinData = given, timeoutMs = 500);
 	});
 	check.kind(ErrorKind.TimedOut, "deadline while output comes", () => {
 		Process.run(own, ["flood", "100000000"], timeoutMs = 500, maxOutputBytes = 1000000000000);
@@ -368,8 +374,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
 		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
 	});
+	string ours = Directory.current();
 	string named = Process.run(own, ["folder"], cwd = inner).stdout.trim();
 	check.that(named == "a folder", f"folder: {named}");
+	check.that(Directory.current() == ours, "a child in another folder leaves this program in its own");
 	check.kind(ErrorKind.NotFound, "missing folder", () => {
 		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
 	});

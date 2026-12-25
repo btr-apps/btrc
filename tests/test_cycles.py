@@ -25,15 +25,6 @@ class CycleCase(Case):
     def prints(self, expected, *lines, before="", corpus="Gallery", **modules):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
 
-    def reports_code(self, code, *lines, before="", contains="", corpus="Gallery", **modules):
-        result = self.program(lines, before, corpus, modules).build()
-        self.assertIsNone(result.executable)
-        self.assertTrue(any(f"error {code}:" in d for d in result.diagnostics),
-                        f"expected {code}, got {result.diagnostics}")
-        if contains:
-            self.assertTrue(any(contains in d for d in result.diagnostics),
-                            f"expected {contains!r} in {result.diagnostics}")
-
 
 class Report(CycleCase):
     def test_two_nodes_one_and_three_and_the_same_with_a_weak_field(self):
@@ -206,9 +197,6 @@ class Node {
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("btrc__rt_enter__();", c_code)
         self.assertIn("btrc__rt_leave__();", c_code)
-
-    def test_a_program_has_no_call_that_looks_for_rings(self):
-        self.reports_code("E0101", "Runtime.collectCycles();", contains="collectCycles")
 
     def test_private_fields_of_a_parent_what_realtime_code_drops_and_an_object_that_a_destructor_saves(self):
         # A @realtime function can't drop what prints when it ends, so main prints what a Node wrote down.

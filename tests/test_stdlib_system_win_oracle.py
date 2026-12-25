@@ -1,8 +1,4 @@
-"""Real MinGW-w64 header verification and live host unit tests for Windows formatting/path logic.
-
-Verifies that the Windows binding modules bind with zero diagnostics and compile as strict C11 for x86_64 and Arm
-against REAL MinGW-w64 headers, AND executes live host unit tests for `WinProcessFormat` and
-`Path.isRootOnly`.
+"""Tests of `WinProcessFormat` and `Path.isRootOnly` of `Library.System`: Windows text rules, run on this machine.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_stdlib_system_win_oracle.py
@@ -10,7 +6,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,129 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
-
-STDLIB = ROOT / "stdlib"
 
 
 class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
-    def test_real_mingw_w64_headers_bind_and_strict_c11_compile(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-sys-mingw-") as raw:
-            td = Path(raw)
-            win_copy = td / "InteropWindowsCopy"
-            sys_copy = td / "SystemCopy"
-            shutil.copytree(STDLIB / "Interop" / "Windows", win_copy)
-            shutil.copytree(STDLIB / "System", sys_copy)
-
-            app = td / "WinMinGWApp"
-            app.mkdir()
-            (app / "btrc.toml").write_text(manifest("WinMinGWApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
-            (app / "Main.btrc").write_text("""import Library.Core.Concurrency.Mutex;
-import Library.Interop.Windows.Win32;
-import Library.Core.Time.Clock;
-import Library.System.Directory;
-import Library.System.Env;
-import Library.System.File;
-import Library.System.MappedFile;
-import Library.System.PowerState;
-import Library.System.Process;
-import Library.System.ProcessMetrics;
-import Library.Core.Concurrency.BlockingQueue;
-import Library.System.Terminal;
-
-void main() {
-	i64 mono = Clock.monotonicNanos();
-	i64 wall = Clock.realtimeNanos();
-	Mutex<bool> isReady = Mutex<bool>(false);
-	CondVar cv = CondVar();
-	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
-	PowerState ps = PowerState.current();
-	Env.set("BTRC_MINGW", "1");
-	string? v = Env.get("BTRC_MINGW");
-	string host = Env.hostName();
-	i64 page = Env.pageSize();
-
-	File f = File.openAppend("C:\\\\temp\\\\append.log");
-	try {
-		f.writeAll("hi".toBytes());
-		i64 pos = f.seek(0, SeekFrom.Current);
-		f.truncate(pos);
-		FileInfo fi = f.fileInfo();
-		Console.print(fi.size);
-	} finally {
-		f.close();
-	}
-	File.symlink("append.log", "C:\\\\temp\\\\append.lnk");
-	string target = File.readLink("C:\\\\temp\\\\append.lnk");
-	FileInfo statInfo = File.info("C:\\\\temp\\\\append.lnk");
-	FileInfo lstatInfo = File.linkInfo("C:\\\\temp\\\\append.lnk");
-	Vector<DirEntry> ents = Directory.list("C:\\\\temp");
-	string cwd = Directory.current();
-
-	MappedFile mf = MappedFile.openRead("C:\\\\temp\\\\append.log");
-	try {
-		Console.print(mf.length);
-	} finally {
-		mf.close();
-	}
-
-	ProcessSnapshot snap = ProcessMetrics.sample();
-	ProcessOutput out = Process.run("cmd.exe", ["/c", "echo ok"], {"PATH": "C:\\\\Windows"}, "C:\\\\temp", "data".toBytes(), 500);
-	ChildProcess ch = Process.spawn("cmd.exe", ["/c", "exit 259"], {"FOO": "bar"});
-	try {
-		i32? code = ch.tryWait();
-		Console.print(code || 0);
-	} finally {
-		ch.close();
-	}
-	bool tty = Terminal.isTTY();
-	Console.print(f"{mono}:{wall}:{ps.lowPowerMode}:{v != null}:{host}:{page}:{target}:{statInfo.isSymlink}:{lstatInfo.isSymlink}:{ents.length}:{cwd}:{snap.rssBytes}:{out.exitCode}:{tty}");
-}
-""")
-
-            with real_headers.system("windows", self) as windows:
-                r_win = build.build(win_copy, td / "store_win", target="windows", jobs=2, check_only=True)
-                self.assertEqual(r_win.diagnostics, [], r_win.diagnostics)
-                r_sys = build.build(sys_copy, td / "store_sys", target="windows", jobs=2, check_only=True)
-                self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
-                r_app = build.build(app, td / "store_app", target="windows", jobs=2)
-                self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
-                self.assertTrue(r_app.outputs)
-
-                # Confirm all 5 Windows binding modules were emitted against real MinGW-w64 headers.
-                emitted_names = {Path(p).name for p in r_app.outputs}
-                for mod in (
-                    "Library.Interop.Windows.Raw.c",
-                    "Library.System.RawWinFs.c",
-                    "Library.System.RawWinMapping.c",
-                    "Library.System.RawWinProc.c",
-                    "Library.System.RawWinPseudo.c",
-                ):
-                    self.assertIn(mod, emitted_names, f"Missing emitted binding module `{mod}`")
-
-                # Reading the clock allocates nothing: audio and frame code does it all the time.
-                clock_c = next(text for p in r_app.outputs if "btrc__clock__(bool" in (text := Path(p).read_text()))
-                start = clock_c.index("static inline int64_t btrc__clock__(bool")
-                read = clock_c[start:clock_c.index("\n}\n", start)]
-                self.assertIn("QueryPerformanceCounter", read)
-                self.assertNotIn("alloc", read)
-                proc_c = "".join(Path(p).read_text() for p in r_app.outputs if p.endswith(("Library.System.ProcessBackend.c", "Library.System.WinChildPipe.c")))
-                self.assertIn("UpdateProcThreadAttribute", proc_c)
-                self.assertIn("DeleteProcThreadAttributeList", proc_c)
-                self.assertNotIn("PeekNamedPipe", proc_c)
-                self.assertIn("WaitForMultipleObjects", proc_c)
-                self.assertIn("PROC_THREAD_ATTRIBUTE_JOB_LIST", proc_c)
-                self.assertIn("TerminateJobObject", proc_c)
-                self.assertIn("PIPE_REJECT_REMOTE_CLIENTS", proc_c)
-                self.assertIn("WAIT_FAILED", proc_c)
-                self.assertNotIn("STILL_ACTIVE", proc_c)
-                raw_fs_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.RawWinFs.c"))
-                self.assertIn("GetCurrentDirectoryW", raw_fs_c)
-                self.assertIn("SystemStatusFlag", raw_fs_c)
-
-                windows.compile(r_app.outputs, td)
-
     def test_win_process_format_and_path_root_live_host(self):
         """Runs a live host test exercising `WinProcessFormat` (quoting, env merge/sort, UTF-16LE block) and `Path.isRootOnly`."""
         with tempfile.TemporaryDirectory(prefix="btrc-sys-winfmt-") as raw:

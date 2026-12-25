@@ -5,13 +5,12 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import bind_rec as brec, bind_report as brep, bind_rules as br
+from . import bind_params as bparams, bind_report as brep, bind_rules as br
 from .bind_c_decl import parse_variadic_types
 from .bind_const import c_number
 from .bind_eval import parse_const_int
 from .bind_report import check_bind
-from .bind_resources import RECORD_KINDS
-from .bind_valrec import type_map_for
+from .bind_resources import STRUCT_KINDS
 from .conventions import BoundFunc, BoundParam, RawFunc, RawParam, RawTypeRef
 
 CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type", "values", "nullable"})
@@ -21,7 +20,7 @@ def _in_c(cls, ref: RawTypeRef) -> RawTypeRef:
     """The C type that `ref` names once all its typedefs are followed: a structure or a union by its tag, if any."""
     ref = br.resolve_alias(ref, cls.unit, replace(cls.conv, type_maps={}), lambda *_: False)
     known = None if ref.c_tag else cls.unit.types.get(ref.base)
-    if known is None or not known.c_tag or known.kind not in RECORD_KINDS:
+    if known is None or not known.c_tag or known.kind not in STRUCT_KINDS:
         return ref
     word = cls.conv.first_token("struct_kw" if known.kind == "aggregate" else "union_kw")
     return replace(ref, raw=ref.raw.replace(ref.base, known.c_tag), base=known.c_tag, c_tag=word)
@@ -39,7 +38,7 @@ def c_name(cls, ref: RawTypeRef) -> str:
 
 
 def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
-    """The C type of each field of a record that the headers show, and as `in.x` those of a record inside it."""
+    """The C type of each field of a struct that the headers show, and as `in.x` those of a struct inside it."""
     found = {}
     for each in br.fields_of(_in_c(cls, record), cls.unit):
         if each.bits is not None:
@@ -72,7 +71,7 @@ def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
     for of, method, rule in readings(cls.conv.rules_of("methods"), name):
         own = RawTypeRef(f"{of} *", of, 1, c_tag="" if of in cls.unit.types else cls.conv.first_token("struct_kw"))
         if rule:
-            check_bind(not all(map(brec.C_FIELD_RE.match, (rule["table"], rule["first"]))),
+            check_bind(not all(map(bparams.C_FIELD_RE.match, (rule["table"], rule["first"]))),
                        f"the methods of '{of}' have an invalid 'table' or 'first'")
             table = parse_variadic_types([rule["functions"]], cls.conv)[0].type
             where = f"{rule['record']} *", f"{field}{rule['table']}", f"{field}{rule['first']}"
@@ -121,21 +120,6 @@ def stands_for(cls, name: str, ref: RawTypeRef) -> bool:
     return ref.pointers == 1 and base != [] and own[:len(base)] == base
 
 
-def type_fields(cls, records: list[dict]) -> None:
-    """Gives each scalar field of a manifest's records that has no type the one that the header says."""
-    for record in records:
-        known, fields = None, record.get("fields")
-        for field in fields if isinstance(fields, list) else ():
-            if not isinstance(field, dict) or "type" in field or field.get("kind", "scalar") != "scalar":
-                continue
-            if known is None:
-                known = _fields_of(cls, parse_variadic_types([record["c-type"]], cls.conv)[0].type)
-            ref = known.get(field.get("name"))
-            if ref is not None and ref.array_len is None:
-                found = type_map_for(cls.conv, ref) or {}
-                field["type"] = found.get("to") or br.enum_scalar(ref, cls.conv, cls.unit)
-
-
 def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     """Refuses the callback `cb` for `what`, the function `fn` of a header, unless both have the same C types."""
     check_bind(fn.variadic, f"{what} takes any number of arguments, which no callback does")
@@ -148,17 +132,17 @@ def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     check_bind(takes != params, f"{what} takes ({', '.join(takes)}), not ({', '.join(params)})")
 
 
-def _record_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str) -> tuple[str, str]:
-    """The btrc for the address of a constant C record with the callback in one field, and what the report says of it.
-    The binder writes the record, so it lasts as long as the program, and no program puts another callback in it. If
-    the record has the callback's own value too, it's made for the one call, and C copies it."""
+def _struct_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str) -> tuple[str, str]:
+    """The btrc for the address of a constant C struct with the callback in one field, and what the report says of it.
+    The binder writes the struct, so it lasts as long as the program, and no program puts another callback in it. If
+    the struct has the callback's own value too, it's made for the one call, and C copies it."""
     param, _, field = call["fn"].partition(".")
     own = call.get("ctx", "").partition(".")[2]
     ref, unit, empty = points, cls.unit, cls.surf.part("host", "leftOut")
     if "fn-c-type" in call:
         ref = cls._resolve_alias(parse_variadic_types([call["fn-c-type"]], cls.conv)[0].type)
     record, values, fields = br.format_c_abi(ref.base, ref.c_tag, ""), call.get("values", {}), _fields_of(cls, ref)
-    check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no record '{record}' that the headers show")
+    check_bind(not fields, f"'{call['fn']}' of '{call['symbol']}' is in no struct '{record}' that the headers show")
     check_bind(points.pointers != 1 or not points.is_const, f"C can write to '{param}' of '{call['symbol']}'")
     for each in filter(None, (field, own, *values)):
         check_bind(each not in fields, f"'{record}' has no field '{each}'")
@@ -186,7 +170,7 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
         check_bind(number is None, f"'{value}' is no whole number that the headers define")
         check_bind(not limits[0] <= number <= limits[1], f"{value} doesn't fit in '{name}' of '{record}'")
         rest += f", .{name} = {c_number(cls.surf, number)}"
-    return cls.surf.part("cb", "structArg" if own else "recordArg").format(
+    return cls.surf.part("cb", "structArg" if own else "constStructArg").format(
         c_type=record, field=field, rest=rest, name=call.get("name", call["symbol"]), callback=cb["name"], own=own,
         param=param_name,
     ), f"{record} {{ .{field}{f', .{own}' if own else ''}{rest}{''.join(f', .{name} = {empty}' for name in silent)} }}"
@@ -194,7 +178,7 @@ def _record_with(cls, cb: dict, call: dict, points: RawTypeRef, param_name: str)
 
 def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: dict | None, cbn: str, sym_key: str,
                          idx: int) -> BoundParam:
-    """Classifies what a function takes the declared callback `cbn` in: a function pointer, a block or a record. An
+    """Classifies what a function takes the declared callback `cbn` in: a function pointer, a block or a struct. An
     override has no `call` to say where the context goes, so there it's a block, which has its own."""
     cb, call = next((c for c in cls.callbacks if c["name"] == cbn), None), call or {}
     check_bind(cb is None or not call and cb.get("mode", "c") == "c", f"'{pname}' of '{sym_key}' takes a callback "
@@ -209,9 +193,9 @@ def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: di
     c_type = " ".join(call.get("fn-c-type", c_type).split())
     raw, abi, arg = cls._mp("rawPtr"), cls.surf.part("cb", "cVoidPtr"), ""
     if "." in call.get("fn", ""):
-        abi, (arg, c_type) = cls._c_abi(ref), _record_with(cls, cb, call, ref, pname)
+        abi, (arg, c_type) = cls._c_abi(ref), _struct_with(cls, cb, call, ref, pname)
     elif cb.get("mode", "c") == "c":
-        check_bind(not brec.valid_fnptr(c_type), f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
+        check_bind(not bparams.valid_fnptr(c_type), f"callback call '{sym_key}' has unsafe fn C type '{c_type}'")
         raw, abi = cls.surf.part("cb", "foreignFn"), c_type
     return BoundParam(pname, "callback_fn", cbn, raw, abi, c_type, "manifest", handle=cbn, check=arg, orig_idx=idx)
 
@@ -227,14 +211,13 @@ def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     param, _, field = str(call.get("fn", "")).partition(".")
     owner, _, own = str(ctx).partition(".")
     check_bind(bool(own) and (owner != param or not field),
-               f"callback '{name}' call '{sym}': 'ctx' is no field of the record that has 'fn'")
-    unfit = not param or not (ctx or fn_only and not field)
-    check_bind(unfit, f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
+               f"callback '{name}' call '{sym}': 'ctx' is no field of the struct that has 'fn'")
+    check_bind(not param or not (ctx or fn_only), f"callback '{name}' call '{sym}' names no 'fn' or 'ctx'")
     check_bind(not isinstance(call.get("values", {}), dict) or not field and "values" in call,
-               f"callback '{name}' call '{sym}': 'values' are for the other fields of a record that 'fn' names")
-    brec.check_c_helper(sym, f"callback '{name}' call", cls.unit)
+               f"callback '{name}' call '{sym}': 'values' are for the other fields of a struct that 'fn' names")
+    bparams.check_c_helper(sym, f"callback '{name}' call", cls.unit)
     out = call.get("name", sym)
-    check_bind(not brec.is_id(out) or out in cls.reserved or out in cls.used_fns,
+    check_bind(not bparams.is_id(out) or out in cls.reserved or out in cls.used_fns,
                f"invalid or colliding callback call name '{out}'")
     fn = cls.classify_func(cls.unit.functions[sym], sym, out, {
         **{x: "nullable" for x in nulls}, param: f"callback_fn:{name}",

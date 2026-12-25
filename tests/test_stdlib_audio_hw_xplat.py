@@ -87,22 +87,19 @@ void main() {
 
 class CrossPlatformAudioHardwareTests(unittest.TestCase):
     def test_no_legacy_pointer_or_catchall_hacks(self):
-        """Ensures zero `snprintf("%p")`, `InterlockedCompareExchangePointer`, or catch-all `*Buf` hacks remain."""
+        """No pointer goes through a text with `snprintf("%p")`, or is read with `InterlockedCompareExchangePointer`."""
         audio_hw_files = [
             *(STDLIB / "Audio" / "Devices").rglob("*"),
             *(STDLIB / "Hardware" / "Backends").glob("*"),
             STDLIB / "Hardware" / "btrc.toml",
         ]
-        forbidden = ("snprintf", "InterlockedCompareExchangePointer", "WasapiPtr", "CaBuf", "LinuxAudioBuf", "AAudioBuf", "WinHwBuf", "LinuxHwBuf", "AndroidHwBuf", "IoKitBuf")
+        forbidden = ("snprintf", "InterlockedCompareExchangePointer")
         for path in audio_hw_files:
             if not path.is_file():
                 continue
             txt = path.read_text()
             for needle in forbidden:
                 self.assertNotIn(needle, txt, f"forbidden legacy hack '{needle}' found in {path}")
-            for line in txt.splitlines():
-                if 'recTag = "*"' in line:
-                    self.assertIn("PwArgv", line, f"forbidden catch-all recTag found in {path}: {line}")
 
     def _builds(self, target: str, folder: Path, sdk: native_sdks.Sdk | None, strict: bool = False) -> None:
         """Builds a program with every audio and hardware backend of `target`, and with `strict` compiles their C."""

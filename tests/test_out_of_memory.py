@@ -625,7 +625,11 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	failAt(0);
 	bool isRight = hasFailed ? holder.has("old", size) : holder.has("new", size + 1);
 	holder.menu.setCommands(commands);
-	wrong.count += isRight && holder.has("new", size + 1) ? 0 : 1;
+	isRight = isRight && holder.has("new", size + 1);
+	holder.menu.setCommands([]);
+	isRight = isRight && holder.has("new", 0);
+	holder.menu.close();
+	wrong.count += isRight && holder.menu.isClosed ? 0 : 1;
 	return hasFailed;
 }
 void main() {
@@ -664,6 +668,10 @@ class Holder {
 			self.commands.action(path, "Item", () => { chosen.push(path); }, "Cmd+K", path);
 		}
 	}
+	/// Takes the two commands of a menu away.
+	public void take(i64 index) {
+		for path in [f"Menu {index}", f"Menu {index}/More"] { self.commands.unregister(path); }
+	}
 	/// Whether the bar has `size` menus, and all their commands can be chosen.
 	public bool has(i64 size) {
 		bool isRight = self.bar.menuCount == size;
@@ -689,7 +697,18 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	failAt(0);
 	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
 	holder.bar.update();
-	wrong.count += isRight && holder.has(size + 1) ? 0 : 1;
+	isRight = isRight && holder.has(size + 1);
+	// The first menu goes and another one comes, then all go.
+	holder.take(0);
+	holder.add(size + 1);
+	holder.bar.update();
+	isRight = isRight && holder.bar.menuCount == size + 1 && !holder.bar.triggerItem("Menu 0");
+	isRight = isRight && holder.bar.triggerItem(f"Menu {size + 1}/More");
+	for (i64 index = 1; index < size + 2; index += 1) { holder.take(index); }
+	holder.bar.update();
+	isRight = isRight && holder.bar.menuCount == 0 && !holder.bar.triggerItem(f"Menu {size + 1}");
+	holder.bar.close();
+	wrong.count += isRight && holder.bar.isClosed ? 0 : 1;
 	return hasFailed;
 }
 void main() {
@@ -762,6 +781,11 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	// The action is there with its binding, or not at all.
 	bool isRight = input.hasAction(u32(size)) != hasFailed && input.actionCount == size + (hasFailed ? 0 : 1);
 	if (!hasFailed) { isRight = isRight && input.isPressed(u32(size)); }
+	// Each of the others has a state of its own, and follows its own button.
+	for (i64 action = 0; action < size; action += 1) { isRight = isRight && !input.isPressed(u32(action)); }
+	input.setPointerButton(PointerButton.Right, true);
+	input.tick(0.01);
+	for (i64 action = 0; action < size; action += 1) { isRight = isRight && input.isPressed(u32(action)); }
 	wrong.count += isRight ? 0 : 1;
 	return hasFailed;
 }
