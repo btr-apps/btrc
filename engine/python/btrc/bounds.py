@@ -8,7 +8,7 @@ verification. Delegates the abstract interval/relational domain to `intervals.py
 
 from . import layout, lengths, loop_ends, ownership
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, owner, runs_other_code
-from .flow_analysis import ends, every, given, marked, steps, variable
+from .flow_analysis import ends, every, given, in_order, marked, steps, variable
 from .inequalities import Env, join, only
 from .inference import Core
 from .intervals import (
@@ -180,24 +180,15 @@ def check(checker, declaration: Core) -> None:
     ended: dict[int, tuple] = {}  # which nodes of the statements so far end an object, by id
     instead: dict[int, list] = {}  # the statements that a list has for one of its own
 
-    def walk_operands(values: list, cur: Env) -> None:
-        """The target can run the operands in any order, so what one of them changes isn't known for the others."""
-        moved = [(place, change) for place, each in enumerate(values) if (change := (
-            assigned_locals([each], checker.types), changes(checker.types, [each]))) != (set(), set())]
-        for index, each in enumerate(values):
-            others = [change for place, change in moved if place != index]
-            own = cur.copy() if others else cur
-            for local, fields in others:
-                own.drop(rooted(*local))
-                forget(own, fields)
-            walk_expr(each, own)
-        for _, (local, fields) in moved:
-            cur.drop(rooted(*local))
-            forget(cur, fields)
+    def lose(cur: Env, locals: set[Local], fields: set | None) -> None:
+        """Forgets what is known of the variables and the fields that some code has changed: of all fields for None."""
+        cur.drop(rooted(*locals))
+        forget(cur, fields)
 
     def walk_expr(node, cur: Env) -> None:
         if isinstance(node, list):
-            return walk_operands(node, cur)
+            for each in node:
+                walk_expr(each, cur)
         if not isinstance(node, Core) or node.values is None or node.feature.table:
             return
         walked[id(node)] = node
@@ -217,12 +208,16 @@ def check(checker, declaration: Core) -> None:
                     sub_env = refine(cur, cond, p.guard, checker) if p.guard is not None else cur
                     walk_expr(sub_node, sub_env)
                     if p.guard is not None:
-                        cur.drop(rooted(*assigned_locals(sub_node, checker.types)))
-                        forget(cur, changes(checker.types, sub_node))
+                        lose(cur, assigned_locals(sub_node, checker.types), changes(checker.types, sub_node))
             return
-        operands = [each for each in node.values if isinstance(each, (Core, list))]
-        for each in [[one] for one in operands] if feat in (language.temporary, language.sequence) else [operands]:
-            walk_operands(each, cur)  # what these two are given first runs before the rest
+        inside, first = [*zip(feat.parameters, node.values)], feat in (language.temporary, language.sequence)
+        if not first:
+            inside = in_order(node) + [each for each in inside if each[0].takes not in ("value", "Arguments")]
+        for _, each in inside:
+            walk_expr(each, cur)
+        if not first:  # an operand that ran before another one has the value from then, not what a variable has now
+            code = [each for _, each in inside]
+            lose(cur, assigned_locals(code, checker.types), changes(checker.types, code))
         if feat.otherwise:
             lengths.check_index(checker, node, cur)
         if feat.callable in ("reference", "bound"):
@@ -267,17 +262,15 @@ def check(checker, declaration: Core) -> None:
         feat = code.feature
         if feat.handles is not None:
             guarded, handlers, last = (code.values[i] for i in feat.handles[1:])
-            moved = rooted(*assigned_locals(code, checker.types))
+            moved = assigned_locals(code, checker.types)
             left = break_envs[-1] if break_envs and break_envs[-1] is not None else []
             start = len(left)
             walk_code(guarded, cur.copy(), ret_min)
-            cur.drop(moved)
-            forget(cur, None)
+            lose(cur, moved, None)
             for each in (*handlers, last):
                 walk_code(each, cur.copy(), ret_min)
             for env in left[start:]:  # the last part runs before the statement is left
-                env.drop(moved)
-                forget(env, None)
+                lose(env, moved, None)
             return cur
         if (lv := feat.annotation("exits")) is not None:
             if "loop" in lv.words():
@@ -287,12 +280,8 @@ def check(checker, declaration: Core) -> None:
             return cur
         if feat.scrutinee is not None:
             walk_expr(code.values[feat.scrutinee], cur)
-            outs, whole = [], False
-            break_envs.append(outs)
+            break_envs.append(outs := [])
             for arm in marked(code, "matches", "code"):
-                exhaustive = arm.feature.annotation("exhaustive")
-                whole |= arm.feature.generated == "unreachable" or (
-                    exhaustive is not None and "wildcard" in exhaustive.words())
                 if arm.feature.generated != "unreachable":
                     arm_stmts, arm_env = steps(arm), cur.copy()
                     forget(arm_env, changes(checker.types, [v for p, v in zip(arm.feature.parameters, arm.values)
@@ -300,12 +289,11 @@ def check(checker, declaration: Core) -> None:
                     arm_env = walk_code(arm_stmts, arm_env, ret_min)
                     outs += [] if ends(arm_stmts, "any") else [arm_env]
             break_envs.pop()
-            outs += [] if whole else [cur.copy()]
-            return join(outs) if outs else cur
+            return join(outs) if outs else cur  # one of the branches ran: rules.py has checked that they are all there
         if feat.loops:
             cond = code.values[feat.order[feat.condition]] if feat.condition is not None else None
             loop_env, assigned = cur.copy(), assigned_locals(code, checker.types)
-            forget(loop_env, changes(checker.types, code))
+            forget(loop_env, changes(checker.types, code, leaving=False))
             round_env = loop_env.copy()
             round_env.drop(rooted(*assigned))
             found = {loc: made for loc in {variable(each) for each in every(cond or [])} & assigned

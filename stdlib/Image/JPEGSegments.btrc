@@ -6,22 +6,22 @@ import Library.Image.{ImageHeaders, JPEGMarkers};
 /// One part of a JPEG: what its marker says that it is, and its bytes. The first two are its length.
 struct JPEGSegment {
 	const u8 marker;
-	MemoryRange<u8> bytes { get; private set; }
+	const MemoryRange<u8> bytes;
 
 	/// Its bytes without its length.
-	MemoryRange<u8> content { get => self.bytes.sliceFrom(2); }
+	const MemoryRange<u8> content { get => self.bytes.sliceFrom(2); }
 
 	/// The EXIF block that it has, without the name in front of it, or `null` if it has none.
-	MemoryRange<u8>? exif { get => self.marker == JPEG_APP1 && jpegHasExifPrefix(self.content) ? self.content.sliceFrom(JPEG_EXIF_HEADER_LEN) : null; }
+	const MemoryRange<u8>? exif { get => self.marker == JPEG_APP1 && jpegHasExifPrefix(self.content) ? self.content.sliceFrom(JPEG_EXIF_HEADER_LEN) : null; }
 }
 
 /// Reads the segments of a JPEG, one after the other.
 class JPEGSegments {
-	MemoryRange<u8> bytes;
+	const MemoryRange<u8> bytes;
 	/// Where the next segment begins or, after the header of a scan, the data of that scan.
 	i64 pos = 2;
 
-	JPEGSegments(MemoryRange<u8> bytes) {
+	JPEGSegments(const MemoryRange<u8> bytes) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}
@@ -44,7 +44,7 @@ class JPEGSegments {
 			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
 				continue;
 			}
-			MemoryRange<u8> rest = self.bytes.sliceFrom(self.pos);
+			const MemoryRange<u8> rest = self.bytes.sliceFrom(self.pos);
 			if (rest.length < 2) {
 				throw FormatError("JPEG: truncated segment length");
 			}

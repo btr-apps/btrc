@@ -1,7 +1,7 @@
 //! Pool: the threads that the program has for `parallel for`, one for each processor, and how they share its work.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.MainPosts;
+import Library.Core.Concurrency.{MainPosts, MainReceivers};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
@@ -18,6 +18,9 @@ const i64 SEAT_PIECES = 256;
 const i64 LOOP_LEVELS = 4;
 /// A loop is cut into about this many pieces for each thread, so that threads that end early find more to do.
 const i64 PIECES_PER_THREAD = 8;
+
+/// Which of the cells at `OWN_TASKS` counts the work that waits for the pool's first thread.
+const i64 UNSTARTED = 16;
 
 /// What the pool is, in the cell beside it.
 const i32 NO_POOL = 0;
@@ -174,6 +177,7 @@ class Pool {
 	private Storage<i64> busyWith;
 	/// Room for the one object that has the queues of the main thread.
 	private Storage<MainPosts> forMain = Storage.withRoom<MainPosts>(1);
+	private Storage<MainReceivers> forReceivers = Storage.withRoom<MainReceivers>(1);
 
 	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started, and
 	/// jobs wait for `runNextJob`, which needs a seat.
@@ -192,30 +196,47 @@ class Pool {
 		}
 		Memory.put(self.forMain, self.forMain.start, 0, MainPosts());
 		self.forMain.count = 1;
+		Memory.put(self.forReceivers, self.forReceivers.start, 0, MainReceivers());
+		self.forReceivers.count = 1;
 	}
 
 	/// What the threads have for the main thread, such as the results of jobs.
 	@inline @noThrow @realtime @send MainPosts posts { get => Memory.read(self.forMain.start, 0); }
 
-	/// The pool of the program. The first thread that asks makes it, and it stays as long as the program runs.
-	@blocking(threadWait) @allocates static Pool ofProgram() {
+	/// The queues of the main thread. No other thread can ask for them, as this isn't `@send`.
+	static MainReceivers receivers() {
+		return Memory.read(Pool.ofProgram().forReceivers.start, 0);
+	}
+
+	/// The pool of the program, which stays as long as the program runs. The first thread that asks makes it. One that asks in
+	/// the few microseconds that this takes looks again until it's there, and doesn't sleep: so a handler can ask too.
+	@allocates static Pool ofProgram() {
 		Address<Pool> place = Memory.own<Pool>(OWN_POOL);
 		Address<AtomicCell<i32>> state = Memory.offset(Memory.own<AtomicCell<i32>>(OWN_POOL), 2);
 		while (Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != READY_POOL) {
-			if (!Memory.atomicCompareExchange(Memory.read(state, 0), NO_POOL, STARTING_POOL, i32(MemoryOrder.Acquire))) {
-				Thread.wait(Memory.read(state, 0), STARTING_POOL, I64_MAX);
-				continue;
-			}
-			i32 next = NO_POOL;
-			try {
-				Memory.put<Memory, Pool>(null, place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
-				next = READY_POOL;
-			} finally {
-				Memory.atomicStore(Memory.read(state, 0), next, i32(MemoryOrder.Release));
-				Thread.wake(Memory.read(state, 0), true);
+			if (Memory.atomicCompareExchange(Memory.read(state, 0), NO_POOL, STARTING_POOL, i32(MemoryOrder.Acquire))) {
+				i32 next = NO_POOL;
+				try {
+					Memory.put<Memory, Pool>(null, place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
+					next = READY_POOL;
+				} finally {
+					Memory.atomicStore(Memory.read(state, 0), next, i32(MemoryOrder.Release));
+				}
 			}
 		}
 		return Memory.read(place, 0);
+	}
+
+	/// Starts the pool's own threads, unless they run already or there was no queue so far. They look for work first, so a job
+	/// can be there before them.
+	@noThrow @blocking(spawn) @allocates @send void begin() {
+		LineCells shared = LineCells(self.shared.start);
+		if (shared.get(PLACES_END, MemoryOrder.Relaxed) == 0) {
+			return;
+		}
+		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
+			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
+		}
 	}
 
 	/// The pool, for a caller that knows that there is one.
@@ -364,6 +385,7 @@ class Pool {
 		if (number >= self.helperCount) {
 			return false;
 		}
+		Memory.atomicStore(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), UNSTARTED), i64(0), i32(MemoryOrder.Relaxed));
 		try {
 			if (!startThread(self, number)) {
 				return false;
@@ -437,7 +459,7 @@ class Pool {
 	}
 
 	/// Lets go of the queue at `place`. Its owner does so once, which closes it. The last one to let go frees the place.
-	@noThrow @blocking(threadWait) @send void leave(i64 place) {
+	@noThrow @send void leave(i64 place) {
 		LineCells users = LineCells(self.users.start);
 		i64 count = users.get(place, MemoryOrder.Relaxed);
 		while (!users.trySet(place, count, count == 1 ? PLACE_IN_CHANGE : count - 1, MemoryOrder.AcquireRelease)) {
@@ -450,17 +472,29 @@ class Pool {
 		}
 	}
 
+	/// Counts work of a `Background` until the pool has its first thread. If it never gets one, the program says at its end how
+	/// much never ran. Where nothing runs beside the first thread, `main` can return long before the program ends.
+	@noThrow @realtime @send void countUnstarted(i64 more) {
+		LineCells shared = LineCells(self.shared.start);
+		if (!Thread.runBeside() || shared.get(STARTED, MemoryOrder.SequentiallyConsistent) != 0) {
+			return;
+		}
+		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
+		Memory.atomicFetchAdd(Memory.read(cells, UNSTARTED), more, i32(MemoryOrder.SequentiallyConsistent));
+		if (shared.get(STARTED, MemoryOrder.SequentiallyConsistent) != 0) {
+			// Another thread started one meanwhile, and it may have set this to 0 before.
+			Memory.atomicStore(Memory.read(cells, UNSTARTED), i64(0), i32(MemoryOrder.Relaxed));
+		}
+	}
+
 	/// Counts jobs that the queue at `place` has, so that a thread without work sees where there is any without going there.
 	@inline @noThrow @realtime @send void countWaiting(i64 place, i64 more) {
 		LineCells(self.waiting.start).add(place, more, MemoryOrder.SequentiallyConsistent);
 	}
 
-	/// Gives a queue a place, and starts the pool's threads, so that nobody who gives a job has to.
-	@blocking(spawn, threadWait) @allocates @send i64 open(IJobSource source) {
+	/// Gives a queue a place. Whoever opens it sees to it that `begin` is called.
+	@allocates @send i64 open(IJobSource source) {
 		LineCells shared = LineCells(self.shared.start);
-		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
-			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
-		}
 		LineCells users = LineCells(self.users.start);
 		for (i64 place = 0; place < QUEUE_PLACES; place += 1) {
 			if (users.trySet(place, 0, PLACE_IN_CHANGE, MemoryOrder.AcquireRelease)) {

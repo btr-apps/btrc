@@ -154,7 +154,7 @@ class RawTypeRef:
 
 @dataclass
 class RawParam:
-    """One foreign function or method parameter, or a field of a record."""
+    """One foreign function or method parameter, or a field of a struct."""
 
     name: str
     type: RawTypeRef
@@ -318,7 +318,7 @@ class Convention:
     def element_type(self, base: str) -> str:
         """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
         entry = self.type_maps.get(base, {})
-        return "" if entry.get("valueRecord") else entry.get("element") or entry.get("to", "")
+        return "" if entry.get("struct") else entry.get("element") or entry.get("to", "")
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -380,7 +380,7 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
-ANON_TAG = "__anon_"  # starts the tag that the readers give a record or enum that has none
+ANON_TAG = "__anon_"  # starts the tag that the readers give a struct or enum that has none
 MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 
 

@@ -4,8 +4,8 @@ import Library.Core.Collections.Deque;
 
 /// Two functions that take one change back and make it again.
 struct UndoStep {
-	const Function<void()> undo;
-	const Function<void()> redo;
+	const @ui Function<void()> undo;
+	const @ui Function<void()> redo;
 }
 
 /// All that one command changed, which is undone at once.

@@ -92,7 +92,7 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 		throw InvalidArgumentError("a content that can be zoomed needs a size");
 	}
 	ScrolledContent scrolled = ScrolledContent(axis, camera, full);
-	Function<void(ControlHost)> place = (host) => {
+	@ui Function<void(ControlHost)> place = (host) => {
 		scrolled.place(host);
 	};
 	// The holder's limits are set here, so those of the content stay as the app gave them.
@@ -126,7 +126,7 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 }
 
 /// Calls `place` when `node` gets another size, and for its first one.
-void placeOnResize(ControlHost host, Handle<View> node, Function<void(ControlHost)> place) {
+void placeOnResize(ControlHost host, Handle<View> node, @ui Function<void(ControlHost)> place) {
 	host.onResized(node, (_node, _size) => {
 		ControlHost? live = @weak(host);
 		if (live != null) {

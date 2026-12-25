@@ -645,7 +645,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// AppKit opens a view's menu itself: for a right click, a click with Control, and VoiceOver's "show menu".
-	public void setMenu(Handle<View> handle, Function<Vector<Command>()>? shown, Commands commands) {
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands) {
 		self.ensureOpen();
 		NodePeer? peer = self.peers[handle];
 		if (peer == null) {

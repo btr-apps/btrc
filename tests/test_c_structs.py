@@ -229,7 +229,8 @@ class StructsOfAHeader(Interop):
             '\t\tConsole.print("too many");\n\t}\n'
             "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
             "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
-            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n\tmany[1].code.pWords = words;\n"
+            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n"
+            "\tconst MemoryRange<u8> given = words;\n\tmany[1].code.pWords = given;\n"
             '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
@@ -257,6 +258,15 @@ class StructsOfAHeader(Interop):
             '\t\tConsole.print(f"{each.family} {each.name || "none"}");\n\t\teach = each.next;\n\t}\n'
             "\tld_info hints = ld_info();\n\thints.family = 9;\n\tvar (_, none) = ld_find(hints.view);\n"
             '\tConsole.print(f"{none == null}");\n}\n')
+
+    def test_a_handle_has_no_view(self):
+        """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""
+        self.refuses(
+            "unknown type 'NodeView'", 'symbols = ["node_open"]\n[native.bindings.resources]\n'
+            'NodeHandle = { types = ["NodeRef"], ownership = "borrowed" }\n',
+            "typedef struct Node { int number; } *NodeRef;\nstatic struct Node only = { 5 };\n"
+            "static inline NodeRef node_open(void) { return &only; }\n",
+            "void main() {\n\tNodeHandle? node = node_open();\n\tNodeView view = node;\n}\n")
 
     def test_what_a_manifest_adds_to_a_field(self):
         """`memory` gives a field in place, `handle` the object that a `void *` goes to, and a function that takes one

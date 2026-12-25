@@ -147,6 +147,7 @@ void main() {
 		Vector<i64> until = Vector<i64>(100000);
 		Vector<i64> encoder = Vector<i64>(100000);
 		i64 handedOutEarly = 0;
+		i64 misaligned = 0;
 		i64 full = 0;
 		i64 slices = 0;
 		i64 dropped = 0;
@@ -165,12 +166,14 @@ void main() {
 			for (i64 i = 0; i < count; i += 1) {
 				i64 size = random.nextRange(1, 3000) * 4;
 				i64 which = random.nextRange(0, 2);
-				UploadSlice? slice = ring.slice(encoders[which], size, i64(4) << random.nextRange(0, 8));
+				i64 alignment = i64(4) << random.nextRange(0, 8);
+				UploadSlice? slice = ring.slice(encoders[which], size, alignment);
 				if (slice == null) {
 					full += 1;
 					continue;
 				}
 				slices += 1;
+				misaligned += (slice.offset & (alignment - 1)) == 0 ? 0 : 1;
 				// The ring keeps bytes of 64 command buffers at most, and those have five slices or fewer.
 				for (i64 b = Math.max(until.length - 400, 0); b < until.length; b += 1) {
 					handedOutEarly += until[b] > gpu.done && slice.offset < to[b] && from[b] < slice.offset + size ? 1 : 0;
@@ -199,7 +202,7 @@ void main() {
 			gpu.refuses = false;
 		}
 		i64 allocations = Runtime.allocationCount() - gpu.submitAllocations - before;
-		Console.print(f"{handedOutEarly} handed out early, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
+		Console.print(f"{handedOutEarly} handed out early, {misaligned} misaligned, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
 		// When the GPU has caught up, a whole frame fits.
 		gpu.follow(dev, 0);
 		encoders[0].reset();
@@ -256,7 +259,32 @@ void uploads() {
 		i64 waiting = ring.usedBytes;
 		unused.clear();
 		Console.print(f"{waiting} and {ring.usedBytes} in use");
+		// A slice can have the whole ring once the GPU has read what came before.
+		UploadRing small = UploadRing(dev, 1024, 1024);
+		GPUCommandEncoder fourth = dev.createCommandEncoder();
+		small.uploadToBuffer(fourth, dst, 0, half);
+		dev.queue.submit(fourth.finish());
+		GPUCommandEncoder fifth = dev.createCommandEncoder();
+		bool tooEarly = small.slice(fifth, 1024) != null;
+		gpu.follow(dev, 0);
+		UploadSlice? all = small.slice(fifth, 1024);
+		if (all != null) {
+			all.write(1020, filled(4, 7));
+			all.copyToBuffer(dst);
+		}
+		i64 whole = small.usedBytes;
+		dev.queue.submit(fifth.finish());
+		gpu.follow(dev, 0);
+		Console.print(f"{tooEarly} {all != null}, {whole} in use, {dst.readBytes(1020, 4)[3]}");
 	} finally { dst.close(); } } finally { dev.close(); }
+}
+
+string polled(ReadbackRing ring, i64 ticket, MemoryRange<u8> into) {
+	switch (ring.pollReadback(ticket, into)) {
+		case ReadbackPollResult.Ready(n): return f"{n} ready";
+		case ReadbackPollResult.Pending: return "pending";
+		case ReadbackPollResult.Unknown: return "unknown";
+	}
 }
 
 void readbacks() {
@@ -286,6 +314,13 @@ void readbacks() {
 		Console.print(f"{ring.isReady(first)} {ring.isReady(second)} {ring.requestCopy(next, src, 0, 4) != null}");
 		var (which, _, length) = ring.pollNextReady(got) || (0, 0, 0);
 		Console.print(f"{which == second} {length} {got[31]} {got[32]}");
+		// A ticket is pending, then ready once, and nobody knows it after that.
+		GPUCommandEncoder last = dev.createCommandEncoder();
+		i64 asked = ring.requestCopy(last, src, 0, 8) || 0;
+		dev.queue.submit(last.finish());
+		string early = polled(ring, asked, got);
+		gpu.follow(dev, 0);
+		Console.print(f"{early}, {polled(ring, asked, got)}, {polled(ring, asked, got)}");
 	} finally { src.close(); } } finally { dev.close(); }
 }
 
@@ -452,11 +487,13 @@ RING_LINES = [
     f"dropped: {GONE}",
     "the GPU refuses it, 1024 in use",
     "1536 and 1024 in use",
+    "false true, 1024 in use, 7",
     "false false, 1 and 0 active",
     "false true false 1",
     "true",
     "false true true",
     "true 32 9 0",
+    "pending, 8 ready, unknown",
 ]
 ROW_LINES = [
     "outside: index 8448 out of range for length 8192",
@@ -900,7 +937,7 @@ void main() {
 class GpuMemoryTests(unittest.TestCase):
     def test_the_gpu_never_reads_bytes_that_were_handed_out_again(self):
         self.assertEqual(run_gpu_app("UploadModel", UPLOAD_MODEL_SRC), [
-            "0 handed out early, 0 allocations, true true true true", "true, 24576 in use",
+            "0 handed out early, 0 misaligned, 0 allocations, true true true true", "true, 24576 in use",
         ])
 
     def test_full_rings_dropped_encoders_and_rows(self):

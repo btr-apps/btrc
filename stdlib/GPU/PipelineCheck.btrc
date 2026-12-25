@@ -134,25 +134,22 @@ void requireVertexLayout(RenderPipelineDesc desc, GPULimits limits, GPUFeatures 
 			throw InvalidArgumentError(f"a vertex attribute has a location from 0 to {MAX_VERTEX_ATTRIBUTES - 1}, and not {attribute.location}");
 		}
 		locations = withBit(locations, attribute.location, "vertex attribute location");
-		requireInside(attribute, desc.vertexLayouts);
+		requireInside(attribute, desc.layoutOf(attribute.bufferSlot));
 	}
 }
 
-/// Checks that `attribute` lies inside an element of its buffer.
-void requireInside(VertexAttributeDesc attribute, Vector<VertexBufferLayoutDesc> layouts) {
+/// Checks that `attribute` lies inside an element of its buffer, which `layout` describes.
+void requireInside(VertexAttributeDesc attribute, VertexBufferLayoutDesc? layout) {
 	if (attribute.offset < 0 || attribute.offset > MAX_VERTEX_BUFFER_STRIDE || attribute.offset % VERTEX_ALIGNMENT != 0) {
 		throw InvalidArgumentError(f"vertex attribute {attribute.location} starts at byte {attribute.offset}, and needs a multiple of {VERTEX_ALIGNMENT} up to {MAX_VERTEX_BUFFER_STRIDE}");
 	}
-	i64 end = attribute.offset + vertexFormatFacts(attribute.format).bytes;
-	for layout in layouts {
-		if (layout.bufferSlot == attribute.bufferSlot) {
-			if (end > layout.room) {
-				throw InvalidArgumentError(f"vertex attribute {attribute.location} ends at byte {end}, and an element of its buffer has {layout.room}");
-			}
-			return;
-		}
+	if (layout == null) {
+		throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
 	}
-	throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
+	i64 end = attribute.offset + vertexFormatFacts(attribute.format).bytes;
+	if (end > layout.room) {
+		throw InvalidArgumentError(f"vertex attribute {attribute.location} ends at byte {end}, and an element of its buffer has {layout.room}");
+	}
 }
 
 /// `bits` and the bit `at`, which must be new.

@@ -402,7 +402,7 @@ class Parser:
     def parameter(self, wanted: tuple, after: State) -> list:
         token = self.position
         if wanted[0] == EACH:
-            return self.each(wanted[1], wanted[2], after)
+            return self.each_group(((ONE, wanted[1]),), wanted[2], after)[0]
         if wanted[0] == OPTIONAL:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
@@ -412,32 +412,19 @@ class Parser:
                 wanted[0] == FUNCTION_NAME and passed[1] == (WORD, NAME))):
             self.position += 1
             return [PARAMETER, passed[0], token - self.base]
-        if wanted[0] == ARGUMENT:
-            state = self.grammar.prefix["Arguments"]
-            starts_named = (bool(state.literals) and self.word() in state.literals) or (
-                self.tokens.kinds[token] == NAME and bool(state.parameters)
-                and (not self.parameters or self.word() not in self.parameters)
-                and token + 1 < len(self.tokens.kinds)
-                and self.tokens.text(token + 1) in state.parameters[0][1].literals)
-            if starts_named:
-                here, taken = self.position, self.taken
+        if wanted[0] in (ARGUMENT, FUNCTION_NAME):  # one with a name, or an operator, and else an expression or a name
+            argument, taken, children = wanted[0] == ARGUMENT, self.taken, []
+            state = self.grammar.prefix["Arguments" if argument else "Function"]
+            if self.word() in state.literals or (
+                    argument and self.tokens.kinds[token] == NAME and self.word() not in self.parameters
+                    and state.parameters and self.tokens.text(token + 1) in state.parameters[0][1].literals):
                 try:
-                    children: list = []
-                    pattern = self.match(state, children)
-                    return [NODE, pattern, here - self.base, here - self.base, children]
+                    pattern, start = self.match(state, children), token - self.base
+                    return [NODE, pattern, start, start, children] if argument else [
+                        LEAF, start, self.grammar.patterns[pattern][0].annotation("irreducible").text()]
                 except ParseError:
-                    self.position, self.taken = here, taken
-            return self.node(VALUE, 0)
-        if wanted[0] == FUNCTION_NAME:
-            state = self.grammar.prefix["Function"]
-            if self.word() in state.literals:
-                here, taken = self.position, self.taken
-                try:
-                    pattern = self.match(state, [])
-                    return [LEAF, here - self.base, self.grammar.patterns[pattern][0].annotation("irreducible").text()]
-                except ParseError:
-                    self.position, self.taken = here, taken
-            return [LEAF, token - self.base, self.one(NAME)]
+                    self.position, self.taken = token, taken
+            return self.node(VALUE, 0) if argument else [LEAF, token - self.base, self.one(NAME)]
         if passed is not None and passed[1][0] == WORD:
             self.fail(EXPECTED[wanted[1]] if wanted[0] == WORD else "a name", False)
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
@@ -460,10 +447,6 @@ class Parser:
             self.fail(EXPECTED[kind], False)
         self.position += 1
         return text
-
-    def each(self, wanted: tuple, separator: str | None, after: State) -> list:
-        """Parses a parameter that repeats: nodes up to the keyword or symbol that follows them."""
-        return self.each_group(((ONE, wanted),), separator, after)[0]
 
     def each_group(self, steps: tuple, separator: str | None, after: State) -> list:
         """Parses a repeating group of literals and parameters up to the symbol that follows them."""

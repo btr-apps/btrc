@@ -28,11 +28,11 @@ class ViewWriter:
         """The property of a field, or "" if btrc has no type for it."""
         ref, (kind, count) = self.cls._resolve_alias(each.type), self.said[each.name]
         value = self.structs._field(each)
-        at = {"c_type": self.entry["c-type"], "field": each.name, "btrc": btrc}
+        at = dict(c_type=self.entry["c-type"], field=each.name, btrc=btrc)
         write = lambda part, **more: self.part(part).format(**at, **more)
         if count:
-            counted = self.structs._field(next(field for field in self.fields if field.name == count))
-            length = write("count", count=count, type=counted["type"])
+            counted = next(field for field in self.fields if field.name == count)
+            length = write("count", count=count, type=self.structs.whole(counted))
         else:
             length = reduce(lambda a, b: a * b, ref.dims, 1)
         if ref.fn_ptr is not None or each.bits is not None or 0 in ref.dims and not count:
@@ -44,7 +44,8 @@ class ViewWriter:
             made = value["type"] + "".join(f"[{n}]" for n in ref.dims)
             return write("number", type=made, set="" if self.entry["read-only"] else write("set", type=made))
         if kind == "text" and self.cls._buf_elem(ref) == self.cls._mp("rawU16"):
-            return self.cls.surf.part("struct_class", "wide").format(**at, memory="self.own_start")
+            of_class = partial(self.cls.surf.part, "struct_class")
+            return of_class("wide").format(**at, memory=of_class("lentStart"))
         if self.cls._has_rule("text", ref, "inp"):
             return write("text")
         if kind == "bytes" and ref.pointers == 1:
@@ -64,7 +65,7 @@ class ViewWriter:
             left=self.cls.surf.part("struct_class", "left").format(names=", ".join(left)) if left else "")
 
 
-def write(cls, facts: Facts, records: list[dict]) -> list[str]:
+def write(cls, facts: Facts, structs: list[dict]) -> list[str]:
     """The views of a module."""
-    views = {each["c-type"]: each["name"] for each in records if "lent" in each}
-    return [ViewWriter(cls, facts, each, views).text() for each in records if "lent" in each]
+    views = {each["c-type"]: each["name"] for each in structs if "lent" in each}
+    return [ViewWriter(cls, facts, each, views).text() for each in structs if "lent" in each]

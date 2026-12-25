@@ -134,7 +134,7 @@ public class GPUBuffer {
 
 	/// Copies `src` into this buffer from byte `at` on. It doesn't wait for the GPU, so the caller makes sure that no
 	/// submission in flight uses those bytes.
-	public void writeBytes(i64 at, MemoryRange<u8> src) {
+	public void writeBytes(i64 at, const MemoryRange<u8> src) {
 		self.requireBytes(at, src.length);
 		if (!src.isEmpty) {
 			self.ownerBackend.writeBufferBytes(self.id, at, src);
