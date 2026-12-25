@@ -361,9 +361,10 @@ class Inheritance(Case):
                      "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base.replace(
                          "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
                          1) + kid.format("start"))
-        self.prints(["1"], "Console.print(Kid().n);", before=base.replace("self.start();", "self.n = 1;\n\t\tself.kept.push("
-                    "() => { self.start(); });").replace("i64 n = 0;", "i64 n = 0;\n\tVector<Function<void()>> kept = [];")
-                    + kid.format("start"))
+        for mark in ("", "@ui "):
+            self.prints(["1"], "Console.print(Kid().n);", before=base.replace(
+                "self.start();", "self.n = 1;\n\t\tself.kept.push(() => { self.start(); });").replace(
+                "i64 n = 0;", f"i64 n = 0;\n\tVector<{mark}Function<void()>> kept = [];") + kid.format("start"))
 
     def test_an_abstract_class_has_no_objects_of_its_own(self):
         self.prints(["5", "2", "4"], "Clip clip = B();", "Console.print(clip.seconds());", "Console.print(clip.plays);",

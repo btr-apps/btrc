@@ -4,7 +4,7 @@ paths through the code, to find a use of one after the object is gone.
 """
 
 from . import releases, sharing
-from .closes import ABSENT, CLOSED, STORED, ClosesFlow, read
+from .closes import ABSENT, CLOSED, STORED, ClosesFlow
 from .flow_analysis import declared, every, operands, variable
 from .inference import Core
 from .loader import VALUE
@@ -60,9 +60,7 @@ def joins(types, node: Core, given: list[str]) -> bool:
 def handed(node: Core) -> list[Core]:
     """The arguments that a node hands over to the function that it calls."""
     places = releases.called(node).get("exclusive_params", ())
-    given = [each for parameter, value in zip(node.feature.parameters, node.values) if parameter.takes == "Arguments"
-             for each in value] or [value for _, value in operands(node)][-1:]  # a setter's
-    return [each for at, each in enumerate(given) if at in places]
+    return [each for at, each in enumerate(releases.gets(node)) if at in places]
 
 
 def taken(checker, nodes: list[Core]) -> list[Core]:
@@ -72,10 +70,11 @@ def taken(checker, nodes: list[Core]) -> list[Core]:
     stay = {each for node in nodes if node.feature.contract == "postcondition" for one in every(node)
             for each in one.values if isinstance(each, Local)}
     held = {each.source or each for node in nodes for each in (node.closure or {}).get("captures", ())}
-    given = [(read(each), True) for node in nodes for each in handed(node)] + [
-        (read(node.values[at]), False) for node in nodes for _, at in node.feature.assigns if at is not None]
-    return [each for each, over in given if (local := variable(each)) and local not in stay and (
-        over or local in checker.owned) and (local not in held or over and sharing.shares(checker, local.type))]
+    given = [(each, True) for node in nodes for each in handed(node)] + [
+        (node.values[at], False) for node in nodes for _, at in node.feature.assigns if at is not None]
+    return [each for one, over in given if (local := variable(each := releases.itself(checker.language, one))) and (
+        over or local in checker.owned) and local not in stay and (
+            local not in held or over and sharing.shares(checker, local.type))]
 
 
 def let_go(writer, core: Core, first: int) -> bool:

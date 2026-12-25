@@ -30,6 +30,7 @@ from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, below, shape
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
+from .type_names import unknown
 
 LET, STEP, RESULT = range(3)  # the kinds of step in an expression shorthand's statement body
 
@@ -250,7 +251,7 @@ def expand(checker: types.Checker, core: Core) -> Core:
         elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not (
                 constant(value) and not (value.type and checker.narrowing(value))):  # only a variable is narrowed
             if value.type is None:
-                raise CheckError(value.word, "E0104", "can't infer which type this is")
+                raise unknown(value)
             local = Local(core.feature.parameters[index].name, value.type, False, True)
             temporaries.append((local, value))
             core.values[index] = checker.added(checker.language.reads, [local], value.word)
@@ -297,7 +298,7 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
                 elif init.type != expected:
                     raise checker.mismatch(init.word, expected, init.type)
             elif init.type is None:
-                raise CheckError(init.word, "E0104", "can't infer which type this is")
+                raise unknown(init)
             name = checker.words("Variable", step[2], expansion)
             local = checker.table.declare(name, init.type, False)
             checker.provided.append(local)

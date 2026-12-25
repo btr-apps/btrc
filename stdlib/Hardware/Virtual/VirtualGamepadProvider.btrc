@@ -8,13 +8,13 @@ import Library.Hardware.GamepadTables;
 const u16 DEFAULT_GAMEPAD_VENDOR_ID = 0x045E;
 const u16 DEFAULT_GAMEPAD_PRODUCT_ID = 0x0B12;
 
-/// The number of a numeric key, or `-1` for a named one.
-i32 codeOf(GamepadBackendKey key) {
+/// The number of a numeric key, or null for a named one.
+i32? codeOf(GamepadBackendKey key) {
 	switch (key) {
 		case GamepadBackendKey.Code(code):
 			return code;
 		default:
-			return -1;
+			return null;
 	}
 }
 
@@ -92,7 +92,8 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 		GamepadDevice dev = self.requireDevice(id);
 		GamepadButton? mapped = gamepadButtonFromBackendKey(dev.backend, key);
 		if (dev.backend == GamepadBackend.Evdev) {
-			mapped = evdevButton(codeOf(key), evdevFaceOrder(dev.vendorId));
+			i32? code = codeOf(key);
+			mapped = code == null ? null : evdevButton(code, evdevFaceOrder(dev.vendorId));
 		}
 		if (mapped == null) {
 			return false;
@@ -105,8 +106,8 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	/// value is what `GamepadState` holds, not a raw reading: `EvdevGamepad` turns the raw values of a Linux pad into these.
 	public bool injectBackendAxis(Handle<GamepadDevice> id, GamepadBackendKey key, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		i32 code = codeOf(key);
-		if (dev.backend == GamepadBackend.Evdev && (code == EVDEV_HAT_X || code == EVDEV_HAT_Y)) {
+		i32? code = codeOf(key);
+		if (dev.backend == GamepadBackend.Evdev && code != null && (code == EVDEV_HAT_X || code == EVDEV_HAT_Y)) {
 			GamepadState state = dev.state;
 			state.setHat(code, value);
 			state.timestampNanos = timestampNanos;

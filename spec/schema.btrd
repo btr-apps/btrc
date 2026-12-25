@@ -228,6 +228,8 @@ annotation coercion;
 /// two things. The first message is for a variable in the feature's first parameter, and the
 /// second, if there is one, for any other expression there.
 ///
+/// On a feature with @forbids: what to do in place of what it forbids, as the end of the message for that.
+///
 /// Of the overloads that fit, the one that converts the fewest expressions is used, and of those
 /// the one with the fewest type parameters. So such an overload is written for the types that
 /// are an error, and a plainer overload still takes the rest.
@@ -596,6 +598,11 @@ annotation lvalue;
 @on(feature, value)
 annotation retains;
 
+/// The feature asks how many references the object of this parameter has. What a program writes for it is a field of an
+/// object. Code that reads the field has a reference of its own as soon as other code can ask, so the answer counts it.
+@on(value)
+annotation counted;
+
 /// This parameter is the object a member function is called on. No program writes it, so the
 /// pattern doesn't name it: in the function's body the object is a variable with the parameter's
 /// name. In a feature that declares no function, it is the object of the function that the
@@ -707,8 +714,8 @@ annotation weak;
 @on(Field)
 annotation trace;
 
-/// Marks a method or interface signature as ending its receiver object's resource obligation, or
-/// marks a parameter as taking over the caller's resource obligation.
+/// Marks a method or interface signature as ending its receiver object's resource obligation, a parameter as taking over
+/// the caller's, or a field as one whose object the class closes.
 @on(feature)
 annotation closes;
 

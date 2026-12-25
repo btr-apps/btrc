@@ -188,8 +188,8 @@ class FrameRing {
 	void resized(i32 width, i32 height) {
 		self.width = width;
 		self.height = height;
-		for (i64 i = 0; i < self.frames.length; i += 1) {
-			self.resources.resizeTexture(self.frames[i].textureId, width, height);
+		for frame in self.frames {
+			self.resources.resizeTexture(frame.textureId, width, height);
 		}
 	}
 
@@ -199,9 +199,9 @@ class FrameRing {
 		}
 		self.closed = true;
 		try {
-			for (i64 i = 0; i < self.frames.length; i += 1) {
-				self.slots[i] = null;
-				self.resources.removeTexture(self.frames[i].textureId);
+			for frame in self.frames {
+				self.release(frame);
+				self.resources.removeTexture(frame.textureId);
 			}
 		} catch (IError ignored) {}
 	}

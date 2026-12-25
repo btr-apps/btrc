@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from test_language import Case
+from test_stdlib_gpu import _build_gpu_prog, _run_gpu_prog
 
 
 FENCE = """
@@ -243,6 +244,12 @@ class SubPipe extends Pipe {
             with self.subTest(line):
                 self.reports_code("E0141", *start, line, *end, before=asks, contains=text)
 
+    def test_a_list_can_not_drop_an_object_that_has_to_be_closed(self):
+        # Only the check of `Vector.clear` for a type with @closes finds it, and the error is where the program calls it.
+        empty = "void empty(Vector<GPUFence> all) {\n\tall.clear();\n}\n"
+        self.reports_code("E0141", "Vector<GPUFence> all = [];", "empty(all);", before=FENCE + empty,
+                          contains="error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed")
+
     def test_soundness_compound_conditions_try_scope_loops_callables_and_moves(self):
         # Valid closure factory returning @closes resource when closed, and valid move transfer.
         self.prints(
@@ -284,6 +291,135 @@ class SubPipe extends Pipe {
         self.reports_code("E0141", "var a = openFence(1);", "var b = a;", "b.close();",
                           "Console.print(a.tag());", before=FENCE)
         self.reports_code("E0141", "var a = openFence(1);", "var b = a;", "b.close();", "a.close();", before=FENCE)
+
+    def test_a_class_closes_the_file_in_its_field(self):
+        log = """import Library.System.File;
+
+class Log {
+	@closes private File file;
+
+	Log(@closes File file) { self.file = file; }
+
+	void add(string text) { self.file.writeAll(text.toBytes()); }
+
+	void start(string path) {
+		File next = File.openWrite(path);
+		self.file.close();
+		self.file = next;
+	}
+
+	@closes @noThrow void close() { self.file.close(); }
+
+	@closes void finish(string text) {
+		try { self.add(text); } finally { self.close(); }
+	}
+}
+"""
+        self.assertEqual(_run_gpu_prog(log + """
+void main() {
+	Log log = Log(File.openWrite("a.txt"));
+	try {
+		log.add("one");
+		log.start("b.txt");
+		log.add("two");
+	} finally { log.close(); }
+	Console.print(File.readText("a.txt") + File.readText("b.txt"));
+	File.remove("a.txt");
+	File.remove("b.txt");
+}
+"""), ["onetwo"])
+        wrong = {
+            "	@closes void leaves() { }": "'self.file' must be closed before leaving this function",
+            "	@closes void fails() { self.add(\"\"); self.file.close(); }": "'self.file' may not be closed if an error occurs",
+            "	@closes void twice() { self.file.close(); self.close(); }": "'self.file' was already closed",
+            "	void replaces() { self.file = File.openWrite(\"c\"); }": "'self.file' must be closed before being overwritten",
+            "	void stops() { self.file.close(); }":
+                "'self.file' is closed before leaving this function: only a function with '@closes' can leave it so",
+            "	void reopens() { self.file.close(); self.file = File.openWrite(\"c\"); }":
+                "'self.file' is closed if an error occurs: only a function with '@closes' can leave it so",
+            "	File gives() { File now = self.file; return now; }":
+                "'self.file' belongs to its object, which has to close it: no other code can close, keep or replace it",
+            "	void lends() { Function<void()> end = () => self.file.close(); end(); }": "'file' belongs to its object",
+            "	void other(Log log) { log.file.close(); }": "'file' belongs to its object",
+            "	void takes(File file) { self.file.close(); self.file = file; }":
+                "'file' is borrowed: mark parameter 'file' with '@closes'",
+            "}\nclass Two extends Log {\n	@closes private File more;\n	Two(@closes File file, @closes File more) { "
+            "super(file); self.more = more; }\n	@closes void end() { self.more.close(); super.close(); }":
+                "'Two' needs its own 'close', since it has a field to close",
+        }
+        folder, result = _build_gpu_prog(log.rstrip()[:-1] + "\n".join(wrong) + "\n}\n\nvoid main() {}\n")
+        folder.cleanup()
+        said, first = {}, len(log.splitlines())
+        for each in result.diagnostics:
+            said.setdefault(int(each.split(":")[1]), []).append(each)
+        for code, message in wrong.items():
+            with self.subTest(code):
+                lines = [each for at in range(first, first + code.count("\n") + 1) for each in said.get(at, ())]
+                self.assertTrue(any(message in each for each in lines), (first, lines, result.diagnostics))
+            first += code.count("\n") + 1
+        folder, result = _build_gpu_prog("import Library.System.File;\n\nclass Half {\n	@closes private File file = "
+                                         "File.openWrite(\"c\");\n}\nstruct Pair {\n	@closes File file;\n}\n\nvoid main() {}\n")
+        folder.cleanup()
+        self.assertEqual(result.diagnostics, [
+            "Main.btrc:3:7: error E0141: 'Half' has nothing that closes 'file'",
+            "Main.btrc:7:2: error E0122: '@closes' is for a function or a field of an object, or a parameter"])
+
+    def test_a_class_closes_the_texture_that_its_field_can_have(self):
+        canvas = """import Library.GPU.Device;
+import Library.GPU.Format;
+
+class Canvas {
+	private const GPUDevice device;
+	@closes private GPUTexture? texture = null;
+
+	Canvas(GPUDevice device) { self.device = device; }
+
+	~Canvas() {
+		GPUTexture? last = self.texture;
+		if (last != null) { last.close(); }
+	}
+
+	/// Whether that needed another texture.
+	bool resize(i32 width) {
+		GPUTexture? old = self.texture;
+		if (old != null) {
+			if (old.width == width) { return false; }
+			old.close();
+			self.texture = null;
+		}
+		self.texture = self.device.createTexture(width, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+		return true;
+	}
+
+	void ready() {
+		GPUTexture? now = self.texture;
+		if (now == null) {
+			now = self.device.createTexture(8, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+			self.texture = now;
+		}
+		Console.print(now.width);
+	}
+}
+
+void main() {
+	GPUDevice device = GPUDevice.createSoftware();
+	try {
+		Canvas canvas = Canvas(device);
+		canvas.ready();
+		Console.print(f"{canvas.resize(8)} {canvas.resize(16)}");
+		canvas.ready();
+	} finally { device.close(); }
+}
+"""
+        self.assertEqual(_run_gpu_prog(canvas), ["8", "false true", "16"])
+        for old, new, message in (
+                ("			old.close();\n", "", "'self.texture' must be closed before being overwritten"),
+                ("if (last != null) { last.close(); }", "", "'self.texture' must be closed before leaving this function")):
+            with self.subTest(message):
+                self.assertEqual(canvas.count(old), 1)
+                folder, result = _build_gpu_prog(canvas.replace(old, new))
+                folder.cleanup()
+                self.assertTrue(any("E0141" in each and message in each for each in result.diagnostics), result.diagnostics)
 
 
 if __name__ == "__main__":

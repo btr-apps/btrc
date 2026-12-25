@@ -7,8 +7,10 @@ code generation for closures and capture cells lives in closure_emit.py.
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, PARAMETER
-from .reader import covers, qualifiers, qualify_type
+from .reader import qualifiers, qualify_type
+from .restrictions import covers
 from .symbol_table import CheckError, Word, shadows_callee
+from .type_names import unknown
 
 
 def fit(checker, core: Core) -> Core:
@@ -293,7 +295,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
                 if expr.pending is not None:
                     if eager:
                         return False
-                    raise CheckError(expr.word, "E0104", "can't infer which type this is")
+                    raise unknown(expr)
                 r_type = checker.language.void_type if checker.types[expr.type].void else expr.type
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
@@ -341,7 +343,7 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
     """Checks an expression lambda's body expression against its expected return type."""
     if checker.types[expected_r].void:
         if expr.pending is not None:
-            raise CheckError(expr.word, "E0104", "can't infer which type this is")
+            raise unknown(expr)
         if not checker.types[expr.type].void:
             raise checker.mismatch(expr.word, expected_r, expr.type)
         return expected_r, expr
@@ -375,7 +377,7 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
     if r_type is None:
         if eager:
             return None
-        raise CheckError(val_rets[0][1].word, "E0104", "can't infer which type this is")
+        raise unknown(val_rets[0][1])
     for _, v in val_rets:
         if v.pending is not None or v.type == r_type or checker.conversion(v.type, r_type, v.word) is not None:
             continue
