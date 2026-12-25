@@ -703,15 +703,23 @@ import Library.System.Path;
 bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	Task<bool> t = spawn(() => {
 		cli.sendLine("worker-line");
-		MemoryRange<u8>? fr = cli.recvFrameBlocking(1024);
+		MemoryRange<u8>? fr = cli.recvFrame(1024, -1);
 		if (fr != null) {
 			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
 		}
 		return false;
 	});
-	string? got = srv.recvLineBlocking(1024);
-	srv.sendFrame("reply".toBytes());
-	bool workerOk = t.join();
+	string? got = null;
+	bool workerOk = false;
+	try {
+		got = srv.recvLine(1024, -1);
+		srv.sendFrame("reply".toBytes());
+	} catch (IError error) {
+		srv.disconnect();
+		throw error;
+	} finally {
+		workerOk = t.join();
+	}
 	return workerOk && got == "worker-line";
 }
 
