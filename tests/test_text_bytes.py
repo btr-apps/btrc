@@ -148,6 +148,25 @@ i32 main(Vector<string> args) {
         self.assertEqual(done.stdout.splitlines(), [broken.hex(), *(f"{name.hex()} {names[name].hex()}" for name in sorted(names))])
         self.assertEqual(os.listdir(folder), [])
 
+    def test_a_symbol_keeps_its_bytes(self):
+        # A PE file with nothing but two symbols: one name in the record, one in the table of long names.
+        names = [b"f\xe9", b"a_long_name_\xff"]
+        header = 64 + 4 + 20
+        records = names[0].ljust(8, b"\0") + struct.pack("<IhHBB", 16, 1, 0, 2, 0) + struct.pack("<IIIhHBB", 0, 4, 32, 1, 0, 2, 0)
+        image = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 0, 0, header, 2, 0, 0)
+        image += records + struct.pack("<I", 4 + len(names[1]) + 1) + names[1] + b"\0"
+        lines = self.run_program("SymbolNames", f"""
+import Library.Core.Bytes.Hex;
+import Library.System.Symbols;
+
+void main() {{
+	for symbol in BinarySymbols.parse(Hex.decode("{image.hex()}")) {{
+		Console.print(f"{{symbol.address}} {{Hex.encode(symbol.name.toBytes())}}");
+	}}
+}}
+""", {"btrc.toml": manifest("SymbolNames", "Library.Core", "Library.System")})
+        self.assertEqual(lines, [f"16 {names[0].hex()}", f"32 {names[1].hex()}"])
+
     def test_a_script_error_shows_the_whole_character(self):
         lines = self.run_program("ScriptCharacter", """
 import Library.Scripting.Engine;
