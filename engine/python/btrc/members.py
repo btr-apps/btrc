@@ -281,52 +281,35 @@ class Members(Inference):
                 self.param_index += 1
 
     def prepare_variants(self, core: Core) -> None:
-        """Sets up @underlying / @variant state and fills any spare-value parameter on a type declaration."""
-        feature = core.feature
-        under = next((p for p in feature.parameters if p.has("underlying")), None)
-        if under is not None:
-            self.underlying = core.resolve(under.of)[1]
-            self.variant_next = 0
-        elif any(p.kind in self.language.variant_kinds for p in feature.parameters):
-            self.underlying = None
-            self.variant_next = 1
-        shape = self.types[self.owner].shape
-        for i, p in enumerate(feature.parameters):
+        """Notes a type's @underlying type for its variants, and gives its @variant number the type's spare value."""
+        self.underlying = next((core.resolve(p.of)[1] for p in core.feature.parameters if p.has("underlying")), None)
+        for i, p in enumerate(core.feature.parameters):
             if p.has("variant") and p.takes == "Number":
-                spare = shape.get("spare")
+                spare = self.types[self.owner].shape.get("spare")
                 core.values[i] = Word(str(0 if spare is None else spare), core.word.token, core.word.expansion)
 
     def fit_variant(self, core: Core) -> None:
         """Binds a @variant node's owner type parameter and underlying integer type parameter."""
+        if self.underlying is not None:
+            core.types = dict.fromkeys(core.feature.generics, self.underlying)
         for p in core.feature.parameters:
             if p.has("declares") and p.of in core.feature.generics and self.owner is not None:
                 core.types[p.of] = self.owner
-        if self.underlying is not None:
-            for generic in core.feature.generics:
-                if generic not in core.types:
-                    core.types[generic] = self.underlying
 
     def fill_variant(self, core: Core) -> None:
-        """Assigns the @variant Number value (integer value or 1-based tag) for one variant node."""
-        feature = core.feature
-        num_idx = next((i for i, p in enumerate(feature.parameters) if p.has("variant") and p.takes == "Number"), None)
+        """Gives a @variant node its number, a value or a 1-based tag, which its type's interface has."""
+        parameters = core.feature.parameters
+        num_idx = next((i for i, p in enumerate(parameters) if p.has("variant") and p.takes == "Number"), None)
         if num_idx is None:
             return
-        if self.underlying is not None:
-            lit = next(((p, core.values[i]) for i, p in enumerate(feature.parameters)
-                        if p.takes == "Number" and not p.has("variant")), None)
-            if lit is not None:
-                val = int(lit[1].text)
-                val = -val if lit[0].has("negative") else val
-            else:
-                val = self.variant_next
-                backing = self.types[self.underlying]
-                if not (backing.lowest <= val <= backing.highest):
-                    word = next(core.values[i] for i, p in enumerate(feature.parameters) if p.has("declares"))
-                    raise CheckError(word, "E0105", f"{val} doesn't fit in {backing.described}")
-        else:
-            val = self.variant_next
-        self.variant_next = val + 1
+        name = next(core.values[i] for i, p in enumerate(parameters) if p.has("declares"))
+        # Where a second type has this type's name, these can be the other's: a variant then gets a number of its own.
+        numbers = self.types[self.owner].shape.get("variants") or {}
+        val = numbers.get(name.text, name.token)
+        backing = self.types[self.underlying] if self.underlying is not None else None
+        written = any(p.takes == "Number" and not p.has("variant") for p in parameters)
+        if backing and name.text in numbers and not written and not backing.lowest <= val <= backing.highest:
+            raise CheckError(name, "E0105", f"{val} doesn't fit in {backing.described}")
         core.values[num_idx] = Word(str(val), core.word.token, core.word.expansion)
 
     def given_value(self, child: list, expansion, type_first: bool) -> tuple:

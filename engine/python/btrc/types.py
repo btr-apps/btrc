@@ -45,7 +45,6 @@ class Checker(Flow):
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @context parameters
         self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
         self.underlying: str | None = None  # @underlying type while checking a type's @variant children
-        self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
@@ -411,9 +410,8 @@ class Checker(Flow):
             want = self.language.spell(self.result)
             msg = f"'{feature.label}' needs a value here: '{self.declared.text}' returns {want}"
             raise CheckError(core.word, "E0109", msg)
-        sides, saves_fn, saves_type = {}, "Function" in feature.declares, "TypeName" in feature.declares
+        sides, saves_fn = {}, "Function" in feature.declares
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
-        saved_type = (self.underlying, self.variant_next) if saves_type else None
         scrut = feature.scrutinee
         self.has_exhaustive |= scrut is not None
         self.has_handles |= feature.handles is not None
@@ -454,8 +452,6 @@ class Checker(Flow):
                 self.table.close()
             if saves_fn:
                 self.param_index, self.current_fn = saved_fn
-            if saves_type:
-                self.underlying, self.variant_next = saved_type
             if scrut is not None:
                 self.matched, self.breaks = saved_match
         for index in feature.defaulted:  # code that the program left out: see @default
