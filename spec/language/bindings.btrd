@@ -361,7 +361,10 @@ Address<u8> externCbNew<O, T>(O owner, T closure, i64 extRefs, bool realtime);
 
 /// Closes a callback slot, draining concurrent in-flight callers (self-close safe) and dropping its closure;
 /// returns `true` to at most one caller to claim single release of any associated foreign object.
-@extern @effect(blocks) @irreducible("@externCbClose(slot)")
+///
+/// Only another thread that is in the callback makes this wait. The class of the callback says so where the manifest names
+/// such a thread (`surface cbEnd`).
+@extern @irreducible("@externCbClose(slot)")
 bool externCbClose(Address<u8> slot);
 
 /// Drops the btrc wrapper's own reference to a callback slot. With the last reference and call gone, its turn ends.
@@ -851,6 +854,14 @@ surface choice_set;
 	realtime = "@realtime @send ")
 surface thread;
 
+/// What the end of a callback says, by the thread that calls it: it waits for a call on another thread, and only there can be one.
+@surface("",
+	ui = "",
+	caller = "",
+	worker = "@blocking(threadWait) ",
+	realtime = "@blocking(threadWait) ")
+surface cbEnd;
+
 @surface("",
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
@@ -882,9 +893,9 @@ surface thread;
 	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
 	castExpr = "{type}({expr})",
 	dispRetPfx = "return ",
-	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
-	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
-	blkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t{waits}~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
+	blkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tAddress<u8> b = @externCbBlockNew({tramp}, s);\n\t\tif (@externIsNull(b)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = b;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	holdClass = "class {name} {{\n{fields}\n\n\t{name}({params}) {{\n{assigns}\n\t}}\n}}",
 	holdField = "\t{type} {name};",
 	holdAssign = "\t\tself.{name} = {name};",
@@ -894,7 +905,7 @@ surface thread;
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
 	objcRelease = "@externObjcRelease(self.raw);",
 	comRelease = "@externComRelease(self.raw);",
 	viewStruct = "/// Memory that C owns, as long as the manifest says. Outside of it a read gives 0, a write changes nothing,\n/// and a copy copies nothing and gives `false`: nothing here throws, so that realtime code can use it.\npublic struct {name} {{\n\tprivate Address<u8> raw = @externNull<u8>();\n{memory}\n\t@realtime @noThrow {name}(Address<u8> raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",

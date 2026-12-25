@@ -144,7 +144,8 @@ public class Background<T> {
 	private State<string> problem = State("");
 	private JobPriority priority;
 	private JobGroup group;
-	private JobQueue<BackgroundWork<T>> jobs;
+	/// Not a `JobQueue`, whose constructor starts threads: a handler can make a `Background` too.
+	private JobSlots<BackgroundWork<T>> jobs;
 	private MainQueue<BackgroundResult<T>> results;
 	private Handle<BackgroundWork<T>> job = Handle();
 	private Run? current = null;
@@ -160,7 +161,7 @@ public class Background<T> {
 		MainSender<BackgroundResult<T>> sender = results.sender;
 		JobGroup group = JobGroup();
 		self.group = group;
-		self.jobs = JobQueue<BackgroundWork<T>>(group, BACKGROUND_ROOM, (BackgroundWork<T> work, RunningJob job) => {
+		JobSlots<BackgroundWork<T>> jobs = JobSlots<BackgroundWork<T>>(group, BACKGROUND_ROOM, (BackgroundWork<T> work, RunningJob job) => {
 			Kept<T>? made = null;
 			string error = "";
 			try {
@@ -173,6 +174,8 @@ public class Background<T> {
 				sender.send(BackgroundResult<T>(job.generation, made, error));
 			}
 		});
+		jobs.open();
+		self.jobs = jobs;
 		self.results = results;
 	}
 
@@ -202,7 +205,7 @@ public class Background<T> {
 		self.done = done;
 		self.running.value = true;
 		self.problem.value = "";
-		self.job = self.jobs.add(BackgroundWork<T>(work), self.priority, 0, 0, generation);
+		self.job = self.jobs.add(BackgroundWork<T>(work), scoreOf(self.priority, 0), 0, generation);
 		if (self.job.isNone) {
 			self.take(BackgroundResult<T>(generation, null, "there is no room for more work in the background"));
 		}
@@ -248,6 +251,7 @@ public class Background<T> {
 	}
 
 	public ~Background() {
+		self.jobs.close();
 		try {
 			self.current?.end(ENDED, isCanceled = true);
 		} catch (IError ignored) {}

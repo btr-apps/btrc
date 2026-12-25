@@ -129,11 +129,16 @@ public class MainThread {
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
 	/// first one is thrown at the end. A function that calls this gets 0, and the values wait until it has returned.
+	///
+	/// The first call also starts the threads that work in the background. A handler can't wait for that, so the work that it
+	/// gives to a `Background` before begins with this.
 	public static i64 takeAll() {
 		if (MainThread.isTaking) {
 			return 0;
 		}
-		MainPosts posts = Pool.ofProgram().posts;
+		Pool pool = Pool.ofProgram();
+		pool.begin();
+		MainPosts posts = pool.posts;
 		i64 waiting = posts.look();
 		i64 taken = 0;
 		IError? failed = null;
@@ -164,7 +169,9 @@ public class MainThread {
 			throw StateError("a function that takes a value can't wait for the next one");
 		}
 		if (Runtime.hasThreads()) {
-			Pool.ofProgram().posts.wait(nanos);
+			Pool pool = Pool.ofProgram();
+			pool.begin();
+			pool.posts.wait(nanos);
 		} else {
 			runNextJob();
 		}
