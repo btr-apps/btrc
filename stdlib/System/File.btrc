@@ -276,6 +276,15 @@ public class File implements IByteStream {
 		return platformFileLinkInfo(path);
 	}
 
+	/// Whether `path` itself is a symbolic link: `false` when nothing is there or it can't be read.
+	public static bool isLink(string path) {
+		try {
+			return File.linkInfo(path).isSymlink;
+		} catch (IError nothingThere) {
+			return false;
+		}
+	}
+
 	/// The identity of the file at `path`, following symbolic links. Two paths with the same one name the same file.
 	public static FileId id(string path) {
 		return platformFileId(path);

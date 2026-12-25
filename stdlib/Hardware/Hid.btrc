@@ -172,7 +172,7 @@ public class HidReportDescriptorParser {
 	}
 
 	private static HidGlobalState applyGlobalItem(HidReportItem item, HidGlobalState global, Vector<HidGlobalState> stack) {
-		HidGlobalTag? tag = hidGlobalTagFromRaw(item.tag);
+		HidGlobalTag? tag = HidGlobalTag.of(item.tag);
 		if (tag == null) {
 			throw FormatError("unknown HID global item tag");
 		}
@@ -261,7 +261,7 @@ public class HidReportDescriptorParser {
 					global = HidReportDescriptorParser.applyGlobalItem(item, global, globalStack);
 				case HidItemType.Local:
 					{
-						HidLocalTag? ltag = hidLocalTagFromRaw(item.tag);
+						HidLocalTag? ltag = HidLocalTag.of(item.tag);
 						if (ltag == null) {
 							throw FormatError("unknown HID local item tag");
 						}
@@ -292,7 +292,7 @@ public class HidReportDescriptorParser {
 					}
 				case HidItemType.Main:
 					{
-						HidMainTag? mtag = hidMainTagFromRaw(item.tag);
+						HidMainTag? mtag = HidMainTag.of(item.tag);
 						if (mtag == null) {
 							throw FormatError("unknown HID main item tag");
 						}
@@ -368,7 +368,7 @@ public struct HidDeviceInfo {
 	public i32 interfaceNumber = 0;
 
 	/// Maps `usagePage` to a known `HidUsagePage` variant, or `null`.
-	@inline @realtime public HidUsagePage? usagePageKind { get => hidUsagePageFromCode(self.usagePage); }
+	@inline @realtime public HidUsagePage? usagePageKind { get => HidUsagePage.of(self.usagePage); }
 }
 
 /// Pluggable low-level HID transport implemented by OS providers or `VirtualHidTransport`.

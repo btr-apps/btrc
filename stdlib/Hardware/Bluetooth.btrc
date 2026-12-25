@@ -25,27 +25,6 @@ public enum BleCharProperty : u8 { Broadcast = 0x01, Read = 0x02, WriteWithoutRe
 /// Standard Bluetooth Core Spec Advertising Data (AD) type tags.
 public enum BleAdType : u8 { Flags = 0x01, IncompleteUuids16 = 0x02, CompleteUuids16 = 0x03, ShortLocalName = 0x08, CompleteLocalName = 0x09, TxPowerLevel = 0x0A, ManufacturerData = 0xFF }
 
-@inline @realtime BleAdType? bleAdTypeFromByte(u8 raw) {
-	switch (raw) {
-		case 0x01:
-			return BleAdType.Flags;
-		case 0x02:
-			return BleAdType.IncompleteUuids16;
-		case 0x03:
-			return BleAdType.CompleteUuids16;
-		case 0x08:
-			return BleAdType.ShortLocalName;
-		case 0x09:
-			return BleAdType.CompleteLocalName;
-		case 0x0A:
-			return BleAdType.TxPowerLevel;
-		case 0xFF:
-			return BleAdType.ManufacturerData;
-		default:
-			return null;
-	}
-}
-
 /// Immutable 48-bit Bluetooth device address packed with `BleAddressType` into a single 8B register (`AA:BB:CC:DD:EE:FF`).
 public struct BleAddress implements IFormattable {
 	u64 packed;
@@ -345,7 +324,7 @@ public struct BleAdvPacket {
 			u8 adType = reader.readU8();
 			MemoryRange<u8> data = reader.readBytes(length - 1);
 			self.structures.push(BleAdStructure(adType, data));
-			BleAdType? kind = bleAdTypeFromByte(adType);
+			BleAdType? kind = BleAdType.of(adType);
 			if (kind != null) {
 				self.readEntry(kind, data);
 			}

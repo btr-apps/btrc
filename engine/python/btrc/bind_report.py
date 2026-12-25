@@ -29,10 +29,6 @@ class MissingHeader(BindingError):
     """An `#include` names a header that isn't there."""
 
 
-class OtherLanguage(BindingError):
-    """A header read as C has a declaration of Objective-C."""
-
-
 C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 C_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

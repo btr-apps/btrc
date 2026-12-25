@@ -403,7 +403,7 @@ class ExifDirectories {
 
 	private void readEntry(i64 at, ExifDirectory directory) {
 		TiffEntry record = self.tiff.entryAt(at);
-		ExifFieldType? type = exifFieldTypeFromCode(record.type);
+		ExifFieldType? type = ExifFieldType.of(record.type);
 		if (type == null) {
 			return;
 		}

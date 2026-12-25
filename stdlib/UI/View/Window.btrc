@@ -48,7 +48,7 @@ public class Window {
 		Vector<View> parts = [];
 		if (!self.tools.isEmpty) {
 			parts.push(View(ControlKind.Toolbar, self.tools).with((live, node) => {
-				f64 room = spacingPx(SpacingToken.Sm);
+				f64 room = STANDARD_GAP;
 				live.tree.setHorizontal(node, true);
 				live.tree.setAlign(node, LayoutAlign.Center);
 				live.tree.setMaterial(node, MaterialKind.Toolbar);

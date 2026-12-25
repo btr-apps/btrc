@@ -103,20 +103,8 @@ def make_handle_spec(hname: str, spec: dict[str, str], c_type: str, unit: RawUni
                       spec.get("send", "").startswith("t"), raw_t == raw_ptr)
 
 
-def _register_spec(hname: str, spec: dict[str, str], c_type: str, conv: Convention, mod: ClassifiedModule,
-                   surf: Surface, handle_meta: dict[str, HandleSpec], unit: RawUnit,
-                   used_top: set[str], reserved: frozenset[str], sig: tuple[str, str, str]) -> HandleSpec:
-    check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
-    h = make_handle_spec(hname, spec, c_type, unit, surf, sig, mod.used_views)
-    herr = br.check_helper_headers({hname: h}, conv, unit)
-    check_bind(herr is not None, herr or "")
-    mod.handles[hname] = h
-    used_top.add(hname)
-    handle_meta[hname] = h
-    return h
-
-
 def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: RawUnit, surf: Surface) -> bool:
+    """Whether a type that the pattern of a handle's rule matches is one that the rule means."""
     raw_ptr, raw_void = surf.part("module", "rawPtr"), surf.part("module", "rawVoid")
     rtag = spec.get("recTag", "")
     if rtag:
@@ -127,7 +115,7 @@ def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: 
                                      spec.get("noTag", "").startswith("t"))
 
 
-def _sig_for(spec: dict[str, str], hname: str, raw: str, c_tag: str, c_tok: str) -> tuple[str, str, str]:
+def signature(spec: dict[str, str], hname: str, raw: str, c_tag: str, c_tok: str) -> tuple[str, str, str]:
     return (("", "", hname) if spec.get("unify", "").startswith("t")
             else (br.norm_handle_key(raw, c_tok), c_tag, spec["pattern"]))
 
@@ -137,22 +125,22 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
     if not hname or not brec.is_id(hname):
         return None
     st_kw, c_tok, c_vp = conv.first_token("struct_kw"), conv.first_token("const_tok"), surf.part("cb", "cVoidPtr")
+
+    def found(spec: dict[str, str], cand: str, c_tag: str) -> tuple[dict[str, str], str, tuple[str, str, str]]:
+        return (spec, spec.get("cType", br.format_c_abi(cand, c_tag, c_tok)),
+                signature(spec, hname, cand, c_tag, c_tok))
+
     for spec in conv.handles:
         if spec.get("name") != hname or spec.get("_synthetic") and not spec.get("_sink"):
             continue
         rx = re.compile(spec["pattern"])
-        for tname in sorted(unit.types):
-            for cand in (f"{tname} *", tname):
-                if rx.match(cand) and spec_ok(spec, cand, "", conv, unit, surf):
-                    return spec, spec.get("cType", cand), _sig_for(spec, hname, cand, "", c_tok)
-        for tname, td in sorted(unit.tags.items()):
-            cand = f"{tname} *"
-            if td.kind not in BAD_TAG_KINDS and rx.match(cand) and spec_ok(spec, cand, st_kw, conv, unit, surf):
-                return spec, spec.get("cType", br.format_c_abi(cand, st_kw, c_tok)), _sig_for(
-                    spec, hname, cand, st_kw, c_tok)
-        if exp_c := spec.get("cType", ""):
-            if exp_c == c_vp or spec_ok(spec, exp_c, "", conv, unit, surf):
-                return spec, exp_c, _sig_for(spec, hname, exp_c, "", c_tok)
+        for cand, c_tag in [*((cand, "") for tname in sorted(unit.types) for cand in (f"{tname} *", tname)),
+                            *((f"{tname} *", st_kw) for tname, td in sorted(unit.tags.items())
+                              if td.kind not in BAD_TAG_KINDS)]:
+            if rx.match(cand) and spec_ok(spec, cand, c_tag, conv, unit, surf):
+                return found(spec, cand, c_tag)
+        if (exp_c := spec.get("cType", "")) and (exp_c == c_vp or spec_ok(spec, exp_c, "", conv, unit, surf)):
+            return found(spec, exp_c, "")
     for spec in conv.handles:
         if spec.get("_synthetic", "").startswith("t") or spec.get("name") or spec.get("catchAll", "").startswith("t"):
             continue
@@ -168,8 +156,7 @@ def _find_conv_handle_spec(hname: str, conv: Convention, unit: RawUnit,
         for cand in (f"{hname} *", hname):
             if rx.match(cand) and br.pascal_handle(cand, strip) == hname and spec_ok(
                     spec, cand, c_tag, conv, unit, surf):
-                ct = spec.get("cType", br.format_c_abi(cand, c_tag, c_tok))
-                return spec, ct, _sig_for(spec, hname, cand, c_tag, c_tok)
+                return found(spec, cand, c_tag)
     return None
 
 
@@ -181,8 +168,14 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
         return handle_meta[hname]
     if (hit := _find_conv_handle_spec(hname, conv, unit, surf)) is None:
         return None
+    check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
     spec, ct, sig = hit
-    return _register_spec(hname, spec, ct, conv, mod, surf, handle_meta, unit, used_top, reserved, sig)
+    h = make_handle_spec(hname, spec, ct, unit, surf, sig, mod.used_views)
+    herr = br.check_helper_headers({hname: h}, conv, unit)
+    check_bind(herr is not None, herr or "")
+    used_top.add(hname)
+    mod.handles[hname] = handle_meta[hname] = h
+    return h
 
 
 def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
@@ -192,9 +185,8 @@ def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
     if hname in cls.reserved or (hit := _find_conv_handle_spec(hname, cls.conv, cls.unit, cls.surf)) is None:
         return None
     spec, ct, sig = hit
-    h = make_handle_spec(hname, spec, ct, cls.unit, cls.surf, sig, cls.used_views)
-    cls.handles[hname], cls._handle_raw[hname] = h, sig
-    return h
+    cls.handles[hname] = make_handle_spec(hname, spec, ct, cls.unit, cls.surf, sig, cls.used_views)
+    return cls.handles[hname]
 
 
 def emit_handle_array(surf: Surface, conv: Convention, ha: dict, mod: ClassifiedModule, unit: RawUnit,

@@ -439,7 +439,7 @@ class WhatHeadersSay(unittest.TestCase):
         """The functions that the headers declare, and the words of each declaration."""
         language, texts = loader.load(ROOT / "spec"), {}
         job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
-               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [(name, True, "") for name in headers],
+               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [(name, True, "") for name in headers],
                "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
         return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
 
@@ -479,7 +479,7 @@ class Statements(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
             (Path(folder) / "all.h").write_text(self.HEADER)
             job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [], "other": "", "native": True,
-                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [("all.h", False, "")],
+                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [("all.h", False, "")],
                    "symbols": ["area"], "extras": {}, "overrides": {}, "quote_dirs": [folder], "search_dirs": []}
             texts = {}
             unit = bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1]

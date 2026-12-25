@@ -77,7 +77,7 @@ public class TLSAlertError extends TLSError {
 	}
 
 	public TLSAlertError(u8 wireCode, string detail = "") {
-		super(TLSAlertError.formatAlertMsg(wireCode, detail), tlsAlertFromWire(wireCode) || TLSAlertDescription.InternalError);
+		super(TLSAlertError.formatAlertMsg(wireCode, detail), TLSAlertDescription.of(wireCode) || TLSAlertDescription.InternalError);
 		self.wireAlertCode = wireCode;
 	}
 }

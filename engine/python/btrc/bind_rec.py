@@ -12,10 +12,6 @@ C_FIELD_RE = re.compile(
     r"\A[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[(?:0|[1-9][0-9]*)\])*)*\Z")
 C_FNPTR_TYPEDEF_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 C_FNPTR_ABS_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_ *]*\(\s*\*\s*\)\s*\([A-Za-z0-9_ *,.]*\)\Z")
-PARAM_KEYS = frozenset({"name", "c-type", "type", "role", "view", "handle", "length"})
-FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type", "read-only", "write-only", "take",
-                        "max-len", "callback", "ctx-field", "fn-c-type", "handle", "view",
-                        "length", "len-field", "len-c-type", "count-field", "count-c-type"})
 
 
 def _pascal(s: str) -> str:
@@ -37,10 +33,6 @@ def _chk_m(mname: str, reserved: frozenset[str], used_m: set[str], owner: str) -
 
 def is_id(s: str) -> bool:
     return isinstance(s, str) and s.isascii() and s.isidentifier()
-
-
-def is_pos_int(v) -> bool:
-    return type(v) is int and v > 0
 
 
 def valid_fnptr(s: str) -> bool:
@@ -85,12 +77,10 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
                    handle_meta: dict[str, HandleSpec] = (), used_views: set[str] | None = None,
                    realtime: bool = False, allow_vh: bool = False, mat_h=None, int_types=()) -> list[dict]:
     """Validates and normalizes parameter tables for callbacks, delegates, and COM sinks."""
-    check_bind(not isinstance(raw_ps, list), "parameter list must be an array of tables")
     out, ctx_seen, seen_names = [], False, set()
     raw_void, raw_ptr = surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
     c_tok = conv.first_token("const_tok")
     for idx, p in enumerate(raw_ps):
-        check_bind(not isinstance(p, dict) or bool(set(p) - PARAM_KEYS), "invalid parameter table")
         pname = p.get("name", f"arg{idx}")
         check_bind(not is_id(pname) or pname in reserved or pname in forbid_names or pname in seen_names,
                    f"invalid or colliding parameter name '{pname}'")
@@ -192,7 +182,6 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                                                    raw_name=emitted_hlp[(sym, ct)], raw_params=ap))
             hlp_for[sym] = emitted_hlp[(sym, ct)]
     raw_fields = rec.get("fields", ())
-    check_bind(not isinstance(raw_fields, (list, tuple)), f"record '{name}' fields must be a list of tables")
 
     def aux_field(part: str, other: str) -> str:
         check_bind(other in aux_ctx or other in aux_len or other == fname,
@@ -200,16 +189,13 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
         return other
 
     for f in raw_fields:
-        check_bind(not isinstance(f, dict) or not C_FIELD_RE.match(str(f.get("name", ""))) or bool(set(f) - FIELD_KEYS),
-                   f"record '{name}' has invalid field entry")
+        check_bind(not C_FIELD_RE.match(f["name"]), f"record '{name}' has invalid field entry")
         fname, kind = f["name"], f.get("kind", "scalar")
         check_bind(fname in seen_fields, f"record '{name}' duplicate C field '{fname}'")
         seen_fields.add(fname)
         btrc, owner = f.get("btrc", fname.split(".")[-1]), f"{name}.{fname}"
-        check_bind(any(bk in f and type(f[bk]) is not bool for bk in ("read-only", "write-only", "take")),
-                   f"record '{owner}' read-only/write-only/take must be boolean")
-        wo, take = bool(f.get("write-only")), bool(f.get("take"))
-        ro = bool(f.get("read-only", kind == "view" and not wo))
+        wo, take = f.get("write-only", False), f.get("take", False)
+        ro = f.get("read-only", kind == "view" and not wo)
         check_bind((ro and wo) or (take and (ro or wo or kind != "handle")),
                    f"record '{owner}' conflicting read-only/write-only/take")
         if kind not in ("cstr", "wstr") and (not ro or take):
@@ -228,7 +214,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
         elif kind == "cstr":
             gets, sets, told = True, False, {}
         elif kind in ("wstr", "bytes"):
-            check_bind(not is_pos_int(ml := f.get("max-len")), f"record '{owner}' requires positive integer 'max-len'")
+            check_bind((ml := f.get("max-len", 0)) < 1, f"record '{owner}' requires positive integer 'max-len'")
             gets, sets, told = True, sets and kind == "bytes", {"max_len": ml, "read_only": ro}
             given["min_bytes"] = ml * 2
         elif kind == "callback":
@@ -280,8 +266,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             told = {"handle": hn, "c_type": fct, **told, "take": take, "length": length}
         elif kind in ("cstr_ptr", "wstr_ptr"):
             is_c = kind == "cstr_ptr"
-            check_bind(not is_c and not is_pos_int(given["max_len"]),
-                       f"record '{owner}' requires positive integer 'max-len'")
+            check_bind(not is_c and given["max_len"] < 1, f"record '{owner}' requires positive integer 'max-len'")
             fct = fct or cp("cConstCharPtr") * is_c
             check_bind(sets and (not fct or fct == raw_void), f"record '{owner}' writable {kind} requires 'c-type'")
             pinned = mp("rangeType").format(elem=mp("rawByte" if is_c else "rawU16")) if sets else ""
