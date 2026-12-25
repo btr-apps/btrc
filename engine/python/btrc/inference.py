@@ -281,9 +281,9 @@ class Inference(TypeCode):
                 if isinstance(found, CheckError):
                     raise found
                 return [found]
-        for feature, types, known, source in self.makers(type, value.word) if value.others else ():
+        for made, known, source in self.makers(type, value.word) if value.others else ():
             if known and (steps := self.other(value, source)) is not None:
-                return [*steps, (feature, types)]
+                return [*steps, (made.feature, made.types)]
         return None
 
     def rank(self, core: Core) -> tuple:
@@ -299,12 +299,12 @@ class Inference(TypeCode):
             core.feature.kind != VALUE and sum(category is None for category in generics))
 
     def makers(self, type: str, word: Word):
-        """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
-        of the type that it makes it from: see `Core.resolve`."""
+        """A node of each @coercion feature that makes a type, with the types of its type parameters, and what is
+        known of the type that it makes it from: see `Core.resolve`."""
         for feature in self.language.implicit:
             made = Core(feature, [None], word)
             if self.binds(made, feature.result, type, word):
-                yield feature, made.types, *made.resolve(feature.parameters[0].kind)
+                yield made, *made.resolve(feature.parameters[0].kind)
 
     def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
         """Whether a @coercion feature makes the type that a function's parameter expects from
@@ -353,28 +353,23 @@ class Inference(TypeCode):
         another, innermost first, each with the types of its type parameters. None if there are
         none. A feature that makes the type from a third type has one more inside it, which makes
         that third type."""
-        for feature in self.language.implicit if found in self.types and wanted in self.types else []:
-            made, first = Core(feature, [None], word), []
-            try:
-                self.bind(made, feature.result, wanted, word)
-                known, source = made.resolve(feature.parameters[0].kind)
-                if known and source != found:
-                    first = self.conversion(found, source, word, False) if inner else None
-                else:
-                    self.bind(made, feature.parameters[0].kind, found, word)
-            except CheckError:
+        for made, known, source in self.makers(wanted, word) if found in self.types and wanted in self.types else ():
+            first = []
+            if known and source != found:
+                first = self.conversion(found, source, word, False) if inner else None
+            elif not self.binds(made, made.feature.parameters[0].kind, found, word):
                 continue
-            words = feature.annotation("coercion").words()
+            words = made.feature.annotation("coercion").words()
             if first is not None and ("lossless" not in words or self.types[wanted].holds(self.types[found])) and (
                     "subtype" not in words or self.types.subtype(found, wanted)):
-                return [*first, (feature, made.types)]
+                return [*first, (made.feature, made.types)]
         return None
 
     def through(self, type: str, category: str, word: Word) -> tuple | None:
         """For an expression that has no type yet, where a type outside its category is expected:
         the @coercion feature that makes that type from one in its category, with the types of
         the feature's type parameters, and that type. None if there is none."""
-        return next(((feature, types, source) for feature, types, known, source in self.makers(type, word)
+        return next(((made.feature, made.types, source) for made, known, source in self.makers(type, word)
                      if known and category in self.types[source].categories), None)
 
     def convert(self, core: Core) -> None:
@@ -479,10 +474,8 @@ class Inference(TypeCode):
         if (steps := self.other(value, type)) is not None:
             value.become(self.steps(value, steps))
             return
-        try:
-            self.bind(value, value.feature.result, type, value.word)
-        except CheckError:
-            raise self.unexpected(value, type) from None
+        if not self.binds(value, value.feature.result, type, value.word):
+            raise self.unexpected(value, type)
         value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:

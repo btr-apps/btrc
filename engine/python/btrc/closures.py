@@ -105,10 +105,9 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
     if not covers(avail, forbids):
         return False
     saved = dict(value.types)
-    try:
-        return checker.binds(value, value.feature.result, base, value.word)
-    finally:
-        value.types = saved
+    fits = checker.binds(value, value.feature.result, base, value.word)
+    value.types = saved
+    return fits
 
 
 def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = False) -> list:
@@ -205,10 +204,8 @@ def infer(checker, value: Core, expected_type: str) -> None:
     box = checker.language.box_effects if value.closure.get("no_box") else frozenset()
     if not covers(value.closure["forbids"] | box, forbids):
         raise checker.unexpected(value, expected_type)
-    try:
-        checker.bind(value, value.feature.result, base, value.word)
-    except CheckError:
-        raise checker.unexpected(value, expected_type) from None
+    if not checker.binds(value, value.feature.result, base, value.word):
+        raise checker.unexpected(value, expected_type)
     for name in value.closure["fn"].get("generics", {}):
         if name not in value.types:
             raise CheckError(value.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
