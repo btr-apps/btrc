@@ -720,6 +720,26 @@ class Threads(Programs):
         self.assertIn("another thread can't use 't': it changes here, so copy it into a variable of its own", self.reports_code(
             "E0136", "for (i64 t = 0; t < 2; t += 1) { spawn(() => t).join(); }"))
 
+    def test_a_send_method_must_take_over_the_memory_it_keeps(self):
+        source = """class Cache {
+    private MemoryRange<u8>? data = null;
+    @send public void keep(MemoryRange<u8> bytes) { self.data = bytes; }
+}
+"""
+        for before in (source, source.replace("self.data = bytes;", "var tail = bytes.sliceFrom(1); self.data = tail;"),
+                       """class Cache {
+    private const MemoryRange<u8> data;
+    @send public Cache(const MemoryRange<u8> bytes) { self.data = bytes; }
+}
+"""):
+            with self.subTest(before):
+                error = self.reports_code("E0148", before=before)
+                self.assertIn("memory from 'bytes'", error)
+                self.assertIn("@exclusive", error)
+        for before in (source.replace("keep(", "keep(@exclusive "), source.replace("= bytes;", "= bytes.clone();")):
+            with self.subTest(before):
+                self.prints([], "Cache c = Cache();", "c.keep(MemoryRange.allocate<u8>(1));", before=before)
+
     def test_only_one_thread_can_have_memory_that_anything_writes_to(self):
         made = "MemoryRange<u8> b = MemoryRange.allocate<u8>(8); "
         for code, expected in (

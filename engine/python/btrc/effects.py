@@ -151,6 +151,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                               alone=alone if node is declaration else [each for each in gets if read_only.writable(
                                   types, each.type)], suppose=suppose)
         if known:
+            shared = sharing.vouches(checker.language, own) if node is declaration else set(box_effs) <= set(enforced)
+            if shared:
+                params = set(given(inner)) - set(alone) if node is declaration else gets
+                reach.borrowed = {p for p in params if read_only.writable(types, read_only.stored(types, p.type))}
             reach.check(node)
             statics.update(reach.changed)
             when.extend([[[*each, STATIC]], origin(word), "E0136", text]

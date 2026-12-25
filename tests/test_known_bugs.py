@@ -18,17 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # A method callable by other threads keeps the caller's memory.
-    def test_a_send_method_must_take_over_the_memory_it_keeps(self):
-        before = """class Cache {
-    private MemoryRange<u8>? data = null;
-    @send public void keep(MemoryRange<u8> bytes) { self.data = bytes; }
-}
-"""
-        made = self.program(('Console.print("1");',), before, "Gallery", {}).build()
-        self.assertEqual(len(made.diagnostics), 1, made.diagnostics)
-        self.assertIn("error E0148", made.diagnostics[0])
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

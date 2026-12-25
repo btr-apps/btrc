@@ -43,6 +43,7 @@ class Groups:
         self.unsafe = lambda type: unsafe(type) or self.language.present(type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}
+        self.borrowed: set[Local] = set()  # memory the caller still has after a call that any thread can make
         self.fixed: dict[tuple[str, str], Local] = {}  # one for each static field that is made at its first use
         self.statics: dict[Core, set[tuple[str, str]]] = {}  # the nodes with something that such a field leads to
         self.changed: set[tuple[str, str]] = set()  # those of them of which something leaves this code
@@ -318,12 +319,24 @@ class Groups:
         inside = self.inside(closure)
         return {each.source or each for _, has in inside.results for each in inside.group(has) - inside.own}
 
+    def check_store(self, node: Core, operands: list[tuple]) -> None:
+        """A local can alias a parameter. Putting it in an object would let another thread keep it after the call."""
+        for target, source in node.feature.assigns:
+            if source is None or layout.root(self.types, node.values[target]) is not None:
+                continue
+            for value, has in operands:
+                if value is node.values[source] and (kept := self.group(has) & self.borrowed):
+                    raise CheckError(node.word, exclusive.CODE, f"this keeps memory from {self.named(kept)} that "
+                                     f"the caller can still use: mark the parameter with {exclusive.MARK} or copy it")
+
     def follow(self, node: Core, operands: list[tuple], reached: set[Local]) -> set[Local]:
         """What a node does with threads: it starts one, or passes a task on. Returns what it reaches with them."""
         feature, function = node.feature, called(node)
         if variable(node) is not None or source(self.types, node) is not node or self.sent(node) or (
                 feature in (*self.language.implicit, *self.language.narrowed)):
             return reached
+        if self.borrowed and feature.assigns:
+            self.check_store(node, operands)
         place = next((node.values[to] for to, _ in feature.assigns), marked(node, "declares"))
         to = place if isinstance(place, Local) else variable(place)
         if to is not None and not (to.borrowed or to in self.own) and self.tasks.has(to.type):
