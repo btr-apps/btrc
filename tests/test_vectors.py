@@ -246,6 +246,15 @@ class Vectors(Case):
         shader = "@gpu(compute) public void grid(u32 base) { u32 i = place() + base; }\n\n"
         self.prints(["7"], "GPUCall work = GPU.call(grid, 3);", "Function<i64()> seven = () => 7;",
                     "Console.print(seven());", before=helper + shader)
+        self.reports("Program.btrc:6:32: error E0136: 'GPU.vertexIndex' has effect 'gpuVertexOnly', "
+                     "forbidden here (gpuVertexOnly)", "GPUCall work = GPU.call(grid, GPU.vertexIndex());",
+                     before=helper + shader)
+
+    def test_main_can_prepare_a_call_with_an_instance_input(self):
+        self.prints(["true"], "ReadBuffer<f32x4> points = GPUArguments.buffer(Handle<f32x4>());",
+                    "Console.print(GPUArguments.isVertex(GPU.call(place, points)));", corpus="Gallery",
+                    before="import Library.Core.Collections.Handle;\nimport Library.Core.GPU.GPUArguments;\n\n"
+                           "@gpu(vertex) public f32x4 place(@vertexInput(instance) f32x4 point) { return point; }\n\n")
 
     def test_gpu_entry_validation_and_buffer_restrictions(self):
         self.reports("Program.btrc:4:2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop "

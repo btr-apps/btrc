@@ -380,10 +380,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
                     raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
                                                          f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
-                both = [each for each in val.get("effects", ()) if each in fn_forbids]
-                if both and (missing := next((each for each in both if each not in feat.effects), None)):
-                    raise CheckError(item.word, "E0136",  # only a feature with that effect names it
-                                     f"'{val['name']}' has effect '{missing}', so it can't be called directly")
+                if blocked := [each for each in val.get("effects", ()) if each in fn_forbids]:
+                    if missing := next((each for each in blocked if each not in feat.effects), None):
+                        raise CheckError(item.word, "E0136",
+                                         f"'{val['name']}' has effect '{missing}', so it can't be called directly")
+                    continue  # The feature names the function. Only the arguments run here.
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):
                     forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
@@ -398,8 +399,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
                     call(item, (val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught))
-                elif open_ and not both:
-                    # A feature allowed to name a function that forbids direct calls does not run its body here.
+                elif open_:
                     gives.append(callee(item, val, is_caught))
                     call(item, gives[-1])
             for param, val in zip(params, item.values):
