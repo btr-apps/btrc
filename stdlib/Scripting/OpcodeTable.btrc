@@ -95,30 +95,28 @@ public enum ScriptOpcode : u8 { Nop = 0, Const = 1, LoadNull = 2, LoadTrue = 3, 
 	}
 }
 
-/// Returns the operand count (`0..2`) for `op`.
+/// How many operands `op` has, for `disassemble`.
 @realtime i64 opcodeOperands(ScriptOpcode op) {
 	switch (op) {
-		case ScriptOpcode.Nop:
-			return 0;
-		case ScriptOpcode.Const:
-			return 1;
-		case ScriptOpcode.LoadNull, ScriptOpcode.LoadTrue, ScriptOpcode.LoadFalse, ScriptOpcode.Pop, ScriptOpcode.Dup:
-			return 0;
-		case ScriptOpcode.GetLocal, ScriptOpcode.SetLocal, ScriptOpcode.GetUpvalue, ScriptOpcode.SetUpvalue, ScriptOpcode.GetGlobal, ScriptOpcode.SetGlobal, ScriptOpcode.DefineGlobal, ScriptOpcode.NewLocal:
-			return 1;
-		case ScriptOpcode.Add, ScriptOpcode.Sub, ScriptOpcode.Mul, ScriptOpcode.Div, ScriptOpcode.Mod, ScriptOpcode.Neg, ScriptOpcode.Not, ScriptOpcode.Eq, ScriptOpcode.Neq, ScriptOpcode.Lt, ScriptOpcode.Le, ScriptOpcode.Gt, ScriptOpcode.Ge:
-			return 0;
-		case ScriptOpcode.Jump, ScriptOpcode.JumpIfFalse, ScriptOpcode.JumpIfFalsePeek, ScriptOpcode.JumpIfTruePeek, ScriptOpcode.MakeList, ScriptOpcode.MakeMap:
-			return 1;
-		case ScriptOpcode.GetIndex, ScriptOpcode.SetIndex, ScriptOpcode.Len:
-			return 0;
-		case ScriptOpcode.MakeClosure, ScriptOpcode.Call:
-			return 1;
-		case ScriptOpcode.Return:
-			return 0;
 		case ScriptOpcode.PushTry:
 			return 2;
-		case ScriptOpcode.PopTry, ScriptOpcode.Throw:
+		case ScriptOpcode.Const, ScriptOpcode.GetLocal, ScriptOpcode.SetLocal, ScriptOpcode.NewLocal, ScriptOpcode.GetUpvalue, ScriptOpcode.SetUpvalue, ScriptOpcode.GetGlobal, ScriptOpcode.SetGlobal, ScriptOpcode.DefineGlobal, ScriptOpcode.Jump, ScriptOpcode.JumpIfFalse, ScriptOpcode.JumpIfFalsePeek, ScriptOpcode.JumpIfTruePeek, ScriptOpcode.MakeList, ScriptOpcode.MakeMap, ScriptOpcode.MakeClosure, ScriptOpcode.Call:
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+/// How many values `op` needs on the stack. A list, a map and a call need as many as their operand says.
+@realtime i64 opcodeValues(ScriptOpcode op) {
+	switch (op) {
+		case ScriptOpcode.SetIndex:
+			return 3;
+		case ScriptOpcode.Add, ScriptOpcode.Sub, ScriptOpcode.Mul, ScriptOpcode.Div, ScriptOpcode.Mod, ScriptOpcode.Eq, ScriptOpcode.Neq, ScriptOpcode.Lt, ScriptOpcode.Le, ScriptOpcode.Gt, ScriptOpcode.Ge, ScriptOpcode.GetIndex:
+			return 2;
+		case ScriptOpcode.Pop, ScriptOpcode.Dup, ScriptOpcode.SetLocal, ScriptOpcode.NewLocal, ScriptOpcode.SetUpvalue, ScriptOpcode.SetGlobal, ScriptOpcode.DefineGlobal, ScriptOpcode.Neg, ScriptOpcode.Not, ScriptOpcode.JumpIfFalse, ScriptOpcode.JumpIfFalsePeek, ScriptOpcode.JumpIfTruePeek, ScriptOpcode.Len, ScriptOpcode.Return, ScriptOpcode.Throw:
+			return 1;
+		default:
 			return 0;
 	}
 }

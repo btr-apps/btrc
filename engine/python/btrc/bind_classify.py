@@ -9,12 +9,11 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import (bind_com as bcom, bind_handles as bhand, bind_report as brep, bind_rules as br, bind_valrec as bv,
-               bind_waits)
+from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_report as brep, bind_rules as br,
+               bind_valrec as bv, bind_waits)
 from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
 from .bind_eval import parse_const_int
-from .bind_memory import resolve_lengths
 from .bind_rules import pascal_handle
 from .conventions import (BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
@@ -186,7 +185,7 @@ class Classifier:
                     raise self._err(f"invalid SAL length parameter '{p.type.sal_count}' in '{sym_key}'")
                 skip.add(lidx)
                 sal_pairs[i] = lidx
-        ov_buf_pairs = bv.prepass_buf_pairs(self, raw_params, pnames, by_name, p_ov, skip, sym_key)
+        ov_buf_pairs = bmem.prepass_buf_pairs(self, raw_params, pnames, by_name, p_ov, skip, sym_key)
         n, raw_void = len(raw_params), self._mp("rawVoid")
         for i, p in enumerate(raw_params):
             if i in skip:
@@ -391,7 +390,7 @@ class Classifier:
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
-        resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
+        bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
         br.check_helper_headers(self.handles.values(), self.conv, self.unit)
