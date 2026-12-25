@@ -15,7 +15,7 @@ from .bind_com import method_rules
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context, zero_literal
 from .bind_resources import with_resources
-from .bind_rules import checked, function_of, resolve_alias
+from .bind_rules import checked, format_c_abi, function_named, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import (BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawTypeRef, RawUnit,
                           Surface)
@@ -69,7 +69,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
         own = "unique" if rel else ("rec_alloc" if alloc else "borrowed")
         base = {"name": name, "ownership": own, "release": rel or rec.get("destroy", ""),
                 "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "noAggregate": f_b,
-                "unify": t_b, "_synthetic": t_b}
+                "unify": t_b, "_synthetic": t_b, **({"nullable": t_b, "_lent": t_b} if "lent" in rec else {})}
         if rec.get("array"):
             aname = f"{name}Array"
             skip.add(aname)
@@ -151,6 +151,11 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
         name = p.name or f"arg{at}"
         if allow_ctx and plain(p.type).raw == pointer and not any("role" in each for each in params):
             params.append({"name": name, "c-type": pointer, "role": "context"})
+        elif (ref := plain(p.type)).pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
+            view = next((h["name"] for h in conv.handles if "_lent" in h and re.match(h["pattern"], ref.raw)), "")
+            memory = surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
+            params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
+                           **({"role": "handle", "handle": view} if view else {"role": "view", "view": memory})})
         else:
             c_type, kind = number(p.type, f"parameter '{name}' ({p.type.raw})")
             params.append({"name": name, "c-type": c_type, "type": kind})
@@ -201,7 +206,7 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> tuple[list
                f"{what} has invalid mode, realtime, contextless or calls setting")
     if said := cb.get("sig-type", ""):
         check_bind("params" in cb, f"{what} cannot specify both 'sig-type' and 'params'")
-        known = function_of(RawTypeRef("", said), unit)
+        known = function_named(said, unit)
         check_bind(known is None, f"{what} sig-type '{said}' not found as function pointer")
     fn_type, blocks, result, params = called(
         what, cb, known, name, _effects(surf, "callback", cb), "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
