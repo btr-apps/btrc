@@ -1,6 +1,6 @@
 //! ColorConversion: the way from the colors of an image to a color space, worked out once for all of its pixels.
 
-import Library.Image.{ColorProfile, ColorSpace, Image, TransferFunction};
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TransferFunction};
 
 /// Converts pixels of an image. Any number of threads can use one.
 class ColorConversion {
