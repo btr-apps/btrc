@@ -106,6 +106,42 @@ void main() { give(); }
 """)
         self.assertEqual(lines, ["ended", "emptied"])
 
+    def test_an_object_comes_back_through_a_base_class(self):
+        # As a device gives its callback back: the abstract method can't throw, and its result is for the caller alone.
+        lines = _run("""
+import Library.Core.Concurrency.Slot;
+
+abstract class Device {
+	Device() {}
+	abstract void start(@exclusive Vector<i64> numbers);
+	@exclusive @noThrow abstract Vector<i64>? stop();
+}
+
+class Speaker extends Device {
+	private const Slot<Vector<i64>> slot = Slot<Vector<i64>>();
+	Speaker() { super(); }
+	override void start(@exclusive Vector<i64> numbers) { self.slot.put(numbers); }
+	@exclusive @noThrow override Vector<i64>? stop() { return self.slot.take(); }
+}
+
+i64 lengthAfter(Device device) {
+	Vector<i64>? numbers = device.stop();
+	if (numbers == null) { return -1; }
+	numbers.push(3);
+	i64 length = numbers.length;
+	device.start(numbers);
+	return length;
+}
+
+void main() {
+	Device device = Speaker();
+	Console.print(lengthAfter(device));
+	device.start([1, 2]);
+	Console.print(f"{lengthAfter(device)} {lengthAfter(device)}");
+}
+""")
+        self.assertEqual(lines, ["-1", "3 4"])
+
     def test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there(self):
         lines = _run("""
 f32 play(@exclusive SignalGraphPlayer player, MemoryRange<f32> left) {

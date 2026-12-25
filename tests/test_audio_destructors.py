@@ -1,7 +1,8 @@
 """Edits of an `AudioBusMixer`, an `EffectChain` and a `SignalGraph` in which the program's own code edits the same one.
 
-An edit asks processors for a state, and it lets go of processors, states and plans, whose destructors run then. All of that
-can be code of the program, so an edit can find its own mixer changed after it. Each test runs an edit again and again, and the
+An edit asks processors for a state, and it lets go of processors and plans, whose destructors run then. All of that can be
+code of the program, so an edit can find its own mixer changed after it. The destructor of a state can't do that: the audio
+thread has the state, so the compiler refuses one that changes what threads share. Each test runs an edit again and again, and the
 change comes in the first call of the program's code that the edit makes, then in the second, until it makes no more. After each
 run, everything that is still there is heard once, and nothing else is: each part of the sound is another power of two.
 
@@ -51,7 +52,6 @@ class Hook extends AudioProcessorBase {
 }
 class HookState implements IAudioProcessorState {
 	public HookState() {}
-	~HookState() { Places.pass(); }
 	@dsp public void reset() {}
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }
@@ -126,6 +126,23 @@ class DestructorsInside(unittest.TestCase):
             self.assertEqual(result.diagnostics, [])
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0 inside true"], "", 0))
+
+    def test_a_state_whose_destructor_edits_is_refused(self):
+        silent = "	public HookState() {}\n"
+        self.assertIn(silent, PLACES)
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "Inside"
+            program.mkdir()
+            (program / "btrc.toml").write_text(manifest("Inside", "Library.Core", "Library.Audio"))
+            (program / "Main.btrc").write_text(IMPORTS + PLACES.replace(silent, f"{silent}	~HookState() {{ Places.pass(); }}\n") + """
+void main() {
+	EffectChain chain = EffectChain();
+	chain.add(Hook());
+	EffectChainPlayer player = chain.takePlayer();
+}
+""")
+            result = build(program, Path(folder) / "store", jobs=2, check_only=True)
+        self.assertTrue(any("E0136" in each and "'HookState'" in each for each in result.diagnostics), result.diagnostics)
 
     def test_an_edit_of_a_bus_mixer(self):
         self.none_wrong("""
