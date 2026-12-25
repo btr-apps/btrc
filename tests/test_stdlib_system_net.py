@@ -251,7 +251,7 @@ void main() {
 		Console.print(!File.exists(f2) && File.exists(f3));
 		string lnk = Path.join(root, "link.txt");
 		File.symlink(f3, lnk);
-		Console.print(File.readLink(lnk) == f3 && File.linkInfo(lnk).isSymlink && File.isLink(lnk) && !File.isLink(f3) && !File.isLink(f"{f3}.none") && File.info(lnk).isFile && File.info(sub).isDirectory);
+		Console.print(File.readLink(lnk) == f3 && File.linkInfo(lnk).isSymlink && File.isSymlink(lnk) && !File.isSymlink(f3) && !File.isSymlink(f"{f3}.none") && File.info(lnk).isFile && File.info(sub).isDirectory);
 
 		// atomicWrite failure cleanup (renaming over directory must leave 0 temp files)
 		string failTargetDir = Path.join(root, "cannot_overwrite_dir");
@@ -299,6 +299,7 @@ void main() {
         lines = _run_prog("""import Library.System.Env;
 import Library.System.PowerState;
 import Library.System.Process;
+import Library.System.ShellWords;
 import Library.System.Signal;
 import Library.System.Terminal;
 import Library.System.TerminalTable;

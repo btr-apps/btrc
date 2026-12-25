@@ -12,6 +12,40 @@ from test_build import ROOT
 from test_fixed_arrays import Programs
 
 
+# Each of the five reads what it was given after `change` has run: an array, a struct, the object of a method, a
+# variable that was set to the field, and a loop over the field.
+CHANGED = """import Library.Core.MemoryRange;
+struct Camera {
+	public i32[16] at = [1; 16];
+	public i32 after(Scene scene) { scene.change(); return self.at[1]; }
+	@mut public void turn() { self.at[1] = 9; }
+}
+class Scene {
+	public i32[16] marks = [1; 16];
+	public Camera camera = Camera();
+	void deeper() { self.marks[1] = 9; self.camera.turn(); }
+	void run(Function<void()> way) { way(); }
+	public void change() { WAY }
+	i32 array(i32[16] marks) { self.change(); return marks[1]; }
+	i32 whole(Camera camera) { self.change(); return camera.at[1]; }
+	public i32 one() { return self.array(self.marks); }
+	public i32 two() { return self.whole(self.camera); }
+	public i32 three() { return self.camera.after(self); }
+	public i32 four() { Camera was = self.camera; self.change(); return was.at[1]; }
+	public i32 five() { i32 sum = 0; for each in self.marks { self.change(); sum += each; } return sum; }
+	public i32 now() { return self.marks[1] + self.camera.at[1] * 10; }
+}
+MORE
+void main() {
+	Scene scene = Scene();
+	Console.print(f"{Scene().one()} {Scene().two()} {Scene().three()} {Scene().four()} {Scene().five()}");
+	scene.change();
+	Console.print(f"{scene.now()}");
+	LAST
+}
+"""
+
+
 class Records(Programs):
     def test_a_record_is_read_and_written_with_nothing_between_its_fields(self):
         self.prints("""import Library.Core.Bytes.Bytes;
@@ -346,6 +380,46 @@ void main() {
 }
 """, ["21 343 IntroOutro0Outro0Outro5"])
 
+    def test_a_variable_that_never_changes_is_another_name(self):
+        """It has no copy of the field, unless something changes the field while the variable is used."""
+        self.prints("""import Library.Core.MemoryRange;
+struct Matrix { public f32[16] at = [0.0; 16]; public f32 first() { return self.at[0]; } }
+class Scene {
+	public Matrix camera = Matrix();
+	public i32[64] marks = [1; 64];
+	public i32[8][8] rows = [[2; 8]; 8];
+	public i64 seen = 0;
+	public Scene() { self.camera.at[0] = 3.0; self.marks[63] = 5; }
+	void note(i32 mark) { self.seen += i64(mark); }
+	void spoil() { self.marks[1] += 100; self.camera.at[0] += 50.0; }
+	public i64 quiet() { for each in self.marks { self.note(each); } return self.seen; }
+	public i64 noisy() { i64 sum = 0; for each in self.marks { self.spoil(); sum += i64(each); } return sum; }
+	void swap() { self.marks = [9; 64]; }
+	void write() { MemoryRange<i32> range = @memoryRange(self.marks); range[1] = 8; }
+	i64 second(i32[64] marks, i32 way) {
+		if (way == 0) { self.swap(); }
+		if (way == 1) { self.write(); }
+		if (way == 2) { self.spoil(); }
+		return i64(marks[1] + self.marks[1]);
+	}
+	public i64 swapped() { i64 sum = 0; for each in self.marks { self.swap(); sum += i64(each); } return sum; }
+	public string ways() { return f"{self.second(self.marks, 0)} {self.second(self.marks, 1)} {self.second(self.marks, 2)} {self.second(self.marks, 3)}"; }
+	public i64 row(i32 y) { i64 sum = 0; for each in self.rows[y & 7] { self.note(each); sum += i64(each); } return sum; }
+	public f32 kept() { Matrix was = self.camera; self.note(1); return was.first(); }
+	public f32 before() { Matrix was = self.camera; self.spoil(); return was.first() + self.camera.first(); }
+	public f32 changed() { Matrix was = self.camera; was.at[0] += 1.0; return was.first() + self.camera.first(); }
+	public f32 head() { f32 sum = 0.0; for (Matrix was = self.camera; sum < 5.0; sum += was.first()) { self.spoil(); } return sum; }
+	public Function<f32()> later() { Matrix was = self.camera; return () => was.first(); }
+}
+f32 local(Matrix m) { Matrix was = m; Matrix other = was; other.at[0] = 9.0; return was.first() + other.first(); }
+void main() {
+	Scene scene = Scene();
+	Console.print(f"{scene.quiet()} {scene.row(3)} {scene.kept()} {scene.changed()} {local(scene.camera)}");
+	Function<f32()> later = scene.later();
+	Console.print(f"{scene.head()} {scene.noisy()} {scene.before()} {later()} {scene.swapped()} {scene.ways()}");
+}
+""", ["68 16 3 7 12", "6 268 6656 3 6768 18 17 116 216"])
+
     def test_members_that_generated_code_calls(self):
         self.prints("""import Library.Core.Collections.Array;
 interface INamed { string named(i32 times); }
@@ -377,6 +451,52 @@ void main() {
 }
 """, [
             "true 1 false true 71", 'true Person(name = "Ann", age = 30, height = 170, city = "Bern") 120 60 Ann3', "Ann2 true 2", "Bob4 Ann5 Eve6", "2 Bob Bob1 Cid1"])
+
+
+class Meanwhile(Programs):
+    """A large field goes to a function by its address, which keeps what it was given whatever changes the field during
+    the call: one test for each way to change it."""
+
+    def reads(self, way: str, more: str = "", last: str = "", expected: tuple[str, ...] = (), now: str = "99") -> str:
+        program = CHANGED.replace("WAY", way).replace("MORE", more).replace("LAST", last)
+        return self.prints(program, ["1 1 1 1 16", now, *expected])
+
+    def test_nothing_changes_the_field(self):
+        code = self.code(self.reads("", now="11"))
+        self.assertIn("1 ? &self->marks", code)
+        self.assertIn("1 ? &self->camera", code)
+
+    def test_the_field_is_replaced_whole(self):
+        self.reads("self.marks = [9; 16]; self.camera = Camera([9; 16]);")
+
+    def test_one_element_is_changed(self):
+        self.reads("self.marks[1] = 9; self.camera.at[1] = 9;")
+
+    def test_a_method_that_the_called_one_calls_changes_it(self):
+        self.reads("self.deeper();")
+
+    def test_another_variable_has_the_same_object(self):
+        self.reads("Scene same = self; same.marks[1] = 9; same.camera.at[1] = 9;", """
+i32 both(i32[16] marks, Camera camera, Scene other) {
+	other.marks[1] = 9; other.camera.at[1] = 9; return marks[1] + camera.at[1] * 10;
+}""", "Scene first = Scene(); Scene same = first; Console.print(f\"{both(first.marks, first.camera, same)} {first.now()}\");",
+                   ("11 99",))
+
+    def test_a_lambda_changes_it(self):
+        self.reads("self.run(() => { self.marks[1] = 9; self.camera.at[1] = 9; });", """
+i32 both(i32[16] marks, Camera camera, Function<void()> way) { way(); return marks[1] + camera.at[1] * 10; }""", """
+	Scene first = Scene(); Function<void()> way = () => { first.marks[1] = 9; first.camera.turn(); };
+	Console.print(f"{both(first.marks, first.camera, way)} {first.now()}");""", ("11 99",))
+
+    def test_a_range_over_it_changes_it(self):
+        """The range is made before the call, so nothing in the call names the field."""
+        self.reads("self.marks[1] = 9; self.camera.turn();", """
+i32 through(i32[16] marks, MemoryRange<i32> open) { open[1] = 9; return marks[1]; }
+i32 sum(Scene scene, MemoryRange<i32> open) { i32 all = 0; for each in scene.marks { open[1] = 9; all += each; } return all; }""", """
+	Scene first = Scene(); MemoryRange<i32> open = @memoryRange(first.marks);
+	Console.print(f"{through(first.marks, open)} {first.marks[1]}");
+	Scene other = Scene();
+	Console.print(f"{sum(other, @memoryRange(other.marks))} {other.marks[1]}");""", ("1 9", "16 9"))
 
 
 if __name__ == "__main__":
