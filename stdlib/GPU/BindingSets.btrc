@@ -38,26 +38,20 @@ const i64 SET_WITHOUT_KEY = -2;
 class GpuSetTable {
 	i64 keyLength;
 	// `keyLength` words for each set.
-	Vector<u64> keys;
+	Vector<u64> keys = [];
 	// The last submission that uses each set, or 0.
-	Vector<i64> serials;
+	Vector<i64> serials = [];
 	// Chains of sets whose keys have the same hash: the first set for each hash, and the next one for each set.
-	Vector<i64> heads;
-	Vector<i64> nexts;
+	Vector<i64> heads = [];
+	Vector<i64> nexts = [];
 	// All sets in the order of their last use: the ones before and after each set, or -1, and both ends.
-	Vector<i64> before;
-	Vector<i64> after;
+	Vector<i64> before = [];
+	Vector<i64> after = [];
 	i64 oldest = -1;
 	i64 newest = -1;
 
 	GpuSetTable(i64 bindings) {
 		self.keyLength = bindings * SET_KEY_WORDS;
-		self.keys = Vector<u64>();
-		self.serials = Vector<i64>();
-		self.heads = Vector<i64>();
-		self.nexts = Vector<i64>();
-		self.before = Vector<i64>();
-		self.after = Vector<i64>();
 	}
 
 	/// How many sets there are.

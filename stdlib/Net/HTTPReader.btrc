@@ -50,7 +50,7 @@ class HTTPReader {
 
 	/// Whether a whole head is among the unread bytes.
 	bool hasHead() {
-		return self.buffer.find("\r\n\r\n") >= 0;
+		return self.buffer.find("\r\n\r\n") != null;
 	}
 
 	/// The status line of the head that `hasHead` has found, which stays unread.
@@ -74,11 +74,12 @@ class HTTPReader {
 	/// The bytes before the next `mark`, which is skipped. They are a slice that the next read overwrites.
 	private MemoryRange<u8> readUntil(string mark, i64 maxBytes, string what) {
 		while (true) {
-			i64 length = self.buffer.find(mark);
-			if (length > maxBytes || (length < 0 && self.buffered - mark.length >= maxBytes)) {
+			i64? length = self.buffer.find(mark);
+			// The unread bytes may end in a part of the mark.
+			if ((length || self.buffered - mark.length + 1) > maxBytes) {
 				throw FormatError(f"{what} exceeds {maxBytes} bytes");
 			}
-			if (length >= 0) {
+			if (length != null) {
 				return self.buffer.take(length + mark.length).sliceTo(length);
 			}
 			if (!self.fill()) {

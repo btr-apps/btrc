@@ -47,11 +47,8 @@ GpuTexture target(GpuDevice device, GpuFormat format) {
 	return device.createTexture(WIDE, HIGH, format, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC);
 }
 
-void show(GpuDevice device) {
+void fill(GpuDevice device, GpuTexture first, GpuTexture bytes, GpuTexture floats) {
 	ShaderCalls shaders = ShaderCalls(device);
-	GpuTexture first = target(device, GpuFormat.RGBA16Float);
-	GpuTexture bytes = target(device, GpuFormat.RGBA8Unorm);
-	GpuTexture floats = target(device, GpuFormat.RGBA32Float);
 	try {
 		GpuCommandEncoder encoder = device.createCommandEncoder();
 		encoder.beginComputePass();
@@ -84,9 +81,25 @@ void show(GpuDevice device) {
 		}
 	} finally {
 		shaders.clear();
+	}
+}
+
+void show(GpuDevice device) {
+	GpuTexture first = target(device, GpuFormat.RGBA16Float);
+	try {
+		GpuTexture bytes = target(device, GpuFormat.RGBA8Unorm);
+		try {
+			GpuTexture floats = target(device, GpuFormat.RGBA32Float);
+			try {
+				fill(device, first, bytes, floats);
+			} finally {
+				floats.close();
+			}
+		} finally {
+			bytes.close();
+		}
+	} finally {
 		first.close();
-		bytes.close();
-		floats.close();
 	}
 }
 

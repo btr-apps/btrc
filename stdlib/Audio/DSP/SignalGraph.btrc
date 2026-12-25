@@ -6,6 +6,7 @@
 //! ```btrc
 //! import Library.Audio.DSP.SignalGraph;
 //! import Library.Core.Collections.Handle;
+//! import Library.Core.Concurrency.Task;
 //!
 //! void main() {
 //! 	SignalGraph graph = SignalGraph(48000.0);
