@@ -252,7 +252,7 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
 
     def test_a_struct_with_pointers_keeps_what_they_go_to(self):
         self.prints(
-            ["2 2 true", "7202 14", "too many", "outside -1", "outside 2", "24", "10", "14", "4"],
+            ["2 2 true", "7202 14", "too many", "0 0", "empty", "1 1", "outside -1", "outside 2", "24", "10", "14", "4"],
             LINKED_MANIFEST, LINKED,
             "MemoryRange<LkPoint> points(f32 first, f32 second) {\n"
             "\tMemoryRange<LkPoint> made = MemoryRange.allocate<LkPoint>(2);\n\tmade[0] = LkPoint(first, 2.0);\n"
@@ -276,6 +276,13 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             '\tvar (code, sum) = lk_open(info);\n\tConsole.print(f"{code} {i32(sum)}");\n'
             "\ttry {\n\t\tinfo.pointCount = 3;\n\t} catch (PlatformError error) {\n"
             '\t\tConsole.print("too many");\n\t}\n'
+            "\tLkOpenInfo empty = LkOpenInfo(0);\n"
+            "\ttry { Console.print(empty[0].length); }\n"
+            '\tcatch (IndexError err) { Console.print(f"{err.index} {err.length}"); }\n'
+            "\ttry { empty.length = 1; }\n"
+            '\tcatch (PlatformError err) { Console.print("empty"); }\n'
+            "\ttry { Console.print(info[1].length); }\n"
+            '\tcatch (IndexError err) { Console.print(f"{err.index} {err.length}"); }\n'
             "\tLkOpenInfo kept = keepSecond();\n"
             "\tConsole.print(lk_total(kept));\n"
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
