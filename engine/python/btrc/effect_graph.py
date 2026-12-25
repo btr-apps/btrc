@@ -176,11 +176,24 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     unsafe = cache(lambda: sharing.unsafe([(plainly(type), name, kind if isinstance(kind, str) else plainly(kind), [
         *map(plainly, objects)]) for type, name, kind, objects in facts], below, writes))
 
+    def keeps(key: tuple, place: int) -> bool:
+        """Whether a function, or one that replaces it, can keep a closure that it's given and doesn't only call it."""
+        todo = [(key, place)]
+        for each, at in todo:
+            for one in sharing.reached([each], below) if each[1][-1] == "#" else [each]:
+                name = (one[0], one[1].removesuffix("#"), *one[2:])
+                calls = dict((nodes.get(name) or nodes.get(name[:3], {})).get("lends", ())).get(at)
+                if calls is None:
+                    return True
+                todo += [to for row, place in calls if (to := (plainly(row), place)) not in todo]
+        return False
+
     def holds(what: list) -> bool:
         """Whether all that an error depends on is so: other code can change what any thread uses of a type or can run
-        the closure in one of its fields, or a function changes what it's given."""
+        the closure in one of its fields, or a function changes what it's given or keeps a closure."""
         keys = [(plainly(key), field) for key, *field in what]
-        return all((key if key in nodes else key[:3], OWNED) in search(STATIC, True) if field == [STATIC] else
+        return all(keeps(key, *field) if field and isinstance(field[0], int) else
+                   (key if key in nodes else key[:3], OWNED) in search(STATIC, True) if field == [STATIC] else
                    unsafe()(key, *field) if ends(key) else writes(key) for key, field in keys)
 
     for place, what, token, code, text in later:

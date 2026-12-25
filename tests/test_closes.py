@@ -216,6 +216,33 @@ class SubPipe extends Pipe {
         self.reports_code("E0122", "var c = C();", before="class C { @closes ~C() {} }\n")
         self.reports_code("E0122", "var c = C();", before="class C { @closes @closes public void f() {} }\n")
 
+    def test_a_lambda_can_use_an_open_object_where_nothing_keeps_the_lambda(self):
+        asks = FENCE + """
+        class Keep { public Function<i64()>? work = null; }
+        i64 ask(Function<i64()> work) { return work(); }
+        i64 twice(Function<i64()> work) { return ask(work) + ask(() => work() + 1); }
+        i64 keep(Keep keep, Function<i64()> work) { keep.work = work; return 1; }
+        i64 later(Keep to, Function<i64()> work) { return keep(to, () => work()); }
+        interface IRun { i64 run(Function<i64()> work); }
+        class Now implements IRun { public i64 run(Function<i64()> work) { return work(); } }
+        class Late implements IRun {
+            Keep keep = Keep();
+            public i64 run(Function<i64()> work) { self.keep.work = work; return 1; }
+        }
+        """
+        start, end = ("Keep to = Keep();", "var f = openFence(4);", "try {"), ("} finally { f.close(); }",)
+        self.prints(["4", "9", "4", "4"], *start, "Console.print(ask(() => f.tag()));", "Console.print(twice(() => f.tag()));",
+                    "Console.print(Now().run(() => f.tag()));", "Console.print(ask(() => ask(() => f.tag())));", *end,
+                    before=asks)
+        for line, text in (("keep(to, () => f.tag());", "'keep' can keep the closure that has it"),
+                           ("later(to, () => f.tag());", "'later' can keep the closure that has it"),
+                           ("IRun some = Now(); some.run(() => f.tag());", "'IRun.run' can keep the closure that has it"),
+                           ("ask(() => { to.work = () => f.tag(); return 1; });", "'f' must be closed here, not captured"),
+                           ("ask(() => { f.close(); return 1; });", "'f' is closed by the code that this closure is in"),
+                           ("ask(() => { f.finish(); return 1; });", "'f' is closed by the code that this closure is in")):
+            with self.subTest(line):
+                self.reports_code("E0141", *start, line, *end, before=asks, contains=text)
+
     def test_soundness_compound_conditions_try_scope_loops_callables_and_moves(self):
         # Valid closure factory returning @closes resource when closed, and valid move transfer.
         self.prints(
