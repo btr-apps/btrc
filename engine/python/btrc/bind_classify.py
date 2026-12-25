@@ -351,8 +351,7 @@ class Classifier:
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
-        outs = [p for p in params if p.role in ("out_scalar", "inout_scalar", "out_handle", "out_view",
-                                                "out_array", "inout_buffer")]
+        outs = [p for p in params if p.role in br.OUT_ROLES]
         if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)

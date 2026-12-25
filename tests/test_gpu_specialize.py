@@ -21,10 +21,9 @@ KERNELS = """
 @specialize(2) const i32 SHIFT = -4;
 @specialize(3) const bool DOUBLED = false;
 @specialize(200) const bool SIGNED = true;
-const f32 WEIGHT = GAIN * 2.0;
 
 f32 weight(u32 tap) {
-	return f32(tap) * WEIGHT;
+	return f32(tap) * (GAIN * 2.0);
 }
 
 @gpu(compute, workgroup = [4, 1, 1]) public void sums(WriteBuffer<f32> output) {
@@ -99,16 +98,21 @@ class Specialized(GpuCase):
         verify_spirv(Path(spirv).read_bytes())
         self.validate("spirv", str(spirv))
 
-    def test_web_constants_are_data(self):
-        """WGSL has no constant that is made of one that a pipeline sets, so `WEIGHT` is an error there."""
-        found = build(self.package("Special", {"Kernels.btrc": KERNELS}), self.store, target="wgsl").diagnostics
-        self.assertEqual([each.partition(":")[2].partition(" error ")[0] for each in found], ["7:20:"], found)
-        package = self.package("Special", {"Kernels.btrc": KERNELS.replace("const f32 WEIGHT = GAIN * 2.0;", "")
-                                           .replace("WEIGHT", "(GAIN * 2.0)")})
-        wgsl, = self.built(package, "wgsl").outputs
+    def test_web_constants_are_overrides(self):
+        wgsl, = self.built(self.package("Special", {"Kernels.btrc": KERNELS}), "wgsl").outputs
         self.assertEqual(re.findall(r"@id\((\d+)\) override \w+: (\w+) = ([^;]*);", Path(wgsl).read_text()), [
             ("0", "u32", "3"), ("1", "f32", "0.5"), ("2", "i32", "-4"), ("3", "bool", "false"), ("200", "bool", "true")])
         self.validate("wgsl", str(wgsl))
+
+    def test_a_constant_is_data_on_every_target(self):
+        """No target can have a constant that is made of one that a pipeline sets."""
+        source = "@specialize(1) const f32 GAIN = 0.5;\nconst f32 WEIGHT = GAIN * 2.0;\n"
+        why = ("Kernels.btrc:2:20: error E0118: 'GAIN' can get its value from outside the program, so only code reads "
+               "it, and no constant")
+        for target in ("metal", "spirv", "wgsl", "c"):
+            with self.subTest(target):
+                found = build(self.package("Special", {"Kernels.btrc": source}), self.store, target=target, check_only=True)
+                self.assertEqual(found.diagnostics, [why])
 
     def test_errors(self):
         for text, code in WRONG.items():

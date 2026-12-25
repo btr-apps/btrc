@@ -750,7 +750,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             (app / "Kernels.btrc").write_text(LIVE_KERNELS_SRC)
             ptx = tmp / "live.ptx"
             ptx.write_text(kernels)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(driver)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
@@ -779,7 +779,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             self.assertEqual(kernels.diagnostics, [])
             spirv = next(Path(p) for p in kernels.outputs if p.endswith(".spv"))
             app = make_gpu_app(tmp, "LiveVulkan", LIVE_VULKAN_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "LIVE_SPIRV": str(spirv), "LD_LIBRARY_PATH": str(loader)}
@@ -801,7 +801,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             app = make_gpu_app(tmp, "LiveAdapter", LIVE_ADAPTER_SRC)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
