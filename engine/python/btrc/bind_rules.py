@@ -5,10 +5,11 @@ constant validation from the `Classifier` orchestration pass.
 """
 
 import re
+from collections.abc import Iterable
 
 from .bind_eval import enum_underlying_kind, parse_const_int
 from .bind_report import STATUS, check_bind
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -412,72 +413,54 @@ def argument_type(ref: RawTypeRef, unit: RawUnit, has_handle) -> RawTypeRef:
     return known.fields[0].type if known is not None and known.kind == "ptr_union" and known.fields else ref
 
 
-def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
-                        type_ranges: dict[str, tuple[int, int]], alias_fn,
-                        reserved: frozenset[str]) -> tuple[str, list[tuple[str, int]], str | None]:
-    """Validates a foreign `choice_set` enum's underlying type, non-emptiness, uniqueness, and range."""
-    if td.eval_failed:
-        return "", [], f"choice type '{sym}' has unevaluable variant expr"
-    if not td.variants:
-        return "", [], f"choice type '{sym}' has no variants"
+def validate_choice_set(cls, td, sym: str) -> tuple[str, list[tuple[str, int]]]:
+    """The integer type of a C enum in btrc, and its names, each with its value: one at least, and no value twice."""
+    check_bind(td.eval_failed, f"choice type '{sym}' has unevaluable variant expr")
+    check_bind(not td.variants, f"choice type '{sym}' has no variants")
+    under = cls._mp("rawI32")
     if td.underlying:
-        uref = alias_fn(RawTypeRef(td.underlying, td.underlying))
-        under = "" if uref.c_tag else conv.type_maps.get(uref.raw, {}).get("to", "")
-        if under not in int_types:
-            return "", [], f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
-    else:
-        under = raw_i32
-    seen_vals, rng, used_vs, safe_vs = set(), type_ranges.get(under), set(), []
-    for idx, (vn, vv) in enumerate(td.variants):
-        if vv in seen_vals:
-            return "", [], f"choice type '{sym}' has duplicate variant value {vv} on '{vn}'"
-        seen_vals.add(vv)
-        if rng is not None and not (rng[0] <= vv <= rng[1]):
-            return "", [], f"choice type '{sym}' variant '{vn}' value {vv} does not fit in '{under}'"
-        safe_vs.append((safe_name(vn, idx, used_vs, reserved), vv))
-    return under, safe_vs, None
+        ref = cls._resolve_alias(RawTypeRef(td.underlying, td.underlying))
+        under = "" if ref.c_tag else cls.conv.type_maps.get(ref.raw, {}).get("to", "")
+        check_bind(under not in cls.int_types, f"choice type '{sym}' has unsupported underlying type '{td.underlying}'")
+    limits, used, found = cls.type_ranges.get(under), set(), {}
+    for at, (name, value) in enumerate(td.variants):
+        check_bind(value in found, f"choice type '{sym}' has duplicate variant value {value} on '{name}'")
+        check_bind(limits is not None and not limits[0] <= value <= limits[1],
+                   f"choice type '{sym}' variant '{name}' value {value} does not fit in '{under}'")
+        found[value] = safe_name(name, at, used, cls.reserved)
+    return under, [(name, value) for value, name in found.items()]
 
 
-def int_lit_type(val_str: str, sym_key: str, raw_i64: str, raw_u64: str,
-                 type_ranges: dict[str, tuple[int, int]]) -> tuple[str, str | None]:
-    """Selects `raw_i64` then `raw_u64` for an integer macro literal, rejecting out-of-range values."""
-    ev = parse_const_int(val_str)
-    if ev is None:
-        return "", f"constant '{sym_key}' has non-literal value '{val_str}'"
-    for bt in (raw_i64, raw_u64):
-        rng = type_ranges.get(bt)
-        if rng is not None and rng[0] <= ev <= rng[1]:
-            return bt, None
-    return "", f"constant '{sym_key}' value '{val_str}' does not fit in '{raw_i64}' or '{raw_u64}'"
+def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
+    """The type of an integer macro, for which C has none, and its number: `i64`, or `u64` for what only that holds."""
+    number, types = parse_const_int(value), (cls._mp("rawI64"), cls._mp("rawU64"))
+    check_bind(number is None, f"constant '{sym}' has non-literal value '{value}'")
+    fits = [each for each in types if each in cls.type_ranges
+            and cls.type_ranges[each][0] <= number <= cls.type_ranges[each][1]]
+    check_bind(not fits, f"constant '{sym}' value '{value}' does not fit in '{types[0]}' or '{types[1]}'")
+    return fits[0], str(number)
 
 
-def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit: RawUnit) -> str | None:
-    """Verifies every emitted C retain/release helper is declared in a C11-included header or runtime prelude."""
-    preludes = {s.strip() for r in conv.rules_of("runtime_prelude")
-                for s in r.get("symbols", "").split(",") if s.strip()}
-    for h in handles.values():
+def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: RawUnit) -> None:
+    """Refuses a class whose retain or release function no header of the C file has, nor a prelude of the runtime."""
+    known = {"", *(s.strip() for r in conv.rules_of("runtime_prelude") for s in r["symbols"].split(","))}
+    for h in handles:
         for sym in (h.retain, h.release):
-            if not sym or sym in preludes:
-                continue
-            if unit.not_in_c(sym in unit.functions and unit.functions[sym].header_path or None):
-                return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
-    return None
+            fn = unit.functions.get(sym)
+            check_bind(sym not in known and unit.not_in_c(fn.header_path if fn else None),
+                       f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header")
 
 
-def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
-                       type_ranges: dict[str, tuple[int, int]]) -> str | None:
-    """Validates a non-C scalar constant literal against target ranges and JVM tag width."""
-    ev = parse_const_int(c.value)
-    if bt == surf.part("module", "rawBool"):
-        if c.value in (surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")):
-            return None
-        return None if (ev in (0, 1) and c.c_tag != "long") else (
-            f"constant '{sym_key}' has invalid flag literal '{c.value}'")
-    if ev is None:
-        return f"non-C constant '{sym_key}' has non-literal value '{c.value}'"
-    if (rng := type_ranges.get(bt)) is None:
-        return f"non-C constant '{sym_key}' cannot use scalar type '{bt}'"
-    if not (rng[0] <= ev <= rng[1]) or (c.c_tag == "long" and rng[1] < (1 << 62)) or (
-            c.c_tag == "int" and rng[1] >= (1 << 62)):
-        return f"constant '{sym_key}' value '{c.value}' mismatches type '{bt}'"
-    return None
+def scalar_literal(cls, c: RawConst, sym: str, kind: str) -> str:
+    """The number or flag of a constant that no C file can read, as btrc writes it."""
+    number, flags = parse_const_int(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
+    if kind == cls._mp("rawBool"):
+        check_bind(c.value not in flags and (number not in (0, 1) or c.c_tag == "long"),
+                   f"constant '{sym}' has invalid flag literal '{c.value}'")
+        return c.value if c.value in flags else flags[number]
+    check_bind(number is None, f"non-C constant '{sym}' has non-literal value '{c.value}'")
+    check_bind(kind not in cls.type_ranges, f"non-C constant '{sym}' cannot use scalar type '{kind}'")
+    low, high = cls.type_ranges[kind]
+    of_c = high >= 1 << 62 if c.c_tag == "int" else high < 1 << 62 if c.c_tag == "long" else False
+    check_bind(not low <= number <= high or of_c, f"constant '{sym}' value '{c.value}' mismatches type '{kind}'")
+    return str(number)

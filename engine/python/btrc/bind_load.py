@@ -43,7 +43,7 @@ def library(surf: Surface, mod: ClassifiedModule, unit: RawUnit, blocks: list[st
     check_bind(bool(variable), f"'{variable}' is a variable, and a program can open only the functions of a library")
     own = {fn.safe_name: symbol(unit, fn.sym_key or fn.name) for fn in mod.functions
            if fn.kind == "c_fn" and not fn.method}
-    check_bind(not own, f"{mod.module} has no function that a library could have")
+    check_bind(not own, "it has no function that a library could have")
     called = {symbol(unit, name) for name in re.findall(re.escape(before) + r"(\w+)", "\n".join(blocks))}
     files, functions, needs = (", ".join(part("text").format(text=text) for text in texts) for texts in (
         mod.load, dict.fromkeys(own.values()), sorted(called - {*own.values()})))

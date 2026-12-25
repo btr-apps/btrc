@@ -36,7 +36,7 @@ def bind(workspace) -> list[str]:
         try:
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
         except conventions.BindingError as error:
-            raise BuildError(error.code, str(error)) from None
+            raise BuildError(error.code, f"{entry['module']}: {error}") from None
         asked.append({
             "entry": entry, "whole": whole, "system": system, "root": root, "stated": tokens,
             "read": {path.as_posix(): found for path, found in read.items()},

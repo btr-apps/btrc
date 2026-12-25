@@ -50,7 +50,7 @@ class Classifier:
         self._used_ov, self.used_fns = set(), set()
 
     def _err(self, msg: str) -> BindingError:
-        return BindingError("E0144", f"{self.module}: {msg}")
+        return BindingError("E0144", msg)
 
     def _mp(self, part: str) -> str:
         return self.surf.part("module", part)
@@ -386,15 +386,11 @@ class Classifier:
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
-                under, safe_vs, err = br.validate_choice_set(
-                    td, sym, self.conv, self._mp("rawI32"), self.int_types, self.type_ranges, self._resolve_alias,
-                    self.reserved)
-                if err is not None:
-                    raise self._err(err)
+                under, variants = br.validate_choice_set(self, td, sym)
                 if (ename := br.safe_ident(td.name, self.reserved)) in self.used_fns:
                     raise self._err(f"duplicate symbol '{sym}' ('{ename}')")
                 self.used_fns.add(ename)
-                enums.append((ename, under, safe_vs))
+                enums.append((ename, under, variants))
             elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
@@ -403,8 +399,7 @@ class Classifier:
         resolve_lengths(self.surf, self.conv, funcs, self.handles, self.int_types)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
-        if herr := br.check_helper_headers(self.handles, self.conv, self.unit):
-            raise self._err(herr)
+        br.check_helper_headers(self.handles.values(), self.conv, self.unit)
         if unused := sorted(set(self.overrides) - self._used_ov):
             raise self._err(f"override references unknown or non-function symbol '{unused[0]}'")
         return ClassifiedModule(self.module, self.conv.name, self.conv.reader, headers,

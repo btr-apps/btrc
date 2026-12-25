@@ -171,8 +171,7 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
     check_bind(hname in reserved or hname in used_top, f"handle '{hname}' collides with reserved or existing symbol")
     spec, ct, sig = hit
     h = make_handle_spec(hname, spec, ct, unit, surf, sig, mod.used_views)
-    herr = br.check_helper_headers({hname: h}, conv, unit)
-    check_bind(herr is not None, herr or "")
+    br.check_helper_headers([h], conv, unit)
     used_top.add(hname)
     mod.handles[hname] = handle_meta[hname] = h
     return h
