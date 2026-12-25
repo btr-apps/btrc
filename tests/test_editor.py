@@ -222,8 +222,8 @@ class EditorServer(unittest.TestCase):
         self.assertLessEqual({"i64", "bool", "string", "void"}, {*words["types"]})
         with zipfile.ZipFile(folder / "btrc-1.2.3.vsix") as archive:
             self.assertIsNone(archive.testzip())
-            self.assertEqual(sorted(archive.namelist()), ["[Content_Types].xml", *(f"extension/{each}" for each in (
-                "grammar.json", "icon.png", "package.json")), "extension.vsixmanifest"])
+            self.assertCountEqual(archive.namelist(), ["[Content_Types].xml", "extension.vsixmanifest",
+                                                       "extension/grammar.json", "extension/icon.png", "extension/package.json"])
             self.assertEqual(archive.read("extension/icon.png"), bytes(range(256)))
             identity = ElementTree.fromstring(archive.read("extension.vsixmanifest")).find("*/{*}Identity")
             ElementTree.fromstring(archive.read("[Content_Types].xml"))

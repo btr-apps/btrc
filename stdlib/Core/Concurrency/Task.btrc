@@ -197,6 +197,8 @@ public class Task<T> {
 	/// or another task. Only the first call returns it. A later one throws an error, and so does a later `join`.
 	///
 	/// ```btrc
+	/// import Library.Core.Concurrency.{Mutex, Task};
+	///
 	/// void main() {
 	/// 	Task<Vector<i64>> squares = spawn(() => {
 	/// 		Vector<i64> made = [];
@@ -232,6 +234,8 @@ public class Task<T> {
 /// which functions started them. So join a task whose work has to be complete, and `detach` one that nobody needs:
 ///
 /// ```btrc
+/// import Library.Core.Concurrency.Task;
+///
 /// void main() {
 /// 	Vector<i64> numbers = [1, 2, 3];
 /// 	VoidTask printing = spawn(() => { Console.print(numbers.length); });

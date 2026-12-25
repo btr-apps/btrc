@@ -1,6 +1,6 @@
 //! HandleTable: values in slots, each found by a `Handle<T>` that is refused once its value is gone.
 //! ```btrc
-//! import Library.Core.Collections.HandleTable;
+//! import Library.Core.Collections.{Handle, HandleTable};
 //!
 //! void main() {
 //! 	HandleTable<string> names = HandleTable<string>();

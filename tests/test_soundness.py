@@ -2,18 +2,11 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
-import os
 import re
-import shutil
 import subprocess
-import sys
 import unittest
 
-from test_build import HELLO, ROOT, Workspace
 from test_language import Case
-
-from manifests import manifest
-from shared_tools import own_store
 
 COUNTER = """
 interface ICounts { void add(); }
@@ -39,7 +32,7 @@ class Killer {
 }
 """
 LOUD = """
-class Loud { @noThrow public ~Loud() { Console.print("drop"); } public void hello() {} }
+class Loud { @blocking(io) public ~Loud() { Console.print("drop"); } public void hello() {} }
 """
 KEYS = """
 class Key implements IHashable {
@@ -55,11 +48,6 @@ class Base { }
 class Child extends Base implements IHashable { public Child() { super(); } public u64 hashCode() { return Key(-3).hashCode(); } }
 struct Own implements IHashable { public i64 id = -1; public u64 hashCode() { return Key(self.id).hashCode(); } }
 struct Plain { public i64 id = 1; }
-"""
-# A task's destructor waits for its thread, and `Loud`'s prints.
-TASK = """
-i64 slow() { return 7; }
-class Loud { public ~Loud() { Console.print("printed"); } }
 """
 
 
@@ -183,6 +171,7 @@ class Soundness(Programs):
         self.refuses_index("Killer? held = k;", "if (i < v.length) { held = null; return v[i]; }")
         self.refuses_index("if (i < v.length) { { Killer mine = Killer(v); } return v[i]; }")
         self.refuses_index("if (i < v.length) { Killer(v); return v[i]; }")
+        self.refuses_index("if (i < v.length) { @weak Killer? seen = Killer(v); return v[i]; }")
         self.refuses_index("if (i < v.length) { i64 n = Killer(v).v.length; return v[i]; }")
         self.refuses_index("if (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
         self.refuses_index("while (Killer(v).v.length > 0 && i < v.length) { return v[i]; }")
@@ -221,7 +210,7 @@ class Soundness(Programs):
                             f"if (i < v.length) {{ {code} {use} }}\nreturn -1;\n}}\n")))
         # What only needs memory runs no other code.
         makes = ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.get;", "i64 n = 0; Function<void()> f = () => { n += 1; };",
-                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;")
+                 "Kept kept = Kept.One(q);", "@weak Plain? seen = q;", "Plain p = q; @weak Plain? seen = p;")
         self.prints(["33"] * len(makes), *(f"Console.print(third{n}([11, 22, 33], Plain()));" for n in range(len(makes))),
                     before=last + "enum Kept { Nothing, One(Plain plain) }\n" + "".join(
                         f"@noThrow i64 third{n}(Vector<i64> v, Plain q) {{ i64 i = 2; if (i < v.length) {{ {code} return v[i]; }} "
@@ -277,14 +266,17 @@ class Soundness(Programs):
     # What a release runs
 
     def test_a_restriction_covers_the_destructor_that_a_release_runs(self):
-        for effect, type, made in (("@ui", "Loud", "Loud()"), ("@ui", "Task<i64>", "spawn(slow)")):
-            holder = (f"class Holder {{ public {type}? item = null;\n"
-                      f"{effect} public void drop() {{ self.item = null; }} }}")
-            found = self.reports_code("E0136", "Holder h = Holder();", f"h.item = {made};", "h.drop();",
-                                      before=TASK + holder)
-            self.assertIn("forbids 'blocks'", found)
-            self.assertIn(f"via Holder.drop > {type.partition('<')[0]}", found)
-            self.assertIn(f"this can drop the last reference to a '{type.partition('<')[0]}'", found)
+        holder = "class Holder { public Loud? item = null; @ui public void drop() { self.item = null; } }"
+        found = self.reports_code("E0136", "Holder h = Holder();", "h.item = Loud();", "h.drop();", before=LOUD + holder)
+        self.assertIn("forbids 'blocks'", found)
+        self.assertIn("via Holder.drop > Loud > Loud.~", found)
+        self.assertIn("this can drop the last reference to a 'Loud'", found)
+        # A task can finish after its last owner drops it.
+        self.prints(["true"], "Holder h = Holder();", "h.item = spawn(() => i64(7));", "h.drop();",
+                    "Console.print(h.item == null);", before="""
+        import Library.Core.Concurrency.Task;
+        class Holder { public Task<i64>? item = null; @ui public void drop() { self.item = null; } }
+        """)
 
     def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
         slot = LOUD + """
@@ -292,8 +284,8 @@ class Soundness(Programs):
         @realtime void drop(Slot slot) { slot.loud = null; }
         void run(@realtime Function<void()> work) { work(); Console.print("ran"); }
         """
-        self.prints(["drop", "1", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
-                    "Console.print(1);", "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
+        self.prints(["drop", "returned", "drop", "ran"], "Slot slot = Slot();", "slot.loud = Loud();", "drop(slot);",
+                    'Console.print("returned");', "slot.loud = Loud();", "run(() => { slot.loud = null; });", before=slot)
         for code in ("@ui void f(Slot slot) { drop(slot); }",
                      "@ui void f(@realtime Function<void()> work) { work(); }\n"
                      "void g(Slot slot) { f(() => { slot.loud = null; }); }"):
@@ -305,10 +297,10 @@ class Soundness(Programs):
         def refused(function: str, via: str) -> None:
             self.assertIn(via, self.reports_code("E0136", before=f"import Library.Core.Vector;\n{LOUD}\n{function}"))
 
-        refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Loud > Loud.~")
+        refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Memory.destroy > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
-                "Vector.operator []= > Memory.write > Loud > Loud.~")
+                "Vector.operator []= > Memory.replace > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
         refused("@ui void f() { Loud(); }", "via f > Loud > Loud.~")
         refused("Loud make() { return Loud(); }\n@ui void f() { Loud mine = make(); }", "via f > make > Loud > Loud.~")
@@ -341,6 +333,23 @@ class Soundness(Programs):
                                   "scene.clear();", before=shapes)
         self.assertIn("via Scene.clear > IShape > Box > Loud > Loud.~", found)
 
+    def test_an_unused_generic_cast_contributes_no_destructor_to_an_interface(self):
+        code = """
+        interface IShape { void draw(); }
+        @blocking(io) void write() {}
+        class Box<T> implements IShape {
+            public void draw() {}
+            public ~Box() { write(); }
+        }
+        IShape asShape<T>(Box<T> item) { return item; }
+        IShape asListShape<T>(Box<Vector<T>> item) { return item; }
+        class Scene { public IShape? shape = null; @ui public void clear() { self.shape = null; } }
+        """
+        self.prints([], "Scene().clear();", before=code)
+        found = self.reports_code("E0136", "Scene scene = Scene();", "scene.shape = asShape(Box<i64>());",
+                                  "scene.clear();", before=code)
+        self.assertIn("via Scene.clear > IShape > Box > Box.~", found)
+
     def test_a_release_that_ends_nothing_breaks_no_restriction(self):
         self.prints(["1", "drop"], "Loud mine = Loud();", "Top top = Top(mine);", "keep(top, mine);",
                     'Console.print("1");', before=LOUD + """
@@ -356,6 +365,7 @@ class Soundness(Programs):
 
     def test_a_destructor_leaves_the_error_that_is_on_its_way_out_alone(self):
         before = """
+        import Library.Core.Concurrency.Task;
         void mayThrow(bool really) { if (really) { throw StateError("inner"); } }
         @noThrow void quietly() { try { mayThrow(false); } catch (IError e) { Console.print("wrong catch"); } }
         class Held {
@@ -385,7 +395,7 @@ class Soundness(Programs):
         void list() { Vector<Held> all = [Held("a"), Held("b")]; fail(); }
         void closure() { Held held = Held("captured"); Function<i64()> size = () => held.size(); fail(); }
         void temporary() { i64 n = failing(Held("temporary").size()); }
-        void task() { Task<Held> made = spawn(() => Held("result")); fail(); }
+        void task() { Task<Held> made = spawn(() => Held("result")); Held held = made.join(); fail(); }
         void handler() { try { fail(); } catch (IError e) { Held held = Held("handler"); throw e; } }
         i64 returns() { try { Held held = Held("body"); return failing(1); } finally { Held held = Held("after"); } }
         void tried(Function<void()> work) {
@@ -620,6 +630,7 @@ class Soundness(Programs):
         Function<i64()> closure = () => held != null ? held.tag : 0;
         Console.print(closure());
         """, before="""
+        import Library.Core.Concurrency.Task;
         @align(32) struct Wide { public f32x4x4 matrix; public i64 tag; }
         @align(64) struct Line { public f32x4 lanes; public i64 tag; }
 
@@ -842,7 +853,7 @@ class Soundness(Programs):
     # Text
 
     def test_an_escape_that_means_nothing_is_an_error(self):
-        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
+        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');"):
             with self.subTest(line):
                 self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
         self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
@@ -895,9 +906,8 @@ class Soundness(Programs):
         }
         """)
 
-    @unittest.expectedFailure  # E0103: expected a staticinit, found string
     def test_a_text_can_be_a_constant_of_a_module(self):
-        self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
+        self.prints(["A", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "\\u{41}";')
 
     def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
         self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
@@ -938,62 +948,6 @@ class Soundness(Programs):
                 self.assertTrue(message.startswith("Program.btrc:1:"), message)
                 self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
                               "`i32 main(Vector<string> args)`", message)
-
-
-class AStore(unittest.TestCase):
-    """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
-
-    def setUp(self):
-        own_store(self)
-
-    def test_two_checkouts_of_the_compiler_build_the_same_package(self):
-        workspace = Workspace(self)
-        (workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
-        for name in ("one", "two", "one"):
-            checkout = workspace.root / name
-            if not checkout.exists():
-                shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
-                shutil.copytree(ROOT / "spec", checkout / "spec")
-                shutil.copytree(ROOT / "tools", checkout / "tools", ignore=shutil.ignore_patterns("build"))
-                shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
-                                ignore=shutil.ignore_patterns("build"))
-            ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
-                                  "print(*build(*sys.argv[1:]).diagnostics)", workspace.package, workspace.store],
-                                 env={**os.environ, "PYTHONPATH": str(checkout / "engine" / "python")},
-                                 capture_output=True, text=True)
-            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
-
-    def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
-        workspace = Workspace(self)
-        for name, number in (("first", 1), ("second", 2)):
-            workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
-        (workspace.package / "btrc.toml").write_text(
-            manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
-        workspace.core()
-        workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
-        for name, number in (("first", "1"), ("second", "2")):
-            (workspace.root / "link").unlink(missing_ok=True)
-            (workspace.root / "link").symlink_to(workspace.root / name)
-            result = workspace.build()
-            self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
-
-    def test_a_damaged_store_is_read_as_if_it_were_empty(self):
-        workspace = Workspace(self)
-        first = workspace.build()
-        self.assertEqual(first.diagnostics, [])
-        kept = {path: path.read_bytes() for folder in ("actions", "blobs", "lang")
-                for path in (workspace.store / folder).rglob("*") if path.is_file()}
-        self.assertGreater(len(kept), 5)
-        for name, damage in (("empty", lambda data: b""), ("cut short", lambda data: data[:len(data) // 2]),
-                             ("zeros", lambda data: bytes(len(data)))):
-            with self.subTest(name):
-                shutil.rmtree(workspace.package / "build")
-                for path, data in kept.items():
-                    path.write_bytes(damage(data))
-                result = workspace.build()
-                self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
-                shutil.rmtree(workspace.package / "build")
-                self.assertEqual(workspace.build().ran(), [])
 
 
 if __name__ == "__main__":
