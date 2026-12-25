@@ -1,169 +1,138 @@
-//! PlanSwitch: replaces what an audio thread works from while it is working.
+//! PlanSwitch: replaces what an audio thread works from while it plays.
 //!
-//! A plan is an object built ahead of time that holds all an audio thread needs for a block. One control thread publishes
-//! plans in one atomic step; audio threads pin the current one for the length of a block. Neither side waits for the other,
-//! and a plan is freed on the control thread, after every audio thread has left it.
-//!
-//! A plan that plays something changes what it holds, such as the memory of a filter. One thread at a time may do that, so it
-//! pins the plan with `enterAlone`, and a second thread gets none until the first one has left. Threads that only read a plan, or
-//! set an `Atomic` in it, use `enter`.
-//!
-//! What a plan is made from can change while that runs: a destructor or a callback can edit it. So whoever makes plans from
-//! something that has edits calls `noteEdit` at each of them and publishes with `rebuild`: the plan that audio threads get in the end has all edits, whenever they came.
+//! A plan is an object that has all that an audio thread needs for a block. The control thread makes it, hands it over whole
+//! with `publish`, and goes on. The audio thread takes the newest one at the start of a block, so it never sees half an edit.
+//! Neither of them ever waits for the other, and a plan that was replaced goes back to the control thread and ends there.
 //! ```btrc
 //! import Library.Audio.Realtime.PlanSwitch;
 //!
-//! class Scale { public f32 factor; public Scale(f32 factor) { self.factor = factor; } }
+//! class Scale { public const f32 factor; public Scale(f32 factor) { self.factor = factor; } }
 //!
 //! void main() {
-//! 	PlanSwitch<Scale> scale = PlanSwitch<Scale>();
-//! 	scale.publish(Scale(0.5));
-//! 	i64? pin = scale.enter();
-//! 	if (pin != null) {
-//! 		Console.print(scale.plan(pin).factor || 1.0); // => 0.5
-//! 		scale.leave(pin);
+//! 	PlanSwitch<Scale> scales = PlanSwitch<Scale>();
+//! 	PlanReader<Scale> reader = scales.takeReader();
+//! 	scales.publish(Scale(0.25));
+//! 	scales.publish(Scale(0.5));
+//! 	Scale? scale = reader.take();
+//! 	if (scale != null) {
+//! 		Console.print(scale.factor); // => 0.5
+//! 		reader.put(scale);
 //! 	}
 //! }
 //! ```
+//!
+//! What a plan changes while it plays, such as the memory of a filter, can go on in the next one: both plans know the same
+//! `AtomicSlot`. The plan that is left puts the object in there, and the next one takes it out. `tryTakeNext` is for that.
 
-import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.BankSwitch;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot};
 
-/// What one bank holds: a plan, or nothing.
-class PlanSlot<T> {
-	T? plan;
+/// The end of the control thread: it publishes plans, and the plans that were replaced end here.
+public class PlanSwitch<T> {
+	/// The way to the reader. It has two places: while the reader takes a plan out of one, the other is free.
+	private const AtomicSlot<T> here = AtomicSlot<T>();
+	private const AtomicSlot<T> there = AtomicSlot<T>();
+	/// The way back, for one plan at a time.
+	private const AtomicSlot<T> back = AtomicSlot<T>();
+	private const Atomic<bool> hasReader = Atomic<bool>(false);
 
-	PlanSlot(T? plan) {
-		self.plan = plan;
+	/// A switch without a plan.
+	public PlanSwitch() {}
+
+	/// The end for the audio thread. There is one at a time: throws `StateError` while an earlier one is still there.
+	@exclusive public PlanReader<T> takeReader() {
+		if (!self.hasReader.trySet(false, true)) {
+			throw StateError("one thread at a time plays this, and it has the reader already");
+		}
+		return PlanReader<T>(self.here, self.there, self.back, self.hasReader);
+	}
+
+	/// Makes `plan` the one that the reader takes for its next block. A plan that it hasn't taken yet is replaced, and ends.
+	public void publish(@exclusive T plan) {
+		// Both end with this function, when the switch is ready for a destructor that publishes again.
+		T? unheard = self.here.tryTake();
+		T? other = self.there.tryTake();
+		if (self.here.isEmpty) {
+			self.here.tryPut(plan);
+		} else {
+			// The reader is just taking the plan before out of there.
+			self.there.tryPut(plan);
+		}
+		self.freeReplaced();
+	}
+
+	/// Lets go of a plan that the reader has left. `publish` does that too, but the reader still has the plan before then.
+	public void freeReplaced() {
+		T? replaced = self.back.tryTake();
 	}
 }
 
-/// The plan one or more audio threads follow, and the ones they are about to leave.
-///
-/// Let go of every reference `plan` returned before calling `leave`: a reference that outlives the pin could be the last one,
-/// and the plan would then be freed on the audio thread.
-public class PlanSwitch<T> {
-	/// One published, one that a block in progress may still use, and one to fill.
-	BankSwitch<PlanSlot<T>> banks;
-	/// Whether a thread is in a plan alone.
-	Atomic<bool> isAlone;
-	/// What a bank without a plan holds.
-	PlanSlot<T> empty;
-	/// The edits of what the plans are made from, and how many of them have been asked to be published.
-	i64 edits = 0;
-	i64 asked = 0;
-	bool isRebuilding = false;
+/// The end of the audio thread, which takes the newest plan for each block.
+public class PlanReader<T> {
+	private const AtomicSlot<T> here;
+	private const AtomicSlot<T> there;
+	private const AtomicSlot<T> back;
+	private const Atomic<bool> hasReader;
+	private const Slot<T> kept = Slot<T>();
+	/// A plan that was left while the way back had one already. The reader takes no new one as long as there is one here, so
+	/// `publish` empties the way back after it puts a plan on the way.
+	private const Slot<T> left = Slot<T>();
 
-	/// Starts with no plan.
-	public PlanSwitch() {
-		PlanSlot<T> empty = PlanSlot<T>(null);
-		self.empty = empty;
-		self.isAlone = Atomic<bool>(false);
-		self.banks = BankSwitch<PlanSlot<T>>([empty, empty, empty], false);
+	PlanReader(AtomicSlot<T> here, AtomicSlot<T> there, AtomicSlot<T> back, Atomic<bool> hasReader) {
+		self.here = here;
+		self.there = there;
+		self.back = back;
+		self.hasReader = hasReader;
 	}
 
-	/// Says that what the plans are made from has changed. Control thread only, as everything that isn't marked `@dsp`.
-	public void noteEdit() {
-		self.edits += 1;
+	~PlanReader() {
+		self.hasReader.set(false);
 	}
 
-	/// What `make` returns. When an edit came in between it is called again, because what it made may miss the edit, and an error
-	/// may only come from lists that changed under it.
-	public TMade whole<TMade>(Function<TMade()> make) {
-		i64 before = self.edits;
-		try {
-			TMade made = make();
-			if (before == self.edits) {
-				return made;
+	/// The plan for the next block: the one that was published last. The caller gives it back with `put` after the block. It's
+	/// `null` before the first `publish`.
+	@exclusive @dsp public T? take() {
+		T? next = self.tryTakeNext();
+		T? before = self.takeKept();
+		if (next == null) {
+			return before;
+		}
+		if (before != null) {
+			self.leave(before);
+		}
+		return next;
+	}
+
+	/// Keeps the plan for the next block.
+	@dsp public void put(@exclusive T plan) {
+		self.kept.put(plan);
+	}
+
+	/// The plan that was published last, or `null` if the reader has had it already. This and the two methods below are what
+	/// `take` is made of, for an audio thread that has something to do with both plans. It has to `leave` the plan that it kept
+	/// before it calls this again.
+	@exclusive @dsp public T? tryTakeNext() {
+		T? left = self.left.take();
+		if (left != null) {
+			if (!self.back.isEmpty) {
+				self.left.put(left);
+				return null;
 			}
-		} catch (IError failed) {
-			if (before == self.edits) {
-				throw failed;
-			}
+			self.back.tryPut(left);
 		}
-		return self.whole(make);
+		return self.here.tryTake() || self.there.tryTake();
 	}
 
-	/// Makes a plan and publishes it. A call from a destructor that runs meanwhile returns at once, and the call that is already
-	/// at it makes another plan, so that the newest one is published last.
-	public void rebuild(Function<T()> make) {
-		self.asked += 1;
-		if (self.isRebuilding) {
-			return;
-		}
-		self.isRebuilding = true;
-		try {
-			i64 done = 0;
-			while (done != self.asked) {
-				T plan = self.whole(make);
-				done = self.asked;
-				self.publish(plan);
-			}
-		} finally {
-			self.isRebuilding = false;
-		}
+	/// The plan that `put` kept, or `null`.
+	@exclusive @dsp public T? takeKept() {
+		return self.kept.take();
 	}
 
-	/// Makes `plan` the one the next block uses, and frees the ones no block is using. Control thread only.
-	public void publish(T plan) {
-		// Made before a bank is chosen: a destructor that publishes a plan meanwhile would choose the same one.
-		PlanSlot<T> slot = PlanSlot<T>(plan);
-		while (true) {
-			i64? spare = self.banks.tryStage();
-			if (spare != null && self.banks.setStagingBank(spare, slot) && self.banks.publish(spare)) {
-				self.freeReplaced();
-				return;
-			}
-			// Two audio threads are each inside a different replaced plan; one of them is a block away from leaving.
+	/// Sends a plan back to the control thread, where it ends.
+	@dsp public void leave(@exclusive T plan) {
+		if (self.back.isEmpty) {
+			self.back.tryPut(plan);
+		} else {
+			self.left.put(plan);
 		}
-	}
-
-	/// Frees the replaced plans that no block is using.
-	private void freeReplaced() {
-		for (i64 i = 0; i < self.banks.bankCount; i += 1) {
-			// Looked at each time, since a plan's destructor can publish another one.
-			i64? current = self.banks.publishedBank;
-			if (current == null || i != current) {
-				self.banks.setStagingBank(i, self.empty);
-			}
-		}
-	}
-
-	/// Pins the current plan, or returns `null` when there is none. Call `leave` with the result when the block is done.
-	@inline @dsp public i64? enter() {
-		return self.banks.enter();
-	}
-
-	/// Pins the current plan for this thread alone, to change what is in it, or returns `null` when there is none or another thread
-	/// is in it alone. Call `leaveAlone` with the result when the block is done.
-	@dsp public i64? enterAlone() {
-		if (!self.isAlone.trySet(false, true)) {
-			return null;
-		}
-		i64? pin = self.enter();
-		if (pin == null) {
-			self.isAlone.set(false);
-		}
-		return pin;
-	}
-
-	/// Gives up a pin of `enterAlone`.
-	@dsp public void leaveAlone(i64 pin) {
-		self.leave(pin);
-		self.isAlone.set(false);
-	}
-
-	/// The plan that `enter` or `enterAlone` pinned.
-	@inline @dsp public T? plan(i64 pin) {
-		PlanSlot<T>? slot = self.banks.bank(pin);
-		if (slot == null) {
-			return null;
-		}
-		return slot.plan;
-	}
-
-	/// Gives up a pin.
-	@inline @dsp public void leave(i64 pin) {
-		self.banks.leave(pin);
 	}
 }

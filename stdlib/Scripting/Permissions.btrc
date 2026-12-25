@@ -26,15 +26,12 @@ public class ScriptPermissions {
 	Function<i64()>? clock = null;
 	public bool allowMutation = true;
 	public bool allowAllBuiltins = true;
-	public Set<string> allowedBuiltins;
-	public Set<string> deniedBuiltins;
-	Set<string> granted = Set<string>();
+	public Set<string> allowedBuiltins = Set<string>();
+	public Set<string> deniedBuiltins = Set<string>();
+	private Set<string> granted = Set<string>();
 
 	/// Creates a permissions policy with safe defaults (100k instructions, depth 64, 10k items, no host functions).
-	public ScriptPermissions() {
-		self.allowedBuiltins = Set<string>();
-		self.deniedBuiltins = Set<string>();
-	}
+	public ScriptPermissions() {}
 
 	/// Standard sandbox profile allowing pure builtins and mutations within default quotas.
 	public static ScriptPermissions standard() {
@@ -43,15 +40,19 @@ public class ScriptPermissions {
 
 	/// Strict sandbox profile with explicit non-negative resource quotas and an empty builtin allowlist (opt-in only).
 	public static ScriptPermissions strict(i64 maxInstructions, i64 maxCallDepth, i64 maxMemoryItems) {
-		if (maxInstructions < 0 || maxCallDepth < 0 || maxMemoryItems < 0) {
-			throw InvalidArgumentError("ScriptPermissions quotas must be non-negative");
-		}
 		ScriptPermissions p = ScriptPermissions();
 		p.maxInstructions = maxInstructions;
 		p.maxCallDepth = maxCallDepth;
 		p.maxMemoryItems = maxMemoryItems;
 		p.allowAllBuiltins = false;
+		p.requireValid();
 		return p;
+	}
+
+	void requireValid() {
+		if (self.maxInstructions < 0 || self.maxCallDepth < 0 || self.maxMemoryItems < 0) {
+			throw InvalidArgumentError("ScriptPermissions quotas must be non-negative");
+		}
 	}
 
 	/// Read-only sandbox profile disallowing list/map mutations (`SetIndex`, `push`, `pop`).
@@ -123,12 +124,6 @@ public class ScriptPermissions {
 
 	/// Whether built-in function `name` is permitted under this policy.
 	public bool isBuiltinAllowed(string name) {
-		if (self.deniedBuiltins.has(name)) {
-			return false;
-		}
-		if (self.allowAllBuiltins) {
-			return true;
-		}
-		return self.allowedBuiltins.has(name);
+		return !self.deniedBuiltins.has(name) && (self.allowAllBuiltins || self.allowedBuiltins.has(name));
 	}
 }

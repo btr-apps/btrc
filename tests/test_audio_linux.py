@@ -71,12 +71,20 @@ SESSION = "wireplumber.profiles = { main = { hardware.audio = disabled hardware.
 LEVELS = """
 import Library.Core.Concurrency.Atomic;
 
+/// What main reads of the blocks that `Levels` got, and how much work every 40th of them does.
+class Tally {
+	public const Atomic<i64> heard = Atomic<i64>(0);
+	public const Atomic<i64> late = Atomic<i64>(0);
+	public const Atomic<i64> rounds = Atomic<i64>(0);
+	public Tally() {}
+}
+
 class Levels implements IAudioCallback {
-	public Atomic<i64> heard = Atomic<i64>(0);
-	public Atomic<i64> late = Atomic<i64>(0);
-	public i64 rounds = 0;
-	i64 calls = 0;
-	f64 made = 0.0;
+	private const Tally tally;
+	private i64 calls = 0;
+	private f64 made = 0.0;
+
+	public Levels(Tally tally) { self.tally = tally; }
 
 	@dsp public void process(AudioBlock block) {
 		Vector<MemoryRange<f32>> outputs = block.outputs;
@@ -93,12 +101,13 @@ class Levels implements IAudioCallback {
 			}
 		}
 		if (inputs.length > 0 && right == inputs.length) {
-			self.heard.add(1);
+			self.tally.heard.add(1);
 		}
 		self.calls += 1;
-		if (self.rounds > 0 && self.calls % 40 == 0) {
-			self.late.add(1);
-			self.made += work(self.rounds);
+		i64 rounds = self.tally.rounds.get();
+		if (rounds > 0 && self.calls % 40 == 0) {
+			self.tally.late.add(1);
+			self.made += work(rounds);
 		}
 	}
 }
@@ -173,8 +182,8 @@ void main() {
 	for device in host.devices() {
 		Console.print(f"{device.id} {device.inputs.count} {device.outputs.count} {device.outputs.isDefault} {device.inputs.isDefault}");
 	}
-	Levels levels = Levels();
-	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("card-out"), AudioEndpoint("card-in"), bufferFrames = 256), levels);
+	Tally levels = Tally();
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("card-out"), AudioEndpoint("card-in"), bufferFrames = 256), Levels(levels));
 	try {
 		stream.start();
 		bool arrived = waitFor(host, () => levels.heard.get() > 100);
@@ -198,14 +207,14 @@ void main() {
 		string result = "";
 		// Another program can make a block late as well, and PipeWire can leave out one on its own, so there are three tries.
 		for (i64 i = 0; i < 3 && result != "as many"; i += 1) {
-			Levels levels = Levels();
-			AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(each), input, bufferFrames = 256), levels);
+			Tally levels = Tally();
+			AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(each), input, bufferFrames = 256), Levels(levels));
 			try {
 				stream.start();
 				Clock.sleepMillis(500);
 				i64 without = stream.xrunCount;
 				stream.stop();
-				levels.rounds = i64(speed * 4.0 * 256.0 / stream.sampleRate);
+				levels.rounds.set(i64(speed * 4.0 * 256.0 / stream.sampleRate));
 				stream.start();
 				Clock.sleepMillis(1500);
 				stream.stop();
@@ -256,9 +265,10 @@ void change(AudioDeviceHost host, AudioStream bridged, AudioStream follower) {
 
 void main() {
 	AudioDeviceHost host = AudioDeviceHost.system();
-	AudioStream bridged = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), AudioEndpoint("test-source"), bufferFrames = 256), Levels());
+	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint("test-sink"), AudioEndpoint("test-source"), bufferFrames = 256);
+	AudioStream bridged = host.open(both, Levels(Tally()));
 	try {
-		AudioStream follower = host.open(AudioStreamConfig(AudioEndpoint()), Levels());
+		AudioStream follower = host.open(AudioStreamConfig(AudioEndpoint()), Levels(Tally()));
 		try {
 			change(host, bridged, follower);
 		} finally {
@@ -277,7 +287,8 @@ void main() {
             lines = self.run_lines("import Library.Audio.Devices.AudioPurpose;\nimport Library.System.Process;\n" + LEVELS + """
 string refusal(AudioDeviceHost host, f64 rate) {
 	try {
-		host.open(AudioStreamConfig(AudioEndpoint("test-sink"), sampleRate = rate, exclusive = true), Levels()).close();
+		AudioStreamConfig alone = AudioStreamConfig(AudioEndpoint("test-sink"), sampleRate = rate, exclusive = true);
+		host.open(alone, Levels(Tally())).close();
 		return "opened";
 	} catch (IError e) {
 		return "refused";
@@ -286,7 +297,8 @@ string refusal(AudioDeviceHost host, f64 rate) {
 
 void main() {
 	AudioDeviceHost host = AudioDeviceHost.system();
-	AudioStream first = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), name = "The radio", purpose = AudioPurpose.Voice), Levels());
+	AudioStreamConfig radio = AudioStreamConfig(AudioEndpoint("test-sink"), name = "The radio", purpose = AudioPurpose.Voice);
+	AudioStream first = host.open(radio, Levels(Tally()));
 	try {
 		first.start();
 		string graph = Process.run("pw-dump", [], timeoutMs = 10000).stdout;
@@ -328,7 +340,8 @@ void main() {
 	// Room for what the daemon has at the start, but not for a hundred settings more.
 	backend.graph = PipeWireGraph.open(64);
 	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), bufferFrames = 256), Levels());
+	AudioStreamConfig config = AudioStreamConfig(AudioEndpoint("test-sink"), bufferFrames = 256);
+	AudioStream stream = host.open(config, Levels(Tally()));
 	try {
 		flood(backend, host, stream);
 	} finally {
@@ -460,7 +473,9 @@ import Library.Audio.Devices.AlsaBackend;
 
 /// Plays what it records, the two channels exchanged.
 class Swap implements IAudioCallback {
-	public Atomic<i64> frames = Atomic<i64>(0);
+	private const Atomic<i64> frames;
+
+	public Swap(Atomic<i64> frames) { self.frames = frames; }
 
 	@dsp public void process(AudioBlock block) {
 		Vector<MemoryRange<f32>> outputs = block.outputs;
@@ -501,20 +516,22 @@ class FileBackend implements IAudioDeviceBackend {
 }
 
 void main() {
-	Swap swap = Swap();
-	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256), swap);
+	Atomic<i64> frames = Atomic<i64>(0);
+	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256);
+	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(both, Swap(frames));
 	try {
 		stream.start();
-		while (swap.frames.get() < 50000 && stream.state == AudioStreamState.Running) {
+		while (frames.get() < 50000 && stream.state == AudioStreamState.Running) {
 			Clock.sleepMillis(1);
 		}
 		stream.stop();
-		Console.print(f"{stream.bufferFrames} {stream.outputLatency} {stream.conversions.length} {swap.frames.get() >= 50000}");
+		Console.print(f"{stream.bufferFrames} {stream.outputLatency} {stream.conversions.length} {frames.get() >= 50000}");
 	} finally {
 		stream.close();
 	}
 	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
-	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05), swap);
+	AudioStreamConfig odd = AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05);
+	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(odd, Swap(frames));
 	try {
 		Console.print(f"{film.sampleRate} {film.conversions.length}");
 	} finally {

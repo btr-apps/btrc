@@ -367,16 +367,6 @@ class Translator {
 		}
 	}
 
-	/// Whether every operand is in its own register, as a place that jumps lead to needs it.
-	private bool isSettled { get {
-		for operand in self.stack {
-			if (operand.kind != OperandKind.Register) {
-				return false;
-			}
-		}
-		return true;
-	} }
-
 	/// Before the variable `slot` changes, gives the operands that are its old value a register.
 	private void keepOld(i64 slot) {
 		for (i64 depth = 0; depth < self.stack.length; depth += 1) {
@@ -461,6 +451,9 @@ class Translator {
 		self.before = self.operandsInUse();
 		self.consume(at);
 		i64 depth = self.stack.length;
+		if (depth < opcodeValues(instruction.op)) {
+			return self.fail(FAIL_EMPTY);
+		}
 		switch (instruction.op) {
 			case ScriptOpcode.Nop:
 				return at + 1;
@@ -477,15 +470,9 @@ class Translator {
 				self.push(Operand(OperandKind.Bool, 0));
 				return at + 1;
 			case ScriptOpcode.Pop:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.pop();
 				return at + 1;
 			case ScriptOpcode.Dup:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				Operand top = self.stack[depth - 1];
 				if (top.kind != OperandKind.Register) {
 					self.push(top);
@@ -501,29 +488,20 @@ class Translator {
 				self.push(Operand(OperandKind.Variable, instruction.a));
 				return at + 1;
 			case ScriptOpcode.SetLocal:
-				return depth < 1 ? self.fail(FAIL_EMPTY) : self.setVariable(at, instruction.a);
+				return self.setVariable(at, instruction.a);
 			case ScriptOpcode.NewLocal:
-				return depth < 1 ? self.fail(FAIL_EMPTY) : self.newVariable(at, instruction.a);
+				return self.newVariable(at, instruction.a);
 			case ScriptOpcode.GetUpvalue:
 				return self.result(at, CodeOp.GetCapture, 0, 0, instruction.a);
 			case ScriptOpcode.SetUpvalue:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.emit(CodeOp.SetCapture, self.useTop(), 0, 0, instruction.a);
 				return at + 1;
 			case ScriptOpcode.GetGlobal:
 				return self.result(at, CodeOp.GetGlobal, 0, 0, self.globalOf(instruction.a));
 			case ScriptOpcode.SetGlobal:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.emit(CodeOp.SetGlobal, self.useTop(), 0, 0, self.globalOf(instruction.a));
 				return at + 1;
 			case ScriptOpcode.DefineGlobal:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.emit(CodeOp.DefineGlobal, self.useTop(), 0, 0, self.globalOf(instruction.a));
 				self.pop();
 				return at + 1;
@@ -538,9 +516,6 @@ class Translator {
 			case ScriptOpcode.Mod:
 				return self.arithmetic(at, CodeOp.Mod);
 			case ScriptOpcode.Neg:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				Operand value = self.pop();
 				if (value.kind == OperandKind.Int && value.value != I32_MIN) {
 					self.push(Operand(OperandKind.Int, -value.value));
@@ -548,9 +523,6 @@ class Translator {
 				}
 				return self.result(at, CodeOp.Neg, self.use(value, depth - 1, 1), 0, 0);
 			case ScriptOpcode.Not:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				return self.condition(at, CodeOp.JumpIfTrue, CodeOp.JumpIfFalse, self.use(self.pop(), depth - 1, 1), 0, true);
 			case ScriptOpcode.Eq:
 				return self.equality(at, false);
@@ -567,23 +539,20 @@ class Translator {
 			case ScriptOpcode.Jump:
 				return self.jump(instruction.a);
 			case ScriptOpcode.JumpIfFalse:
-				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpIfFalse(at, instruction.a);
+				return self.jumpIfFalse(at, instruction.a);
 			case ScriptOpcode.JumpIfFalsePeek:
-				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpAndKeep(at, instruction.a, false);
+				return self.jumpAndKeep(at, instruction.a, false);
 			case ScriptOpcode.JumpIfTruePeek:
-				return depth < 1 ? self.fail(FAIL_EMPTY) : self.jumpAndKeep(at, instruction.a, true);
+				return self.jumpAndKeep(at, instruction.a, true);
 			case ScriptOpcode.MakeList:
 				return instruction.a > depth ? self.fail(FAIL_COLLECTION) : self.collection(at, CodeOp.MakeList, instruction.a, instruction.a);
 			case ScriptOpcode.MakeMap:
 				return instruction.a > depth / 2 ? self.fail(FAIL_COLLECTION) : self.map(at, instruction.a);
 			case ScriptOpcode.GetIndex:
-				return depth < 2 ? self.fail(FAIL_EMPTY) : self.getIndex(at);
+				return self.getIndex(at);
 			case ScriptOpcode.SetIndex:
-				return depth < 3 ? self.fail(FAIL_EMPTY) : self.setIndex(at);
+				return self.setIndex(at);
 			case ScriptOpcode.Len:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				return self.result(at, CodeOp.Length, self.use(self.pop(), depth - 1, 1), 0, 0);
 			case ScriptOpcode.MakeClosure:
 				return self.result(at, CodeOp.MakeFunction, 0, 0, instruction.a);
@@ -595,9 +564,6 @@ class Translator {
 				self.count = 0;
 				return next;
 			case ScriptOpcode.Return:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.emit(CodeOp.Return, self.useTop(), 0, self.count);
 				return -1;
 			case ScriptOpcode.PushTry:
@@ -611,9 +577,6 @@ class Translator {
 				self.emit(CodeOp.PopTry);
 				return at + 1;
 			case ScriptOpcode.Throw:
-				if (depth < 1) {
-					return self.fail(FAIL_EMPTY);
-				}
 				self.emit(CodeOp.Throw, self.useTop(), 0, self.count);
 				return -1;
 		}
@@ -692,9 +655,6 @@ class Translator {
 
 	private i64 arithmetic(i64 at, CodeOp op) {
 		i64 depth = self.stack.length;
-		if (depth < 2) {
-			return self.fail(FAIL_EMPTY);
-		}
 		Operand right = self.pop();
 		Operand left = self.pop();
 		i64 b = self.use(left, depth - 2, 1);
@@ -720,9 +680,6 @@ class Translator {
 
 	private i64 equality(i64 at, bool negated) {
 		i64 depth = self.stack.length;
-		if (depth < 2) {
-			return self.fail(FAIL_EMPTY);
-		}
 		Operand right = self.pop();
 		Operand left = self.pop();
 		i64 a = self.use(left, depth - 2, 1);
@@ -735,9 +692,6 @@ class Translator {
 	/// Compares two operands: `<` or `<=`, or with `greater` the same of the second and the first.
 	private i64 order(i64 at, bool greater, bool orEqual) {
 		i64 depth = self.stack.length;
-		if (depth < 2) {
-			return self.fail(FAIL_EMPTY);
-		}
 		Operand right = self.pop();
 		Operand left = self.pop();
 		i64 a = self.use(left, depth - 2, 1);

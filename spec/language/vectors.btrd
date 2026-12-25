@@ -5,39 +5,39 @@
 // exact literal range/precision checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuStored, gpuParam, gpuColor, IEquatable, IKey, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, gpuElement, gpuStored, gpuParam, gpuColor, IEquatable, IKey, IComparable)
 @range(-65504.0, 65504.0) @precision(11) @layout(2, 2)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, scalar, number, floating, plain, bitwise, packed, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey, IComparable)
+@is(value, scalar, number, floating, plain, bitwise, packed, gpuElement, gpuStored, gpuParam, IEquatable, IKey, IComparable)
 @range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8) @layout(2, 2)
 type bf16;
 
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
+@is(vector, value, plain, bitwise, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(2) @layout(2, 2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
+@is(vector, value, plain, bitwise, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(3) @layout(4, 4)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(vector, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
+@is(vector, value, plain, bitwise, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit, gpuVarying, gpuInterpolated)
 @components(4) @layout(4, 4)
 type Vec4<T : number>;
 
 /// 3x3 column-major matrix of a floating-point type `T`.
-@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
+@is(matrix, value, plain, bitwise, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
 @layout(12, 4)
 type Mat3<T : floating>;
 
 /// 4x4 column-major matrix of a floating-point type `T`.
-@is(matrix, value, plain, bitwise, structuralEq, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
+@is(matrix, value, plain, bitwise, gpuElement, gpuStored, gpuParam, IEquatable, IKey) @derives(staticInit)
 @layout(16, 4)
 type Mat4<T : floating>;
 

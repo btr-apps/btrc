@@ -16,51 +16,82 @@ const i64 LINE_WORDS = 8192;
 const i64 ENDING_NANOS = 1000000000;
 const i64 ENDING_STEP_NANOS = 10000000;
 
-/// Lines, one behind the other. Each begins with a word that has twice its length, plus one if it is for standard error.
+/// Lines that wait. Those that follow each other to the same stream are one block, so that a single write takes them all: a
+/// word that has twice the block's length in bytes, plus one if it is for standard error, and then the lines, with a newline
+/// between two.
 class LineBuffer {
 	private Storage<u64> words = Storage.withRoom<u64>(LINE_WORDS);
 	private i64 used = 0;
+	/// Where the last block begins.
+	private i64 last = 0;
 	/// How much of it is written. The end of the program reads it while the thread writes, to see whether that goes on.
 	private AtomicCell<i64> done = @cell(i64(0));
 
 	LineBuffer() {}
 
-	@inline @noThrow @realtime @send static i64 wordsFor(i64 length) {
+	@inline @noThrow @realtime @send private static i64 wordsFor(i64 length) {
 		return 1 + (length + 7) / 8;
+	}
+
+	@inline @noThrow @realtime @send private Address<u8> bytesAfter(i64 word) {
+		return @reinterpretAddress<u8>(Memory.offset(self.words.start, word + 1));
 	}
 
 	@inline @noThrow @realtime @send bool isEmpty { get => self.used == 0; }
 
-	@inline @noThrow @realtime @send bool fits(i64 count) {
-		return self.used + count <= self.words.capacity;
+	/// How many bytes the last block has, with the newline that goes before the next line. It is 0 if a line for this stream
+	/// begins a new block.
+	@inline @noThrow @realtime @send private i64 bytesBefore(bool toError) {
+		if (self.used == 0) {
+			return 0;
+		}
+		u64 head = Memory.read(self.words.start, self.last);
+		return (head % 2 == 1) == toError ? i64(head / 2) + 1 : 0;
 	}
 
-	/// Makes room for `count` more words.
-	@send void grow(i64 count) {
-		Storage<u64> more = Storage.withRoom<u64>(Math.max(self.words.capacity * 2, self.used + count));
+	/// How many words are used after a line is added.
+	@inline @noThrow @realtime @send private i64 usedWith(i64 length, bool toError) {
+		i64 before = self.bytesBefore(toError);
+		return (before > 0 ? self.last : self.used) + LineBuffer.wordsFor(before + length);
+	}
+
+	@inline @noThrow @realtime @send bool fits(i64 length, bool toError) {
+		return self.usedWith(length, toError) <= self.words.capacity;
+	}
+
+	/// Makes room for one more line.
+	@send void grow(i64 length, bool toError) {
+		Storage<u64> more = Storage.withRoom<u64>(Math.max(self.words.capacity * 2, self.usedWith(length, toError)));
 		Memory.move(more.start, self.words.start, self.used);
 		self.words = more;
 	}
 
-	/// Adds a line that fits. `used` changes last, so that whoever reads this without the lock finds only whole lines.
+	/// Adds a line that fits. The lengths change last, so that whoever reads this without the lock finds only whole lines.
 	@noThrow @realtime @send void add(Address<u8> start, i64 length, bool toError) {
-		Memory.write(self.words.start, self.used, u64(length) * 2 + (toError ? u64(1) : u64(0)));
-		Memory.move(@reinterpretAddress<u8>(Memory.offset(self.words.start, self.used + 1)), start, length);
-		self.used += LineBuffer.wordsFor(length);
+		i64 used = self.usedWith(length, toError);
+		i64 before = self.bytesBefore(toError);
+		if (before == 0) {
+			self.last = self.used;
+		} else {
+			Memory.write(self.bytesAfter(self.last), before - 1, u8('\n'));
+		}
+		Memory.move(Memory.offset(self.bytesAfter(self.last), before), start, length);
+		Memory.write(self.words.start, self.last, u64(before + length) * 2 + (toError ? u64(1) : u64(0)));
+		self.used = used;
 	}
 
 	@inline @noThrow @realtime @send i64 progress { get => Memory.atomicLoad(self.done, i32(MemoryOrder.Relaxed)); }
 
 	/// Writes the lines that aren't written yet, and empties the buffer.
-	@blocking(io) @noThrow @send void write() {
+	@noThrow @send void write() {
 		i64 at = self.progress;
 		while (at < self.used) {
 			u64 head = Memory.read(self.words.start, at);
 			i64 length = i64(head / 2);
-			Address<u8> start = @reinterpretAddress<u8>(Memory.offset(self.words.start, at + 1));
+			Address<u8> start = self.bytesAfter(at);
 			at += LineBuffer.wordsFor(length);
 			Memory.atomicStore(self.done, at, i32(MemoryOrder.Relaxed));
-			Memory.writeLine(start, length, head % 2 == 1);
+			Memory.writeLine(start, length, head % 2 == 1, true);
 		}
 		self.used = 0;
 		Memory.atomicStore(self.done, 0, i32(MemoryOrder.Relaxed));
@@ -93,9 +124,11 @@ class LineWriter {
 
 	private LineWriter() {}
 
-	/// Starts the thread, and gives it all that the program prints from now on. Returns whether the system could.
+	/// Starts the thread, and gives it all that the program prints from now on. Returns whether the system could, and whether
+	/// this is a program: a library writes its lines at once.
 	static bool start() {
-		if (!Thread.runBeside()) {
+		Address<AtomicCell<i32>> state = Memory.offset(Memory.own<AtomicCell<i32>>(OWN_LINES), 2);
+		if (!Thread.runBeside() || Memory.atomicLoad(Memory.read(state, 0), i32(MemoryOrder.Acquire)) != LINES_AT_ONCE) {
 			return false;
 		}
 		LineWriter writer = LineWriter();
@@ -103,13 +136,15 @@ class LineWriter {
 		if (!Thread.start(() => { writer.run(); }, ending, ending.isOver)) {
 			return false;
 		}
-		Memory.takeLines((Address<u8> start, i64 length, bool toError) => {
+		LineTaker take = (Address<u8> start, i64 length, bool toError) => {
 			if (@addressInt(start) == 0) {
 				writer.end();
 			} else {
 				writer.add(start, length, toError);
 			}
-		});
+		};
+		Memory.put<Memory, LineTaker>(null, Memory.own<LineTaker>(OWN_LINES), 0, take);
+		Memory.atomicStore(Memory.read(state, 0), LINES_TAKEN, i32(MemoryOrder.Release));
 		return true;
 	}
 
@@ -121,18 +156,17 @@ class LineWriter {
 
 	/// Takes a line. Without memory for a larger buffer, the line is written at once, before those that wait.
 	@noThrow @send void add(Address<u8> start, i64 length, bool toError) {
-		i64 count = LineBuffer.wordsFor(length);
 		self.lock.acquire();
-		while (!self.open.fits(count) && !self.open.isEmpty && Thread.current() != self.window) {
+		while (!self.open.fits(length, toError) && !self.open.isEmpty && Thread.current() != self.window) {
 			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
 			self.lock.release();
 			Thread.wait(self.emptied, seen, I64_MAX);
 			self.lock.acquire();
 		}
 		bool fits = true;
-		if (!self.open.fits(count)) {
+		if (!self.open.fits(length, toError)) {
 			try {
-				self.open.grow(count);
+				self.open.grow(length, toError);
 			} catch (IError noMemory) {
 				fits = false;
 			}
@@ -148,7 +182,7 @@ class LineWriter {
 			Thread.wake(self.filled, true);
 		}
 		if (!fits) {
-			Memory.writeLine(start, length, toError);
+			Memory.writeLine(start, length, toError, true);
 		}
 	}
 
@@ -171,7 +205,6 @@ class LineWriter {
 			self.lock.release();
 			self.announce();
 			full.write();
-			Memory.flushLines();
 			try {
 				full.shrink();
 			} catch (IError noMemory) {}
@@ -208,6 +241,5 @@ class LineWriter {
 		if (held) {
 			self.lock.release();
 		}
-		Memory.flushLines();
 	}
 }

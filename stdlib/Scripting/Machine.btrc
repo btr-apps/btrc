@@ -1,6 +1,6 @@
 //! Machine: runs the code of scripts.
 
-import Library.Scripting.{Calls, Code, Collector, EntryTable, Error, Frames, Heap, Natives, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
+import Library.Scripting.{Builtins, Calls, Code, Collector, EntryTable, Error, Frames, Heap, Natives, OpcodeTable, Operations, Permissions, Program, Slot, Translation, Usage};
 
 /// How many calls from host functions back into the script may be inside each other. Each takes some of the thread's own stack:
 /// 16 fit into 400 KB, and Apple's systems give a thread 512 KB.
@@ -28,6 +28,7 @@ class ScriptMachine {
 	ScriptPermissions permissions;
 	ScriptOperations operations;
 	ScriptCollector collector;
+	private ScriptBuiltins builtins;
 
 	/// Whether the host can still run scripts, and whether it has let go of the engine.
 	bool isOpen = true;
@@ -73,6 +74,7 @@ class ScriptMachine {
 		self.globals = globals;
 		self.stack = stack;
 		self.operations = operations;
+		self.builtins = ScriptBuiltins(operations);
 		ScriptCollector collector = ScriptCollector(heap, program, globals, stack, operations, usage, changes);
 		self.collector = collector;
 		usage.collector = collector;
@@ -119,8 +121,8 @@ class ScriptMachine {
 	}
 
 	/// Notes that the host has let go of a value. An engine that has ended is freed with the last one, unless its own tables
-	/// have a value that refers to it, in a list that the host made, or another engine does. Then it has to collect, but not while a script of the other one runs: that
-	/// one frees it when it is closed.
+	/// have a value that refers to it, in a list that the host made, or another engine does. Then it has to collect, but not
+	/// while a script of the other one runs: that one frees it when it is closed.
 	@noThrow void endIfUnused() {
 		if (self.heap.references > self.collectAtReferences || !self.hasEnded || self.collector.isFreeing) {
 			return;
@@ -896,7 +898,6 @@ class ScriptMachine {
 		if (!self.globals.isDefined(number)) {
 			self.usage.workOnText(self.globals.nameOf(number).length);
 			self.usage.take(1);
-			self.globals.items += 1;
 		} else if (!self.permissions.allowMutation) {
 			throw ScriptSandboxError(f"redefining existing global '{self.globals.nameOf(number)}' is disallowed in read-only sandbox", self.usage.counts.line);
 		}
@@ -929,7 +930,7 @@ class ScriptMachine {
 			}
 			self.heap.store(first + i, variable);
 		}
-		self.program.keep(i64(entry.script));
+		self.program.keepScriptOf(function);
 		return made;
 	}
 
@@ -963,7 +964,7 @@ class ScriptMachine {
 		if (function.callback != null) {
 			return OutsideCalls.ofHost(self, function, first, count);
 		}
-		return self.operations.natives.call(function, self.operations, NativeArguments(self.stack.registers, first, count));
+		return self.builtins.call(function, self.stack.registers.subrange(first, count));
 	}
 
 	/// Ends the function that runs now, which returns `value`.
