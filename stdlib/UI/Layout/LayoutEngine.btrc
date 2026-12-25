@@ -1,9 +1,8 @@
-//! LayoutEngine: zero-alloc-per-frame 6-pass non-recursive unified Z-layered `Grid` layout solver.
+//! LayoutEngine: gives each node of a window its place, without allocating in a frame.
 //!
-//! Unifies single-axis stacks, Fixed/Fr/Auto/Virtual tracks, resizable split dividers, 12-column
-//! responsive breakpoints, and Z-layered overlapping cells (multiple children sharing `(col, row)`
-//! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
-//! `backingScale` on settle with `view_rebuilds == 0` across resizes.
+//! Everything is a grid: a row, a column, tracks with fixed and shared sizes, columns that follow the width of the window, and cells
+//! that lie over each other in the order of their `zIndex`. Places are rounded to the pixels of the screen, and only the nodes that
+//! moved are told to the backend. When nothing could have moved, nothing is solved.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Hash;

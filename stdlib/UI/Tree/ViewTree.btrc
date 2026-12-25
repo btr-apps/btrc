@@ -155,11 +155,6 @@ public class ViewTree {
 		}
 	}
 
-	/// Closes the bindings of `node`, which stays.
-	public void closeBindings(Handle<View> node) {
-		NodeBinding.closeAll(self.storage.takeBindings(self.requireSlot(node), null));
-	}
-
 	/// Closes the bindings of all nodes. What a function kept ends with its binding, and its destructor can use this tree. So
 	/// no node has a binding by then.
 	public void closeAllBindings() {
@@ -865,20 +860,6 @@ public class ViewTree {
 			return false;
 		}
 		if (cfg.setTrackFraction(isRow, trackIndex, fraction)) {
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-			return true;
-		}
-		return false;
-	}
-
-	/// Resizes two adjacent Grid split tracks around `dividerIndex` by `deltaPx` inside `containerExtent`.
-	public bool dragGridDivider(Handle<View> handle, bool isRow, i64 dividerIndex, f64 deltaPx, f64 containerExtent) {
-		i64 s = self.requireSlot(handle);
-		GridTrackConfig? cfg = self.storage.gridConfigs[s];
-		if (cfg == null) {
-			return false;
-		}
-		if (cfg.dragDivider(isRow, dividerIndex, deltaPx, containerExtent)) {
 			self.markDirtySlot(s, PROP_BIT_LAYOUT);
 			return true;
 		}
