@@ -252,10 +252,22 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
 
     def test_a_struct_with_pointers_keeps_what_they_go_to(self):
         self.prints(
-            ["2 2 true", "7202 14", "too many", "24", "10", "4"], LINKED_MANIFEST, LINKED,
+            ["2 2 true", "7202 14", "too many", "outside -1", "outside 2", "24", "10", "14", "4"],
+            LINKED_MANIFEST, LINKED,
             "MemoryRange<LkPoint> points(f32 first, f32 second) {\n"
             "\tMemoryRange<LkPoint> made = MemoryRange.allocate<LkPoint>(2);\n\tmade[0] = LkPoint(first, 2.0);\n"
             "\tmade[1] = LkPoint(second, 4.0);\n\treturn made;\n}\n\n"
+            "LkOpenInfo keepSecond() {\n"
+            "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
+            "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
+            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n"
+            "\tconst MemoryRange<u8> given = words;\n\tmany[1].code.pWords = given;\n"
+            "\tfor index in [-1, many.length] {\n"
+            "\t\ttry { Console.print(many[index].length); }\n"
+            '\t\tcatch (IndexError e) { Console.print(f"outside {e.index}"); }\n\t}\n'
+            "\tLkOpenInfo kept = many[1];\n"
+            '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
+            "\treturn kept;\n}\n\n"
             'void main() {\n\tLkOpenInfo info = LkOpenInfo();\n\tinfo.pName = "four";\n'
             '\tinfo.ppNames = ["a", "abc"];\n'
             "\tinfo.pPoints = points(1.0, 3.0);\n\tLkExtra extra = LkExtra();\n\textra.more = 5;\n"
@@ -264,11 +276,8 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             '\tvar (code, sum) = lk_open(info);\n\tConsole.print(f"{code} {i32(sum)}");\n'
             "\ttry {\n\t\tinfo.pointCount = 3;\n\t} catch (PlatformError error) {\n"
             '\t\tConsole.print("too many");\n\t}\n'
-            "\tLkOpenInfo many = LkOpenInfo(2);\n\tmany[0].whole = 10;\n"
-            "\tmany[1].clears[1].color.f = [f32(0.0), 0.0, 2.0, 0.0];\n"
-            "\tMemoryRange<u8> words = MemoryRange.allocate<u8>(8);\n\twords[4] = 4;\n"
-            "\tconst MemoryRange<u8> given = words;\n\tmany[1].code.pWords = given;\n"
-            '\tConsole.print(f"{lk_total(many)}");\n\tmany.length = 1;\n\tConsole.print(f"{lk_total(many)}");\n'
+            "\tLkOpenInfo kept = keepSecond();\n"
+            "\tConsole.print(lk_total(kept));\n"
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
     def test_a_struct_owns_its_utf16_text(self):
