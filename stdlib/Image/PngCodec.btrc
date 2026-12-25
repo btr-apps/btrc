@@ -9,58 +9,39 @@ public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth =
 
 /// Pure-btrc PNG encoder and decoder.
 public class PngCodec {
-	@inline @realtime private static PngWireFilter? fixedWireFilter(PngFilterMode mode) {
-		switch (mode) {
-			case PngFilterMode.None:
-				return PngWireFilter.None;
-			case PngFilterMode.Sub:
-				return PngWireFilter.Sub;
-			case PngFilterMode.Up:
-				return PngWireFilter.Up;
-			case PngFilterMode.Average:
-				return PngWireFilter.Average;
-			case PngFilterMode.Paeth:
-				return PngWireFilter.Paeth;
-			case PngFilterMode.Adaptive:
-				return null;
-		}
-	}
-
-	private static void filterRow(PngWireFilter filterType, MemoryRange<u8> cur, MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, MemoryRange<u8> dst) {
-		switch (filterType) {
+	/// Filters the row `cur` into `out`. `above` is the row before it, or zeros for the first one.
+	private static void filterRow(PngWireFilter filter, MemoryRange<u8> cur, MemoryRange<u8> above, i64 bpp, MemoryRange<u8> out) {
+		switch (filter) {
 			case PngWireFilter.None:
-				dst.copyRange(0, cur, 0, rowBytes);
+				out.copyFrom(cur);
 			case PngWireFilter.Sub:
-				for (i64 i = 0; i < rowBytes; i += 1) {
+				for (i64 i = 0; i < cur.length; i += 1) {
 					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
-					dst[i] = u8((i32(cur[i]) - i32(left)) & 0xFF);
+					out[i] = u8((i32(cur[i]) - i32(left)) & 0xFF);
 				}
 			case PngWireFilter.Up:
-				for (i64 i = 0; i < rowBytes; i += 1) {
-					u8 up = hasPrev ? prev[i] : u8(0);
-					dst[i] = u8((i32(cur[i]) - i32(up)) & 0xFF);
+				for (i64 i = 0; i < cur.length; i += 1) {
+					out[i] = u8((i32(cur[i]) - i32(above[i])) & 0xFF);
 				}
 			case PngWireFilter.Average:
-				for (i64 i = 0; i < rowBytes; i += 1) {
+				for (i64 i = 0; i < cur.length; i += 1) {
 					i32 left = i >= bpp ? i32(cur[i - bpp]) : 0;
-					i32 up = hasPrev ? i32(prev[i]) : 0;
-					dst[i] = u8((i32(cur[i]) - ((left + up) >> 1)) & 0xFF);
+					out[i] = u8((i32(cur[i]) - ((left + i32(above[i])) >> 1)) & 0xFF);
 				}
 			case PngWireFilter.Paeth:
-				for (i64 i = 0; i < rowBytes; i += 1) {
+				for (i64 i = 0; i < cur.length; i += 1) {
 					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
-					u8 up = hasPrev ? prev[i] : u8(0);
-					u8 upLeft = (hasPrev && i >= bpp) ? prev[i - bpp] : u8(0);
-					u8 pred = pngPaeth(left, up, upLeft);
-					dst[i] = u8((i32(cur[i]) - i32(pred)) & 0xFF);
+					u8 upLeft = i >= bpp ? above[i - bpp] : u8(0);
+					out[i] = u8((i32(cur[i]) - i32(pngPaeth(left, above[i], upLeft))) & 0xFF);
 				}
 		}
 	}
 
-	private static i64 scoreFiltered(MemoryRange<u8> buf, i64 rowBytes) {
+	/// How large the values of a filtered row are, as signed bytes. A row with small ones is compressed better.
+	private static i64 scoreFiltered(MemoryRange<u8> filtered) {
 		i64 score = 0;
-		for (i64 i = 0; i < rowBytes; i += 1) {
-			i32 b = i32(buf[i]);
+		for value in filtered {
+			i32 b = i32(value);
 			score += i64(b < 128 ? b : (256 - b));
 		}
 		return score;
@@ -87,15 +68,16 @@ public class PngCodec {
 		MemoryRange<u8> bestBuf = MemoryRange.allocate<u8>(rowBytes);
 		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(isDeep ? rowBytes : 0), MemoryRange.allocate<u8>(isDeep ? rowBytes : 0)];
 		Vector<PngWireFilter> allFilters = [PngWireFilter.None, PngWireFilter.Sub, PngWireFilter.Up, PngWireFilter.Average, PngWireFilter.Paeth];
-		PngWireFilter? fixedFilter = PngCodec.fixedWireFilter(filterMode);
+		// `Adaptive` is none of the format's filters.
+		PngWireFilter? fixedFilter = PngWireFilter.of(u8(filterMode));
+		MemoryRange<u8> nothing = MemoryRange.allocate<u8>(rowBytes);
 
 		for (i64 y = 0; y < h; y += 1) {
-			bool hasPrev = y > 0;
-			MemoryRange<u8> cur = img.bytes.slice(y * rowBytes, rowBytes);
-			MemoryRange<u8> prev = hasPrev ? img.bytes.slice((y - 1) * rowBytes, rowBytes) : cur;
+			MemoryRange<u8> cur = img.bytes.subrange(y * rowBytes, rowBytes);
+			MemoryRange<u8> above = y > 0 ? img.bytes.subrange((y - 1) * rowBytes, rowBytes) : nothing;
 			if (isDeep) {
 				// A file has the high byte of 16 bits first.
-				prev = swapped[(y + 1) % 2];
+				above = swapped[(y + 1) % 2];
 				cur = swapped[y % 2];
 				for (i64 i = 0; i + 1 < rowBytes; i += 2) {
 					cur[i] = img.bytes[y * rowBytes + i + 1];
@@ -106,8 +88,8 @@ public class PngCodec {
 			if (fixedFilter == null) {
 				i64 bestScore = I64_MAX;
 				for ft in allFilters {
-					PngCodec.filterRow(ft, cur, prev, hasPrev, rowBytes, bpp, cand);
-					i64 sc = PngCodec.scoreFiltered(cand, rowBytes);
+					PngCodec.filterRow(ft, cur, above, bpp, cand);
+					i64 sc = PngCodec.scoreFiltered(cand);
 					if (sc < bestScore) {
 						bestScore = sc;
 						chosen = ft;
@@ -116,7 +98,7 @@ public class PngCodec {
 				}
 			} else {
 				chosen = fixedFilter;
-				PngCodec.filterRow(chosen, cur, prev, hasPrev, rowBytes, bpp, bestBuf);
+				PngCodec.filterRow(chosen, cur, above, bpp, bestBuf);
 			}
 			i64 outOff = y * scanlineLen;
 			raw[outOff] = u8(chosen);
@@ -133,6 +115,12 @@ public class PngCodec {
 		writePngChunk(out, PngChunkType.IDAT, idat);
 		writePngChunk(out, PngChunkType.IEND, MemoryRange.allocate<u8>(0));
 		return out.toMemoryRange();
+	}
+
+	/// Whether `bytes` start like a PNG. The rest of its signature shows whether the file was changed on the way, as text is, and
+	/// `decode` says so.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == PNG_START;
 	}
 
 	/// Reads the size, colors and EXIF of a PNG. The start of the file is enough, up to its first image data chunk.

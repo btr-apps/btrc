@@ -33,7 +33,7 @@ void main() {
 	Expect.equal(same.changedPixels, 0);
 	Expect.equal(same.totalPixels, 64);
 	Expect.equal(same.beforeSha256.length, 64);
-	Expect.equalText(same.beforeSha256, same.afterSha256);
+	Expect.equal(same.beforeSha256, same.afterSha256);
 	Image imgA = fA.clone();
 	Image imgB = fB.clone();
 	ImageDiff.assertNoJump(imgA, imgB, 0.0);

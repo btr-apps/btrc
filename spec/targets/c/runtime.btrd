@@ -407,6 +407,7 @@ irreducible catchClause;
 	catchLabel = "catch__{n}",
 	finallyErrLabel = "finally_err__{n}",
 	retRef = "ret__{n}",
+	choice = "({check} ? {expr} : {ret})",
 	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",
@@ -485,7 +486,7 @@ irreducible lazyParameter;
 @emit("{parameter}")
 irreducible exclusiveParameter;
 
-@emit("{member}", helpers = "{member.direct}")
+@emit("{member}")
 irreducible exclusiveMember;
 
 @emit("{signature}")
@@ -494,7 +495,7 @@ irreducible exclusiveSignature;
 @emit("{declaration}")
 irreducible exclusiveDeclaration;
 
-@emit("{member}", helpers = "{member.direct}")
+@emit("{member}")
 irreducible exclusiveWithSelf;
 
 // Concurrency types, irreducible templates, and C11 atomic / pthread helpers.
