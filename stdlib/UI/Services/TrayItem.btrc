@@ -20,7 +20,6 @@ public class TrayItem {
 		self.peer = PlatformTrayPeer(title, tooltip, symbolIcon);
 	}
 
-	@inline @realtime public bool isNative { get => self.peer.isNative; }
 	public string nativeTitle { get => self.peer.nativeTitle; }
 	public string nativeTooltip { get => self.peer.nativeTooltip; }
 	public bool hasNativeMenu { get => self.peer.hasNativeMenu; }
