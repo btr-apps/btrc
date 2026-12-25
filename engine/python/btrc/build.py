@@ -89,7 +89,8 @@ class Inputs:
 
 
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
-          profile: str = "", check_only: bool = False, processor: str = "") -> Result:
+          profile: str = "", check_only: bool = False, processor: str = "", only_look: bool = False) -> Result | None:
+    """Builds a package. With `only_look` it does nothing but look: the last build's result, if that still holds."""
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     lock = None
@@ -106,6 +107,8 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
                     steps = [Step(stage, name, False) for stage, name in last["steps"]]
                     return Result(steps, last["diagnostics"], last["executable"], 0, 0,
                                   time.perf_counter() - started, outputs=last["outputs_list"], why=last["why"])
+            if only_look:
+                return None
             if check_only or lock is not None:
                 break
             lock = alone(package)  # and then it looks again: the build that it waited for can have done its work
