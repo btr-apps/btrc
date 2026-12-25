@@ -160,6 +160,7 @@ CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set num
          "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
          "FlatIntMap set", "Deque turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
          "slice a range", "multiply 128 bits", "round to whole")
+PACKAGES = ("Library.Core",)  # what the program uses, each in the folder of its name
 BUILD = """import json, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], jobs=int(sys.argv[3]), profile="release")
@@ -172,7 +173,7 @@ def executable(tree: Path, folder: Path, jobs: int) -> str:
     package = folder / "Benchmark"
     package.mkdir(parents=True)
     (package / "btrc.toml").write_text(
-        manifest("Benchmark", folders={"Library.Core": tree / "stdlib" / "Core"}))
+        manifest("Benchmark", folders={each: tree / "stdlib" / each.removeprefix("Library.") for each in PACKAGES}))
     (package / "Main.btrc").write_text(PROGRAM)
     ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(package), str(folder / "store"), str(jobs)],
                          capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "engine/python"})

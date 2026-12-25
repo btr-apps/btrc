@@ -120,7 +120,6 @@ public class Menu {
 	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
 	PlatformMenuPeer peer;
 	private const Commands commands;
-	private Vector<MenuRow> rows = [];
 	private Vector<Submenu> submenus = [];
 	/// How many times the rows were set.
 	private i64 changes = 0;
@@ -129,8 +128,8 @@ public class Menu {
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
 	public Menu(string title, Vector<Command> shown, Commands commands) {
 		self.commands = commands;
-		self.peer = PlatformMenuPeer(title, (name) => { commands.press(name); });
-		self.peer.onOpen = () => { @weak(self)?.showStates(); };
+		self.peer = PlatformMenuPeer(title, (name) => { commands.press(name); },
+			(name) => (commands.isEnabled(name), commands.isOn(name) == true));
 		self.setCommands(shown);
 	}
 
@@ -183,24 +182,9 @@ public class Menu {
 		}
 		Vector<Submenu> oldSubs = self.submenus;
 		self.submenus = subs;
-		self.rows = rows;
 		self.peer.show(made);
 		for old in oldSubs {
 			old.menu.close();
-		}
-		self.showStates();
-	}
-
-	/// Shows which commands can run now and which are on. A menu does that by itself before it opens.
-	private void showStates() {
-		if (self.isClosed) {
-			return;
-		}
-		for row in self.rows {
-			Command? command = row.command;
-			if (command != null) {
-				self.peer.setState(command.name, self.commands.isEnabled(command.name), self.commands.isOn(command.name) == true);
-			}
 		}
 	}
 
@@ -208,12 +192,15 @@ public class Menu {
 	/// can't run now.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
-		self.showStates();
+		return self.commands.isEnabled(name) && self.click(name);
+	}
+
+	private bool click(string name) {
 		if (self.peer.triggerNativeItem(name)) {
 			return true;
 		}
 		for submenu in self.submenus {
-			if (submenu.menu.triggerItem(name)) {
+			if (submenu.menu.click(name)) {
 				return true;
 			}
 		}
@@ -251,7 +238,7 @@ public class MenuBar {
 	public MenuBar(Commands commands) {
 		self.commands = commands;
 		self.root = Menu("MainMenu", [], commands);
-		self.root.peer.onOpen = () => { @weak(self)?.update(); };
+		self.root.peer.onUpdate = () => { @weak(self)?.update(); };
 		self.update();
 	}
 

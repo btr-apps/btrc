@@ -1,17 +1,24 @@
 //! AudioProcessor: what an effect, an instrument or a meter is to the graph, bus or chain that plays it.
 //!
-//! A processor is its settings, and makes a new state for each place that plays it. The state belongs to the audio thread of that
-//! place from then on, so setting a parameter, moving the processor or preparing it again never touches something that is playing.
+//! A processor is its settings, and makes a new state for each place that plays it. The state goes to the audio thread of that
+//! place, which has it alone from then on. The settings are for every thread, so a knob reaches each state with the next block.
 //! ```btrc
 //! import Library.Audio.DSP.AudioParameters;
 //! import Library.Audio.DSP.AudioProcessor;
 //! import Library.Core.Math.ParameterRange;
 //!
 //! class Halver extends AudioProcessorBase {
-//! 	Halver() {
-//! 		super([AudioParameter("amount", "", ParameterRange(0.0, 1.0, 0.5))]);
+//! 	public Halver() { super([AudioParameter("amount", "", ParameterRange(0.0, 1.0, 0.5))]); }
+//! 	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+//! 		return HalverState(self.parameters);
 //! 	}
-//! 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+//! }
+//!
+//! class HalverState implements IAudioProcessorState {
+//! 	private const AudioParameters parameters;
+//! 	HalverState(AudioParameters parameters) { self.parameters = parameters; }
+//! 	@dsp public void reset() {}
+//! 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 //! 		f32 gain = self.parameters[0];
 //! 		for (i64 i = 0; i < left.length && i < right.length && i < frames; i += 1) {
 //! 			left[i] = left[i] * gain;
@@ -22,17 +29,20 @@
 //!
 //! void main() {
 //! 	Halver halver = Halver();
-//! 	halver.parameters[0] = 7.0;
-//! 	Console.print(halver.parameters[0]); // => 1
+//! 	IAudioProcessorState state = halver.newState(48000.0, 64);
+//! 	halver.parameters[0] = 0.25;
+//! 	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+//! 	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+//! 	left[0] = 1.0;
+//! 	state.processBlock(left, right, 64);
+//! 	Console.print(left[0]); // => 0.25
 //! }
 //! ```
 
-import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.AudioParameters;
-import Library.Audio.Realtime.PlanSwitch;
-import Library.Core.Concurrency.Atomic;
 
-/// The delay lines, filter memories and envelopes of a processor in one place, and the code that runs them.
+/// What plays a processor in one place: its delay lines, filter memories and envelopes, and the code that runs them. One thread
+/// at a time has it. What it shares with others, such as the settings, is an object that any thread can use.
 public interface IAudioProcessorState {
 	/// Goes back to silence.
 	@dsp void reset();
@@ -44,12 +54,12 @@ public interface IAudioProcessorState {
 /// A stereo audio processor: its settings, and how to make what plays it. One processor may be in several graphs, buses and
 /// chains at once; each place has a state of its own, so each has its own echoes, and all follow the same settings.
 public interface IAudioProcessor {
-	/// The settings. Any thread may set them while another one runs the processor.
+	/// The settings. Any thread may set them while another one runs a state.
 	@dsp AudioParameters parameters { get; }
 
-	/// Makes the state for one place that plays the processor in blocks of up to `maxBlockSize` samples at `sampleRate`.
-	/// Control thread only. Never changes a state it made before, which an audio thread may be running.
-	IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize);
+	/// Makes the state for one place that plays the processor in blocks of up to `maxBlockSize` samples at `sampleRate`. Nothing
+	/// else has the state, so the place can give it to its audio thread.
+	@exclusive IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize);
 }
 
 /// How many of `frames` both sides have.
@@ -57,99 +67,15 @@ public interface IAudioProcessor {
 	return Math.max(Math.min(frames, Math.min(left.length, right.length)), 0);
 }
 
-/// A processor with settings. Extend `AudioProcessorBase` or `StatefulAudioProcessor` rather than this class.
-public abstract class ParameterizedProcessor implements IAudioProcessor {
+/// A processor with settings, for programs to extend.
+///
+/// A state that works something out from the settings, such as filter coefficients, does that again when `parameters.version` differs.
+public abstract class AudioProcessorBase implements IAudioProcessor {
 	public const AudioParameters parameters;
 
-	public ParameterizedProcessor(Vector<AudioParameter> parameters) {
+	public AudioProcessorBase(Vector<AudioParameter> parameters) {
 		self.parameters = AudioParameters(parameters);
 	}
 
-	public abstract IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize);
-}
-
-/// Base of a processor that works each sample out from the input and its settings, and keeps nothing for the next block. One
-/// that does keep something, such as a filter or a delay, extends `StatefulAudioProcessor`.
-public abstract class AudioProcessorBase extends ParameterizedProcessor {
-	public AudioProcessorBase(Vector<AudioParameter> parameters) {
-		super(parameters);
-	}
-
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
-		return StatelessRun(self);
-	}
-
-	/// Called where a state would go back to silence. There is nothing to do, unless a processor counts these.
-	@dsp public void reset() {}
-
-	@dsp public abstract void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames);
-}
-
-/// The state of a processor that has none: it runs the processor itself.
-class StatelessRun implements IAudioProcessorState {
-	AudioProcessorBase processor;
-
-	StatelessRun(AudioProcessorBase processor) {
-		self.processor = processor;
-	}
-
-	@dsp public void reset() {
-		self.processor.reset();
-	}
-
-	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		self.processor.processBlock(left, right, frames);
-	}
-}
-
-/// Base of a processor that keeps something from block to block. All of that is in the states that `newState` makes; the
-/// processor itself holds only settings that any thread may change.
-///
-/// A state that works something out from the settings, such as filter coefficients, does that again when `parameters.version` differs.
-public abstract class StatefulAudioProcessor extends ParameterizedProcessor {
-	/// The state that `processBlock` runs when the processor is used without a graph, bus or chain.
-	const PlanSwitch<IAudioProcessorState> ownState = PlanSwitch<IAudioProcessorState>();
-	const Atomic<bool> resetAsked = Atomic<bool>(false);
-
-	public StatefulAudioProcessor(Vector<AudioParameter> parameters) {
-		super(parameters);
-	}
-
-	/// Gets the processor ready to be used by itself. Control thread only. A block that another thread runs meanwhile ends with the
-	/// state it began with.
-	public void prepare(f64 sampleRate, i64 maxBlockSize) {
-		requireValidSampleRate(sampleRate, "StatefulAudioProcessor.prepare");
-		if (maxBlockSize <= 0) {
-			throw InvalidArgumentError("StatefulAudioProcessor.prepare: maxBlockSize must be positive");
-		}
-		self.ownState.publish(self.newState(sampleRate, maxBlockSize));
-	}
-
-	/// Clears what `prepare` made (`@dsp`), before the next block when another thread is in one now.
-	@dsp public void reset() {
-		self.resetAsked.set(true);
-		i64? pin = self.start();
-		if (pin != null) {
-			self.ownState.leaveAlone(pin);
-		}
-	}
-
-	/// Processes `frames` stereo samples in place (`@dsp`), and leaves them as they are before the first `prepare`. One thread at a
-	/// time runs the processor by itself: a second one that calls this meanwhile gets its samples back as they were.
-	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		i64? pin = self.start();
-		if (pin != null) {
-			self.ownState.plan(pin)?.processBlock(left, right, frames);
-			self.ownState.leaveAlone(pin);
-		}
-	}
-
-	/// Pins the state for this thread alone, cleared if that was asked for.
-	@dsp private i64? start() {
-		i64? pin = self.ownState.enterAlone();
-		if (pin != null && self.resetAsked.trySet(true, false)) {
-			self.ownState.plan(pin)?.reset();
-		}
-		return pin;
-	}
+	@exclusive public abstract IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize);
 }

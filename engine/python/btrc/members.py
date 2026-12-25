@@ -9,7 +9,7 @@ from .inference import Core, Inference, wrap_implicit
 from .loader import TYPE, VALUE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter, qualify_type
-from .symbol_table import CheckError, UserType, Word, resolved
+from .symbol_table import CheckError, UserType, Word, named, resolved
 from .type_text import plural
 
 
@@ -252,9 +252,27 @@ class Members(Inference):
                 raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
             core.values[index] = self.object
 
+    def open_to_all(self, value: Word, type: str) -> None:
+        """Checks that what every package can use has a type that every package can use. What a type extends or
+        implements may be hidden: each member that it inherits says itself who can use it."""
+        owner, access = self.owner or self.table.owner, self.table.own["access"]
+        if owner is not None and access == "public":
+            shape = self.types[owner].shape
+            access = shape["access"]
+            if self.owner is not None and access == "public":  # the declaration of the type, with its fields
+                access = {**shape.get("static_fields", {}), **shape["fields"]}.get(value.text, ("", access))[1]
+        for each in sorted(named([type])) if access == "public" else ():
+            found = self.types.generic.get(each) or self.types.get(each)
+            if isinstance(found, UserType) and found.shape["access"] != "public":
+                raise CheckError(value, "E0131", f"every package can use '{value.text}', but only this one can use its "
+                                                 f"type '{found.word}'")
+
     def declare_item(self, core: Core, index: int, parameter: Parameter, value: Word, constructor: bool) -> None:
         """Declares a function, type, field, or variable (and default parameter metadata) in commit()."""
         feature, types, type = core.feature, self.types, core.resolve(parameter.of)[1]
+        if type is not None and parameter.takes in ("Variable", "Field", "Function") and not (
+                self.in_body or self.table.own["memberwise"] or self.table.own["types"]):
+            self.open_to_all(value, type)
         check_void = (parameter.takes == "Variable" or (parameter.takes == "Field" and "." not in value.text)
                       or (parameter.takes == "Function" and self.table.own.get("accessor") == "get"))
         if check_void and type is not None and types[type].void:
