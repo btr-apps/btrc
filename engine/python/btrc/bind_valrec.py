@@ -70,7 +70,8 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
                          nxt: RawParam | None = None) -> BoundParam | None:
     """Classifies a scalar, enum, by-value struct (`T` / `const T`), or `const T *` struct parameter."""
     if (ref.pointers == 1 and ref.is_const and ref.array_len is None and ref.fn_ptr is None
-            and fn_kind in ("c_fn", "objc_msg") and (ptm := _valrec_lookup(cls.conv, ref)) is not None):
+            and fn_kind in ("c_fn", "objc_msg") and (ptm := _valrec_lookup(cls.conv, ref)) is not None
+            and not cls.has_handle(ref)):
         _check_valrec_ptr(cls, ref, p, pname, po, sym_key, nxt)
         if po:
             raise cls._err(f"incompatible override '{po}' on by-value pointer '{p.name or pname}' of '{sym_key}'")
@@ -433,7 +434,9 @@ def classify_memory_result(cls, ov_res: str, rref: RawTypeRef, sym_key: str) -> 
 def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, blocking: str,
                            params: list[BoundParam]) -> None:
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
-    if fn.kind != "c_fn" or status or blocking or ret_role not in ("unit", "scalar", "view"):
+    ref = cls._resolve_alias(fn.result)
+    lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
+    if fn.kind != "c_fn" or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"):
         raise cls._err(f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")

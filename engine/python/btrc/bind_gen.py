@@ -13,8 +13,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, conventions, jobs,
-               reader, templates, tools)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
+               conventions, jobs, reader, templates, tools)
 from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
@@ -283,7 +283,8 @@ def run_bind_job(job: dict) -> bytes:
             if not more:
                 break
         type_fields(clf, extras_cfg["records"])
-        structs = bind_structs.write(clf, facts, extras_cfg["records"], float_types)
+        structs = [*bind_structs.write(clf, facts, extras_cfg["records"], float_types),
+                   *bind_views.write(clf, facts, extras_cfg["records"])]
         classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
         native_floats = frozenset(name for name, t in loaded.types.items()
                                   if t.mantissa is not None and t.mantissa >= 24)

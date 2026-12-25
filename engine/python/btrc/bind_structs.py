@@ -1,7 +1,8 @@
 """C structs as the header has them, for the functions that a binding has.
 
 A struct of numbers, `bool`, arrays of them and such structs is a btrc `struct` with the same fields. Any other struct,
-and every union, is a class that has the C memory, with a property for each field. What a header can't say, such as
+and every union, is a class that has the C memory, with a property for each field. A struct that C lends, which a
+function gives or a callback gets by its address, has a view instead (bind_views.py). What a header can't say, such as
 which field counts what a pointer goes to, stands in `[native.bindings.fields]` of the manifest."""
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from functools import partial, reduce
 from .bind_checks import in_c
 from .bind_com import find_method
 from .bind_report import check_bind, zero_literal
-from .bind_rules import enum_scalar, fields_of, format_c_abi, resolve_alias, safe_ident
+from .bind_rules import enum_scalar, fields_of, format_c_abi, function_named, resolve_alias, safe_ident
 from .bind_valrec import buffer_elem
 from .conventions import ANON_TAG, RawParam, RawTypeRef, RawUnit
 
@@ -72,6 +73,7 @@ class Structs:
         self.cls, self.conv, self.unit = cls, cls.conv, cls.unit
         self.made: dict[str, dict | None] = {}
         self.classes: dict[str, str] = {}
+        self.lent: dict[str, bool] = {}  # the structs that C lends, and whether btrc can write into all of them
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
         self.objects = {said.partition(":")[2] for each in cls.overrides.values()
                         for said in each.get("parameters", {}).values()
@@ -130,9 +132,24 @@ class Structs:
     def reach(self, declared: RawTypeRef, said: str = "") -> None:
         """Makes the struct that a type is or points to, unless the module has that type in another way."""
         ref = self._leaf(declared)
+        if ref.pointers and self.c_type(ref) in self.lent:
+            return  # the function takes the view
         if LEFT_TO_C.fullmatch(said) and ref.pointers < 2 and ref.fn_ptr is None and not (
                 self._known(ref) or self.cls.has_handle(ref) or self.cls.has_handle(declared)):
             self.struct(ref)
+
+    def lend(self, declared: RawTypeRef, stars: int = 1) -> None:
+        """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
+        ref = self._leaf(declared)
+        if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or self.cls.has_handle(
+                RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)):
+            return
+        known = c_type in self.lent
+        self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const
+        for each in () if known else fields_of(ref, self.unit):
+            inner = self._leaf(each.type)
+            if inner.pointers or self._field(each) is None:
+                self.lend(each.type, min(inner.pointers, 1))
 
     def names(self, symbol: str) -> bool:
         """Makes the struct that a symbol of the manifest names, if it is one."""
@@ -144,6 +161,12 @@ class Structs:
         self.struct(ref)
         return True
 
+    def lent_by(self, fn, said: dict[str, str]) -> None:
+        self.lend(fn.result)
+        for each in fn.params:
+            if said.get(each.name) == "out":
+                self.lend(each.type, 2)
+
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
             if self._leaf(declared).array_len is None:
@@ -151,13 +174,17 @@ class Structs:
 
     def entries(self) -> list[dict]:
         classes = [{"name": name, "c-type": c_type, "whole": True} for c_type, name in self.classes.items()]
-        return [*filter(None, self.made.values()), *classes]
+        views = [{"name": safe_ident(c_type.rpartition(" ")[2], self.cls.reserved) + self.cls.surf.part(
+            "struct_view", "name"), "c-type": c_type, "whole": True, "lent": True, "alloc": False,
+            "read-only": not written}
+            for c_type, written in self.lent.items()]
+        return [*filter(None, self.made.values()), *views, *classes]
 
 
 def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
     """The entries of the structs that these symbols name and that their functions take or give, and the other symbols:
     without those that the module has in another way."""
-    found, others = Structs(cls), []
+    found, others, functions = Structs(cls), [], []
     for name in symbols:
         said = cls.overrides.get(name, {})
         of = said.get("of", name)
@@ -165,9 +192,16 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
             None if found.names(name) or of in cls.unit.consts else find_method(cls, of))
         if fn is not None:
             given = said.get("parameters", {})
-            found.of_function(fn, {**given, **cls.facts.of_params(fn, given, cls)})
+            functions.append((fn, {**given, **cls.facts.of_params(fn, given, cls)}))
         if fn is not None or not found.names(name):
             others.append(name)
+    for fn in filter(None, (function_named(each.get("sig-type", ""), cls.unit) for each in cls.callbacks)):
+        for each in fn.params:
+            found.lend(each.type)
+    for fn, said in functions:
+        found.lent_by(fn, said)
+    for fn, said in functions:
+        found.of_function(fn, said)
     for name in sorted(found.objects):
         if not cls.has_handle(RawTypeRef(f"{name} *", name, 1)):  # a COM interface is a struct in C too
             found.names(name)
@@ -266,8 +300,8 @@ class ClassWriter:
             return False
         return True
 
-    def text(self) -> str:
-        used, left = {"length", "start", "rawHandle", "rawHandleRt"}, []
+    def text(self, lent: bool) -> str:
+        used, left = {"length", "start", "rawHandle", "rawHandleRt", *["view"] * lent}, []
         for each in self.fields:
             btrc = safe_ident(each.name, self.cls.reserved)
             if not each.name or btrc in used or not self.field(each, btrc):
@@ -280,14 +314,17 @@ class ClassWriter:
         return self.surf.main("struct_class").format(
             name=self.name, c_type=self.c_type, implements=self.part("implements") if links else "",
             left=self.part("left").format(names=", ".join(left)) if left else "", kept="".join(self.kept),
-            start=self.part("start").format() if links else "", made="".join(self.made), members="".join(self.members))
+            start=self.part("start").format() if links else "", made="".join(self.made),
+            members="".join([*self.members, *[self.part("view").format(name=self.name)] * lent]))
 
 
 def write(cls, facts: Facts, records: list[dict], floats: frozenset[str]) -> list[str]:
     """The classes of a module's structs."""
-    classes = {each["c-type"]: each["name"] for each in records if each.get("whole") and "by-value" not in each}
+    classes = {each["c-type"]: each["name"] for each in records
+               if each.get("whole") and not each.keys() & {"by-value", "lent"}}
     tags = tags_of(cls.unit, dict(facts.said))
-    texts = [ClassWriter(cls, facts, tags, each, classes, floats).text() for each in records
+    lent = {each["c-type"] for each in records if "lent" in each}
+    texts = [ClassWriter(cls, facts, tags, each, classes, floats).text(each["c-type"] in lent) for each in records
              if each["name"] in classes.values()]
     return [cls.surf.part("struct_class", "part"), *[cls.surf.part("struct_class", "anyStructs")] * facts.links,
             *texts] if texts else []

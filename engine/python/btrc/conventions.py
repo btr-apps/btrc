@@ -33,6 +33,7 @@ class HandleSpec:
     is_synthetic: bool = False
     send: bool = False
     is_ptr: bool = True
+    lent: bool = False  # the view of a struct, which realtime code can have
 
 
 @dataclass

@@ -114,7 +114,7 @@ def type_fields(cls, records: list[dict]) -> None:
 def _check_types(cls, what: str, fn: RawFunc, cb: dict) -> None:
     """Refuses the callback `cb` for `what`, the function `fn` of a header, unless both have the same C types."""
     check_bind(fn.variadic, f"{what} takes any number of arguments, which no callback does")
-    named = br.function_of(RawTypeRef("", cb.get("sig-type", "")), cls.unit)
+    named = br.function_named(cb.get("sig-type", ""), cls.unit)
     own = [named.result, *(p.type for p in named.params)] if named else [p.type for p in parse_variadic_types(
         [cb.get("c-result", "") or cls._mp("rawVoid"), *(p.get("c-type", "") for p in cb.get("params", ()))], cls.conv)]
     names = [[_c_name(cls, each) for each in refs] for refs in ([fn.result, *(p.type for p in fn.params)], own)]
