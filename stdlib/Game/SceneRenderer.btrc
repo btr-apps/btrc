@@ -574,7 +574,7 @@ public class SceneRenderer {
 		self.lastLoadOp = loadOp;
 		self.lastClearColor = clearColor;
 		self.commandRebuildCount += 1;
-		return view.commands;
+		return view.commands.value;
 	}
 
 	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
