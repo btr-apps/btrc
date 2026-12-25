@@ -1,4 +1,4 @@
-//! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
+//! Files: open ones, and what can be done with the path of one.
 
 import Library.Core.Bytes.ByteStream;
 import Library.System.FileBackend;
@@ -9,10 +9,10 @@ const i64 FILE_CHUNK_SIZE = 16384;
 const u32 PERMISSION_BITS = 0o777;
 const u32 NEW_FILE_MODE = 0o666;
 
-/// Seek origin for `File.seek`.
+/// Where the offset of `File.seek` counts from.
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 
-/// Portable file metadata snapshot.
+/// What the system says about a file, folder or link.
 public struct FileInfo {
 	public const i64 size;
 	public const bool isFile;
@@ -39,8 +39,8 @@ public struct FileId {
 
 /// Reads a file chunk by chunk for `File.copy`.
 class FileCopier {
-	private File source;
-	private MemoryRange<u8> buffer = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+	private const File source;
+	private const MemoryRange<u8> buffer = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
 	i64 total = 0;
 
 	FileCopier(File source) {
@@ -55,12 +55,11 @@ class FileCopier {
 	}
 }
 
-/// Owned, deterministically closed OS file handle (`@closes`) backed by the active OS provider. It is an `IByteStream`, as pipes and
-/// connections are.
+/// An open file. It is an `IByteStream`, as pipes and connections are.
 public class File implements IByteStream {
-	private PlatformFileHandle inner;
-	private string filePath;
-	private bool appends;
+	private const PlatformFileHandle inner;
+	private const string filePath;
+	private const bool appends;
 
 	File(@closes PlatformFileHandle inner, string path, bool appends = false) {
 		self.inner = inner;

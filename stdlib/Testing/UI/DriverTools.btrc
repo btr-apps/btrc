@@ -77,11 +77,11 @@ public void validateDriverOutputPath(string path) {
 		if ((prefix.length == 2 && ASCII.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
 			continue;
 		}
-		if (File.isLink(prefix)) {
+		if (File.isSymlink(prefix)) {
 			throw InvalidArgumentError("output path must not traverse a symbolic link");
 		}
 	}
-	if (File.isLink(path)) {
+	if (File.isSymlink(path)) {
 		throw InvalidArgumentError("output path must not target a symbolic link");
 	}
 }
