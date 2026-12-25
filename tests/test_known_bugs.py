@@ -18,12 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # The reader treats __declspec as a list of GNU attributes.
-    def test_declspec_does_not_make_a_union_transparent(self):
-        from test_bindings_tags import Bindings
-        unit = Bindings().read("apple", "typedef union { void *p; } __declspec(transparent_union) dispatch_object_t;")
-        self.assertEqual(unit.types["dispatch_object_t"].kind, "union_agg")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

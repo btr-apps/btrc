@@ -771,6 +771,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ):
                 r_tu = HeaderReader(convs_l["apple"], type_ranges=tr_l)
                 r_tu.read_text(tu_hdr)
+                self.assertEqual(r_tu.unit.types["dispatch_object_t"].kind, "union_agg", tu_hdr)
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
                 with self.assertRaises(conventions.BindingError, msg=tu_hdr):
