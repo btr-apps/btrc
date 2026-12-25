@@ -31,8 +31,7 @@ const i64 D3D12_ROOT_UNIFORMS = 14;
 /// A compiled shader and the registers it uses.
 struct D3D12StageSource {
 	MemoryRange<u8> code;
-	string entryPoint;
-	DXILShader shader;
+	const DXILShader shader;
 
 	D3D12StageSource(ShaderModule shader, string what) {
 		MemoryRange<u8>? bytes = shader.binaryBytes;
@@ -40,14 +39,9 @@ struct D3D12StageSource {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.DXIL ShaderModule with a compiled container");
 		}
 		self.code = bytes;
-		self.entryPoint = shader.entryPoint;
 		self.shader = reflectDXIL(bytes, shader.entryPoint);
-	}
-
-	/// Throws if a stage that no draw starts asks where the draw starts.
-	void requireNoStart() {
-		if (self.shader.readsStart) {
-			throw dxilError(self.entryPoint, "asks for the first vertex, and only a vertex shader gets it");
+		if (self.shader.readsStart && shader.stage != GPUShaderStage.Vertex) {
+			throw dxilError(shader.entryPoint, "asks for the first vertex, and only a vertex shader gets it");
 		}
 	}
 
@@ -60,81 +54,84 @@ struct D3D12StageSource {
 	}
 }
 
-/// What one shader stage binds.
+/// What one shader stage binds, and its root parameters. These follow each other from `firstRoot` to before `endRoot`: one
+/// for each constant buffer in `roots`, one for each table that isn't empty, and one for the start of a draw.
 ///
 /// A constant buffer is a root parameter if the shader reads it at fixed places only, and says how large it is: a new
 /// offset is then one call. A root parameter has no end that the GPU checks, so a buffer into which the shader computes
 /// an index is in the table, which has the size.
 class D3D12StageLayout {
-	// The constant buffers that are root parameters, whose numbers follow each other from `firstRoot`.
-	Vector<DXILBinding> roots;
-	u32 firstRoot = 0;
-	u64 rootReads = 0;
-	// Everything else, in the order of the descriptors in the tables.
-	Vector<DXILBinding> views;
-	Vector<DXILBinding> samplers;
-	D3D12TableSet viewTables;
-	D3D12TableSet samplerTables;
+	const Vector<DXILBinding> roots;
+	const u64 rootReads;
+	const u32 firstRoot;
+	const D3D12TableSet views;
+	const D3D12TableSet samplers;
+	// Has the first vertex and the first instance, or is null if the shader doesn't read them.
+	const u32? startRoot;
+	const u32 endRoot;
 	// All binding numbers, one bit for each.
-	u64 reads;
-	// Whether the shader reads the first vertex and the first instance, and the root parameter that has them.
-	bool readsStart;
-	u32 startRoot = 0;
+	const u64 reads;
 
-	D3D12StageLayout(D3D12StageSource? source) {
-		Vector<DXILBinding> roots = Vector<DXILBinding>();
-		Vector<DXILBinding> views = Vector<DXILBinding>();
-		Vector<DXILBinding> samplers = Vector<DXILBinding>();
-		D3D12TableSet viewTables = D3D12TableSet();
-		D3D12TableSet samplerTables = D3D12TableSet();
+	D3D12StageLayout(D3D12StageSource? source, u32 firstRoot) {
+		Vector<DXILBinding> roots = [];
+		Vector<DXILBinding> views = [];
+		Vector<DXILBinding> samplers = [];
 		u64 rootReads = 0;
+		bool readsStart = false;
 		if (source != null) {
+			readsStart = source.shader.readsStart;
 			for b in source.shader.bindings {
 				if (b.kind == ShaderBindingKind.Sampler) {
 					samplers.push(b);
-					samplerTables.addBinding(bindingNumber(b.kind, b.slot));
 				} else if (b.kind == ShaderBindingKind.UniformBuffer && b.hasFixedReads && roots.length < D3D12_ROOT_UNIFORMS) {
 					roots.push(b);
-					rootReads |= bindingBit(i64(b.slot));
+					rootReads |= bindingBit(bindingNumber(b.kind, b.slot));
 				} else {
 					views.push(b);
-					viewTables.addBinding(bindingNumber(b.kind, b.slot));
 				}
 			}
 		}
+		u32 viewRoot = firstRoot + u32(roots.length);
+		u32 samplerRoot = views.isEmpty ? viewRoot : viewRoot + 1;
+		u32 next = samplers.isEmpty ? samplerRoot : samplerRoot + 1;
+		D3D12TableSet viewTables = D3D12TableSet(views, viewRoot);
+		D3D12TableSet samplerTables = D3D12TableSet(samplers, samplerRoot);
 		self.roots = roots;
 		self.rootReads = rootReads;
-		self.views = views;
-		self.samplers = samplers;
+		self.firstRoot = firstRoot;
+		self.views = viewTables;
+		self.samplers = samplerTables;
+		self.startRoot = readsStart ? next : null;
+		self.endRoot = readsStart ? next + 1 : next;
 		self.reads = rootReads | viewTables.reads | samplerTables.reads;
-		self.readsStart = source != null && source.shader.readsStart;
-		self.viewTables = viewTables;
-		self.samplerTables = samplerTables;
 	}
 
-	/// How many root parameters the stage has.
-	i64 rootCount { get => self.roots.length + (self.views.isEmpty ? 0 : 1) + (self.samplers.isEmpty ? 0 : 1) + (self.readsStart ? 1 : 0); }
-
+	/// Whether both stages have the same root parameters.
 	bool sameAs(D3D12StageLayout other) {
-		return self.readsStart == other.readsStart && sameDXILBindings(self.roots, other.roots) && sameDXILBindings(self.views, other.views) && sameDXILBindings(self.samplers, other.samplers);
+		return self.firstRoot == other.firstRoot && self.startRoot == other.startRoot && sameRegisters(self.roots, other.roots) && sameRegisters(self.views.registers, other.views.registers) && sameRegisters(self.samplers.registers, other.samplers.registers);
 	}
 }
 
-bool sameDXILBindings(Vector<DXILBinding> a, Vector<DXILBinding> b) {
-	bool same = a.length == b.length;
-	for (i64 i = 0; same && i < a.length; i += 1) {
-		same = a[i].slot == b[i].slot && a[i].space == b[i].space && a[i].kind == b[i].kind && a[i].readOnly == b[i].readOnly;
+/// Whether a root signature describes both lists in the same way.
+bool sameRegisters(Vector<DXILBinding> a, Vector<DXILBinding> b) {
+	if (a.length != b.length) {
+		return false;
 	}
-	return same;
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i].slot != b[i].slot || a[i].space != b[i].space || a[i].kind != b[i].kind || a[i].readOnly != b[i].readOnly) {
+			return false;
+		}
+	}
+	return true;
 }
 
 /// A root signature with up to two descriptor tables for each stage.
 class D3D12Layout {
-	ID3D12RootSignature signature;
+	const ID3D12RootSignature signature;
 	// Vertex or compute stage, and pixel stage.
-	D3D12StageLayout first;
-	D3D12StageLayout pixel;
-	bool compute;
+	const D3D12StageLayout first;
+	const D3D12StageLayout pixel;
+	const bool compute;
 
 	D3D12Layout(ID3D12RootSignature signature, D3D12StageLayout first, D3D12StageLayout pixel, bool compute) {
 		self.signature = signature;
@@ -146,16 +143,12 @@ class D3D12Layout {
 
 /// Every distinct root signature that the device's pipelines use.
 struct D3D12LayoutCache {
-	const Vector<D3D12Layout> layouts;
-
-	D3D12LayoutCache() {
-		self.layouts = Vector<D3D12Layout>();
-	}
+	const Vector<D3D12Layout> layouts = [];
 
 	/// The layout for a vertex or compute stage and an optional pixel stage.
 	D3D12Layout layoutFor(ID3D12Device dev, D3D12StageSource source, D3D12StageSource? pixelSource, bool compute) {
-		D3D12StageLayout first = D3D12StageLayout(source);
-		D3D12StageLayout pixel = D3D12StageLayout(pixelSource);
+		D3D12StageLayout first = D3D12StageLayout(source, 0);
+		D3D12StageLayout pixel = D3D12StageLayout(pixelSource, first.endRoot);
 		for known in self.layouts {
 			if (known.compute == compute && known.first.sameAs(first) && known.pixel.sameAs(pixel)) {
 				return known;
@@ -182,7 +175,7 @@ i32 d3d12RangeType(DXILBinding b) {
 	}
 }
 
-/// Creates a root signature and notes in the stage layouts which root parameters are theirs.
+/// Creates the root signature for the stages of a pipeline.
 ///
 /// On Direct3D `SV_VertexID` and `SV_InstanceID` begin at 0 in every draw. Shaders that btrc compiles give the same numbers
 /// on every device, so they add the first vertex (for an indexed draw the base vertex) and the first instance, which they
@@ -193,9 +186,9 @@ i32 d3d12RangeType(DXILBinding b) {
 /// two numbers, for a draw with and without indexes, so the backend would copy each command into a buffer of its own as
 /// those two words and then the arguments.
 ID3D12RootSignature createD3D12RootSignature(ID3D12Device dev, D3D12StageLayout first, D3D12StageLayout pixel, bool compute) {
-	D3D12_ROOT_PARAMETER params = D3D12_ROOT_PARAMETER(first.rootCount + pixel.rootCount);
-	i64 next = describeD3D12Stage(params, 0, first, compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX);
-	describeD3D12Stage(params, next, pixel, D3D12_SHADER_VISIBILITY_PIXEL);
+	D3D12_ROOT_PARAMETER params = D3D12_ROOT_PARAMETER(i64(pixel.endRoot));
+	describeD3D12Stage(params, first, compute ? D3D12_SHADER_VISIBILITY_ALL : D3D12_SHADER_VISIBILITY_VERTEX);
+	describeD3D12Stage(params, pixel, D3D12_SHADER_VISIBILITY_PIXEL);
 	D3D12_ROOT_SIGNATURE_DESC desc = D3D12_ROOT_SIGNATURE_DESC();
 	desc.pParameters = params;
 	desc.Flags = compute ? 0 : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
@@ -206,68 +199,63 @@ ID3D12RootSignature createD3D12RootSignature(ID3D12Device dev, D3D12StageLayout 
 	return ID3D12Device_CreateRootSignature(dev, 0, ID3DBlob_GetBufferPointer(blob), ID3DBlob_GetBufferSize(blob), IID_ID3D12RootSignature);
 }
 
-/// Fills in the root parameters of a stage, from number `count` on, and returns the number after them.
-i64 describeD3D12Stage(D3D12_ROOT_PARAMETER params, i64 count, D3D12StageLayout stage, i32 visibility) {
-	i64 next = count;
-	stage.firstRoot = u32(next);
-	for b in stage.roots {
-		D3D12_ROOT_PARAMETER param = params[next];
+/// Fills in the root parameters of a stage.
+void describeD3D12Stage(D3D12_ROOT_PARAMETER params, D3D12StageLayout stage, i32 visibility) {
+	for (i64 i = i64(stage.firstRoot); i < i64(stage.endRoot); i += 1) {
+		params[i].ShaderVisibility = visibility;
+	}
+	for (i64 i = 0; i < stage.roots.length; i += 1) {
+		D3D12_ROOT_PARAMETER param = params[i64(stage.firstRoot) + i];
 		param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-		param.Descriptor = D3D12_ROOT_DESCRIPTOR(u32(b.slot), b.space);
-		param.ShaderVisibility = visibility;
-		next += 1;
+		param.Descriptor = D3D12_ROOT_DESCRIPTOR(u32(stage.roots[i].slot), stage.roots[i].space);
 	}
-	if (!stage.views.isEmpty) {
-		stage.viewTables.parameter = u32(next);
-		describeD3D12Table(params[next], stage.views, visibility);
-		next += 1;
-	}
-	if (!stage.samplers.isEmpty) {
-		stage.samplerTables.parameter = u32(next);
-		describeD3D12Table(params[next], stage.samplers, visibility);
-		next += 1;
-	}
-	if (stage.readsStart) {
-		D3D12_ROOT_PARAMETER param = params[next];
+	describeD3D12Table(params, stage.views);
+	describeD3D12Table(params, stage.samplers);
+	u32? startRoot = stage.startRoot;
+	if (startRoot != null) {
+		D3D12_ROOT_PARAMETER param = params[i64(startRoot)];
 		param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		param.Constants = D3D12_ROOT_CONSTANTS(0, DXIL_OWN_SPACE, 2);
-		param.ShaderVisibility = visibility;
-		stage.startRoot = u32(next);
-		next += 1;
 	}
-	return next;
 }
 
-/// Fills in a root parameter for a table with one descriptor for each of `bindings`.
-void describeD3D12Table(D3D12_ROOT_PARAMETER param, Vector<DXILBinding> bindings, i32 visibility) {
-	MemoryRange<D3D12_DESCRIPTOR_RANGE> ranges = MemoryRange.allocate<D3D12_DESCRIPTOR_RANGE>(bindings.length);
-	for (i64 i = 0; i < bindings.length; i += 1) {
-		ranges[i] = D3D12_DESCRIPTOR_RANGE(d3d12RangeType(bindings[i]), 1, u32(bindings[i].slot), bindings[i].space, u32(i));
+/// Fills in the root parameter that points to a table, if the stage has something in it.
+void describeD3D12Table(D3D12_ROOT_PARAMETER params, D3D12TableSet tables) {
+	if (tables.length == 0) {
+		return;
 	}
+	MemoryRange<D3D12_DESCRIPTOR_RANGE> ranges = MemoryRange.allocate<D3D12_DESCRIPTOR_RANGE>(tables.length);
+	for (i64 i = 0; i < ranges.length; i += 1) {
+		DXILBinding b = tables.registers[i];
+		ranges[i] = D3D12_DESCRIPTOR_RANGE(d3d12RangeType(b), 1, u32(b.slot), b.space, u32(i));
+	}
+	D3D12_ROOT_PARAMETER param = params[i64(tables.parameter)];
 	param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	param.DescriptorTable.pDescriptorRanges = ranges;
-	param.ShaderVisibility = visibility;
 }
 
 /// Describes a sampler. A filter has 2 bits each for shrinking, enlarging and mip levels.
 D3D12_SAMPLER_DESC describeD3D12Sampler(SamplerDesc desc) {
-	D3D12_SAMPLER_DESC sd = D3D12_SAMPLER_DESC();
 	i32 filter = (d3d12FilterMode(desc.minFilter) << 4) | (d3d12FilterMode(desc.magFilter) << 2) | d3d12FilterMode(desc.mipFilter);
 	if (desc.maxAnisotropy > 1) {
 		filter = D3D12_FILTER_ANISOTROPIC;
 	}
-	GPUCompareOp? compare = desc.compareOp;
-	sd.Filter = compare != null ? filter | D3D12_FILTER_COMPARISON : filter;
-	sd.ComparisonFunc = d3d12CompareOp(compare || GPUCompareOp.Never);
-	sd.AddressU = d3d12AddressMode(desc.addressU);
-	sd.AddressV = d3d12AddressMode(desc.addressV);
-	sd.AddressW = d3d12AddressMode(desc.addressW);
-	sd.MaxAnisotropy = u32(desc.maxAnisotropy);
-	sd.MinLOD = desc.lodMinClamp;
-	sd.MaxLOD = desc.lodMaxClamp;
+	if (desc.compareOp != null) {
+		filter |= D3D12_FILTER_COMPARISON;
+	}
 	f32 color = desc.borderColor == GPUBorderColor.OpaqueWhite ? 1.0 : 0.0;
-	sd.BorderColor = [color, color, color, desc.borderColor == GPUBorderColor.TransparentBlack ? 0.0 : 1.0];
-	return sd;
+	f32 alpha = desc.borderColor == GPUBorderColor.TransparentBlack ? 0.0 : 1.0;
+	return D3D12_SAMPLER_DESC(
+		Filter = filter,
+		AddressU = d3d12AddressMode(desc.addressU),
+		AddressV = d3d12AddressMode(desc.addressV),
+		AddressW = d3d12AddressMode(desc.addressW),
+		MaxAnisotropy = u32(desc.maxAnisotropy),
+		ComparisonFunc = d3d12CompareOp(desc.compareOp || GPUCompareOp.Never),
+		BorderColor = [color, color, color, alpha],
+		MinLOD = desc.lodMinClamp,
+		MaxLOD = desc.lodMaxClamp,
+	);
 }
 
 /// What Direct3D 12 compiles into a pipeline, but the program sets with commands: the depth bias, and the index that
@@ -287,26 +275,28 @@ struct D3D12Variant {
 	}
 }
 
+struct D3D12CompiledVariant {
+	const D3D12Variant variant;
+	const ID3D12PipelineState pipeline;
+}
+
 /// A graphics pipeline in every variant that was needed so far, with the root signature that fits its shaders.
 class D3D12RenderPipelineEntry {
 	// It keeps everything that another variant is made from.
-	D3D12_GRAPHICS_PIPELINE_STATE_DESC record;
-	Vector<D3D12Variant> variants;
-	Vector<ID3D12PipelineState> pipelines;
+	const D3D12_GRAPHICS_PIPELINE_STATE_DESC record;
+	Vector<D3D12CompiledVariant> compiled = [];
 	// The next variant to give up for a new one. The first is the pipeline's own.
 	i64 oldest = 1;
-	D3D12Layout layout;
-	DepthBias depthBias;
-	GPUTopology topology;
-	bool isStrip;
+	const D3D12Layout layout;
+	const DepthBias depthBias;
+	const GPUTopology topology;
+	const bool isStrip;
 	// The bytes from one vertex to the next, by vertex buffer slot, and a bit for each slot in use.
 	u32[MAX_VERTEX_BUFFER_SLOTS] strides = [0; MAX_VERTEX_BUFFER_SLOTS];
 	u32 vertexSlots = 0;
 
 	D3D12RenderPipelineEntry(D3D12_GRAPHICS_PIPELINE_STATE_DESC record, D3D12Layout layout, RenderPipelineDesc desc, bool isStrip) {
 		self.record = record;
-		self.variants = Vector<D3D12Variant>();
-		self.pipelines = Vector<ID3D12PipelineState>();
 		self.layout = layout;
 		self.depthBias = desc.depthStencil.depthBias || DepthBias();
 		self.topology = desc.topology;
@@ -324,9 +314,9 @@ class D3D12RenderPipelineEntry {
 
 	/// The pipeline for `wanted`, which is compiled at its first use.
 	ID3D12PipelineState variant(ID3D12Device dev, D3D12SubmitQueue submits, D3D12Variant wanted) {
-		for (i64 i = 0; i < self.variants.length; i += 1) {
-			if (self.variants[i] == wanted) {
-				return self.pipelines[i];
+		for (i64 i = 0; i < self.compiled.length; i += 1) {
+			if (self.compiled[i].variant == wanted) {
+				return self.compiled[i].pipeline;
 			}
 		}
 		D3D12_RASTERIZER_DESC raster = self.record.RasterizerState;
@@ -336,16 +326,13 @@ class D3D12RenderPipelineEntry {
 		self.record.RasterizerState = raster;
 		self.record.IBStripCutValue = wanted.stripCut;
 		ID3D12PipelineState made = ID3D12Device_CreateGraphicsPipelineState(dev, self.record, IID_ID3D12PipelineState);
-		if (self.variants.length < D3D12_PIPELINE_VARIANTS) {
-			self.variants.push(wanted);
-			self.pipelines.push(made);
+		if (self.compiled.length < D3D12_PIPELINE_VARIANTS) {
+			self.compiled.push(D3D12CompiledVariant(wanted, made));
 			return made;
 		}
-		ID3D12PipelineState before = self.pipelines[self.oldest];
-		self.pipelines[self.oldest] = made;
-		self.variants[self.oldest] = wanted;
+		submits.retire(submits.nextSerial, null, self.compiled[self.oldest].pipeline);
+		self.compiled[self.oldest] = D3D12CompiledVariant(wanted, made);
 		self.oldest = self.oldest + 1 < D3D12_PIPELINE_VARIANTS ? self.oldest + 1 : 1;
-		submits.retire(submits.nextSerial, null, before);
 		return made;
 	}
 }
@@ -355,35 +342,102 @@ struct D3D12ComputePipelineEntry {
 	const D3D12Layout layout;
 }
 
-/// The code of a blend factor for the alpha channel, which Direct3D 12 names by its alpha form only.
+/// The number of a blend factor for the alpha channel, where Direct3D 12 takes no factor that is a color.
 i32 d3d12AlphaBlendFactor(GPUBlendFactor factor) {
-	if (factor == GPUBlendFactor.SrcColor) {
-		return d3d12BlendFactor(GPUBlendFactor.SrcAlpha);
+	switch (factor) {
+		case GPUBlendFactor.SrcColor:
+			return d3d12BlendFactor(GPUBlendFactor.SrcAlpha);
+		case GPUBlendFactor.OneMinusSrcColor:
+			return d3d12BlendFactor(GPUBlendFactor.OneMinusSrcAlpha);
+		case GPUBlendFactor.DstColor:
+			return d3d12BlendFactor(GPUBlendFactor.DstAlpha);
+		case GPUBlendFactor.OneMinusDstColor:
+			return d3d12BlendFactor(GPUBlendFactor.OneMinusDstAlpha);
+		case GPUBlendFactor.Zero, GPUBlendFactor.One, GPUBlendFactor.SrcAlpha, GPUBlendFactor.OneMinusSrcAlpha, GPUBlendFactor.DstAlpha, GPUBlendFactor.OneMinusDstAlpha, GPUBlendFactor.SrcAlphaSaturated, GPUBlendFactor.ConstantColor, GPUBlendFactor.OneMinusConstantColor:
+			return d3d12BlendFactor(factor);
 	}
-	if (factor == GPUBlendFactor.OneMinusSrcColor) {
-		return d3d12BlendFactor(GPUBlendFactor.OneMinusSrcAlpha);
-	}
-	if (factor == GPUBlendFactor.DstColor) {
-		return d3d12BlendFactor(GPUBlendFactor.DstAlpha);
-	}
-	return d3d12BlendFactor(factor == GPUBlendFactor.OneMinusDstColor ? GPUBlendFactor.OneMinusDstAlpha : factor);
 }
 
 D3D12_RENDER_TARGET_BLEND_DESC d3d12TargetBlend(ColorTargetState target) {
-	D3D12_RENDER_TARGET_BLEND_DESC d = D3D12_RENDER_TARGET_BLEND_DESC();
-	d.BlendEnable = target.blendEnabled ? 1 : 0;
-	d.SrcBlend = d3d12BlendFactor(target.srcColorBlend);
-	d.DestBlend = d3d12BlendFactor(target.dstColorBlend);
-	d.BlendOp = d3d12BlendOp(target.colorBlendOp);
-	d.SrcBlendAlpha = d3d12AlphaBlendFactor(target.srcAlphaBlend);
-	d.DestBlendAlpha = d3d12AlphaBlendFactor(target.dstAlphaBlend);
-	d.BlendOpAlpha = d3d12BlendOp(target.alphaBlendOp);
-	d.RenderTargetWriteMask = target.writeMask;
-	return d;
+	return D3D12_RENDER_TARGET_BLEND_DESC(
+		BlendEnable = target.blendEnabled ? 1 : 0,
+		SrcBlend = d3d12BlendFactor(target.srcColorBlend),
+		DestBlend = d3d12BlendFactor(target.dstColorBlend),
+		BlendOp = d3d12BlendOp(target.colorBlendOp),
+		SrcBlendAlpha = d3d12AlphaBlendFactor(target.srcAlphaBlend),
+		DestBlendAlpha = d3d12AlphaBlendFactor(target.dstAlphaBlend),
+		BlendOpAlpha = d3d12BlendOp(target.alphaBlendOp),
+		RenderTargetWriteMask = target.writeMask,
+	);
 }
 
 D3D12_DEPTH_STENCILOP_DESC d3d12StencilFace(StencilFaceState face) {
 	return D3D12_DEPTH_STENCILOP_DESC(d3d12StencilOp(face.failOp), d3d12StencilOp(face.depthFailOp), d3d12StencilOp(face.passOp), d3d12CompareOp(face.compareOp));
+}
+
+D3D12_DEPTH_STENCIL_DESC d3d12DepthStencil(DepthStencilState depth) {
+	D3D12_DEPTH_STENCIL_DESC tests = D3D12_DEPTH_STENCIL_DESC(DepthEnable = 1, DepthWriteMask = depth.depthWrite ? 1 : 0, DepthFunc = d3d12CompareOp(depth.depthCompare));
+	if (depth.testsStencil) {
+		tests.StencilEnable = 1;
+		tests.StencilReadMask = depth.stencilReadMask;
+		tests.StencilWriteMask = depth.stencilWriteMask;
+		tests.FrontFace = d3d12StencilFace(depth.frontFace);
+		tests.BackFace = d3d12StencilFace(depth.backFace);
+	}
+	return tests;
+}
+
+/// Describes each vertex attribute. A shader names the one at location 3 `TEXCOORD3`.
+D3D12_INPUT_ELEMENT_DESC buildD3D12Inputs(RenderPipelineDesc desc) {
+	D3D12_INPUT_ELEMENT_DESC inputs = D3D12_INPUT_ELEMENT_DESC(desc.vertexAttributes.length);
+	for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
+		VertexAttributeDesc attribute = desc.vertexAttributes[i];
+		D3D12_INPUT_ELEMENT_DESC input = inputs[i];
+		input.SemanticName = "TEXCOORD";
+		input.SemanticIndex = u32(attribute.location);
+		input.Format = d3d12VertexFormat(attribute.format);
+		input.InputSlot = u32(attribute.bufferSlot);
+		input.AlignedByteOffset = u32(attribute.offset);
+		VertexBufferLayoutDesc? layout = desc.layoutOf(attribute.bufferSlot);
+		if (layout != null && layout.stepMode == VertexStepMode.PerInstance) {
+			input.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+			input.InstanceDataStepRate = u32(layout.stepRate);
+		}
+	}
+	return inputs;
+}
+
+/// Describes a graphics pipeline to Direct3D 12, but for its shaders and its root signature.
+D3D12_GRAPHICS_PIPELINE_STATE_DESC describeD3D12Pipeline(RenderPipelineDesc desc) {
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC record = D3D12_GRAPHICS_PIPELINE_STATE_DESC();
+	if (!desc.vertexAttributes.isEmpty) {
+		record.InputLayout.pInputElementDescs = buildD3D12Inputs(desc);
+	}
+	record.PrimitiveTopologyType = toD3D12TopologyType(desc.topology);
+	record.RasterizerState = D3D12_RASTERIZER_DESC(
+		FillMode = D3D12_FILL_MODE_SOLID,
+		CullMode = d3d12CullMode(desc.cullMode),
+		FrontCounterClockwise = desc.frontFace == FrontFaceWinding.CounterClockwise ? 1 : 0,
+		DepthClipEnable = 1,
+	);
+	record.SampleMask = 0xFFFFFFFF;
+	record.SampleDesc = DXGI_SAMPLE_DESC(u32(desc.sampleCount), 0);
+	D3D12_BLEND_DESC blend = D3D12_BLEND_DESC();
+	u32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
+	blend.IndependentBlendEnable = desc.colorTargets.length > 1 ? 1 : 0;
+	for (i64 i = 0; i < desc.colorTargets.length; i += 1) {
+		blend.RenderTarget[i] = d3d12TargetBlend(desc.colorTargets[i]);
+		formats[i] = dxgiFormat(desc.colorTargets[i].format);
+	}
+	record.BlendState = blend;
+	record.NumRenderTargets = u32(desc.colorTargets.length);
+	record.RTVFormats = formats;
+	DepthStencilState? depth = desc.depthStencil;
+	if (depth != null) {
+		record.DSVFormat = dxgiFormat(depth.format);
+		record.DepthStencilState = d3d12DepthStencil(depth);
+	}
+	return record;
 }
 
 /// Why a draw has to start at vertex or instance 0. `SV_VertexID` and `SV_InstanceID` count from there, whatever the
@@ -395,91 +449,33 @@ string d3d12FixedBase(string input) {
 /// Makes a graphics pipeline for the attachments and state that `desc` names, and adds to `facts` what its shaders
 /// tell.
 D3D12RenderPipelineEntry buildD3D12RenderPipeline(ID3D12Device dev, D3D12SubmitQueue submits, D3D12LayoutCache layouts, RenderPipelineDesc desc, GPUPipelineFacts facts) {
-	ShaderModule? vMod = desc.vertexShader;
-	if (vMod == null) {
+	ShaderModule? vertexModule = desc.vertexShader;
+	if (vertexModule == null) {
 		throw missingVertexShader();
 	}
-	D3D12StageSource vertex = D3D12StageSource(vMod, "vertex shader");
+	D3D12StageSource vertex = D3D12StageSource(vertexModule, "vertex shader");
 	D3D12StageSource? pixel = null;
-	ShaderModule? pMod = desc.pixelShader;
-	D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = D3D12_GRAPHICS_PIPELINE_STATE_DESC();
-	psoDesc.VS.pShaderBytecode = vertex.code;
-	if (pMod != null) {
-		D3D12StageSource source = D3D12StageSource(pMod, "pixel shader");
-		source.requireNoStart();
-		psoDesc.PS.pShaderBytecode = source.code;
-		pixel = source;
+	ShaderModule? pixelModule = desc.pixelShader;
+	if (pixelModule != null) {
+		pixel = D3D12StageSource(pixelModule, "pixel shader");
 	}
-	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
+	Vector<GPUBindingNeed> found = [];
 	vertex.addNeeds(found, BindingStage.First);
 	pixel?.addNeeds(found, BindingStage.Pixel);
 	facts.compiled(found);
 	requireInterfaces(desc, vertex.shader.inputs, null, null, pixel.shader.outputs);
-	facts.fixedVertexBase = vertex.shader.hasVertexId && !vertex.shader.readsStart ? d3d12FixedBase("SV_VertexID") : null;
-	facts.fixedInstanceBase = vertex.shader.hasInstanceId && !vertex.shader.readsStart ? d3d12FixedBase("SV_InstanceID") : null;
+	if (!vertex.shader.readsStart) {
+		facts.fixedVertexBase = vertex.shader.hasVertexId ? d3d12FixedBase("SV_VertexID") : null;
+		facts.fixedInstanceBase = vertex.shader.hasInstanceId ? d3d12FixedBase("SV_InstanceID") : null;
+	}
 	D3D12Layout layout = layouts.layoutFor(dev, vertex, pixel, false);
-	psoDesc.pRootSignature = layout.signature;
-	if (!desc.vertexAttributes.isEmpty) {
-		D3D12_INPUT_ELEMENT_DESC elems = D3D12_INPUT_ELEMENT_DESC(desc.vertexAttributes.length);
-		for (i64 i = 0; i < desc.vertexAttributes.length; i += 1) {
-			VertexAttributeDesc a = desc.vertexAttributes[i];
-			i32 stepClass = 0;
-			u32 stepRate = 0;
-			for lay in desc.vertexLayouts {
-				if (lay.bufferSlot == a.bufferSlot && lay.stepMode == VertexStepMode.PerInstance) {
-					stepClass = 1;
-					stepRate = u32(lay.stepRate);
-				}
-			}
-			D3D12_INPUT_ELEMENT_DESC el = elems[i];
-			el.SemanticName = "TEXCOORD";
-			el.SemanticIndex = u32(a.location);
-			el.Format = d3d12VertexFormat(a.format);
-			el.InputSlot = u32(a.bufferSlot);
-			el.AlignedByteOffset = u32(a.offset);
-			el.InputSlotClass = stepClass;
-			el.InstanceDataStepRate = stepRate;
-		}
-		psoDesc.InputLayout.pInputElementDescs = elems;
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC record = describeD3D12Pipeline(desc);
+	record.pRootSignature = layout.signature;
+	record.VS.pShaderBytecode = vertex.code;
+	if (pixel != null) {
+		record.PS.pShaderBytecode = pixel.code;
 	}
-	D3D12_RASTERIZER_DESC raster = D3D12_RASTERIZER_DESC();
-	raster.FillMode = D3D12_FILL_MODE_SOLID;
-	raster.CullMode = d3d12CullMode(desc.cullMode);
-	raster.FrontCounterClockwise = desc.frontFace == FrontFaceWinding.CounterClockwise ? 1 : 0;
-	raster.DepthClipEnable = 1;
-	psoDesc.RasterizerState = raster;
-	psoDesc.SampleMask = 0xFFFFFFFF;
-	psoDesc.PrimitiveTopologyType = toD3D12TopologyType(desc.topology);
-	psoDesc.SampleDesc = DXGI_SAMPLE_DESC(u32(desc.sampleCount), 0);
-
-	i64 nColors = desc.colorTargets.length;
-	psoDesc.NumRenderTargets = u32(nColors);
-	D3D12_BLEND_DESC blend = D3D12_BLEND_DESC();
-	blend.IndependentBlendEnable = nColors > 1 ? 1 : 0;
-	u32[MAX_COLOR_ATTACHMENTS] formats = [0; MAX_COLOR_ATTACHMENTS];
-	for (i64 i = 0; i < nColors; i += 1) {
-		blend.RenderTarget[i] = d3d12TargetBlend(desc.colorTargets[i]);
-		formats[i] = dxgiFormat(desc.colorTargets[i].format);
-	}
-	psoDesc.BlendState = blend;
-	psoDesc.RTVFormats = formats;
-	DepthStencilState? depth = desc.depthStencil;
-	if (depth != null) {
-		psoDesc.DSVFormat = dxgiFormat(depth.format);
-		D3D12_DEPTH_STENCIL_DESC tests = D3D12_DEPTH_STENCIL_DESC();
-		tests.DepthEnable = 1;
-		tests.DepthWriteMask = depth.depthWrite ? 1 : 0;
-		tests.DepthFunc = d3d12CompareOp(depth.depthCompare);
-		if (depth.testsStencil) {
-			tests.StencilEnable = 1;
-			tests.StencilReadMask = depth.stencilReadMask;
-			tests.StencilWriteMask = depth.stencilWriteMask;
-			tests.FrontFace = d3d12StencilFace(depth.frontFace);
-			tests.BackFace = d3d12StencilFace(depth.backFace);
-		}
-		psoDesc.DepthStencilState = tests;
-	}
-	D3D12RenderPipelineEntry entry = D3D12RenderPipelineEntry(psoDesc, layout, desc, facts.isStrip);
+	D3D12RenderPipelineEntry entry = D3D12RenderPipelineEntry(record, layout, desc, facts.isStrip);
 	entry.variant(dev, submits, entry.own(facts.isStrip ? D3D12_STRIP_CUT_32_BITS : D3D12_STRIP_CUT_NONE));
 	if (facts.isStrip) {
 		entry.variant(dev, submits, entry.own(D3D12_STRIP_CUT_16_BITS));
@@ -490,8 +486,7 @@ D3D12RenderPipelineEntry buildD3D12RenderPipeline(ID3D12Device dev, D3D12SubmitQ
 /// Makes a compute pipeline, and adds to `facts` what its shader tells.
 D3D12ComputePipelineEntry buildD3D12ComputePipeline(ID3D12Device dev, D3D12LayoutCache layouts, ShaderModule shader, GPUPipelineFacts facts) {
 	D3D12StageSource source = D3D12StageSource(shader, "compute shader");
-	source.requireNoStart();
-	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
+	Vector<GPUBindingNeed> found = [];
 	source.addNeeds(found, BindingStage.First);
 	facts.compiled(found);
 	D3D12Layout layout = layouts.layoutFor(dev, source, null, true);
