@@ -140,7 +140,7 @@ class ScriptGlobals {
 			throw ScriptRuntimeError("too many script globals");
 		}
 		if (number == self.values.length) {
-			self.values = largerRange<Slot>(self.values, number * 2);
+			self.values = self.values.grown(number + 1);
 			self.changes.haveMoved = true;
 		}
 		self.names.push(name);
@@ -207,11 +207,8 @@ class ScriptProgram {
 	}
 
 	private MemoryRange<T> withRoom<T : plain>(MemoryRange<T> range, i64 needed) {
-		if (needed <= range.length) {
-			return range;
-		}
-		self.changes.haveMoved = true;
-		return largerRange<T>(range, Math.max(needed, range.length * 2));
+		self.changes.haveMoved = self.changes.haveMoved || needed > range.length;
+		return range.grown(needed);
 	}
 
 	/// Loads a script whose functions have the names `names`, and returns its number. The function `i` of the script gets the

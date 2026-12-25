@@ -13,12 +13,12 @@ public struct CameraColorProfile {
 
 	/// Creates a validated sensor color profile (`whiteLevel > blackLevel`, finite `cameraToXYZ` matrix).
 	public CameraColorProfile(f32 blackLevel, f32 whiteLevel, f32x3x3 cameraToXYZ) {
-		if (!Math.isFinite(f64(blackLevel)) || !Math.isFinite(f64(whiteLevel)) || !(whiteLevel > blackLevel)) {
+		if (!Math.isFinite(blackLevel) || !Math.isFinite(whiteLevel) || !(whiteLevel > blackLevel)) {
 			throw InvalidArgumentError("CameraColorProfile requires finite whiteLevel > blackLevel");
 		}
 		for (u32 c = 0; c < 3; c += 1) {
 			f32x3 col = cameraToXYZ[c];
-			if (!Math.isFinite(f64(col.x)) || !Math.isFinite(f64(col.y)) || !Math.isFinite(f64(col.z))) {
+			if (!Math.isFinite(col.x) || !Math.isFinite(col.y) || !Math.isFinite(col.z)) {
 				throw InvalidArgumentError("CameraColorProfile requires finite cameraToXYZ matrix entries");
 			}
 		}
@@ -56,7 +56,7 @@ public struct RawImage {
 		if (width < 1 || height < 1 || samples.length < Image.checkedByteSize(width, height, 2) / 2) {
 			throw InvalidArgumentError("RawImage sample buffer shorter than width * height");
 		}
-		if (!Math.isFinite(f64(whiteBalanceGains.x)) || !Math.isFinite(f64(whiteBalanceGains.y)) || !Math.isFinite(f64(whiteBalanceGains.z)) || whiteBalanceGains.x < 0.0 || whiteBalanceGains.y < 0.0 || whiteBalanceGains.z < 0.0) {
+		if (!Math.isFinite(whiteBalanceGains.x) || !Math.isFinite(whiteBalanceGains.y) || !Math.isFinite(whiteBalanceGains.z) || whiteBalanceGains.x < 0.0 || whiteBalanceGains.y < 0.0 || whiteBalanceGains.z < 0.0) {
 			throw InvalidArgumentError("RawImage requires finite non-negative whiteBalanceGains");
 		}
 		self.width = width;

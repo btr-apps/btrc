@@ -107,7 +107,7 @@ class FrameStack {
 			if (needed > I32_MAX) {
 				throw OutOfMemory(needed);
 			}
-			self.registers = largerRange<Slot>(self.registers, Math.max(needed, self.registers.length * 2));
+			self.registers = self.registers.grown(needed);
 			self.changes.haveMoved = true;
 		}
 	}
@@ -116,9 +116,8 @@ class FrameStack {
 	void push(Frame frame) {
 		self.depth += 1;
 		if (self.depth == self.frames.length) {
-			i64 room = Math.max(self.depth + 1, Math.min(self.maxDepth, self.depth * 2));
-			self.frames = largerRange<Frame>(self.frames, room);
-			self.returns = largerRange<i32>(self.returns, room);
+			self.returns = self.returns.grown(self.depth + 1);
+			self.frames = self.frames.grown(self.depth + 1);
 			self.changes.haveMoved = true;
 		}
 		self.frames[self.depth] = frame;
@@ -126,7 +125,7 @@ class FrameStack {
 
 	void pushHandler(FrameHandler handler) {
 		if (self.handlerCount == self.handlers.length) {
-			self.handlers = largerRange<FrameHandler>(self.handlers, self.handlerCount * 2);
+			self.handlers = self.handlers.grown(self.handlerCount + 1);
 		}
 		self.handlers[self.handlerCount] = handler;
 		self.handlerCount += 1;
