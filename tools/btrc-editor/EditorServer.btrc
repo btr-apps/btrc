@@ -1,10 +1,12 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
 import BtrcEditor.{Document, Engine, OpenFile, Package};
+import Formatter.{Formatter, Grammar};
+import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
 import Library.Core.Time.Clock;
 import Library.Net.RPCReader;
-import Library.System.{Path, StdioStream, Sync, Terminal};
+import Library.System.{File, Path, StdioStream, Terminal};
 
 /// How many engines stay for packages that have no open file. A definition is often looked at and closed again.
 const i64 IDLE_ENGINES = 2;
@@ -25,6 +27,8 @@ i64 completionKind(string kind) {
 class EditorServer {
 	private const StdioStream stream;
 	private const BlockingQueue<Arrival> arrivals;
+	/// Formats without the engine, once an engine has said where the language's grammar is.
+	private Formatter? formatter = null;
 	/// The open files by their paths.
 	private Map<string, OpenFile> files = Map<string, OpenFile>();
 	private Map<i64, Engine> engines = Map<i64, Engine>();
@@ -91,7 +95,8 @@ class EditorServer {
 			id = request.id;
 			self.handle(id, request.method, JSON.view(JSONValue.Object(request.parameters)));
 		} catch (RPCFailure failure) {
-			JSONValue? asked = failure.id || id;
+			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
+			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
 			if (asked != null && JSON.asString(asked) != WATCH_ID) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}
@@ -307,8 +312,12 @@ class EditorServer {
 			self.send(JSONRPC.result(id, JSONValue.Null));
 			return;
 		}
-		self.sendText(engine, file);
 		Document document = file.document;
+		if (kind == QuestionKind.Format && self.formatter != null) {
+			self.send(JSONRPC.result(id, self.formatted(document)));
+			return;
+		}
+		self.sendText(engine, file);
 		Map<string, JSONValue> asked = {"path": JSONValue.Text(document.path)};
 		if (parameters["position"].exists) {
 			var (line, column) = document.placeOf(document.offsetAt(parameters["position"]));
@@ -467,8 +476,7 @@ class EditorServer {
 			return;
 		}
 		if (!error.isEmpty) {
-			// A text with a syntax error can't be formatted, and shows that error already.
-			self.send(question.kind == QuestionKind.Format ? JSONRPC.result(id, JSONValue.Null) : JSONRPC.error(id, RPCError.Internal, error));
+			self.send(JSONRPC.error(id, RPCError.Internal, error));
 			return;
 		}
 		self.send(JSONRPC.result(id, result.isNull ? JSONValue.Null : self.shaped(question.kind, file, result)));
@@ -484,10 +492,24 @@ class EditorServer {
 			case QuestionKind.Completion:
 				return self.completions(result);
 			case QuestionKind.Format:
-				return file.document.editTo(result.text);
+				return self.formatted(file.document, result.text);
 			default:
 				return JSONValue.Null;
 		}
+	}
+
+	/// The edits that format a text. `syntax` is the file with the language's grammar, which only the first call needs.
+	private JSONValue formatted(Document document, string syntax = "") {
+		try {
+			Formatter formatter = self.formatter || Formatter(Grammar(File.readText(syntax)));
+			self.formatter = formatter;
+			return document.editTo(formatter.format(Formatter.withPlainLines(document.text.toBytes())));
+		} catch (FormatError ignored) {
+			// A text with a syntax error can't be formatted, and shows that error already.
+		} catch (PlatformError error) {
+			self.tell(error.message());
+		}
+		return JSONValue.Null;
 	}
 
 	private JSONValue hover(Document document, JSONNode found) {

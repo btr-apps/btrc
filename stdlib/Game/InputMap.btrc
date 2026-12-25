@@ -95,7 +95,7 @@ public class InputMap {
 	} }
 
 	@inline @realtime private i64 findSlot(u32 actionId) {
-		return self.actionSlots.getOr(i64(actionId), -1);
+		return self.actionSlots[i64(actionId)] || -1;
 	}
 
 	/// Whether `actionId` was registered or bound.
@@ -124,7 +124,7 @@ public class InputMap {
 		self.makeRoomFor(actionId);
 		// `actions` has room, so the action is in both or in neither.
 		i64 slot = self.actions.length;
-		self.actionSlots.put(i64(actionId), slot);
+		self.actionSlots[i64(actionId)] = slot;
 		self.actions.push(ActionState(actionId));
 		return slot;
 	}

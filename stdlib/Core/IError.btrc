@@ -4,6 +4,6 @@ import Library.Core.String;
 
 /// An error value that can be thrown and caught.
 public interface IError {
-	/// A human-readable description of what went wrong.
-	string message();
+	/// A human-readable description of what went wrong. Any thread that catches the error can ask for it, so it only reads.
+	@send string message();
 }

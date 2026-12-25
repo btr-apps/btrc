@@ -84,9 +84,9 @@ void main() {
 	Map<string, i64> freqs = Map<string, i64>();
 	Vector<string> words = ["a", "b", "a", "c", "a", "b"];
 	for w in words {
-		freqs[w] = freqs.getOr(w, 0) + 1;
+		freqs[w] = (freqs[w] || 0) + 1;
 	}
-	Console.print(f"{freqs.getOr("a", 0)}:{freqs.getOr("b", 0)}:{freqs.getOr("c", 0)}");
+	Console.print(f"{freqs["a"] || 0}:{freqs["b"] || 0}:{freqs["c"] || 0}");
 }
 """)
         self.assertEqual(lines, ["1,5,9", "24", "3:2:1"])
@@ -321,7 +321,7 @@ void main() {
 
     def test_crypto_and_scripting_round1_hardening(self):
         lines = _run(r"""import Library.Crypto.{Channel, Errors, Keys};
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM, Value};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, Value};
 
 void main() {
 	// 1. ChannelHandshake rejects replay via a second receive() of the initiator's messages.
@@ -363,7 +363,7 @@ void main() {
 
 	// 2. Scripting slice(start > len), localCount/PushTry/split("") budgets, and forged Func constant pool.
 	ScriptEngine eng = ScriptEngine();
-	ScriptVM vm = ScriptVM(ScriptPermissions.strict(5000, 16, 200));
+	ScriptEngine vm = ScriptEngine(ScriptPermissions.strict(5000, 16, 200));
 	string slStr = eng.eval("slice(\"abc\", 10)").toString();
 	string slLst = eng.eval("str(slice([1, 2], 5))").toString();
 	bool forgedLocals = false;
@@ -382,7 +382,7 @@ void main() {
 	} catch (ScriptBudgetError e) { recLocalsHit = true; }
 	bool pushTryHit = false;
 	try {
-		ScriptVM vmLim = ScriptVM(ScriptPermissions.strict(5000, 4, 20));
+		ScriptEngine vmLim = ScriptEngine(ScriptPermissions.strict(5000, 4, 20));
 		CompiledFunction f = CompiledFunction("pt");
 		f.localCount = 1;
 		f.chunk.emit(ScriptOpcode.PushTry, 0, 0, 1);
@@ -459,7 +459,7 @@ import Library.Core.Memory.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
 import Library.Net.HTTP;
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions};
 
 void main() {
 	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.
@@ -499,7 +499,7 @@ void main() {
 	// 5. ScriptBytecode verifier rejects > 256 captures; Map rehashes after compact to 0.
 	bool capRej = false;
 	try {
-		ScriptVM vm = ScriptVM(ScriptPermissions.strict(5000, 16, 100));
+		ScriptEngine vm = ScriptEngine(ScriptPermissions.strict(5000, 16, 100));
 		CompiledFunction f = CompiledFunction("bigcap");
 		for (i64 i = 0; i < 260; i += 1) {
 			f.captures.push((0, true));
@@ -565,11 +565,11 @@ void main() {
 	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
 	Map<string, TOMLValue> root = TOML.parse(tomlSrc);
 	TOMLValue none = TOMLValue.Bool(false);
-	Map<string, TOMLValue> size = TOML.asTable(root.getOr("size", none)) || root;
-	Vector<TOMLValue> items = TOML.asArray(root.getOr("items", none)) || [];
+	Map<string, TOMLValue> size = TOML.asTable(root["size"] || none) || root;
+	Vector<TOMLValue> items = TOML.asArray(root["items"] || none) || [];
 	Map<string, TOMLValue> second = items.length == 2 ? TOML.asTable(items[1]) || root : root;
-	Console.print(TOML.asInt(size.getOr("lines", none)) == 18600 && TOML.asFloat(size.getOr("ratio", none)) == 9.5
-		&& TOML.asBool(size.getOr("active", none)) == true && !size.has("nope") && TOML.asString(second.getOr("name", none)) == "beta");
+	Console.print(TOML.asInt(size["lines"] || none) == 18600 && TOML.asFloat(size["ratio"] || none) == 9.5
+		&& TOML.asBool(size["active"] || none) == true && !size.has("nope") && TOML.asString(second["name"] || none) == "beta");
 }
 """, deps=("Library.Core",))
         self.assertEqual(lines, ["true", "true"])

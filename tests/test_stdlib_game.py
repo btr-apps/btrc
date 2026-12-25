@@ -13,7 +13,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -25,6 +24,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from test_stdlib_gpu_xplat import cross_target_sdkroot  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 
 
@@ -152,14 +152,17 @@ void main() {
 	// GameLoop integrated with caller/display-supplied refresh rate (e.g. 144 Hz -> 240 Hz, no hardcoded 60/120 Hz).
 	GameLoop loop = GameLoop(120.0, 144, 3, 0.25, 8);
 	loop.start();
-	var (slot0, steps0) = loop.beginFrame(0, 1000000000);
+	FrameStream frames = loop.frameStream;
+	FrameSlot? slot0 = frames.acquireNextFrame(0, 1000000000);
+	i64 steps0 = loop.tickAtNanos(1000000000);
 	bool loopOk = false;
 	if (slot0 != null && steps0 == 0 && loop.isRunning && loop.displayRefreshHz == 144) {
-		loop.endFrame(slot0, 1, 1004000000);
+		frames.present(slot0, 1, 1004000000);
 		bool over0 = loop.frameStream.lastFrameOverBudget;
-		var (slot1, steps1) = loop.beginFrame(1, 1016666667);
+		FrameSlot? slot1 = frames.acquireNextFrame(1, 1016666667);
+		i64 steps1 = loop.tickAtNanos(1016666667);
 		if (slot1 != null) {
-			loop.endFrame(slot1, 2, 1020000000);
+			frames.present(slot1, 2, 1020000000);
 			FrameTiming? t1 = loop.frameStream.latestTiming();
 			i64 backSteps = loop.tickAtNanos(1000000000);
 			i64 prevPresented = loop.frameStream.presentedCount;

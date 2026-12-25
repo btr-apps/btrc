@@ -136,7 +136,7 @@ void main() {
 	GpuDevice dev = gpu.open(); try {
 	GpuBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST); try {
 		UploadRing ring = UploadRing(dev, 65536, 24576);
-		RandomGenerator random = SplitMix64(7);
+		Random random = Random(7);
 		// Two encoders record at the same time, so their bytes lie between each other's in the ring.
 		Vector<GpuCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
 		Vector<GpuCommandBuffer> buffers = [GpuCommandBuffer.empty(), GpuCommandBuffer.empty()];
@@ -370,7 +370,7 @@ class Writer {
 			if (isFirst.trySet(1, 0)) {
 				started.push(1);
 				gate.pop();
-				into.fill(9);
+				into.fillRange(9, 0, into.length);
 				i64 wrong = 0;
 				for (i64 i = 0; i < into.length; i += 1) { wrong += into[i] == 9 ? 0 : 1; }
 				written.push(wrong);
@@ -499,7 +499,7 @@ void slotModel(JobGroup jobs) {
 	i64 slots = 12;
 	GpuDevice dev = GpuDevice.createSoftware(); try {
 	TileStore store = TileStore(dev, 4, 4, GpuFormat.R8Unorm, i32(slots), 65536, jobs); try {
-		RandomGenerator random = SplitMix64(99);
+		Random random = Random(99);
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		GpuCommandBuffer cmd = GpuCommandBuffer.empty("tiles");
 		Vector<Held> held = Vector<Held>();
@@ -623,7 +623,7 @@ void storeCases(JobGroup jobs) {
 		});
 		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
-		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> make = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fill(u8(key.x)); };
+		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> make = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fillRange(u8(key.x), 0, into.length); };
 		i64 taken = 0;
 		for (i32 i = 0; i < 6; i += 1) {
 			taken += store.request(TileKey(2, i, 0), TileLodState.LowRes, make, 10 - i64(i)) ? 1 : 0;
@@ -776,7 +776,7 @@ void walk(JobGroup jobs) {
 	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 64, 8192, jobs, 2, 16); try {
 	f64 side = 20000.0;
 	TilePyramid pic = TilePyramid(store, 20000, 20000, paint); try {
-		RandomGenerator random = SplitMix64(5);
+		Random random = Random(5);
 		f64 x = 9000.0;
 		f64 y = 9000.0;
 		f64 scale = 1.0;
@@ -867,7 +867,7 @@ void another(JobGroup jobs) {
 		if (isFirst.trySet(1, 0)) {
 			started.push(1);
 			gate.pop();
-			into.fill(1);
+			into.fillRange(1, 0, into.length);
 			ended.push(1);
 		}
 	}); try {

@@ -97,7 +97,7 @@ class Tracker {
 class BoomError implements IError {
 	public string text;
 	public BoomError(string msg) { self.text = msg; }
-	public string message() { return self.text; }
+	@send public string message() { return self.text; }
 }
 
 struct RcNode {
@@ -692,7 +692,7 @@ void main() {
             self.assertEqual(res2.diagnostics, [], res2.diagnostics)
             self.assertEqual(out2, "11,13")
 
-            # Soundness #2: sizedEnum with a 0 variant is `plain` and `structuralEq`, whereas
+            # Soundness #2: sizedEnum with a 0 variant is `plain` and has an `==`, whereas
             # dataEnum (1-based tags) and non-zero sizedEnum are NOT `plain` (zero-init is invalid!).
             res3, out3 = _build_and_run(tmp, "PlainSizedEnum", {
                 "Main.btrc": (
@@ -723,7 +723,7 @@ void main() {
                     "void main() { Array<Action> z = Array.zeroed<Action>(1); }\n"
                 ),
             }, "E010")
-            # Struct holding a dataEnum is neither `plain` nor `plainStruct`.
+            # Struct holding a dataEnum isn't `plain`.
             _check_error(tmp, "DataEnumStructNotPlain", {
                 "Main.btrc": (
                     "import Library.Core.MemoryRange;\n"

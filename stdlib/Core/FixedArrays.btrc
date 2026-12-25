@@ -1,0 +1,9 @@
+//! FixedArrays: what `==` does with two fixed arrays, in host code and in shaders.
+
+public class FixedArrays {
+	/// Whether each element of `a` equals the one of `b` at its place.
+	@inline public static bool equal<T : IEquatable, N : Number>(T[N] a, T[N] b) {
+		@equalItems(a, b);
+		return true;
+	}
+}

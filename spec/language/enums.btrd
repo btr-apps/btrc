@@ -25,7 +25,7 @@ Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variant
 
 /// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
 @irreducible("enum name : underlying { variants, ... }")
-@is(value, staticInit, structuralEq, IEquatable, IKey, discrete)
+@is(value, staticInit, IEquatable, IKey, discrete)
 Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
 	EnumVariant variants, @variant(category = spare, zeroCategory = plain) Number spare);
 
@@ -104,9 +104,9 @@ node CaseLabel;
 @irreducible("type.variant")
 CaseLabel labelVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, @variant Number tag);
 
-/// Matches an integer literal or constant value.
+/// Matches a number, a constant that is one, or a text in quotes.
 @irreducible("value")
-CaseLabel labelValue<T : integer>(@matches T value);
+CaseLabel labelValue<T : caseValue>(@matches T value);
 
 /// A branch for one value, or for each of several: `case Color.Red, Color.Green: return 1;`. A branch doesn't go on into
 /// the next one, so one without code that has another after it is an error.
@@ -129,6 +129,19 @@ Statement switchDataEnum<T : tagged>(@matches T value, @matches Case cases);
 @irreducible("switch (value) { cases ... }") @exhaustive @terminates(all = cases)
 Statement switchPlainEnum<T : discrete>(@matches T value, @matches Case cases);
 
-/// Exhaustive multi-way branch over an integer value.
+/// Exhaustive multi-way branch over an integer or a string. One over a string needs a `default`, and compares the length
+/// first, so it reads the string's bytes only where a branch has a text that is as long:
+///
+/// ```btrc
+/// string kindOf(string extension) {
+/// 	switch (extension) {
+/// 		case "png": return "image";
+/// 		case "htm", "html": return "page";
+/// 		default: return "unknown";
+/// 	}
+/// }
+///
+/// void main() { Console.print(kindOf("html")); } // => page
+/// ```
 @irreducible("switch (value) { cases ... }") @exhaustive @terminates(all = cases)
-Statement switchInteger<T : integer>(@matches T value, @matches Case cases);
+Statement switchValue<T : caseValue>(@matches T value, @matches Case cases);

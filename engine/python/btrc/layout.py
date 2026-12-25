@@ -125,7 +125,7 @@ def type_layout(types, name: str, packed: bool = False, inside: tuple[str, ...] 
         return type_layout(types, under, packed, inside)
     cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
              if "tag" in each] or [releases.inside(type)]
-    found = [aggregate_layout(types, [*enumerate(case)], getattr(type, "align", 0), packed, inside) for case in cases]
+    found = [aggregate_layout(types, [*enumerate(case)], type.align, packed, inside) for case in cases]
     return max(each["size"] for each in found), max(each["align"] for each in found)
 
 
@@ -225,7 +225,7 @@ def check_static(type: UserType, word: Word, name: str) -> None:
     """A static field is one value for the whole program, so its class has no type parameters (`E0118`)."""
     if type.shape["generics"]:
         raise CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type "
-                                        f"parameters: put it in a class without them")
+                                        f"parameters: put it in a type without them")
 
 
 def static_field(types, node: Core) -> Static | None:

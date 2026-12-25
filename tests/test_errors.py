@@ -69,7 +69,7 @@ i64 pick(Vector<i64> numbers, i64 at) {
             "\tpublic FileError(string path) {\n"
             "\t\tself.path = path;\n"
             "\t}\n"
-            "\tpublic string message() {\n"
+            "\t@send public string message() {\n"
             "\t\treturn f\"file:{self.path}\";\n"
             "\t}\n"
             "}\n\n"
@@ -144,7 +144,7 @@ i64 pick(Vector<i64> numbers, i64 at) {
         # Nested try/catch inside finally must preserve the outer error's reporter.
         before = (
             "class Custom implements IError {\n"
-            "\tpublic string message() { return \"custom-boom\"; }\n"
+            "\t@send public string message() { return \"custom-boom\"; }\n"
             "}\n\n"
         )
         _, proc2 = self.run_program(
@@ -495,8 +495,8 @@ i64 pick(Vector<i64> numbers, i64 at) {
                      before="i64 f() {\n\ttry { return 1; } catch (IError e) { Console.print(e.message()); }\n}\n\n",
                      corpus="Gallery")
         # E0133: throw/try without prelude.
-        self.reports("Program.btrc:4:2: error E0133: 'IError' is needed here, and no prelude of this package declares it",
-                     "throw 1;")
+        self.reports("Program.btrc:4:2: error E0133: 'IError' is needed here, and no prelude of this package "
+                     "declares it: Library.Core does", "throw 1;")
         # C ABI: no setjmp/longjmp, uses _Thread_local btrc__error__, and @noThrow calls emit zero btrc__failed__().
         before = (
             "@noThrow\n"

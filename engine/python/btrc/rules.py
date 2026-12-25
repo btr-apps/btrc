@@ -16,7 +16,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 from collections.abc import Callable
 
 from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
-from .intervals import check_range_override, const_int, constant
+from .intervals import branch_value, check_range_override, constant
 from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
 from .loader import TYPE
@@ -203,10 +203,11 @@ def check_exhaustive(checker: Checker, body) -> None:
                     seen_vars.add(name)
                 else:
                     val = marked(label, "matches")
-                    cval = const_int(checker, val) if isinstance(val, Core) else None
+                    cval = branch_value(checker, val) if isinstance(val, Core) else None
                     if cval is None:
                         where = val.word if isinstance(val, Core) else label.word
-                        raise CheckError(where, "E0135", "branch value must be an integer constant")
+                        kind = "a text in quotes" if scrut_type.reference_counted else "an integer constant"
+                        raise CheckError(where, "E0135", f"branch value must be {kind}")
                     if cval in seen_vals:
                         raise CheckError(label.word, "E0135", f"duplicate value {cval}")
                     seen_vals.add(cval)

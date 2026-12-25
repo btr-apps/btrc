@@ -1,4 +1,4 @@
-//! Error: standard error classes and checked integer division and remainder helpers.
+//! Error: the errors that the stdlib throws, and `Error`, which a program's own errors extend.
 
 import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
@@ -15,7 +15,7 @@ public class Error implements IError {
 		self.cause = cause;
 	}
 
-	public string message() {
+	@send public string message() {
 		return self.text;
 	}
 
@@ -132,7 +132,7 @@ public class IndexError extends Error {
 		self.length = length;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		return f"index {self.index} out of range for length {self.length}";
 	}
 }
@@ -163,7 +163,7 @@ public class RangeError extends IndexError {
 		self.count = count;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		return f"start {self.index} with count {self.count} is out of range for length {self.length}";
 	}
 }
@@ -202,7 +202,7 @@ public class PlatformError extends Error {
 		return self.path.isEmpty ? PlatformError(self.operation, self.code, path, self.kind, self.text) : self;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		string subject = self.path.isEmpty ? self.operation : f"{self.operation} '{self.path}'";
 		return self.code == 0 ? f"{subject}: {self.text}" : f"{subject}: {self.text} (code {self.code})";
 	}
@@ -259,7 +259,7 @@ public class NULError extends InvalidArgumentError {
 		self.index = index;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		return f"C would end this text at the NUL in byte {self.index}";
 	}
 }
@@ -293,7 +293,7 @@ public class EncodingError extends FormatError {
 		self.index = index;
 	}
 
-	public override string message() {
+	@send public override string message() {
 		return f"the bytes are no UTF-8 from byte {self.index} on";
 	}
 }

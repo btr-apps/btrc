@@ -142,8 +142,12 @@ public class GpuQueue implements IGpuClock {
 	}
 
 	/// Checks and submits `cmdBuf`, and returns the ticket that `completedFence` reaches when the device is done.
-	/// If this throws, none of its commands runs. Commands that use memory of an `UploadRing`, a `ReadbackRing` or a
-	/// `TileStore` give it back with this, also if it throws, and can't be submitted again.
+	/// If this throws, none of its commands runs.
+	///
+	/// The same commands can be submitted as often as you like, until they are cleared or recorded again. Commands that use
+	/// memory of an `UploadRing`, a `ReadbackRing` or a `TileStore` can be submitted once. They give that memory back with
+	/// this, also if it throws. A ring gives its memory out in order, so commands that kept a part of it would hold up all
+	/// uploads after it.
 	public i64 submit(GpuCommandBuffer cmdBuf) {
 		if (self.gpuImpl.isClosed) {
 			throw closed("the GpuDevice", self.gpuImpl.adapterInfo.name);

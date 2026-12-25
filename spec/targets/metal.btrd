@@ -41,17 +41,11 @@ target metal;
 @emit("{T}2") type Vec2;
 @emit("{T}3") type Vec3;
 @emit("{T}4") type Vec4;
-@when(T, f32, f16) @emit("{T}3x3", eq = "btrc_qeq_{name}",
-	helpers = "static inline bool btrc_qeq_{name}({T}3x3 a, {T}3x3 b) {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]);\n}}")
+@when(T, f32, f16) @emit("{T}3x3")
 type Mat3;
-@when(T, f32, f16) @emit("{T}4x4", eq = "btrc_qeq_{name}",
-	helpers = "static inline bool btrc_qeq_{name}({T}4x4 a, {T}4x4 b) {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
+@when(T, f32, f16) @emit("{T}4x4")
 type Mat4;
-@when(T, vector) @emit("all(a_q.items[i_q] == b_q.items[i_q])") helper equalItem<T>;
-@when(T, matrix, struct, array) @emit("{T.eq}(a_q.items[i_q], b_q.items[i_q])") helper equalItem<T>;
-@emit("a_q.items[i_q] == b_q.items[i_q]") helper equalItem<T>;
-@emit("{name}", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};", eq = "btrc_qeq_{name}",
-	helpers = "static inline bool btrc_qeq_{name}({name} a_q, {name} b_q) {{\n\tfor (int i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@emit("{name}", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};")
 type FixedArray;
 @emit("btrc_qfill_{FixedArray<T,N>}({value})", init = "{FixedArray<T,N>}{{ {{ {value.init:, } }} }}",
 	helpers = "static inline {FixedArray<T,N>} btrc_qfill_{FixedArray<T,N>}({T} value_q) {{\n\t{FixedArray<T,N>} made_q;\n\tfor (int i_q = 0; i_q < {length}; i_q++) {{\n\t\tmade_q.items[i_q] = value_q;\n\t}}\n\treturn made_q;\n}}")
@@ -99,20 +93,15 @@ irreducible gpuVertexInput;
 irreducible gpuInstanceInput;
 
 // A field, and as `vary` what it is in the output of a vertex function.
-@when(T, vector) @when(T, gpuInterpolated) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible field;
-@when(T, vector) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible field;
-@when(T, matrix, struct, array) @emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
-@when(T, gpuInterpolated) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible field;
-@emit("{type} {name};", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible field;
-@when(T, vector) @when(T, gpuInterpolated) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible uninitializedField;
-@when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible uninitializedField;
-@when(T, matrix, struct, array) @emit("{type} {name};", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
-@when(T, gpuInterpolated) @emit("{next}", start = "{next}", eq = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible uninitializedField;
-@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible uninitializedField;
-@emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[position]];", position = "{name}")
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "(*made).{name} = {value};") irreducible field;
+@when(T, gpuInterpolated) @emit("{next}", start = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible field;
+@emit("{type} {name};", start = "(*made).{name} = {value};", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible field;
+@when(T, matrix, struct, array) @emit("{type} {name};", start = "") irreducible uninitializedField;
+@when(T, gpuInterpolated) @emit("{next}", start = "{next}", vary = "{type} {name} [[user(f{fieldIndex})]];") irreducible uninitializedField;
+@emit("{type} {name};", start = "", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible uninitializedField;
+@emit("{type} {name};", start = "", vary = "{type} {name} [[position]];", position = "{name}")
 irreducible positionField;
-@when(T, vector) @emit("{type} {name};", start = "", eq = "&& all(a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible flatField;
-@emit("{type} {name};", start = "", eq = "&& (a__.{name} == b__.{name})", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible flatField;
+@emit("{type} {name};", start = "", vary = "{type} {name} [[user(f{fieldIndex}), flat]];") irreducible flatField;
 
 @when(T, gpuVertexOutput)
 @emit("{next}", types = "{next}", declarations = "{next}",
@@ -124,8 +113,8 @@ irreducible structDeclaration;
 	types = "struct {name};",
 	layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};",
 	declarations = "{members.staticDecls:\n}",
-	helpers = "static inline void {name}_qstart(thread {name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\nstatic inline bool {name}_qeq({name} a__, {name} b__) {{\n\t(void)a__;\n\t(void)b__;\n\treturn true {members.eq: };\n}}",
-	type = "{name}", start = "{name}_qstart", eq = "{name}_qeq", constInit = "{name}{{ {args:, } }}")
+	helpers = "static inline void {name}_qstart(thread {name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}",
+	type = "{name}", start = "{name}_qstart", constInit = "{name}{{ {args:, } }}")
 irreducible structDeclaration;
 
 @emit("{type} {name}",
