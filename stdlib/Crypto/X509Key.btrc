@@ -403,10 +403,10 @@ public class X509PrivateKey {
 	public const X509PublicKeyKind kind;
 	/// Whether this RSA key was loaded with `id-RSASSA-PSS` OID.
 	public const bool isPSSOnly;
-	private const MemoryRange<u8> rawSecret;
+	private MemoryRange<u8> rawSecret;
 	private RSAPrivateKey? rsaKey;
 
-	X509PrivateKey(X509PublicKeyKind kind, const MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
+	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
 		self.kind = kind;
 		self.isPSSOnly = isPSSOnly;
 		self.rawSecret = rawSecret;

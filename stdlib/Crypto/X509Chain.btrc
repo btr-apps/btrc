@@ -137,7 +137,7 @@ class X509PathSearch {
 	}
 
 	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
-		MemoryRange<u8>? aki = child.authorityKeyId;
+		const MemoryRange<u8>? aki = child.authorityKeyId;
 		MemoryRange<u8>? ski = issuer.subjectKeyId;
 		return aki != null && ski != null && ConstantTime.equals(aki, ski);
 	}

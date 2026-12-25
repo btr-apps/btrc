@@ -152,7 +152,7 @@ void platformStdioWriteStderr(string text) {
 }
 
 /// Reads what was typed as UTF-8, in whole characters. Ctrl+Z at the start of a line is the end, as it is for a file.
-@send i64 readWinConsole(WinPseudoHandle h, const MemoryRange<u8> buffer) {
+@send i64 readWinConsole(WinPseudoHandle h, MemoryRange<u8> buffer) {
 	if (buffer.length < MAX_CHARACTER_BYTES) {
 		throw InvalidArgumentError(f"a console needs room for a whole character, which can have {MAX_CHARACTER_BYTES} bytes");
 	}
@@ -176,7 +176,7 @@ i64 platformStdinRoom(i64 wanted) {
 }
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
-@send i64 platformStdioRead(const MemoryRange<u8> buffer) {
+@send i64 platformStdioRead(MemoryRange<u8> buffer) {
 	WinPseudoHandle? h = winStdHandleForFd(WIN_STDIN_FD);
 	if (h == null) {
 		return 0;

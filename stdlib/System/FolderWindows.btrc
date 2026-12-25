@@ -147,7 +147,7 @@ struct WinFolder {
 	}
 
 	/// Reads the next entries into `room`. Returns `false` at the end.
-	private bool fill(const MemoryRange<u8> room) {
+	private bool fill(MemoryRange<u8> room) {
 		try {
 			GetFileInformationByHandleEx(self.handle, i32(FileFullDirectoryInfo()), room);
 			return true;
@@ -429,7 +429,7 @@ WinSecurityDescriptor? winOwnRightsOf(string path) {
 /// gives it an access list for its owner. A replaced or `durable` file is on the disk before it takes its place. A new copy of
 /// `original` gets the same access list if that one takes nothing from its folder, and every copy gets the mark that says where
 /// it came from.
-bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<const MemoryRange<u8>?()> next, string? original = null) {
 	string target = winFollowLinks(path);
 	if (winIsDevice(target)) {
 		throw PlatformError("File.replace", path = path, kind = ErrorKind.InvalidPath, detail = "only a regular file can be replaced");

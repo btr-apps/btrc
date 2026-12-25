@@ -19,7 +19,7 @@ class PlatformUnixStream {
 		return false;
 	}
 
-	@send i64 read(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	@send i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
 		throw unixSocketUnsupported("");
 	}
 

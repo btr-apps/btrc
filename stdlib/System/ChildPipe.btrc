@@ -47,7 +47,7 @@ public class ChildPipe implements IByteStream {
 
 	/// Reads up to `buffer.length` bytes of the output, and waits until there is one. Returns how many, or 0 at the end: when the
 	/// child has closed its output or ended, and so has every process that it gave its output to.
-	@send public i64 read(const MemoryRange<u8> buffer) {
+	@send public i64 read(MemoryRange<u8> buffer) {
 		self.begin("ChildPipe.read", writes = false);
 		try {
 			return buffer.length == 0 ? 0 : self.pipe.read(buffer);

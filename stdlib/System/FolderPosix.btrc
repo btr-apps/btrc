@@ -367,7 +367,7 @@ struct PosixReplacement {
 /// A file that is already there keeps its owner and permission bits, unless `mode` says otherwise. A new one gets `mode`,
 /// or `newMode` less the umask. A replaced or `durable` file is on the disk before it takes its place. A copy of `original` gets
 /// the mark that says where it came from.
-bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<MemoryRange<u8>?()> next, string? original = null) {
+bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Function<const MemoryRange<u8>?()> next, string? original = null) {
 	try {
 		PosixReplacement? started = PosixReplacement.begin(path, newMode, mode);
 		if (started == null) {

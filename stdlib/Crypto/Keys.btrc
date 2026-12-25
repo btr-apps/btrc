@@ -61,10 +61,10 @@ public struct Ed25519PublicKey implements IHashable {
 
 /// Owned Ed25519 signing key that wipes its private seed automatically on destruction.
 public class Ed25519SigningKey {
-	private const MemoryRange<u8> secretKey;
+	private MemoryRange<u8> secretKey;
 	private Ed25519PublicKey pub;
 
-	Ed25519SigningKey(const MemoryRange<u8> sk64, Ed25519PublicKey pub) {
+	Ed25519SigningKey(MemoryRange<u8> sk64, Ed25519PublicKey pub) {
 		self.secretKey = sk64;
 		self.pub = pub;
 	}

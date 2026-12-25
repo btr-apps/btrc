@@ -62,9 +62,15 @@ WinOwnedHandle ownedWinHandle(WinProcHandle? handle) {
 	return WinOwnedHandle(handle);
 }
 
+/// Throws the error of a read or write again, unless it says that Windows has started it.
+@send void requirePending(PlatformError error) {
+	if (error.code != i32(ERROR_IO_PENDING())) {
+		throw error;
+	}
+}
+
 /// This program's end of a pipe, with at most one read or write under way.
 class WinChildPipe {
-	private const bool isInput;
 	private const WinOwnedHandle pipe;
 	private const WinOwnedHandle other;
 	private const WinOwnedHandle finished;
@@ -77,7 +83,6 @@ class WinChildPipe {
 	/// child's end fails if another process was faster, and later nobody can connect.
 	WinChildPipe(bool isInput) {
 		string name = f"\\\\.\\pipe\\btrc_child_{winRandomHexToken()}";
-		self.isInput = isInput;
 		u32 openMode = u32((isInput ? PIPE_ACCESS_OUTBOUND() : PIPE_ACCESS_INBOUND()) | FILE_FLAG_OVERLAPPED() | FILE_FLAG_FIRST_PIPE_INSTANCE());
 		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
 		self.pipe = WinOwnedHandle(CreateNamedPipeW(utf8ToWideNullTerminated(name), openMode, pipeMode, 1, u32(WIN_PIPE_BYTES), u32(WIN_PIPE_BYTES), 0, null));
@@ -108,23 +113,31 @@ class WinChildPipe {
 		return self.finished.raw();
 	}
 
-	/// Starts to read into `memory`, or to write it, and returns whether it did: a closed pipe does neither. Windows then uses the memory
-	/// until that is done, so whoever calls this has to call `finish` or `cancel` before `close`.
-	@send bool start(const MemoryRange<u8> memory) {
+	/// Starts to read into `memory`, and returns whether it did: a closed pipe doesn't. Windows then uses the memory until that is done,
+	/// so whoever calls this has to call `finish` or `cancel` before `close`.
+	@send bool startReading(MemoryRange<u8> memory) {
 		WinProcHandle? pipe = self.pipe.raw();
 		if (pipe == null) {
 			return false;
 		}
 		try {
-			if (self.isInput) {
-				WriteFile(pipe, memory, self.request);
-			} else {
-				ReadFile(pipe, memory, self.request);
-			}
+			ReadFile(pipe, memory, self.request);
 		} catch (PlatformError e) {
-			if (e.code != i32(ERROR_IO_PENDING())) {
-				throw e;
-			}
+			requirePending(e);
+		}
+		return true;
+	}
+
+	/// The same, but writes `memory`.
+	@send bool startWriting(const MemoryRange<u8> memory) {
+		WinProcHandle? pipe = self.pipe.raw();
+		if (pipe == null) {
+			return false;
+		}
+		try {
+			WriteFile(pipe, memory, self.request);
+		} catch (PlatformError e) {
+			requirePending(e);
 		}
 		return true;
 	}
@@ -138,9 +151,14 @@ class WinChildPipe {
 		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 1));
 	}
 
-	/// Reads into `memory` or writes a part of it, and waits until that is done. Returns how many bytes.
-	@send i64 move(const MemoryRange<u8> memory) {
-		return self.start(memory.length > WIN_PIPE_BYTES ? memory.sliceTo(WIN_PIPE_BYTES) : memory) ? self.finish() : 0;
+	/// Reads into `memory`, and waits until that is done. Returns how many bytes.
+	@send i64 read(MemoryRange<u8> memory) {
+		return self.startReading(memory.sliceTo(Math.min(memory.length, WIN_PIPE_BYTES))) ? self.finish() : 0;
+	}
+
+	/// Writes a part of `memory`, and waits until that is done. Returns how many bytes.
+	@send i64 write(const MemoryRange<u8> memory) {
+		return self.startWriting(memory.sliceTo(Math.min(memory.length, WIN_PIPE_BYTES))) ? self.finish() : 0;
 	}
 
 	/// Takes back the read or write that was started, and waits until Windows has let go of its memory.
@@ -172,7 +190,7 @@ class WinChildPipe {
 class WinTransfer {
 	const WinChildPipe pipe;
 	/// The memory of the read or write that is under way.
-	private MemoryRange<u8>? memory = null;
+	private Optional<const MemoryRange<u8>> memory = null;
 
 	WinTransfer(bool isInput) {
 		self.pipe = WinChildPipe(isInput);
@@ -187,9 +205,16 @@ class WinTransfer {
 		return self.memory == null ? null : self.pipe.event();
 	}
 
-	/// Starts to read into `memory`, or to write it.
-	void start(const MemoryRange<u8> memory) {
-		if (self.pipe.start(memory)) {
+	/// Starts to read into `memory`.
+	void startReading(MemoryRange<u8> memory) {
+		if (self.pipe.startReading(memory)) {
+			self.memory = memory;
+		}
+	}
+
+	/// Starts to write `memory`.
+	void startWriting(const MemoryRange<u8> memory) {
+		if (self.pipe.startWriting(memory)) {
 			self.memory = memory;
 		}
 	}
@@ -254,7 +279,7 @@ class WinOutputReader {
 			}
 			if (!self.isAtEnd && self.transfer.event() == null) {
 				MemoryRange<u8> room = self.kept.room(WIN_LEAST_ROOM);
-				self.transfer.start(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
+				self.transfer.startReading(room.sliceTo(Math.min(room.length, WIN_PIPE_BYTES)));
 			}
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.BrokenPipe) {
@@ -276,7 +301,7 @@ class WinOutputReader {
 /// Writes a child's input.
 class WinInputWriter {
 	private const WinTransfer transfer = WinTransfer(isInput = true);
-	private MemoryRange<u8> data;
+	private const MemoryRange<u8> data;
 	private i64 sent = 0;
 
 	WinInputWriter(const MemoryRange<u8> data) {
@@ -310,7 +335,7 @@ class WinInputWriter {
 			if (self.sent >= self.data.length) {
 				self.transfer.close();
 			} else if (self.transfer.event() == null) {
-				self.transfer.start(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
+				self.transfer.startWriting(self.data.slice(self.sent, Math.min(WIN_PIPE_BYTES, self.data.length - self.sent)));
 			}
 		} catch (PlatformError ignored) {
 			self.transfer.close();

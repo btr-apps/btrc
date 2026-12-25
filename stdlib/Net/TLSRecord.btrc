@@ -697,12 +697,12 @@ class TLSRecordEngine {
 	}
 
 	/// Reads decrypted application data into `buffer`, transparently handling post-handshake messages and `close_notify`.
-	public i64 read(const MemoryRange<u8> buffer) {
+	public i64 read(MemoryRange<u8> buffer) {
 		return self.readBefore(buffer, self.readDeadline());
 	}
 
 	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out.
-	i64 readBefore(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		if (buffer.length == 0 || !self.awaitData(deadlineNs)) {
 			return 0;
 		}

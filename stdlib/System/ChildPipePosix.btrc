@@ -53,7 +53,7 @@ class PlatformChildPipe {
 		}
 	}
 
-	@send i64 read(const MemoryRange<u8> buffer) {
+	@send i64 read(MemoryRange<u8> buffer) {
 		while (true) {
 			try {
 				return self.ends.reader.readBytes(buffer);
@@ -73,7 +73,7 @@ class PlatformChildPipe {
 		}
 		while (true) {
 			try {
-				return writer.write(oneTransfer(data));
+				return writer.write(data.sliceTo(oneTransfer(data.length)));
 			} catch (PlatformError e) {
 				if (e.kind != ErrorKind.Interrupted) {
 					throw e;

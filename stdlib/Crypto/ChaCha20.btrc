@@ -158,7 +158,7 @@ class ChaCha20Blocks {
 	}
 
 	/// XORs `text` with the cipher from block `counter` on.
-	void xor(const MemoryRange<u8> text, u32 counter) {
+	void xor(MemoryRange<u8> text, u32 counter) {
 		self.requireBlocks(text.length, counter);
 		i64 block = i64(counter);
 		i64 pos = 0;
@@ -182,7 +182,7 @@ class ChaCha20Blocks {
 	}
 
 	/// XORs `text` with the blocks from `lane` on, which have at least as many bytes.
-	private void xorBlocks(const MemoryRange<u8> text, i64 lane) {
+	private void xorBlocks(MemoryRange<u8> text, i64 lane) {
 		i64 pos = 0;
 		for (i64 b = lane; b < CHACHA_LANES; b += 1) {
 			for (i64 w = 0; w < CHACHA_STATE_WORDS && pos <= text.length - 4; w += 1) {
@@ -298,7 +298,7 @@ public class ChaCha20Poly1305Scratch {
 	}
 
 	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. The cipher has to have started.
-	void seal(const MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
+	void seal(MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
 		i64 length = buffer.length - CHACHA_TAG_BYTES;
 		MemoryRange<u8> text = buffer.sliceTo(length);
 		self.blocks.xor(text, 1);
@@ -344,7 +344,7 @@ public class ChaCha20Poly1305 {
 	}
 
 	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. Allocates nothing.
-	@dataIndependentTiming public static void sealInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
+	@dataIndependentTiming public static void sealInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
 		ChaCha20Poly1305.requireRoom(Math.max(buffer.length - CHACHA_TAG_BYTES, 0), buffer.length);
 		scratch.blocks.start(key, nonce);
 		scratch.seal(buffer, aad);
@@ -352,7 +352,7 @@ public class ChaCha20Poly1305 {
 
 	/// Verifies the tag in the last 16 bytes of `buffer`, and only then decrypts what is before it, in place. Allocates nothing.
 	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
-	@dataIndependentTiming public static void openInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
+	@dataIndependentTiming public static void openInPlace(const MemoryRange<u8> key, const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad, ChaCha20Poly1305Scratch scratch) {
 		i64 length = ChaCha20Poly1305.textLength(buffer);
 		scratch.blocks.start(key, nonce);
 		if (!scratch.verifyTag(buffer, aad)) {

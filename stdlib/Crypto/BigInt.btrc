@@ -9,10 +9,10 @@ import Library.Crypto.Limbs;
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
 public struct BigInt implements IHashable {
 	/// Without zeros above the highest limb in use.
-	private const MemoryRange<u32> limbs;
+	private MemoryRange<u32> limbs;
 
 	/// Takes `limbs` over: nothing may write to them any more.
-	BigInt(const MemoryRange<u32> limbs) {
+	BigInt(MemoryRange<u32> limbs) {
 		i64 count = limbs.length;
 		while (count > 0 && limbs[count - 1] == 0) {
 			count -= 1;
@@ -489,7 +489,7 @@ public class MontgomeryContext {
 	/// 1 as a plain number, and `R`, `R^2` and `R^3` modulo `m`; `R mod m` is 1 in Montgomery form.
 	private MemoryRange<u64> plainOne;
 	/// 1 in Montgomery form.
-	const MemoryRange<u64> one;
+	MemoryRange<u64> one { get; private set; }
 	private MemoryRange<u64> r2Arr;
 	private MemoryRange<u64> r3Arr;
 	private MemoryRange<u64> scratch;

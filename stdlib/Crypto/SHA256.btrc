@@ -142,7 +142,7 @@ public class SHA256 implements IDigest {
 
 	/// Works the whole blocks of `data` from `from` on into the state, and returns where the rest begins.
 	@instructions(sha256) private i64 updateOwn(const MemoryRange<u8> data, i64 from) {
-		MemoryRange<u32x4> parts = data.sliceFrom(from).viewAs<u32x4>();
+		const MemoryRange<u32x4> parts = data.sliceFrom(from).viewAs<u32x4>();
 		u32x4 abcd = u32x4(self.state[0], self.state[1], self.state[2], self.state[3]);
 		u32x4 efgh = u32x4(self.state[4], self.state[5], self.state[6], self.state[7]);
 		for (i64 at = 0; at < parts.length - 3; at += 4) {

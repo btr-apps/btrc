@@ -26,7 +26,7 @@ i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
 	flushConsole();
 	while (true) {
 		try {
-			i64 wrote = write(fd, oneTransfer(bytes));
+			i64 wrote = write(fd, bytes.sliceTo(oneTransfer(bytes.length)));
 			if (wrote <= 0) {
 				throw PlatformError("write", kind = ErrorKind.Other, detail = "a standard stream took no bytes");
 			}
@@ -67,11 +67,11 @@ void platformStdioWriteStderr(string text) {
 }
 
 /// Reads what is there into `buffer`, and waits until something is. Returns how many bytes, or 0 at the end.
-i64 platformStdioRead(const MemoryRange<u8> buffer) {
+i64 platformStdioRead(MemoryRange<u8> buffer) {
 	flushConsole();
 	while (true) {
 		try {
-			return read(POSIX_STDIN_FD, oneTransfer(buffer));
+			return read(POSIX_STDIN_FD, buffer.sliceTo(oneTransfer(buffer.length)));
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.Interrupted) {
 				throw e;

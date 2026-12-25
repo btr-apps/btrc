@@ -88,7 +88,7 @@ class PlatformUnixStream {
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`. Returns 0 at the end.
-	@send i64 read(const MemoryRange<u8> buffer, i64? deadlineNs) {
+	@send i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
 		while (!buffer.isEmpty) {
 			if (deadlineNs != null && !self.isReadable(deadlineNs)) {
 				throw SocketDeadline.timeOut("UnixStream.read");

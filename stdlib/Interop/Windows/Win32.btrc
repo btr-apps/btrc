@@ -19,7 +19,7 @@ public WinHandle createFile(string path) {
 }
 
 /// Reads bytes from an open Win32 file handle, returning the byte count read.
-public u32 readFile(WinHandle handle, const MemoryRange<u8> buffer) {
+public u32 readFile(WinHandle handle, MemoryRange<u8> buffer) {
 	return ReadFile(handle, buffer, null);
 }
 

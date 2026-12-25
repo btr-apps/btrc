@@ -199,13 +199,13 @@ struct BinaryPart {
 		if (offset == 0 || offset >= u64(self.length)) {
 			return "";
 		}
-		MemoryRange<u8> text = textToZero(self.bytes.sliceFrom(i64(offset)));
+		const MemoryRange<u8> text = textToZero(self.bytes.sliceFrom(i64(offset)));
 		limit.take(text.length);
 		return UTF8.decodeLossy(text);
 	}
 }
 
-MemoryRange<u8> textToZero(const MemoryRange<u8> bytes) {
+const MemoryRange<u8> textToZero(const MemoryRange<u8> bytes) {
 	i64 end = 0;
 	while (end < bytes.length && bytes[end] != 0) {
 		end += 1;
@@ -305,7 +305,7 @@ public class BinarySymbols {
 	}
 
 	/// The file itself, or the first image for a 64-bit processor in a file for several.
-	private static MemoryRange<u8>? machImage(const MemoryRange<u8> bytes) {
+	private static const MemoryRange<u8>? machImage(const MemoryRange<u8> bytes) {
 		if (BinarySymbols.isMachImage(bytes)) {
 			return bytes;
 		}
@@ -325,7 +325,7 @@ public class BinarySymbols {
 	/// The symbols that the commands `LC_SYMTAB` name.
 	private static Vector<SymbolEntry> parseMachO64(const MemoryRange<u8> bytes) {
 		Vector<SymbolEntry> found = [];
-		MemoryRange<u8>? image = BinarySymbols.machImage(bytes);
+		const MemoryRange<u8>? image = BinarySymbols.machImage(bytes);
 		if (image == null || image.length < MACHO_HEADER_BYTES) {
 			return found;
 		}

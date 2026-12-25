@@ -49,7 +49,7 @@ public class StdioStream implements IByteStream {
 	}
 
 	/// Reads up to `buffer.length` bytes of standard input, and waits until there is one. Returns how many, or 0 at the end.
-	@send public i64 read(const MemoryRange<u8> buffer) {
+	@send public i64 read(MemoryRange<u8> buffer) {
 		self.check();
 		return buffer.length == 0 ? 0 : platformStdioRead(buffer);
 	}

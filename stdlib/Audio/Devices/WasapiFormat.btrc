@@ -104,7 +104,7 @@ struct WasapiSamples {
 	}
 
 	/// Reads `frames` frames of the device's memory.
-	@dsp @send void read(ForeignReadView source, const MemoryRange<f32> packed, const MemoryRange<u8> bytes, i64 frames) {
+	@dsp @send void read(ForeignReadView source, MemoryRange<f32> packed, MemoryRange<u8> bytes, i64 frames) {
 		i64 count = frames * self.channels;
 		if (self.sample == WasapiSample.Float32) {
 			source.copyBytesRangeAt(0, bytes, 0, count * 4);

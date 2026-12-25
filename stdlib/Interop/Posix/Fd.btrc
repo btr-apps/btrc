@@ -46,7 +46,7 @@ public class FileDescriptor {
 	@inline @realtime @send public bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
-	@send public i64 readBytes(const MemoryRange<u8> buffer) {
+	@send public i64 readBytes(MemoryRange<u8> buffer) {
 		return read(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)));
 	}
 
@@ -76,7 +76,7 @@ public class FileDescriptor {
 	}
 
 	/// Reads at an explicit byte offset without moving the file cursor.
-	public i64 preadBytes(const MemoryRange<u8> buffer, i64 offset) {
+	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
 		return pread(self.raw(), buffer.sliceTo(oneTransfer(buffer.length)), offset);
 	}
 

@@ -201,7 +201,7 @@ class GHASH {
 	/// Hashes the whole blocks of `data` with the processor's instruction. The products of eight blocks are added up before the sum is
 	/// divided, which costs as much as another block.
 	@instructions(carryless) private void updateOwn(GHASHKey key, const MemoryRange<u8> data) {
-		MemoryRange<u32x4> blocks = data.viewAs<u32x4>();
+		const MemoryRange<u32x4> blocks = data.viewAs<u32x4>();
 		u32x4 hash = GHASH.joined(self.high, self.low);
 		u32x4 low = u32x4(0);
 		u32x4 high = u32x4(0);
