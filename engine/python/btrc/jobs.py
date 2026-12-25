@@ -61,7 +61,7 @@ def language(job: dict) -> loader.Language:
         loaded = loader.load(directory, meta.Meta(reader.unpack(meta_raw)),
                              [(rel, reader.unpack(each)) for rel, each in files_raw])
     else:
-        meta_decls = reader.read(meta.META, meta.META.name)
+        meta_decls = meta.schema()
         files = [(rel := str(p.relative_to(directory)), reader.read(p, rel))
                  for p in selected or meta.files_of(directory)]
         if cache is not None:
