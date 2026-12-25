@@ -376,7 +376,7 @@ class Classifier:
         for sym in symbols:
             of = self.overrides.get(sym, {}).get("of", sym)
             if (fn := bcom.find_method(self, of, True) or self.unit.functions.get(of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
@@ -393,7 +393,7 @@ class Classifier:
                 self.used_fns.add(ename)
                 enums.append((ename, under, safe_vs))
             elif self.conv.reader == "c" and (fn := bcom.find_method(self, of)) is not None:
-                funcs.append(self.classify_func(fn, of, sym))
+                funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
         funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
