@@ -558,9 +558,14 @@ void main() {
 	try {
 		r.unique = unique;
 		RcObj? counted = r.rcobj;
+		// Both references share the wrapper and its one native reference.
+		bool same = counted === r.rcobj;
 		i32 refs = counted == null ? -1 : rc_refs(counted);
+		i32 verified = verify_rich(r);
+		r.rcobj = null;
+		i32 left = counted == null ? -1 : rc_refs(counted);
 		string? title = r.title;
-		Console.print(f"{verify_rich(r)} {refs} {title || ""} {r.argc} {r.mBuffers[1].mByteSize}");
+		Console.print(f"{verified} {same} {refs} {left} {title || ""} {r.argc} {r.mBuffers[1].mByteSize}");
 	} finally {
 		unique?.close();
 	}
@@ -571,7 +576,7 @@ void main() {
             pkg = _make_pkg(tmp, "RecApp", {"rec.h": hdr, "rconv.btrd": conv, "btrc.toml": toml, "Main.btrc": main_src})
             res, out = _run_pkg(pkg, store)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "8 2 hello 2 4")
+            self.assertEqual(out.strip(), "8 true 1 1 hello 2 4")
 
     def test_methods_of_an_object(self):
         """Pillar 5: methods (all param roles, out_handle leak guard, results that are views and handles, realtime guard)."""

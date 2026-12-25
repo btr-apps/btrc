@@ -19,15 +19,15 @@ class Optionals(Case):
     SLOT = "class Slot {\n\tpublic Counter? item = null;\n}\n\nbool full(Counter? item) {\n\treturn item != null;\n}\n\n"
 
     def test_an_optional_has_a_value_or_none(self):
-        workspace = self.prints(["true", "false", "true", "false", "true"], "i64? a = 5;", "i64? b = null;",
-                                "Console.print(a != null);", "Console.print(b != null);", "Console.print(b == null);",
-                                "a = null;", "b = 7;", "Console.print(a != null);", "Console.print(b != null);")
+        workspace = self.prints(["true", "false", "true", "false", "true"], "i64? lhs = 5;", "i64? rhs = null;",
+                                "Console.print(lhs != null);", "Console.print(rhs != null);", "Console.print(rhs == null);",
+                                "lhs = null;", "rhs = 7;", "Console.print(lhs != null);", "Console.print(rhs != null);")
         # In C it is the value and whether it is there. A file declares that struct once.
         c = workspace.c("Hello.Program")
         self.assertEqual(c.count("typedef struct Optional__1__i64__0 {\n\tint64_t value;\n\tbool present;\n} "
                                  "Optional__1__i64__0;\n"), 1)
-        self.assertIn("\tOptional__1__i64__0 a = (Optional__1__i64__0){ .value = 5, .present = true };\n"
-                      "\tOptional__1__i64__0 b = (Optional__1__i64__0){ .present = false };\n", c)
+        self.assertIn("\tOptional__1__i64__0 lhs = (Optional__1__i64__0){ .value = 5, .present = true };\n"
+                      "\tOptional__1__i64__0 rhs = (Optional__1__i64__0){ .present = false };\n", c)
 
     def test_a_value_is_an_optional_where_one_is_expected(self):
         # An i32 is an i64? as well: it widens first. Each module that names the type declares its struct.
@@ -46,14 +46,14 @@ class Optionals(Case):
                     "Console.print(b != null);")
 
     def test_an_optional_object_is_the_reference_or_none(self):
-        # `b` keeps the first counter after `a` drops it, until `b` gets the second one.
-        workspace = self.prints(["false", "true", "1", "7", "5"], "Counter? a = Counter(1);", "Counter? b = null;",
-                                "Console.print(b != null);", "b = a;", "a = null;", "Console.print(b != null);",
-                                "Counter plain = Counter(5);", "b = plain;", "i32 seven = 7;", "Console.print(seven);",
+        # `rhs` keeps the first counter after `lhs` drops it, until `rhs` gets the second one.
+        workspace = self.prints(["false", "true", "1", "7", "5"], "Counter? lhs = Counter(1);", "Counter? rhs = null;",
+                                "Console.print(rhs != null);", "rhs = lhs;", "lhs = null;", "Console.print(rhs != null);",
+                                "Counter plain = Counter(5);", "rhs = plain;", "i32 seven = 7;", "Console.print(seven);",
                                 before=COUNTERS, corpus="Objects")
         c = workspace.c("Objects.Program")
-        self.assertIn("\tObjects__Counters__Counter * b = NULL;\n", c)
-        self.assertIn("\tObjects__Counters__Counter__store__(&a, NULL);\n", c)
+        self.assertIn("\tObjects__Counters__Counter * rhs = NULL;\n", c)
+        self.assertIn("\tObjects__Counters__Counter__store__(&lhs, NULL);\n", c)
         self.assertNotIn("Optional", c)
 
     def test_an_optional_field_is_released_with_its_object(self):
@@ -93,15 +93,16 @@ class Optionals(Case):
     NO_VARIABLE = "error E0119: this may have no value: put it in a variable, and check that with `!= null` first"
 
     def test_a_test_narrows_a_variable(self):
-        # Where `a != null` is true, `a` is an i64: in the block of an `if`, to the right of `&&`, and in the
-        # first value of `?:`. Where `a == null` is false, it is one too: in an `else`, and to the right of `||`.
-        workspace = self.prints(["6", "7", "5", "true", "5", "8"], "i64? a = pick(true);", "if (a != null) {",
-                                "\tConsole.print(a + 1);", "}", "if (a == null) {", "\tConsole.print(false);",
-                                "} else {", "\tConsole.print(a + 2);", "}", "if (a != null && a > 3) {",
-                                "\tConsole.print(a);", "}", "Console.print(a == null || a > 3);",
-                                "i64 b = a != null ? a : 0;", "Console.print(b);", "if (!(a == null)) {",
-                                "\tConsole.print(a + 3);", "}", before=self.PICK)
-        self.assertRegex(workspace.c("Hello.Program"), r"\tif \(a\.present\) \{\n\t\t\w+\(\(int64_t\)\(\(uint64_t\)a\.value \+ \(uint64_t\)1\)\);\n")
+        # Where `lhs != null` is true, `lhs` is an i64: in the block of an `if`, to the right of `&&`, and in the
+        # first value of `?:`. Where `lhs == null` is false, it is one too: in an `else`, and to the right of `||`.
+        workspace = self.prints(["6", "7", "5", "true", "5", "8"], "i64? lhs = pick(true);", "if (lhs != null) {",
+                                "\tConsole.print(lhs + 1);", "}", "if (lhs == null) {", "\tConsole.print(false);",
+                                "} else {", "\tConsole.print(lhs + 2);", "}", "if (lhs != null && lhs > 3) {",
+                                "\tConsole.print(lhs);", "}", "Console.print(lhs == null || lhs > 3);",
+                                "i64 rhs = lhs != null ? lhs : 0;", "Console.print(rhs);", "if (!(lhs == null)) {",
+                                "\tConsole.print(lhs + 3);", "}", before=self.PICK)
+        self.assertRegex(workspace.c("Hello.Program"),
+                         r"\tif \(lhs\.present\) \{\n\t\t\w+\(\(int64_t\)\(\(uint64_t\)lhs\.value \+ \(uint64_t\)1\)\);\n")
         for expected, lines in (
                 ("10:16", ["i64? a = pick(true);", "Console.print(a + 1);"]),
                 ("10:10", ["i64? a = pick(true);", "i64 b = a;"]),
@@ -128,11 +129,11 @@ class Optionals(Case):
 
     def test_a_variable_stays_narrowed_until_it_is_assigned(self):
         # A variable that gets a value which isn't optional is narrowed from there. So is a copy of a narrowed one.
-        workspace = self.prints(["6", "9", "11", "true", "8"], "i64? a = 5;", "Console.print(a + 1);", "a += 2;", "a++;",
-                                "Console.print(a + 1);", "i64? b = a;", "Console.print(b + 3);",
-                                "Console.print(a != null);", "a = pick(false);", "a = 7;", "Console.print(a + 1);",
+        workspace = self.prints(["6", "9", "11", "true", "8"], "i64? lhs = 5;", "Console.print(lhs + 1);", "lhs += 2;",
+                                "lhs++;", "Console.print(lhs + 1);", "i64? rhs = lhs;", "Console.print(rhs + 3);",
+                                "Console.print(lhs != null);", "lhs = pick(false);", "lhs = 7;", "Console.print(lhs + 1);",
                                 before=self.PICK)
-        self.assertIn("\tOptional__1__i64__0 b = a;\n", workspace.c("Hello.Program"))
+        self.assertIn("\tOptional__1__i64__0 rhs = lhs;\n", workspace.c("Hello.Program"))
         for expected, lines in (("11:16", ["i64? a = 5;", "a = pick(true);", "Console.print(a);"]),
                                 ("11:16", ["i64? a = 5;", "a = null;", "Console.print(a);"]),
                                 ("12:17", ["i64? a = pick(true);", "if (a != null) {", "\ta = pick(true);",

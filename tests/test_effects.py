@@ -136,7 +136,8 @@ class Effects(Case):
             f"Program.btrc:6:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > passOn: {UI_ADVICE}",
             "bad();",
             before='@blocking(io)\nvoid ioWork() {}\nvoid passOn() { ioWork(); }\n@ui\nvoid bad() {\n\tpassOn();\n}\n\n', corpus="Gallery")
-        self.prints(["hi", "3", "true"], "good();", before='@ui\nvoid good() {\n\tConsole.print("hi");\n\ti64 three = 3;\n\tConsole.print(three);\n\tConsole.print(true);\n}\n\n')
+        self.prints(["hi", "3", "true"], "good();", corpus="Gallery",
+                    before='@ui\nvoid good() {\n\tConsole.print("hi");\n\ti64 three = 3;\n\tConsole.print(three);\n\tConsole.print(true);\n}\n\n')
         self.reports(
             "Program.btrc:3:2: error E0136: 'bad' forbids 'allocates', reached 'allocates' via bad > ConsoleOutput.writeLine",
             "bad();",

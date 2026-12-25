@@ -41,9 +41,9 @@ class ViewWriter:
         if value and not (ref.dims and count):
             made = value["type"] + "".join(f"[{n}]" for n in ref.dims)
             return write("number", type=made, set="" if self.entry["read-only"] else write("set", type=made))
-        if kind == "text" and self.cls._buf_elem(ref) == self.cls._mp("rawU16"):
+        if kind == "text" and ref.pointers == 1 and not ref.dims and self.cls._buf_elem(ref) == self.cls._mp("rawU16"):
             of_class = partial(self.cls.surf.part, "struct_class")
-            return of_class("wide").format(**at, memory=of_class("lentStart"))
+            return of_class("wide").format(**at, memory=of_class("lentStart"), set="")
         if self.cls._has_rule("text", ref, "inp"):
             return write("text")
         if kind == "bytes" and ref.pointers == 1:

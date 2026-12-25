@@ -356,7 +356,7 @@ class Node {
 }
 """
         self.prints(["ok"], "var a = Node();", "var b = Node();", "linkUI(a, b);", 'Console.print("ok");', before=before)
-        # Assigning a @weak field allocates a lazy control block -> forbidden in @realtime and @alloc(none).
+        # The first weak reference to an object can allocate a control block, even for a local.
         self.reports_code(
             "E0136",
             "var a = Node();",
@@ -364,13 +364,11 @@ class Node {
                    "@realtime void bad(Node c, Node p) { c.parent = p; }\n",
             contains="allocates",
         )
-        self.reports_code(
-            "E0136",
-            "var a = Node();",
-            before="class Node { @weak public Node? parent = null; public Node() {} }\n"
-                   "@alloc(none) void bad(Node p) { @weak Node? w = p; }\n",
-            contains="allocates",
-        )
+        self.reports("Program.btrc:3:2: error E0136: '@weak' has effect 'allocates', forbidden here (allocates)",
+                     before="class Node {}\n@alloc(none) void bad(Node p) {\n\t@weak Node? w = p;\n}\n")
+        self.reports_code("E0136", before="class Node {}\nvoid remember(Node p) { @weak Node? w = p; }\n"
+                          "@alloc(none) void bad(Node p) { remember(p); }\n",
+                          contains="reached 'allocates' via bad > remember")
 
     def test_weak_rejects_invalid_types_and_members(self):
         # Non-optional class field / local
@@ -391,7 +389,8 @@ class Node {
         self.reports_code("E0140", "var c = C();", before="class C { public C() {} public @weak void f() {} }\n")
         self.reports_code("E0140", "var c = C();", before="class C { @weak public C() {} }\n")
         self.reports_code("E0140", "var c = C();", before="class C { public C() {} @weak ~C() {} }\n")
-        self.reports_code("E0140", "var c = C();", before="class C { @weak @weak public C? p = null; public C() {} }\n")
+        self.reports("Program.btrc:1:17: error E0122: '@weak' is already on this declaration",
+                     before="class C { @weak @weak public C? p = null; }\n")
         self.reports_code("E0140", "var c = C();",
                           before="class C { @weak public C? p { get; set; } public C() { self.p = null; } }\n")
 

@@ -5,18 +5,26 @@ import unittest
 
 from test_language import Case
 
-# A Part sets its bit when it ends. `Box.work` runs on another thread: it lets go of all of them in realtime code.
+# Only the thread that took the guard can set a bit in it. A part that ends on any other thread
+# records its bit separately, even if it ends before the worker returns from realtime code.
 PARTS = """
 import Library.Core.Collections.{Array, Deque};
 
 class Ended {
-	public i64 parts = 0;
+	public MutexGuard<i64> onMain = Mutex<i64>(0).lock();
+	public Atomic<i64> elsewhere = Atomic<i64>(0);
 }
 class Part {
 	Ended ended;
 	i64 bit;
 	public Part(Ended ended, i64 number) { self.ended = ended; self.bit = 1 << number; }
-	~Part() { self.ended.parts |= self.bit; }
+	~Part() {
+		try {
+			self.ended.onMain.value |= self.bit;
+		} catch (IError wrongThread) {
+			self.ended.elsewhere.add(self.bit);
+		}
+	}
 	public void touch() {}
 }
 struct Pair {
@@ -35,7 +43,7 @@ class Inner {
 	public Part? part = null;
 }
 class Box {
-	public Atomic<bool> go = Atomic<bool>(false);
+	public Ended ended = Ended();
 	public Part? field = null;
 	public Inner? inner = null;
 	public Pair pair = Pair(1);
@@ -51,10 +59,6 @@ class Box {
 	public Deque<Part>? deque = null;
 	public Vector<Pair>? pairs = null;
 	public Pair[1] fixed = [Pair(1)];
-	@send public void work() {
-		while (!self.go.get()) {}
-		self.clear();
-	}
 	@send @realtime void clear() {
 		self.field = null;
 		self.inner = null;
@@ -74,8 +78,8 @@ class Box {
 	}
 }
 Function<void()> touches(Part part) { return () => part.touch(); }
-// Only main fills the box. The worker waits for go until every part is in place.
-@send void fill(Box box, Ended ended) {
+void fill(Box box) {
+	Ended ended = box.ended;
 	box.field = Part(ended, 0);
 	Inner inner = Inner();
 	box.inner = inner;
@@ -167,14 +171,20 @@ class Slots {
 """, corpus="Gallery")
 
     def test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main(self):
-        # The parts are stored before the thread starts, and after it started. In both cases none has ended when the
-        # thread has, and all of them have after `main` ended an object of its own that has a destructor.
-        for before, after in (("fill(box, ended);", ""), ("", "fill(box, ended);")):
+        # Fill either before the worker can reach the box or after it has started. The guard keeps
+        # it from clearing a half-filled box. Neither thread takes a lock in realtime code.
+        # Main's own Part must bring all 18 deferred destructors with it when it ends.
+        for before, after in (("fill(writing.value);", ""), ("", "fill(writing.value);")):
             with self.subTest(before=before):
-                self.prints(["0", str((1 << 18) - 1)], "Ended ended = Ended();", "Box box = Box();", before,
-                            "VoidTask other = spawn(() => box.work());", after, "box.go.set(true);", "other.join();",
-                            "Console.print(ended.parts);", "{ Part own = Part(Ended(), 0); }",
-                            "Console.print(ended.parts);",
+                self.prints(["0", str((1 << 18) - 1), "0"], "Mutex<Box> box = Mutex<Box>(Box());",
+                            "MutexGuard<Box> writing = box.lock();", before,
+                            "Atomic<bool> started = Atomic<bool>(false);", "VoidTask other = spawn(() => {",
+                            "    started.set(true);", "    box.lock().value.clear();", "});",
+                            "while (!started.get()) {}", after, "writing.unlock();", "other.join();",
+                            "MutexGuard<Box> reading = box.lock();", "Ended ended = reading.value.ended;",
+                            "i64 early = ended.onMain.value;", "{ Part own = Part(Ended(), 0); }",
+                            "i64 finished = ended.onMain.value;", "Console.print(early);", "Console.print(finished);",
+                            "Console.print(ended.elsewhere.get());",
                             before=PARTS, corpus="Gallery")
 
 

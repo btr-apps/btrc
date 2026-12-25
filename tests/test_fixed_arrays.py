@@ -950,7 +950,9 @@ void work() {
 	Bag bag = Bag();
 	bag.own = @memoryRange(bag.items);
 	MemoryRange<Live> first = @memoryRange(bag.items);
+	bag.own = null; // Break the cycle so only first keeps the old bag after the assignment.
 	bag = Bag();
+	bag.items[1].id = 8;
 	Console.print(f"{first[1].id} {bag.items[0].id}");
 }
 void main() {

@@ -214,7 +214,9 @@ class TypeArguments(Case):
         nested = ("\tpublic Plain<Plain<T>> nested() {\n\t\treturn Plain<Plain<T>>(Plain<T>(self.value));\n\t}\n\n"
                   "\tpublic Plain<U> other<U>(U a) {\n\t\tvar made = Plain<U>(a);\n\t\treturn made;\n\t}\n\n"
                   "\tpublic Plain<Plain<U>> both<U>(U a) {\n\t\treturn self.other<Plain<U>>(self.other<U>(a));\n\t}\n")
-        self.prints(["5", "1.5", "5"], "Plain<i64> plain = Plain(5);", "Console.print(plain.nested().value.value);",
+        # The two calls need two instances of nested. The last result's virtual table needs no third one.
+        self.prints(["5", "1.5", "5"], "Plain<i64> plain = Plain(5);",
+                    "Console.print(plain.nested().nested().value.value.value);",
                     "Console.print(plain.both<f64>(1.5).value.value);",
                     "Console.print(plain.both(plain).value.value.value);", before=PLAIN[:-3] + "\n" + nested + "}\n\n")
         self.reports("Program.btrc:6:20: error E0103: expected i64, found U", "i64 n = 3;", "Console.print(outer(n));",

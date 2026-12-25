@@ -100,8 +100,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
     derives = feature.derives and "TypeName" not in feature.declares  # around the declaration of a type
     exported = feature.annotation("exported")
-    if (is_inline and inlined) or (feature.closes and closes) or (feature.mutating_wrap and mut) or (
-            feature.align_wrap and align) or (derives and found.get("layout")) or (exported and found.get("exported")):
+    if (is_inline and inlined) or (feature.weak and weak) or (feature.closes and closes) or (
+            feature.mutating_wrap and mut) or (feature.align_wrap and align) or (derives and found.get("layout")) or (
+            exported and found.get("exported")):
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])

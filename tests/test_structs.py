@@ -609,21 +609,9 @@ void main() {
             # Live macOS Objective-C NSValue CGRect (32-byte struct arg & return via objc_msgSend).
             if sys.platform == "darwin":
                 objc_files = {
-                    "my_rect.h": (
-                        "typedef double CGFloat;\n"
-                        "typedef struct { CGFloat x; CGFloat y; } CGPoint;\n"
-                        "typedef struct { CGFloat width; CGFloat height; } CGSize;\n"
-                        "typedef struct { CGPoint origin; CGSize size; } CGRect;\n"
-                        "typedef CGRect NSRect;\n"
-                    ),
-                    "my_nsval.h": (
-                        '#import <Foundation/Foundation.h>\n#include "my_rect.h"\n'
-                        "@interface NSValue : NSObject\n+ (NSValue *)valueWithRect:(NSRect)rect;\n"
-                        "- (NSRect)rectValue;\n@end\n"
-                    ),
                     "btrc.toml": (
                         '[[native.bindings]]\nmodule = "ObjcRec.RectVal"\nconventions = "apple"\n'
-                        'sdk-header = ["Foundation/NSObject.h"]\nheader = ["my_rect.h", "my_nsval.h"]\n'
+                        'sdk-header = ["CoreGraphics/CGGeometry.h", "Foundation/NSGeometry.h"]\n'
                         'symbols = ["NSValue.valueWithRect:", "NSValue.rectValue"]\n'
                     ),
                     "Main.btrc": (

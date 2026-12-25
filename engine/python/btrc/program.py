@@ -75,9 +75,7 @@ class Program(Embedded, EffectQueries, Stages):
             if not wanted:
                 return added
             found |= set(wanted)
-            once = yield [("check", table["names"][other], label, n) for other, label, n, *_ in wanted]
-            made = yield [("check", table["names"][other], *rest) for (other, *rest), all_types
-                          in zip(wanted, once) if all_types and not all_types["diagnostics"]]
+            made = yield [("check", table["names"][other], *rest) for other, *rest in wanted]
             added += made
 
     def instances_used(self):
@@ -90,7 +88,7 @@ class Program(Embedded, EffectQueries, Stages):
         found = {tuple(use) for uses, _ in used for use in uses}
         entries, made = [entry for _, entries in used for entry in entries], [None]
         while made:  # an entry's function can use a type whose table has entries of its own
-            wanted = [function for calls, function, *_ in entries if any(tuple(call) in found for call in calls)]
+            wanted = self.called_entries(entries, found)
             made = yield from self.closure([{"uses": wanted}], found)
             entries += [entry for each in made if each for entry in each.get("entries", [])]
         grouped: dict[str, list] = {}
@@ -116,11 +114,8 @@ class Program(Embedded, EffectQueries, Stages):
         """The file of the instances of a module's generic functions. Each instance is generated
         once for the whole program."""
         module, mine = yield [("module", path), ("instances of", path)]
-        once = yield [("check", path, label, n) for label, n, *_ in mine]
-        if not mine or any(each is None or each["diagnostics"] for each in once):
-            return None  # a generic function with an error has no instances
         made = yield [("check", path, *rest) for rest in mine]
-        if None in made:
+        if not made or None in made:
             return None
         errors = [(label, n, *each) for (label, n, *_), one in zip(mine, made) for each in one["diagnostics"]]
         if any(code != "E0143" for _, _, _, code, _ in errors):  # `effect diagnostics` has what isn't about the target

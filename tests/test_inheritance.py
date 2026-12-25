@@ -79,7 +79,7 @@ ORDER = """class Base {
 }
 
 class Derived extends Base {
-\tpublic i64 second;
+\tpublic i64 second = 0;
 
 \tpublic Derived() {
 \t\tself.second = self.seen + 4;

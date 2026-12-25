@@ -730,7 +730,7 @@ class Track {
         )
         # Wrong payload binding count.
         self.reports(
-            "Program.btrc:8:3: error E0103: expected 2 bindings, found 1",
+            "Program.btrc:8:8: error E0103: expected 2 bindings, found 1",
             "switch (Edit.Reverse) {",
             "\tcase Edit.Trim(only): Console.print(only);",
             "\tcase Edit.Reverse: Console.print(i64(0));",
