@@ -101,7 +101,6 @@ public class HandleAllocator<T> {
 	// One number for each slot. In use it is the handle. Free, it has no table, the use that was last, and the next free slot.
 	Storage<u64> entries;
 	u64 tableBits;
-	i64 liveCount = 0;
 	// The slot that was released last, or `SLOT_MASK` for none.
 	u64 firstFree = SLOT_MASK;
 	// How many slots rest for good.
@@ -114,9 +113,9 @@ public class HandleAllocator<T> {
 	}
 
 	/// How many handles are in use.
-	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
-	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
 	/// How many slots there is memory for.
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.entries.capacity; }
@@ -174,7 +173,7 @@ public class HandleAllocator<T> {
 
 	/// Takes a free slot, and returns its handle.
 	public Handle<T> allocate() {
-		self.reserve(self.liveCount + 1);
+		self.reserve(self.length + 1);
 		u64 bits = self.tableBits;
 		if (self.firstFree == SLOT_MASK) {
 			i64 slot = self.entries.count;
@@ -188,7 +187,7 @@ public class HandleAllocator<T> {
 			Memory.write(self.entries.start, i64(slot), bits);
 			self.firstFree = entry & SLOT_MASK;
 		}
-		self.liveCount += 1;
+		self.length += 1;
 		return Handle<T>(bits);
 	}
 
@@ -222,7 +221,7 @@ public class HandleAllocator<T> {
 			Memory.write(self.entries.start, slot, use | self.firstFree);
 			self.firstFree = u64(slot);
 		}
-		self.liveCount -= 1;
+		self.length -= 1;
 	}
 
 	private StateError refusal(Handle<T> handle, string what) {

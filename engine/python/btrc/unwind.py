@@ -138,7 +138,8 @@ class Control(TypeWriter):
         if core.type is None or self.types[core.type].void:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
-        if self.types[core.type].reference_counted and not layout.made_field(self.types, core):
+        field = layout.static_field(self.types, core)
+        if self.types[core.type].reference_counted and not (field and field.made):
             self.hoisted[core] = self.type(core.type, "release", ref)
             self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
@@ -209,20 +210,29 @@ class Control(TypeWriter):
             return text, 0, ""
         return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
 
+    def leaving(self, kind: str, consume: bool, depth: int = -1, **values) -> str | None:
+        """Saves a return, break or continue for the end of the next cleanup around it, if it leaves one."""
+        outer = next((each for each in reversed(self.handlers) if each["has_cleanup"] and each["loops"] > depth), None)
+        if outer is None:
+            return None
+        return self.fill(self.handler_emit().named["save" + kind], n=outer["id"], **values,
+                         cleanup=self.cleanup_lines(outer["scopes"], outer["stmts"], consume))
+
+    def loop_depth(self, kind: str) -> int:
+        """The index of the loop that a break or a continue is for, or -1."""
+        return max((at for at, loop in enumerate(self.loops) if kind == "Break" or loop[2]), default=-1)
+
     def emit_return(self, core: Core, emit: Emit) -> tuple[str, int, str] | None:
         """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
-        h_emit = self.handler_emit()
-        fin = next((h for h in reversed(self.handlers) if h["has_cleanup"]), None)
-        if fin is None and not self.postconditions:
+        if not self.postconditions and not any(each["has_cleanup"] for each in self.handlers):
             return None
         val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"),
                        None)
         val_text = (self.value(core, core.feature.parameters[val_idx], core.values[val_idx],
                                emit.template.slots[0])[0] if val_idx is not None else "")
-        if fin is not None:
-            lines = self.cleanup_lines(fin["scopes"], fin["stmts"], True)
-            return self.fill(h_emit.named["saveRet" if val_idx is not None else "saveVoid"],
-                             n=fin["id"], value=val_text, cleanup=lines), 0, ""
+        saved = self.leaving("Void" if val_idx is None else "Ret", True, value=val_text)
+        if saved is not None:
+            return saved, 0, ""
         p_emit = self.target.emit(self.postconditions[0], self.types)
         self.includes.update(p_emit.includes)
         ret_ref = self.fill(p_emit.named["returnRef"]) if val_idx is not None else None
@@ -235,15 +245,9 @@ class Control(TypeWriter):
 
     def emit_leave(self, core: Core) -> tuple[str, int, str] | None:
         """Intercepts `break`/`continue` escaping a cleanup handler frame."""
-        is_cont = "loop" in core.feature.annotation("exits").words()
-        t_depth = (next(i for i in range(len(self.loops) - 1, -1, -1) if self.loops[i][2])
-                   if is_cont else len(self.loops) - 1)
-        fin = next((h for h in reversed(self.handlers) if h["has_cleanup"] and h["loops"] > t_depth), None)
-        if fin is None:
-            return None
-        lines = self.cleanup_lines(fin["scopes"], fin["stmts"], True)
-        return self.fill(self.handler_emit().named["saveContinue" if is_cont else "saveBreak"],
-                         n=fin["id"], cleanup=lines), 0, ""
+        kind = "Continue" if "loop" in core.feature.annotation("exits").words() else "Break"
+        saved = self.leaving(kind, True, self.loop_depth(kind))
+        return None if saved is None else (saved, 0, "")
 
     def emit_handles(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits a `@handles` statement with exact unwind, cleanup, and ARC semantics."""
@@ -282,31 +286,21 @@ class Control(TypeWriter):
     def cleanup_dispatch(self, emit: Emit, num: str, ret_ref: str) -> list[str]:
         """Builds post-cleanup dispatch statements for pending error, return, break, and continue."""
         out = [self.fill(emit.named["dispatchErr"], n=num, unwind=self.unwind(False))]
-        outer = next((h for h in reversed(self.handlers) if h["has_cleanup"]), None)
-        if outer is not None:
-            lines = self.cleanup_lines(outer["scopes"], outer["stmts"], False)
-            ret_act = self.fill(emit.named["saveRet" if self.return_type is not None else "saveVoid"],
-                                n=outer["id"], value=ret_ref, cleanup=lines)
-        else:
-            checks = self.checked_posts(ret_ref if self.return_type is not None else None)
-            lines = self.cleanup_lines(0, 0, False)
-            ret_act = self.fill(emit.named["finallyReturn" if self.return_type is not None else "finallyReturnVoid"],
-                                n=num, check=checks, cleanup=lines)
-        out.append(self.fill(emit.named["dispatchRet"], n=num, expr=ret_act))
-        for is_cont, key, o_key, f_key in ((False, "dispatchBreak", "saveBreak", "finallyBreak"),
-                                           (True, "dispatchContinue", "saveContinue", "finallyContinue")):
-            t_depth = (next((i for i in range(len(self.loops) - 1, -1, -1) if self.loops[i][2]), -1)
-                       if is_cont else len(self.loops) - 1)
-            if t_depth <= 0:
+        void = self.return_type is None
+        text = self.leaving("Void" if void else "Ret", False, value=ret_ref)
+        if text is None:
+            checks = self.checked_posts(None if void else ret_ref)
+            text = self.fill(emit.named["finallyReturnVoid" if void else "finallyReturn"],
+                             n=num, check=checks, cleanup=self.cleanup_lines(0, 0, False))
+        out.append(self.fill(emit.named["dispatchRet"], n=num, expr=text))
+        for kind, left in (("Break", "finallyBreak"), ("Continue", "finallyContinue")):
+            if (depth := self.loop_depth(kind)) <= 0:
                 continue
-            o_fin = next((h for h in reversed(self.handlers) if h["has_cleanup"] and h["loops"] > t_depth), None)
-            if o_fin is not None:
-                act = self.fill(emit.named[o_key], n=o_fin["id"],
-                                cleanup=self.cleanup_lines(o_fin["scopes"], o_fin["stmts"], False))
-            else:
-                frame = self.loops[t_depth]
-                act = self.fill(emit.named[f_key], cleanup=self.cleanup_lines(frame[0], frame[1], False))
-            out.append(self.fill(emit.named[key], n=num, expr=act))
+            text = self.leaving(kind, False, depth)
+            if text is None:
+                scopes, stmts, _ = self.loops[depth]
+                text = self.fill(emit.named[left], cleanup=self.cleanup_lines(scopes, stmts, False))
+            out.append(self.fill(emit.named["dispatch" + kind], n=num, expr=text))
         return out
 
     def put_around(self, core: Core, emit: Emit) -> None:
