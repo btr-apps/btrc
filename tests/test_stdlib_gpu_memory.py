@@ -145,11 +145,19 @@ void uploads() {
 		// A slice can have the whole ring once the GPU has read what came before.
 		UploadRing small = UploadRing(dev, 1024, 1024);
 		GPUCommandEncoder fourth = dev.createCommandEncoder();
-		small.uploadToBuffer(fourth, dst, 0, half);
+		UploadSlice? start = small.slice(fourth, 100, 256);
+		UploadSlice? padded = small.slice(fourth, 300, 256);
+		if (start == null || padded == null) { throw StateError("both aligned slices should fit"); }
+		start.write(0, filled(100, 1));
+		start.copyToBuffer(dst);
+		padded.write(0, filled(300, 171));
+		padded.copyToBuffer(dst, 100);
 		dev.queue.submit(fourth.finish());
 		GPUCommandEncoder fifth = dev.createCommandEncoder();
 		bool tooEarly = small.slice(fifth, 1024) != null;
 		gpu.follow(dev, 0);
+		MemoryRange<u8> boundary = dst.readBytes(99, 2);
+		Console.print(f"offsets {start.offset} {padded.offset}, boundary {boundary[0]} {boundary[1]}");
 		UploadSlice? all = small.slice(fifth, 1024);
 		if (all != null) {
 			all.write(1020, filled(4, 7));
@@ -158,7 +166,7 @@ void uploads() {
 		i64 whole = small.usedBytes;
 		dev.queue.submit(fifth.finish());
 		gpu.follow(dev, 0);
-		Console.print(f"{tooEarly} {all != null}, {whole} in use, {dst.readBytes(1020, 4)[3]}");
+		Console.print(f"{tooEarly} {all != null && all.offset == 0}, {whole} in use, {dst.readBytes(1020, 4)[3]}");
 		// Keep one upload in flight so the next one has to wrap instead of starting with an empty ring.
 		MemoryRange<u8> data = filled(768, 0);
 		MemoryRange<u8> got = filled(data.length, 0);
@@ -181,7 +189,10 @@ void uploads() {
 			wrong += got[0] == data[0] && got[got.length - 1] == data[data.length - 1] ? 0 : 1;
 		}
 		gpu.follow(dev, 0);
-		Console.print(f"{wraps > 1} wrapped, {wrong} stale uploads");
+		GPUCommandEncoder last = dev.createCommandEncoder();
+		bool reclaimed = ring.slice(last, 256) != null && ring.usedBytes == 256;
+		last.reset();
+		Console.print(f"{wraps > 1} wrapped, {wrong} stale uploads, reclaimed {reclaimed}");
 	} finally { dst.close(); } } finally { dev.close(); }
 }
 
@@ -411,8 +422,9 @@ RING_LINES = [
     f"dropped: {GONE}",
     "the GPU refuses it, 1024 in use",
     "1536 and 1024 in use",
+    "offsets 0 256, boundary 1 171",
     "false true, 1024 in use, 7",
-    "true wrapped, 0 stale uploads",
+    "true wrapped, 0 stale uploads, reclaimed true",
     "false false, 1 and 0 active",
     "false true false 1",
     "true true",
