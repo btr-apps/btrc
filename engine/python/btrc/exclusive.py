@@ -94,7 +94,7 @@ class Handover(ClosesFlow):
     """Where a variable leads to an object that was handed over, or that belongs to a guard which was used for something
     else since, or has ended. A variable is CLOSED from there on until it is assigned again, and a guard is from where
     other code can have it: what it gives then lasts for one expression. With a `read` that takes the
-    object out of its variable, `again` is whether something can read that later, and None if no code gets to the read."""
+    object out of its variable, `again` is whether something can read that later. It's None if no code gets there."""
 
     def __init__(self, groups, read: Core | None):
         super().__init__(groups.checker, [], lambda _, name: (
