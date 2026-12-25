@@ -1,8 +1,6 @@
 """Runs for the tests the commands of `btrc-build` that are programs of tools/."""
 
-import atexit
 import contextlib
-import functools
 import json
 import os
 import shutil
@@ -15,19 +13,14 @@ import unittest
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import shared_tools  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-@functools.cache
-def own_store() -> str:
-    """A store for all tests of this process, so that the program is built once."""
-    store = tempfile.mkdtemp(prefix="btrc-tools-")
-    atexit.register(shutil.rmtree, store, ignore_errors=True)
-    return store
+STORE = os.environ["BTRC_TOOL_STORE"]
 
 
 def command(*words: object, language: str | Path = "") -> subprocess.CompletedProcess:
-    options = ["--store", own_store(), "--jobs", "4", *(["--language", str(language)] if language else [])]
+    options = ["--store", STORE, "--jobs", "4", *(["--language", str(language)] if language else [])]
     return subprocess.run([sys.executable, "-B", "-m", "btrc.cli", *map(str, words), *options], capture_output=True, text=True, timeout=900,
                           env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, check=False)
 
@@ -60,7 +53,7 @@ class LiveRun:
     def __init__(self, test: unittest.TestCase, package: Path, language: str | Path, target: str = ""):
         folder = Path(tempfile.mkdtemp(prefix="btrc-live-"))
         self.log, self.output, self.errors = (folder / name for name in ("log", "output", "errors"))
-        words = [sys.executable, "-B", "-m", "btrc.cli", "live", str(package), "--store", own_store(), "--language", str(language), "--jobs", "4",
+        words = [sys.executable, "-B", "-m", "btrc.cli", "live", str(package), "--store", STORE, "--language", str(language), "--jobs", "4",
                  *(["--target", target] if target else []), "--interval", "20", "--log", str(self.log)]
         with self.output.open("w") as output, self.errors.open("w") as errors:
             self.process = subprocess.Popen(words, stdout=output, stderr=errors, env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")},

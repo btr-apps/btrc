@@ -71,7 +71,7 @@ class ToolingTests(unittest.TestCase):
         messages = [{"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
                     {"id": 2, "method": "shutdown"}, {"method": "exit"}]
         sent = "".join(f"Content-Length: {len(text)}\r\n\r\n{text}" for text in (json.dumps({"jsonrpc": "2.0", **each}) for each in messages))
-        done = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "lsp", "--store", tool_commands.own_store()], input=sent, capture_output=True,
+        done = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "lsp", "--store", tool_commands.STORE], input=sent, capture_output=True,
                               text=True, timeout=300, env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, check=False)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn('"capabilities"', done.stdout)
