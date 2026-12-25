@@ -424,7 +424,7 @@ class MethodsOfObjectiveC(Interop):
                 '[native.bindings.overrides]\n"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:Text" } }\n'
                 '"NSArray.objectAtIndex:" = { result = "nullable_handle:Text" }\n'
                 '"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:Clicked" } }\n'
-                '[[native.bindings.delegates]]\nname = "Clicked"\nobjc-name = "BtrcTestClicked"\nsuper = "NSObject"\n'
+                '[[native.bindings.delegates]]\nname = "Clicked"\nobjc-name = "BtrcTestClicked"\nsuper = "NSObject"\nthread = "ui"\n'
                 'methods = [{ name = "onClick", selector = "onClick:", c-result = "void", result = "void", params = '
                 '[{ name = "sender", c-type = "uintptr_t", type = "u64" }] }]\n')), (
             '\tText? five = NSString_stringWithUTF8String("fünf!");\n\tif (five == null) {\n\t\treturn;\n\t}\n'
