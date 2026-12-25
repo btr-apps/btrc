@@ -12,16 +12,16 @@ const i64 FRAMES_TIMED = 120;
 public enum FrameSlotState : u8 { Available = 0, Recording = 1, Submitted = 2 }
 
 /// How long one frame took. It starts when the frame is acquired and ends when the device has finished it,
-/// or at the present call as long as the device hasn't said when that was (`finishedNs` is 0).
+/// or at the present call as long as the device hasn't said when that was (`finishedNs` is null).
 public struct FrameTiming {
 	public i64 frameIndex;
 	public i64 acquireNs;
 	public i64 presentNs;
-	/// When the device finished the frame, or 0 while that isn't known.
-	public i64 finishedNs;
+	/// When the device finished the frame, or null while that isn't known.
+	public i64? finishedNs;
 	public i64 frameDurationNs;
-	/// The display's refresh period, or 0 if its rate wasn't known.
-	public i64 budgetNs;
+	/// The display's refresh period, or null if its rate wasn't known.
+	public i64? budgetNs;
 	public bool overBudget;
 }
 
@@ -300,8 +300,8 @@ public class FrameStream {
 		i64 retired = 0;
 		for s in self.slots {
 			if (s.state == FrameSlotState.Submitted && s.fenceValue <= completedFence) {
-				i64 finished = s.callerTimes ? 0 : (self.gpuClock?.finishedNs(s.fenceValue) || 0);
-				if (finished > 0) {
+				i64? finished = s.callerTimes ? null : self.gpuClock?.finishedNs(s.fenceValue);
+				if (finished != null) {
 					self.extendTiming(s, finished, true);
 				}
 				s.markAvailable();
@@ -361,12 +361,21 @@ public class FrameStream {
 		return null;
 	}
 
+	/// Refuses a slot of another stream, and one that isn't recording.
+	private void requireRecording(FrameSlot slot) {
+		i64 at = i64(slot.slotIndex);
+		if (at >= self.slots.length || self.slots[at] !== slot) {
+			throw StateError("FrameSlot does not belong to this FrameStream");
+		}
+		if (slot.state != FrameSlotState.Recording) {
+			throw StateError("FrameSlot is not currently recording on this FrameStream");
+		}
+	}
+
 	/// Gives back a recording slot that will not be presented, such as when the display has no free image.
 	/// The next `acquireNextFrame` hands out the same slot and frame index.
 	void cancelFrame(FrameSlot slot) {
-		if (i64(slot.slotIndex) >= self.slots.length || self.slots[i64(slot.slotIndex)] !== slot || slot.state != FrameSlotState.Recording) {
-			throw StateError("FrameSlot is not currently recording on this FrameStream");
-		}
+		self.requireRecording(slot);
 		slot.markAvailable();
 		self.inFlight -= 1;
 		if (slot.frameIndex == self.nextFrameIndex) {
@@ -389,38 +398,26 @@ public class FrameStream {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
-		if (slot.slotIndex < 0 || slot.slotIndex >= self.numBuffers) {
-			throw InvalidArgumentError("FrameSlot index out of range");
-		}
-		FrameSlot owned = self.slots[i64(slot.slotIndex)];
-		if (owned !== slot) {
-			throw StateError("FrameSlot does not belong to this FrameStream");
-		}
-		if (owned.state != FrameSlotState.Recording) {
-			throw StateError("FrameSlot is not currently recording on this FrameStream");
-		}
+		self.requireRecording(slot);
 		if (submittedFence <= 0) {
 			throw InvalidArgumentError("submittedFence must be positive");
 		}
 		i64 ts = nowNs || Clock.monotonicNanos();
-		if (ts < 0) {
-			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
-		}
-		i64 duration = ts >= owned.acquireNs ? (ts - owned.acquireNs) : 0;
+		i64 duration = ts >= slot.acquireNs ? (ts - slot.acquireNs) : 0;
 		bool over = self.isLate(duration);
 		if (over) {
 			self.missedDeadlines += 1;
 		}
-		owned.late = over;
+		slot.late = over;
 		if (nowNs != null) {
-			owned.callerTimes = true;
+			slot.callerTimes = true;
 		}
-		owned.markSubmitted(submittedFence);
+		slot.markSubmitted(submittedFence);
 		self.presented += 1;
-		self.lastFrame = owned.frameIndex;
+		self.lastFrame = slot.frameIndex;
 		self.lastDurNs = duration;
 		self.lastFrameOverBudget = over;
-		owned.timingSerial = self.history.totalPushed;
-		self.history.push(FrameTiming(owned.frameIndex, owned.acquireNs, ts, 0, duration, self.targetBudgetNs, over));
+		slot.timingSerial = self.history.totalPushed;
+		self.history.push(FrameTiming(slot.frameIndex, slot.acquireNs, ts, null, duration, self.refreshPeriodNs > 0.0 ? self.targetBudgetNs : null, over));
 	}
 }

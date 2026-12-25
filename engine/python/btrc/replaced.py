@@ -42,9 +42,7 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
         value, name = releases.field(place)
         if name and (place is not last or not place.type or releases.inside(types[place.type])
                      or not changes.number(types, place.type)):
-            owner = next((each.name for each in (types.chain(value.type) if isinstance(value, Core) else ())
-                          if name in each.fields), "")
-            names.add(f"{split(owner)[0]}.{name}")
+            names.add(f"{split(releases.field_of(types, place)[2])[0]}.{name}")
         elif not name and layout.projected(types, place) is not None or place.feature.otherwise:
             names.add("[]")
         place = through and value or layout.projected(types, place)
@@ -87,8 +85,8 @@ def sets(checker, node: Core) -> set[str] | None:
 def check_counted(checker, place: Core, label: str) -> None:
     """Refuses (`E0123`) to ask how many have an object where a reader isn't counted: in a variable, and in a fixed
     field of another file's class, since `asked` of its type has only what its own file asks about."""
-    value, name = releases.field(place)
-    owner = next((each for each in checker.types.chain(value.type) if name in each.fields), None) if value else None
+    name, _, named = releases.field_of(checker.types, place)
+    owner = checker.types.get(named)
     if owner is None or not owner.heap or releases.called(place):
         raise CheckError(place.word, "E0123", f"'{label}' is for a field of an object: a variable can have an object "
                                               f"without being counted")

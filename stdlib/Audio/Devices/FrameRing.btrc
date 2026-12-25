@@ -40,7 +40,7 @@ class FrameReader {
 	private const i64 channels;
 	private i64 read = 0;
 	/// The frame that is on its way to the resampler.
-	private const MemoryRange<f32> frame;
+	private MemoryRange<f32> frame;
 
 	FrameReader(SPSCReader<f32> samples, i64 channels) {
 		self.samples = samples;

@@ -3,7 +3,7 @@
 from functools import cache, partial, reduce
 
 from . import flow_analysis, releases
-from .flow_analysis import every, marked, steps
+from .flow_analysis import marked, steps
 from .inference import Core
 from .loader import VALUE
 from .symbol_table import CheckError, Local, Word
@@ -107,8 +107,7 @@ class ClosesFlow:
     def run(self, declaration: Core) -> bool:
         """Follows the code of a function. Whether this is one: what a closure runs isn't."""
         self.declaration = declaration
-        body_node = next((n for n in every(declaration) if n.feature.callable != "statements"
-                          and marked(n, "body", "code") is not None), None)
+        body_node = flow_analysis.within(declaration, lambda each: each.has("body") and each.takes == "code")
         if body_node is None:
             return False
         own, type, env = self.checker.table.own, self.checker.table.owner, dict.fromkeys(self.closes_params, OPEN)

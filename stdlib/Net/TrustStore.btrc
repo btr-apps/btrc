@@ -41,7 +41,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
-	public static TrustStore fromDERCertificates(Vector<MemoryRange<u8>> ders) {
+	public static TrustStore fromDERCertificates(Vector<const MemoryRange<u8>> ders) {
 		TrustStore store = TrustStore();
 		for der in ders {
 			store.addRootDER(der);
@@ -220,13 +220,13 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
-	public void addRootDER(MemoryRange<u8> der) {
+	public void addRootDER(const MemoryRange<u8> der) {
 		self.addRoot(X509Certificate.parseDER(der, true));
 	}
 
 	/// Rejects every chain that uses the certificate `der`, whether as leaf, intermediate or root. One that can't be read goes to `skipped`:
 	/// it can't be read in a peer's chain either, and that rejects the chain.
-	public void addDistrustedDER(MemoryRange<u8> der) {
+	public void addDistrustedDER(const MemoryRange<u8> der) {
 		try {
 			X509Certificate cert = X509Certificate.parseDER(der, true);
 			cert.distrust();
@@ -244,7 +244,7 @@ public class TrustStore implements ICertificateVerifier {
 
 	/// Whether `der` is a root that signed itself with an algorithm no longer accepted. Some servers send theirs along, and as the end of
 	/// a chain it proves nothing, so it is passed over.
-	private static bool isLegacyRoot(MemoryRange<u8> der) {
+	private static bool isLegacyRoot(const MemoryRange<u8> der) {
 		try {
 			X509Certificate cert = X509Certificate.parseDER(der, true);
 			return cert.isSelfIssued && cert.signatureAlgorithm == X509SignatureAlgorithm.UnsupportedLegacy;
@@ -254,13 +254,13 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Parses `certChainDER` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
-	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+	public X509Certificate verifyPeerChain(Vector<const MemoryRange<u8>> certChainDER, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
 		if (certChainDER.isEmpty) {
 			throw TLSCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain);
 		}
 		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDER.length);
 		for (i64 i = 0; i < certChainDER.length; i += 1) {
-			MemoryRange<u8> der = certChainDER[i];
+			const MemoryRange<u8> der = certChainDER[i];
 			try {
 				chain.push(parsePeerCertificate(der));
 			} catch (TLSCertificateError e) {
