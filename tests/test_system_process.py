@@ -228,20 +228,13 @@ void run(string command, string a, string b) {
 	} else if (command == "which") {
 		Console.print(f"{Process.findExecutable(a) || "none"} {Process.runStatus(a, ["-c", "exit 3"], cwd = b)}");
 	} else if (command == "sleep") {
-		OnSignal handler = OnSignal((i32 number) => {});
-		try {
-			SignalAction action = SignalAction();
-			action.setHandler(handler);
-			sigaction(i32(SIGUSR1()), action, null);
-			i64 nanos = i64(a.parseI64() || 0);
-			i64 start = Clock.monotonicNanos();
-			Console.print("asleep");
-			Stdio.writeStdout("");
-			Clock.sleepNanos(nanos);
-			Console.print(Clock.monotonicNanos() - start >= nanos);
-		} finally {
-			handler.close();
-		}
+		handle_signal();
+		i64 nanos = i64(a.parseI64() || 0);
+		i64 start = Clock.monotonicNanos();
+		Console.print("asleep");
+		Stdio.writeStdout("");
+		Clock.sleepNanos(nanos);
+		Console.print(Clock.monotonicNanos() - start >= nanos);
 	} else if (command == "memory") {
 		i64 mapped = readMapped(a);
 		ProcessSnapshot now = ProcessMetrics.sample();
@@ -309,22 +302,16 @@ i32 main() {
 TOOL_BINDINGS = """[[native.bindings]]
 module = "ProcessTool.RawSignal"
 conventions = "posix"
-sdk-header = ["signal.h"]
-symbols = ["sigaction", "SIGUSR1"]
-[native.bindings.overrides.sigaction]
-status = "errno"
-[native.bindings.overrides.sigaction.parameters]
-arg2 = "nullable"
-
-[[native.bindings.callbacks]]
-name = "OnSignal"
-contextless = true
-params = [{ name = "number", c-type = "int", type = "i32" }]
-
-[[native.bindings.records]]
-name = "SignalAction"
-c-type = "struct sigaction"
-fields = [{ name = "sa_handler", btrc = "setHandler", kind = "callback", callback = "OnSignal", fn-c-type = "void (*)(int)" }]
+header = ["handler.h"]
+symbols = ["handle_signal"]
+"""
+HANDLER = """#include <signal.h>
+static void nothing(int number) { (void)number; }
+static inline int handle_signal(void) {
+	struct sigaction action = { 0 };
+	action.sa_handler = nothing;
+	return sigaction(SIGUSR1, &action, NULL);
+}
 """
 
 
@@ -340,6 +327,7 @@ class TestSystemProcess(unittest.TestCase):
         (package / "btrc.toml").write_text(
             manifest("ProcessTool", "Library.Core", "Library.System"))
         tables(package, TOOL_BINDINGS)
+        (package / "handler.h").write_text(HANDLER)
         (package / "Main.btrc").write_text(TOOL)
         result = build.build(package, Path(cls.shared.name) / "store", jobs=4)
         if result.diagnostics:

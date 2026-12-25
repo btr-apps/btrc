@@ -1,8 +1,8 @@
 """Memory that C hands out: its length, the views and handles that read and write it, and copies of it."""
 
-from . import bind_report as brep, bind_rules as br
+from . import bind_report as brep
 from .bind_report import check_bind
-from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, RawTypeRef, RawUnit, Surface
+from .conventions import BoundFunc, BoundParam, Convention, HandleSpec, RawParam, Surface
 
 HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
                   "readWrite": ("memoryRead", "asReadView", "memoryWrite", "asWriteView")}
@@ -11,7 +11,7 @@ HANDLE_METHODS = {"readOnly": ("memoryRead", "asReadView"),
 def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view: str = "") -> str:
     """The arguments that give `length` to a view or handle of what the pointer `c_type` points to.
 
-    The length counts the records of a record's `view`, and otherwise numbers or pointers if the pointer is to
+    The length counts the structs of a struct's `view`, and otherwise numbers or pointers if the pointer is to
     those, and bytes if it is to anything else.
     """
     cp, c_tok = lambda k: surf.part("cb", k), conv.first_token("const_tok")
@@ -20,7 +20,7 @@ def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view:
         return args
     tm = conv.type_maps.get(brep.c_base_type(c_type, c_tok), {})
     raw_void = surf.part("module", "rawVoid")
-    number = tm.get("to", raw_void) != raw_void and not tm.get("valueRecord")
+    number = tm.get("to", raw_void) != raw_void and not tm.get("struct")
     if number or brep.c_ptr_info(c_type, c_tok)[0] > 1:
         args += cp("viewSize").format(c_type=brep.strip_one_ptr(c_type))
     return args
@@ -28,10 +28,11 @@ def length_args(surf: Surface, conv: Convention, length: str, c_type: str, view:
 
 def _memory_results(fn: BoundFunc, handles: dict[str, HandleSpec]) -> list[tuple[str, str]]:
     """The C type and view of each result of `fn` that is memory."""
-    is_memory = lambda role, name: role == "view" or role == "handle" and bool(handles[name].memory)
-    return [(fn.c_result, fn.ret_handle if fn.ret_role == "view" else "")
+    view = lambda role, name: name if role == "view" or handles[name].lent else ""
+    is_memory = lambda role, name: role in ("view", "handle") and bool(view(role, name) or handles[name].memory)
+    return [(fn.c_result, view(fn.ret_role, fn.ret_handle) if fn.ret_role != "copy" else "")
             for _ in range(fn.ret_role == "copy" or is_memory(fn.ret_role, fn.ret_handle))] + [
-        (brep.strip_one_ptr(p.c_type), p.handle if p.role == "out_view" else "")
+        (brep.strip_one_ptr(p.c_type), view(p.role[4:], p.handle))
         for p in fn.params if p.role.startswith("out_") and is_memory(p.role[4:], p.handle)]
 
 
@@ -68,7 +69,7 @@ def inout_len_type(cls, p: RawParam) -> str:
     if lref.c_tag or lref.pointers != 1 or lref.is_const or lref.array_len is not None or lref.sal_count:
         return ""
     tm = cls.conv.type_maps.get(lref.base, {})
-    bt = "" if tm.get("valueRecord") else tm.get("to", "")
+    bt = "" if tm.get("struct") else tm.get("to", "")
     return bt if bt in cls.int_types else ""
 
 
@@ -110,23 +111,6 @@ def lend_lengths(surf: Surface, conv: Convention, params: list[dict], int_types)
                        f"length '{name}' of '{p['name']}' is no integer parameter, or '{p['name']}' is no memory")
             if p["role"] != "texts":
                 p["length"] = length_args(surf, conv, name, p["c_type"], p["type"] if p["role"] == "view" else "")
-
-
-def field_length(surf: Surface, conv: Convention, unit: RawUnit, fields: list[dict], field: dict, c_type: str,
-                  int_types, pointer: str, view: str = "") -> str:
-    """The arguments that give the memory at `field` its length: another field of the record with C type `c_type`."""
-    if not (length := field.get("length", "")):
-        return ""
-    what = f"length '{length}' of '{c_type}.{field['name']}'"
-    check_bind(not any(f.get("name") == length and f.get("kind", "scalar") == "scalar" and f.get("type") in int_types
-                       for f in fields), f"{what} is no integer field that 'fields' lists")
-    if not pointer:
-        tag, _, name = c_type.rpartition(" ")
-        pointer = next((br.format_c_abi(p.type.raw, p.type.c_tag, conv.first_token("const_tok"))
-                        for p in br.fields_of(RawTypeRef(name, name, c_tag=tag), unit) if p.name == field["name"]), "")
-        check_bind(not pointer, f"{what} needs the field's 'c-type', which the header doesn't show")
-    count = surf.part("cb", "recLength").format(c_type=c_type, field=length)
-    return length_args(surf, conv, count, pointer, view)
 
 
 def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:

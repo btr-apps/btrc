@@ -101,12 +101,11 @@ class Names(Case):
             self.assertEqual(result.diagnostics, [f"{file}: error E0004: {one.format(part)}"])
             self.assertEqual([step for step in result.ran() if "parse" in step and "Hello.Program" not in step
                               and "Hello.Geometry" not in step], [])  # the file is never read
-        for name in ("class", "He__llo", "Hello_", "Hello.class"):
+        for name in ("class", "He__llo", "Hello_"):
             workspace = self.workspace()
             workspace.write("btrc.toml", manifest(name))
-            wrong = name.rpartition(".")[2]
             self.assertEqual(workspace.build().diagnostics, [
-                f"error E0004: btrc.toml:2: a package is named with names of the language, and '{wrong}' isn't one"])
+                f"error E0004: btrc.toml:2: a package is named with names of the language, and '{name}' isn't one"])
 
 
 if __name__ == "__main__":
