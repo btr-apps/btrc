@@ -112,6 +112,8 @@ string hostMachineName() {
 
 /// Returns the Windows virtual memory page size via `GetSystemInfo`.
 i64 hostPageSize() {
-	u32 sz = GetSystemInfo().pageSize;
+	SYSTEM_INFO info = SYSTEM_INFO();
+	GetSystemInfo(info);
+	u32 sz = info.dwPageSize;
 	return sz > 0 ? i64(sz) : WIN_DEFAULT_PAGE_SIZE;
 }

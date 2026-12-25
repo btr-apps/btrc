@@ -4,8 +4,8 @@ import Library.System.RawWinPseudo;
 
 const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 
-@inline u64 filetimeUnits(u32 low, u32 high) {
-	return (u64(high) << 32) | u64(low);
+@inline u64 filetimeUnits(FILETIME time) {
+	return (u64(time.dwHighDateTime) << 32) | u64(time.dwLowDateTime);
 }
 
 /// The resident memory now and at most so far, in bytes, and the CPU time in nanoseconds.
@@ -14,12 +14,10 @@ const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
 	if (process == null) {
 		throw PlatformError("GetCurrentProcess", -1);
 	}
-	WinProcessMemoryCounters memory = WinProcessMemoryCounters();
-	u32 size = u32(WinProcessMemoryCounters.byteSize());
-	memory.setCb(size);
-	GetProcessMemoryInfo(process, memory, size);
+	PROCESS_MEMORY_COUNTERS memory = PROCESS_MEMORY_COUNTERS();
+	GetProcessMemoryInfo(process, memory, u32(PROCESS_MEMORY_COUNTERS.byteSize()));
 
 	var (_, _, kernel, user) = GetProcessTimes(process);
-	u64 units = filetimeUnits(kernel.low, kernel.high) + filetimeUnits(user.low, user.high);
-	return (memory.workingSetSize(), memory.peakWorkingSetSize(), Math.satMul(i64(units), WIN32_NANOS_PER_100NS_UNIT));
+	u64 units = filetimeUnits(kernel) + filetimeUnits(user);
+	return (i64(memory.WorkingSetSize), i64(memory.PeakWorkingSetSize), Math.satMul(i64(units), WIN32_NANOS_PER_100NS_UNIT));
 }

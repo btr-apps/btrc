@@ -32,15 +32,15 @@ MappedFile platformMapFile(string path) {
 		// `FILE_FLAG_BACKUP_SEMANTICS` also opens a folder, so the handle itself says what it is.
 		WinHandle file = CreateFileW(wide, u32(GENERIC_READ()), share, null, u32(OPEN_EXISTING()), u32(FILE_FLAG_BACKUP_SEMANTICS()), null);
 		try {
-			WinByHandleFileInfo info = GetFileInformationByHandle(file);
-			if ((info.fileAttributes & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
+			BY_HANDLE_FILE_INFORMATION info = GetFileInformationByHandle(file);
+			if ((info.dwFileAttributes & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
 				throw PlatformError("MappedFile.openReadOnly", path = path, kind = ErrorKind.IsDirectory, detail = "cannot memory-map a directory");
 			}
-			i64 length = (i64(info.sizeHigh) << 32) | i64(info.sizeLow);
+			i64 length = (i64(info.nFileSizeHigh) << 32) | i64(info.nFileSizeLow);
 			if (length == 0) {
 				return MappedFile(null, 0);
 			}
-			WinHandle mapping = CreateFileMappingW(file, null, u32(PAGE_READONLY()), info.sizeHigh, info.sizeLow, null);
+			WinHandle mapping = CreateFileMappingW(file, null, u32(PAGE_READONLY()), info.nFileSizeHigh, info.nFileSizeLow, null);
 			try {
 				return MappedFile(WinMapping(MapViewOfFile(mapping, u32(FILE_MAP_READ()), 0, 0, length)), length);
 			} finally {

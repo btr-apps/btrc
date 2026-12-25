@@ -397,8 +397,15 @@ symbols = [
 	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
 	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
 	"SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
-	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE",
+	"VOLUME_NAME_DOS", "ERROR_BUFFER_OVERFLOW", "ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE", "FILE_RENAME_INFO",
 ]
+
+[native.bindings.fields]
+"*LARGE_INTEGER" = "as:QuadPart"
+"SECURITY_ATTRIBUTES.nLength" = "size"
+"SECURITY_ATTRIBUTES.lpSecurityDescriptor" = "handle:WinSecurityDescriptor"
+"OBJECT_ATTRIBUTES.Length" = "size"
+"UNICODE_STRING.Buffer" = "bytes:Length"
 
 [native.bindings.resources]
 WinEnvBlock = { types = ["LPWCH", "PWCH"], release = "FreeEnvironmentStringsW", closes = true, memory = "readOnly" }
@@ -408,11 +415,9 @@ WinAccessList = { types = ["PACL"], ownership = "borrowed" }
 
 [native.bindings.overrides.GetFileInformationByHandle.parameters]
 arg1 = "out"
-[native.bindings.overrides.GetSystemInfo.parameters]
-arg0 = "out"
 [native.bindings.overrides.GetFileAttributesExW.parameters]
 arg0 = "wide_text"
-arg2 = "view:WinFileAttrDataView"
+arg2 = "handle:WIN32_FILE_ATTRIBUTE_DATA"
 [native.bindings.overrides.CreateFileW]
 status = "invalidWin"
 [native.bindings.overrides.CreateFileW.parameters]
@@ -466,7 +471,7 @@ arg2 = "buffer:arg3"
 # The only call that opens a name in a folder that is open already.
 [native.bindings.overrides.NtOpenFile]
 status = "nonZero"
-parameters = { arg0 = "out", arg2 = "view:WinObjectView", arg3 = "view:WinIoStatusView" }
+parameters = { arg0 = "out" }
 [native.bindings.overrides.SetFileInformationByHandle.parameters]
 arg2 = "buffer:arg3"
 [native.bindings.overrides.GetDiskFreeSpaceExW.parameters]
@@ -497,124 +502,6 @@ arg0 = "inout_buffer:arg1"
 [native.bindings.overrides.GetModuleFileNameW.parameters]
 arg0 = "nullable"
 
-[[native.bindings.records]]
-name = "WinLargeInteger"
-c-type = "LARGE_INTEGER"
-by-value = true
-fields = [{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" }]
-
-[[native.bindings.records]]
-name = "WinFileTime"
-c-type = "FILETIME"
-by-value = true
-fields = [
-	{ name = "dwLowDateTime", btrc = "low", type = "u32", c-type = "DWORD" },
-	{ name = "dwHighDateTime", btrc = "high", type = "u32", c-type = "DWORD" },
-]
-
-[[native.bindings.records]]
-name = "WinSystemPowerStatus"
-c-type = "SYSTEM_POWER_STATUS"
-by-value = true
-fields = [
-	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", c-type = "BYTE" },
-	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", c-type = "BYTE" },
-	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", c-type = "BYTE" },
-	{ name = "SystemStatusFlag", btrc = "systemStatusFlag", type = "u8", c-type = "BYTE" },
-]
-
-[[native.bindings.records]]
-name = "WinSystemInfo"
-c-type = "SYSTEM_INFO"
-by-value = true
-fields = [
-	{ name = "dwPageSize", btrc = "pageSize", type = "u32" },
-	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "WinOverlapped"
-c-type = "OVERLAPPED"
-fields = [
-	{ name = "Offset", btrc = "offsetLow", type = "u32", c-type = "DWORD" },
-	{ name = "OffsetHigh", btrc = "offsetHigh", type = "u32", c-type = "DWORD" },
-]
-
-[[native.bindings.records]]
-name = "WinByHandleFileInfo"
-c-type = "BY_HANDLE_FILE_INFORMATION"
-by-value = true
-fields = [
-	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32" },
-	{ name = "ftCreationTime.dwLowDateTime", btrc = "createdLow", type = "u32" },
-	{ name = "ftCreationTime.dwHighDateTime", btrc = "createdHigh", type = "u32" },
-	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32" },
-	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32" },
-	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32" },
-	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32" },
-	{ name = "dwVolumeSerialNumber", btrc = "volume", type = "u32" },
-	{ name = "nFileIndexHigh", btrc = "indexHigh", type = "u32" },
-	{ name = "nFileIndexLow", btrc = "indexLow", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "WinFileAttrData"
-c-type = "WIN32_FILE_ATTRIBUTE_DATA"
-view = true
-fields = [
-	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", c-type = "DWORD" },
-	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32", c-type = "DWORD" },
-	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", c-type = "DWORD" },
-	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", c-type = "DWORD" },
-	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", c-type = "DWORD" },
-]
-
-[[native.bindings.records]]
-name = "WinUnsignedLarge"
-c-type = "ULARGE_INTEGER"
-by-value = true
-fields = [{ name = "QuadPart", btrc = "quadPart", type = "u64", c-type = "ULONGLONG" }]
-
-[[native.bindings.records]]
-name = "WinIoStatus"
-c-type = "IO_STATUS_BLOCK"
-view = true
-fields = [{ name = "Information", btrc = "information", type = "u64", c-type = "ULONG_PTR" }]
-
-[[native.bindings.records]]
-name = "WinObjectName"
-c-type = "UNICODE_STRING"
-view = true
-fields = [
-	{ name = "Length", btrc = "nameBytes", type = "u16", c-type = "USHORT" },
-	{ name = "MaximumLength", btrc = "roomBytes", type = "u16", c-type = "USHORT" },
-	{ name = "Buffer", btrc = "name", kind = "wstr_ptr", c-type = "PWSTR" },
-]
-
-[[native.bindings.records]]
-name = "WinObject"
-c-type = "OBJECT_ATTRIBUTES"
-view = true
-fields = [
-	{ name = "Length", btrc = "size", type = "u32", c-type = "ULONG" },
-	{ name = "RootDirectory", btrc = "folder", kind = "handle", handle = "WinHandle", write-only = true, c-type = "HANDLE" },
-	{ name = "ObjectName", btrc = "name", kind = "view", view = "WinObjectNameView", write-only = true, c-type = "UNICODE_STRING *" },
-]
-
-[[native.bindings.records]]
-name = "WinRenameInfo"
-c-type = "FILE_RENAME_INFO"
-view = true
-fields = [{ name = "FileNameLength", btrc = "nameBytes", type = "u32", c-type = "DWORD" }]
-
-[[native.bindings.records]]
-name = "WinSecurityAttributes"
-c-type = "SECURITY_ATTRIBUTES"
-fields = [
-	{ name = "nLength", btrc = "length", type = "u32", c-type = "DWORD" },
-	{ name = "lpSecurityDescriptor", btrc = "descriptor", kind = "handle", handle = "WinSecurityDescriptor", c-type = "LPVOID", write-only = true },
-]
-
 [[native.bindings]]
 module = "Library.System.RawWinProc"
 os = ["windows"]
@@ -636,8 +523,11 @@ symbols = [
 	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_NO_WINDOW",
 	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "WAIT_FAILED",
 	"ERROR_FILE_NOT_FOUND", "ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_NO_DATA",
-	"ERROR_BAD_EXE_FORMAT", "ERROR_DIRECTORY", "ERROR_EXE_MACHINE_TYPE_MISMATCH", "ERROR_TIMEOUT", "ERROR_IO_PENDING", "STATUS_PENDING",
+	"ERROR_BAD_EXE_FORMAT", "ERROR_DIRECTORY", "ERROR_EXE_MACHINE_TYPE_MISMATCH", "ERROR_TIMEOUT", "ERROR_IO_PENDING", "STATUS_PENDING", "PVOID",
 ]
+
+[native.bindings.fields]
+"PROCESSENTRY32W.dwSize" = "size"
 
 [native.bindings.resources]
 # Any thread may use a kernel handle. `ChildPipe` keeps one from being closed while another thread is in a call with it.
@@ -665,9 +555,11 @@ status = "nullWin"
 arg0 = "nullable"
 arg1 = "nullable_wide_text"
 [native.bindings.overrides.SetInformationJobObject.parameters]
-arg2 = "view:WinJobLimitsView"
+arg2 = "handle:JOBOBJECT_EXTENDED_LIMIT_INFORMATION"
 [native.bindings.overrides.CreateToolhelp32Snapshot]
 status = "invalidWin"
+[native.bindings.overrides.Process32FirstW.parameters]
+arg1 = "handle:PROCESSENTRY32W"
 # How much an overlapped read or write moved is known only when it's finished.
 [native.bindings.overrides.ReadFile.parameters]
 arg3 = "null"
@@ -684,6 +576,7 @@ arg2 = "nullable"
 arg3 = "nullable"
 arg6 = "nullable_raw_buffer"
 arg7 = "nullable_wide_text"
+arg8 = "handle:STARTUPINFOEXW"
 [native.bindings.overrides.InitializeProcThreadAttributeList]
 status = "none"
 [native.bindings.overrides.InitializeProcThreadAttributeList.parameters]
@@ -709,70 +602,12 @@ handle = "WinProcHandle"
 c-type = "HANDLE"
 handle-pattern = '^PVOID$'
 
-[[native.bindings.records]]
-name = "WinPointer"
-c-type = "PVOID"
-
 # Windows says at run time how many bytes an attribute list takes. Slots for pointers give it that much, aligned.
 [[native.bindings.handle-arrays]]
 name = "WinAttributeList"
 handle = "WinProcHandle"
 handle-pattern = '^LPPROC_THREAD_ATTRIBUTE_LIST$'
 handle-c-type = "LPPROC_THREAD_ATTRIBUTE_LIST"
-
-[[native.bindings.records]]
-name = "WinProcSecAttr"
-c-type = "SECURITY_ATTRIBUTES"
-alloc = false
-
-[[native.bindings.records]]
-name = "WinJobLimits"
-c-type = "JOBOBJECT_EXTENDED_LIMIT_INFORMATION"
-view = true
-fields = [
-	{ name = "BasicLimitInformation.LimitFlags", btrc = "limitFlags", type = "u32", c-type = "DWORD" },
-]
-
-[[native.bindings.records]]
-name = "WinProcessEntry"
-c-type = "PROCESSENTRY32W"
-fields = [
-	{ name = "dwSize", btrc = "size", type = "u32", c-type = "DWORD" },
-	{ name = "th32ProcessID", btrc = "processId", type = "u32", read-only = true },
-	{ name = "th32ParentProcessID", btrc = "parentProcessId", type = "u32", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "WinProcOverlapped"
-c-type = "OVERLAPPED"
-fields = [
-	{ name = "hEvent", btrc = "eventHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-	{ name = "Internal", btrc = "status", type = "u64", c-type = "ULONG_PTR", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "WinStartupInfo"
-c-type = "STARTUPINFOEXW"
-handle-pattern = '^LPSTARTUPINFOW$'
-handle-c-type = "LPSTARTUPINFOW"
-fields = [
-	{ name = "lpAttributeList", btrc = "attributes", kind = "handle", handle = "WinAttributeList", c-type = "LPPROC_THREAD_ATTRIBUTE_LIST", write-only = true },
-	{ name = "StartupInfo.cb", btrc = "cb", type = "u32", c-type = "DWORD" },
-	{ name = "StartupInfo.dwFlags", btrc = "flags", type = "u32", c-type = "DWORD" },
-	{ name = "StartupInfo.hStdInput", btrc = "stdInput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-	{ name = "StartupInfo.hStdOutput", btrc = "stdOutput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-	{ name = "StartupInfo.hStdError", btrc = "stdError", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
-]
-
-[[native.bindings.records]]
-name = "WinProcessInfo"
-c-type = "PROCESS_INFORMATION"
-fields = [
-	{ name = "hProcess", btrc = "processHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
-	{ name = "hThread", btrc = "threadHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", read-only = true },
-	{ name = "dwProcessId", btrc = "processId", type = "u32", read-only = true },
-	{ name = "dwThreadId", btrc = "threadId", type = "u32", read-only = true },
-]
 
 [[native.bindings]]
 module = "Library.System.RawWinMapping"
@@ -803,21 +638,6 @@ arg5 = "nullable_wide_text"
 [native.bindings.overrides.MapViewOfFile]
 status = "nullWin"
 length = "arg4"
-
-[[native.bindings.records]]
-name = "WinByHandleFileInfo"
-c-type = "BY_HANDLE_FILE_INFORMATION"
-by-value = true
-fields = [
-	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32" },
-	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32" },
-	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "WinSecurityAttributes"
-c-type = "SECURITY_ATTRIBUTES"
-alloc = false
 
 [[native.bindings]]
 module = "Library.System.RawEnviron"
@@ -873,6 +693,11 @@ symbols = [
 WinPseudoHandle = { types = ["HANDLE"], ownership = "borrowed", send = true }
 WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = "borrowed", send = true }
 
+[native.bindings.fields]
+"PROCESS_MEMORY_COUNTERS.cb" = "size"
+
+[native.bindings.overrides.GetProcessMemoryInfo.parameters]
+arg1 = "handle:PROCESS_MEMORY_COUNTERS"
 [native.bindings.overrides.GetProcessTimes.parameters]
 arg1 = "out"
 arg2 = "out"
@@ -900,27 +725,3 @@ arg4 = "nullable"
 arg3 = "out"
 arg4 = "nullable"
 
-[[native.bindings.records]]
-name = "WinProcessMemoryCounters"
-c-type = "PROCESS_MEMORY_COUNTERS"
-handle-pattern = '^(?:PPROCESS_MEMORY_COUNTERS|_?PROCESS_MEMORY_COUNTERS\s*\*)$'
-handle-c-type = "PPROCESS_MEMORY_COUNTERS"
-fields = [
-	{ name = "cb", btrc = "cb", type = "u32", c-type = "DWORD" },
-	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
-	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "WinProcFileTime"
-c-type = "FILETIME"
-by-value = true
-fields = [
-	{ name = "dwLowDateTime", btrc = "low", type = "u32" },
-	{ name = "dwHighDateTime", btrc = "high", type = "u32" },
-]
-
-[[native.bindings.records]]
-name = "WinPipeOverlapped"
-c-type = "OVERLAPPED"
-alloc = false
