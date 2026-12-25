@@ -262,15 +262,15 @@ void main() {
         self.none_wrong("GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Tiles {
-	public GpuDevice device;
+	public GPUDevice device;
 	public TileStore store;
-	GpuCommandEncoder encoder;
-	public Tiles(@closes GpuDevice device, i32 slots) {
+	GPUCommandEncoder encoder;
+	public Tiles(@closes GPUDevice device, i32 slots) {
 		self.device = device;
-		self.store = TileStore(device, 8, 8, GpuFormat.R8Unorm, slots, 1 << 20, JobGroup(1));
+		self.store = TileStore(device, 8, 8, GPUFormat.R8Unorm, slots, 1 << 20, JobGroup(1));
 		self.encoder = device.createCommandEncoder();
 	}
-	public void put(TileKey key, TileLodState lod) {
+	public void put(TileKey key, TileLODState lod) {
 		self.store.beginView();
 		self.store.put(self.encoder, key, lod, MemoryRange.allocate<u8>(self.store.tileBytes(tileMipLevel(lod))));
 	}
@@ -280,11 +280,11 @@ class Tiles {
 	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 slots, i64 what) {
-	Tiles tiles = Tiles(GpuDevice.createSoftware(), i32(slots));
-	for (i64 index = 0; index < slots; index += 1) { tiles.put(TileKey(0, i32(index), 0), TileLodState.LowRes); }
-	Function<void()> change = () => { tiles.put(TileKey(1, 7, 0), TileLodState.LowRes); };
-	if (what == 1) { change = () => { tiles.put(TileKey(1, 5, 0), TileLodState.FullRes); }; }
-	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.put(TileKey(2, i32(index), 0), TileLodState.MidRes); } }; }
+	Tiles tiles = Tiles(GPUDevice.createSoftware(), i32(slots));
+	for (i64 index = 0; index < slots; index += 1) { tiles.put(TileKey(0, i32(index), 0), TileLODState.LowRes); }
+	Function<void()> change = () => { tiles.put(TileKey(1, 7, 0), TileLODState.LowRes); };
+	if (what == 1) { change = () => { tiles.put(TileKey(1, 5, 0), TileLODState.FullRes); }; }
+	if (what == 2) { change = () => { for (i64 index = 0; index < 4; index += 1) { tiles.put(TileKey(2, i32(index), 0), TileLODState.MidRes); } }; }
 	Function<bool()> isRight = () => {
 		// Each tile that is there has a slot of its own.
 		Set<i64> used = Set<i64>();
@@ -300,7 +300,7 @@ class Tiles {
 		}
 		return found == tiles.store.residentCount && tiles.store.tile(TileKey(1, 5, 0)) != null;
 	};
-	return (change, () => { tiles.put(TileKey(1, 5, 0), TileLodState.MidRes); }, isRight);
+	return (change, () => { tiles.put(TileKey(1, 5, 0), TileLODState.MidRes); }, isRight);
 }
 void main() {
 	for (i64 slots = 1; slots <= 3; slots += 1) {
@@ -314,7 +314,7 @@ void main() {
     def test_items_that_are_shown_again(self):
         self.none_wrong("Geometry UI", VIEW_IMPORTS, VIEWS + """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 kind, i64 what) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 64);
 	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
 	Function<void()> change = () => shown.set(50);
 	if (what == 1) { change = () => { shown.scrollTo(20); shown.show(); }; }
@@ -336,10 +336,10 @@ void main() {
 """)
 
     def test_a_refinery_that_gets_a_payload_while_it_makes_one(self):
-        self.none_wrong("UI", "UI.Virtual.LodRefinery", """
+        self.none_wrong("UI", "UI.Virtual.LODRefinery", """
 class Refinery {
-	public LodRefinery<i64> stages;
-	public Refinery(@closes LodRefinery<i64> stages) { self.stages = stages; }
+	public LODRefinery<i64> stages;
+	public Refinery(@closes LODRefinery<i64> stages) { self.stages = stages; }
 	~Refinery() { self.stages.close(); }
 }
 i64 make() {
@@ -347,14 +347,14 @@ i64 make() {
 	return made.length;
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 item, bool throws) {
-	Refinery refinery = Refinery(createLocalLodRefinery<i64>(1, 1, 1, 1));
-	refinery.stages.requestRefine(1, LodStage.Preview, 0, () => {
+	Refinery refinery = Refinery(createLocalLODRefinery<i64>(1, 1, 1, 1));
+	refinery.stages.requestRefine(1, LODStage.Preview, 0, () => {
 		i64 made = make();
 		if (throws) { throw StateError("no picture"); }
 		return made;
 	});
 	Function<void()> call = () => { refinery.stages.drainCompleted(); };
-	Function<void()> change = () => { refinery.stages.commitDirect(item, LodStage.Preview, 7); };
+	Function<void()> change = () => { refinery.stages.commitDirect(item, LODStage.Preview, 7); };
 	Function<bool()> isRight = () => {
 		var (_stage, first) = refinery.stages.bestAvailable(1);
 		var (_other, second) = refinery.stages.bestAvailable(2);
@@ -404,10 +404,10 @@ void main() {
 """)
 
     def test_a_state_that_changes_while_it_is_bound(self):
-        self.none_wrong("UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog
+        self.none_wrong("UI", """Core.Collections.Handle Core.Reactive.State UI.Backends.DrawnUIBackend UI.ControlCatalog UI.ThemeCatalog
                         UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which) {
-	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 16);
+	ControlHost host = ControlHost(DrawnUIBackend(320, 240, ThemeMode.Dark), 16);
 	ViewTree tree = host.tree;
 	Handle<View> node = host.createNode(ControlKind.Slider, "node");
 	State<string> text = State("old");
@@ -450,7 +450,7 @@ void main() {
         self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.ThemeCatalog
                         UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
-class Recorder implements IUiBackend {
+class Recorder implements IUIBackend {
 	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
 	public Map<Handle<View>, Handle<View>> parents = Map<Handle<View>, Handle<View>>();
 	public Set<Handle<View>> nodes = Set<Handle<View>>();
@@ -465,7 +465,7 @@ class Recorder implements IUiBackend {
 			now();
 		}
 	}
-	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.count();
 		self.nodes.add(handle);

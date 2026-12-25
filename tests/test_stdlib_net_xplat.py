@@ -146,8 +146,8 @@ void main() {
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{ASN1, X509, X509Chain};
-import Library.Net.{HTTPFraming, IPAddr, Socket, TrustStore, UDP};
+import Library.Crypto.{ASN1, X509Certificate, X509Chain};
+import Library.Net.{HTTPFraming, IPAddr, SocketAddr, TrustStore, UDP};
 import Library.System.Env;
 
 void main() {
@@ -217,7 +217,7 @@ void main() {
     def _native_app(self, tmp: Path) -> Path:
         """A package that uses every socket, DNS, trust store, TLS and HTTP binding."""
         return _make_pkg(tmp, "NativeNetApp", ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], r"""
-import Library.Net.{DNS, HTTP, HTTPClient, IPAddr, Socket, TCP, TLS, TLSServer, TrustStore, UDP};
+import Library.Net.{DNS, HTTP, HTTPClient, IPAddr, SocketAddr, TCP, TLS, TLSServer, TrustStore, UDP};
 
 void main() {
 	TCPStream s = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443));
@@ -295,7 +295,7 @@ void main() {
                 "LivePosixNetTest",
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
-import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, Transport, UDP};
+import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, Transport, UDP};
 
 void main() {
 	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDNS` / `HostResolverPosix`, no NSHost).

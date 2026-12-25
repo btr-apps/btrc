@@ -7,7 +7,7 @@ import Library.Crypto.Digest;
 import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
-import Library.Crypto.NistCurve;
+import Library.Crypto.NISTCurve;
 import Library.Crypto.RSA;
 import Library.Crypto.X509OIDs;
 
@@ -33,12 +33,12 @@ const i64 SEC1_EC_MIN_FIELDS = 2;
 public enum X509PublicKeyKind { RSA, P256, P384, Ed25519 }
 
 /// The curve of an ECDSA key, or null for a key of another kind.
-NistCurve? curveOf(X509PublicKeyKind kind) {
+NISTCurve? curveOf(X509PublicKeyKind kind) {
 	switch (kind) {
 		case X509PublicKeyKind.P256:
-			return NistCurve.p256();
+			return NISTCurve.p256();
 		case X509PublicKeyKind.P384:
-			return NistCurve.p384();
+			return NISTCurve.p384();
 		case X509PublicKeyKind.RSA, X509PublicKeyKind.Ed25519:
 			return null;
 	}
@@ -90,12 +90,12 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 	HashAlgorithm? mgfHashAlg = null;
 	i64 saltLen = X509_PSS_DEFAULT_SALT_LEN;
 	bool sawHash = false;
-	bool sawMgf = false;
+	bool sawMGF = false;
 	bool sawSalt = false;
 	bool sawTrailer = false;
 	for field in fields {
 		if (field.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
-			if (sawHash || sawMgf || sawSalt || sawTrailer) {
+			if (sawHash || sawMGF || sawSalt || sawTrailer) {
 				throw FormatError("duplicate or out-of-order [0] hashAlgorithm in RSASSA-PSS-params");
 			}
 			sawHash = true;
@@ -105,10 +105,10 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 			}
 			hashAlg = parseDigestAlgorithmId(inner[0]);
 		} else if (field.tag == ASN1_TAG_CTX1_CONSTRUCTED) {
-			if (sawMgf || sawSalt || sawTrailer) {
+			if (sawMGF || sawSalt || sawTrailer) {
 				throw FormatError("duplicate or out-of-order [1] maskGenAlgorithm in RSASSA-PSS-params");
 			}
-			sawMgf = true;
+			sawMGF = true;
 			Vector<ASN1Element> inner = field.children();
 			if (inner.length != 1) {
 				throw FormatError("RSASSA-PSS maskGenAlgorithm must contain 1 AlgorithmIdentifier");
@@ -264,13 +264,13 @@ X509PublicKey parsePublicKeyInfo(ASN1Element spki) {
 		}
 		string curveOID = algParts[1].asOIDString();
 		if (curveOID == OID_PRIME256V1) {
-			if (!NistCurve.p256().isValidPublicKey(pubBits)) {
+			if (!NISTCurve.p256().isValidPublicKey(pubBits)) {
 				throw FormatError("P-256 SPKI must be a valid on-curve 65-byte uncompressed SEC1 point");
 			}
 			return X509PublicKey(X509PublicKeyKind.P256, null, pubBits, false);
 		}
 		if (curveOID == OID_SECP384R1) {
-			if (!NistCurve.p384().isValidPublicKey(pubBits)) {
+			if (!NISTCurve.p384().isValidPublicKey(pubBits)) {
 				throw FormatError("P-384 SPKI must be a valid on-curve 97-byte uncompressed SEC1 point");
 			}
 			return X509PublicKey(X509PublicKeyKind.P384, null, pubBits, false);
@@ -389,7 +389,7 @@ public struct X509PublicKey {
 	}
 
 	private bool verifyECDSA(HashAlgorithm hashAlgo, MemoryRange<u8> message, MemoryRange<u8> derSig, bool strictCurveHash) {
-		NistCurve? curve = curveOf(self.kind);
+		NISTCurve? curve = curveOf(self.kind);
 		if (curve == null || (strictCurveHash && hashAlgo != curve.hashAlgorithm)) {
 			return false;
 		}
@@ -628,9 +628,9 @@ public class X509PrivateKey {
 				RSAPublicKey? theirs = publicKey.rsaKey;
 				return mine != null && theirs != null && mine.n == theirs.n && mine.e == theirs.e;
 			case X509PublicKeyKind.P256:
-				return ConstantTime.equals(NistCurve.p256().publicKey(self.rawSecret), publicKey.rawBytes);
+				return ConstantTime.equals(NISTCurve.p256().publicKey(self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.P384:
-				return ConstantTime.equals(NistCurve.p384().publicKey(self.rawSecret), publicKey.rawBytes);
+				return ConstantTime.equals(NISTCurve.p384().publicKey(self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.Ed25519:
 				return ConstantTime.equals(self.rawSecret.sliceFrom(X509_ED25519_KEY_BYTES), publicKey.rawBytes);
 		}
@@ -643,12 +643,12 @@ public class X509PrivateKey {
 				if (self.kind != X509PublicKeyKind.P256) {
 					throw InvalidKeyError("ECDSA P-256 SHA-256 signature requires an ECDSA P-256 private key");
 				}
-				return ASN1.encodeECDSASignature(NistCurve.p256().sign(self.rawSecret, message), X509_P256_SCALAR_BYTES);
+				return ASN1.encodeECDSASignature(NISTCurve.p256().sign(self.rawSecret, message), X509_P256_SCALAR_BYTES);
 			case X509SignatureAlgorithm.EcdsaSha384:
 				if (self.kind != X509PublicKeyKind.P384) {
 					throw InvalidKeyError("ECDSA P-384 SHA-384 signature requires an ECDSA P-384 private key");
 				}
-				return ASN1.encodeECDSASignature(NistCurve.p384().sign(self.rawSecret, message), X509_P384_SCALAR_BYTES);
+				return ASN1.encodeECDSASignature(NISTCurve.p384().sign(self.rawSecret, message), X509_P384_SCALAR_BYTES);
 			case X509SignatureAlgorithm.Ed25519:
 				if (self.kind != X509PublicKeyKind.Ed25519) {
 					throw InvalidKeyError("Ed25519 signature requires an Ed25519 private key");

@@ -15,7 +15,7 @@ from test_stdlib_scripting_structs import _SharedStoreTestCase
 DEPS = ["Library.Core", "Library.ML"]
 
 HEADER = """
-import Library.ML.{Autograd, DTypeTables, Quantization, Tensor};
+import Library.ML.{Autograd, DType, Quantization, Tensor};
 """
 
 
@@ -179,8 +179,8 @@ void main() {
         lines = self._run([*DEPS, "Library.System", "Library.GPU"], """
 import Library.Core.Bytes.Bytes;
 import Library.Core.MemoryRange;
-import Library.GPU.{CommandEncoder, Device, PipelineState, Queue, Resources, ShaderCalls};
-import Library.ML.{MlKernels, Tensor};
+import Library.GPU.{CommandEncoder, Device, Queue, ResourceTable, Settings, ShaderCalls};
+import Library.ML.{Kernels, Tensor};
 
 const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
 
@@ -195,7 +195,7 @@ Tensor numbers(i64 rows, i64 columns, i64 seed) {
 	return out;
 }
 
-void fill(GpuBuffer buffer, Tensor tensor) {
+void fill(GPUBuffer buffer, Tensor tensor) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(tensor.elementCount * 4);
 	for (i64 i = 0; i < tensor.elementCount; i += 1) {
 		Bytes.writeF32LE(bytes, i * 4, tensor.data[i]);
@@ -204,8 +204,8 @@ void fill(GpuBuffer buffer, Tensor tensor) {
 }
 
 /// Runs a kernel for `width` by `height` places, and says whether `output` then has the numbers of `wanted`.
-bool gives(GpuDevice device, ShaderCalls shaders, GpuCall call, i64 width, i64 height, GpuBuffer output, Tensor wanted) {
-	GpuCommandEncoder encoder = device.createCommandEncoder();
+bool gives(GPUDevice device, ShaderCalls shaders, GPUCall call, i64 width, i64 height, GPUBuffer output, Tensor wanted) {
+	GPUCommandEncoder encoder = device.createCommandEncoder();
 	encoder.beginComputePass();
 	shaders.dispatch(encoder, call, i32(width), i32(height));
 	encoder.endComputePass();
@@ -220,37 +220,37 @@ bool gives(GpuDevice device, ShaderCalls shaders, GpuCall call, i64 width, i64 h
 	return true;
 }
 
-bool product(GpuDevice device, ShaderCalls shaders, i64 rows, i64 inner, i64 columns) {
+bool product(GPUDevice device, ShaderCalls shaders, i64 rows, i64 inner, i64 columns) {
 	Tensor a = numbers(rows, inner, 1);
 	Tensor b = numbers(inner, columns, 2);
-	GpuBuffer left = device.createBuffer(a.elementCount * 4, USAGE);
+	GPUBuffer left = device.createBuffer(a.elementCount * 4, USAGE);
 	try {
 		fill(left, a);
-		GpuBuffer right = device.createBuffer(b.elementCount * 4, USAGE);
+		GPUBuffer right = device.createBuffer(b.elementCount * 4, USAGE);
 		try {
 			fill(right, b);
-			GpuBuffer output = device.createBuffer(rows * columns * 4, USAGE);
+			GPUBuffer output = device.createBuffer(rows * columns * 4, USAGE);
 			try {
-				GpuCall call = Gpu.call(mlMatMul, left.argument(), right.argument(), output.argument(), MatMulSize(u32(rows), u32(columns), u32(inner)));
+				GPUCall call = GPU.call(mlMatMul, left.argument(), right.argument(), output.argument(), MatMulSize(u32(rows), u32(columns), u32(inner)));
 				return gives(device, shaders, call, columns, rows, output, a.matMul(b));
 			} finally { output.close(); }
 		} finally { right.close(); }
 	} finally { left.close(); }
 }
 
-bool elements(GpuDevice device, ShaderCalls shaders, i64 count) {
+bool elements(GPUDevice device, ShaderCalls shaders, i64 count) {
 	Tensor x = numbers(1, count, 3);
 	Tensor y = numbers(1, count, 4);
-	GpuBuffer first = device.createBuffer(x.elementCount * 4, USAGE);
+	GPUBuffer first = device.createBuffer(x.elementCount * 4, USAGE);
 	try {
 		fill(first, x);
-		GpuBuffer second = device.createBuffer(y.elementCount * 4, USAGE);
+		GPUBuffer second = device.createBuffer(y.elementCount * 4, USAGE);
 		try {
 			fill(second, y);
-			GpuBuffer output = device.createBuffer(count * 4, USAGE);
+			GPUBuffer output = device.createBuffer(count * 4, USAGE);
 			try {
-				bool isRight = gives(device, shaders, Gpu.call(mlReluCompute, first.argument(), output.argument(), u32(count)), count, 1, output, x.relu());
-				GpuCall sum = Gpu.call(mlSaxpyCompute, first.argument(), second.argument(), output.argument(), u32(count), f32(0.5));
+				bool isRight = gives(device, shaders, GPU.call(mlReLUCompute, first.argument(), output.argument(), u32(count)), count, 1, output, x.relu());
+				GPUCall sum = GPU.call(mlSaxpyCompute, first.argument(), second.argument(), output.argument(), u32(count), f32(0.5));
 				return isRight && gives(device, shaders, sum, count, 1, output, x.scale(0.5) + y);
 			} finally { output.close(); }
 		} finally { second.close(); }
@@ -258,7 +258,7 @@ bool elements(GpuDevice device, ShaderCalls shaders, i64 count) {
 }
 
 void main() {
-	GpuDevice device = GpuDevice.createSoftware();
+	GPUDevice device = GPUDevice.createSoftware();
 	try {
 		ShaderCalls shaders = ShaderCalls(device);
 		// One number, sizes that are no multiple of a group or of four rows, and more than one block of `Tensor.matMul`.

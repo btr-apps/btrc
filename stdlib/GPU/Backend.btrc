@@ -1,21 +1,21 @@
-//! Backend: what runs the work of a `GpuDevice`: the software device, Metal, Vulkan, Direct3D 12 or CUDA.
+//! Backend: what runs the work of a `GPUDevice`: the software device, Metal, Vulkan, Direct3D 12 or CUDA.
 
 import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatSupport;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 /// The GPU that a backend opened.
-public struct GpuAdapterInfo {
+public struct GPUAdapterInfo {
 	public const string name;
 	public const string vendor;
-	public const GpuBackendKind kind;
+	public const GPUBackendKind kind;
 	/// Whether it computes on the CPU, as the software device, WARP and lavapipe do.
 	public const bool isSoftware;
 	/// Whether it shares its memory with the CPU.
@@ -23,47 +23,47 @@ public struct GpuAdapterInfo {
 }
 
 /// How many commands of each kind a device has run.
-public struct GpuCounts {
+public struct GPUCounts {
 	public i64 draws = 0;
 	public i64 dispatches = 0;
 	public i64 copies = 0;
 	/// The barriers that the program recorded, without those that a backend adds.
 	public i64 barriers = 0;
 
-	@inline @noThrow @realtime public GpuCounts operator +(GpuCounts more) {
-		return GpuCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies, self.barriers + more.barriers);
+	@inline @noThrow @realtime public GPUCounts operator +(GPUCounts more) {
+		return GPUCounts(self.draws + more.draws, self.dispatches + more.dispatches, self.copies + more.copies, self.barriers + more.barriers);
 	}
 }
 
-/// What `GpuWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
+/// What `GPUWindow.address` is: the address of a `CAMetalLayer`, an `HWND`, the address of a `wl_surface`, the number of an
 /// X11 window, or the address of an `ANativeWindow`.
-public enum GpuWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
+public enum GPUWindowKind : u8 { MetalLayer = 0, Win32 = 1, Wayland = 2, Xlib = 3, Android = 4 }
 
 /// A window that a swapchain shows its frames in. The program keeps the window open until it has closed the swapchain.
-public struct GpuWindow {
-	public const GpuWindowKind kind;
+public struct GPUWindow {
+	public const GPUWindowKind kind;
 	public const u64 address;
 	/// The `wl_display` or Xlib `Display` that the window belongs to. Other systems have none.
 	public const u64 display = 0;
 }
 
-string windowNoun(GpuWindowKind kind) {
+string windowNoun(GPUWindowKind kind) {
 	switch (kind) {
-		case GpuWindowKind.MetalLayer:
+		case GPUWindowKind.MetalLayer:
 			return "a CAMetalLayer";
-		case GpuWindowKind.Win32:
+		case GPUWindowKind.Win32:
 			return "an HWND";
-		case GpuWindowKind.Wayland:
+		case GPUWindowKind.Wayland:
 			return "a wl_surface";
-		case GpuWindowKind.Xlib:
+		case GPUWindowKind.Xlib:
 			return "an X11 window";
-		case GpuWindowKind.Android:
+		case GPUWindowKind.Android:
 			return "an ANativeWindow";
 	}
 }
 
 /// The address of `window` for a device that can only use one of `kind`, or 0 for offscreen frames.
-u64 windowAddress(GpuWindow? window, GpuWindowKind kind) {
+u64 windowAddress(GPUWindow? window, GPUWindowKind kind) {
 	if (window == null) {
 		return 0;
 	}
@@ -76,34 +76,34 @@ u64 windowAddress(GpuWindow? window, GpuWindowKind kind) {
 	return window.address;
 }
 
-/// What does the work of a `GpuDevice`. The device checks what it's given first, so a backend gets only what is allowed.
-public interface IGpuBackend {
+/// What does the work of a `GPUDevice`. The device checks what it's given first, so a backend gets only what is allowed.
+public interface IGPUBackend {
 	/// The GPU that it opened.
-	GpuAdapterInfo adapterInfo { get; }
+	GPUAdapterInfo adapterInfo { get; }
 
 	/// Whether this backend has been closed.
 	@realtime bool isClosed { get; }
 
 	/// The commands that it has run since it was opened.
-	@realtime GpuCounts executed { get; }
+	@realtime GPUCounts executed { get; }
 
-	/// What the device can do. `GpuDevice` may promise a program less, but never more.
-	GpuLimits limits { get; }
+	/// What the device can do. `GPUDevice` may promise a program less, but never more.
+	GPULimits limits { get; }
 
-	/// What the device can do with textures of `format`. `GpuDevice` keeps the answer, and takes away what btrc
+	/// What the device can do with textures of `format`. `GPUDevice` keeps the answer, and takes away what btrc
 	/// allows on no device, such as storing to an sRGB format.
-	GpuFormatSupport formatSupport(GpuFormat format);
+	GPUFormatSupport formatSupport(GPUFormat format);
 
 	/// The open resources. Every `create` adds to it, and every `destroy` takes out. Only this package can fill a table, so a
 	/// backend of another package is made of one of btrc's: it extends that one, or passes its calls and its table on.
-	GpuResourceTable resources { get; }
+	GPUResourceTable resources { get; }
 
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.
-	Handle<GpuBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
+	Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
 
 	/// Copies `src[srcOffset .. srcOffset + byteCount)` into the buffer at `dstOffset` without waiting: the
 	/// caller makes sure that the GPU isn't using those bytes.
-	void writeBufferBytes(Handle<GpuBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
+	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
 
 	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.
@@ -111,55 +111,55 @@ public interface IGpuBackend {
 	/// The CPU reads this memory very slowly on some devices, so a decoder that needs the row above keeps a copy of it.
 	/// The range keeps the memory, also after the buffer or the device is closed: closing them never waits for a thread that
 	/// still writes, and the memory goes with the last range.
-	MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId);
+	MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId);
 
 	/// Copies `byteCount` bytes from the buffer at `srcOffset` into `dst` at `dstOffset`.
-	void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
+	void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
 
 	/// Releases a buffer.
-	@noThrow void destroyBuffer(Handle<GpuBuffer> bufferId);
+	@noThrow void destroyBuffer(Handle<GPUBuffer> bufferId);
 
 	/// Makes a texture and returns its ID and its size in bytes.
-	(Handle<GpuTexture>, i64) createTexture(GpuTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes);
+	(Handle<GPUTexture>, i64) createTexture(GPUTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes);
 
 	/// Aligned row pitch in bytes for `mipLevel` of a texture.
-	i64 textureMipRowPitch(Handle<GpuTexture> textureId, i32 mipLevel);
+	i64 textureMipRowPitch(Handle<GPUTexture> textureId, i32 mipLevel);
 
 	/// Byte size of one layer's `mipLevel` surface of a texture.
-	i64 textureMipByteSize(Handle<GpuTexture> textureId, i32 mipLevel);
+	i64 textureMipByteSize(Handle<GPUTexture> textureId, i32 mipLevel);
 
 	/// Returns a fresh byte copy of one mip level and layer of a texture, which `requireReadable` has let through.
-	MemoryRange<u8> readTextureMipBytes(Handle<GpuTexture> textureId, i32 mipLevel, i32 layer);
+	MemoryRange<u8> readTextureMipBytes(Handle<GPUTexture> textureId, i32 mipLevel, i32 layer);
 
 	/// Releases a texture.
-	@noThrow void destroyTexture(Handle<GpuTexture> textureId);
+	@noThrow void destroyTexture(Handle<GPUTexture> textureId);
 
 	/// Makes a sampler.
-	Handle<GpuSampler> createSampler(SamplerDesc desc);
+	Handle<GPUSampler> createSampler(SamplerDesc desc);
 
 	/// Releases a sampler.
-	@noThrow void destroySampler(Handle<GpuSampler> samplerId);
+	@noThrow void destroySampler(Handle<GPUSampler> samplerId);
 
 	/// Compiles a render pipeline, and adds to the facts of `desc` what the compiled shaders tell of their bindings.
-	Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc);
+	Handle<GPURenderPipeline> createRenderPipeline(RenderPipelineDesc desc);
 
 	/// Releases a render pipeline.
-	@noThrow void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId);
+	@noThrow void destroyRenderPipeline(Handle<GPURenderPipeline> pipelineId);
 
 	/// Compiles a compute pipeline, with values for the constants that its shader leaves open.
-	Handle<GpuComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
+	Handle<GPUComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null);
 
 	/// Releases a compute pipeline.
-	@noThrow void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId);
+	@noThrow void destroyComputePipeline(Handle<GPUComputePipeline> pipelineId);
 
 	/// Creates a swapchain that shows its frames in `window`, or one with offscreen frames.
-	IGpuSwapchain createSwapchain(SwapchainDesc desc, GpuWindow? window);
+	IGPUSwapchain createSwapchain(SwapchainDesc desc, GPUWindow? window);
 
-	/// Records and submits `cmdBuf`, which `GpuCommandCheck` has let through. The device has finished it when it
+	/// Records and submits `cmdBuf`, which `GPUCommandCheck` has let through. The device has finished it when it
 	/// reaches `fenceTicket`. If it throws, nothing was submitted, and the ticket is free for the next one.
 	///
 	/// `frame` is the swapchain frame that is presented next, if there is one.
-	void submitCommandBuffer(GpuCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame);
+	void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame);
 
 	/// Non-blocking poll returning the highest timeline fence ticket completed by the device.
 	i64 pollCompletedFence();
@@ -178,12 +178,12 @@ public interface IGpuBackend {
 }
 
 /// A vendor of GPUs, by its PCI number or by the number that Khronos gave a driver without one.
-struct GpuVendor {
+struct GPUVendor {
 	u32 id;
 	string name;
 }
 
-const GpuVendor[10] GPU_VENDORS = [GpuVendor(0x10DE, "NVIDIA"), GpuVendor(0x1002, "AMD"), GpuVendor(0x8086, "Intel"), GpuVendor(0x5143, "Qualcomm"), GpuVendor(0x13B5, "ARM"), GpuVendor(0x1010, "Imagination"), GpuVendor(0x144D, "Samsung"), GpuVendor(0x106B, "Apple"), GpuVendor(0x1414, "Microsoft"), GpuVendor(0x10005, "Mesa")];
+const GPUVendor[10] GPU_VENDORS = [GPUVendor(0x10DE, "NVIDIA"), GPUVendor(0x1002, "AMD"), GPUVendor(0x8086, "Intel"), GPUVendor(0x5143, "Qualcomm"), GPUVendor(0x13B5, "ARM"), GPUVendor(0x1010, "Imagination"), GPUVendor(0x144D, "Samsung"), GPUVendor(0x106B, "Apple"), GPUVendor(0x1414, "Microsoft"), GPUVendor(0x10005, "Mesa")];
 
 string gpuVendorName(u32 vendorId) {
 	for vendor in GPU_VENDORS {

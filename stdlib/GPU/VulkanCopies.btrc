@@ -2,8 +2,8 @@
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanHelpers;
@@ -121,7 +121,7 @@ class VkCopyEncoder {
 		b.setDstAspect(VK_IMAGE_ASPECT_COLOR_BIT);
 		b.setSrcLayerCount(u32(tex.barrierLayers()));
 		b.setDstLayerCount(u32(tex.barrierLayers()));
-		bool is3d = tex.dimension == GpuTextureDimension.D3;
+		bool is3d = tex.dimension == GPUTextureDimension.D3;
 		for (i32 m = 1; m < tex.mipLevels; m += 1) {
 			tex.useMip(self.sync, cb, m - 1, VkUse.copySource());
 			tex.useMip(self.sync, cb, m, VkUse.copyTarget());

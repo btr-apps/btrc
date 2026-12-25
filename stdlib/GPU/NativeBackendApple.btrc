@@ -2,13 +2,13 @@
 
 import Library.GPU.Backend;
 import Library.GPU.MetalBackend;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 
 /// The kind of GPU backend that belongs to this system.
-@inline @realtime GpuBackendKind nativeKind() {
-	return GpuBackendKind.Metal;
+@inline @realtime GPUBackendKind nativeKind() {
+	return GPUBackendKind.Metal;
 }
 
-IGpuBackend openNativeBackend() {
-	return MetalGpuBackend.open();
+IGPUBackend openNativeBackend() {
+	return MetalBackend.open();
 }

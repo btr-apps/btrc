@@ -1,0 +1,234 @@
+//! AutoQAHarness: unified headless QA orchestration combining `LayoutAudit`, `UIMonkey`, `QASuite`, `UITelemetry`, `UIWatchdog`, `GoalRegistry`, filmstrips, and `UIDriver`.
+
+import Library.Core.Data.JSON;
+import Library.Crypto.SHA256;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.Testing.Goals;
+import Library.Testing.Measure;
+import Library.Testing.QASuite;
+import Library.Testing.QATables;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.Testing.UI.DriverTools;
+import Library.Testing.UI.ImageDiff;
+import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.UIMonkey;
+import Library.UI.Inspection;
+import Library.UI.FrameBuffer;
+
+/// A step of a journey: what the app does, and the name that the filmstrip shows above what it looks like then.
+public struct FilmstripStep {
+	public const string name;
+	public const Function<void()> action;
+
+	public FilmstripStep(string name, Function<void()> action) {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("FilmstripStep name must not be empty");
+		}
+		self.name = name;
+		self.action = action;
+	}
+}
+
+/// The pictures of a journey, which `AutoQAHarness.captureFilmstripJourney` makes.
+public struct FilmstripJourneyResult {
+	/// All frames on one sheet, each with its label.
+	public const Image sheet;
+	/// The names of the steps, and the SHA-256 digest of the RGBA8 pixels after each.
+	public const Vector<string> labels;
+	public const Vector<string> frameSha256s;
+
+	/// How many frames `sheet` shows.
+	@inline @realtime public i64 frameCount { get => self.labels.length; }
+
+	/// Writes `sheet` as a PNG file and returns how many bytes it has.
+	public i64 writePNG(string path) {
+		validateDriverOutputPath(path);
+		MemoryRange<u8> png = PNGCodec.encode(self.sheet);
+		File.writeBytes(path, png);
+		return png.length;
+	}
+
+	/// Serializes the labels, the digests and the size of the sheet into a `JSONValue.Object`.
+	public JSONValue toJSONValue() {
+		return JSONValue.Object({
+			"frame_count": JSONValue.Int(self.frameCount),
+			"sheet_width": JSONValue.Int(self.sheet.width),
+			"sheet_height": JSONValue.Int(self.sheet.height),
+			"labels": JSONValue.Array(self.labels.map((label) => JSONValue.Text(label))),
+			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest))),
+		});
+	}
+
+	/// Serializes this report to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+}
+
+/// Everything that `AutoQAHarness.runHeadlessSuite` found.
+public class AutoQAReport {
+	public const bool passed;
+	public const LayoutAuditReport layoutReport;
+	public const ResizeSweepReport resizeReport;
+	public const MonkeyRunReport monkeyReport;
+	public const QACoverageReport? suiteReport;
+	public const GoalReport? goalReport;
+	public const TelemetryStats telemetryStats;
+	/// How often the watchdog saw the app stall, or `null` when there was no watchdog or it has no clock.
+	public const i64? watchdogStallCount;
+	public const i64 viewRebuildCount;
+	/// What all parts found, in the order in which they ran.
+	public const Vector<QAViolation> violations;
+
+	AutoQAReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QACoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64? watchdogStallCount, i64 viewRebuildCount, Vector<QAViolation> violations) {
+		self.passed = passed;
+		self.layoutReport = layoutReport;
+		self.resizeReport = resizeReport;
+		self.monkeyReport = monkeyReport;
+		self.suiteReport = suiteReport;
+		self.goalReport = goalReport;
+		self.telemetryStats = telemetryStats;
+		self.watchdogStallCount = watchdogStallCount;
+		self.viewRebuildCount = viewRebuildCount;
+		self.violations = violations;
+	}
+
+	/// Serializes this report into a `JSONValue.Object`.
+	public JSONValue toJSONValue() {
+		Map<string, JSONValue> fields = {
+			"passed": JSONValue.Bool(self.passed),
+			"layout": self.layoutReport.toJSONValue(),
+			"resize": self.resizeReport.toJSONValue(),
+			"monkey": self.monkeyReport.toJSONValue(),
+			"telemetry": self.telemetryStats.toJSONValue(),
+			"watchdog_stalls": Measure.json(self.watchdogStallCount),
+			"view_rebuilds": JSONValue.Int(self.viewRebuildCount),
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
+		};
+		QACoverageReport? suite = self.suiteReport;
+		if (suite != null) {
+			fields["suite"] = suite.toJSONValue();
+		}
+		GoalReport? goals = self.goalReport;
+		if (goals != null) {
+			fields["goals"] = goals.toJSONValue();
+		}
+		return JSONValue.Object(fields);
+	}
+
+	/// Serializes this report to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+}
+
+/// High-level automated UI QA orchestrator combining layout auditing, resize sweeps, seeded monkey, state-graph coverage, goals, filmstrips, and live driver serving.
+public class AutoQAHarness {
+	/// Runs `LayoutAudit` + `benchmarkResizeSweep` + `runSeededMonkey` + optional `QASuite` + optional `GoalRegistry`.
+	/// The resize sweep and the monkey are each held to `budget`, and a suite to its own, by its own steps.
+	/// Queries live `target.displayRefreshHz` when `displayRefreshHz` is omitted (zero hardcoded refresh defaults).
+	public static AutoQAReport runHeadlessSuite(IUIDriverTarget target, f64 minW = 320.0, f64 minH = 240.0, f64 maxW = 1024.0, f64 maxH = 768.0, i64 resizeSteps = 8, u64 monkeySeed = 1337, i64 monkeySteps = 20, f64? displayRefreshHz = null, QABudget? budget = null, QASuite? suite = null, GoalRegistry? goals = null, IUIWatchdog? watchdog = null) {
+		f64 liveHz = displayRefreshHz || target.displayRefreshHz;
+		UITelemetry telemetry = UITelemetry(liveHz);
+		Vector<QAViolation> violations = Vector<QAViolation>();
+
+		watchdog?.beat(0, QAPhase.Layout);
+		LayoutAuditReport layoutRep = LayoutAudit.audit(target);
+		violations.extend(layoutRep.violations.map((found) => found.toQAViolation()));
+
+		watchdog?.beat(1, QAPhase.Layout);
+		ResizeSweepReport resizeRep = UIMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget, watchdog);
+		violations.extend(resizeRep.violations);
+
+		watchdog?.beat(2, QAPhase.Input);
+		UITelemetry inputs = UITelemetry(liveHz);
+		MonkeyRunReport monkeyRep = UIMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, inputs, budget, watchdog);
+		violations.extend(monkeyRep.violations);
+		for (i64 i = 0; i < inputs.length; i += 1) {
+			telemetry.pushFrame(inputs[i]);
+		}
+
+		TelemetryStats stats = telemetry.summarize();
+		i64? most = monkeyRep.stats.maxAllocDelta;
+		if (budget == null && monkeySteps > 0 && most != 0) {
+			violations.push(QAViolation(QASeverity.Error, "frame_allocs", f"monkey run: frame allocations {Measure.text(most)} (expected 0)"));
+		}
+		QACoverageReport? suiteRep = null;
+		if (suite != null) {
+			watchdog?.beat(3, QAPhase.Reconcile);
+			QACoverageReport cov = suite.verifyFullCoverage();
+			suiteRep = cov;
+			violations.extend(cov.violations);
+		}
+
+		watchdog?.beat(0, QAPhase.Present);
+		if (watchdog != null && !watchdog.isMeasuring) {
+			violations.push(QAViolation(QASeverity.Error, "watchdog_not_measuring", "the watchdog has no clock on this target, so it can't tell whether the app stalled"));
+		}
+		i64? stallCount = watchdog != null && watchdog.isMeasuring ? watchdog.stallCount : null;
+		if (stallCount != null && stallCount > 0) {
+			violations.push(QAViolation(QASeverity.Error, "watchdog_stall", f"UIWatchdog recorded {stallCount} stall event(s)"));
+		}
+
+		GoalReport? goalRep = null;
+		if (goals != null) {
+			Map<string, f64> meas = DriverTools.measurements(target, stats, watchdog);
+			meas["layout_violations"] = f64(layoutRep.violations.length);
+			meas["chrome_ratio"] = layoutRep.chromeRatio;
+			meas["content_ratio"] = layoutRep.contentRatio;
+			f64? covered = suiteRep != null ? suiteRep.edgeCoveragePct : null;
+			if (covered != null) {
+				meas["edge_coverage_pct"] = covered;
+			}
+			GoalReport gr = goals.evaluate(meas);
+			goalRep = gr;
+			if (!gr.allPassed) {
+				violations.push(QAViolation(QASeverity.Error, "goals_failed", f"GoalRegistry reported {gr.failedGoals} failed and {gr.pendingGoals} pending goal(s)"));
+			}
+		}
+
+		bool passed = layoutRep.passed && resizeRep.passed && monkeyRep.passed && suiteRep.passed != false && goalRep.allPassed != false && UIMonkey.passes(violations);
+		return AutoQAReport(passed, layoutRep, resizeRep, monkeyRep, suiteRep, goalRep, stats, stallCount, target.viewRebuildCount, violations);
+	}
+
+	/// Executes named `steps` sequentially on `target`, captures what each one shows, and stitches a filmstrip via `ImageDiff.composeFilmstrip`.
+	public static FilmstripJourneyResult captureFilmstripJourney(IUIDriverTarget target, Vector<FilmstripStep> steps, i64 cols = 4, i64 thumbW = 160, i64 thumbH = 120) {
+		if (steps.isEmpty) {
+			throw InvalidArgumentError("captureFilmstripJourney requires at least one step");
+		}
+		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
+			throw InvalidArgumentError("captureFilmstripJourney cols, thumbW, and thumbH must be positive");
+		}
+		Vector<Image> frames = Vector<Image>(steps.length);
+		Vector<string> labels = Vector<string>(steps.length);
+		Vector<string> hashes = Vector<string>(steps.length);
+		FrameBuffer buffer = FrameBuffer();
+		for step in steps {
+			step.action();
+			target.captureFrame(buffer);
+			Image frame = buffer.copy();
+			frames.push(frame);
+			labels.push(step.name);
+			hashes.push(SHA256.hashHex(frame.bytes));
+		}
+		Image sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		return FilmstripJourneyResult(sheet, labels, hashes);
+	}
+
+	/// Serves `UIDriver` over `BTRC_DRIVER_SOCK` if set in the environment, returning handled request count or `null` if unset.
+	public static i64? serveIfDriverSockSet(IUIDriverTarget target, UITelemetry? telemetry = null, IUIWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = DRIVER_DEFAULT_POLL_TIMEOUT_MS) {
+		string? sockPath = UIDriver.envSocketPath();
+		if (sockPath == null) {
+			return null;
+		}
+		UIDriver driver = UIDriver.bind(sockPath, target, telemetry, watchdog, goals);
+		try {
+			return driver.serveLoop(pollTimeoutMs);
+		} finally {
+			driver.close();
+		}
+	}
+}

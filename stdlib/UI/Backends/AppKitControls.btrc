@@ -45,7 +45,7 @@ NSApplication ensureAppKitApplication() {
 		NSApplication_setActivationPolicy(app, policy);
 	}
 	if (!NSApplication_isRunning(app) && objc_lookUpClass("BtrcUiAppLaunched") == null) {
-		UiLaunchMarker launched = UiLaunchMarker(() => {});
+		UILaunchMarker launched = UILaunchMarker(() => {});
 		launched.close();
 		NSApplication_finishLaunching(app);
 	}
@@ -55,11 +55,11 @@ NSApplication ensureAppKitApplication() {
 /// Ensures top-left-origin flipped `NSView` and `NSVisualEffectView` dynamic subclasses are registered.
 void ensureFlippedViewClass() {
 	if (objc_lookUpClass("BtrcUiFlippedView") == null) {
-		UiFlippedView sentinel = UiFlippedView(() => true);
+		UIFlippedView sentinel = UIFlippedView(() => true);
 		sentinel.close();
 	}
 	if (objc_lookUpClass("BtrcUiFlippedVisualEffectView") == null) {
-		UiFlippedVisualEffectView veSentinel = UiFlippedVisualEffectView(() => true);
+		UIFlippedVisualEffectView veSentinel = UIFlippedVisualEffectView(() => true);
 		veSentinel.close();
 	}
 }
@@ -126,14 +126,14 @@ CGColor? cgColorOf(Color color) {
 
 /// What AppKit calls when a control is used or a menu item is chosen. Whoever keeps it closes it.
 struct ActionTarget {
-	const UiActionTarget target;
+	const UIActionTarget target;
 
-	@noThrow ActionTarget(@closes UiActionTarget target) {
+	@noThrow ActionTarget(@closes UIActionTarget target) {
 		self.target = target;
 	}
 }
 
-/// The method of `UiActionTarget` that AppKit calls.
+/// The method of `UIActionTarget` that AppKit calls.
 ObjcSel actionSelector() {
 	return sel_registerName("onUiAction:");
 }
@@ -213,7 +213,7 @@ struct NodePlace {
 	switch (material) {
 		case MaterialKind.None:
 			return (12, 0);
-		case MaterialKind.Hud:
+		case MaterialKind.HUD:
 			return (13, 0);
 		case MaterialKind.Sidebar:
 			return (7, 0);

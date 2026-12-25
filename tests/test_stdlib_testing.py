@@ -117,8 +117,8 @@ class TestLibraryTesting(unittest.TestCase):
             "tables/sample_goals.btrd",
         ):
             self.assertFalse((testing_dir / removed).exists(), f"relocated/demo file still present: {removed}")
-        # Ensure zero hardcoded RefreshPreset / 60Hz defaults in QaTables
-        qa_table_text = (testing_dir / "QaTables.btrc").read_text()
+        # Ensure zero hardcoded RefreshPreset / 60Hz defaults in QATables
+        qa_table_text = (testing_dir / "QATables.btrc").read_text()
         self.assertNotIn("refresh_preset", qa_table_text)
         self.assertNotIn("Hz60", qa_table_text)
         self.assertNotRegex(qa_table_text, r"60|16\.6|16_?66")
@@ -242,7 +242,7 @@ void main() {
     def test_qa_suite_pcg32_and_live_hz_budget(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Testing.Expect;
-import Library.Testing.QaSuite;
+import Library.Testing.QASuite;
 
 class PlayerModel {
 	public string state = "idle";
@@ -253,11 +253,11 @@ class PlayerModel {
 
 void main() {
 	PlayerModel m = PlayerModel();
-	QaBudget budget144 = QaBudget(144.0).withMaxFrameAllocs(0).withMaxRssBytes(512000000).withMaxHitches(0);
+	QABudget budget144 = QABudget(144.0).withMaxFrameAllocs(0).withMaxRSSBytes(512000000).withMaxHitches(0);
 	Expect.near(budget144.displayRefreshHz, 144.0, 1e-6);
 	Expect.equal(budget144.frameBudgetNanos, 6944444);
 
-	QaSuite suite = QaSuite("TransportFSM", "idle", () => { m.state = "idle"; m.valid = true; }, () => m.state, budget144)
+	QASuite suite = QASuite("TransportFSM", "idle", () => { m.state = "idle"; m.valid = true; }, () => m.state, budget144)
 		.addEdge("idle", "play", "playing", () => { m.state = "playing"; m.plays += 1; })
 		.addEdge("playing", "pause", "paused", () => { m.state = "paused"; })
 		.addEdge("paused", "resume", "playing", () => { m.state = "playing"; })
@@ -267,10 +267,10 @@ void main() {
 		.addJourney("play_pause_resume_stop", ["play", "pause", "resume", "stop"]);
 
 	// 1. Shortest path & 100% state/edge coverage with live 144Hz budget
-	Vector<QaEdge> sp = Expect.notNull(suite.shortestPath("idle", "paused"));
+	Vector<QAEdge> sp = Expect.notNull(suite.shortestPath("idle", "paused"));
 	Expect.equal(sp.length, 2);
 	suite.recordFrameSample(4000000, 0, 16000000);
-	QaCoverageReport rep = suite.verifyFullCoverage();
+	QACoverageReport rep = suite.verifyFullCoverage();
 	Expect.isTrue(rep.passed);
 	Expect.equal(rep.totalStates, 3);
 	Expect.equal(rep.visitedStates, 3);
@@ -283,9 +283,9 @@ void main() {
 	Console.print(true);
 
 	// 2. Deterministic seeded monkey reproducibility
-	QaCoverageReport mk1 = suite.runMonkey(1337, 30);
-	QaCoverageReport mk2 = suite.runMonkey(1337, 30);
-	QaCoverageReport mk3 = suite.runMonkey(9001, 30);
+	QACoverageReport mk1 = suite.runMonkey(1337, 30);
+	QACoverageReport mk2 = suite.runMonkey(1337, 30);
+	QACoverageReport mk3 = suite.runMonkey(9001, 30);
 	Expect.isTrue(mk1.passed && mk2.passed && mk1.executedSteps == 30 && mk2.executedSteps == 30 && mk1.trace[0] == "<reset>");
 	bool identical = true;
 	bool differs = false;
@@ -299,9 +299,9 @@ void main() {
 	}
 	Console.print(identical && differs);
 
-	// 3. QaBudget enforcement at live 144Hz (6.94ms) + alloc + hitch failures
+	// 3. QABudget enforcement at live 144Hz (6.94ms) + alloc + hitch failures
 	suite.recordFrameSample(10000000, 1, 16000000);
-	QaCoverageReport budgetFail = suite.verifyFullCoverage();
+	QACoverageReport budgetFail = suite.verifyFullCoverage();
 	Expect.isFalse(budgetFail.passed);
 	bool sawBudget = false;
 	bool sawAlloc = false;
@@ -314,30 +314,30 @@ void main() {
 	Console.print(sawBudget && sawAlloc && sawHitch);
 
 	// 4. Unreachable state/edge detection, tricky '->' names, defensive copies, and Hz validation
-	QaSuite broken = QaSuite("BrokenFSM", "start", () => { m.state = "start"; }, () => m.state)
+	QASuite broken = QASuite("BrokenFSM", "start", () => { m.state = "start"; }, () => m.state)
 		.addEdge("start", "go", "mid", () => { m.state = "mid"; })
 		.addState("island")
 		.addEdge("island", "orphan", "mid", () => { m.state = "mid"; });
-	QaCoverageReport badRep = broken.verifyFullCoverage();
+	QACoverageReport badRep = broken.verifyFullCoverage();
 	Expect.isFalse(badRep.passed);
 	Expect.equal(badRep.unreachableStates.length, 1);
 	Expect.equal(badRep.unreachableEdges.length, 1);
 	Expect.isNull(broken.shortestPath("start", "island"));
-	QaSuite tricky = QaSuite("TrickyFSM", "a->b", () => { m.state = "a->b"; }, () => m.state)
+	QASuite tricky = QASuite("TrickyFSM", "a->b", () => { m.state = "a->b"; }, () => m.state)
 		.addEdge("a->b", "tick", "a->b", () => {})
 		.addEdge("a->b", "c", "end", () => { m.state = "end"; })
 		.addEdge("a->b", "c", "end", () => { m.state = "end"; })
 		.addEdge("a->b", "to_a", "a", () => { m.state = "a"; })
 		.addEdge("a", "b->c", "end", () => { m.state = "end"; });
-	QaCoverageReport trickyRep = tricky.verifyFullCoverage();
+	QACoverageReport trickyRep = tricky.verifyFullCoverage();
 	Expect.isTrue(trickyRep.passed && trickyRep.totalEdges == 5 && trickyRep.visitedEdges == 5);
 	Vector<string> traceCopy = trickyRep.trace;
 	traceCopy.clear();
 	Expect.greaterThan(trickyRep.trace.length, 0);
-	Expect.throws(() => { QaBudget(0.0); });
-	Expect.throws(() => { QaBudget(-120.0); });
-	Expect.throws(() => { QaBudget(Math.nan()); });
-	Expect.throws(() => { QaBudget(1000000001.0); });
+	Expect.throws(() => { QABudget(0.0); });
+	Expect.throws(() => { QABudget(-120.0); });
+	Expect.throws(() => { QABudget(Math.nan()); });
+	Expect.throws(() => { QABudget(1000000001.0); });
 	Console.print(true);
 }
 """)
@@ -355,17 +355,17 @@ import Library.System.File;
 import Library.System.Symbols;
 import Library.Testing.Expect;
 import Library.Testing.FrameBudget;
-import Library.Testing.QaTables;
+import Library.Testing.QATables;
 import Library.Testing.TestRunner;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
 
 void main() {
 	// 1. Dynamic VRR / high-Hz / VR frame budgets (zero hardcoded 60/120/240 presets)
 	Expect.equal(qaPhaseCount(), 7);
 	Expect.equal(qaSeverityCount(), 4);
-	Expect.equal(qaPhaseName(QaPhase.Reconcile), "reconcile");
-	Expect.isTrue(qaPhaseIsRealtimeCritical(QaPhase.Audio) && !qaPhaseIsRealtimeCritical(QaPhase.Layout));
+	Expect.equal(qaPhaseName(QAPhase.Reconcile), "reconcile");
+	Expect.isTrue(qaPhaseIsRealtimeCritical(QAPhase.Audio) && !qaPhaseIsRealtimeCritical(QAPhase.Layout));
 	Expect.equal(FrameBudget.nanosForHz(59.94), 16683350);
 	Expect.equal(FrameBudget.nanosForHz(90.0), 11111111);
 	Expect.equal(FrameBudget.nanosForHz(144.0), 6944444);
@@ -380,12 +380,12 @@ void main() {
 	Expect.throws(() => { FrameBudget.nanosForHz(Math.inf()); });
 	Expect.throws(() => { FrameBudget.nanosForHz(1000000001.0); });
 	Expect.throws(() => { FrameBudget.hitchThresholdNanos(120.0, 0.5); });
-	Expect.throws(() => { UiTelemetry(0.0); });
-	Expect.throws(() => { UiTelemetry(1000000001.0); });
+	Expect.throws(() => { UITelemetry(0.0); });
+	Expect.throws(() => { UITelemetry(1000000001.0); });
 	Console.print(true);
 
-	// 2. UiTelemetry 2,048-frame ring wrap-around, percentiles, hitches, and BTRC_TELEMETRY_OUT export
-	UiTelemetry tel = UiTelemetry(90.0);
+	// 2. UITelemetry 2,048-frame ring wrap-around, percentiles, hitches, and BTRC_TELEMETRY_OUT export
+	UITelemetry tel = UITelemetry(90.0);
 	Expect.equal(tel.capacity, 2048);
 	Expect.near(tel.displayRefreshHz, 90.0, 1e-6);
 	for (i64 i = 0; i < 2100; i += 1) {
@@ -412,7 +412,7 @@ void main() {
 	Expect.isTrue(JSON.asObject(tel.toJSONValue(false)) != null);
 
 	// Large-duration overflow-safe mean & Math.satAdd alloc saturation
-	UiTelemetry bigTel = UiTelemetry.forRefreshHz(240.0, 1.5);
+	UITelemetry bigTel = UITelemetry.forRefreshHz(240.0, 1.5);
 	i64 hugeNs = I64_MAX - 10;
 	bigTel.recordFrame(0, 0, 0, 0, 0, 0, I64_MAX - 1, hugeNs);
 	bigTel.recordFrame(0, 0, 0, 0, 0, 0, 10, hugeNs);
@@ -426,7 +426,7 @@ void main() {
 		string outPath = td.path("telemetry.json");
 		Env.set("BTRC_TELEMETRY", "1");
 		Env.set("BTRC_TELEMETRY_OUT", outPath);
-		Expect.isTrue(UiTelemetry.isEnvEnabled());
+		Expect.isTrue(UITelemetry.isEnvEnabled());
 		string? wrote = tel.exportToEnvPathIfSet(false);
 		Expect.equal(Expect.notNull(wrote), outPath);
 		JSONValue parsed = JSON.parse(File.readText(outPath));
@@ -438,13 +438,13 @@ void main() {
 	}
 	Console.print(true);
 
-	// 3. Live UiWatchdog background thread stall detection + Library.System.Symbols.SymbolResolver (.length)
+	// 3. Live UIWatchdog background thread stall detection + Library.System.Symbols.SymbolResolver (.length)
 	MemoryRange<u8> elfBytes = File.readBytes(Runtime.arg(1));
 	SymbolResolver elfSr = SymbolResolver.fromBinaryBytes(elfBytes);
 	Expect.greaterOrEqual(elfSr.length, 2);
-	UiWatchdog wd = UiWatchdog(25, 5, elfSr);
+	UIWatchdog wd = UIWatchdog(25, 5, elfSr);
 	try {
-		wd.beat(42, QaPhase.Layout, 0x401010);
+		wd.beat(42, QAPhase.Layout, 0x401010);
 		Clock.sleepMillis(75);
 		wd.pause();
 		Expect.greaterOrEqual(wd.stallCount, 1);
@@ -453,7 +453,7 @@ void main() {
 		Expect.greaterOrEqual(evs.length, 1);
 		StallEvent first = evs[0];
 		Expect.equal(first.frameIndex, 42);
-		Expect.equal(first.phase, QaPhase.Layout);
+		Expect.equal(first.phase, QAPhase.Layout);
 		Expect.equal(first.symbolName, "exported_fn+0x10");
 		Expect.isTrue(JSON.asObject(wd.toJSONValue()) != null);
 		Expect.isTrue(JSON.asObject(JSON.parse(wd.toJSON())) != null);
@@ -461,8 +461,8 @@ void main() {
 		wd.close();
 	}
 
-	// 4. UiWatchdog.forRefreshHz + stall ring wraparound (>256) + prompt close with large pollIntervalMs
-	UiWatchdog hzWd = UiWatchdog.forRefreshHz(120.0, 2.0);
+	// 4. UIWatchdog.forRefreshHz + stall ring wraparound (>256) + prompt close with large pollIntervalMs
+	UIWatchdog hzWd = UIWatchdog.forRefreshHz(120.0, 2.0);
 	try {
 		Expect.equal(hzWd.stallThresholdNanos, 17000000);
 		Expect.greaterOrEqual(hzWd.pollIntervalMs, 1);
@@ -479,11 +479,11 @@ void main() {
 	Expect.equal(Expect.notNull(sr.resolve(0x5018)), "inner_fn+0x8");
 	Expect.equal(Expect.notNull(sr.resolve(0x5030)), "outer_fn+0x30");
 	i64 tCloseStart = Clock.monotonicNanos();
-	UiWatchdog wrapWd = UiWatchdog(10, 500, sr);
+	UIWatchdog wrapWd = UIWatchdog(10, 500, sr);
 	try {
 		for (i64 i = 0; i < 270; i += 1) {
 			i64 baseNs = i * 100000000;
-			wrapWd.beatAt(baseNs, i, QaPhase.Paint, 0x5030);
+			wrapWd.beatAt(baseNs, i, QAPhase.Paint, 0x5030);
 			Expect.isTrue(wrapWd.pollOnce(baseNs + 20000000));
 		}
 		wrapWd.pause();
@@ -504,16 +504,16 @@ void main() {
 	}
 	Expect.lessThan(Clock.monotonicNanos() - tCloseStart, 350000000);
 	i64 overMs = I64_MAX / NANOS_PER_MILLI + 1;
-	Expect.throws(() => { UiWatchdog _o1 = UiWatchdog(overMs, 5); _o1.close(); });
-	Expect.throws(() => { UiWatchdog _o2 = UiWatchdog(25, overMs); _o2.close(); });
+	Expect.throws(() => { UIWatchdog _o1 = UIWatchdog(overMs, 5); _o1.close(); });
+	Expect.throws(() => { UIWatchdog _o2 = UIWatchdog(25, overMs); _o2.close(); });
 	Console.print(true);
 }
 """, args=[str(elf_path)])
         self.assertEqual(lines, ["true"] * 3)
 
-        # Static @closes E0141 leak and double-close checks on UiWatchdog
-        self._expect_diag("E0141", "import Library.Testing.UiWatchdog;\nvoid main() { UiWatchdog wd = UiWatchdog(32, 5); Console.print(wd.stallCount); }\n")
-        self._expect_diag("E0141", "import Library.Testing.UiWatchdog;\nvoid main() { UiWatchdog wd = UiWatchdog(32, 5); wd.close(); wd.close(); }\n")
+        # Static @closes E0141 leak and double-close checks on UIWatchdog
+        self._expect_diag("E0141", "import Library.Testing.UIWatchdog;\nvoid main() { UIWatchdog wd = UIWatchdog(32, 5); Console.print(wd.stallCount); }\n")
+        self._expect_diag("E0141", "import Library.Testing.UIWatchdog;\nvoid main() { UIWatchdog wd = UIWatchdog(32, 5); wd.close(); wd.close(); }\n")
 
     def test_goals_f64_two_registries_and_cross_target_c11(self):
         # 1. Two functions that each make a registry of goals, with f64 targets
@@ -604,11 +604,11 @@ import Library.Core.Concurrency.BlockingQueue;
 import Library.Testing.Expect;
 import Library.Testing.FrameBudget;
 import Library.Testing.Goals;
-import Library.Testing.QaSuite;
-import Library.Testing.QaTables;
+import Library.Testing.QASuite;
+import Library.Testing.QATables;
 import Library.Testing.TestRunner;
-import Library.Testing.UiTelemetry;
-import Library.Testing.UiWatchdog;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
 
 @realtime bool checkDateTimeAndInt128Rt(DateTime a, DateTime b) {
 	Duration diff = b - a;
@@ -631,22 +631,22 @@ void main() {
 	Expect.isTrue(i1 == Int128.fromI64(1) && Int128.fromI64(3).bitAnd(Int128.fromI64(5)) == i1 && Int128.fromI64(3).bitOr(Int128.fromI64(5)) == Int128.fromI64(7) && Int128.fromI64(3).bitXor(Int128.fromI64(5)) == Int128.fromI64(6) && Int128.zero().bitNot() == Int128.fromI64(-1));
 	Expect.isTrue(RegexMatch(1, 3, "ab") == RegexMatch(1, 3, "ab"));
 	Expect.isTrue(ZipEntry("f.txt", 0, 0, 0, 0, 0) == ZipEntry("f.txt", 0, 0, 0, 0, 0));
-	Expect.isTrue(StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn") == StallEvent(0, 10, 20, 1, QaPhase.Input, 0, "fn"));
+	Expect.isTrue(StallEvent(0, 10, 20, 1, QAPhase.Input, 0, "fn") == StallEvent(0, 10, 20, 1, QAPhase.Input, 0, "fn"));
 	Expect.isTrue(MilestoneSpec("m1", "M1", 1) == MilestoneSpec("m1", "M1", 1));
 	TestSuite s = TestSuite("Cross").add("ok", () => { Expect.isTrue(true); });
 	TestSummary sum = s.run();
 	Expect.isTrue(sum.allPassed && sum.passed == 1);
-	UiTelemetry tel = UiTelemetry(144.0);
+	UITelemetry tel = UITelemetry(144.0);
 	tel.recordFrame(100, 100, 100, 100, 100, 100, 0);
 	FrameMetrics fm = tel[0];
 	TelemetryStats st = tel.summarize();
 	Vector<FrameMetrics> frames = [fm];
 	Vector<TelemetryStats> stats = [st];
-	Vector<QaBudget> budgets = [QaBudget(144.0)];
-	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QaBudget(144.0));
-	UiWatchdog wd = UiWatchdog(10, 5);
+	Vector<QABudget> budgets = [QABudget(144.0)];
+	Expect.isTrue(stats[0] == st && frames[0] == fm && budgets[0] == QABudget(144.0));
+	UIWatchdog wd = UIWatchdog(10, 5);
 	try {
-		wd.beatAt(1000, 1, QaPhase.Input, 0);
+		wd.beatAt(1000, 1, QAPhase.Input, 0);
 		Expect.isTrue(wd.pollOnce(20000000));
 	} finally {
 		wd.close();
@@ -663,7 +663,7 @@ void main() {
 		Expect.isTrue(threw);
 	}
 	Vector<string> at = ["a"];
-	QaSuite qa = QaSuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QaBudget(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
+	QASuite qa = QASuite("Mini", "a", () => { at[0] = "a"; }, () => at[0], QABudget(144.0)).addEdge("a", "go", "b", () => { at[0] = "b"; });
 	qa.recordFrameSample(4000000, 0, 16000000);
 	Expect.isTrue(qa.verifyFullCoverage().passed);
 	GoalRegistry reg = GoalRegistry().addGoal(GoalSpec("g", "Canvas", "design", "ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "test"));
@@ -688,7 +688,7 @@ void main() {
         with self.subTest(target="windows"), real_headers.for_target("windows", self):
             res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
             self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
-            self.assertTrue([p for p in res_win.outputs if "Library.Testing.UiWatchdog" in p])
+            self.assertTrue([p for p in res_win.outputs if "Library.Testing.UIWatchdog" in p])
             self.assertEqual([p for p in res_win.outputs if "Library.Testing.Platform" in p], [])
 
         # Also verify host target builds & executes cleanly

@@ -223,8 +223,8 @@ public struct Tint { f32x4 color; f32 gain; }
 @gpu(compute) public void empty() {}
 
 @gpu(compute) public void ids(WriteBuffer<u32x4> output) {
-	u32 i = Gpu.globalId().x;
-	output[i] = u32x4(Gpu.localId().x, Gpu.workgroupId().x, Gpu.globalId().y, i);
+	u32 i = GPU.globalId().x;
+	output[i] = u32x4(GPU.localId().x, GPU.workgroupId().x, GPU.globalId().y, i);
 }
 
 u32 twisted(u32 x) {
@@ -235,7 +235,7 @@ u32 twisted(u32 x) {
 
 /// Reads its values after calls, whose variables other calls use again.
 @gpu(compute) public void late(WriteBuffer<u32> output, u32 k, Tint tint) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	u32 a = twisted(i);
 	u32 b = twisted(a);
 	output[i] = b + k;
@@ -244,7 +244,7 @@ u32 twisted(u32 x) {
 
 /// Changes elements of arrays where they are in a buffer, and reads them from constants.
 @gpu(compute) public void placed(ReadWriteBuffer<Row> to, Row given) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	to[i].weights[i & 3] = given.weights[(i >> 2) & 3];
 	to[i].shapes[i & 1].count += i32(given.small[2]);
 }
@@ -252,14 +252,14 @@ u32 twisted(u32 x) {
 /// Has more buffers to write to than a shader may have without saying so.
 @gpu(compute) public void nine(WriteBuffer<u32> a, WriteBuffer<u32> b, WriteBuffer<u32> c, WriteBuffer<u32> d,
 		WriteBuffer<u32> e, WriteBuffer<u32> f, WriteBuffer<u32> g, WriteBuffer<u32> h, WriteBuffer<u32> output) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	a[i] = i; b[i] = i; c[i] = i; d[i] = i; e[i] = i; f[i] = i; g[i] = i; h[i] = i;
 	output[i] = i * 9;
 }
 
 /// Writes to a buffer before there are pixels.
 @gpu(vertex) public f32x4 markedVert(ReadWriteBuffer<u32> seen) {
-	u32 i = Gpu.vertexIndex();
+	u32 i = GPU.vertexIndex();
 	seen[i] += 1;
 	return f32x4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0);
 }
@@ -269,34 +269,34 @@ f32 readAt(ReadBuffer<f32> from, u32 i) { return from[i]; }
 void addTo(ReadWriteBuffer<Inner> to, u32 i, f32 by) { to[i].uv.y += by; to[i].count += 1; }
 
 @gpu(compute) public void buffers(ReadBuffer<f32> from, ReadWriteBuffer<Inner> to) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	if (i < 200) { addTo(to, i, readAt(from, 255 - i)); }
-	Gpu.waitForWorkgroup();
+	GPU.waitForWorkgroup();
 	if (i < 200) { to[i].tag = to[i].tag * 2; }
 }
 
 /// Two threads write the bytes of one word, at once.
 @gpu(compute) public void bytes(ReadWriteBuffer<u8> to) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	to[i] = u8(to[i] + u8(i));
 }
 
 @gpu(vertex) public f32x4 plainVert() {
-	u32 i = Gpu.vertexIndex();
+	u32 i = GPU.vertexIndex();
 	return f32x4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0);
 }
 
 /// Pulls its place from one buffer and what moves it from another, by the draw's first vertex and instance.
 @gpu(vertex) public f32x4 pulledVert(ReadBuffer<f32x4> places, ReadBuffer<f32x2> moves) {
-	f32x4 at = places[Gpu.vertexIndex()];
-	f32x2 by = moves[Gpu.instanceIndex()];
+	f32x4 at = places[GPU.vertexIndex()];
+	f32x2 by = moves[GPU.instanceIndex()];
 	return f32x4(at.x + by.x, at.y + by.y, at.z, at.w);
 }
 
 @gpu(pixel) public f32x4 plainFrag() { return f32x4(0.25, 0.5, 0.75, 1.0); }
 
 @gpu(pixel) public f32x4 holedFrag() {
-	if (Gpu.pixelPosition().x < 8.0) { discardPixel(); }
+	if (GPU.pixelPosition().x < 8.0) { discardPixel(); }
 	return f32x4(1.0);
 }
 """
@@ -307,7 +307,7 @@ TEXTURES = """
 f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, level); }
 
 @gpu(compute) public void pictures(Texture2D<f32> flat, Texture2DArray<f32> pages, Texture3D<f32> solid, Sampler smooth, WriteBuffer<f32x4> output) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	u32x2 at = u32x2(i % 8, i / 8);
 	f32x2 middle = f32x2((f32(at.x) + 1.0) / 8.0, (f32(at.y) + 1.0) / 8.0);
 	output[i * 8] = texel(flat, at, 0);
@@ -321,7 +321,7 @@ f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, le
 }
 
 @gpu(compute) public void sizes(Texture2D<u32> flat, Texture2DArray<i32> pages, Texture3D<f32> solid, WriteBuffer<u32x4> output) {
-	u32 i = Gpu.globalId().x;
+	u32 i = GPU.globalId().x;
 	if (i > 0) { return; }
 	u32x2 a = size(flat, 1);
 	u32x2 b = size(pages, 0);
@@ -335,7 +335,7 @@ f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, le
 
 /// Halves a picture: each pixel is the mean of the four texels that it covers. One draw for each level of a texture.
 @gpu(pixel) public f32x4 halvedFrag(Texture2D<f32> picture) {
-	f32x4 place = Gpu.pixelPosition();
+	f32x4 place = GPU.pixelPosition();
 	u32x2 last = size(picture, 0);
 	u32 x = u32(place.x) * 2;
 	u32 y = u32(place.y) * 2;
@@ -347,7 +347,7 @@ f32x4 texel(Texture2D<f32> from, u32x2 at, u32 level) { return load(from, at, le
 
 /// The same with a filter, which takes the mean between four texels.
 @gpu(pixel) public f32x4 smoothFrag(Texture2D<f32> picture, Sampler smooth) {
-	f32x4 place = Gpu.pixelPosition();
+	f32x4 place = GPU.pixelPosition();
 	return sample(picture, smooth, f32x2(place.x / 16.0, place.y / 16.0));
 }
 """
@@ -376,12 +376,12 @@ def source() -> str:
         passed = ", ".join([*(f"{word}[i]" for word in "abc"[:len(inputs)]), *"kl"[:len(values)]])
         text.append(f"public {kernel.output} {name}Work({takes}) {{ {kernel.work} }}\n\n"
                     f"@gpu(compute) public void {name}({bound}WriteBuffer<{kernel.output}> output{given}) {{\n"
-                    f"\tu32 i = Gpu.globalId().x;\n\toutput[i] = {name}Work({passed});\n}}\n")
+                    f"\tu32 i = GPU.globalId().x;\n\toutput[i] = {name}Work({passed});\n}}\n")
     for name, picture in PICTURES.items():
         given = [f"{kind} {word}" for (kind, _), word in zip(picture.values, "kl")]
         text.append(f"public {picture.output} {name}Work({', '.join(['f32x4 at', *given])}) {{ {picture.work} }}\n\n"
                     f"@gpu(pixel) public {picture.output} {name}({', '.join(given)}) {{\n"
-                    f"\treturn {name}Work({', '.join(['Gpu.pixelPosition()', *'kl'[:len(given)]])});\n}}\n")
+                    f"\treturn {name}Work({', '.join(['GPU.pixelPosition()', *'kl'[:len(given)]])});\n}}\n")
     return "\n".join(text)
 
 

@@ -2,7 +2,7 @@
 //! formats, colors and directions.
 
 import Library.Core.Memory.Runtime;
-import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, JpegCodec, PixelFormat, PngCodec, QoiCodec, Resize, TiffCodec};
+import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, JPEGCodec, PixelFormat, PNGCodec, QOICodec, Resize, TIFFCodec};
 
 /// The most pixels that a side of an image can have.
 public const i64 IMAGE_MAX_DIM = 65536;
@@ -182,30 +182,30 @@ public class Image {
 	/// Reads a PNG, JPEG, QOI or TIFF file into an image of at most `maxBytes` bytes. The first bytes say which of them it is, so
 	/// neither a name nor an ending is needed. A file that is none of them is a `FormatError`.
 	///
-	/// `PngCodec`, `JpegCodec`, `QoiCodec` and `TiffCodec` each read one format, say what they make of it, and write it.
-	/// `JpegCodec.decodeScaled` is faster for a small picture of a large file.
+	/// `PNGCodec`, `JPEGCodec`, `QOICodec` and `TIFFCodec` each read one format, say what they make of it, and write it.
+	/// `JPEGCodec.decodeScaled` is faster for a small picture of a large file.
 	///
 	/// ```btrc
-	/// import Library.Image.{Image, QoiCodec};
+	/// import Library.Image.{Image, QOICodec};
 	///
 	/// void main() {
-	/// 	MemoryRange<u8> file = QoiCodec.encode(Image.allocate(4, 3));
+	/// 	MemoryRange<u8> file = QOICodec.encode(Image.allocate(4, 3));
 	/// 	Image image = Image.decode(file);
 	/// 	Console.print(f"{image.width} x {image.height}"); // => 4 x 3
 	/// }
 	/// ```
 	public static Image decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_DECODED_BYTES) {
-		if (PngCodec.matches(bytes)) {
-			return PngCodec.decode(bytes, maxBytes);
+		if (PNGCodec.matches(bytes)) {
+			return PNGCodec.decode(bytes, maxBytes);
 		}
-		if (JpegCodec.matches(bytes)) {
-			return JpegCodec.decode(bytes, maxBytes);
+		if (JPEGCodec.matches(bytes)) {
+			return JPEGCodec.decode(bytes, maxBytes);
 		}
-		if (QoiCodec.matches(bytes)) {
-			return QoiCodec.decode(bytes, maxBytes);
+		if (QOICodec.matches(bytes)) {
+			return QOICodec.decode(bytes, maxBytes);
 		}
-		if (TiffCodec.matches(bytes)) {
-			return TiffCodec.decode(bytes, maxBytes);
+		if (TIFFCodec.matches(bytes)) {
+			return TIFFCodec.decode(bytes, maxBytes);
 		}
 		throw FormatError("this is no picture that can be read: PNG, JPEG, QOI and TIFF files can");
 	}

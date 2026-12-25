@@ -1,7 +1,7 @@
 //! Tensor: arrays of `f32` with any number of dimensions, and the functions that models are made of.
 
 import Library.Core.Math.Random;
-import Library.ML.{Activations, DTypeTables};
+import Library.ML.{Activations, DType};
 
 /// Maximum single tensor element count (`17179869184` floats = 64 GiB), above the largest tensors of published models.
 public const i64 TENSOR_MAX_ELEMENTS = 17179869184;
@@ -541,10 +541,10 @@ public class Tensor implements IFormattable {
 				f64 v = f64(self.data[base + c]);
 				sq += v * v;
 			}
-			f64 invRms = 1.0 / Math.sqrt(sq / f64(cols) + f64(eps));
+			f64 invRMS = 1.0 / Math.sqrt(sq / f64(cols) + f64(eps));
 			for (i64 c = 0; c < cols; c += 1) {
 				f64 w = weight != null ? f64(weight.data[c]) : 1.0;
-				out.data[base + c] = f32(f64(self.data[base + c]) * invRms * w);
+				out.data[base + c] = f32(f64(self.data[base + c]) * invRMS * w);
 			}
 		}
 		return out;

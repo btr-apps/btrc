@@ -1,16 +1,16 @@
 //! LayoutAudit: unified static layout, typography overflow (`TextMeasureCache`), and WCAG contrast auditor
-//! using `UiInspectNode.parentHandle` directly (immune to hidden-child stack drift and Z-layered overlays).
+//! using `UIInspectNode.parentHandle` directly (immune to hidden-child stack drift and Z-layered overlays).
 
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.Testing.QaSuite;
-import Library.Testing.QaTables;
+import Library.Testing.QASuite;
+import Library.Testing.QATables;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
@@ -41,7 +41,7 @@ const i64 AUDIT_HANDLE_MAP_MIN_CAP = 16;
 	}
 }
 
-bool isChromeNode(UiInspectNode node) {
+bool isChromeNode(UIInspectNode node) {
 	if (node.kind == ControlKind.Toolbar || node.role == "toolbar") {
 		return true;
 	}
@@ -59,7 +59,7 @@ bool endsWithEllipsis(string text) {
 
 /// Something that `LayoutAudit` found.
 public struct LayoutViolation {
-	public const QaSeverity severity;
+	public const QASeverity severity;
 	/// Which rule it breaks, such as `viewport_clip`, and what is wrong in words.
 	public const string code;
 	public const string message;
@@ -74,8 +74,8 @@ public struct LayoutViolation {
 	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.severity); }
 
 	/// This finding as one of a whole suite.
-	public QaViolation toQaViolation() {
-		return QaViolation(self.severity, self.code, self.message, self.tag);
+	public QAViolation toQAViolation() {
+		return QAViolation(self.severity, self.code, self.message, self.tag);
 	}
 
 	/// Serializes this finding into a `JSONValue.Object`.
@@ -145,13 +145,13 @@ public struct LayoutAuditReport {
 	}
 }
 
-/// Checks `UiInspectNode` snapshots for controls that are too small, outside the window, on top of each other or without a
+/// Checks `UIInspectNode` snapshots for controls that are too small, outside the window, on top of each other or without a
 /// name, for text that is cut off, and for text that is hard to read (WCAG contrast). An app that shows nothing fails, and
 /// so does a text whose colors aren't known, because it can't be checked.
 public class LayoutAudit {
 	/// Whether a screen reader has a name for `node`. `labelled` tells whether there is visible text on it or inside it,
 	/// which names a button. The text of a field and the title of a picker are what it holds, and don't name it.
-	private static bool hasName(UiInspectNode node, bool labelled) {
+	private static bool hasName(UIInspectNode node, bool labelled) {
 		if (!spokenNameOf(node.kind, node.ariaLabel, node.title).trim().isEmpty) {
 			return true;
 		}
@@ -163,8 +163,8 @@ public class LayoutAudit {
 		return !needsOne || isField && !node.placeholder.trim().isEmpty;
 	}
 
-	private static LayoutViolation wrong(UiInspectNode node, string code, string message) {
-		return LayoutViolation(QaSeverity.Error, code, message, node.handle, node.tag, rect = node.frame);
+	private static LayoutViolation wrong(UIInspectNode node, string code, string message) {
+		return LayoutViolation(QASeverity.Error, code, message, node.handle, node.tag, rect = node.frame);
 	}
 
 	private static Vector<i64> ancestorChain(i64 idx, Vector<i64?> parentIdx, i64 maxDepth) {
@@ -180,7 +180,7 @@ public class LayoutAudit {
 	}
 
 	/// Returns `true` when nodes `aIdx` and `bIdx` occupy the same Z-layer under their lowest common ancestor.
-	private static bool sharesZLayer(i64 aIdx, i64 bIdx, Vector<UiInspectNode> nodes, Vector<i64?> parentIdx) {
+	private static bool sharesZLayer(i64 aIdx, i64 bIdx, Vector<UIInspectNode> nodes, Vector<i64?> parentIdx) {
 		i64 n = nodes.length;
 		Vector<i64> chainA = LayoutAudit.ancestorChain(aIdx, parentIdx, n);
 		Vector<i64> chainB = LayoutAudit.ancestorChain(bIdx, parentIdx, n);
@@ -198,11 +198,11 @@ public class LayoutAudit {
 	}
 
 	/// Audits `target`'s live `inspectTree()` snapshot against `(viewportW, viewportH)` and `target.themeMode`.
-	public static LayoutAuditReport audit(IUiDriverTarget target, f64 viewportW = 0.0, f64 viewportH = 0.0, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO) {
+	public static LayoutAuditReport audit(IUIDriverTarget target, f64 viewportW = 0.0, f64 viewportH = 0.0, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO) {
 		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
 			throw InvalidArgumentError("LayoutAudit viewport dimensions must be finite and non-negative");
 		}
-		Vector<UiInspectNode> nodes = target.inspectTree();
+		Vector<UIInspectNode> nodes = target.inspectTree();
 		f64 vw = viewportW;
 		f64 vh = viewportH;
 		if (vw <= 0.0 || vh <= 0.0) {
@@ -232,8 +232,8 @@ public class LayoutAudit {
 		return LayoutAudit.auditNodes(nodes, vw, vh, minHitTargetPx, maxChromeRatio, target.themeMode);
 	}
 
-	/// Audits a `UiInspectNode` snapshot vector against `(viewportW, viewportH)` and `themeMode`.
-	public static LayoutAuditReport auditNodes(Vector<UiInspectNode> nodes, f64 viewportW, f64 viewportH, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO, ThemeMode themeMode = ThemeMode.Dark) {
+	/// Audits a `UIInspectNode` snapshot vector against `(viewportW, viewportH)` and `themeMode`.
+	public static LayoutAuditReport auditNodes(Vector<UIInspectNode> nodes, f64 viewportW, f64 viewportH, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO, ThemeMode themeMode = ThemeMode.Dark) {
 		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
 			throw InvalidArgumentError("LayoutAudit viewport dimensions must be finite and non-negative");
 		}
@@ -272,7 +272,7 @@ public class LayoutAudit {
 			i64? cur = i;
 			i64 steps = 0;
 			while (cur != null && steps <= n) {
-				UiInspectNode anc = nodes[cur];
+				UIInspectNode anc = nodes[cur];
 				if (overlay < 0 && isOverlayKind(anc.kind)) {
 					overlay = cur;
 				}
@@ -314,7 +314,7 @@ public class LayoutAudit {
 		f64 chromeArea = 0.0;
 
 		for (i64 i = 0; i < n; i += 1) {
-			UiInspectNode node = nodes[i];
+			UIInspectNode node = nodes[i];
 			if (!node.visible) {
 				continue;
 			}
@@ -392,13 +392,13 @@ public class LayoutAudit {
 
 		// 8. Siblings and leaf controls on the same Z layer that overlap. A popover or dialog may cover what is outside it.
 		for (i64 i = 0; i < n; i += 1) {
-			UiInspectNode a = nodes[i];
+			UIInspectNode a = nodes[i];
 			if (!a.visible || a.frame.isEmpty) {
 				continue;
 			}
 			bool aLeaf = !controlIsContainer(a.kind);
 			for (i64 j = i + 1; j < n; j += 1) {
-				UiInspectNode b = nodes[j];
+				UIInspectNode b = nodes[j];
 				if (!b.visible || overlays[j] != overlays[i] || b.frame.isEmpty) {
 					continue;
 				}
@@ -416,13 +416,13 @@ public class LayoutAudit {
 				if (shared != null && shared.width > LAYOUT_OVERLAP_EPS && shared.height > LAYOUT_OVERLAP_EPS) {
 					string aName = !a.tag.isEmpty ? a.tag : controlKindName(a.kind);
 					string bName = !b.tag.isEmpty ? b.tag : controlKindName(b.kind);
-					violations.push(LayoutViolation(QaSeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {shared.width}x{shared.height}px", a.handle, a.tag, b.handle, a.frame));
+					violations.push(LayoutViolation(QASeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {shared.width}x{shared.height}px", a.handle, a.tag, b.handle, a.frame));
 				}
 			}
 		}
 
 		if (shownCount == 0) {
-			violations.push(LayoutViolation(QaSeverity.Error, "nothing_to_audit", "the app shows nothing, so nothing was checked"));
+			violations.push(LayoutViolation(QASeverity.Error, "nothing_to_audit", "the app shows nothing, so nothing was checked"));
 		}
 
 		// 9. Content-to-chrome ratio check.
@@ -434,7 +434,7 @@ public class LayoutAudit {
 		f64 canvasArea = Math.max(0.0, viewportArea - clampedChrome);
 		f64 chromeRatio = viewportArea > 0.0 ? Math.clamp(clampedChrome / viewportArea, 0.0, 1.0) : 0.0;
 		if (viewportArea > 0.0 && chromeRatio > maxChromeRatio) {
-			violations.push(LayoutViolation(QaSeverity.Error, "excessive_chrome", f"chrome occupies {chromeRatio * 100.0}% of viewport (limit {maxChromeRatio * 100.0}%)"));
+			violations.push(LayoutViolation(QASeverity.Error, "excessive_chrome", f"chrome occupies {chromeRatio * 100.0}% of viewport (limit {maxChromeRatio * 100.0}%)"));
 		}
 
 		bool passed = true;

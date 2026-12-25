@@ -55,7 +55,7 @@ import Library.Core.Math.Curve;
 import Library.Core.Reactive.Bindings;
 import Library.Core.Memory.WeakRef;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
-import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Input.Drag;
@@ -108,7 +108,7 @@ struct Node {
 }
 
 WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
-	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark);
+	DrawnUIBackend be = DrawnUIBackend(640, 480, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
 	WeakRef<ControlHost> weakHost = WeakRef<ControlHost>(host);
 	Handle<View> root = host.createNode(ControlKind.Window, "root");
@@ -183,7 +183,7 @@ void main() {
 	bool viewTreeDtorOk = hitsBeforeDrop == 2 && bindings.runChanged() == 0 && hits.count == 2;
 
 	// (c) The rows of a tree are recycled in a scroll, and the button of a row opens the node that it shows then.
-	GpuSdfBackend be = GpuSdfBackend(320, 200, ThemeMode.Dark);
+	DrawnUIBackend be = DrawnUIBackend(320, 200, ThemeMode.Dark);
 	ControlHost host = ControlHost(be, 128);
 	Handle<View> root = host.createNode(ControlKind.Window, "win");
 	Vector<Node> nodes = Vector<Node>();
@@ -253,10 +253,10 @@ import Library.UI.ControlCatalog;
 import Library.Geometry.{Point, Rect};
 import Library.Core.Collections.Handle;
 import Library.UI.Layout.GridTrack;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
-import Library.UI.Virtual.LodRefinery;
+import Library.UI.Virtual.LODRefinery;
 
 void main() {
 	Rect r = Rect(10.0, 20.0, 100.0, 50.0);
@@ -288,13 +288,13 @@ void main() {
 	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
 	bool imgRecycleOk = vt.imageOf(recycled) == null;
 
-	LodRefinery<f32x4> ref = createLocalLodRefinery<f32x4>(4, 4, 4, 4);
+	LODRefinery<f32x4> ref = createLocalLODRefinery<f32x4>(4, 4, 4, 4);
 	bool lodOk = false;
 	try {
-		ref.requestRefine(1, LodStage.Preview, 0, () => f32x4(1.0, 2.0, 3.0, 4.0));
+		ref.requestRefine(1, LODStage.Preview, 0, () => f32x4(1.0, 2.0, 3.0, 4.0));
 		ref.drainCompleted(4);
 		var (st, val) = ref.bestAvailable(1);
-		lodOk = st == LodStage.Preview && val != null && val.x == f32(1.0) && val.w == f32(4.0);
+		lodOk = st == LODStage.Preview && val != null && val.x == f32(1.0) && val.w == f32(4.0);
 	} finally {
 		ref.close();
 	}

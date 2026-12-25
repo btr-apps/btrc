@@ -36,7 +36,7 @@ public class GainProcessor extends AudioProcessorBase {
 	public GainProcessor(f32 gainDb = 0.0, bool phaseInvert = false) {
 		super([
 			AudioParameter("gain_db", "dB", ParameterRange(f64(AUDIO_MIN_DB), f64(AUDIO_MAX_DB), 0.0)),
-			AudioParameter("phase_invert", "", ParameterRange.toggle())
+			AudioParameter("phase_invert", "", ParameterRange.toggle()),
 		]);
 		self.parameters[GAIN_PARAM_GAIN_DB] = gainDb;
 		self.parameters[GAIN_PARAM_PHASE_INVERT] = phaseInvert ? 1.0 : 0.0;
@@ -81,7 +81,7 @@ public class StereoPannerProcessor extends AudioProcessorBase {
 	public StereoPannerProcessor(f32 pan = 0.0, f32 width = 1.0) {
 		super([
 			AudioParameter("pan", "", ParameterRange(-1.0, 1.0, 0.0)),
-			AudioParameter("width", "", ParameterRange(0.0, 2.0, 1.0))
+			AudioParameter("width", "", ParameterRange(0.0, 2.0, 1.0)),
 		]);
 		self.parameters[PANNER_PARAM_PAN] = pan;
 		self.parameters[PANNER_PARAM_WIDTH] = width;
@@ -133,7 +133,7 @@ public class BiquadProcessor extends AudioProcessorBase {
 		super([
 			AudioParameter("freq_hz", "Hz", ParameterRange(1.0, AUDIO_MAX_SAMPLE_RATE * 0.5, 1000.0, Taper.Logarithmic)),
 			AudioParameter("q", "", ParameterRange(0.05, 40.0, 0.70710678, Taper.Logarithmic)),
-			AudioParameter("gain_db", "dB", ParameterRange(-60.0, 60.0, 0.0))
+			AudioParameter("gain_db", "dB", ParameterRange(-60.0, 60.0, 0.0)),
 		]);
 		self.filterType = Atomic<u8>(u8(kind));
 		self.parameters[BIQUAD_PARAM_FREQ_HZ] = freqHz;
@@ -219,7 +219,7 @@ public class DelayProcessor extends AudioProcessorBase {
 			AudioParameter("time_l_ms", "ms", ParameterRange(0.0, longestDelay(maxDelayMs), 0.0)),
 			AudioParameter("time_r_ms", "ms", ParameterRange(0.0, longestDelay(maxDelayMs), 0.0)),
 			AudioParameter("feedback", "", ParameterRange(-0.95, 0.95, 0.3)),
-			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 0.5))
+			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 0.5)),
 		]);
 		self.maxDelayMs = maxDelayMs;
 	}
@@ -283,7 +283,7 @@ public class ReverbProcessor extends AudioProcessorBase {
 			AudioParameter("damping", "", ParameterRange(0.0, 1.0, 0.4)),
 			AudioParameter("pre_delay_ms", "ms", ParameterRange(0.0, 150.0, 10.0)),
 			AudioParameter("width", "", ParameterRange(0.0, 1.0, 1.0)),
-			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 0.3))
+			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 0.3)),
 		]);
 		if (!Math.isFinite(scaleFactor) || scaleFactor <= 0.0 || scaleFactor > 4.0) {
 			throw InvalidArgumentError("ReverbProcessor scaleFactor must be finite and in (0.0, 4.0]");
@@ -346,7 +346,7 @@ public class DynamicsProcessor extends AudioProcessorBase {
 			AudioParameter("attack_ms", "ms", ParameterRange(0.0, 500.0, 5.0, Taper.Power, exponent = 3.0)),
 			AudioParameter("release_ms", "ms", ParameterRange(0.5, 2000.0, 80.0, Taper.Logarithmic)),
 			AudioParameter("knee_db", "dB", ParameterRange(0.0, 24.0, 0.0)),
-			AudioParameter("makeup_db", "dB", ParameterRange(-24.0, 36.0, 0.0))
+			AudioParameter("makeup_db", "dB", ParameterRange(-24.0, 36.0, 0.0)),
 		]);
 		self.parameters[DYNAMICS_PARAM_THRESHOLD_DB] = thresholdDb;
 		self.parameters[DYNAMICS_PARAM_RATIO] = ratio;
@@ -440,7 +440,7 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 			AudioParameter("bias", "", ParameterRange(-1.0, 1.0, 0.0)),
 			AudioParameter("output_db", "dB", ParameterRange(-60.0, 24.0, 0.0)),
 			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 1.0)),
-			AudioParameter("oversample_2x", "", ParameterRange.toggle())
+			AudioParameter("oversample_2x", "", ParameterRange.toggle()),
 		]);
 		self.curveKind = Atomic<u8>(u8(curve));
 		self.parameters[WAVESHAPER_PARAM_DRIVE] = drive;
@@ -539,7 +539,7 @@ public class LevelMeterProcessor extends AudioProcessorBase {
 		super([
 			AudioParameter("release_ms", "ms", ParameterRange(10.0, 5000.0, 300.0, Taper.Logarithmic)),
 			AudioParameter("rms_window_ms", "ms", ParameterRange(1.0, 1000.0, 50.0, Taper.Logarithmic)),
-			AudioParameter("peak_hold_ms", "ms", ParameterRange(0.0, 10000.0, 1000.0))
+			AudioParameter("peak_hold_ms", "ms", ParameterRange(0.0, 10000.0, 1000.0)),
 		]);
 		self.parameters[METER_PARAM_RELEASE_MS] = releaseMs;
 		self.parameters[METER_PARAM_RMS_WINDOW_MS] = rmsWindowMs;

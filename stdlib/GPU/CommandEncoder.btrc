@@ -3,11 +3,11 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.Geometry.Rect;
 
@@ -16,12 +16,12 @@ const i64 COPY_ALIGNMENT = 4;
 const f64 FARTHEST_PIXEL = 1073741824.0;
 
 /// How long the numbers of an index buffer are.
-public enum GpuIndexFormat : u8 { U16, U32 }
+public enum GPUIndexFormat : u8 { U16, U32 }
 
 /// Rows of pixels in a buffer. The first one starts at byte `offset`, and each of the others `rowPitch` bytes after the
 /// one before.
 public struct BufferRows {
-	public const Handle<GpuBuffer> buffer;
+	public const Handle<GPUBuffer> buffer;
 	public const i64 offset;
 	public const i64 rowPitch;
 }
@@ -29,7 +29,7 @@ public struct BufferRows {
 /// A rectangle of pixels in one mip level of a texture. `layer` is the layer of an array, the slice of a D3 texture, or
 /// the face of a cube.
 public struct TextureRegion {
-	public const Handle<GpuTexture> texture;
+	public const Handle<GPUTexture> texture;
 	public const i32 x;
 	public const i32 y;
 	public const i32 width;
@@ -88,19 +88,19 @@ void requireRegion(string command, TextureRegion region) {
 	}
 }
 
-/// Recorded commands, for `GpuQueue.submit`. The queue is done with them when `submit` returns, so a program that records
-/// in every frame keeps one of these and fills it again with `GpuCommandEncoder.finishInto`. `GpuQueue.drawFrame` does so.
-public class GpuCommandBuffer implements IIterable<GpuCommand> {
+/// Recorded commands, for `GPUQueue.submit`. The queue is done with them when `submit` returns, so a program that records
+/// in every frame keeps one of these and fills it again with `GPUCommandEncoder.finishInto`. `GPUQueue.drawFrame` does so.
+public class GPUCommandBuffer implements IIterable<GPUCommand> {
 	CommandList list;
 
-	GpuCommandBuffer(CommandList list, string label) {
+	GPUCommandBuffer(CommandList list, string label) {
 		self.list = list;
 		self.label = label;
 	}
 
 	/// Makes one without commands, for `finishInto`.
-	public static GpuCommandBuffer empty(string label = "") {
-		return GpuCommandBuffer(CommandList(), label);
+	public static GPUCommandBuffer empty(string label = "") {
+		return GPUCommandBuffer(CommandList(), label);
 	}
 
 	/// The label of the encoder that recorded it.
@@ -113,13 +113,13 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	@realtime public i64 submissionCount { get; private set; } = 0;
 
 	/// How many commands of each kind it has.
-	@realtime public GpuCounts counts { get => self.list.counts; }
+	@realtime public GPUCounts counts { get => self.list.counts; }
 
 	/// How many commands it has.
 	@inline @realtime @range(min = 0) public i64 length { get => self.list.commands.length; }
 
 	/// The command at `index`.
-	@inline public GpuCommand get(i64 index) {
+	@inline public GPUCommand get(i64 index) {
 		return self.list.commands[index];
 	}
 
@@ -166,12 +166,12 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 ///     encoder.draw(3);
 ///     encoder.endRenderPass();
 ///     device.queue.submit(encoder.finish());
-public class GpuCommandEncoder {
+public class GPUCommandEncoder {
 	CommandList list;
 	EncoderPassState state = EncoderPassState.Outside;
 
 	/// Makes an encoder without commands.
-	public GpuCommandEncoder(string label = "") {
+	public GPUCommandEncoder(string label = "") {
 		self.list = CommandList();
 		self.label = label;
 	}
@@ -270,49 +270,49 @@ public class GpuCommandEncoder {
 	}
 
 	private void enterRenderPass() {
-		self.list.commands.push(GpuCommand.BeginRenderPass(i32(self.list.passCount - 1)));
+		self.list.commands.push(GPUCommand.BeginRenderPass(i32(self.list.passCount - 1)));
 		self.state = EncoderPassState.Render;
 	}
 
 	/// Ends the render pass.
 	public void endRenderPass() {
 		self.requireRender("endRenderPass");
-		self.list.commands.push(GpuCommand.EndRenderPass);
+		self.list.commands.push(GPUCommand.EndRenderPass);
 		self.state = EncoderPassState.Outside;
 	}
 
 	/// Starts a compute pass.
 	public void beginComputePass() {
 		self.requireOutside("beginComputePass");
-		self.list.commands.push(GpuCommand.BeginComputePass);
+		self.list.commands.push(GPUCommand.BeginComputePass);
 		self.state = EncoderPassState.Compute;
 	}
 
 	/// Ends the compute pass.
 	public void endComputePass() {
 		self.requireCompute("endComputePass");
-		self.list.commands.push(GpuCommand.EndComputePass);
+		self.list.commands.push(GPUCommand.EndComputePass);
 		self.state = EncoderPassState.Outside;
 	}
 
 	// Pipelines and what their shaders read
 
 	/// Draws with this pipeline from here on.
-	public void setRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {
+	public void setRenderPipeline(Handle<GPURenderPipeline> pipelineId) {
 		self.requireRender("setRenderPipeline");
 		if (pipelineId.isNone) {
 			throw InvalidArgumentError("setRenderPipeline got an empty ID: give it the `id` of an open pipeline");
 		}
-		self.list.commands.push(GpuCommand.SetRenderPipeline(pipelineId));
+		self.list.commands.push(GPUCommand.SetRenderPipeline(pipelineId));
 	}
 
 	/// Dispatches with this pipeline from here on.
-	public void setComputePipeline(Handle<GpuComputePipeline> pipelineId) {
+	public void setComputePipeline(Handle<GPUComputePipeline> pipelineId) {
 		self.requireCompute("setComputePipeline");
 		if (pipelineId.isNone) {
 			throw InvalidArgumentError("setComputePipeline got an empty ID: give it the `id` of an open pipeline");
 		}
-		self.list.commands.push(GpuCommand.SetComputePipeline(pipelineId));
+		self.list.commands.push(GPUCommand.SetComputePipeline(pipelineId));
 	}
 
 	/// Binds a uniform or storage buffer at `slot`, from byte `offset` on. The offset is a multiple of 4, and of the
@@ -329,7 +329,7 @@ public class GpuCommandEncoder {
 	///
 	/// A dispatch sees what the one before wrote. The draws of one render pass have no such order: when two of them write
 	/// the same place of a storage buffer, either may be last.
-	public void bindBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0, u32 stages = SHADER_STAGE_ALL) {
+	public void bindBuffer(i32 slot, Handle<GPUBuffer> bufferId, i64 offset = 0, u32 stages = SHADER_STAGE_ALL) {
 		u32 there = self.requireStages("bindBuffer", stages);
 		if (slot < 0 || bufferId.isNone || offset < 0) {
 			throw wrongBinding("bindBuffer", bufferId.isNone, slot, offset);
@@ -337,7 +337,7 @@ public class GpuCommandEncoder {
 		if (offset % COPY_ALIGNMENT != 0) {
 			throw InvalidArgumentError(f"bindBuffer got the offset {offset}, and it needs a multiple of 4");
 		}
-		self.list.commands.push(GpuCommand.BindBuffer(slot, bufferId, offset, there));
+		self.list.commands.push(GPUCommand.BindBuffer(slot, bufferId, offset, there));
 	}
 
 	/// Gives the shaders of `stages`, a mask of `SHADER_STAGE_` flags, up to 4,096 bytes at `slot`. The encoder copies
@@ -347,43 +347,43 @@ public class GpuCommandEncoder {
 		if (slot < 0 || bytes.isEmpty || bytes.length > MAX_PUSH_CONSTANT_BYTES) {
 			throw InvalidArgumentError(f"setPushConstants got {bytes.length} bytes for slot {slot}: it takes 1 to {MAX_PUSH_CONSTANT_BYTES}, and slots from 0 on. Put more into a uniform buffer");
 		}
-		self.list.commands.push(GpuCommand.SetPushConstants(slot, there, self.list.addPush(bytes)));
+		self.list.commands.push(GPUCommand.SetPushConstants(slot, there, self.list.addPush(bytes)));
 	}
 
 	/// Gives the shaders of `stages`, or all without a mask, this texture at `slot`.
-	public void bindTexture(i32 slot, Handle<GpuTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
+	public void bindTexture(i32 slot, Handle<GPUTexture> textureId, u32 stages = SHADER_STAGE_ALL) {
 		u32 there = self.requireStages("bindTexture", stages);
 		if (slot < 0 || textureId.isNone) {
 			throw wrongBinding("bindTexture", textureId.isNone, slot);
 		}
-		self.list.commands.push(GpuCommand.BindTexture(slot, textureId, there));
+		self.list.commands.push(GPUCommand.BindTexture(slot, textureId, there));
 	}
 
 	/// Gives the shaders of `stages`, or all without a mask, this sampler at `slot`.
-	public void bindSampler(i32 slot, Handle<GpuSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
+	public void bindSampler(i32 slot, Handle<GPUSampler> samplerId, u32 stages = SHADER_STAGE_ALL) {
 		u32 there = self.requireStages("bindSampler", stages);
 		if (slot < 0 || samplerId.isNone) {
 			throw wrongBinding("bindSampler", samplerId.isNone, slot);
 		}
-		self.list.commands.push(GpuCommand.BindSampler(slot, samplerId, there));
+		self.list.commands.push(GPUCommand.BindSampler(slot, samplerId, there));
 	}
 
 	/// Reads the vertices of the pipeline's vertex buffer `slot` from this buffer, from byte `offset` on.
-	public void setVertexBuffer(i32 slot, Handle<GpuBuffer> bufferId, i64 offset = 0) {
+	public void setVertexBuffer(i32 slot, Handle<GPUBuffer> bufferId, i64 offset = 0) {
 		self.requireRender("setVertexBuffer");
 		if (slot < 0 || bufferId.isNone || offset < 0) {
 			throw wrongBinding("setVertexBuffer", bufferId.isNone, slot, offset);
 		}
-		self.list.commands.push(GpuCommand.SetVertexBuffer(slot, bufferId, offset));
+		self.list.commands.push(GPUCommand.SetVertexBuffer(slot, bufferId, offset));
 	}
 
 	/// Reads the indexes for `drawIndexed` from this buffer, from byte `offset` on.
-	public void setIndexBuffer(Handle<GpuBuffer> bufferId, GpuIndexFormat format = GpuIndexFormat.U32, i64 offset = 0) {
+	public void setIndexBuffer(Handle<GPUBuffer> bufferId, GPUIndexFormat format = GPUIndexFormat.U32, i64 offset = 0) {
 		self.requireRender("setIndexBuffer");
 		if (bufferId.isNone || offset < 0) {
 			throw wrongBinding("setIndexBuffer", bufferId.isNone, 0, offset);
 		}
-		self.list.commands.push(GpuCommand.SetIndexBuffer(bufferId, offset, format == GpuIndexFormat.U32));
+		self.list.commands.push(GPUCommand.SetIndexBuffer(bufferId, offset, format == GPUIndexFormat.U32));
 	}
 
 	// What else a draw goes by
@@ -404,7 +404,7 @@ public class GpuCommandEncoder {
 		if (!(minDepth >= 0.0 && minDepth <= 1.0 && maxDepth >= 0.0 && maxDepth <= 1.0)) {
 			throw InvalidArgumentError(f"setViewport got the depths {minDepth} and {maxDepth}, and both are from 0 to 1");
 		}
-		self.list.commands.push(GpuCommand.SetViewport(x, y, width, height, minDepth, maxDepth));
+		self.list.commands.push(GPUCommand.SetViewport(x, y, width, height, minDepth, maxDepth));
 	}
 
 	/// Draws only inside of `clip` from here on, whose edges go to the nearest pixels. What lies outside of the render
@@ -417,37 +417,37 @@ public class GpuCommandEncoder {
 		Rect pixels = clip.snapped(1.0);
 		i32 left = pixelEdge(pixels.x);
 		i32 top = pixelEdge(pixels.y);
-		self.list.commands.push(GpuCommand.SetScissor(left, top, pixelEdge(pixels.right) - left, pixelEdge(pixels.bottom) - top));
+		self.list.commands.push(GPUCommand.SetScissor(left, top, pixelEdge(pixels.right) - left, pixelEdge(pixels.bottom) - top));
 	}
 
-	/// The color of `GpuBlendFactor.ConstantColor` and `OneMinusConstantColor`: red, green, blue and alpha.
+	/// The color of `GPUBlendFactor.ConstantColor` and `OneMinusConstantColor`: red, green, blue and alpha.
 	public void setBlendColor(f32x4 color) {
 		self.requireRender("setBlendColor");
 		requireFiniteColor("setBlendColor", color);
-		self.list.commands.push(GpuCommand.SetBlendColor(color));
+		self.list.commands.push(GPUCommand.SetBlendColor(color));
 	}
 
-	/// What the stencil test compares with. Another one for the back faces needs `GpuFeatures.stencilReferencePerFace`.
+	/// What the stencil test compares with. Another one for the back faces needs `GPUFeatures.stencilReferencePerFace`.
 	public void setStencilReference(u8 frontRef, u8? backRef = null) {
 		self.requireRender("setStencilReference");
-		self.list.commands.push(GpuCommand.SetStencilReference(u32(frontRef), u32(backRef || frontRef)));
+		self.list.commands.push(GPUCommand.SetStencilReference(u32(frontRef), u32(backRef || frontRef)));
 	}
 
 	/// Moves the depths of the triangles that follow, in place of the pipeline's own depth bias. A clamp needs
-	/// `GpuFeatures.depthBiasClamp`. Direct3D 12 makes a variant of the pipeline the first time that it draws with a new
+	/// `GPUFeatures.depthBiasClamp`. Direct3D 12 makes a variant of the pipeline the first time that it draws with a new
 	/// one.
 	public void setDepthBias(DepthBias bias) {
 		self.requireRender("setDepthBias");
 		if (!isFinite32(bias.amount) || !isFinite32(bias.slopeScale) || !isFinite32(bias.clamp)) {
 			throw InvalidArgumentError(f"setDepthBias got {bias.amount}, {bias.slopeScale} and {bias.clamp}, and it needs finite numbers");
 		}
-		self.list.commands.push(GpuCommand.SetDepthBias(bias));
+		self.list.commands.push(GPUCommand.SetDepthBias(bias));
 	}
 
 	// Draws and dispatches
 
-	/// Draws vertices in their order. A draw of no vertices or instances records nothing. `Gpu.vertexIndex()` starts at
-	/// `firstVertex`, and `Gpu.instanceIndex()` at `firstInstance`.
+	/// Draws vertices in their order. A draw of no vertices or instances records nothing. `GPU.vertexIndex()` starts at
+	/// `firstVertex`, and `GPU.instanceIndex()` at `firstInstance`.
 	public void draw(i32 vertexCount, i32 instanceCount = 1, i32 firstVertex = 0, i32 firstInstance = 0) {
 		self.requireRender("draw");
 		if (vertexCount < 0 || instanceCount < 0 || firstVertex < 0 || firstInstance < 0) {
@@ -456,12 +456,12 @@ public class GpuCommandEncoder {
 		if (vertexCount == 0 || instanceCount == 0) {
 			return;
 		}
-		self.list.commands.push(GpuCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance));
-		self.list.counts += GpuCounts(draws = 1);
+		self.list.commands.push(GPUCommand.Draw(vertexCount, instanceCount, firstVertex, firstInstance));
+		self.list.counts += GPUCounts(draws = 1);
 	}
 
 	/// Draws the vertices that the index buffer names. A draw of no indexes or instances records nothing.
-	/// `Gpu.vertexIndex()` is the index plus `baseVertex`. Strips start again after index 0xFFFF or 0xFFFFFFFF.
+	/// `GPU.vertexIndex()` is the index plus `baseVertex`. Strips start again after index 0xFFFF or 0xFFFFFFFF.
 	public void drawIndexed(i32 indexCount, i32 instanceCount = 1, i32 firstIndex = 0, i32 baseVertex = 0, i32 firstInstance = 0) {
 		self.requireRender("drawIndexed");
 		if (indexCount < 0 || instanceCount < 0 || firstIndex < 0 || firstInstance < 0) {
@@ -470,8 +470,8 @@ public class GpuCommandEncoder {
 		if (indexCount == 0 || instanceCount == 0) {
 			return;
 		}
-		self.list.commands.push(GpuCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance));
-		self.list.counts += GpuCounts(draws = 1);
+		self.list.commands.push(GPUCommand.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance));
+		self.list.counts += GPUCounts(draws = 1);
 	}
 
 	/// Runs the compute pipeline for this many groups in each direction. Zero groups record nothing.
@@ -483,14 +483,14 @@ public class GpuCommandEncoder {
 		if (groupsX == 0 || groupsY == 0 || groupsZ == 0) {
 			return;
 		}
-		self.list.commands.push(GpuCommand.Dispatch(groupsX, groupsY, groupsZ));
-		self.list.counts += GpuCounts(dispatches = 1);
+		self.list.commands.push(GPUCommand.Dispatch(groupsX, groupsY, groupsZ));
+		self.list.counts += GPUCounts(dispatches = 1);
 	}
 
 	// Copies and barriers
 
 	/// Copies `byteCount` bytes from one buffer to another. The offsets and the count are multiples of 4.
-	public void copyBufferToBuffer(Handle<GpuBuffer> srcBufferId, i64 srcOffset, Handle<GpuBuffer> dstBufferId, i64 dstOffset, i64 byteCount) {
+	public void copyBufferToBuffer(Handle<GPUBuffer> srcBufferId, i64 srcOffset, Handle<GPUBuffer> dstBufferId, i64 dstOffset, i64 byteCount) {
 		self.requireOutside("copyBufferToBuffer");
 		if (srcBufferId.isNone || dstBufferId.isNone) {
 			throw InvalidArgumentError("copyBufferToBuffer got an empty ID: give it the `id` of two open buffers");
@@ -498,7 +498,7 @@ public class GpuCommandEncoder {
 		if (srcOffset < 0 || dstOffset < 0 || byteCount < 1 || (srcOffset | dstOffset | byteCount) % COPY_ALIGNMENT != 0) {
 			throw InvalidArgumentError(f"copyBufferToBuffer got {byteCount} bytes from offset {srcOffset} to {dstOffset}: all three are multiples of 4, and there is at least one byte");
 		}
-		self.list.commands.push(GpuCommand.CopyBufferToBuffer(srcBufferId, srcOffset, dstBufferId, dstOffset, byteCount));
+		self.list.commands.push(GPUCommand.CopyBufferToBuffer(srcBufferId, srcOffset, dstBufferId, dstOffset, byteCount));
 		self.countCopy();
 	}
 
@@ -507,7 +507,7 @@ public class GpuCommandEncoder {
 		self.requireOutside("copyBufferToTexture");
 		requireRows("copyBufferToTexture", source);
 		requireRegion("copyBufferToTexture", target);
-		self.list.commands.push(GpuCommand.CopyBufferToTexture(source, target));
+		self.list.commands.push(GPUCommand.CopyBufferToTexture(source, target));
 		self.countCopy();
 	}
 
@@ -516,7 +516,7 @@ public class GpuCommandEncoder {
 		self.requireOutside("copyTextureToBuffer");
 		requireRegion("copyTextureToBuffer", source);
 		requireRows("copyTextureToBuffer", target);
-		self.list.commands.push(GpuCommand.CopyTextureToBuffer(source, target));
+		self.list.commands.push(GPUCommand.CopyTextureToBuffer(source, target));
 		self.countCopy();
 	}
 
@@ -529,43 +529,43 @@ public class GpuCommandEncoder {
 		if (source.width != target.width || source.height != target.height) {
 			throw InvalidArgumentError(f"copyTextureToTexture got regions of {source.width}x{source.height} and {target.width}x{target.height}: a copy doesn't scale, so draw the texture instead");
 		}
-		self.list.commands.push(GpuCommand.CopyTextureToTexture(source, target));
+		self.list.commands.push(GPUCommand.CopyTextureToTexture(source, target));
 		self.countCopy();
 	}
 
-	/// Makes the smaller mip levels of a texture from its first. It needs `GpuFeatures.mipmaps`.
-	public void generateMipmaps(Handle<GpuTexture> textureId) {
+	/// Makes the smaller mip levels of a texture from its first. It needs `GPUFeatures.mipmaps`.
+	public void generateMipmaps(Handle<GPUTexture> textureId) {
 		self.requireOutside("generateMipmaps");
 		if (textureId.isNone) {
 			throw InvalidArgumentError("generateMipmaps got an empty ID: give it the `id` of an open texture");
 		}
-		self.list.commands.push(GpuCommand.GenerateMipmaps(textureId));
+		self.list.commands.push(GPUCommand.GenerateMipmaps(textureId));
 		self.countCopy();
 	}
 
 	private void countCopy() {
-		self.list.counts += GpuCounts(copies = 1);
+		self.list.counts += GPUCounts(copies = 1);
 	}
 
 	/// Says that a texture is used for something else from here on. The device adds the barriers that it needs by itself. This
 	/// one is checked: `beforeState` has to be the state that the texture is in, or `Undefined`.
-	public void textureBarrier(Handle<GpuTexture> textureId, GpuResourceState beforeState, GpuResourceState afterState) {
+	public void textureBarrier(Handle<GPUTexture> textureId, GPUResourceState beforeState, GPUResourceState afterState) {
 		self.requireOutside("textureBarrier");
 		if (textureId.isNone) {
 			throw InvalidArgumentError("textureBarrier got an empty ID: give it the `id` of an open texture");
 		}
-		self.list.commands.push(GpuCommand.TextureBarrier(textureId, beforeState, afterState));
-		self.list.counts += GpuCounts(barriers = 1);
+		self.list.commands.push(GPUCommand.TextureBarrier(textureId, beforeState, afterState));
+		self.list.counts += GPUCounts(barriers = 1);
 	}
 
 	/// Says that a buffer is used for something else from here on, like `textureBarrier`.
-	public void bufferBarrier(Handle<GpuBuffer> bufferId, GpuResourceState beforeState, GpuResourceState afterState) {
+	public void bufferBarrier(Handle<GPUBuffer> bufferId, GPUResourceState beforeState, GPUResourceState afterState) {
 		self.requireOutside("bufferBarrier");
 		if (bufferId.isNone) {
 			throw InvalidArgumentError("bufferBarrier got an empty ID: give it the `id` of an open buffer");
 		}
-		self.list.commands.push(GpuCommand.BufferBarrier(bufferId, beforeState, afterState));
-		self.list.counts += GpuCounts(barriers = 1);
+		self.list.commands.push(GPUCommand.BufferBarrier(bufferId, beforeState, afterState));
+		self.list.counts += GPUCounts(barriers = 1);
 	}
 
 	// The end
@@ -573,15 +573,15 @@ public class GpuCommandEncoder {
 	/// Puts what was recorded into `reusable`, in place of what it had. The encoder takes over the old list, so that no
 	/// command is copied and a program that records as much in every frame allocates nothing. The encoder needs `reset` to
 	/// record again.
-	public void finishInto(GpuCommandBuffer reusable) {
+	public void finishInto(GPUCommandBuffer reusable) {
 		self.requireOutside("finish");
 		self.list = reusable.replace(self.list, self.label);
 		self.state = EncoderPassState.Finished;
 	}
 
 	/// Returns what was recorded as a new command buffer. The encoder needs `reset` to record again.
-	public GpuCommandBuffer finish() {
-		GpuCommandBuffer out = GpuCommandBuffer.empty(self.label);
+	public GPUCommandBuffer finish() {
+		GPUCommandBuffer out = GPUCommandBuffer.empty(self.label);
 		self.finishInto(out);
 		return out;
 	}

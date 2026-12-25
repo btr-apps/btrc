@@ -384,13 +384,13 @@ class InteropPackagesTests(unittest.TestCase):
             work.mkdir()
             true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
-                "import Library.Interop.Posix.Fd;\n"
+                "import Library.Interop.Posix.FileDescriptor;\n"
                 "import Library.Interop.Posix.FileSystem;\n"
                 "import Library.Interop.Posix.Process;\n"
                 "import Library.Interop.Posix.RawStat;\n"
                 "import Library.Interop.Apple.CoreFoundation;\n"
                 "import Library.Interop.Apple.Foundation;\n"
-                "import Library.Interop.Apple.MacPower;\n"
+                "import Library.Interop.Apple.PowerAssertion;\n"
                 "void main() {\n"
                 f'\tstring root = "{work}";\n'
                 '\tstring sub = f"{root}/sub";\n'
@@ -464,7 +464,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tsem.signal();\n"
                 "\tsem.waitForever();\n"
                 "\tvar nss = createNSString(\"foundation-ok\");\n"
-                "\tstring nsu = nsStringToUtf8(nss);\n"
+                "\tstring nsu = nsStringToUTF8(nss);\n"
                 "\tstring pname = nsProcessName();\n"
                 "\tstring hname = nsHostName();\n"
                 "\tbool paOk = false;\n"
@@ -496,7 +496,7 @@ class InteropPackagesTests(unittest.TestCase):
             raw_mac = next((pkg / "build").rglob("*Library.Interop.Apple.RawMac.btrc")).read_text()
             self.assertNotIn("public void IOPMAssertionRelease(", raw_mac)
 
-            # Verify iOS target excludes macOS-only MacPower.btrc cleanly.
+            # Verify iOS target excludes macOS-only PowerAssertion.btrc cleanly.
             ios_pkg = _make_consumer(tmp, "IosInteropApp", [
                 ("Library.Interop.Apple", STDLIB / "Interop" / "Apple"),
             ], {
@@ -520,22 +520,22 @@ class InteropPackagesTests(unittest.TestCase):
             main_src = (
                 "import Library.Core.Text.Locale;\n"
                 "import Library.Interop.Windows.WideString;\n"
-                "import Library.Interop.Android.AndroidTypes;\n"
+                ""
                 "import Library.Interop.Web.WebPlatform;\n"
                 "void main() {\n"
                 "\tMemoryRange<u8> bmp = MemoryRange.allocate<u8>(6);\n"
                 "\tbmp[0] = 65; bmp[1] = 195; bmp[2] = 169; bmp[3] = 228; bmp[4] = 184; bmp[5] = 173;\n"
                 "\tstring s1 = string.fromBytes(bmp, 6);\n"
                 "\tMemoryRange<u16> w1 = utf8ToWideNullTerminated(s1);\n"
-                "\tstring r1 = wideToUtf8(w1);\n"
+                "\tstring r1 = wideToUTF8(w1);\n"
                 "\tMemoryRange<u8> em = MemoryRange.allocate<u8>(4);\n"
                 "\tem[0] = 240; em[1] = 159; em[2] = 154; em[3] = 128;\n"
                 "\tstring rocket = string.fromBytes(em, 4);\n"
                 "\tMemoryRange<u16> wr = utf8ToWideNullTerminated(rocket);\n"
-                "\tstring r2 = wideToUtf8(wr);\n"
+                "\tstring r2 = wideToUTF8(wr);\n"
                 "\tMemoryRange<u16> bad = MemoryRange.allocate<u16>(2);\n"
                 "\tbad[0] = 55296; bad[1] = 0;\n"
-                "\tstring r3 = wideToUtf8(bad);\n"
+                "\tstring r3 = wideToUTF8(bad);\n"
                 "\tMemoryRange<u16> badAgain = utf8ToWideNullTerminated(r3);\n"
                 "\tbool halfOk = badAgain.length == 2 && badAgain[0] == 55296 && badAgain[1] == 0;\n"
                 '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
@@ -577,7 +577,7 @@ class InteropPackagesTests(unittest.TestCase):
                 os.environ["SDKROOT"] = str(lin_sdk)
                 lin_pkg = _make_consumer(tmp, "LinuxApp", [("Library.Interop.Posix", STDLIB / "Interop" / "Posix")], {
                     "Main.btrc": (
-                        "import Library.Interop.Posix.Fd;\n"
+                        "import Library.Interop.Posix.FileDescriptor;\n"
                         "import Library.Interop.Posix.FileSystem;\n"
                         "import Library.Interop.Posix.Process;\n"
                         "import Library.Interop.Posix.RawStat;\n"
@@ -631,7 +631,7 @@ class InteropPackagesTests(unittest.TestCase):
                         "\t\tvar wt = spawn(() => { MutexGuard<i32> held = mu.lock(); held.value += 1; cv.wakeOne(); cv.wakeAll(); });\n"
                         "\t\twt.join();\n"
                         "\t\tPowerSnapshot ps = powerStatus();\n"
-                        "\t\tConsole.print(f\"{processId()}:{performanceCounter()}:{ps.onAcPower}\");\n"
+                        "\t\tConsole.print(f\"{processId()}:{performanceCounter()}:{ps.onACPower}\");\n"
                         "\t} finally { h.close(); }\n"
                         "}\n"
                     ),
@@ -650,7 +650,7 @@ class InteropPackagesTests(unittest.TestCase):
                             )
                             self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
 
-                # 3. Android target (`Library.Interop.Android` incl. `AndroidLog.btrc` + `RawNdk` + live `@externJni` `__ANDROID__` check).
+                # 3. Android target (`Library.Interop.Android` incl. `AndroidLog.btrc` + `RawNDK` + live `@externJni` `__ANDROID__` check).
                 os.environ["SDKROOT"] = str(lin_sdk)
                 and_pkg = _make_consumer(tmp, "AndroidApp", [("Library.Interop.Android", STDLIB / "Interop" / "Android")], {
                     "btrc.toml": (
@@ -662,7 +662,7 @@ class InteropPackagesTests(unittest.TestCase):
                     ),
                     "Main.btrc": (
                         "import Library.Core.Text.Locale;\n"
-                        "import Library.Interop.Android.AndroidTypes;\n"
+                        ""
                         "import Library.Interop.Android.AndroidLog;\n"
                         "import AndroidApp.Power;\n"
                         "void main() {\n"
