@@ -6,6 +6,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.TransientMemory;
 
 const i64 INITIAL_PUSH_BYTES = 4096;
 
@@ -168,6 +169,10 @@ class CommandList {
 	i64 pushUsed = 0;
 	Vector<PushPlace> pushes;
 	GpuCounts counts;
+	// The memory that others have given to these commands for one submission.
+	Vector<TransientPart> parts;
+	// Whether such memory was given back, so that these commands can't run again.
+	bool isSpent = false;
 
 	CommandList() {
 		self.commands = Vector<GpuCommand>();
@@ -175,14 +180,57 @@ class CommandList {
 		self.pushBytes = MemoryRange.allocate<u8>(INITIAL_PUSH_BYTES);
 		self.pushes = Vector<PushPlace>();
 		self.counts = GpuCounts();
+		self.parts = Vector<TransientPart>();
+	}
+
+	~CommandList() {
+		self.releaseParts(0);
 	}
 
 	void clear() {
+		self.releaseParts(0);
+		self.isSpent = false;
 		self.commands.clear();
 		self.passCount = 0;
 		self.pushUsed = 0;
 		self.pushes.clear();
 		self.counts = GpuCounts();
+	}
+
+	/// Makes sure that `usePart` allocates nothing `count` times.
+	void reserveParts(i64 count) {
+		i64 need = self.parts.length + count;
+		if (need > self.parts.capacity) {
+			self.parts.reserve(Math.max(need, self.parts.capacity * 2));
+		}
+	}
+
+	/// Notes that the commands use `part` of the memory of `owner`, and returns the index of that note.
+	i64 usePart(TransientMemory owner, i64 part) {
+		self.parts.push(TransientPart(owner, part));
+		return self.parts.length - 1;
+	}
+
+	/// Whether note `index` is about `part` of the memory of `owner`.
+	bool hasPart(i64 index, TransientMemory owner, i64 part) {
+		return index >= 0 && index < self.parts.length && self.parts[index].owner === owner && self.parts[index].part == part;
+	}
+
+	/// Tells everyone whose memory the commands use that they were submitted with `ticket`, or that they never will be if
+	/// that is 0.
+	@noThrow void releaseParts(i64 ticket) {
+		if (self.parts.isEmpty) {
+			return;
+		}
+		self.isSpent = true;
+		for (i64 i = 0; i < self.parts.length; i += 1) {
+			try {
+				self.parts[i].owner.releaseAfter(self.parts[i].part, ticket);
+			} catch (IError ignored) {}
+		}
+		try {
+			self.parts.clear();
+		} catch (IError ignored) {}
 	}
 
 	/// Adds a render pass with this depth attachment, and returns its list of colors, which is empty.

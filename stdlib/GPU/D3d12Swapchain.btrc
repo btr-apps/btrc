@@ -110,7 +110,7 @@ class D3d12SwapchainState {
 	static D3d12SwapchainState open(D3d12Objects d3d, GpuResourceTable resources, SwapchainDesc desc, u64 window) {
 		GpuPresentMode mode = window != 0 ? chooseD3d12PresentMode(d3d.gpu.factory, desc.presentMode) : desc.presentMode;
 		DxgiChain? chain = window != 0 ? createDxgiChain(d3d, desc, mode, window) : null;
-		f64 rateHz = desc.rateOrDisplay(window != 0 ? desktopRefreshRate() : null);
+		f64? rateHz = window != 0 ? desktopRefreshRate() : null;
 		// Shaders can't read the buffers of a window.
 		FrameRing ring = FrameRing(resources, desc, rateHz, d3d.submits.finishTimes, window == 0 ? SWAPCHAIN_TEXTURE_USAGE : TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, presentMode = mode);
 		D3d12SwapchainState state = D3d12SwapchainState(d3d, ring);
@@ -437,7 +437,7 @@ class D3d12Swapchain implements IGpuSwapchain {
 	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.state.ring.width); }
 	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.state.ring.height); }
 	@inline @realtime public GpuFormat format { get => self.state.ring.format; }
-	@inline @realtime public f64 refreshRateHz { get => self.state.ring.stream.displayRateHz; }
+	@inline @realtime public f64? refreshRateHz { get => self.state.ring.stream.displayRateHz; }
 	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.state.ring.stream.bufferCount); }
 	@inline @realtime public GpuPresentMode presentMode { get => self.state.ring.presentMode; }
 	@inline @realtime public GpuColorSpace colorSpace { get => self.state.ring.colorSpace; }

@@ -118,7 +118,8 @@ class Stages(GpuCase):
             with self.subTest(call):
                 main = f"{shaders}\nvoid main() {{\n\tGpuCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
                 found = build(self.package("Host", {"Main.btrc": main}), self.store)
-                self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [])
+                self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [],
+                                 found.diagnostics)
 
 
 if __name__ == "__main__":
