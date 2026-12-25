@@ -224,13 +224,13 @@ class LateCallbacks(Interop):
             # begin while it does.
             self.prints(
                 ["true"], 'symbols = ["end_calls"]\n' + TICK + 'thread = "worker"\n' + self.CALL, COLLECT,
-                "class Pair {\n\tpublic Pair? other = null;\n}\n\n"
+                "class Pair {\n\tpublic const Pair? other;\n\tpublic Pair(Pair? other = null) { self.other = other; }\n}\n\n"
                 "i32 take(Pair pair) {\n\tPair? second = null;\n\tsecond = pair;\n\treturn second == null ? 0 : 1;\n}\n\n"
-                "void main() {\n\tPair pair = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n\t\tPair made = Pair();\n"
-                "\t\tmade.other = pair.other;\n\t\tpair.other = made;\n\t}\n"
+                "void main() {\n\tPair head = Pair();\n\tfor (i64 n = 0; n < 200; n += 1) {\n"
+                "\t\thead = Pair(head);\n\t}\n\tPair pair = head;\n"
                 "\tTick tick = Tick((i32 n) => take(pair));\n\ti64 taken = 0;\n"
                 "\ttry {\n\t\tkeep(tick);\n\t\tfor (i64 n = 0; n < 1000; n += 1) {\n"
-                "\t\t\tPair mine = Pair();\n\t\t\tmine.other = pair;\n\t\t\ttaken += take(pair);\n"
+                "\t\t\tPair mine = Pair(pair);\n\t\t\ttaken += take(pair);\n"
                 "\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
                 "\t}\n\tConsole.print(taken == 1000);\n}\n")
 
