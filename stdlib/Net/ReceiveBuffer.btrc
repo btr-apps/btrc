@@ -35,7 +35,13 @@ class ReceiveBuffer {
 	/// Memory for `count` more bytes or more, behind those that wait. It moves them to the front only when it has to, and grows if that isn't
 	/// enough.
 	@send MemoryRange<u8> room(i64 count) {
+		if (count < 0) {
+			throw IndexError(count, self.memory.length);
+		}
 		i64 length = self.length;
+		if (count > I64_MAX - length) {
+			throw IndexError(count, I64_MAX - length);
+		}
 		if (length == 0) {
 			self.start = 0;
 			self.end = 0;
@@ -43,7 +49,8 @@ class ReceiveBuffer {
 		if (count > self.memory.length - self.end) {
 			MemoryRange<u8> old = self.memory;
 			bool grows = count > old.length - length;
-			MemoryRange<u8> target = grows ? MemoryRange.allocate<u8>(Math.max(old.length * 2, length + count)) : old;
+			i64 doubled = old.length <= I64_MAX / 2 ? old.length * 2 : I64_MAX;
+			MemoryRange<u8> target = grows ? MemoryRange.allocate<u8>(Math.max(doubled, length + count)) : old;
 			target.copyRange(0, old, self.start, length);
 			if (grows) {
 				old.wipe();

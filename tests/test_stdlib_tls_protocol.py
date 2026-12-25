@@ -403,6 +403,15 @@ class ScriptedServer extends Peer implements IScript {
 		} else if (self.twist == "close_notify") {
 			self.stream.closeWrite();
 			return;
+		} else if (self.twist == "plaintext alert after Finished") {
+			self.rawHex("1503030002022f");
+			return;
+		} else if (self.twist == "fragmented bogus post-handshake") {
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("01"));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("00"));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("01"));
+			self.stream.sendProtectedRecord(TLSContentType.Handshake, Hex.decode("00"));
+			return;
 		} else if (self.twist == "cut off") {
 			return;
 		} else if (self.twist == "refuses the certificate") {
@@ -785,6 +794,8 @@ AS_CLIENT = {
     "8 KeyUpdates": "hello, verified; the server sees close_notify",
     "9 KeyUpdates": "unexpected_message; the server sees unexpected_message",
     "close_notify": "end, verified; the server sees close_notify",
+    "plaintext alert after Finished": "unexpected_message; the server sees unexpected_message",
+    "fragmented bogus post-handshake": "unexpected_message; the server sees unexpected_message",
     "cut off": "unexpected_message; the server sees unexpected_message",
     "refuses the certificate": "told unknown_ca; the server sees no alert",
 }

@@ -52,8 +52,8 @@ public class HTTPClient {
 			throw FormatError(f"HTTP URL missing host: '{urlText}'");
 		}
 		u16? effPort = url.effectivePort;
-		if (effPort == null) {
-			throw FormatError(f"HTTP URL missing port: '{urlText}'");
+		if (effPort == null || effPort == u16(0)) {
+			throw FormatError(f"HTTP URL missing or invalid port: '{urlText}'");
 		}
 		return (url, effPort);
 	}
@@ -65,8 +65,9 @@ public class HTTPClient {
 	public HTTPResponse sendOverTransport(ITransport transport, HTTPMethod method, string urlText, MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
 		var (url, port) = HTTPClient.validateURL(urlText);
 		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, self.config);
-		HTTPResponse response = HTTPFraming.exchange(transport, method, wireRequest, self.config.limits(), HTTPClient.handsOver(method, headers));
-		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, self.config.maxBodyBytes) : response;
+		HTTPLimits limits = self.config.limits();
+		HTTPResponse response = HTTPFraming.exchange(transport, method, wireRequest, limits, HTTPClient.handsOver(method, headers));
+		return addedAcceptEncoding ? HTTPFraming.decompressIfEncoded(response, limits.maxBodyBytes) : response;
 	}
 
 	/// Whether the server may turn the connection into something else.
