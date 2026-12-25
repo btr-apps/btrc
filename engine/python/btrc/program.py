@@ -30,6 +30,7 @@ from .stages import Stages
 from .store import digest
 
 LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
+QUESTION = re.compile("\1([^\1]*)\1")  # Control.stays writes one
 
 
 def after(keys, needs) -> list:
@@ -66,7 +67,8 @@ class Program(Embedded, Stages):
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "used instance": self.used_instance, "instances": self.instances,
                 "instance objects": self.instance_objects, "reachable": self.reachable,
-                "module effects": self.module_effects, "effect errors": self.effect_errors,
+                "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
+                "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
@@ -209,6 +211,24 @@ class Program(Embedded, Stages):
                  + (p[1][tok] if p[1] else tok)]), code or default, msg]
                 for lbl, n, tok, code, msg in items if code or default]
 
+    def answered(self, text: str):
+        """A file's text with the answers to its questions: effect_graph.keeps."""
+        asked = sorted({*QUESTION.findall(text)})
+        found = dict(zip(asked, (yield [("keeps", each) for each in asked]) if asked else ()))
+        return QUESTION.sub(lambda each: str(int(found[each[1]])), text)
+
+    def keeps(self, asked: str):
+        [found] = yield [("kept",)]
+        return asked in found
+
+    def kept(self):
+        """The questions of the whole program to which the answer is yes."""
+        [modules] = yield [("reachable",)]
+        effects = yield [("module effects", path) for path in modules]
+        made = [(path, each) for path, each in zip(modules, effects) if each]
+        return effect_graph.keeps([(path, each["module"], each) for path, each in made if each["module"]],
+                                  {text for _, each in made for text in each.get("asks", ())})
+
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))
         both = [*made, *forward]
@@ -257,7 +277,8 @@ class Program(Embedded, Stages):
             items = yield from self.resolve_lines(p_path, [one[1:3] for one in ones], [extra[one] for one in ones])
             extra.update(zip(ones, items))
         all_made = [*(extra[one] for one in placed), *made]
-        return self.render_module(module, all_made, [each["forward"] for each in all_made]), [], []
+        text = self.render_module(module, all_made, [each["forward"] for each in all_made])
+        return (yield from self.answered(text)), [], []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -283,7 +304,7 @@ class Program(Embedded, Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        return self.render_module(module, made, forward, absent)
+        return (yield from self.answered(self.render_module(module, made, forward, absent)))
 
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then
@@ -361,7 +382,7 @@ class Program(Embedded, Stages):
                  if each and not each["diagnostics"] and (eff := each.get("effects"))]
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
-        return {"module": module,
+        return {"module": module, "asks": sorted({text for each in made if each for text in each.get("asks", ())}),
                 "has_forbids": any(info.get("forbids") or info.get("inner") for *_, info in items), "items": items}
 
     def effect_diagnostics(self):

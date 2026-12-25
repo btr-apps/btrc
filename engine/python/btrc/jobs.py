@@ -9,8 +9,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
-               meta, ownership, reader, rules, symbol_table, synthesized, templates)
+from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
+               loader, lowering, meta, ownership, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber
 from .lexer import NAMED, LexError, lex, location
@@ -420,7 +420,7 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
         writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
-            writer.only_called = closure_emit.only_called(checked)
+            writer.only_called, writer.reached = closure_emit.only_called(checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
@@ -428,7 +428,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        extra.update({key: found for key, found in (("entries", runs), ("fails", sorted(writer.fails))) if found})
+        extra.update({key: found for key, found in (
+            ("entries", runs), ("fails", sorted(writer.fails)), ("asks", sorted(writer.asks))) if found})
     except symbol_table.CheckError as error:
         found = {max((token for token, name in checker.relied.items() if name == each and token < start), default=None)
                  for each, start in (checker.in_closures(tree) if checker.relied else ())}

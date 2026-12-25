@@ -19,7 +19,9 @@ import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
+from .effects import path
 from .inference import Core
+from .intervals import assigned_locals, lasts
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
 from .reader import Parameter
@@ -53,6 +55,8 @@ class Writer(Control):
         self.skip_weak, self.current_word, self.struct_info = None, None, None
         self.only_called: frozenset[Local] = frozenset()  # the parameters that it only calls
         self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
+        self.reached: dict[Core, set[tuple]] | None = None  # what each node calls, if that can't change while it runs
+        self.asks: set[str] = set()
         # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
         self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
@@ -95,6 +99,7 @@ class Writer(Control):
                        self.own)
         inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
         inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
+        inner.reached, inner.asks = self.reached, self.asks
         inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
         return inner
 
@@ -194,6 +199,8 @@ class Writer(Control):
         if (first := ownership.first(self, core)) is not None:
             return ownership.hold(self, core, *first)
         called = self.target.calls.get(core.feature.name)
+        if called:
+            closure_emit.lend(self, core, called)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
             # signature. A call of one is written as a node of its own: the function's template.
@@ -205,8 +212,6 @@ class Writer(Control):
             return lit, 0, ""
         if core.feature.otherwise and not core.checked:
             raise AssertionError(f"nothing checked the index of '{core.feature.name}'")
-        if called and core.values:
-            closure_emit.lend(self, core, called)
         emit = self.target.emit(core, self.types)
         template = closure_emit.chosen(self, core, emit)
         throws, function = self.throws(core), called_function(core)
@@ -434,7 +439,9 @@ class Writer(Control):
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
                     text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif new or from_field:
-                text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
+                stays = self.stays([core], path(self.types, source)) if from_field and lasts(
+                    self, source, assigned_locals(core), set()) else ""
+                text, precedence, operator = self.hold_temp(type.name, text, from_field, stays), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)

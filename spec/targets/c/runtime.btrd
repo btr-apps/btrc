@@ -369,6 +369,7 @@ irreducible catchClause;
 	catchLabel = "catch__{n}",
 	finallyErrLabel = "finally_err__{n}",
 	retRef = "ret__{n}",
+	choice = "({check} ? {expr} : {ret})",
 	hoistVoid = "{before}{expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	hoistValue = "{before}{ret} call__{n} = {expr};\nif ({check}) {{\n\t{unwind:\n}\n}}",
 	failed = "{helper.failed}()", never = "0", known = "{expr}__fails__",

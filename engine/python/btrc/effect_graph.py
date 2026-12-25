@@ -1,6 +1,7 @@
 """The search for what a function with a restriction reaches that breaks it, across the whole program, and
 for what a function reaches in its file that makes it throw."""
 
+import json
 import re
 from collections.abc import Iterable
 from functools import cache
@@ -23,6 +24,65 @@ def forward(path: str, made: dict):
                                             for name, text in made["forward"]["sections"].items()}}
 
 
+def graph(modules: list[tuple[str, str, dict]]):
+    """Each function, closure and release of the program with its summary, every call, and what finds one by a call."""
+    nodes: dict[tuple, dict] = {}
+    rows: list[tuple] = []  # each node, with something that it calls
+    pairs: list[tuple] = []
+    for _, mod, summary in modules:
+        for lbl, n, ctypes, info in summary["items"]:
+            for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
+                key = (mod, label, i, *ctypes)
+                nodes[key] = one
+                rows += [(key, row) for row in one.get("calls", ())]
+            pairs += info.get("under", ())
+
+    def known(row: list) -> tuple[tuple, bool, bool]:
+        """The node that a call reaches, whether what it throws is caught, and whether the code that calls
+        it made all that it gets. A generic declaration's own node stands for an instance that the program
+        has no code of."""
+        key = (*row[:3], *row[5:])
+        if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
+            nodes[key] = {}
+            rows.append((key, [key[0], key[1][:-1], key[2], False, 0, *key[3:]]))
+        elif key not in nodes and "#" in key[1]:  # a method itself, or the instances of a class without one
+            nodes[key] = {}
+            rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
+                         else [*key[:3], False, 0]))
+        return key if key in nodes else key[:3], bool(row[3] & 1), row[3] >= OWN
+
+    rows += [(known(base)[0], end) for base, end in pairs]
+    return nodes, rows, pairs, known
+
+
+def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str]) -> list[str]:
+    """Which of the questions that `asking` wrote have the answer yes: nothing that the calls reach assigns one of the
+    fields, in any object."""
+    nodes, rows, _, known = graph(modules)
+    asks = {text: json.loads(text) for text in asked}
+    bits = {name: 1 << at for at, name in enumerate(sorted({name for names, _ in asks.values() for name in names}))}
+    starts = {text: (sum(bits[name] for name in {*names}), [known([*call[:3], 0, 0, *call[3:]])[0] for call in calls])
+              for text, (names, calls) in asks.items()}
+    callers: dict[tuple, list[tuple]] = {}
+    for key, row in rows:
+        callers.setdefault(known(row)[0], []).append(key)
+    found = {key: -1 if "" in (named := info.get("sets", ())) else sum(bits.get(name, 0) for name in named)
+             for key, info in nodes.items()}
+    todo = sorted((key for key, mask in found.items() if mask), key=lambda key: found[key] > 0)
+    for key in todo:  # what can assign any field comes first, so that no caller of it is looked at again
+        for caller in callers.get(key, ()):
+            if (more := found.get(caller, 0) | found[key]) != found.get(caller, 0):
+                found[caller] = more
+                todo.append(caller)
+    return sorted(text for text, (mask, calls) in starts.items()
+                  if not any(found.get(each, 0) & mask for each in calls))
+
+
+def asking(names: Iterable[str], calls: Iterable[tuple]) -> str:
+    """The question whether some fields keep what they have while some calls run."""
+    return json.dumps([sorted(names), sorted(map(list, calls), key=str)], separators=(",", ":"))
+
+
 PLAIN, OWNED, GIVEN, SENT = range(4)  # what a search knows of the objects that some code has: see verify()
 
 
@@ -40,20 +100,13 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
     (GIVEN), nothing on the way may write to an object, unless a function's own declaration allows it. In such
     a function (SENT) the same goes for every method that it calls and that others can call too: what the
     function writes itself is its author's word."""
-    nodes: dict[tuple, dict] = {}
-    rows: list[tuple] = []  # each node, with something that it calls
-    pairs: list[tuple] = []
+    nodes, rows, pairs, known = graph(modules)
     roots: list[tuple] = []
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
     later: list[tuple] = []  # what is an error only if something is so of a type or a call
-    for path, mod, summary in modules:
+    for path, _, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
-            for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
-                key = (mod, label, i, *ctypes)
-                nodes[key] = one
-                rows += [(key, row) for row in one.get("calls", ())]
-            pairs += info.get("under", ())
             facts += info.get("fields", ())
             asked = [(what, row) for what, *row in info.get("when", ())]
             later += [((path, lbl, n), what, *row) for what, row in asked if len(row) > 1]
@@ -69,21 +122,6 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     state = GIVEN if risk and forbid in shared else SENT if risk is None and forbid in shared else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or ""), calls))
 
-    def known(row: list) -> tuple[tuple, bool, bool]:
-        """The node that a call reaches, whether what it throws is caught, and whether the code that calls
-        it made all that it gets. A generic declaration's own node stands for an instance that the program
-        has no code of."""
-        key = (*row[:3], *row[5:])
-        if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
-            nodes[key] = {}
-            rows.append((key, [key[0], key[1][:-1], key[2], False, 0, *key[3:]]))
-        elif key not in nodes and "#" in key[1]:  # a method itself, or the instances of a class without one
-            nodes[key] = {}
-            rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
-                         else [*key[:3], False, 0]))
-        return key if key in nodes else key[:3], bool(row[3] & 1), row[3] >= OWN
-
-    rows += [(known(base)[0], end) for base, end in pairs]
     starts = [(*root, [(*known(row), row[4]) for row in calls]) for *root, calls in roots]
     back: dict[tuple, list[tuple]] = {}
     for key, row in rows:

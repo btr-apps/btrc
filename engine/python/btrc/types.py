@@ -52,6 +52,7 @@ class Checker(Flow):
         # What a declaration has, so that rules.py can leave out what doesn't concern it.
         self.has_exhaustive = self.has_handles = self.has_lambdas = self.has_statics = False
         self.has_places = self.has_workgroup = False
+        self.reached: dict[Core, set[tuple]] = {}  # what each node calls: effects.summarize
         self.has_exclusive = bool(table.own.get("exclusive") or table.own.get("exclusive_params"))
         self.bounded: set[Core] = set()  # the loops that end: see loop_ends.py
         self.mutated, self.relied = set(), {}  # by token: variables that closures assign, and the names of those that

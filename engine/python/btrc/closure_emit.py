@@ -200,10 +200,10 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
     """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the name that says whether
     the function only calls it."""
     function = core.values[called[0]]
-    if any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")) or (
+    if function is None or any(function.get(each) for each in ("abstract", "overrides", "constructor", "names")) or (
             function.get("virtual") and not function.get("exclusive")):  # another method can be in its place
         return
-    for parameter, given in zip(function["labels"], core.values[called[1]]):
+    for parameter, given in zip(function.get("labels", ()), core.values[called[1]]):
         source = releases.source(writer.types, given)
         if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
                 each.weak for each in captures):
