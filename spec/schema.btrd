@@ -454,7 +454,8 @@ annotation exhaustive;
 
 /// Connects a scrutinee expression to the branches that match it: on the scrutinee `value`, on the
 /// repeating `code` parameter holding its branches, and on the `TypeName` or `value` parameter of
-/// each branch that must match the scrutinee's type.
+/// each branch that must match the scrutinee's type. A branch can have its labels as such `code` too, and each of
+/// them then declares the same variables.
 @on(code, value, TypeName)
 annotation matches;
 
