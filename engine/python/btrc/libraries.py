@@ -93,6 +93,8 @@ def linked_with(run, root: str, way: str, value: str, entry: dict, link: dict, o
         link["files"].append(path)
         link["beside"] += [path] * (not archive)
     elif way == "sources":
+        if bad := [k for k in entry.get("defines", ()) if not re.fullmatch(r"[A-Za-z_]\w*", k)]:
+            return [f"invalid define name '{bad[0]}'"]
         flags = [*(f"-I{os.path.join(root, each)}" for each in entry.get("include-dirs", ())),
                  *(f"-D{name}={text}" for name, text in entry.get("defines", {}).items())]
         link["sources"].append(["c source", root, value, json.dumps(flags)])
@@ -194,13 +196,14 @@ def compile_source(job: dict) -> bytes:
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         made, rule = Path(directory, "source.o"), Path(directory, "source.d")
         done = toolchain.start([job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", str(made)])
+        if rule.is_file():
+            read = re.findall(r"(?:[^\s\\]|\\.)+", rule.read_text().replace("\\\n", " ").partition(": ")[2])
+            for each in (os.path.realpath(re.sub(r"\\(.)", r"\1", word)) for word in read):
+                # clang names the settings of Apple's SDK as well, which it reads by itself
+                if not each.endswith("/SDKSettings.json") and each not in map(os.path.realpath, job["digests"]):
+                    raise RuntimeError(f"it includes {each}, which isn't a .h file of its package")
         if done.returncode:
             raise RuntimeError(f"the C compiler rejected {job['name']}:\n{done.stderr}")
-        read = re.findall(r"(?:[^\s\\]|\\.)+", rule.read_text().replace("\\\n", " ").partition(": ")[2])
-        for each in (os.path.realpath(re.sub(r"\\(.)", r"\1", word)) for word in read):
-            # clang names the settings of Apple's SDK as well, which it reads by itself
-            if not each.endswith("/SDKSettings.json") and each not in map(os.path.realpath, job["digests"]):
-                raise RuntimeError(f"it includes {each}, which isn't a .h file of its package")
         return made.read_bytes()
 
 

@@ -134,19 +134,17 @@ class Program(Embedded, EffectQueries, Stages):
             return made
         [parsed] = yield [("parse", path)]
         place = self.places(path, parsed)
-        rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
+        rel = re.sub(r"[\r\n]", "", self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"'))
         tpl = self.target.line_template.replace("{file}", rel)
         resolved = []
         for key, each in zip(decls, made):
-            def line(m: re.Match) -> str:
-                return str(place(*key, int(m[2]))[0])
-
             lines, directive = [], ""
             for text in each["definition"].split("\n"):
                 if (found := LINE_MARKER.search(text)) and found[1] == "L":
-                    directive = tpl.replace("{line}", line(found))
+                    directive = tpl.replace("{line}", str(place(*key, int(found[2]))[0]))
                 else:
-                    lines += [directive] * bool(directive and text.strip()) + [LINE_MARKER.sub(line, text)]
+                    lines += [directive] * bool(directive and text.strip()) + [
+                        LINE_MARKER.sub(lambda m: str(place(*key, int(m[2]))[0]), text)]
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 

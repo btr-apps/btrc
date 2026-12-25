@@ -23,6 +23,7 @@ NAMED = re.compile(rb'(?:__has_)?(?:include|include_next|import)\s*\(?\s*[<"]([^
 FAILED = re.compile(r"\b(?:fatal )?error: ")
 SEARCH = "search starts here:\n"
 FOLDER = re.compile(r"^ (/.*?)( \(framework directory\))?$", re.MULTILINE)
+FORBIDDEN_DECL = re.compile(r"^[ \t]*#[ \t]*(?:include|include_next|import|embed|line)\b", re.MULTILINE)
 VALUES = "btrc values"  # the name of the lines after the headers, one for each macro that is asked for
 
 
@@ -59,9 +60,12 @@ def packing(said: str, now: int, before: list[tuple[str, int]]) -> int:
 def rows(path: str) -> list[str]:
     """What `btrc-build bind` wrote: a library's declarations, one for each name."""
     try:
-        return [*map(str, tomllib.loads(Path(path).read_text()).values())]
+        found = [*map(str, tomllib.loads(Path(path).read_text()).values())]
     except ValueError as err:
         raise BindingError("E0144", f"{Path(path).name}: {err}") from None
+    if any(FORBIDDEN_DECL.search(line) for line in found):
+        raise BindingError("E0144", f"{Path(path).name}: forbidden preprocessor directive in declarations")
+    return found
 
 
 def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
@@ -107,8 +111,7 @@ class Source:
         self.values = {name: C_TOKEN.findall(body) for name, _, body in (one.partition('"') for one in each)}
         known = conv.syntax_union("assume_nonnull_begin", "assume_nonnull_end")
         parts, outer, place, name = DIRECTIVE.split(output), [], (logical, None), logical
-        counted = level = first = 0
-        before = []
+        counted, level, first, before = 0, 0, 0, []
         for code, line in zip(parts[::2], [*parts[1::2], ""]):
             self.toks += C_TOKEN.findall(code)
             if (at := PLACE.match(line)) is not None and at[3] not in ("", " 3", " 3 4"):
@@ -119,7 +122,8 @@ class Source:
                 counted, enters = len(self.toks), at[3][1] == "1"
                 if enters:
                     outer.append(place)
-                    self.included.append((place[1], os.path.normpath(at[2])))
+                    if at[2][0] != "<":
+                        self.included.append((place[1], os.path.normpath(at[2])))
                     place = (None, None) if at[2][0] == "<" else (name, Path(at[2]).resolve())
                     first = counted if len(outer) == 1 else first
                 else:

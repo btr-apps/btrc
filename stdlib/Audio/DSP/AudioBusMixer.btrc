@@ -70,6 +70,7 @@ public class AudioBusControls {
 	/// What the ducking rules multiply the bus by now, from 0 to 1.
 	@inline @dsp @send public f32 duckMultiplier { get => f32(self.ducked.get()); }
 
+	/// The same with all digits, which the audio thread goes on from.
 	@inline @dsp @send f64 duckedBy { get => self.ducked.get(); }
 
 	@inline @dsp @send void duck(f64 multiplier) {
@@ -426,58 +427,14 @@ public class AudioBusMixer {
 		self.publish();
 	}
 
-	/// The gain, mute and solo of `busHandle`, or `null` if it's stale. An audio thread can have them too.
-	public AudioBusControls? controls(Handle<AudioBus> busHandle) {
+	/// The gain, mute and solo of `busHandle`, as in `mixer.controls(music).isMuted = true`. An audio thread can have them too.
+	/// Throws `InvalidArgumentError` for a stale handle.
+	public AudioBusControls controls(Handle<AudioBus> busHandle) {
 		AudioBus? bus = self.busTable[busHandle];
+		if (bus == null) {
+			throw InvalidArgumentError("AudioBusMixer.controls: invalid or stale busHandle");
+		}
 		return bus.controls;
-	}
-
-	/// Sets dB gain for `busHandle` (`[-180, +60]`, ignores non-finite values or stale handles).
-	public void setBusGainDb(Handle<AudioBus> busHandle, f32 db) {
-		AudioBus? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.controls.gainDb = db;
-		}
-	}
-
-	/// Reads current dB gain for `busHandle` (`AUDIO_MIN_DB` if stale).
-	public f32 busGainDb(Handle<AudioBus> busHandle) {
-		AudioBus? bus = self.busTable[busHandle];
-		return bus == null ? AUDIO_MIN_DB : bus.controls.gainDb;
-	}
-
-	/// Mutes or unmutes `busHandle`.
-	public void setBusMuted(Handle<AudioBus> busHandle, bool muted) {
-		AudioBus? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.controls.isMuted = muted;
-		}
-	}
-
-	/// Whether `busHandle` is explicitly muted.
-	public bool isBusMuted(Handle<AudioBus> busHandle) {
-		AudioBus? bus = self.busTable[busHandle];
-		return bus != null && bus.controls.isMuted;
-	}
-
-	/// Solos or unsolos `busHandle`. When any bus is soloed, non-soloed buses without a soloed ancestor are silenced.
-	public void setBusSolo(Handle<AudioBus> busHandle, bool solo) {
-		AudioBus? bus = self.busTable[busHandle];
-		if (bus != null) {
-			bus.controls.isSolo = solo;
-		}
-	}
-
-	/// Whether `busHandle` is currently soloed.
-	public bool isBusSolo(Handle<AudioBus> busHandle) {
-		AudioBus? bus = self.busTable[busHandle];
-		return bus != null && bus.controls.isSolo;
-	}
-
-	/// Current dynamic sidechain ducking multiplier in `[0.0, 1.0]` applied to `busHandle`.
-	public f32 busDuckMultiplier(Handle<AudioBus> busHandle) {
-		AudioBus? bus = self.busTable[busHandle];
-		return bus == null ? 1.0 : bus.controls.duckMultiplier;
 	}
 
 	/// Computes effective linear gain for `busHandle` combining dB gain, mute, solo, ducking, and ancestor buses.

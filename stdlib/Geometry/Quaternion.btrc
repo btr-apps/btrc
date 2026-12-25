@@ -73,10 +73,6 @@ public struct Quaternion implements IFormattable {
 	@inline @realtime public f32 w { get => self.xyzw.w; }
 	@inline @realtime public f32 length { get => length(self.xyzw); }
 
-	@inline @realtime public f32 dotWith(Quaternion other) {
-		return dot(self.xyzw, other.xyzw);
-	}
-
 	/// The rotation by `other` and then by this one.
 	@realtime public Quaternion operator *(Quaternion other) {
 		f32x4 a = self.xyzw;
