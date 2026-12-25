@@ -5,6 +5,7 @@ import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.JobQueue;
+import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.GpuSdfBackend;
@@ -64,6 +65,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
 			throw InvalidArgumentError(f"UiSession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
 		}
+		ConsoleOutput.useThread();
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
 		self.backend = backend;
 		self.frameCapture = capture;

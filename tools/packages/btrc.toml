@@ -1,0 +1,7 @@
+# What btrc asks about git repositories, and what `btrc-build add` and `update` make of a btrc.toml.
+[package]
+name = "Packages"
+stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+ToolRequests = { path = "../tool-requests" }

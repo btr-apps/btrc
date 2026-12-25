@@ -7,7 +7,7 @@ import Library.Crypto.HMAC;
 /// RFC 2898 PBKDF2-HMAC parameterized by `HashAlgorithm`.
 public class PBKDF2 {
 	/// Derives `dkLen` bytes from `password` and `salt` using `iterations` rounds of HMAC.
-	public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> password, MemoryRange<u8> salt, i64 iterations, i64 dkLen) {
+	@dataIndependentTiming public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> password, MemoryRange<u8> salt, i64 iterations, i64 dkLen) {
 		if (iterations < 1) {
 			throw InvalidArgumentError("PBKDF2 iterations must be at least 1");
 		}
