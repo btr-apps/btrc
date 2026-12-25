@@ -55,11 +55,6 @@ public struct ImageDiffResult {
 		});
 	}
 
-	/// Serializes diff metrics to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
-
 	/// Fails the check `name` when not `holds`, and says what it asked for.
 	void require(string name, bool holds, string wanted, string detail, SourceLocation at) {
 		if (!holds) {

@@ -360,6 +360,7 @@ void main() {
 
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
+import Library.Core.Data.JSON;
 import Library.System.{Env, ProcessMetrics};
 import Library.Core.Concurrency.BlockingQueue;
 
@@ -426,7 +427,7 @@ void main() {
 	Console.print(burn > 0 && s0.hasUsage && s1.hasUsage && !unknown.hasUsage
 		&& page > 0 && s0.rssBytes > 0 && s0.rssBytes % page == 0
 		&& s0.peakRSSBytes >= s0.rssBytes && s1.peakRSSBytes >= s0.peakRSSBytes
-		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && s1.toJSON().contains("rss_bytes"));
+		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && JSON.stringify(s1.toJSONValue()).contains("rss_bytes"));
 }
 """)
         self.assertEqual(lines, ["true"] * 5)

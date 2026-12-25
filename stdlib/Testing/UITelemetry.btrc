@@ -44,11 +44,6 @@ public struct FrameMetrics {
 			"hitch": JSONValue.Bool(self.hitch),
 		});
 	}
-
-	/// Serializes this frame record to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// What the frames that `UITelemetry` remembers come to. All times are of whole frames, in nanoseconds.
@@ -95,11 +90,6 @@ public struct TelemetryStats {
 			"total_alloc_delta": Measure.json(self.totalAllocDelta),
 			"within_budget": JSONValue.Bool(self.withinBudget),
 		});
-	}
-
-	/// Serializes this summary to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -219,22 +209,12 @@ public class UITelemetry {
 		return JSONValue.Object(fields);
 	}
 
-	/// Serializes summary statistics and retained frame samples to structured JSON.
-	public string toJSON(bool includeFrames = true, bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(includeFrames), sortKeys = true, indent = pretty ? 2 : -1);
-	}
-
-	/// Returns `true` when `BTRC_TELEMETRY` is truthy or `BTRC_TELEMETRY_OUT` is non-empty.
-	public static bool isEnvEnabled() {
-		return Env.getBool("BTRC_TELEMETRY") || !Env.getOr("BTRC_TELEMETRY_OUT", "").isEmpty;
-	}
-
 	/// Writes the telemetry JSON report to `path`.
 	public void exportToFile(string path, bool includeFrames = true) {
 		if (path.isEmpty) {
 			throw InvalidArgumentError("telemetry export path must not be empty");
 		}
-		File.writeText(path, self.toJSON(includeFrames, true));
+		File.writeText(path, JSON.stringify(self.toJSONValue(includeFrames), sortKeys = true, indent = 2));
 	}
 
 	/// Exports telemetry JSON to `BTRC_TELEMETRY_OUT` when set, returning the written path or `null`.

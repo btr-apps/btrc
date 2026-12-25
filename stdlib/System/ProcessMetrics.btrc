@@ -50,11 +50,6 @@ public struct ProcessSnapshot {
 		obj["heap_allocs"] = counted != null ? JSONValue.Int(counted) : JSONValue.Null;
 		return JSONValue.Object(obj);
 	}
-
-	/// Serializes this snapshot to JSON text.
-	public string toJSON(bool pretty = false) {
-		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
-	}
 }
 
 /// Difference between two `ProcessSnapshot` samples.
