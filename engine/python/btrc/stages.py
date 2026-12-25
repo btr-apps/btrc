@@ -143,9 +143,10 @@ class Stages(Annotations, Constants, Run):
         return [[each["label"], each["n"], effect in each["declares"].get("effects", ()) if effect else each["entry"]]
                 for each in (parsed or {}).get("declarations", [])]
 
-    def compiled_here(self, path: str):
-        """The same, without tests that nothing lists, and without what this target doesn't compile: see @entries."""
-        declarations, module = yield [("emitted", path), ("module", path)]
+    def compiled_here(self, path: str, of: str = "emitted"):
+        """The same, without what this target doesn't compile: see @entries. Tests that nothing lists are only among the
+        `declarations`, which get checked."""
+        declarations, module = yield [(of, path), ("module", path)]
         if not self.target.entries:
             return declarations
         [used] = yield [("in use",)]
@@ -466,7 +467,7 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        here = [each[:2] for each in (yield from self.compiled_here(path))]
+        here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries, seen = [], 0, {}  # each error with its token, counted from the start of the file

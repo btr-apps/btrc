@@ -151,7 +151,7 @@ class Strings(Case):
         # Each interpolated number is written into the memory of the new string, with no text of its own.
         c = workspace.c("Gallery.Program")
         self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__f32__0(&writer__3, NULL, peak)", c)
-        self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, NULL, start)", c)
+        self.assertIn("Library__Core__Text__TextWriter__TextWriter__appendNumber__1__i64__0(&writer__3, NULL, start__1)", c)
 
     def test_f_string_errors_are_reported(self):
         before = "class Plain {\n\tpublic i64 n = 1;\n\tpublic void clear() {}\n}\n\n"
@@ -159,7 +159,7 @@ class Strings(Case):
         self.prints(["p=Plain n=null"], "Plain p = Plain();", "i64? n = null;", 'Console.print(f"p={p} n={n}");',
                     before=before, corpus="Gallery")
         # But what gives no value has none.
-        self.reports("Program.btrc:7:18: error E0103: expected a value, found void",
+        self.reports("Program.btrc:8:19: error E0103: expected a value, found void",
                      "Plain p = Plain();", 'Console.print(f"{p.clear()}");', before=before, corpus="Gallery")
         # A bare untyped literal inside {} cannot infer its number type.
         self.reports("Program.btrc:2:21: error E0104: can't infer which number type this is",
