@@ -208,10 +208,9 @@ public class Directory {
 				Directory.create(cand, 0o700);
 				return cand;
 			} catch (PlatformError e) {
-				if (e.kind == ErrorKind.AlreadyExists) {
-					continue;
+				if (e.kind != ErrorKind.AlreadyExists) {
+					throw e;
 				}
-				throw e;
 			}
 		}
 		throw PlatformError("makeTempDir", path = base, kind = ErrorKind.AlreadyExists, detail = "exhausted temp directory attempts");
