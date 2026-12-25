@@ -526,7 +526,7 @@ class FileStarts(_ImageTestCase):
         lines = self.run_media("""
 void show(ImageInfo info) {
 	ColorSpace? space = info.colorSpace;
-	MemoryRange<u8>? exif = info.exifPayload;
+	const MemoryRange<u8>? exif = info.exifPayload;
 	i64 orientation = exif == null ? 0 : i64(ExifReader.parse(exif).orientation);
 	Console.print(f"{info.width} x {info.height}, {space == null ? "none" : space.name}, orientation {orientation}, {info.format.name}");
 }
