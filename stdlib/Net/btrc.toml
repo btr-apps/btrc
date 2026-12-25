@@ -76,16 +76,6 @@ os = ["windows"]
 file = "SystemTrustWindows.btrc"
 
 [[platform.modules]]
-module = "Library.Net.TrustFiles"
-os = ["macos", "ios", "ipados", "linux", "android"]
-file = "TrustFilesPosix.btrc"
-
-[[platform.modules]]
-module = "Library.Net.TrustFiles"
-os = ["windows"]
-file = "TrustFilesWindows.btrc"
-
-[[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
@@ -94,6 +84,7 @@ modules = [
 	"UDP.btrc",
 	"DNS.btrc",
 	"HostLookup.btrc",
+	"TrustFiles.btrc",
 	"TrustStore.btrc",
 	"TLSConfig.btrc",
 	"TLSHandshake.btrc",
@@ -747,85 +738,4 @@ fields = [
 	{ name = "cbSize", btrc = "size", type = "u32", c-type = "DWORD" },
 	{ name = "RequestedUsage.dwType", btrc = "usageMatch", type = "u32", c-type = "DWORD" },
 	{ name = "RequestedUsage.Usage.rgpszUsageIdentifier", btrc = "usages", kind = "str_array", c-type = "LPSTR *", count-field = "RequestedUsage.Usage.cUsageIdentifier", count-c-type = "DWORD" },
-]
-
-[[native.bindings]]
-module = "Library.Net.RawWinFs"
-os = ["windows"]
-sdk-header = ["windows.h"]
-symbols = [
-	"GetEnvironmentVariableW",
-	"GetFileAttributesW",
-	"CreateFileW",
-	"ReadFile",
-	"GetLastError",
-]
-
-[native.bindings.overrides.GetEnvironmentVariableW]
-status = "none"
-[native.bindings.overrides.GetEnvironmentVariableW.parameters]
-arg0 = "wide_text"
-arg1 = "buffer:arg2"
-
-[native.bindings.overrides.GetFileAttributesW]
-status = "none"
-[native.bindings.overrides.GetFileAttributesW.parameters]
-arg0 = "wide_text"
-
-[native.bindings.overrides.CreateFileW]
-status = "invalidWin"
-[native.bindings.overrides.CreateFileW.parameters]
-arg0 = "wide_text"
-arg3 = "nullable"
-arg6 = "nullable"
-
-[native.bindings.overrides.ReadFile]
-status = "winBool"
-[native.bindings.overrides.ReadFile.parameters]
-arg1 = "buffer:arg2"
-arg3 = "out"
-arg4 = "nullable"
-
-[native.bindings.overrides.GetLastError]
-status = "none"
-
-[[native.bindings.records]]
-name = "WinSecurityAttributes"
-c-type = "SECURITY_ATTRIBUTES"
-handle-pattern = '^(?:LP|P)?SECURITY_ATTRIBUTES$'
-alloc = false
-
-[[native.bindings.records]]
-name = "WinOverlapped"
-c-type = "OVERLAPPED"
-handle-pattern = '^(?:LP|P)?OVERLAPPED$'
-alloc = false
-
-[[native.bindings]]
-module = "Library.Net.RawWinFind"
-os = ["windows"]
-sdk-header = ["windows.h"]
-symbols = [
-	"FindFirstFileW",
-	"FindNextFileW",
-]
-
-[native.bindings.resources]
-FindHandle = { types = ["HANDLE"], release = "FindClose", closes = true }
-
-[native.bindings.overrides.FindFirstFileW]
-status = "invalidWin"
-[native.bindings.overrides.FindFirstFileW.parameters]
-arg0 = "wide_text"
-
-[native.bindings.overrides.FindNextFileW]
-status = "none"
-
-[[native.bindings.records]]
-name = "WinFindData"
-c-type = "WIN32_FIND_DATAW"
-handle-pattern = '^(?:LP|P)?WIN32_FIND_DATAW\s*\*?$'
-fields = [
-	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
-	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260, read-only = true },
 ]
