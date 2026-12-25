@@ -182,10 +182,8 @@ class Inference(TypeCode):
                 fine = (found is None or found in self.types[type].categories or self.other(value, type) is not None
                         or self.through(type, found, value.word) is not None)
                 name = core.slot(wanted)
-                for generic in self.types.generic.values() if not fine and name in (core.loose or ()) else []:
-                    wider = f"{generic.name}<{type}>"
-                    if found in generic.categories and self.conversion(type, wider, value.word) is not None:
-                        raise Wider(name, wider)
+                if not fine and name in (core.loose or ()) and (wider := self.wider(type, found, value.word)):
+                    raise Wider(name, wider)
             elif type == core.pending:  # a type that a @coercion feature makes from another can hold both
                 wraps = [each for each in (core.category, found) if each in self.language.wraps]
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
@@ -198,6 +196,11 @@ class Inference(TypeCode):
                 expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
                 raise CheckError(value.word, "E0103", f"expected {expected}, found "
                                                       f"{value.described(self.language.spell)}")
+
+    def wider(self, type: str, category: str | None, word: Word) -> str | None:
+        """The generic type of a category that a type converts to: `i64?` for `i64` and the category of `null`."""
+        made = [f"{each.name}<{type}>" for each in self.types.generic.values() if category in each.categories]
+        return next((each for each in made if self.conversion(type, each, word) is not None), None)
 
     def narrower(self, one: str | None, other: str | None) -> str | None:
         """Of two categories, the one whose types are all in the other as well. None if neither is."""
@@ -334,12 +337,9 @@ class Inference(TypeCode):
         """An expression inside the @coercion(narrowed) feature that takes its type, if one does."""
         for feature in self.language.narrowed:
             made = Core(feature, [value], value.word)
-            try:
-                self.bind(made, feature.parameters[0].kind, value.type, value.word)
-            except CheckError:
-                continue
-            made.type = made.resolve(feature.result)[1]
-            return made
+            if self.binds(made, feature.parameters[0].kind, value.type, value.word):
+                made.type = made.resolve(feature.result)[1]
+                return made
         return None
 
     def conversion(self, found: str, wanted: str, word: Word, inner: bool = True) -> list[tuple] | None:
