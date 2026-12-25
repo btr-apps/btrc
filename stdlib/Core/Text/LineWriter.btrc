@@ -138,7 +138,7 @@ class LineWriter {
 			LineTaker take = Memory.read(Memory.own<LineTaker>(OWN_LINES), 0);
 			take(Memory.own<u8>(OWN_LINES), -1, false);
 		}
-		Memory.flushLines();
+		Memory.writeLine(Memory.own<u8>(OWN_LINES), -1, false, true);
 	}
 
 	/// Starts the thread, and gives it all that the program prints from now on. Returns whether the system could, and whether

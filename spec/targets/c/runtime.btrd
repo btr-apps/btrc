@@ -22,12 +22,9 @@ helper lines;
 @include("stdatomic.h", "stdbool.h", "stdint.h")
 helper line;
 @emit("btrc__write_or_give__({start}, {length}, {toError}, {now})",
-	helpers = "static inline void btrc__write_or_give__(const uint8_t *start__, int64_t length__, bool to_error__, bool now__) {{\n\tif (now__) {{\n\t\t{helper.writeLine}(start__, length__, to_error__);\n\t\t(void)fflush(to_error__ ? stderr : stdout);\n\t}} else {{\n\t\t{helper.line}(start__, length__, to_error__);\n\t}}\n}}")
+	helpers = "static inline void btrc__write_or_give__(const uint8_t *start__, int64_t length__, bool to_error__, bool now__) {{\n\tif (now__) {{\n\t\tif (length__ >= 0) {{\n\t\t\t{helper.writeLine}(start__, length__, to_error__);\n\t\t}}\n\t\t(void)fflush(to_error__ ? stderr : stdout);\n\t}} else {{\n\t\t{helper.line}(start__, length__, to_error__);\n\t}}\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.Memory.writeLine;
-@emit("(void)fflush(stdout)")
-@include("stdio.h")
-native Library.Core.Memory.Memory.Memory.flushLines;
 
 // Prints a number that snprintf made. A locale can put another sign than a point into it, of several bytes even.
 @emit("btrc__put_number__",

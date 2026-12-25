@@ -102,13 +102,11 @@ class Memory {
 
 	/// Prints `length` bytes and a newline, to standard error if `toError` says so. The function at `OWN_LINES` gets them if the
 	/// program has one. That function asks for `now`, which writes them and hands them to the system before it returns.
+	/// With `now` and -1 bytes there is no line, and the system gets those that came before.
 	///
 	/// It isn't marked with `@blocking`, although it waits for the terminal or the pipe with `now`, and without the function:
 	/// `print` calls it, and in a program with a window only a thread of its own writes.
 	@allocates @noThrow @send @native static void writeLine(Address<u8> start, i64 length, bool toError, bool now);
-
-	/// Hands the lines to the system that `writeLine` has written without `now`. It isn't marked with `@blocking` either.
-	@allocates @noThrow @send @native static void flushLines();
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);
