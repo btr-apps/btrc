@@ -17,7 +17,7 @@ def symbol(unit: RawUnit, name: str) -> str:
 
 
 def check(surf: Surface, unit: RawUnit, fn: BoundFunc, outs: list, floats: frozenset[str],
-          records: frozenset[str]) -> str:
+          structs: frozenset[str]) -> str:
     """What a wrapper does first. Without the function it throws, or gives zero in realtime code. It opens the library
     if nothing did, but never where nobody can wait, nor with an object of the library, which is open then."""
     part = lambda name: surf.part("library", name)
@@ -26,7 +26,7 @@ def check(surf: Surface, unit: RawUnit, fn: BoundFunc, outs: list, floats: froze
         name=fn.safe_name, symbol=symbol(unit, fn.sym_key or fn.name))
     if not fn.realtime:
         return part("check").format(absent=absent, op=fn.name, why=part("noFunction" if fn.table else "noLibrary"))
-    return part("checkRealtime").format(absent=absent, ret_zero=rt_zero_return(surf, fn, outs, floats, records))
+    return part("checkRealtime").format(absent=absent, ret_zero=rt_zero_return(surf, fn, outs, floats, structs))
 
 
 def cases(surf: Surface, name: str, tests: dict[str, str]) -> dict[str, str]:

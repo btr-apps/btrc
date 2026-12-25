@@ -577,11 +577,6 @@ i64 pick(Vector<i64> numbers, i64 at) {
         # 5. @divideUnchecked / @remainderUnchecked are restricted to @native packages.
         self.reports("Program.btrc:2:16: error E0123: only a package with `native = true` can use '@divideUnchecked'",
                      "Console.print(@divideUnchecked(i64(4), i64(2)));", before="", corpus="Gallery")
-        # 6. Constructor uninitialized field cannot be satisfied solely inside try/catch.
-        self.reports("Program.btrc:4:3: error E0116: the constructor must set 'item' on each way through this 'try' that goes on",
-                     "BadInit b = BadInit();",
-                     before="class BadInit {\n\tpublic string item;\n\tpublic BadInit() {\n"
-                            "\t\ttry { self.item = \"ok\"; } catch (IError e) {}\n\t}\n}\n\n", corpus="Gallery")
 
     def test_a_constructor_sets_a_field_on_each_way_that_goes_on(self):
         store = """class Failure extends Error {{
