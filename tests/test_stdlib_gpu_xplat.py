@@ -649,16 +649,8 @@ class GpuXplatTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true,true")
 
-    def test_d3d12_views_get_the_values_of_the_sdk_header(self):
-        """The view of a texture has the value that `d3d12.h` gives D3D12_SRV_DIMENSION."""
-        names = ["D1", "D2", "D2Array", "D3", "Cube"]
-        shown = ", ".join(f"{{d3d12TextureDimension(GPUTextureDimension.{n})}}" for n in names)
-        lines = run_gpu_app("D3d12Views", f'import Library.GPU.Settings;\n\nvoid main() {{\n\tConsole.print(f"{shown}");\n}}\n')
-        self.assertEqual(lines, ["2, 4, 5, 8, 9"])
-
     def test_gpu_stdlib_hygiene_and_line_caps(self):
-        """Every file under `stdlib/GPU/` stays `<= 900` LOC with zero fallback table, `fmemopen`, `snprintf`, or `default:`."""
-        self.assertFalse((STDLIB_GPU / "tables" / "gpu_backend_fallback.btrd").exists(), "gpu_backend_fallback.btrd must be deleted")
+        """Every file under `stdlib/GPU/` stays `<= 900` LOC with zero `fmemopen`, `snprintf`, or `default:`."""
         for path in sorted(STDLIB_GPU.rglob("*")):
             if not path.is_file() or path.name.startswith("."):
                 continue

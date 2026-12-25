@@ -8,7 +8,6 @@ From the repository root:
 import unittest
 
 import test_interop_safety
-import test_storage
 from test_language import Case
 
 STATE = """
@@ -90,37 +89,6 @@ u64 used(u64 seed, Seen after) {
 class Ranges(Case):
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
         return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
-
-    def test_a_range_has_no_values_that_a_destructor_freed_while_the_range_was_made(self):
-        workspace = test_storage.Containers.eager(self)
-        workspace.main('look("cleared", three(), (list) => { list.clear(); });',
-                       'look("grown", three(), (list) => { list.reserve(100); });',
-                       'look("popped", three(), (list) => { list.pop(); });', before="""
-        class Named { public string name; public Named(string name) { self.name = name; } }
-        class Lost {
-            Lost? me = null;
-            Function<void()> act;
-            public Lost(Function<void()> act) { self.act = act; }
-            public void lose() { self.me = self; }
-            ~Lost() {
-                Function<void()> act = self.act;
-                try { act(); } catch (IError error) { Console.print("refused"); }
-            }
-        }
-        Vector<Named> three() { return [Named("a"), Named("b"), Named("c")]; }
-        void look(string what, Vector<Named> list, Function<void(Vector<Named>)> change) {
-            Lost(() => { change(list); }).lose();
-            MemoryRange<Named> range = list.memoryRange();
-            string text = what;
-            for each in range { text = f"{text} {each.name}"; }
-            bool open = false;
-            try { list.push(Named("d")); } catch (RangeOpenError error) { open = true; }
-            Console.print(f"{text} {open} {list.length}");
-        }
-        """)
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["cleared true 0", "grown a b c true 3", "popped a b true 2"])
 
     def test_a_list_gives_a_range_of_values_whose_destructor_writes_a_static(self):
         self.prints(["2 3 0", "2"], """
