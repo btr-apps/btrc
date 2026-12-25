@@ -199,7 +199,7 @@ class ThisSystem(unittest.TestCase):
         for header, message in (
                 ("int a;\n#include <no/such.h>\n", r"own\.h:2:\d+: fatal error: .*no/such\.h.*"),
                 ("int a;\n#if 1\n#error for no one\n#endif\n", r"own\.h:3:\d+: error: .*for no one"),
-                ('#include "own.h"\n#include "own.h"\n', r"own\.h:1:\d+: error: #include nested (too deeply|depth .*)")):
+                ('#include "own.h"\n', r"own\.h:1:\d+: error: #include nested (too deeply|depth .*)")):
             self.assertRegex(self.fails(header), message)
         source = bind_pp.Source(self.conventions["posix"], "#if 0\n#error for no one\n#include <no/such.h>\n#endif\nint a;\n")
         self.assertEqual((["int", "a", ";"], ""), (source.toks[:3], source.error))
