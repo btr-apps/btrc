@@ -38,6 +38,11 @@ class KnownBugs(Case):
 }
 """, corpus="Gallery")
 
+    @unittest.expectedFailure  # A build accepts the call and the program aborts outside a shader.
+    def test_main_cannot_read_a_compute_invocation_id(self):
+        self.reports("Program.btrc:2:10: error E0136: 'GPU.globalId' has effect 'gpuComputeOnly', "
+                     "forbidden here (gpuComputeOnly)", "u32 i = GPU.globalId().x;", before="")
+
 
 if __name__ == "__main__":
     unittest.main()
