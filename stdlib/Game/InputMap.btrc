@@ -17,7 +17,6 @@
 //! ```
 
 import Library.Core.Collections.FlatIntMap;
-import Library.Geometry.Vectors;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
@@ -90,7 +89,7 @@ public class InputMap {
 	@inline @realtime public f32x2 pointerPosition {
 		get => self.ptrPos;
 		set {
-			if (!isFiniteVec2(value)) {
+			if (!Math.isFiniteVec2(value)) {
 				return;
 			}
 			self.ptrPos = value;
@@ -115,7 +114,7 @@ public class InputMap {
 		if (count >= MAX_ACTIONS) {
 			throw StateError("InputMap action capacity exceeded");
 		}
-		self.actions.reserve(Math.max(8, count * 2));
+		self.actions.makeRoom();
 	}
 
 	/// The place of `actionId`, which is a new one if it wasn't there.
@@ -144,9 +143,7 @@ public class InputMap {
 	public void bind(u32 actionId, InputBinding binding) {
 		// With room for both, a new action is never left without its binding.
 		self.makeRoomFor(actionId);
-		if (self.bindings.length == self.bindings.capacity) {
-			self.bindings.reserve(Math.max(8, self.bindings.length * 2));
-		}
+		self.bindings.makeRoom();
 		self.bindings.push(ActionBinding(self.requireSlot(actionId), binding));
 	}
 
@@ -172,7 +169,7 @@ public class InputMap {
 
 	/// Lets a stick or trigger move `actionId` by its own value times `scale`. Below `deadzone` it doesn't move.
 	public void bindGamepadAxis(u32 actionId, GamepadAxis axis, f32 scale = 1.0, f32 deadzone = 0.15) {
-		if (!Math.isFinite(f64(scale)) || !Math.isFinite(f64(deadzone)) || deadzone < 0.0 || deadzone >= 1.0) {
+		if (!Math.isFinite(scale) || !Math.isFinite(deadzone) || deadzone < 0.0 || deadzone >= 1.0) {
 			throw InvalidArgumentError("InputMap.bindGamepadAxis: scale must be finite and deadzone in [0.0, 1.0)");
 		}
 		self.bind(actionId, InputBinding.GamepadAxisDirect(axis, scale, deadzone));
@@ -180,7 +177,7 @@ public class InputMap {
 
 	/// Lets a stick or trigger start `actionId` when it goes past `threshold`, or past `-threshold` if not `positive`.
 	public void bindGamepadAxisThreshold(u32 actionId, GamepadAxis axis, f32 threshold = 0.5, bool positive = true) {
-		if (!Math.isFinite(f64(threshold)) || threshold <= 0.0 || threshold >= 1.0) {
+		if (!Math.isFinite(threshold) || threshold <= 0.0 || threshold >= 1.0) {
 			throw InvalidArgumentError("InputMap.bindGamepadAxisThreshold: threshold must be finite and in (0.0, 1.0)");
 		}
 		self.bind(actionId, InputBinding.GamepadAxisThreshold(axis, threshold, positive));
@@ -226,7 +223,7 @@ public class InputMap {
 		Vector<ActionState> actions = self.actions;
 		if (action >= 0 && action < actions.length) {
 			ActionState state = actions[action];
-			state.axis = Math.isFinite(f64(value)) ? Math.clamp(state.axis + value, f32(-1.0), f32(1.0)) : state.axis;
+			state.axis = Math.isFinite(value) ? Math.clamp(state.axis + value, f32(-1.0), f32(1.0)) : state.axis;
 			state.isDown = state.isDown || isDown;
 			actions[action] = state;
 		}
@@ -247,7 +244,7 @@ public class InputMap {
 			state.pressAge = Math.min(state.pressAge + dt, STALE_BUFFER_AGE);
 			actions[i] = state;
 		}
-		bool filtersSticks = gamepad != null && Math.isFinite(f64(stickDeadzone)) && stickDeadzone > f32(0.0);
+		bool filtersSticks = gamepad != null && Math.isFinite(stickDeadzone) && stickDeadzone > f32(0.0);
 		// Left x and y, right x and y.
 		f32x4 sticks = f32x4(0.0, 0.0, 0.0, 0.0);
 		if (gamepad != null && filtersSticks) {
@@ -264,14 +261,14 @@ public class InputMap {
 				case InputBinding.GamepadAxisThreshold(axis, threshold, positive):
 					if (gamepad != null) {
 						f32 value = gamepad[axis];
-						f32 limit = Math.isFinite(f64(threshold)) ? Math.clamp(Math.abs(threshold), f32(0.01), f32(0.99)) : f32(0.5);
+						f32 limit = Math.isFinite(threshold) ? Math.clamp(Math.abs(threshold), f32(0.01), f32(0.99)) : f32(0.5);
 						if (positive ? value >= limit : value <= -limit) {
 							self.move(binding.action, Math.abs(value), true);
 						}
 					}
 				case InputBinding.GamepadAxisDirect(axis, scale, deadzone):
 					if (gamepad != null) {
-						f32 value = InputMap.filtered(gamepad[axis], axis, deadzone, filtersSticks, sticks) * (Math.isFinite(f64(scale)) ? scale : f32(1.0));
+						f32 value = InputMap.filtered(gamepad[axis], axis, deadzone, filtersSticks, sticks) * (Math.isFinite(scale) ? scale : f32(1.0));
 						self.move(binding.action, value, Math.abs(value) > f32(0.5));
 					}
 				case InputBinding.GamepadChord(modifier, trigger):
