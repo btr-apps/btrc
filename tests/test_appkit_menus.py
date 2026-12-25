@@ -41,15 +41,6 @@ NSArray = { types = ["NSArray"] }
 [native.bindings.overrides]
 "NSMenu.delegate" = { result = "nullable_handle:NSMenuDelegate" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSView" }
-
-[[native.bindings.records]]
-name = "CgPoint"
-c-type = "CGPoint"
-by-value = true
-fields = [
-	{ name = "x", btrc = "x", type = "f64", c-type = "CGFloat" },
-	{ name = "y", btrc = "y", type = "f64", c-type = "CGFloat" },
-]
 """
 
 SHOWN = """
@@ -86,7 +77,7 @@ void main() {
 		NSNumber? seven = NSNumber_numberWithInteger(7);
 		NSString? text = seven != null ? NSNumber_stringValue(seven) : null;
 		NSEvent? key = text == null ? null : NSEvent_keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-			10, CgPoint(0.0, 0.0), 1 << 20, 0.0, 0, null, text, text, false, 26);
+			10, CGPoint(0.0, 0.0), 1 << 20, 0.0, 0, null, text, text, false, 26);
 		if (key == null) { Console.print("no key"); return; }
 		bool early = NSMenu_performKeyEquivalent(shown, key);
 		Console.print(f"{early}, ran {ran}");
@@ -134,7 +125,7 @@ NSMenu? menuIn(NSView view, NSEvent click) {
 /// What a right click shows, or "none".
 string opened() {
 	NSEvent? click = NSEvent_mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-		3, CgPoint(1.0, 1.0), 0, 0.0, 0, null, 0, 1, 1.0);
+		3, CGPoint(1.0, 1.0), 0, 0.0, 0, null, 0, 1, 1.0);
 	NSApplication? app = NSApplication_sharedApplication();
 	NSArray? windows = app != null ? NSApplication_windows(app) : null;
 	if (click == null || windows == null) { return "no window"; }
