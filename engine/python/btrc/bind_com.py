@@ -35,8 +35,8 @@ def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
 
 def method_rules(entry: dict) -> list[dict[str, str]]:
     """What `[native.bindings.resources]` says of the functions of an object, a rule for each C type."""
-    return [{"kind": "methods", "of": of, **spec["methods"], "functions": spec["methods"]["functions"].replace("{type}", of)}
-            for name, spec in entry.get("resources", {}).items() if "methods" in spec
+    return [{"kind": "methods", "of": of, **said, "functions": said["functions"].replace("{type}", of)}
+            for name, spec in entry.get("resources", {}).items() if (said := spec.get("methods"))
             for of in (each.replace("*", " ").split()[-1] for each in spec.get("types", [name]))]
 
 
@@ -47,10 +47,10 @@ def readings(rules: list[dict[str, str]], name: str):
 
 
 def find_method(cls, name: str, stated: bool = False) -> RawFunc | None:
-    """The function that `<type>_<method>` names: one of those in the table that an object of the C type `type` leads to.
+    """The function that `<type>_<method>` names: one in the table that an object of the C type `type` leads to.
 
     The object's first field points to the table, as in COM, or the object does itself, as in Apple's plugins, or the
-    manifest says how to get there. Only the last counts if `stated`, before a function of the same name in the header."""
+    manifest says how to get there. Only the last counts if `stated`, before a function of that name in the header."""
     for of, method, rule in readings(cls.conv.rules_of("methods"), name):
         own = RawTypeRef(f"{of} *", of, 1, c_tag="" if of in cls.unit.types else cls.conv.first_token("struct_kw"))
         if rule:
