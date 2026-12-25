@@ -18,9 +18,6 @@ from .scheduler import Job
 from .store import digest, key
 
 WAYS = ("load", "system", "framework", "pkg-config", "file", "sources")
-ARCHIVE = b"!<arch>\n"
-# How a shared library begins, and what comes before its name in it.
-SHARED = {b"\x7fELF": "", b"\xcf\xfa\xed\xfe": "@rpath/", b"\xca\xfe\xba\xbe": "@rpath/", b"MZ": ""}
 
 
 def libraries(run, root: str):
@@ -87,12 +84,12 @@ def linked_with(run, root: str, way: str, value: str, entry: dict, link: dict, o
         return [f"there's no file '{value}'"]
     if way == "file":
         data = Path(path).read_bytes()
-        archive, name = data.startswith(ARCHIVE), os.path.basename(path)
-        before = next((before for start, before in SHARED.items() if data.startswith(start)), None)
-        if before is None and not archive:
-            return [f"'{value}' isn't a library"]  # a text can be a script for the linker, which could do anything
-        if not archive and f"{before}{name}\0".encode() not in data:  # a program looks for this name
-            return [f"'{value}' doesn't have the name {before}{name} in it, so a program wouldn't find it"]
+        archive, (name, *starts) = data.startswith(b"!<arch>\n"), target(run).flags_of("library") or [""]
+        if not archive and not data.startswith(tuple(map(bytes.fromhex, starts))):
+            # A text can be a script for the linker, which could do anything.
+            return [f"'{value}' isn't a library for {target(run).name}"]
+        if not archive and f"{(name := name.format(name=os.path.basename(path)))}\0".encode() not in data:
+            return [f"'{value}' doesn't have the name {name} in it, so a program wouldn't find it"]
         link["flags"] += [path] if archive else [
             flag.format(path=path) for flag in target(run).flags_of("beside")]
         link["files"].append(path)

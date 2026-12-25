@@ -226,8 +226,8 @@ def declared(each: dict):
 
 
 def read_foreign(conv: conventions.Convention, store: str, names: list[str], paths: list[str]) -> RawUnit:
-    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these names,
-    and the types that they need. No package that a tool is built from has a binding of such a file."""
+    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
+    names, and the types that they need. No package that a tool is built from has a binding of such a file."""
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
               "threads": conv.rules_of("thread")}
     try:
