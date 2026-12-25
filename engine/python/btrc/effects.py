@@ -75,6 +75,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
     ends, results, moved = releases.lasts(checker, declaration)
+    alone = own["exclusive_params"] and [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]]
+    checker.owned, checker.taken = [each for each in alone if types[each.type].reference_counted], set()
+    ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.objects(types, each.type))
     code: dict[Core, tuple] = {}  # each closure without a restriction that this makes, with its node
     function_in = cache(lambda name: next((types[each] for each in releases.objects(types, name) if (
         checker.language.closure_category in types[each].categories)), None))  # also of one that can be absent
@@ -139,12 +142,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         limited = risk != "" and set(box_effs) & set(enforced)
         known = limited or checker.has_exclusive or checker.has_statics or own.get("constructor") or any(
             item.type and types[item.type].reference_counted for item in every(node))  # it can have made an object
-        alone = [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]] if (
-            node is declaration and own["exclusive_params"]) else ()
         reach = groups.Groups(checker, cache(lambda name: sharing.shares(checker, name) or types[name].native),
-                              cache(lambda name: sharing.shares(checker, name, inside=False)), alone,
-                              node is declaration and own["exclusive"] == "result" and not checker.table.native,
-                              suppose)
+                              cache(lambda name: sharing.shares(checker, name, inside=False)),
+                              gives=node is declaration and own["exclusive"] == "result" and not checker.table.native,
+                              alone=alone if node is declaration else (), suppose=suppose)
         if known:
             reach.check(node)
             statics.update(reach.changed)

@@ -109,7 +109,7 @@ class TestLibraryTesting(unittest.TestCase):
             "UnixSocket.btrc",
             "PosixUnixSocket.btrc",
             "ProcessMetrics.btrc",
-            "PosixMetrics.btrc",
+            "MetricsPosix.btrc",
             "PngDiff.btrc",
             "UIMonkey.btrc",
             "UIAppDriver.btrc",

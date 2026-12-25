@@ -7,7 +7,7 @@ import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;
 import Library.Core.Time.Clock;
 import Library.System.File;
-import Library.System.FileSync;
+import Library.System.FileTarget;
 import Library.System.Path;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
