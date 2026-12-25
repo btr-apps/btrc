@@ -15,7 +15,7 @@ from .build import packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser, below
-from .store import key, places, saved
+from .store import digest, places, saved
 from .types import Checker
 
 _languages: dict[tuple[str, str, str], loader.Language] = {}
@@ -301,7 +301,7 @@ class Declarations:
                     added.update({"implicit": True, "end": added["first"]} if end else {})
         for each in self.declarations:  # each tree as one string, now that it is whole
             each["tree"] = written(each["tree"])
-            each["hash"] = key(each["tree"])
+            each["hash"] = digest(each["tree"].encode())
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
                 "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
                                    {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
