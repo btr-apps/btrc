@@ -26,7 +26,7 @@ import os
 import time
 from pathlib import Path
 
-from . import reader, toolchain
+from . import languages, reader, toolchain
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import Engine, Peek
@@ -71,6 +71,7 @@ class Run:
                 self.asked = toolchain.Background(lambda: toolchain.ask(self.inputs.cc, self.store))
             self.identify()
             in_a_worker = self.setup()
+            languages.share(self.base)
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to

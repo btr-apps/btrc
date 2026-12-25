@@ -32,12 +32,7 @@ def language(job: dict) -> loader.Language:
     known = job["language"], raw_id, req
     store_dir = Path(job["store"]) / "lang" if job.get("store") and raw_id else None
     if known in _languages:
-        loaded = _languages[known]
-        if store_dir is not None and loaded._tables and loaded._cache_target:
-            cache = store_dir / f"{raw_id}-{loaded._cache_target}"
-            if not any(map(os.path.exists, places(job["store"], "lang", cache.name))):
-                _write_cache(cache, loaded._tables)
-        return loaded
+        return _languages[known]
     directory = Path(job["language"])
     chosen, selected = req, None
     cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
@@ -135,6 +130,15 @@ def target_of(job: dict, lazy: bool = False) -> templates.Target:
             _write_cache(Path(job["store"], "lang", known), sorted(compiled.identifiers))
         loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
+
+
+def share(job: dict) -> None:
+    """Writes what the workers of a build start with into its store, if this process loaded it for another one."""
+    loaded, target = language(job), target_of(job)
+    name = f"{job['raw']}-{loaded._cache_target}"
+    for file, value in ((name, loaded._tables), (f"{name}-names", sorted(target.identifiers))):
+        if loaded._cache_target and not any(map(os.path.exists, places(job["store"], "lang", file))):
+            _write_cache(Path(job["store"], "lang", file), value)
 
 
 def bind_overloads(language: loader.Language) -> None:
