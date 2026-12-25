@@ -18,6 +18,12 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
+    @unittest.expectedFailure  # The same missing assignment is reported again for each call.
+    def test_a_bad_generic_constructor_has_one_error(self):
+        self.reports("Program.btrc:3:9: error E0116: the constructor must set 'value'",
+                     "Box<i64> whole = Box(5);", "Box<bool> flag = Box(true);",
+                     before="class Box<T> {\n\tpublic T value;\n\tpublic Box(T value) {}\n}\n\n")
+
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
