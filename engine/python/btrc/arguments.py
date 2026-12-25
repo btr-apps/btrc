@@ -21,8 +21,8 @@ def check(checker, core: Core, index: int, function: dict | None, value: list, d
     if without := core.feature.parameters[index].annotation("without"):
         kept = [n for n, each in enumerate(expected) if str(without.values[0]) not in checker.types[each].categories]
         if len(expected) - len(kept) > 1:
-            raise CheckError(value[0].word, "E0103", f"'{function['name']}' has more than one parameter that a call "
-                                                     f"leaves out")
+            raise CheckError(core.word, "E0103",
+                             f"'{function['name']}' has more than one parameter that a call leaves out")
         function = {**function, **{key: [function[key][n] for n in kept] for key in ("parameters", "labels")
                                    if key in function}}
         expected = function["parameters"]

@@ -1,7 +1,5 @@
 """Constants and global variables of a foreign header, each bound as a function that reads it."""
 
-from __future__ import annotations
-
 import re
 
 from . import bind_report as brep, bind_rules as br

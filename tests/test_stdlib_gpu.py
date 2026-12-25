@@ -213,7 +213,6 @@ void main() {
         lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.Core.Math;
 import Library.GPU.Backend;
-import Library.GPU.Commands;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
@@ -221,6 +220,7 @@ import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.Queue;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
@@ -234,25 +234,25 @@ Handle<GpuTexture> closedTexture() {
 
 void main() {
 	Handle<GpuBuffer> b1 = Handle<GpuBuffer>();
-	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
-	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(Handle<GpuRenderPipeline>()))
-		&& !requiresComputePass(GpuCommand.SetRenderPipeline(Handle<GpuRenderPipeline>()))
-		&& requiresComputePass(GpuCommand.SetComputePipeline(Handle<GpuComputePipeline>()))
-		&& !requiresRenderPass(GpuCommand.SetComputePipeline(Handle<GpuComputePipeline>()))
-		&& requiresRenderPass(GpuCommand.Draw(3, 1, 0, 0))
-		&& requiresComputePass(GpuCommand.Dispatch(1, 1, 1))
-		&& allowedOutsidePass(GpuCommand.CopyBufferToBuffer(b1, 0, b1, 0, 16))
-		&& commandName(GpuCommand.EndRenderPass) == "END_RENDER_PASS"
-		&& commandOpcode(GpuCommand.BufferBarrier(b1, GpuResourceState.Undefined, GpuResourceState.CopySrc)) == 19;
+	// 1. A command in the wrong place is refused, and says its name.
+	bool placeOk = true;
+	GpuCommandEncoder place = GpuCommandEncoder("place");
+	try { place.setRenderPipeline(Handle<GpuRenderPipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setRenderPipeline"); }
+	try { place.setComputePipeline(Handle<GpuComputePipeline>()); placeOk = false; } catch (StateError e) { placeOk = placeOk && e.message().contains("setComputePipeline"); }
+	place.beginRenderPass(ColorAttachmentDesc(closedTexture()));
+	try { place.setComputePipeline(Handle<GpuComputePipeline>()); placeOk = false; } catch (StateError e) {}
+	place.endRenderPass();
+	place.beginComputePass();
+	try { place.setRenderPipeline(Handle<GpuRenderPipeline>()); placeOk = false; } catch (StateError e) {}
 
 	// 2. Encoder pass state machine + NaN/Inf viewport rejection.
 	GpuCommandEncoder bad = GpuCommandEncoder("neg");
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	try { bad.beginRenderPass(Handle<GpuTexture>()); encErrs = false; } catch (InvalidArgumentError e) {}
-	bad.beginRenderPass(closedTexture());
-	try { bad.beginRenderPass(closedTexture()); encErrs = false; } catch (StateError e) {}
+	try { bad.beginRenderPass(ColorAttachmentDesc(Handle<GpuTexture>())); encErrs = false; } catch (InvalidArgumentError e) {}
+	bad.beginRenderPass(ColorAttachmentDesc(closedTexture()));
+	try { bad.beginRenderPass(ColorAttachmentDesc(closedTexture())); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
 	try { bad.copyBufferToBuffer(b1, 0, b1, 0, 4); encErrs = false; } catch (StateError e) {}
@@ -348,10 +348,10 @@ void main() {
 
 					// A clear color that isn't a number is refused, and one outside 0 to 1 is clamped.
 					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
-					try { nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, nanF); guardsOk = false; } catch (InvalidArgumentError e) {}
-					nanEnc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, -0.5, 2.5, 1.0);
+					try { nanEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(nanF, 0.0, 0.0, 1.0))); guardsOk = false; } catch (InvalidArgumentError e) {}
+					nanEnc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, -0.5, 2.5, 1.0)));
 					nanEnc.endRenderPass();
-					nanEnc.beginRenderPass(r8Tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.5, 0.0, 0.0, 1.0);
+					nanEnc.beginRenderPass(ColorAttachmentDesc(r8Tex.id, clearColor = f32x4(0.5, 0.0, 0.0, 1.0)));
 					nanEnc.endRenderPass();
 					dev.queue.submit(nanEnc.finish());
 					MemoryRange<u8> nanPx = tex.readMipBytes(0, 0);
@@ -362,19 +362,19 @@ void main() {
 					GpuCommandEncoder enc = dev.createCommandEncoder("frame");
 					enc.bufferBarrier(padBuf.id, GpuResourceState.Undefined, GpuResourceState.CopySrc);
 					enc.textureBarrier(tex.id, GpuResourceState.Undefined, GpuResourceState.RenderTarget);
-					enc.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 1.0, 0.5, 0.0, 1.0);
+					enc.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
 					enc.setRenderPipeline(rp.id);
 					enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0));
 					enc.setScissor(Rect(0.0, 0.0, 4.0, 4.0));
 					enc.setVertexBuffer(0, padBuf.id, 0);
-					enc.setIndexBuffer(dstBuf.id, 0, true);
+					enc.setIndexBuffer(dstBuf.id);
 					enc.draw(3);
 					enc.drawIndexed(6);
 					enc.endRenderPass();
 					enc.textureBarrier(tex.id, GpuResourceState.RenderTarget, GpuResourceState.CopySrc);
-					enc.copyTextureToBuffer(tex.id, 0, 0, 0, 4, 4, dstBuf.id, 0, 256);
+					enc.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 4, 4), BufferRows(dstBuf.id, 0, 256));
 					enc.textureBarrier(tex.id, GpuResourceState.CopySrc, GpuResourceState.CopyDst);
-					enc.copyBufferToTexture(padBuf.id, 0, 16, tex.id, 1, 0, 0, 2, 2);
+					enc.copyBufferToTexture(BufferRows(padBuf.id, 0, 16), TextureRegion(tex.id, 0, 0, 2, 2, 1));
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
 					enc.bindBuffer(0, dstBuf.id);
@@ -389,7 +389,7 @@ void main() {
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
-						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
+						&& built.counts.draws == 2 && built.counts.dispatches == 1 && built.counts.copies == 2 && built.counts.barriers == 4
 						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
@@ -402,14 +402,14 @@ void main() {
 					try { dev.queue.submit(badB.finish()); guardsOk = false; } catch (StateError e) {}
 
 					GpuCommandEncoder noIdx = dev.createCommandEncoder("noIdx");
-					noIdx.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+					noIdx.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
 					noIdx.setRenderPipeline(rp.id);
 					noIdx.drawIndexed(3);
 					noIdx.endRenderPass();
 					try { dev.queue.submit(noIdx.finish()); guardsOk = false; } catch (StateError e) {}
 
 					GpuCommandEncoder badSlot = dev.createCommandEncoder("badSlot");
-					badSlot.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+					badSlot.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
 					badSlot.setVertexBuffer(dev.limits.maxVertexBuffers, padBuf.id, 0);
 					badSlot.endRenderPass();
 					try { dev.queue.submit(badSlot.finish()); guardsOk = false; } catch (IndexError e) {}
@@ -421,13 +421,13 @@ void main() {
 					try { dev.queue.submit(badBg.finish()); guardsOk = false; } catch (IndexError e) {}
 
 					GpuCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
-					badPitch.copyBufferToTexture(padBuf.id, 0, I64_MAX, tex.id, 0, 0, 0, 2, 2);
+					badPitch.copyBufferToTexture(BufferRows(padBuf.id, 0, I64_MAX), TextureRegion(tex.id, 0, 0, 2, 2));
 					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (InvalidArgumentError e) {}
 					} finally { cp.close(); }
 					} finally { rp.close(); }
 					// Closing pipelines unregisters them from backend state.
 					GpuCommandEncoder closedPipeEnc = dev.createCommandEncoder("closedPipe");
-					closedPipeEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+					closedPipeEnc.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
 					closedPipeEnc.setRenderPipeline(closedRpId);
 					closedPipeEnc.endRenderPass();
 					try { dev.queue.submit(closedPipeEnc.finish()); guardsOk = false; } catch (StateError e) {}
@@ -483,7 +483,7 @@ void main() {
 	}
 	customBackendOk = customBackendOk && customImpl.isClosed && mismatchRejected && closedSubmitRejected;
 
-	Console.print(metaOk && encErrs && sealed.length == 4 && limErrs);
+	Console.print(placeOk && encErrs && sealed.length == 4 && limErrs);
 	Console.print(execOk && guardsOk && closedChildOk && customBackendOk);
 }
 """)
@@ -610,7 +610,7 @@ import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	// 1. TileKey bit-width validation, equality, hashing, and injective packedKey.

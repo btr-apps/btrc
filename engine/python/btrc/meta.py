@@ -12,7 +12,7 @@ from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageErro
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
-TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget\s+\w+\s*;', re.MULTILINE)
+TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
 FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
@@ -177,8 +177,11 @@ def targets_of(path: Path, file: str) -> list[Declaration]:
     """The targets that a file declares, without reading what comes after the last one."""
     text = path.read_text()
     end = max((found.end() for found in TARGET_DECL.finditer(text)), default=0)
-    return [each for each in Reader(text[:end], file).declarations()
-            if isinstance(each, Declaration) and each.keyword == "target"]
+    try:
+        declared = Reader(text[:end], file).declarations()
+    except LanguageError:  # what looks like the last one is in the body of a feature
+        declared = Reader(text, file).declarations()
+    return [each for each in declared if isinstance(each, Declaration) and each.keyword == "target"]
 
 
 def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:

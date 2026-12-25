@@ -18,7 +18,7 @@ public enum TLSNamedGroup : u16 { Secp256r1 = 0x0017, Secp384r1 = 0x0018, X25519
 public enum TLSSignatureScheme : u16 { RsaPkcs1Sha256 = 0x0401, EcdsaSecp256r1Sha256 = 0x0403, RsaPkcs1Sha384 = 0x0501, EcdsaSecp384r1Sha384 = 0x0503, RsaPkcs1Sha512 = 0x0601, RsaPssRsaeSha256 = 0x0804, RsaPssRsaeSha384 = 0x0805, RsaPssRsaeSha512 = 0x0806, Ed25519 = 0x0807, RsaPssPssSha256 = 0x0809, RsaPssPssSha384 = 0x080A, RsaPssPssSha512 = 0x080B }
 
 /// The extensions (RFC 8446, 4.2).
-public enum TLSExtensionType : u16 { ServerName = 0, MaxFragmentLength = 1, StatusRequest = 5, SupportedGroups = 10, SignatureAlgorithms = 13, UseSrtp = 14, Heartbeat = 15, ALPN = 16, SignedCertificateTimestamp = 18, ClientCertificateType = 19, ServerCertificateType = 20, Padding = 21, PreSharedKey = 41, EarlyData = 42, SupportedVersions = 43, Cookie = 44, PSKKeyExchangeModes = 45, CertificateAuthorities = 47, OIDFilters = 48, PostHandshakeAuth = 49, SignatureAlgorithmsCert = 50, KeyShare = 51 }
+enum TLSExtensionType : u16 { ServerName = 0, MaxFragmentLength = 1, StatusRequest = 5, SupportedGroups = 10, SignatureAlgorithms = 13, UseSrtp = 14, Heartbeat = 15, ALPN = 16, SignedCertificateTimestamp = 18, ClientCertificateType = 19, ServerCertificateType = 20, Padding = 21, PreSharedKey = 41, EarlyData = 42, SupportedVersions = 43, Cookie = 44, PSKKeyExchangeModes = 45, CertificateAuthorities = 47, OIDFilters = 48, PostHandshakeAuth = 49, SignatureAlgorithmsCert = 50, KeyShare = 51 }
 
 /// The alerts (RFC 8446, 6).
 public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, BadRecordMAC = 20, RecordOverflow = 22, HandshakeFailure = 40, BadCertificate = 42, UnsupportedCertificate = 43, CertificateRevoked = 44, CertificateExpired = 45, CertificateUnknown = 46, IllegalParameter = 47, UnknownCA = 48, AccessDenied = 49, DecodeError = 50, DecryptError = 51, ProtocolVersion = 70, InsufficientSecurity = 71, InternalError = 80, InappropriateFallback = 86, UserCanceled = 90, MissingExtension = 109, UnsupportedExtension = 110, UnrecognizedName = 112, BadCertificateStatusResponse = 113, UnknownPSKIdentity = 115, CertificateRequired = 116, NoApplicationProtocol = 120 }
@@ -38,7 +38,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 }
 
 /// How long the suite's key is.
-@inline @realtime @range(min = 1) public i64 tlsCipherKeyBytes(TLSCipherSuite suite) {
+@inline @realtime @range(min = 1) i64 tlsCipherKeyBytes(TLSCipherSuite suite) {
 	switch (suite) {
 		case TLSCipherSuite.Aes128GcmSha256:
 			return 16;
@@ -50,7 +50,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 }
 
 /// How long the suite's hash is, and with it each secret.
-@inline @realtime @range(min = 1) public i64 tlsCipherHashBytes(TLSCipherSuite suite) {
+@inline @realtime @range(min = 1) i64 tlsCipherHashBytes(TLSCipherSuite suite) {
 	switch (suite) {
 		case TLSCipherSuite.Aes128GcmSha256:
 			return 32;
@@ -62,12 +62,12 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 }
 
 /// Whether the suite hashes with SHA-384 and not with SHA-256.
-@inline @realtime public bool tlsCipherUsesSHA384(TLSCipherSuite suite) {
+@inline @realtime bool tlsCipherUsesSHA384(TLSCipherSuite suite) {
 	return tlsCipherHashBytes(suite) == 48;
 }
 
 /// Whether the suite encrypts with ChaCha20-Poly1305 and not with AES-GCM.
-@inline @realtime public bool tlsCipherIsChaCha(TLSCipherSuite suite) {
+@inline @realtime bool tlsCipherIsChaCha(TLSCipherSuite suite) {
 	return suite == TLSCipherSuite.ChaCha20Poly1305Sha256;
 }
 
@@ -110,7 +110,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 }
 
 /// How long a public key of the group is in a key share: a point uncompressed, or 32 bytes for X25519 (RFC 8446, 4.2.8.2).
-@inline @realtime @range(min = 1) public i64 tlsNamedGroupPublicKeyBytes(TLSNamedGroup group) {
+@inline @realtime @range(min = 1) i64 tlsNamedGroupPublicKeyBytes(TLSNamedGroup group) {
 	switch (group) {
 		case TLSNamedGroup.Secp256r1:
 			return 65;
@@ -154,7 +154,7 @@ public enum TLSAlertDescription : u8 { CloseNotify = 0, UnexpectedMessage = 10, 
 }
 
 /// Whether a handshake may be signed with it. RSA with PKCS #1 v1.5 is for certificates only (RFC 8446, 4.2.3).
-@inline @realtime public bool tlsSchemeAllowedInCertVerify(TLSSignatureScheme scheme) {
+@inline @realtime bool tlsSchemeAllowedInCertVerify(TLSSignatureScheme scheme) {
 	switch (scheme) {
 		case TLSSignatureScheme.RsaPkcs1Sha256:
 			return false;

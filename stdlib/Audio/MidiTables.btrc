@@ -1,10 +1,10 @@
 //! MidiTables: the numbers of MIDI 1.0 and of Standard MIDI Files, and what they are called.
 
 /// Starts a system exclusive message in a file.
-public const u8 MIDI_SYSEX_START = 0xF0;
+const u8 MIDI_SYSEX_START = 0xF0;
 
 /// Continues a system exclusive message in a file, or ends one.
-public const u8 MIDI_SYSEX_END = 0xF7;
+const u8 MIDI_SYSEX_END = 0xF7;
 
 /// Starts a meta event in a file.
 public const u8 MIDI_STATUS_META = 0xFF;
@@ -20,7 +20,7 @@ public enum MidiMetaType : u8 { TrackName = 0x03, EndOfTrack = 0x2F, SetTempo = 
 public enum MidiCC : u8 { BankSelectMsb = 0, ModWheel = 1, Breath = 2, FootController = 4, PortamentoTime = 5, DataEntryMsb = 6, Volume = 7, Balance = 8, Pan = 10, Expression = 11, BankSelectLsb = 32, Sustain = 64, Portamento = 65, Sostenuto = 66, Soft = 67, Legato = 68, Hold2 = 69, Timbre = 74, AllSoundOff = 120, ResetAllControllers = 121, LocalControl = 122, AllNotesOff = 123, OmniOff = 124, OmniOn = 125, MonoModeOn = 126, PolyModeOn = 127 }
 
 /// The channel message that a status byte starts, or `null` for a data byte or a system message.
-@inline @realtime public MidiStatus? midiStatusFromByte(u8 statusByte) {
+@inline @realtime MidiStatus? midiStatusFromByte(u8 statusByte) {
 	switch (statusByte & 0xF0) {
 		case 0x80:
 			return MidiStatus.NoteOff;
@@ -42,7 +42,7 @@ public enum MidiCC : u8 { BankSelectMsb = 0, ModWheel = 1, Breath = 2, FootContr
 }
 
 /// How many data bytes follow the status byte: 1 or 2.
-@inline @realtime @range(min = 1) public i64 midiStatusDataBytes(MidiStatus status) {
+@inline @realtime @range(min = 1) i64 midiStatusDataBytes(MidiStatus status) {
 	return status == MidiStatus.ProgramChange || status == MidiStatus.ChannelPressure ? 1 : 2;
 }
 
@@ -107,7 +107,7 @@ public enum MidiCC : u8 { BankSelectMsb = 0, ModWheel = 1, Breath = 2, FootContr
 }
 
 /// The name of `note` without its octave, with sharps for the black keys.
-@noThrow public string midiPitchClassName(i32 note) {
+@noThrow string midiPitchClassName(i32 note) {
 	switch ((note % 12 + 12) % 12) {
 		case 0:
 			return "C";

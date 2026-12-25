@@ -1,0 +1,59 @@
+//! Package: finds the package of a file, and the system that the file is for.
+
+import Library.Core.Data.TOML;
+import Library.System.{Env, File, Path};
+
+const string MANIFEST = "btrc.toml";
+
+/// The folder of the package that a file is in, or null if there is none.
+string? packageOf(string path) {
+	string folder = Path.parent(path);
+	while (!File.exists(Path.join(folder, MANIFEST))) {
+		string above = Path.parent(folder);
+		if (above == folder || above.isEmpty) {
+			return null;
+		}
+		folder = above;
+	}
+	return folder;
+}
+
+Vector<string> texts(TOMLValue? value) {
+	Vector<string> made = [];
+	if (value != null) {
+		for each in TOML.asArray(value) || Vector<TOMLValue>() {
+			made.push(TOML.asString(each) || "");
+		}
+	}
+	return made;
+}
+
+/// The system that a file of a package is for, as a target's name, if the package has it for other systems only. Else an empty
+/// text.
+string targetOf(string package, string path) {
+	string own = PlatformInfo.current().os;
+	string target = "";
+	try {
+		TOMLValue? platform = TOML.parse(File.readText(Path.join(package, MANIFEST)))["platform"];
+		TOMLValue? modules = platform == null ? null : (TOML.asTable(platform) || Map<string, TOMLValue>())["modules"];
+		if (modules == null) {
+			return "";
+		}
+		for each in TOML.asArray(modules) || Vector<TOMLValue>() {
+			Map<string, TOMLValue> entry = TOML.asTable(each) || Map<string, TOMLValue>();
+			TOMLValue? file = entry["file"];
+			Vector<string> files = texts(entry["modules"]);
+			files.push(file == null ? "" : TOML.asString(file) || "");
+			for name in files {
+				if (!name.isEmpty && Path.normalize(Path.join(package, name)) == path) {
+					Vector<string> systems = texts(entry["os"]);
+					if (systems.contains(own)) {
+						return "";
+					}
+					target = systems.first() || target;
+				}
+			}
+		}
+	} catch (IError ignored) {}  // the engine tells what is wrong with a manifest
+	return target;
+}
