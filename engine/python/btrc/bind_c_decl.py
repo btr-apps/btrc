@@ -92,10 +92,10 @@ class Grammar:
         self.kinds = {
             **{word: "qualifier" for word in role("qualifiers") - words}, **{word: "word" for word in words},
             **{word: "dropped" for word in role("ptr_drop_qual")},
-            **{word: "const" for word in conv.syntax_union("const_tok", "const_kw")},
+            **{word: "readOnly" for word in conv.syntax_union("const_tok", "const_kw")},
             **{word: "tag" for word in conv.syntax_union("struct_kw", "union_kw", "enum_kw")},
-            **{word: "group" for word in conv.syntax_union("typeof_kw", "atomic_kw")},
-            **{word: "enum" for word in role("cf_enum")}}
+            **{word: "wrapper" for word in conv.syntax_union("typeof_kw", "atomic_kw")},
+            **{word: "namedEnum" for word in role("cf_enum")}}
         self.notes = {
             **{word: ("own", own) for own, name in OWNERS.items() for word in role(name)},
             **{word: ("avail", "") for word in role("availability")},
@@ -197,18 +197,18 @@ class Grammar:
                 self._tag(found, said)
                 typed = True
                 continue
-            if kind == "enum" and not typed:
+            if kind == "namedEnum" and not typed:
                 self._named_enum(found)
                 typed = True
                 continue
-            if kind == "group" and self.toks[self.pos + 1] == "(":
+            if kind == "wrapper" and self.toks[self.pos + 1] == "(":
                 start, self.pos = self.pos, self.pos + 1
                 self.pos, typed = self.close(), True
                 found.words += self.toks[start:self.pos]
                 continue
-            if kind == "const":
+            if kind == "readOnly":
                 found.const = True
-            elif kind in ("word", "qualifier", "group"):
+            elif kind in ("word", "qualifier", "wrapper"):
                 found.words.append(tok)
                 typed = typed or kind == "word"
             elif kind is None and not typed and tok.isidentifier():
@@ -313,8 +313,8 @@ class Grammar:
         return name in self.kinds or name in self.conv.type_maps or name in self.unit.types or name in self.objc_types
 
     def _nests(self, needed: bool) -> bool:
-        """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`, that of
-        a type is declared again."""
+        """Whether the parenthesis at `pos` is around a name, and not around parameters. Where a name is `needed`,
+        that of a type is declared again."""
         at = self.pos + 1
         while self.toks[at] in self.facts:
             at += 1
@@ -337,9 +337,9 @@ class Grammar:
                 if stars and "nullable" in own:
                     stars[-1][2] = own.pop("nullable")
                 continue
-            elif stars and self.kinds.get(tok) in ("const", "dropped", "qualifier"):
-                stars[-1][1] = stars[-1][1] or self.kinds[tok] == "const"
-            elif stars and self.kinds.get(tok) == "group" and self.toks[self.pos + 1] != "(":
+            elif stars and self.kinds.get(tok) in ("readOnly", "dropped", "qualifier"):
+                stars[-1][1] = stars[-1][1] or self.kinds[tok] == "readOnly"
+            elif stars and self.kinds.get(tok) == "wrapper" and self.toks[self.pos + 1] != "(":
                 own["kind"] = tok  # an atomic pointer
             else:
                 break
