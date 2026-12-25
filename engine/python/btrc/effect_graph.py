@@ -374,16 +374,12 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
 
     for maker, type in makers.items():
         kinds = sharing.reached([type], below)[1:]
-        methods = sharing.reached(used(maker), used) if kinds else ()
-        runs = [(one, f"uses '{method[1][:-1]}' on it: call it when the object is made, or let '{maker[1]}' use a "
-                 "private member function") for method in methods for one in sharing.reached([method], below)[1:]]
-        if kinds and any(declared(each).get("out") for each in (maker, *methods)):
-            runs += [(one, "gives it to other code: do that when the object is made")
-                     for one in places if one[1][-1] == "#"]
-        for one, why in runs:
-            own = one[1].partition(".")[0]
-            if (one[0], f"{own}#", *one[2:]) in kinds:
-                found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
-                    f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes the "
-                    f"object, {why}")))
+        for method in sharing.reached(used(maker), used) if kinds else ():
+            for one in sharing.reached([method], below)[1:]:
+                own = one[1].partition(".")[0]
+                if (one[0], f"{own}#", *one[2:]) in kinds:
+                    found.setdefault((*places[one], 0, "E0116"), (*places[one], 0, "E0116", (
+                        f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
+                        f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let "
+                        f"'{maker[1]}' use a private member function")))
     return list(found.values())

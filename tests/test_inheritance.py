@@ -364,16 +364,6 @@ class Inheritance(Case):
                      "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base.replace(
                          "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
                          1) + kid.format("start"), corpus="Gallery")
-        # Or if other code gets the object, which could call any method. A class that nothing extends can give it away.
-        see = "class Watch {\n\tpublic static void see(Base base) {\n\t\tbase.start();\n\t}\n}\n\n"
-        for start, more in ("Watch.see(self);", ""), ("self.begin();", "\n\tprivate void begin() {\n\t\tWatch.see(self);\n\t}\n"):
-            with self.subTest(start):
-                text = see + base.replace("self.start();\n\t}\n", f"{start}\n\t}}\n{more}")
-                self.prints(["1"], "Console.print(Base().n);", before=text, corpus="Gallery")
-                [found] = self.program(("Console.print(Kid().n);",), text + kid.format("start"), "Gallery", {}).build(
-                    ).diagnostics
-                self.assertIn("E0116: 'Kid.start' can run before 'Kid' has set its fields, because 'Base.Base', which "
-                              "makes the object, gives it to other code: do that when the object is made", found)
         for mark in ("", "@ui "):
             self.prints(["1"], "Console.print(Kid().n);", before=base.replace(
                 "self.start();", "self.n = 1;\n\t\tself.kept.push(() => { self.start(); });").replace(
