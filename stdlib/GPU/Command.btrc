@@ -79,10 +79,6 @@ public enum GPUCommand {
 	CopyTextureToTexture(TextureRegion source, TextureRegion target),
 	/// Makes the smaller mip levels of a texture from its first.
 	GenerateMipmaps(Handle<GPUTexture> textureId),
-	/// Says that a texture is used for something else from here on.
-	TextureBarrier(Handle<GPUTexture> textureId, GPUResourceState beforeState, GPUResourceState afterState),
-	/// Says that a buffer is used for something else from here on.
-	BufferBarrier(Handle<GPUBuffer> bufferId, GPUResourceState beforeState, GPUResourceState afterState),
 }
 
 /// The function of `GPUCommandEncoder` that records `cmd`, for errors.
@@ -138,10 +134,6 @@ public enum GPUCommand {
 			return "copyTextureToTexture";
 		case GPUCommand.GenerateMipmaps(_):
 			return "generateMipmaps";
-		case GPUCommand.TextureBarrier(_, _, _):
-			return "textureBarrier";
-		case GPUCommand.BufferBarrier(_, _, _):
-			return "bufferBarrier";
 	}
 }
 

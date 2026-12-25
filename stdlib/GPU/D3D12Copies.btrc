@@ -9,8 +9,12 @@ import Library.GPU.D3D12Sync;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
+import Library.GPU.IntegerPixels;
 import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
+
+// How much of a texture `fill` copies at once.
+const i64 D3D12_FILL_BYTES = 262144;
 
 /// Records copies into the command list being built, reusing one set of records.
 class D3D12CopyEncoder {
@@ -23,6 +27,8 @@ class D3D12CopyEncoder {
 	D3D12_TEXTURE_COPY_LOCATION srcTexture;
 	D3D12_TEXTURE_COPY_LOCATION dstTexture;
 	MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
+	// The texels that `fill` repeats.
+	MemoryRange<u8> texels = MemoryRange.allocate<u8>(D3D12_ROW_PITCH_ALIGNMENT);
 
 	D3D12CopyEncoder(ID3D12Device device, D3D12SubmitQueue submits) {
 		self.device = device;
@@ -143,6 +149,32 @@ class D3D12CopyEncoder {
 		}
 		self.sync.nextCommand();
 		self.copyLevel(cl, true, level, levelPitch, dst, at);
+	}
+
+	/// Fills all of a mip level's slice with one texel of an integer format. Its first rows go through upload memory from
+	/// `arena`, and the GPU repeats them.
+	void fill(ID3D12GraphicsCommandList cl, D3D12UploadArena arena, D3D12TextureEntry tex, TextureRegion whole, u32x4 texel) {
+		i64 texelBytes = bytesPerPixel(tex.format);
+		for (i64 at = 0; at < self.texels.length; at += texelBytes) {
+			writeIntegerPixel(self.texels, at, tex.format, texel);
+		}
+		i64 pitch = d3d12AlignUp(i64(whole.width) * texelBytes, D3D12_ROW_PITCH_ALIGNMENT);
+		i32 rowsAtOnce = i32(Math.clamp(D3D12_FILL_BYTES / pitch, 1, i64(whole.height)));
+		i64 size = pitch * i64(rowsAtOnce);
+		D3D12Place place = arena.take(self.submits.gpu.memory, size, D3D12_ROW_PITCH_ALIGNMENT);
+		ForeignWriteView? memory = place.buffer.mapped;
+		if (memory == null) {
+			throw StateError("Direct3D 12 upload memory is not mapped");
+		}
+		for (i64 at = 0; at < size; at += self.texels.length) {
+			memory.writeBytesAt(place.offset + at, self.texels);
+		}
+		D3D12BufferEntry rows = self.roomFor(size);
+		self.bufferToBuffer(cl, place.buffer, place.offset, rows, 0, size);
+		self.sync.nextCommand();
+		for (i32 y = 0; y < whole.height; y += rowsAtOnce) {
+			self.copyRows(cl, true, rows, ownRows(pitch), tex, 0, TextureRegion(whole.texture, 0, y, whole.width, Math.min(rowsAtOnce, whole.height - y), whole.mipLevel, whole.layer));
+		}
 	}
 
 	void textureToBuffer(ID3D12GraphicsCommandList cl, D3D12TextureEntry src, i64 plane, TextureRegion at, D3D12BufferEntry dst, BufferRows rows) {

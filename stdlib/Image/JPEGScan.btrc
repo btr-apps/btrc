@@ -72,9 +72,8 @@ class JPEGScan {
 	bool canEndEarly = false;
 	/// Why nothing of the scan can be read any more, if that ends the image too.
 	FormatError? ended = null;
-	/// The first row of the frame's MCUs for which anything is damaged or lost, and why, unless an error ends the scan there.
-	i64 damagedRow = I64_MAX;
-	string? problem = null;
+	/// The first row of the frame's MCUs for which anything is damaged or lost, unless the file is cut off there.
+	JPEGDamage damage = JPEGDamage();
 	/// The first row of MCUs that there is room for.
 	i64 firstRow = 0;
 	/// How many blocks still have nothing more in this scan.
@@ -203,7 +202,6 @@ class JPEGScan {
 		self.reader.restarts = first * self.columns / self.restartInterval;
 		self.resumeAt = 0;
 		self.ended = null;
-		self.damagedRow = I64_MAX;
 		self.begin();
 		for (i64 row = first; row < end; row += 1) {
 			self.readRow(row);
@@ -228,7 +226,7 @@ class JPEGScan {
 	}
 
 	/// Reads the row `row` of the scan. Where data is damaged it goes on at the next restart marker. Throws if the image ends before
-	/// this row or, in a file that is cut off or has no restart markers, in it.
+	/// this row or, in a file that is cut off or has one scan without restart markers, in it.
 	@send void readRow(i64 row) {
 		self.column = 0;
 		while (self.column < self.columns) {
@@ -248,6 +246,9 @@ class JPEGScan {
 			}
 		}
 		self.nextRow = row + 1;
+		if (self.nextRow == self.rows && self.resumeAt < self.rows * self.columns && self.reader.hasIntervalsLeft()) {
+			self.noteDamage(self.reader.restarts, "JPEG: a scan has more data than the image");
+		}
 	}
 
 	/// Reads the MCUs of the row `row` from `column` on.
@@ -281,36 +282,37 @@ class JPEGScan {
 		self.reader.requireData();
 	}
 
-	/// Finds where the data goes on after `error`. Throws it if the scan has no restart markers, or if the file is cut off here.
+	/// Notes that the data from the interval number `interval` on is damaged. Wrong bits can still say something, so nobody knows
+	/// where in an interval the damage began. Without restart markers all of the scan is one.
+	@send private void noteDamage(i64 interval, string problem) {
+		self.damage.note(interval * self.restartInterval / self.columns / self.rowsPerMCU, problem, self.restartInterval == 0);
+	}
+
+	/// Finds where the data goes on after `error`. Throws it if the file is cut off here, or if this is the only scan and has no
+	/// restart markers.
 	@send private void recover(FormatError error) {
 		i64 interval = self.restartInterval;
-		if (interval == 0) {
-			throw error;
-		}
 		JPEGBitReader reader = self.reader;
 		i64 total = self.rows * self.columns;
 		i64 current = reader.restarts;
-		// If all of the current interval was read and its data ends there, only what follows it is missing or damaged.
-		bool isRead = self.untilRestart == 0 && reader.window.count >= 0;
-		bool isAtEnd = isRead && !reader.hasDataLeft();
-		i64 left = JPEGFrame.unitsFor(total, interval) - current - 2;
+		// If the data of the current interval ends where it was read to, only what follows it is missing or damaged.
+		bool isRight = interval > 0 && self.untilRestart == 0 && reader.window.count >= 0 && !reader.hasDataLeft();
+		i64 left = interval == 0 ? -1 : JPEGFrame.unitsFor(total, interval) - current - 2;
 		i64? gap = left < 0 ? null : reader.findRestart(left);
-		if (gap == null) {
-			if (JPEGBitReader.nextMarker(reader.data, reader.window.pos) >= reader.data.length - 1) {
-				throw error;
-			}
-			self.resumeAt = total;
-			self.ended = self.canEndEarly ? null : error;
-		} else {
+		if (gap == null && JPEGBitReader.nextMarker(reader.data, reader.window.pos) >= reader.data.length - 1) {
+			throw error;
+		}
+		self.noteDamage(isRight ? current + 1 : current, error.text);
+		if (gap != null) {
 			self.resumeAt = reader.restarts * interval;
 			self.begin();
+			return;
 		}
-		i64 first = isRead && (isAtEnd || gap != 0) ? current + 1 : current;
-		i64 row = first * interval / self.columns / self.rowsPerMCU;
-		if (row < self.damagedRow) {
-			self.damagedRow = row;
-			self.problem = error.text;
+		if (interval == 0 && !self.canEndEarly) {
+			throw error;
 		}
+		self.resumeAt = total;
+		self.ended = self.canEndEarly ? null : error;
 	}
 
 	/// Reads the blocks of all components in one MCU.

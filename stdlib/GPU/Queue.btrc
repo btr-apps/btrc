@@ -222,12 +222,7 @@ public class GPUQueue implements IFrameClock {
 		i64 ticket = 0;
 		try {
 			self.rules.check(cmdBuf);
-			try {
-				self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
-			} catch (IError err) {
-				self.rules.undo();
-				throw err;
-			}
+			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
 			ticket = self.fence.nextTicket();
 			cmdBuf.markSubmitted(ticket);
 		} finally {

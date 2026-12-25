@@ -36,7 +36,7 @@ class FrameRing {
 	/// instead of the description's.
 	FrameRing(GPUResourceTable resources, SwapchainDesc desc, f64? displayRateHz, IFrameClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GPUFormat? format = null, GPUPresentMode? presentMode = null) {
 		self.resources = resources;
-		self.stream = FrameStream.forDisplay(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
+		self.stream = FrameStream(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
 		self.frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
 		self.slots = Vector<FrameSlot?>(i64(desc.bufferCount));
 		self.format = format || desc.format;

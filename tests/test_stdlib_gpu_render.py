@@ -115,7 +115,7 @@ void main() {
 				for (i64 i = 0; i < 64; i += 1) { Bytes.writeF32LE(initF, i * 4, f32(i) * 0.25); }
 				inBuf.writeBytes(0, initF);
 				GPUCommandEncoder enc = dev.createCommandEncoder("compute");
-				enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f32x4(1.0, 0.5, 0.0, 1.0)));
+				enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f64x4(1.0, 0.5, 0.0, 1.0)));
 				enc.endRenderPass();
 				enc.beginComputePass();
 				enc.setComputePipeline(cp.id);
@@ -231,7 +231,7 @@ void main() {
 				enc.setIndexBuffer(ib32.id); enc.drawIndexed(3, 1, 3);
 				enc.setRenderPipeline(flatPipe.id); enc.setScissor(Rect(0.0, 0.0, 16.0, 12.0)); enc.drawIndexed(3, 1, 0, 4);
 				enc.endRenderPass();
-				enc.beginRenderPass(ColorAttachmentDesc(hdrTex.id, clearColor = f32x4(0.0, 0.0, 0.25, 1.0)));
+				enc.beginRenderPass(ColorAttachmentDesc(hdrTex.id, clearColor = f64x4(0.0, 0.0, 0.25, 1.0)));
 				enc.setRenderPipeline(hdrPipe.id); enc.setVertexBuffer(0, vb.id, 0); enc.setVertexBuffer(1, instVb.id, 0); enc.draw(3, 2, 4);
 				enc.endRenderPass();
 				// Hazard + primitive restart strip + line strip!
@@ -241,11 +241,11 @@ void main() {
 				enc.setRenderPipeline(linePipe.id); enc.draw(3, 1, 0); // NaN/Inf/w<=0 line -> must safely drop!
 				enc.endRenderPass();
 				// Exact R32Uint + R16Unorm + R32Sint clear/draw!
-				enc.beginRenderPass(ColorAttachmentDesc(uintTex.id, clearColor = f32x4(777.0, 0.0, 0.0, 1.0)));
+				enc.beginRenderPass(ColorAttachmentDesc(uintTex.id, clearColor = f64x4(777.0, 0.0, 0.0, 1.0)));
 				enc.setRenderPipeline(uintPipe.id); enc.draw(3, 1, 3);
 				enc.endRenderPass();
-				enc.beginRenderPass(ColorAttachmentDesc(r16Tex.id, clearColor = f32x4(0.5, 0.0, 0.0, 1.0))); enc.endRenderPass();
-				enc.beginRenderPass(ColorAttachmentDesc(s32Tex.id, clearColor = f32x4(-42.0, 0.0, 0.0, 1.0))); enc.endRenderPass();
+				enc.beginRenderPass(ColorAttachmentDesc(r16Tex.id, clearColor = f64x4(0.5, 0.0, 0.0, 1.0))); enc.endRenderPass();
+				enc.beginRenderPass(ColorAttachmentDesc(s32Tex.id, clearColor = f64x4(-42.0, 0.0, 0.0, 1.0))); enc.endRenderPass();
 				dev.queue.submit(enc.finish());
 
 				MemoryRange<u8> cB = colorTex.readMipBytes(); MemoryRange<u8> dB = depthTex.readMipBytes();
@@ -280,7 +280,7 @@ void main() {
 				bool badTimeKept = false;
 				try { sc.present(f1, 1, -5); } catch (InvalidArgumentError e) { badTimeKept = isAcquired(sc, f1); }
 				GPUCommandEncoder sEnc = dev.createCommandEncoder("sc-frame");
-				sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f32x4(0.25, 0.5, 0.75, 1.0)));
+				sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f64x4(0.25, 0.5, 0.75, 1.0)));
 				sEnc.endRenderPass();
 				i64 tk = dev.queue.submitAndPresent(sEnc.finish(), sc, f1, 5000000);
 				bool badResizeKept = false;
@@ -394,7 +394,7 @@ void writeV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32
 
 			GPUCommandEncoder enc = dev.createCommandEncoder("parity");
 			enc.copyBufferToTexture(BufferRows(texUp.id, 0, 16), TextureRegion(srcTex.id, 0, 0, 4, 4));
-			enc.beginRenderPass(ColorAttachmentDesc(colorTex.id, clearColor = f32x4(0.1, 0.2, 0.3, 1.0)), DepthStencilAttachmentDesc(depthTex.id));
+			enc.beginRenderPass(ColorAttachmentDesc(colorTex.id, clearColor = f64x4(0.1, 0.2, 0.3, 1.0)), DepthStencilAttachmentDesc(depthTex.id));
 			enc.setViewport(Rect(0.0, 0.0, 32.0, 32.0), 0.0, 1.0); enc.setScissor(Rect(0.0, 0.0, 32.0, 32.0)); enc.setVertexBuffer(0, vb.id, 0);
 			enc.setRenderPipeline(texPipe.id); enc.bindTexture(0, srcTex.id); enc.bindSampler(0, samp.id); enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16); enc.drawIndexed(6);
 			enc.setRenderPipeline(flatPipe.id); enc.setIndexBuffer(ib32.id); enc.drawIndexed(3);
@@ -438,7 +438,7 @@ void main() {{
 				GPUBuffer rb = metalDev.createBuffer(256, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
 				try {{
 					GPUCommandEncoder sEnc = metalDev.createCommandEncoder("sc-clear");
-					sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f32x4(1.0, 0.0, 0.5, 1.0)));
+					sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f64x4(1.0, 0.0, 0.5, 1.0)));
 					sEnc.endRenderPass();
 					sEnc.copyTextureToBuffer(TextureRegion(f1.textureId, 0, 0, 4, 1), BufferRows(rb.id, 0, 256));
 					i64 beforeCbs = metal.executedCommandBuffers;
@@ -462,7 +462,7 @@ void main() {{
 				SwapchainFrame? fn = sc.acquireNextDrawable(curFence, i64(10000000 + iter * 8000000));
 				if (fn == null || fn.width != 128 || fn.height != 96) {{ resizeOk = false; break; }}
 				reuseEnc.reset("sc-loop");
-				reuseEnc.beginRenderPass(ColorAttachmentDesc(fn.textureId, clearColor = f32x4(0.0, 1.0, 0.0, 1.0)));
+				reuseEnc.beginRenderPass(ColorAttachmentDesc(fn.textureId, clearColor = f64x4(0.0, 1.0, 0.0, 1.0)));
 				reuseEnc.endRenderPass();
 				reuseEnc.finishInto(reuseCmd);
 				i64 beforeCbs = metal.executedCommandBuffers;
@@ -480,7 +480,7 @@ void main() {{
 				SwapchainFrame? hf = hdrSc.acquireNextDrawable(0, 1000000);
 				if (hf != null) {{
 					GPUCommandEncoder hEnc = metalDev.createCommandEncoder("hdr");
-					hEnc.beginRenderPass(ColorAttachmentDesc(hf.textureId, clearColor = f32x4(1.5, 0.5, 0.25, 1.0)));
+					hEnc.beginRenderPass(ColorAttachmentDesc(hf.textureId, clearColor = f64x4(1.5, 0.5, 0.25, 1.0)));
 					hEnc.endRenderPass();
 					metalDev.queue.submitAndPresent(hEnc.finish(), hdrSc, hf, 2000000);
 					adoptOk = hdrSc.colorSpace == GPUColorSpace.ExtendedLinearFloat16 && hdrSc.format == GPUFormat.RGBA16Float;
@@ -583,7 +583,7 @@ import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Format;
+import Library.GPU.{{Format, FormatMath}};
 import Library.GPU.MetalBackend;
 import Library.GPU.MetalSwapchain;
 import Library.GPU.PipelineDesc;
@@ -612,7 +612,7 @@ void writePackedV(MemoryRange<u8> dst, i64 idx, u16 ux, u16 uy, u32 r10, u32 g10
 
 MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 	MemoryRange<u8> raw = t.readMipBytes(mip, layer);
-	i32 w = GPUTexture.mipExtent(t.width, mip); i32 h = GPUTexture.mipExtent(t.height, mip);
+	i32 w = textureMipExtent(t.width, mip); i32 h = textureMipExtent(t.height, mip);
 	i64 rowB = i64(w) * bytesPerPixel(t.format); i64 pitch = t.mipRowPitch(mip);
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(rowB * i64(h));
 	for (i32 y = 0; y < h; y += 1) {{ out.copyRange(i64(y) * rowB, raw, i64(y) * pitch, rowB); }}
@@ -671,7 +671,7 @@ MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 			GPUCommandEncoder enc = dev.createCommandEncoder("r1");
 			// Pass 1: MRT (sRGB + RGA writeMask + RGBA8) + D24PlusStencil8 + Reverse-Z (1..0, Greater) + Stencil Replace 0x5A + VB0/UBO0@256/Push1/Spec0!
 			RenderPassDesc mrtPass = RenderPassDesc([
-				ColorAttachmentDesc(srgbTex.id, clearColor = f32x4(0.0, 0.0, 0.5, 1.0)),
+				ColorAttachmentDesc(srgbTex.id, clearColor = f64x4(0.0, 0.0, 0.5, 1.0)),
 				ColorAttachmentDesc(mrt1Tex.id)
 			], DepthStencilAttachmentDesc(d24s8.id, clearDepth = 0.0, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store));
 			enc.beginRenderPassWithDesc(mrtPass);
@@ -702,7 +702,7 @@ MemoryRange<u8> packTight(GPUTexture t, i32 mip = 0, i32 layer = 0) {{
 			enc.endRenderPass();
 
 			// Pass 4: Min blend (ignoring Zero factors!) + ConstantColor blend with setBlendColor!
-			enc.beginRenderPass(ColorAttachmentDesc(blendTex.id, clearColor = f32x4(0.8, 0.2, 0.9, 0.4)));
+			enc.beginRenderPass(ColorAttachmentDesc(blendTex.id, clearColor = f64x4(0.8, 0.2, 0.9, 0.4)));
 			enc.setRenderPipeline(minBlendPipe.id);
 			enc.setVertexBuffer(0, vb.id, 0); enc.bindBuffer(0, ubo.id, 0); enc.setPushConstants(1, SHADER_STAGE_VERTEX, pushD);
 			enc.draw(3, 1, 0); // src=(0.5, 0.375, 0.5, 1.0), dst=(0.8, 0.2, 0.9, 0.4) -> Min RGB=(0.5, 0.2, 0.5), Max A=1.0!
@@ -849,7 +849,7 @@ void main() {{
 		GPUSampler cSamp = mDev.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest)); try {{
 		GPUBuffer cOut = mDev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ); try {{
 			GPUCommandEncoder cEnc = mDev.createCommandEncoder("cs-samp");
-			cEnc.beginRenderPass(ColorAttachmentDesc(cTex.id, clearColor = f32x4(0.25, 0.5, 0.75, 1.0))); cEnc.endRenderPass();
+			cEnc.beginRenderPass(ColorAttachmentDesc(cTex.id, clearColor = f64x4(0.25, 0.5, 0.75, 1.0))); cEnc.endRenderPass();
 			cEnc.beginComputePass(); cEnc.setComputePipeline(csPipe.id);
 			cEnc.bindTexture(0, cTex.id); cEnc.bindSampler(0, cSamp.id); cEnc.bindBuffer(0, cOut.id, 0);
 			cEnc.dispatch(1, 1, 1); cEnc.endComputePass();
@@ -870,7 +870,7 @@ void main() {{
 				bool afOk = false;
 				if (af != null && af.width == 48 && af.height == 32) {{
 					GPUCommandEncoder aEnc = mDev.createCommandEncoder("adopted");
-					aEnc.beginRenderPass(ColorAttachmentDesc(af.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
+					aEnc.beginRenderPass(ColorAttachmentDesc(af.textureId, clearColor = f64x4(0.2, 0.4, 0.6, 1.0)));
 					aEnc.endRenderPass();
 					mDev.queue.submitAndPresent(aEnc.finish(), s2, af, 2000000);
 					afOk = true;

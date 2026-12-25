@@ -142,10 +142,10 @@ ColorAttachmentDesc resolved(GPUTexture from, GPUTexture to) {
 void wrongAttachments(GPUDevice dev, GPUTexture plain, GPUTexture next, GPUTexture samples, GPUTexture more) {
 	wrong("mip level 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, mipLevel = 1)])));
 	wrong("layer 1 of one", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, arrayLayer = 1)])));
-	wrong("clear color that is no number", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, clearColor = f32x4(f32(Math.nan()), 0.0, 0.0, 1.0))])));
+	wrong("clear color that is no number", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(plain.id, clearColor = f64x4(Math.nan(), 0.0, 0.0, 1.0))])));
 	wrong("the same for a simple pass", () => {
 		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f32x4(0.0, f32(Math.nan()), 0.0, 1.0)));
+		enc.beginRenderPass(ColorAttachmentDesc(plain.id, clearColor = f64x4(0.0, Math.nan(), 0.0, 1.0)));
 		enc.endRenderPass();
 		dev.queue.submit(enc.finish());
 	});
@@ -172,6 +172,41 @@ void copyWidth(GPUDevice dev, GPUTexture from, GPUTexture to, i32 width) {
 	GPUCommandEncoder enc = dev.createCommandEncoder();
 	enc.copyTextureToTexture(TextureRegion(from.id, 0, 0, width, N), TextureRegion(to.id, 0, 0, width, N));
 	dev.queue.submit(enc.finish());
+}
+
+/// The channels of the first and the last pixel after a pass that only clears the second mip level of the second layer.
+void clearedTo(GPUDevice dev, GPUFormat format, f64x4 color) {
+	GPUTexture tex = dev.createTextureWithDesc(GPUTextureDesc(300, 40, format, DRAWN, GPUTextureDimension.D2Array, 2, 2)); try {
+		emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(tex.id, clearColor = color, mipLevel = 1, arrayLayer = 1)]));
+		MemoryRange<u8> texels = tex.readMipBytes(1, 1);
+		i64 last = 19 * tex.mipRowPitch(1) + 149 * bytesPerPixel(format);
+		Vector<string> channels = [];
+		for (i64 at = 0; at < bytesPerPixel(format); at += 4) {
+			u32 value = Bytes.readU32LE(texels, at);
+			channels.push(format == GPUFormat.R32Sint ? f"{i32(value)}" : f"{value}");
+			if (Bytes.readU32LE(texels, last + at) != value) {
+				channels.push("and another at the end");
+			}
+		}
+		Console.print(f"{webgpuFormatName(format)} cleared to {string.join(channels, ", ")}");
+	} finally { tex.close(); }
+}
+
+/// A clear color has each whole number of a 32-bit format, also those that no `f32` holds.
+void exactClears(GPUDevice dev) {
+	clearedTo(dev, GPUFormat.R32Uint, f64x4(4294967295.0, 0.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.R32Uint, f64x4(16777217.0, 0.5, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.R32Uint, f64x4(5000000000.0, 0.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.R32Uint, f64x4(-1.0, 0.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.RG32Uint, f64x4(7.9, 3000000001.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.RGBA32Uint, f64x4(1.0, 2147483649.0, 3.0, 4294967294.0));
+	clearedTo(dev, GPUFormat.R32Sint, f64x4(-16777217.0, 0.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.R32Sint, f64x4(2147483647.0, 0.0, 0.0, 0.0));
+	clearedTo(dev, GPUFormat.R32Sint, f64x4(-3000000000.0, 0.0, 0.0, 0.0));
+	GPUTexture samples = square(dev, GPUFormat.R32Uint, 4); try {
+		wrong("samples cleared to 2^24", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(samples.id, clearColor = f64x4(16777216.0, 0.0, 0.0, 0.0))])));
+		wrong("samples cleared to 2^24 + 1", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(samples.id, clearColor = f64x4(16777217.0, 0.0, 0.0, 0.0))])));
+	} finally { samples.close(); }
 }
 
 GPUTexture square(GPUDevice dev, GPUFormat format, i32 samples = 1) {
@@ -207,6 +242,7 @@ void runValues(GPUDevice dev, GPUDevice other, Kernels k) {
 		wrongOrder(c, pipe);
 	} finally { indexes.close(); } } finally { lines.close(); } } finally { pipe.close(); } } finally { c.close(); }
 	wrongTargets(dev);
+	exactClears(dev);
 	widePass(other);
 }
 """
@@ -266,6 +302,17 @@ VALUES_EXPECTED = [
     "a whole depth texture: no error",
     "samples to one sample: InvalidArgumentError",
     "texture onto itself: InvalidArgumentError",
+    "r32uint cleared to 4294967295",
+    "r32uint cleared to 16777217",
+    "r32uint cleared to 4294967295",
+    "r32uint cleared to 0",
+    "rg32uint cleared to 7, 3000000001",
+    "rgba32uint cleared to 1, 2147483649, 3, 4294967294",
+    "r32sint cleared to -16777217",
+    "r32sint cleared to 2147483647",
+    "r32sint cleared to -2147483648",
+    "samples cleared to 2^24: no error",
+    "samples cleared to 2^24 + 1: InvalidArgumentError",
     "pass of 16 bytes for a sample: no error",
     "pass of 32 bytes for a sample: InvalidArgumentError",
 ]

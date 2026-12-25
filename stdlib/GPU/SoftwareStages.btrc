@@ -97,7 +97,7 @@ class SoftwarePixelTextures implements ICPUTextures {
 	@send private f32 nextLevel(SoftwareTextureData tex, f32x3 at) {
 		i64 call = self.levelCount;
 		if (call >= SW_MAX_LEVEL_SAMPLES) {
-			throw SoftwareShaderError("a pixel shader can call sampleTexture2D # times: use sampleTexture2DLevel or sampleTexture2DGrad", i32(SW_MAX_LEVEL_SAMPLES));
+			throw SoftwareShaderError("a pixel shader can take up to # samples from textures with several mip levels", i32(SW_MAX_LEVEL_SAMPLES));
 		}
 		self.levelCount = call + 1;
 		i64 place = call * 4 + self.blockPixel;

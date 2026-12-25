@@ -6,10 +6,11 @@
 //! btrc's own: `b0` there has the first vertex and the first instance of a draw.
 
 import Library.Core.Bytes.Bytes;
-import Library.GPU.ContainerHeaders;
 import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 
+// `DXBC`, as the number that its four bytes make in a little-endian file. The names of the parts are such numbers too.
+const u32 DXBC_MAGIC = 0x43425844;
 const u32 DXBC_PART_PSV0 = 0x30565350;
 // The code of shader models 4 and 5, which begins with its declarations.
 const u32 DXBC_PART_SHDR = 0x52444853;
@@ -51,6 +52,18 @@ const u32 PSV_TYPE_RESOURCE_RAW = 4;
 const u32 PSV_TYPE_UAV = 6;
 const u32 PSV_TYPE_UAV_RAW = 7;
 const u32 PSV_KIND_TYPED_BUFFER = 10;
+
+/// The start of a container. The offset of each part comes next.
+@layout(little) struct DXBCHeader {
+	u32 magic = 0;
+	/// The MD5 sum of what follows it.
+	u32[4] checksum = [0; 4];
+	/// Always 1.
+	u32 version = 0;
+	/// How many bytes the container has with this header.
+	u32 totalSize = 0;
+	u32 partCount = 0;
+}
 
 /// One register that a shader uses.
 struct DXILBinding {
@@ -162,7 +175,7 @@ InvalidArgumentError dxilError(string entry, string problem) {
 DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
 	DXILCode code = DXILCode(bytes, entryPoint);
 	i64 headerBytes = Bytes.sizeOf<DXBCHeader>();
-	DXBCHeader header = bytes.length < headerBytes ? DXBCHeader(magic = 0) : bytes.read<DXBCHeader>();
+	DXBCHeader header = bytes.length < headerBytes ? DXBCHeader() : bytes.read<DXBCHeader>();
 	if (header.magic != DXBC_MAGIC) {
 		throw code.error("is not a DXIL or DXBC container");
 	}

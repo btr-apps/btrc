@@ -137,16 +137,6 @@ public struct ExifDocument {
 		return self.entries[index];
 	}
 
-	/// Looks up the first entry matching raw 16-bit `tagId`, or `null` if absent.
-	@noThrow public ExifEntry? findRawTag(u16 tagId) {
-		for e in self.entries {
-			if (e.tagId == tagId) {
-				return e;
-			}
-		}
-		return null;
-	}
-
 	/// Looks up the first entry of `directory` matching raw 16-bit `tagId`, or `null` if absent.
 	@noThrow public ExifEntry? findIn(ExifDirectory directory, u16 tagId) {
 		for e in self.entries {
