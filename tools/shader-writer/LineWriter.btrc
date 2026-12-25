@@ -1,0 +1,99 @@
+//! LineWriter: a file as lines of text, for the format `text`.
+
+import Library.Core.Bytes.{ASCII, Hex};
+import ShaderWriter.Form;
+import ShaderWriter.FormReader;
+import ShaderWriter.Literals;
+import ShaderWriter.Nodes;
+
+/// Writes the nodes as lines. A definition or an instruction is a pattern, in which `#0` is its symbol, `#1` the first
+/// operand and `#*` all of them. A float with a tag, like `fl32:0.5`, is its bits in hexadecimal digits.
+class LineWriter {
+	private const StringBuilder text = StringBuilder();
+
+	private LineWriter() {}
+
+	static MemoryRange<u8> write(Vector<Node> nodes) {
+		LineWriter writer = LineWriter();
+		writer.add(nodes);
+		return writer.text.toString().toBytes();
+	}
+
+	private void add(Vector<Node> nodes) {
+		for node in nodes {
+			if (node.kind == NodeKind.List) {
+				self.add(node.nodes);
+			} else if (node.kind == NodeKind.Atom) {
+				self.line(node.words[0], []);
+			} else if (node.kind == NodeKind.Definition) {
+				Vector<string> atoms = Node.atoms(node.nodes);
+				string pattern = atoms.removeAt(0);
+				atoms.insert(0, node.words[0]);
+				self.line(pattern, atoms);
+			} else if (node.kind == NodeKind.Instruction) {
+				Vector<string> operands = node.words.slice(3, node.words.length);
+				operands.insert(0, node.words[0]);
+				self.line(node.words[2], operands);
+			} else {
+				throw FormatError("a file of lines has no records, bytes, marks or digests");
+			}
+		}
+	}
+
+	/// A line from a pattern, with the symbol and the operands that it numbers.
+	private void line(string quoted, Vector<string> operands) {
+		string pattern = unquoted(quoted);
+		StringBuilder line = StringBuilder();
+		i64 done = 0;
+		i64 at = pattern.indexOf("#");
+		while (at >= 0 && at + 1 < pattern.length) {
+			u8 which = pattern.byteAt(at + 1);
+			if (which == '*' || ASCII.isDigit(which)) {
+				line.append(pattern.slice(done, at));
+				line.append(which == '*' ? string.join(operands.slice(1, operands.length), ", ") : operands[i64(which - '0')]);
+				done = at + 2;
+			}
+			at = pattern.indexOf("#", at + 1);
+		}
+		line.append(pattern.slice(done, pattern.length));
+		self.addWithFloats(line.toString());
+		self.text.append("\n");
+	}
+
+	/// Adds a line with the bits of each float that has a tag.
+	private void addWithFloats(string line) {
+		i64 done = 0;
+		i64 at = line.indexOf("fl");
+		while (at >= 0) {
+			i64 end = LineWriter.floatEnd(line, at);
+			if (end > at) {
+				string float = line.slice(at, end);
+				u64 bits = numbersOf(float)[0];
+				self.text.append(line.slice(done, at));
+				i64 digits = float.startsWith("fl16") ? 4 : float.startsWith("fl32") ? 8 : 16;
+				for (i64 digit = digits - 1; digit >= 0; digit -= 1) {
+					self.text.appendByte(Hex.encodeNibbleUpper(u8(bits >> u64(4 * digit) & 15)));
+				}
+				done = end;
+			}
+			at = line.indexOf("fl", Math.max(end, at + 2));
+		}
+		self.text.append(line.slice(done, line.length));
+	}
+
+	/// Where the float that begins at `at` ends, or `at` if there is none.
+	private static i64 floatEnd(string line, i64 at) {
+		if (at + 5 > line.length || line.byteAt(at + 4) != ':') {
+			return at;
+		}
+		string size = line.slice(at + 2, at + 4);
+		if (size != "16" && size != "32" && size != "64") {
+			return at;
+		}
+		i64 end = at + 5;
+		while (end < line.length && (isNamePart(line.byteAt(end)) || "-+.".contains(line.slice(end, end + 1)))) {
+			end += 1;
+		}
+		return end > at + 5 ? end : at;
+	}
+}
