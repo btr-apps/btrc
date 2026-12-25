@@ -18,8 +18,8 @@ import threading
 import time
 from pathlib import Path
 
-from .build import kept, packed, stamp_of
-from .store import Store, digest
+from .build import packed, stamp_of
+from .store import Store, digest, saved
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
@@ -32,7 +32,7 @@ def ask(cc: str, store: Store) -> tuple[list, list]:
     the steps have the same names each time. It names no library that the compiler loads, so a build doesn't see that
     only such a library is another one now."""
     started, memory, now = time.time_ns(), store.root / "compilers" / digest(cc.encode()), {}
-    known = kept(memory)[0] or {}
+    known = saved(store.root, "compilers", memory.name) or {}
 
     def content(path: str) -> list:
         """A file's name and the hash of what is in it. A compiler is large, so the store has the hash of a file that

@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path, stdlib_files, tagged
+from .build import ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path, stdlib_files, tagged
 from .queries import Engine, Peek
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key
@@ -280,6 +280,11 @@ class Run:
         self.reads += 1
         return digest(self.loaded[path])
 
+    def code(self, *modules: str) -> list[str]:
+        """The hashes of the engine's files that run an outside program. A job's key has these in place of the whole
+        engine if it has all else that the program gets, so a change elsewhere in the engine compiles no C again."""
+        return [self.digests[os.path.join(ENGINE, each)] for each in modules]
+
     def read(self, path: str) -> str:
         """The text of a source or of a file that btrc made. It's the one that has the hash which the build uses."""
         if path not in self.loaded:
@@ -440,7 +445,7 @@ class Run:
         ext = self.target.probe_ext
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": ext}
-        known = key("toolchain", self.identity, self.said, self.flags, self.link_flags, self.probe, ext)
+        known = key("toolchain", self.code("toolchain.py"), self.said, self.flags, self.link_flags, self.probe, ext)
         return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": self.said}
 
     def compile(self, source: tuple, directory: str):
@@ -461,8 +466,9 @@ class Run:
             self.settle()
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
-                           key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
-                               [each.replace(owner, ".") for each in inc_dirs], inc_digs), process=True, reads=reads)
+                           key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
+                               [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
+                           process=True, reads=reads)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)
@@ -481,10 +487,11 @@ class Run:
                "file": file, "flags": [*more["flags"], *self.link_flags, *flags]}
         if job["command"] is None:
             self.settle()
+        reads = {path: self.stamps.get(path) for path in more["files"]}
         output = yield Job("link", name, toolchain.link, job,
-                           key("link", self.identity, self.target_name, compiler, [f["digest"] for f in objects],
-                               self.link_flags, flags, more["flags"], more["digests"], archive, file), process=True,
-                           reads={path: self.stamps.get(path) for path in more["files"]})
+                           key("link", self.code("toolchain.py"), self.target_name, compiler,
+                               [f["digest"] for f in objects], self.link_flags, flags, more["flags"], more["digests"],
+                               archive, file), process=True, reads=reads)
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
