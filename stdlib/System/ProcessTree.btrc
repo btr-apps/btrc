@@ -131,15 +131,14 @@ class ProcessTree {
 	/// Whether nobody holds the child's output any more. Then nothing is left that a look could find.
 	private bool isOutputClosed() {
 		for fd in self.outputs {
-			PollFd output = PollFd();
-			output.setFd(fd);
-			output.setEvents(i16(POLLIN()));
+			MemoryRange<pollfd> output = MemoryRange.allocate<pollfd>(1);
+			output[0] = pollfd(fd, i16(POLLIN()));
 			try {
-				poll(output, 1, 0);
+				poll(output, 0);
 			} catch (PlatformError interrupted) {
 				return false;
 			}
-			if ((output.revents() & i16(POLLHUP())) == 0) {
+			if ((output[0].revents & i16(POLLHUP())) == 0) {
 				return false;
 			}
 		}
@@ -165,7 +164,7 @@ class ProcessTree {
 /// Ends the child `pid` of this program alone. Its number is still its own, because nobody has waited for it yet, unless this program
 /// ignores the end of its children.
 void endChildAlone(i32 pid) {
-	waitid(i32(P_PID()), u32(pid), SignalInfo(), i32(WEXITED() | WNOWAIT() | WNOHANG()));
+	waitid(i32(P_PID()), u32(pid), siginfo_t(), i32(WEXITED() | WNOWAIT() | WNOHANG()));
 	sendSignal(pid, i32(SIGKILL()));
 }
 
