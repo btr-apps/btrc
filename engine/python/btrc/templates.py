@@ -352,12 +352,13 @@ class Target:
 
     def emit(self, core: Core, types: dict[str, Type]) -> Emit:
         """The template to write a node with: the first that is for the node's types."""
-        emits = self.emits.get(core.feature.name) or ()
-        if len(emits) == 1 and not emits[0].when and not emits[0].mutating and not emits[0].partial:
-            return emits[0]
-        return self.first(emits, lambda emit: (not emit.mutating or layout.is_mutating(core)) and emit.suits(
-            types, lambda each: core.resolve(each)[1], lambda each: int(core.values[core.feature.by_name[each]].text)),
-            core.word, lambda: f"'{core.feature.label}'" + " for these types" * bool(emits))
+        if core.emit is None:
+            emits = self.emits.get(core.feature.name) or ()
+            core.emit = self.first(emits, lambda emit: (
+                not emit.mutating or layout.is_mutating(core)) and emit.suits(types, lambda each: core.resolve(each)[
+                    1], lambda each: int(core.values[core.feature.by_name[each]].text)), core.word, lambda: (
+                        f"'{core.feature.label}'" + " for these types" * bool(emits)))
+        return core.emit
 
     @cached_property
     def large(self) -> list[Emit]:

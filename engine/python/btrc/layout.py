@@ -206,7 +206,7 @@ def projected(types, core: Core) -> Core | None:
     a part of an object, or of nothing."""
     ps = core.feature.parameters
     if core.feature.otherwise or (any(p.has("memberOf") and p.takes == "Field" for p in ps)
-                                  and not any(map(releases.calls, ps))):
+                                  and not core.feature.calls):
         base = next((v for p, v in zip(ps, core.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (found := types.get(base.type)) is not None and not found.heap:
             return base
@@ -248,8 +248,7 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     setter = checker.language.setters.get(target.feature.name)
     if direct and setter is not None and setter.part:
         return  # elements.py replaces it
-    if target.feature.annotation("lvalue") is None or (direct and (
-            setter is not None or any(map(releases.calls, ps)))):
+    if target.feature.annotation("lvalue") is None or direct and (setter is not None or target.feature.calls):
         raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:

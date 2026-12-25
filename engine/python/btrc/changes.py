@@ -58,10 +58,10 @@ from .symbol_table import Local, Types, UserType, Word, value_parts
 
 def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None:
     """Where a call has its function, the function, the object that it is a method of, and its arguments."""
-    pairs = [*zip(node.feature.parameters, node.values)]
-    index = next((i for i, (p, v) in enumerate(pairs) if releases.calls(p) and isinstance(v, dict)), None)
+    index = next((i for i in node.feature.calls if isinstance(node.values[i], dict)), None)
     if index is None:
         return None
+    pairs = [*zip(node.feature.parameters, node.values)]
     given = [v for p, v in pairs if p.takes == "value" or p.takes == "Variable" and not p.has("declares")]
     method = bool(node.values[index].get("object") and given)
     return index, node.values[index], given[0] if method else None, next(
@@ -177,7 +177,7 @@ def ends_one(types: Types, node: Core, declares: bool = False) -> bool:
     """Whether what a node itself ends can run code of the program's: what it releases, and an object that it kept
     for a call or read from a variable that a closure shares, since that can have another one by then. With
     `declares`, without the variable that it declares."""
-    calls = node.feature.callable == "apply" or any(map(releases.calls, node.feature.parameters))
+    calls = node.feature.callable == "apply" or bool(node.feature.calls)
     for each in (one for value in node.values for one in (value if isinstance(value, list) else [value])):
         if isinstance(each, (Core, Local)) and each.type and not releases.quiet(types, each.type):
             local = each if isinstance(each, Local) else variable(each)

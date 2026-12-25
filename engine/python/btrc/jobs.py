@@ -11,7 +11,8 @@ import threading
 from pathlib import Path
 
 from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
-               loader, lowering, meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
+               loader, lowering, meta, ownership, parts, reader, rules, sharing, symbol_table, synthesized,
+               templates)
 from .build import packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
@@ -186,6 +187,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
     operator member names any of its overloads or their shorthand bodies may use."""
     known = set(language.prelude.values())
     required, possible, ops, refs, maybe = {}, {}, {}, {}, {}
+    named = sharing.ways((overloads[0].name, i) for i, overloads in enumerate(language.grammar.patterns))
     for feature in language.features:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
                  *(p.subtype for p in feature.parameters if p.subtype)]
@@ -199,7 +201,7 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                 direct.add(language.prelude[node[2]])
         setter = language.setters.get(feature.name)
         maybe[feature.name] = {feature.otherwise, *((setter.part, setter.part_call) if setter else ())} - {None}
-        patterns |= {i for i, each in enumerate(language.grammar.patterns) if each[0].name in maybe[feature.name]}
+        patterns.update(i for name in maybe[feature.name] for i in named(name))
         direct_ops = ({language.setter_operators[setter.name][0]}
                       if setter is not None and setter.name in language.setter_operators else set())
         direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}

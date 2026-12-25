@@ -17,7 +17,7 @@ def loses(writer, node: Core, value: Core) -> bool:
     can ask how many have it."""
     if (supplied := writer.target.supplies.get(node.feature.name)) is not None:
         return not supplied[2]  # one that has a restriction, as @realtime is, runs no code of the program
-    if node.feature.callable != "apply" and not any(map(releases.calls, node.feature.parameters)):
+    if node.feature.callable != "apply" and not node.feature.calls:
         return False
     key = place_key(value, writer)
     while isinstance(key, tuple) and key[0] == "fixed":

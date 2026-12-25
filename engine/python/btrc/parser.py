@@ -56,11 +56,13 @@ class ParseError(Exception):
         return f"expected {self.expected}, found {tokens.quoted(self.token)}"
 
 
-def below(node: list):
+def below(node: list) -> list[list]:
     """Each part of a syntax tree, the node itself first."""
-    yield node
-    for each in node[4] if node[0] == NODE else node[1] if node[0] == MANY else ():
-        yield from below(each)
+    found, left = [], [node]
+    while left:
+        found.append(each := left.pop())
+        left += each[4][::-1] if each[0] == NODE else each[1][::-1] if each[0] == MANY else ()
+    return found
 
 
 class State:

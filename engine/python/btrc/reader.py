@@ -86,6 +86,7 @@ class Feature:
         self.components: tuple[str, ...] = ()  # swizzle alphabets declared via @components("xyzw", ...)
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
         self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
+        self.calls: tuple[int, ...] = ()  # its parameters that name a function which it calls
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
         self.cast = self.table = self.exits = False  # @coercion(subtype), @synthesized(virtualTable), exits/terminates
         self.generated = self.logic = ""  # @synthesized role and @logic role

@@ -221,6 +221,9 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: variadic parameter '{p.name}' must repeat in the pattern")
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
+    # A parameter with a default value names the function that it is a parameter of.
+    feature.calls = tuple(index for index, each in enumerate(feature.parameters) if each.takes == "Function"
+                          and not each.has("declares") and not each.has("defaultValue"))
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
     ends = ann("terminates")
     feature.exits = (ends is not None and not ends.values and not ends.named) or ann("exits") is not None
