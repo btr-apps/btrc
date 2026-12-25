@@ -216,11 +216,15 @@ class Holder {
 	private i64 mine(Function<i64(i64)> f) { return f(7); }
 	public i64 both(Item item) { return self.mine((x) => x + item.n) + Holder.run((x) => x * item.n); }
 }
-class Runner { public Runner() {} public i64 open(Function<i64(i64)> f) { return f(1); } public i64 alone(Function<i64(i64)> f) { return f(2); } }
+class Runner {
+	public Runner() {}
+	public i64 open(Function<i64(i64)> f) { return f(1); }
+	public i64 alone(Function<i64(i64)> f) { return f(2); }
+}
 class Keeper extends Runner {
 	public Function<i64(i64)>? last = null;
 	public Keeper() { super(); }
-	override public i64 open(Function<i64(i64)> f) { self.last = f; return f(3); }
+	public override i64 open(Function<i64(i64)> f) { self.last = f; return f(3); }
 }
 i64 every(Item item, i64 from) {
 	i64 sum = from;
@@ -316,7 +320,7 @@ class Stays(Case):
         result = workspace.build(jobs=4)
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), [*lines])
-        return workspace.c("Program")
+        return workspace.c("Gallery.Program")
 
     def test_a_method_can_replace_the_field_that_its_object_is_in(self):
         self.runs(
@@ -339,7 +343,8 @@ class Stays(Case):
             LAMBDAS, "twice 30", "pair 70", "text 9", "kept 30", "last 90", "inside 14", "again 15", "passed 23",
             "both 77", "every 4231", "caught", "caught in it", "made 40 10", "nested 49", "some true -17",
             "open 30 alone 20", "later 80", "3 30 2 123", "loop 3", "loop 23", "ends 40", "ends 20", "ends 10")
-        self.assertEqual(re.findall(r"\((\d) && \w+?__Runner__(open|alone)\w*?__lent__", code), [("0", "open"), ("1", "alone")])
+        self.assertEqual(re.findall(r"\((\d) && \w+?__Runner__(open|alone)\w*?__lent__", code),
+                         [("0", "open"), ("1", "alone")])
 
     def test_what_realtime_code_lets_go_of_can_end_in_any_call(self):
         """Its destructor runs where another object ends, or where the realtime code returns to ordinary code."""
