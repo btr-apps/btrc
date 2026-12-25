@@ -886,7 +886,7 @@ void main() {
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.{HTTP, HTTPStatus, IPAddr, MIMEType, UnixSocket, URL};\n"
                 "import Library.Core.Errors.ErrorCodes;\nimport Library.Core.Errors.HostErrors;\n"
-                "import Library.System.{CLI, Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal, TerminalTable};\n\n"
+                "import Library.System.{Path, ProcessMetrics, Signal, Symbols, TargetOS, Terminal, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tURL u = URL.parse(\"https://example.com/\" + p);\n"
