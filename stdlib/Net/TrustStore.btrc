@@ -55,7 +55,7 @@ public class TrustStore implements ICertificateVerifier {
 	}
 
 	/// Adds the certificates in `raw`, which came from `source`. Those that can't be read go to `skipped`, and if none can, it throws.
-	private void load(const MemoryRange<u8> raw, string source) {
+	private void load(MemoryRange<u8> raw, string source) {
 		Vector<PEMBlock> blocks = Vector<PEMBlock>();
 		try {
 			blocks = ASN1.decodePEM(raw);

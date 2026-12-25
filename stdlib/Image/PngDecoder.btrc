@@ -245,8 +245,8 @@ class PngDecoder {
 	/// The parts of the compressed image, from the data chunks at the reader's position. Reads on to the end of the file, or to
 	/// the place from which on nothing can be used. The parts after `confirmedBytes` bytes have no right checksum, or come after one
 	/// that has none.
-	private Vector<MemoryRange<u8>> takeImageData() {
-		Vector<MemoryRange<u8>> parts = [];
+	private Vector<const MemoryRange<u8>> takeImageData() {
+		Vector<const MemoryRange<u8>> parts = [];
 		// Whether all data chunks so far are right, whether other chunks follow them, and whether one of those isn't.
 		bool isRightSoFar = true;
 		bool hasEnded = false;
@@ -317,7 +317,7 @@ class PngDecoder {
 
 	/// Starts to read the rows of the compressed image, which has `total` bytes.
 	private PngRows openRows(i64 total) {
-		Vector<MemoryRange<u8>> parts = self.takeImageData();
+		Vector<const MemoryRange<u8>> parts = self.takeImageData();
 		i64 length = 0;
 		for part in parts {
 			length += part.length;

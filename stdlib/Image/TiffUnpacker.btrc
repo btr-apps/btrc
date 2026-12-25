@@ -145,7 +145,7 @@ class TiffUnpacker {
 	/// Undoes Deflate into `out`, and reads on to the end of the stream, where its checksum is. Returns how many bytes that gave.
 	private i64 inflate(MemoryRange<u8> data, MemoryRange<u8> out) {
 		self.isAtEnd = false;
-		Vector<MemoryRange<u8>> parts = [data];
+		Vector<const MemoryRange<u8>> parts = [data];
 		Inflater? opened = null;
 		try {
 			Inflater stream = Inflater.zlib(parts);

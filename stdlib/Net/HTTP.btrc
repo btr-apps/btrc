@@ -236,7 +236,7 @@ public class HTTPRequest {
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPRequest(HTTPMethod method, string target, HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.method = method;
 		self.target = target;
 		self.version = version;
@@ -263,7 +263,7 @@ public class HTTPResponse {
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
 
-	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, const MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
+	public HTTPResponse(i32 statusCode, string reasonPhrase = "", HTTPHeaders? headers = null, MemoryRange<u8>? body = null, string version = "HTTP/1.1") {
 		self.version = version;
 		self.statusCode = statusCode;
 		self.reasonPhrase = reasonPhrase.isEmpty ? HTTPStatus.reasonPhrase(statusCode) : reasonPhrase;
@@ -343,7 +343,7 @@ public class HTTPCodec {
 	}
 
 	/// Decodes an RFC 9112 chunked transfer-encoded payload into contiguous body bytes. Nothing may follow it.
-	public static MemoryRange<u8> decodeChunked(const MemoryRange<u8> raw) {
+	public static MemoryRange<u8> decodeChunked(MemoryRange<u8> raw) {
 		HTTPReader reader = HTTPReader.over(raw);
 		MemoryRange<u8> body = reader.readChunked(raw.length, raw.length);
 		reader.expectEnd();
@@ -402,7 +402,7 @@ public class HTTPCodec {
 	}
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole request and nothing after it, into an `HTTPRequest`.
-	public static HTTPRequest decodeRequest(const MemoryRange<u8> raw) {
+	public static HTTPRequest decodeRequest(MemoryRange<u8> raw) {
 		HTTPReader reader = HTTPReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		Vector<string> parts = head[0].split(" ");
@@ -472,7 +472,7 @@ public class HTTPCodec {
 
 	/// Parses HTTP/1.1 wire bytes, which hold one whole response to a request of `requestMethod` and nothing after it, into an `HTTPResponse`.
 	/// The answer to HEAD has no body, although its headers may speak of one, and neither has one with status 1xx, 204 or 304.
-	public static HTTPResponse decodeResponse(const MemoryRange<u8> raw, HTTPMethod requestMethod = HTTPMethod.Get) {
+	public static HTTPResponse decodeResponse(MemoryRange<u8> raw, HTTPMethod requestMethod = HTTPMethod.Get) {
 		HTTPReader reader = HTTPReader.over(raw);
 		Vector<string> head = reader.readHead(raw.length);
 		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);

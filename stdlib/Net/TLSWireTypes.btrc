@@ -4,18 +4,18 @@ import Library.Net.TLSWireTable;
 
 /// A `ServerHello`, or a `HelloRetryRequest`, which has the same form.
 struct ParsedServerHello {
-	MemoryRange<u8> random;
-	MemoryRange<u8> legacySessionIdEcho;
+	const MemoryRange<u8> random;
+	const MemoryRange<u8> legacySessionIdEcho;
 	TLSCipherSuite cipherSuite;
 	bool isHelloRetryRequest;
 	TLSNamedGroup? selectedGroup = null;
-	MemoryRange<u8>? peerKeyShare = null;
-	MemoryRange<u8>? cookie = null;
+	Optional<const MemoryRange<u8>> peerKeyShare = null;
+	Optional<const MemoryRange<u8>> cookie = null;
 }
 
 /// A `ClientHello`. Groups and signature schemes that this library doesn't know are left out.
 struct ParsedClientHello {
-	MemoryRange<u8> legacySessionId;
+	const MemoryRange<u8> legacySessionId;
 	Vector<u16> cipherSuites;
 	bool supportsTLS13 = false;
 	bool offeredEarlyData = false;
@@ -24,10 +24,10 @@ struct ParsedClientHello {
 	Vector<TLSSignatureScheme> sigSchemes = Vector<TLSSignatureScheme>();
 	Vector<TLSSignatureScheme> certSigSchemes = Vector<TLSSignatureScheme>();
 	Vector<const MemoryRange<u8>> alpnProtocols = Vector<const MemoryRange<u8>>();
-	Vector<(TLSNamedGroup, MemoryRange<u8>)> keyShares = Vector<(TLSNamedGroup, MemoryRange<u8>)>();
+	Vector<(TLSNamedGroup, const MemoryRange<u8>)> keyShares = Vector<(TLSNamedGroup, const MemoryRange<u8>)>();
 	/// How many key shares there were, with those of unknown groups.
 	i64 keyShareCount = 0;
-	MemoryRange<u8>? cookie = null;
+	Optional<const MemoryRange<u8>> cookie = null;
 }
 
 /// The `EncryptedExtensions` of a server.
@@ -38,12 +38,12 @@ struct ParsedEncryptedExtensions {
 
 /// A `Certificate` message, with the OCSP response for the peer's own certificate if there was one.
 struct ParsedCertificateMsg {
-	MemoryRange<u8> requestContext;
+	const MemoryRange<u8> requestContext;
 	Vector<const MemoryRange<u8>> certsDER = Vector<const MemoryRange<u8>>();
 	Optional<const MemoryRange<u8>> leafOCSPResponse = null;
 }
 
 struct ParsedCertificateRequest {
-	MemoryRange<u8> requestContext;
+	const MemoryRange<u8> requestContext;
 	Vector<TLSSignatureScheme> sigSchemes = Vector<TLSSignatureScheme>();
 }

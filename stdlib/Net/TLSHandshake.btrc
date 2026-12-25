@@ -260,7 +260,7 @@ class TLSClientHandshake extends TLSHandshake {
 	}
 
 	private MemoryRange<u8> agree(ECDHEKeyExchange kex, ParsedServerHello hello, const MemoryRange<u8> message) {
-		MemoryRange<u8>? share = hello.peerKeyShare;
+		const MemoryRange<u8>? share = hello.peerKeyShare;
 		if (share == null || hello.selectedGroup != self.shareGroup) {
 			throw TLSError("ServerHello key_share group does not match client share", TLSAlertDescription.IllegalParameter);
 		}
@@ -382,7 +382,7 @@ class TLSServerHandshake extends TLSHandshake {
 		throw TLSError("no mutually supported key exchange named group", TLSAlertDescription.HandshakeFailure);
 	}
 
-	private static MemoryRange<u8>? findShare(Vector<(TLSNamedGroup, MemoryRange<u8>)> shares, TLSNamedGroup target) {
+	private static const MemoryRange<u8>? findShare(Vector<(TLSNamedGroup, const MemoryRange<u8>)> shares, TLSNamedGroup target) {
 		for entry in shares {
 			var (g, pub) = entry;
 			if (g == target) {
@@ -435,7 +435,7 @@ class TLSServerHandshake extends TLSHandshake {
 		stream.skipEarlyData(hello.offeredEarlyData);
 		TLSServerHandshake handshake = TLSServerHandshake(stream, config, hello);
 		handshake.transcript.update(message);
-		MemoryRange<u8>? clientShare = TLSServerHandshake.findShare(hello.keyShares, handshake.group);
+		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(hello.keyShares, handshake.group);
 		if (clientShare == null || config.alwaysRetries) {
 			hello = handshake.retry(hello, clientShare == null);
 			clientShare = TLSServerHandshake.findShare(hello.keyShares, handshake.group);
@@ -467,7 +467,7 @@ class TLSServerHandshake extends TLSHandshake {
 		if (!second.cipherSuites.contains(u16(self.suite))) {
 			throw TLSError("second ClientHello after HRR dropped selected cipher suite", TLSAlertDescription.IllegalParameter);
 		}
-		MemoryRange<u8>? gotCookie = second.cookie;
+		const MemoryRange<u8>? gotCookie = second.cookie;
 		if (gotCookie == null || !ConstantTime.equals(gotCookie, cookie)) {
 			throw TLSError("missing or invalid cookie in second ClientHello", TLSAlertDescription.IllegalParameter);
 		}

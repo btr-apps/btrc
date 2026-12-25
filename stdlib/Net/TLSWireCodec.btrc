@@ -31,13 +31,11 @@ class TLSExtensionReader {
 	private Vector<u16> seen = Vector<u16>();
 	/// The type of the extension that `next` has moved to, and its content.
 	private u16 kind = 0;
-	private MemoryRange<u8> data;
+	private Optional<const MemoryRange<u8>> data = null;
 
 	/// Reads the extension list that `body` has next.
 	TLSExtensionReader(TLSReader body, TLSExtensionMessage message) {
-		const MemoryRange<u8> all = body.readBlock(2);
-		self.list = TLSReader(all);
-		self.data = all;
+		self.list = TLSReader(body.readBlock(2));
 		self.message = message;
 	}
 
@@ -66,7 +64,11 @@ class TLSExtensionReader {
 
 	/// A reader for the content of the extension.
 	TLSReader content() {
-		return TLSReader(self.data);
+		const MemoryRange<u8>? data = self.data;
+		if (data == null) {
+			throw StateError("no extension was read yet");
+		}
+		return TLSReader(data);
 	}
 
 	/// The content of the one block, with its length in `prefix` bytes, that the extension has to consist of.
@@ -296,7 +298,7 @@ class TLSWireCodec {
 		if (!isRetry && (Bytes.readU64BE(random, TLS_RANDOM_BYTES - 8) & ~u64(1)) == TLS_DOWNGRADE_CANARY) {
 			throw TLSError("TLS 1.3 downgrade canary detected in ServerHello.random", TLSAlertDescription.IllegalParameter);
 		}
-		MemoryRange<u8> sessionId = TLSWireCodec.readSessionId(reader);
+		const MemoryRange<u8> sessionId = TLSWireCodec.readSessionId(reader);
 		TLSCipherSuite? suite = TLSCipherSuite.of(reader.readU16BE());
 		if (suite == null) {
 			throw TLSError("ServerHello selected unsupported cipher suite", TLSAlertDescription.IllegalParameter);
@@ -324,7 +326,7 @@ class TLSWireCodec {
 				}
 				hello.selectedGroup = group;
 				if (!isRetry) {
-					MemoryRange<u8> share = content.readBlock(2);
+					const MemoryRange<u8> share = content.readBlock(2);
 					TLSWireCodec.requireShareLength(group, share);
 					hello.peerKeyShare = share;
 				}
@@ -397,7 +399,7 @@ class TLSWireCodec {
 				if (status.readU8() != TLS_OCSP_STATUS_TYPE) {
 					throw TLSError("unsupported CertificateStatusType in CertificateEntry", TLSAlertDescription.IllegalParameter);
 				}
-				MemoryRange<u8> response = status.readBlock(3, 1);
+				const MemoryRange<u8> response = status.readBlock(3, 1);
 				status.expectEnd();
 				if (shown.certsDER.length == 1) {
 					shown.leafOCSPResponse = response;
@@ -461,10 +463,10 @@ class TLSWireCodec {
 	}
 
 	/// Reads the key shares of a ClientHello: the number of each group, once, and a public key.
-	private static Vector<(u16, MemoryRange<u8>)> readShares(const MemoryRange<u8> list) {
+	private static Vector<(u16, const MemoryRange<u8>)> readShares(const MemoryRange<u8> list) {
 		TLSReader reader = TLSReader(list);
 		Vector<u16> seen = Vector<u16>();
-		Vector<(u16, MemoryRange<u8>)> shares = Vector<(u16, MemoryRange<u8>)>();
+		Vector<(u16, const MemoryRange<u8>)> shares = Vector<(u16, const MemoryRange<u8>)>();
 		while (!reader.isEOF) {
 			u16 number = reader.readU16BE();
 			if (seen.contains(number)) {
@@ -484,7 +486,7 @@ class TLSWireCodec {
 			throw TLSError("the client offers SSL 3.0 or older", TLSAlertDescription.ProtocolVersion);
 		}
 		reader.skip(TLS_RANDOM_BYTES);
-		MemoryRange<u8> sessionId = TLSWireCodec.readSessionId(reader);
+		const MemoryRange<u8> sessionId = TLSWireCodec.readSessionId(reader);
 		ParsedClientHello hello = ParsedClientHello(sessionId, reader.readNumbers(2));
 		const MemoryRange<u8> compression = reader.readBlock(1);
 		if (reader.isEOF) {

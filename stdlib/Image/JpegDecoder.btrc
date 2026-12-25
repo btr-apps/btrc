@@ -90,7 +90,7 @@ class JpegDecoder {
 			if (kind >> 4 > 1 || slot >= JPEG_TABLE_SLOTS) {
 				throw FormatError("JPEG: invalid DHT table class or ID");
 			}
-			MemoryRange<u8> counts = tables.readBytes(JPEG_MAX_HUFF_BITS);
+			const MemoryRange<u8> counts = tables.readBytes(JPEG_MAX_HUFF_BITS);
 			i64 symbols = 0;
 			for count in counts {
 				symbols += i64(count);
