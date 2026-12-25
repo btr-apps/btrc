@@ -1,4 +1,4 @@
-//! TLS: RFC 8446 TLS 1.3 stream (`@closes` `TLSStream`), TCP/host dialers, and client handshake.
+//! TLS: a TLS 1.3 connection (RFC 8446), and making one as a client.
 
 import Library.Core.Bytes.ByteStream;
 import Library.Crypto.X509;
@@ -10,7 +10,7 @@ import Library.Net.TLSRecord;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
 
-/// Owned RFC 8446 TLS 1.3 stream (`@closes`, implements `ITransport`) supporting client, server, mTLS, exporters, and `KeyUpdate`.
+/// A TLS 1.3 connection of a client or a server over another connection, which it owns.
 public class TLSStream extends ByteStream implements ITransport {
 	TLSRecordEngine engine;
 	/// The peer's address, or null if the stream runs over something other than TCP or the peer had already gone.

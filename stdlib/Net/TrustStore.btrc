@@ -1,4 +1,4 @@
-//! TrustStore: pinned root CA verification, custom `ICertificateVerifier`, fail-closed env overrides, and POSIX/Android PEM & `SSL_CERT_DIR` loader.
+//! TrustStore: the certificates that a peer's chain may end in: the system's own, or those that a program or a variable names in their place.
 
 import Library.Crypto.ASN1;
 import Library.Crypto.ConstantTime;
@@ -14,20 +14,15 @@ import Library.System.{Env, File};
 /// How many of the certificates left out an error names.
 const i64 TRUST_MAX_REASONS = 4;
 
-/// Collection of trusted X.509 root CA certificates used to verify TLS peer certificate chains.
+/// The root certificates that are trusted, and those that never are. It checks a peer's chain against them.
 public class TrustStore implements ICertificateVerifier {
 	private Vector<X509Certificate> roots;
 	/// Which certificates were found but not loaded: where each was, and why.
 	public Vector<string> skipped = Vector<string>();
 
-	/// Creates an empty `TrustStore` with no trusted root CAs.
+	/// Creates a store that trusts nobody until something is added.
 	public TrustStore() {
 		self.roots = Vector<X509Certificate>();
-	}
-
-	/// Creates an empty `TrustStore`.
-	public static TrustStore empty() {
-		return TrustStore();
 	}
 
 	/// Creates a store of the `CERTIFICATE` and `TRUSTED CERTIFICATE` blocks in `pemText`, as `addPEM` adds them.

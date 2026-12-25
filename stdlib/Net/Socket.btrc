@@ -141,7 +141,7 @@ public struct SocketAddr implements IFormattable, IHashable {
 		}
 	}
 
-	/// Zero-allocation hash code consistent with `operator ==`.
+	/// The hash of address, port and scope, the same for two that are equal.
 	@inline @realtime public u64 hashCode() {
 		u64 addrHash = 0;
 		switch (self.addr) {

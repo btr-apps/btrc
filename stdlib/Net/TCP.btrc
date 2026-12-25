@@ -1,4 +1,4 @@
-//! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, portable across all 6 native OS targets, `ITransport`).
+//! TCP: connections to other programs, and listening for them, over IPv4 and IPv6.
 
 import Library.Core.Bytes.ByteStream;
 import Library.Net.ConnectRace;
@@ -7,9 +7,8 @@ import Library.Net.NetSocketBackend;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
-import Library.Core.Time.Clock;
 
-/// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
+/// A TCP connection, made with `connect` or `connectHost`, or taken from a `TCPListener`.
 public class TCPStream extends ByteStream implements ITransport {
 	private PlatformRawSocket sock;
 	private i32 readTimeoutMs = -1;
@@ -155,7 +154,7 @@ public class TCPStream extends ByteStream implements ITransport {
 	}
 }
 
-/// Owned, deterministically closed TCP listening socket (`@closes`, IPv4 + IPv6).
+/// Listens on a TCP port and accepts the connections that others make to it.
 public class TCPListener {
 	private PlatformRawSocket sock;
 

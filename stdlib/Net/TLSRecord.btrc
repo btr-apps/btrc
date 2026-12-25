@@ -1,4 +1,4 @@
-//! TLSRecord: RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
+//! TLSRecord: the records of a TLS 1.3 connection (RFC 8446, 5), and what may still come after the handshake (RFC 8446, 4.6).
 
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
@@ -26,7 +26,7 @@ const i64 TLS_MAX_RECORD_BYTES = TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BY
 /// How much early data a server that takes none skips before it gives up, which is as much as servers commonly allow.
 const i64 TLS_MAX_EARLY_DATA_BYTES = 16384;
 
-/// Package-private RFC 8446 TLS 1.3 record-layer engine (`@closes`) owned by `TLSStream`.
+/// Reads and writes the records of one connection. A `TLSStream` owns it.
 ///
 /// Reading never writes: a peer that isn't reading would hold it up. What a read finds that the peer has to be told, that it asked for new
 /// keys or that the stream has failed, goes out with the next write or with `close`. Writing that has failed leaves reading as it was, but

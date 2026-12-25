@@ -1,12 +1,12 @@
-//! NetOsAppleCommon: native Apple Security.framework `SecTrust` TLS certificate verifier (`macos`, `ios`, `ipados`).
+//! NetOsAppleCommon: asks macOS, iOS and iPadOS whether they trust a certificate chain, and what `SystemTrustMac` shares with that.
 
 import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
 import Library.Crypto.X509;
 import Library.Net.RawApplePool;
 import Library.Net.RawAppleTrust;
 import Library.Net.TLSKeySchedule;
 import Library.Net.TLSWireTable;
-import Library.Core.Time.Clock;
 
 /// Unix timestamp of Apple's `CFAbsoluteTime` epoch (`2001-01-01T00:00:00Z`).
 const i64 APPLE_CF_EPOCH_UNIX_OFFSET = 978307200;
@@ -27,7 +27,7 @@ const i64 APPLE_UNKNOWN_CRITICAL_EXTENSION_FLAG = -67603;
 const i64 APPLE_CERTIFICATE_NAME_NOT_ALLOWED = -67900;
 const i64 APPLE_UNSUPPORTED_KEY_SIZE = -67735;
 
-/// Pushes a thread-local `NSAutoreleasePool` so Foundation/Security temporaries drain deterministically on worker threads.
+/// Makes a pool for the objects that the system's calls leave behind on this thread, which may have none, or null if it can't.
 PoolRef? applePushAutoreleasePool() {
 	PoolClass? cls = objc_lookUpClass("NSAutoreleasePool");
 	if (cls == null) {
@@ -40,7 +40,7 @@ PoolRef? applePushAutoreleasePool() {
 	return NSDate_init(raw);
 }
 
-/// Drains and releases an `NSAutoreleasePool` previously pushed by `applePushAutoreleasePool`.
+/// Frees `pool` from `applePushAutoreleasePool` and everything in it.
 void appleDrainAutoreleasePool(PoolRef? pool) {
 	if (pool != null) {
 		NSAutoreleasePool_drain(pool);
@@ -172,7 +172,7 @@ class AppleSecTrustVerifier implements ICertificateVerifier {
 	}
 }
 
-/// Returns the default Apple `Security.framework` verifier (`AppleSecTrustVerifier`).
+/// The verifier that asks the system.
 ICertificateVerifier? appleDefaultCertVerifier() {
 	return AppleSecTrustVerifier();
 }

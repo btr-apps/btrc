@@ -1,4 +1,4 @@
-//! Transport: portable byte-stream transport abstraction (`ITransport`) and in-process `MemoryTransport`.
+//! Transport: what a protocol needs of the connection it runs over (`ITransport`), and a connection in memory.
 
 import Library.Core.Bytes.ByteStream;
 import Library.Net.ReceiveBuffer;
@@ -38,66 +38,60 @@ public interface ITransport extends IByteStream {
 	(i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs);
 }
 
-/// Portable in-process `ITransport` for deterministic TLS 1.3 and HTTP/1.1 framing tests without OS sockets.
+/// A connection in memory, to try a protocol without the system's sockets. It never waits: a read of nothing returns 0.
 public class MemoryTransport extends ByteStream implements ITransport {
-	private ReceiveBuffer rx;
-	private ReceiveBuffer tx;
+	private ReceiveBuffer incoming;
+	private ReceiveBuffer outgoing;
 	private bool failWrites = false;
 	private i64 maxChunkSize = 0;
 
-	MemoryTransport(ReceiveBuffer rx, ReceiveBuffer tx) {
-		self.rx = rx;
-		self.tx = tx;
+	MemoryTransport(ReceiveBuffer incoming, ReceiveBuffer outgoing) {
+		self.incoming = incoming;
+		self.outgoing = outgoing;
 	}
 
-	/// Creates a standalone `MemoryTransport` with scripted incoming bytes and readable outgoing capture.
+	/// One end of a connection. The caller plays the peer with `injectIncoming` and `drainOutgoing`, or makes one with `makePeer`.
 	public static MemoryTransport create() {
 		return MemoryTransport(ReceiveBuffer(MEMORY_TRANSPORT_BYTES), ReceiveBuffer(MEMORY_TRANSPORT_BYTES));
 	}
 
-	/// Creates the opposite peer endpoint wired bidirectionally to `self` (`self.tx -> peer.rx` and `peer.tx -> self.rx`).
+	/// The other end: it reads what this one writes, and the other way round.
 	public MemoryTransport makePeer() {
-		return MemoryTransport(self.tx, self.rx);
+		return MemoryTransport(self.outgoing, self.incoming);
 	}
 
-	/// Injects raw bytes directly into this transport's inbound receive buffer.
+	/// Adds `data` to what this end has to read.
 	public void injectIncoming(MemoryRange<u8> data) {
-		self.rx.push(data);
+		self.incoming.push(data);
 	}
 
-	/// Limits each `read()` call to at most `maxBytes` (`0` = unlimited) to stress partial-read framing.
+	/// Lets each `read` give at most `maxBytes` bytes, as a network may, or any number for 0.
 	public void setMaxReadChunk(i64 maxBytes) {
 		self.maxChunkSize = maxBytes >= 0 ? maxBytes : 0;
 	}
 
-	/// Configures subsequent `write()` calls to fail with `StateError`.
+	/// Whether every `write` from now on throws a `StateError`.
 	public void setFailOnWrite(bool fail) {
 		self.failWrites = fail;
 	}
 
-	/// Drains and returns all bytes written to this transport's outbound pipe.
+	/// Takes everything that this end has written and the other one hasn't read.
 	public MemoryRange<u8> drainOutgoing() {
-		MemoryRange<u8> all = MemoryRange.allocate<u8>(self.tx.length);
-		self.tx.moveTo(all);
+		MemoryRange<u8> all = MemoryRange.allocate<u8>(self.outgoing.length);
+		self.outgoing.moveTo(all);
 		return all;
 	}
 
-	/// Number of unread bytes currently queued in the inbound receive buffer.
-	@range(min = 0) public i64 inboundAvailable { get {
-		i64 count = self.rx.length;
-		return count > 0 ? count : 0;
-	} }
+	/// How many bytes this end has to read.
+	public i64 inboundAvailable { get => self.incoming.length; }
 
-	/// Reads up to `buffer.length` bytes from the inbound pipe, returning `0` on EOF or empty queue.
+	/// Reads up to `buffer.length` bytes, or 0 if there are none or this end is closed.
 	public override i64 read(MemoryRange<u8> buffer) {
 		if (self.isClosed) {
 			return 0;
 		}
-		if (buffer.length == 0) {
-			return 0;
-		}
 		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.sliceTo(self.maxChunkSize) : buffer;
-		return self.rx.moveTo(dst);
+		return self.incoming.moveTo(dst);
 	}
 
 	/// Null: reads from memory never wait.
@@ -105,20 +99,17 @@ public class MemoryTransport extends ByteStream implements ITransport {
 		return null;
 	}
 
-	/// Reads what the inbound pipe has, at once.
+	/// The same as `read`, which never waits.
 	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
 		return self.read(buffer);
 	}
 
-	/// Writes `data` into the outbound pipe.
+	/// Writes all of `data`, for which there is always room.
 	public override i64 write(MemoryRange<u8> data) {
 		if (self.isClosed || self.failWrites) {
 			throw StateError("MemoryTransport write failed or transport closed");
 		}
-		if (data.length == 0) {
-			return 0;
-		}
-		self.tx.push(data);
+		self.outgoing.push(data);
 		return data.length;
 	}
 
@@ -127,12 +118,12 @@ public class MemoryTransport extends ByteStream implements ITransport {
 		return null;
 	}
 
-	/// Writes all bytes in `data` into the outbound pipe, at once.
+	/// The same as `writeAll`, which never waits.
 	public void writeAllBefore(MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 	}
 
-	/// Writes all bytes in `data` into the outbound pipe, at once.
+	/// The same as `writeAll`, which never waits.
 	public (i64, bool) writeUntilReadable(MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 		return (data.length, true);

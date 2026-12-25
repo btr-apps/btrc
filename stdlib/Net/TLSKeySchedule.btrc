@@ -55,9 +55,9 @@ const i64 TLS_HKDF_MAX_OUTPUT_BYTES = 65535;
 /// RFC 8446 §4.4.3 `CertificateVerify` leading `0x20` repetition count.
 const i64 TLS_CV_SPACES_COUNT = 64;
 
-/// Base error for RFC 8446 TLS 1.3 handshake, framing, and cryptographic failures.
+/// The peer or this side broke a rule of TLS 1.3, or a check failed. `alert` is what the peer is told.
 public class TLSError extends Error {
-	/// Associated RFC 8446 alert description.
+	/// What the peer is told about it (RFC 8446, 6).
 	public TLSAlertDescription alert;
 
 	public TLSError(string text, TLSAlertDescription alert = TLSAlertDescription.InternalError, IError? cause = null) {
@@ -202,7 +202,7 @@ public interface ICertificateVerifier {
 	return scheme == TLSSignatureScheme.RsaPssRsaeSha256 || scheme == TLSSignatureScheme.RsaPssRsaeSha384 || scheme == TLSSignatureScheme.RsaPssRsaeSha512;
 }
 
-/// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
+/// One side of a key exchange over X25519, P-256 or P-384, with a private key that is used for one connection and then wiped.
 public class ECDHEKeyExchange {
 	/// Negotiated TLS named group.
 	public const TLSNamedGroup group;
@@ -264,13 +264,13 @@ public class ECDHEKeyExchange {
 		}
 	}
 
-	/// Wipes the ephemeral private key deterministically.
+	/// Wipes the private key. Safe to call more than once.
 	@closes @noThrow public void close() {
 		self.releaseSecrets();
 	}
 }
 
-/// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
+/// The messages of a handshake so far, whose hash both sides sign and make keys from (RFC 8446, 4.4.1).
 struct TLSTranscript {
 	private const ByteWriter raw;
 
@@ -298,7 +298,7 @@ struct TLSTranscript {
 	}
 }
 
-/// RFC 8446 §7.1 TLS 1.3 key schedule (`@closes`, wipes all intermediate secrets on `close()` / destruction).
+/// The secrets of one connection, each made from the one before it (RFC 8446, 7.1), which is wiped then.
 public class TLSKeySchedule {
 	/// Negotiated cipher suite.
 	public const TLSCipherSuite cipherSuite;
@@ -431,7 +431,7 @@ public class TLSKeySchedule {
 		return TLSKeySchedule.deriveSecret(self.hashAlgorithm, self.currentSecret, "res master", clientFinishedTranscriptHash);
 	}
 
-	/// Wipes all live key schedule secret material deterministically.
+	/// Wipes the current secret. Safe to call more than once.
 	@closes @noThrow public void close() {
 		self.releaseSecrets();
 	}
@@ -610,7 +610,7 @@ public class TLSRecordCipher {
 		return (sealed[end], sealed.sliceTo(end));
 	}
 
-	/// Wipes traffic secret, AEAD key, IV, and scratch buffers deterministically.
+	/// Wipes the traffic secret, the key, the IV and the buffers for sealing. Safe to call more than once.
 	@closes @noThrow public void close() {
 		self.releaseKeys();
 	}

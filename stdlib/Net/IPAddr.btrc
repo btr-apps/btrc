@@ -83,7 +83,7 @@ public struct IPv4Addr implements IFormattable, IHashable {
 		return f"{self.a}.{self.b}.{self.c}.{self.d}";
 	}
 
-	/// Zero-allocation hash code consistent with `operator ==`.
+	/// The hash of the address, the same for two that are equal.
 	@inline @realtime public u64 hashCode() {
 		return Hash.mix(u64(self.toU32()));
 	}
@@ -256,7 +256,7 @@ public struct IPv6Addr implements IFormattable, IHashable {
 		return sb.toString();
 	}
 
-	/// Zero-allocation hash code consistent with `operator ==`.
+	/// The hash of the address, the same for two that are equal.
 	@inline @realtime public u64 hashCode() {
 		return Hash.combine(self.hiBits, self.loBits);
 	}

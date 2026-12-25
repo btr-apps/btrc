@@ -246,7 +246,7 @@ public class HTTPRequest {
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
-	/// Convenience constructor creating an HTTP request with a UTF-8 text body.
+	/// A request whose body is `bodyText` in UTF-8.
 	public static HTTPRequest withText(HTTPMethod method, string target, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPRequest(method, target, headers, bodyText.toBytes(), "HTTP/1.1");
 	}
@@ -273,7 +273,7 @@ public class HTTPResponse {
 		self.body = body || MemoryRange.allocate<u8>(0);
 	}
 
-	/// Convenience constructor creating an HTTP response with a UTF-8 text body.
+	/// A response whose body is `bodyText` in UTF-8.
 	public static HTTPResponse withText(i32 statusCode, string bodyText, HTTPHeaders? headers = null) {
 		return HTTPResponse(statusCode, "", headers, bodyText.toBytes(), "HTTP/1.1");
 	}

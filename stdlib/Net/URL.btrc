@@ -1,4 +1,4 @@
-//! Strict RFC 3986 URL parser, relative resolver, serializer, percent-encoding, and query codec (pure-btrc).
+//! URL: reads and writes URLs (RFC 3986), resolves relative ones, and encodes and decodes their queries.
 
 import Library.Core.Bytes.{ASCII, Hex};
 import Library.Net.IPAddr;
@@ -46,10 +46,10 @@ public struct URL implements IFormattable {
 		return true;
 	}
 
-	static u16 requirePort(string pStr) {
-		u16? parsed = tryParsePortStrict(pStr);
+	static u16 requirePort(string portText) {
+		u16? parsed = tryParsePortStrict(portText);
 		if (parsed == null) {
-			throw FormatError(f"invalid URL port '{pStr}'");
+			throw FormatError(f"invalid URL port '{portText}'");
 		}
 		return parsed;
 	}
@@ -79,9 +79,9 @@ public struct URL implements IFormattable {
 				if (!after.startsWith(":")) {
 					throw FormatError("invalid characters after IPv6 literal in URL");
 				}
-				string pStr = after.slice(1, after.length);
-				if (!pStr.isEmpty) {
-					port = URL.requirePort(pStr);
+				string portText = after.slice(1, after.length);
+				if (!portText.isEmpty) {
+					port = URL.requirePort(portText);
 				}
 			}
 		} else if (hostPort.contains("[") || hostPort.contains("]")) {
@@ -90,12 +90,12 @@ public struct URL implements IFormattable {
 			i64 colon = hostPort.indexOf(":");
 			if (colon >= 0) {
 				host = hostPort.slice(0, colon).toLowerASCII();
-				string pStr = hostPort.slice(colon + 1, hostPort.length);
-				if (pStr.contains(":")) {
+				string portText = hostPort.slice(colon + 1, hostPort.length);
+				if (portText.contains(":")) {
 					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
 				}
-				if (!pStr.isEmpty) {
-					port = URL.requirePort(pStr);
+				if (!portText.isEmpty) {
+					port = URL.requirePort(portText);
 				}
 			} else {
 				host = hostPort.toLowerASCII();
@@ -373,15 +373,8 @@ public struct URL implements IFormattable {
 	/// Parses a `k1=v1&k2=v2` query string into ordered `(key, value)` pairs.
 	public static Vector<(string, string)> parseQuery(string query) {
 		Vector<(string, string)> pairs = Vector<(string, string)>();
-		if (query.isEmpty) {
-			return pairs;
-		}
-		string q = query.startsWith("?") ? query.slice(1, query.length) : query;
-		if (q.isEmpty) {
-			return pairs;
-		}
-		Vector<string> parts = q.split("&");
-		for part in parts {
+		string text = query.startsWith("?") ? query.slice(1, query.length) : query;
+		for part in text.split("&") {
 			if (part.isEmpty) {
 				continue;
 			}
