@@ -59,8 +59,8 @@ Vector<MemoryRange<u8>> winEnumSystemStoreDERs(string storeName) {
 				CERT_CONTEXTView each = CertEnumCertificatesInStore(h, before);
 				held = each;
 				ForeignWriteView encoded = each.pbCertEncoded;
-				if (encoded.length > 0) {
-					MemoryRange<u8> der = MemoryRange.allocate<u8>(encoded.length);
+				if (encoded.length() > 0) {
+					MemoryRange<u8> der = MemoryRange.allocate<u8>(encoded.length());
 					encoded.copyBytesAt(0, der);
 					out.push(der);
 				}
