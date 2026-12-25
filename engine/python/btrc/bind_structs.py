@@ -253,7 +253,7 @@ class ClassWriter:
         self.said = {name: facts.of(self.name, name, names) for name in names}
         self.counts = {count: [] for _, count in self.said.values() if count}
         self.kept, self.made, self.members = [], [], []
-        self.name_of = partial(safe_ident, reserved=cls.reserved | {"length", "start", "view", "rawHandle", "rawHandleRt"})
+        self.name_of = partial(safe_ident, reserved=cls.reserved | {"length", "start", "view", "byteSize", "rawHandle", "rawHandleRt"})
 
     def pointer(self, ref: RawTypeRef, kind: str, count: str) -> dict[str, str] | None:
         """What the property of a pointer or of a library's object keeps, and how it gets the address in it."""
