@@ -1,7 +1,8 @@
 """Edits of an `AudioBusMixer`, an `EffectChain` and a `SignalGraph` in which the program's own code edits the same one.
 
-An edit asks processors for a state, and it lets go of processors, states and plans, whose destructors run then. All of that
-can be code of the program, so an edit can find its own mixer changed after it. Each test runs an edit again and again, and the
+An edit asks processors for a state, and it lets go of processors and plans, whose destructors run then. All of that can be
+code of the program, so an edit can find its own mixer changed after it. The destructor of a state can't do that: the audio
+thread has the state, so the compiler refuses one that changes what threads share. Each test runs an edit again and again, and the
 change comes in the first call of the program's code that the edit makes, then in the second, until it makes no more. After each
 run, everything that is still there is heard once, and nothing else is: each part of the sound is another power of two.
 
@@ -44,15 +45,13 @@ class Places {
 class Hook extends AudioProcessorBase {
 	public Hook() { super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]); }
 	~Hook() { Places.pass(); }
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		Places.pass();
 		return HookState();
 	}
-	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }
 class HookState implements IAudioProcessorState {
 	public HookState() {}
-	~HookState() { Places.pass(); }
 	@dsp public void reset() {}
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }
@@ -97,9 +96,9 @@ import Library.Core.Math.ParameterRange;
 """
 
 SOUND = """
-/// A block of one value.
-MemoryRange<f32> level(f64 value) {
-	MemoryRange<f32> samples = MemoryRange.allocate<f32>(64);
+/// Samples of one value, a block of them unless it says how many.
+MemoryRange<f32> level(f64 value, i64 count = 64) {
+	MemoryRange<f32> samples = MemoryRange.allocate<f32>(count);
 	samples.fill(f32(value));
 	return samples;
 }
@@ -128,13 +127,42 @@ class DestructorsInside(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (["wrong 0 inside true"], "", 0))
 
+    def test_a_state_whose_destructor_edits_is_refused(self):
+        silent = "	public HookState() {}\n"
+        self.assertIn(silent, PLACES)
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "Inside"
+            program.mkdir()
+            (program / "btrc.toml").write_text(manifest("Inside", "Library.Core", "Library.Audio"))
+            (program / "Main.btrc").write_text(IMPORTS + PLACES.replace(silent, f"{silent}	~HookState() {{ Places.pass(); }}\n") + """
+void main() {
+	EffectChain chain = EffectChain();
+	chain.add(Hook());
+	EffectChainPlayer player = chain.takePlayer();
+}
+""")
+            result = build(program, Path(folder) / "store", jobs=2, check_only=True)
+        self.assertTrue(any("E0136" in each and "'HookState'" in each for each in result.diagnostics), result.diagnostics)
+
     def test_an_edit_of_a_bus_mixer(self):
         self.none_wrong("""
 class Buses {
-	public AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	public const AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	public const AudioBusMixerPlayer player;
 	public Vector<Handle<AudioBus>> all = [];
 	/// The buses with a processor, each once for each that it has.
 	public Vector<Handle<AudioBus>> hooked = [];
+	public Buses() { self.player = self.mixer.takePlayer(); }
+	/// Plays 20 blocks and gives the last sample.
+	public i64 play() {
+		return heard(self.player, () => {
+			self.player.clearBusInputs();
+			for (i64 i = 0; i < self.all.length; i += 1) {
+				MemoryRange<f32> voice = level(f64(1 << i));
+				self.player.mixVoiceStereo(self.all[i], voice, voice, 64);
+			}
+		});
+	}
 	public Handle<AudioBus> add(string name, Handle<AudioBus>? parent) {
 		Handle<AudioBus> bus = self.mixer.createBus(name, parent);
 		self.all.push(bus);
@@ -162,13 +190,7 @@ class Buses {
 		for bus in self.hooked { if (self.mixer.hasBus(bus)) { hooks += 1; } }
 		// Four nodes for each bus, one for each processor, and the output.
 		if (self.mixer.signalGraph.nodeCount != 1 + 4 * count + hooks || self.mixer.signalGraph.edgeCount != 4 * count + hooks) { return false; }
-		return heard(self.mixer, () => {
-			self.mixer.clearBusInputs();
-			for (i64 i = 0; i < self.all.length; i += 1) {
-				MemoryRange<f32> voice = level(f64(1 << i));
-				self.mixer.mixVoiceStereo(self.all[i], voice, voice, 64);
-			}
-		}) == expected;
+		return self.play() == expected;
 	}
 }
 (Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
@@ -181,6 +203,8 @@ class Buses {
 	mixer.addDuckingRule(voice, drums, -12.0, 1000000.0); // nothing is that loud
 	buses.hook(music);
 	buses.hook(drums);
+	// The player has a plan with all of it, which the edit replaces.
+	buses.play();
 	Function<void()> call = () => { mixer.removeBus(music); };
 	if (which == 1) { call = () => { buses.add("New", music); }; }
 	if (which == 2) { call = () => { mixer.setBusParent(drums, voice); }; }
@@ -212,28 +236,39 @@ void main() {
         self.none_wrong("""
 /// Adds a value to every sample, once it knows the rate.
 class Adds extends AudioProcessorBase {
-	f32 amount;
+	public const f32 amount;
 	public f64 lastRate = 0.0;
 	public Adds(f32 amount) {
 		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 		self.amount = amount;
 	}
-	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
 		self.lastRate = sampleRate;
 		Places.pass();
-		return super.newState(sampleRate, maxBlockSize);
+		return AddsState(self.amount);
 	}
-	@dsp public override void reset() {}
-	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		for (i64 i = 0; i < frames; i += 1) {
-			if (i < left.length) { left[i] = left[i] + self.amount; }
-		}
+}
+class AddsState implements IAudioProcessorState {
+	private const f32 amount;
+	public AddsState(f32 amount) { self.amount = amount; }
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		for (i64 i = 0; i < frames && i < left.length; i += 1) { left[i] = left[i] + self.amount; }
 	}
 }
 class Stages {
-	public EffectChain chain = EffectChain();
+	public const EffectChain chain = EffectChain();
+	public const EffectChainPlayer player;
 	public Vector<Handle<IAudioProcessor>> all = [];
 	public Vector<Adds> made = [];
+	public Stages() { self.player = self.chain.takePlayer(); }
+	/// What the player makes of a silent block.
+	public i64 play() {
+		MemoryRange<f32> left = level(0.0);
+		MemoryRange<f32> right = level(0.0);
+		self.player.processBlock(left, right, 64);
+		return i64(left[63]);
+	}
 	public Handle<IAudioProcessor> add() {
 		Adds adds = Adds(f32(1 << self.made.length));
 		self.made.push(adds);
@@ -250,6 +285,7 @@ class Stages {
 	Handle<IAudioProcessor> second = stages.add();
 	Handle<IAudioProcessor> third = stages.add();
 	Handle<IAudioProcessor> hook = chain.add(Hook());
+	stages.play();
 	Function<void()> call = () => { chain.remove(second); };
 	if (which == 1) { call = () => { stages.add(); }; }
 	if (which == 2) { call = () => { chain.prepare(96000.0, 64); }; }
@@ -269,11 +305,9 @@ class Stages {
 			expected += i64(adds.amount);
 			if (adds.lastRate != rate) { return false; }
 		}
-		if (which == 0 && chain.contains(second) || which == 3 && chain.contains(hook) || what == 1 && chain.contains(first) || chain.length != live) { return false; }
-		MemoryRange<f32> left = level(0.0);
-		MemoryRange<f32> right = level(0.0);
-		chain.processBlock(left, right, 64);
-		return i64(left[63]) == expected;
+		if (which == 0 && chain.contains(second) || which == 3 && chain.contains(hook)) { return false; }
+		if (what == 1 && chain.contains(first) || chain.length != live) { return false; }
+		return stages.play() == expected;
 	};
 	return (call, change, isRight);
 }
@@ -289,11 +323,13 @@ void main() {
     def test_an_edit_of_a_signal_graph(self):
         self.none_wrong("""
 class Nodes {
-	public SignalGraph graph = SignalGraph(48000.0);
+	public const SignalGraph graph = SignalGraph(48000.0);
+	public const SignalGraphPlayer player;
 	public Vector<Handle<SignalNode>> all = [];
 	public Vector<Handle<SignalNode>> hooks = [];
 	public Handle<SignalNode> output = Handle<SignalNode>();
 	public Nodes() {
+		self.player = self.graph.takePlayer();
 		self.graph.prepare(64);
 		self.output = self.graph.addOutput();
 	}
@@ -302,9 +338,8 @@ class Nodes {
 		// Its number is taken first, because another `add` can run in the middle of this one.
 		i64 number = self.all.length;
 		self.all.push(Handle());
-		MemoryRange<f32> value = MemoryRange.allocate<f32>(1 << 16);
-		value.fill(f32(1 << number));
-		Handle<SignalNode> input = self.graph.addBufferInput(value, value);
+		f64 value = f64(1 << number);
+		Handle<SignalNode> input = self.graph.addBufferInput(level(value, 1 << 16), level(value, 1 << 16));
 		self.all[number] = input;
 		Handle<SignalNode> mixer = self.graph.addMixer();
 		self.graph.connect(input, mixer);
@@ -328,6 +363,7 @@ class Nodes {
 	nodes.hook();
 	Handle<SignalNode> hook = nodes.hooks[0];
 	graph.publish();
+	heard(nodes.player, () => {});
 	Function<void()> call = () => {
 		graph.removeNode(first);
 		graph.removeNode(hook);
@@ -354,7 +390,7 @@ class Nodes {
 		for node in nodes.hooks { if (graph.hasNode(node)) { others += 1; } }
 		if (graph.edgeCount != live + others || graph.nodeCount != 1 + live + others) { return false; }
 		var (left, _) = graph.renderOffline(64, 64);
-		return i64(left[63]) == expected && heard(graph, () => {}) == expected;
+		return i64(left[63]) == expected && heard(nodes.player, () => {}) == expected;
 	};
 	return (call, change, isRight);
 }
@@ -370,29 +406,36 @@ void main() {
     def test_a_plan_that_is_published_while_another_one_is(self):
         self.none_wrong("""
 class Plan {
-	public i64 number;
+	public const i64 number;
 	public Plan(i64 number) { self.number = number; }
 	~Plan() { Places.pass(); }
 }
-i64 current(PlanSwitch<Plan> plans) {
-	i64? pin = plans.enter();
-	if (pin == null) { return -1; }
-	i64 number = plans.plan(pin).number || -2;
-	plans.leave(pin);
+/// The number of the plan that the next block plays, or -1.
+i64 current(PlanReader<Plan> reader) {
+	Plan? plan = reader.take();
+	if (plan == null) { return -1; }
+	i64 number = plan.number;
+	reader.put(plan);
 	return number;
 }
-(Function<void()>, Function<void()>, Function<bool()>) run() {
+(Function<void()>, Function<void()>, Function<bool()>) run(bool isPlaying) {
 	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
-	plans.publish(Plan(1));
-	Plan outer = Plan(2);
+	PlanReader<Plan> reader = plans.takeReader();
+	plans.publish(Plan(0));
+	// The first plan is either on its way back when the next edit comes, or it was never heard.
+	if (isPlaying) {
+		current(reader);
+		plans.publish(Plan(1));
+		current(reader);
+	}
 	Function<bool()> isRight = () => {
-		i64 now = current(plans);
+		i64 now = current(reader);
 		plans.publish(Plan(4));
-		return (now == 2 || now == 3) && current(plans) == 4;
+		return (now == 2 || now == 3) && current(reader) == 4;
 	};
-	return (() => { plans.publish(outer); }, () => { plans.publish(Plan(3)); }, isRight);
+	return (() => { plans.publish(Plan(2)); }, () => { plans.publish(Plan(3)); }, isRight);
 }
-void main() { tell(atEachPlace("publish", () => run())); }
+void main() { tell(Math.min(atEachPlace("heard", () => run(true)), atEachPlace("unheard", () => run(false)))); }
 """)
 
 
