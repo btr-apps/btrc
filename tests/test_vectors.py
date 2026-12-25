@@ -289,14 +289,20 @@ class Vectors(Case):
         # Non-vector arguments to dot() report a clean type error instead of crashing.
         self.reports("Program.btrc:4:10: error E0106: no 'dot' takes (a number, a number)",
                      "f32 x = dot(1, 2);")
+        # The host stores a matrix as data. Matrix equality runs when the program reads it.
+        self.reports(
+            "Program.btrc:2:21: error E0118: this constant is stored in the program, so its value is written out: "
+            "numbers and other constants, or structs and arrays of them, in the body of '=='",
+            "", before="const f32x4x4 M = f32x4x4(2.0);\nconst bool SAME = M == M;\n\n",
+        )
         # Wrapped self-forbidding @gpu declarations (`public @gpu`, `@noThrow @gpu`) pass, while conflicting effects fail.
         self.prints(
             ["true", "true"],
-            "Console.print(V.x == 3.0 && V.w == 3.0);",
-            "Console.print(SAME);",
+            "Console.print(B == 3.0 && V.x == B && V.w == B);",
+            "Console.print(M == f32x4x4(2.0));",
             before=(
                 "const f32 B = A + 1.0;\nconst f32 A = 2.0;\nconst f32x4 V = f32x4(A + 1.0);\n"
-                "const f32x4x4 M = f32x4x4(A);\nconst bool SAME = M == M;\n"
+                "const f32x4x4 M = f32x4x4(A);\n"
                 "public @gpu(compute) void wrappedPub() {}\n"
                 "@noThrow @gpu(compute) public void wrappedEff() {}\n\n"
             ),
