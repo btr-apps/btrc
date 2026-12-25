@@ -44,34 +44,28 @@ public enum HTTPMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4,
 
 /// Parses an HTTP method token into `HTTPMethod`, throwing `FormatError` if unrecognized.
 public HTTPMethod parseHTTPMethod(string token) {
-	if (token == "GET") {
-		return HTTPMethod.Get;
+	switch (token) {
+		case "GET":
+			return HTTPMethod.Get;
+		case "HEAD":
+			return HTTPMethod.Head;
+		case "POST":
+			return HTTPMethod.Post;
+		case "PUT":
+			return HTTPMethod.Put;
+		case "DELETE":
+			return HTTPMethod.Delete;
+		case "CONNECT":
+			return HTTPMethod.Connect;
+		case "OPTIONS":
+			return HTTPMethod.Options;
+		case "TRACE":
+			return HTTPMethod.Trace;
+		case "PATCH":
+			return HTTPMethod.Patch;
+		default:
+			throw FormatError(f"unsupported HTTP method '{token}'");
 	}
-	if (token == "HEAD") {
-		return HTTPMethod.Head;
-	}
-	if (token == "POST") {
-		return HTTPMethod.Post;
-	}
-	if (token == "PUT") {
-		return HTTPMethod.Put;
-	}
-	if (token == "DELETE") {
-		return HTTPMethod.Delete;
-	}
-	if (token == "CONNECT") {
-		return HTTPMethod.Connect;
-	}
-	if (token == "OPTIONS") {
-		return HTTPMethod.Options;
-	}
-	if (token == "TRACE") {
-		return HTTPMethod.Trace;
-	}
-	if (token == "PATCH") {
-		return HTTPMethod.Patch;
-	}
-	throw FormatError(f"unsupported HTTP method '{token}'");
 }
 
 bool isHTTPTokenChar(u8 ch) {

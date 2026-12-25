@@ -26,68 +26,48 @@ public class Plurals {
 
 	/// The rule of a language, given by its tag in lower case. A language that isn't here has the rule of English.
 	static PluralRule ruleOf(string language) {
-		if (language.contains(" ")) {
-			return PluralRule.OneIs1;
+		switch (language) {
+			case "zh", "ja", "ko", "vi", "th", "id", "ms", "lo", "my", "km", "bo", "dz", "ig", "yo", "jv", "su", "bm", "to":
+				return PluralRule.Other;
+			case "fr", "hi", "fa", "hy", "am", "bn", "gu", "kn", "mr", "zu", "pa", "ti", "ak", "ln", "mg":
+				return PluralRule.OneIs01;
+			case "ru", "uk", "be", "sr", "hr", "bs":
+				return PluralRule.Slavic;
+			case "pl":
+				return PluralRule.Polish;
+			case "cs", "sk":
+				return PluralRule.Czech;
+			case "lt":
+				return PluralRule.Lithuanian;
+			case "lv", "prg":
+				return PluralRule.Latvian;
+			case "sl":
+				return PluralRule.Slovenian;
+			case "ro", "mo":
+				return PluralRule.Romanian;
+			case "ar":
+				return PluralRule.Arabic;
+			case "cy":
+				return PluralRule.Welsh;
+			case "ga":
+				return PluralRule.Irish;
+			case "gd":
+				return PluralRule.ScottishGaelic;
+			case "br":
+				return PluralRule.Breton;
+			case "mt":
+				return PluralRule.Maltese;
+			case "is":
+				return PluralRule.Icelandic;
+			case "he", "iw":
+				return PluralRule.Hebrew;
+			case "mk":
+				return PluralRule.Macedonian;
+			case "gv":
+				return PluralRule.Manx;
+			default:
+				return PluralRule.OneIs1;
 		}
-		string word = f" {language} ";
-		if (" zh ja ko vi th id ms lo my km bo dz ig yo jv su bm to ".contains(word)) {
-			return PluralRule.Other;
-		}
-		if (" fr hi fa hy am bn gu kn mr zu pa ti ak ln mg ".contains(word)) {
-			return PluralRule.OneIs01;
-		}
-		if (" ru uk be sr hr bs ".contains(word)) {
-			return PluralRule.Slavic;
-		}
-		if (language == "pl") {
-			return PluralRule.Polish;
-		}
-		if (" cs sk ".contains(word)) {
-			return PluralRule.Czech;
-		}
-		if (language == "lt") {
-			return PluralRule.Lithuanian;
-		}
-		if (" lv prg ".contains(word)) {
-			return PluralRule.Latvian;
-		}
-		if (language == "sl") {
-			return PluralRule.Slovenian;
-		}
-		if (" ro mo ".contains(word)) {
-			return PluralRule.Romanian;
-		}
-		if (language == "ar") {
-			return PluralRule.Arabic;
-		}
-		if (language == "cy") {
-			return PluralRule.Welsh;
-		}
-		if (language == "ga") {
-			return PluralRule.Irish;
-		}
-		if (language == "gd") {
-			return PluralRule.ScottishGaelic;
-		}
-		if (language == "br") {
-			return PluralRule.Breton;
-		}
-		if (language == "mt") {
-			return PluralRule.Maltese;
-		}
-		if (language == "is") {
-			return PluralRule.Icelandic;
-		}
-		if (" he iw ".contains(word)) {
-			return PluralRule.Hebrew;
-		}
-		if (language == "mk") {
-			return PluralRule.Macedonian;
-		}
-		if (language == "gv") {
-			return PluralRule.Manx;
-		}
-		return PluralRule.OneIs1;
 	}
 
 	/// Returns the CLDR cardinal `PluralCategory` for integer `count` in `locale` (e.g. `"en-US"`, `"ru"`, `"ar"`).

@@ -48,6 +48,20 @@ public class Run {
 	/// Work that has just begun. Who makes one also ends it: `run.end(run.use(...))`, or only `end` if there is no result.
 	public Run() {}
 
+	/// Does `work` on another thread, and then calls `done` on the main thread with what it returned. No newer work replaces
+	/// this, as it would in a `Background`.
+	public static Run start<T>(@send Function<T()> work, Function<void(T)> done) {
+		Background<Kept<T>?> once = Background<Kept<T>?>(null);
+		Run run = once.run(() => Kept<T>(work()), (made) => {
+			if (made != null) {
+				done(made.value);
+			}
+		});
+		// So the run keeps it for as long as it needs it.
+		run.whenDone((_ended) => { once.cancel(); });
+		return run;
+	}
+
 	/// Lets `around` do what uses the result: it's given that as a function, and calls it. A command records its steps of undo
 	/// in this way.
 	public void wrap(Function<void(Function<void()>)> around) {
