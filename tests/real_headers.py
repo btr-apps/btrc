@@ -74,6 +74,27 @@ def wine() -> str | None:
     return next((program for program in found if program and sys.platform == "linux"), None)
 
 
+@functools.cache
+def wasi_runner() -> str | None:
+    """A runtime for the WASI programs made by the web target."""
+    for name in ("wasmtime", "wasmer"):
+        if program := shutil.which(name):
+            return program
+        for path in sorted(STORE.glob(f"*-{name}-*/bin/{name}"), reverse=True):
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+    return None
+
+
+def run_wasi(program: Path, *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    """Runs a linked WASI program. Only execution needs a runtime."""
+    runner = wasi_runner()
+    if runner is None:
+        not_tested(f"{program.name}: running the web program needs wasmtime or wasmer")
+        raise unittest.SkipTest("web execution needs wasmtime or wasmer")
+    return subprocess.run([runner, "run", program], capture_output=True, text=True, timeout=timeout)
+
+
 class System:
     """The headers and compiler for one system and processor."""
 
