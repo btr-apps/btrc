@@ -1,4 +1,4 @@
-//! BlockingQueue: items that threads hand to each other, in order.
+//! BlockingQueue: items that threads hand to each other in order. A thread can sleep until there is one.
 
 import Library.Core.Concurrency.{Atomic, Mutex, Slot};
 import Library.Core.Error;

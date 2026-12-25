@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, expansion
+from . import effect_graph, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -158,12 +158,12 @@ class Program(Embedded, Stages):
         text = yield from self.assembled(f"{module} instances", made, [(module, *rest) for rest in mine])
         if text is None:
             return None
-        return self.generate(f"{module} instances", text, "instances", module)
+        return (yield from self.generate(f"{module} instances", text, "instances", module))
 
-    def generate(self, label: str, text: str, *path: str) -> dict:
+    def generate(self, label: str, text: str, *path: str):
         """Writes a generated file in the target's output folder."""
         folder = joined(self.target_name, self.profile)
-        made = self.encoded(text)
+        made = yield from self.encoded(text)
         files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
         for file, data in zip(files, made.values()):
             self.write(file, data)
@@ -316,8 +316,8 @@ class Program(Embedded, Stages):
         if text is None:
             return None
         try:
-            return self.generate(module, text, module)
-        except expansion.Unsupported as err:
+            return (yield from self.generate(module, text, module))
+        except tools.Refused as err:
             told = yield from self.unsupported(path, declarations, err)
             return {"label": module, "path": None, "diagnostics": told}
 
@@ -413,70 +413,52 @@ class Program(Embedded, Stages):
         return out + [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
                       for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
 
-    def entry_error(self, entries: list[str]) -> list:
-        return ["", 0, 0, "E0113",
-                f"a program has one {self.entry}, and this one has {len(entries)}: {', '.join(entries)}"]
-
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
-        non_pre = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
-        pre_mods = [] if self.compiles else [p for p in modules if table["prelude"][table["owner"][p]]]
-        if self.check_only:
-            n, np = len(non_pre), len(pre_mods)
-            answers = yield [*(("diagnostics", p) for p in non_pre), *(("declarations", p) for p in non_pre),
-                             *(("parsed ok", p) for p in pre_mods), *(("scope", p) for p in pre_mods),
-                             ("compiled errors",), ("effect diagnostics",)]
-            listed, pre_ok = answers[n:2 * n], answers[2 * n:2 * n + np]
-            pre_diags = answers[-2] + (yield from self.prelude_diags(pre_mods, pre_ok, answers[2 * n + np:-2]))
-            entries = [self.display(p) for p, decls in zip(non_pre, listed) if any(e for _, _, e in decls)]
-            again = [self.entry_error(entries)] if len(entries) > 1 and self.probe else []
-            extra = list(answers[-1]) + pre_diags + again
-            return {"executable": None, "outputs": [], "diagnostics": extra}
-        if not self.compiles:
-            root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
-            answers = yield [*(("diagnostics", path) for path in non_pre), *(("text", path) for path in root_mods),
-                             *(("parsed ok", path) for path in pre_mods), *(("scope", path) for path in pre_mods),
-                             ("effect diagnostics",)]
-            n, nr, np = len(non_pre), len(root_mods), len(pre_mods)
-            diagnostics, texts = answers[:n], answers[n:n + nr]
-            pre_diags = yield from self.prelude_diags(pre_mods, answers[n + nr:n + nr + np], answers[n + nr + np:-1])
-            extra_diags = answers[-1] + [d for e in texts if e for d in e.get("diagnostics", ())] + pre_diags
-            if not any(diagnostics) and not extra_diags:
-                extra_diags += [d for each in texts if each for d in each.get("deferred", ())]
-            if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
-                return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-            return {"executable": None, "outputs": [file for f in texts if f for file in f.get("files", ())],
-                    "diagnostics": []}
+        own = [path for path in modules if self.compiles or not table["prelude"][table["owner"][path]]]
+        prelude = [path for path in modules if not self.compiles and table["prelude"][table["owner"][path]]]
+        links = self.compiles and not self.check_only
+        written = own if links else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+        kinds = () if self.check_only else ("object", "instance objects") if links else ("text",)
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
-        answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
-                         *(("instance objects", path) for path in modules),
-                         *(("declarations", path) for path in modules),
-                         ("compiled errors",), ("effect diagnostics",), ("compiler",)]
-        diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
-        listed, compiler = answers[3 * len(modules):-3], answers[-1]
-        extra_diags = answers[-3] + answers[-2] + [d for each in objects if each for d in each.get("diagnostics", ())]
-        entries = [self.display(path) for path, declarations in zip(modules, listed)
+        groups = [("diagnostics", own), *((kind, written) for kind in kinds), ("declarations", own),
+                  ("parsed ok", prelude), ("scope", prelude)]
+        whole = [("effect diagnostics",), *([("compiled errors",)] if links or self.check_only else [])]
+        answers = iter((yield [*((kind, path) for kind, paths in groups for path in paths), *whole,
+                               *([("compiler",)] if links else [])]))
+        found = {kind: [next(answers) for _ in paths] for kind, paths in groups}
+        files = [file for kind in kinds for file in found[kind] if file]
+        told = [each for _ in whole for each in next(answers)]
+        told += [each for file in files for each in file.get("diagnostics", ())]
+        told += yield from self.prelude_diags(prelude, found["parsed ok"], found["scope"])
+        entries = [self.display(path) for path, declarations in zip(own, found["declarations"])
                    if any(entry for _, _, entry in declarations)]
-        if len(entries) > 1:
-            return {"executable": None, "outputs": [], "diagnostics": [self.entry_error(entries)]}
-        cross = next((found["cross"] for found in objects if found and "cross" in found), "")
-        library = self.target.flags_of("name", self.profile)
-        if library and entries:
-            extra_diags.append(["", 0, 0, "E0113", f"a library has no {self.entry}, and {entries[0]} has one"])
-        if (not (entries or cross or library) or any(diagnostics) or extra_diags
-                or any(package["diagnostics"] for package in [table, *packages])):
-            return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-        if cross:
-            return {"executable": None, "outputs": [f["path"] for f in objects if f and f.get("path")],
-                    "diagnostics": [], "why": cross}
+        library = links and self.target.flags_of("name", self.profile)
+        if len(entries) > 1 and (links or self.check_only and self.probe):
+            many = f"a program has one {self.entry}, and this one has {len(entries)}: {', '.join(entries)}"
+            told = (told if self.check_only else []) + [["", 0, 0, "E0113", many]]
+        elif library and entries:
+            told.append(["", 0, 0, "E0113", f"a library has no {self.entry}, and {entries[0]} has one"])
+        wrong = any(found["diagnostics"])
+        if not told and not wrong:
+            told = [each for file in files for each in file.get("deferred", ())]
+        result = {"executable": None, "outputs": [], "diagnostics": told}
+        if told or wrong or any(package["diagnostics"] for package in [table, *packages]):
+            return result
+        if not links:
+            return {**result, "outputs": [path for file in files for path in file.get("files", ())]}
+        if cross := next((file["cross"] for file in files if "cross" in file), ""):
+            return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
+        if not entries and not library:
+            return result
         if library:
-            objects += yield [("runtime object",)]
-        made, beside = yield from self.link(packages[-1]["name"], [f for f in objects if f], compiler)
+            files += yield [("runtime object",)]
+        made, beside = yield from self.link(packages[-1]["name"], files, next(answers))
         if library:
-            return {"executable": None, "outputs": [made, *(yield [("header",)]), *beside], "diagnostics": []}
-        return {"executable": made, "outputs": beside, "diagnostics": []}
+            return {**result, "outputs": [made, *(yield [("header",)]), *beside]}
+        return {**result, "executable": made, "outputs": beside}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]

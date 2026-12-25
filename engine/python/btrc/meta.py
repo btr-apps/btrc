@@ -13,7 +13,7 @@ META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
 # A target's declaration, which isn't in a comment or a string.
 TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
-FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "archive", "name")
+FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "library", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
@@ -90,7 +90,8 @@ def validate_aliases(language, split) -> None:
         if language.surfaces:
             language.surface_cache = conventions.load_surface(language)
         if language.conventions_raw:
-            language.conventions_cache = conventions.resolve_conventions(language.conventions_raw)
+            language.conventions_cache = conventions.resolve_conventions(
+                language.surface_cache, language.conventions_raw)
     resolve_targets(language)
 
 

@@ -3,9 +3,6 @@
 /// Canonical cross-platform studio and system icons.
 public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24 }
 
-/// Total number of canonical icons.
-public const i64 ICON_KIND_COUNT = 25;
-
 struct IconNames {
 	string sfSymbol;
 	string fluentGlyph;
