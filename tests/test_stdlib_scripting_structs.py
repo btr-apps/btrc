@@ -54,7 +54,7 @@ class TestStdlibScripting(_SharedStoreTestCase):
 import Library.Scripting.{Bytecode, Engine, Error, Permissions, Value};
 
 void main() {
-	ScriptPermissions perms = ScriptPermissions.standard();
+	ScriptPermissions perms = ScriptPermissions();
 	perms.grant("addTax");
 	ScriptEngine eng = ScriptEngine(perms);
 
@@ -313,7 +313,7 @@ void main() {
 	bool hexOvfHit = false;
 	try { eng.compile("0x8000000000000000"); } catch (ScriptCompileError e) { hexOvfHit = true; }
 	CompiledScript isoCs = eng.compile("fn get42() { mutate(); return 42; } get42()");
-	ScriptPermissions isoPerms = ScriptPermissions.standard();
+	ScriptPermissions isoPerms = ScriptPermissions();
 	isoPerms.grant("mutate");
 	ScriptEngine isoVm = ScriptEngine(isoPerms);
 	isoVm.registerHostFunction("mutate", (Vector<ScriptValue> args) => {

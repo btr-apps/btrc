@@ -30,13 +30,9 @@ public class ScriptPermissions {
 	public Set<string> deniedBuiltins = Set<string>();
 	private Set<string> granted = Set<string>();
 
-	/// Creates a permissions policy with safe defaults (100k instructions, depth 64, 10k items, no host functions).
+	/// The builtins and changes of lists and maps are allowed, and host functions aren't. A call may do 100,000 instructions,
+	/// 64 calls inside each other and have 10,000 memory items in use.
 	public ScriptPermissions() {}
-
-	/// Standard sandbox profile allowing pure builtins and mutations within default quotas.
-	public static ScriptPermissions standard() {
-		return ScriptPermissions();
-	}
 
 	/// Strict sandbox profile with explicit non-negative resource quotas and an empty builtin allowlist (opt-in only).
 	public static ScriptPermissions strict(i64 maxInstructions, i64 maxCallDepth, i64 maxMemoryItems) {

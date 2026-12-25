@@ -239,7 +239,11 @@ class ListContents extends HostContents {
 	}
 
 	Vector<ScriptValue> items { get {
-		Vector<ScriptValue>? list = self.list;
+		// `kept` is quicker to read than the weak reference, which is for a list that the engine has let go of.
+		Vector<ScriptValue>? list = self.kept;
+		if (list == null) {
+			list = self.list;
+		}
 		if (list == null) {
 			throw StateError("the script engine lost a list, which is an error in the engine");
 		}
@@ -348,7 +352,11 @@ class MapContents extends HostContents {
 	}
 
 	Map<string, ScriptValue> entries { get {
-		Map<string, ScriptValue>? map = self.map;
+		// `kept` is quicker to read than the weak reference, which is for a map that the engine has let go of.
+		Map<string, ScriptValue>? map = self.kept;
+		if (map == null) {
+			map = self.map;
+		}
 		if (map == null) {
 			throw StateError("the script engine lost a map, which is an error in the engine");
 		}

@@ -392,7 +392,7 @@ void test() {
     def test_a_search_that_costs_more_than_a_call_may_use_goes_on_in_the_next_one(self):
         lines = self.program("""
 ScriptPermissions limits(i64 instructions, i64 items) {
-	ScriptPermissions permissions = ScriptPermissions.standard();
+	ScriptPermissions permissions = ScriptPermissions();
 	permissions.maxInstructions = instructions;
 	permissions.maxMemoryItems = items;
 	return permissions;
