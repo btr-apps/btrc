@@ -192,9 +192,7 @@ public class TestRunner {
 	public TestSummary runAll(string filter = "") {
 		Vector<TestResult> all = Vector<TestResult>();
 		for suite in self.suites {
-			for result in suite.run(filter).results {
-				all.push(result);
-			}
+			all.extend(suite.run(filter).results);
 		}
 		return TestSummary(all);
 	}

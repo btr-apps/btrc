@@ -251,7 +251,7 @@ bool elements(GPUDevice device, ShaderCalls shaders, i64 count) {
 			try {
 				bool isRight = gives(device, shaders, GPU.call(mlReLUCompute, first.argument(), output.argument(), u32(count)), count, 1, output, x.relu());
 				GPUCall sum = GPU.call(mlSaxpyCompute, first.argument(), second.argument(), output.argument(), u32(count), f32(0.5));
-				return isRight && gives(device, shaders, sum, count, 1, output, x.scale(0.5).add(y));
+				return isRight && gives(device, shaders, sum, count, 1, output, x.scale(0.5) + y);
 			} finally { output.close(); }
 		} finally { second.close(); }
 	} finally { first.close(); }
