@@ -262,7 +262,7 @@ public class BleCharacteristic {
 public struct BleAdStructure {
 	/// The number of a `BleAdType`, or one that btrc has no name for.
 	public u8 adType;
-	public MemoryRange<u8> data;
+	public const MemoryRange<u8> data;
 }
 
 /// What a Bluetooth LE device advertises.

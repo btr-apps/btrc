@@ -306,7 +306,7 @@ public struct MidiFile {
 		return file;
 	}
 
-	private static MidiTrack readTrack(MemoryRange<u8> bytes) {
+	private static MidiTrack readTrack(const MemoryRange<u8> bytes) {
 		ByteReader source = ByteReader(bytes, "MIDI: a track ends inside an event");
 		MidiTrack track = MidiTrack();
 		i64 tick = 0;

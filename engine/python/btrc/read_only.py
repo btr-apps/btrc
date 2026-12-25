@@ -35,6 +35,16 @@ def read_only(types, name: str) -> str:
         f"{head}<{','.join(read_only(types, each) for each in arguments)}>")
 
 
+def stored(types, name: str) -> str:
+    """The type that a target has for a type: for a read-only one the type itself, also in a value such as an optional."""
+    forbids, base = qualifiers(name)
+    head, arguments = split(base)
+    generic = types.generic.get(head)
+    if generic is not None and not generic.shape and not generic.heap:
+        base = types.language.flat(f"{head}<{','.join(stored(types, each) for each in arguments)}>")
+    return qualify_type(forbids - types.language.restrictions, base)
+
+
 def restricted(types, name: str, inner: Type) -> Type | str:
     """The type that has the restrictions of `name`, or what is wrong with that."""
     language, forbids = types.language, qualifiers(name)[0]

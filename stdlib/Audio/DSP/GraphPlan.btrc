@@ -95,10 +95,12 @@ class SamplesPlayer extends NodePlayer {
 	}
 
 	@dsp override void run(i64 frames) {
+		MemoryRange<f32> left = self.left;
+		MemoryRange<f32> right = self.right;
 		i64 count = Math.min(frames, self.samples.length - self.next);
-		for (i64 i = 0; i < count && i < self.left.length && i < self.right.length; i += 1) {
-			self.left[i] = sanitizeSample(self.left[i] + sanitizeSample(self.samples.leftAt(self.next + i)));
-			self.right[i] = sanitizeSample(self.right[i] + sanitizeSample(self.samples.rightAt(self.next + i)));
+		for (i64 i = 0; i < count && i < left.length && i < right.length; i += 1) {
+			left[i] = sanitizeSample(left[i] + sanitizeSample(self.samples.leftAt(self.next + i)));
+			right[i] = sanitizeSample(right[i] + sanitizeSample(self.samples.rightAt(self.next + i)));
 		}
 		self.next += frames;
 	}

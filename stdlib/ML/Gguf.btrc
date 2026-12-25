@@ -56,7 +56,7 @@ public struct GgufNumbers {
 	public const GgufValueType type;
 
 	/// All of them, with the low byte first.
-	public MemoryRange<u8> bytes { get; private set; }
+	public const MemoryRange<u8> bytes;
 
 	/// How many bytes one takes.
 	@inline @realtime @range(min = 1) private i64 width { get {
@@ -76,7 +76,7 @@ public struct GgufNumbers {
 	}
 
 	/// The number of `type` from byte `at` on.
-	static GgufValue read(GgufValueType type, MemoryRange<u8> bytes, i64 at) {
+	static GgufValue read(GgufValueType type, const MemoryRange<u8> bytes, i64 at) {
 		switch (type) {
 			case GgufValueType.UInt8:
 				return GgufValue.UInt8(bytes[at]);
@@ -448,7 +448,7 @@ class HeaderReader {
 	/// A length and that many bytes of text. `what` names it in errors.
 	string text(string what) {
 		i64 count = self.textLength();
-		MemoryRange<u8> bytes = self.next(count).readBytes(count);
+		const MemoryRange<u8> bytes = self.next(count).readBytes(count);
 		if (!UTF8.isValid(bytes)) {
 			throw FormatError(f"GGUF: {what} isn't UTF-8");
 		}
