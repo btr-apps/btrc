@@ -14,7 +14,8 @@ from manifests import manifest  # noqa: E402
 
 START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer};
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{Background, State};
+import Library.Core.Time.Clock;
 
 /// What the commands of these tests change.
 class Counter {
@@ -283,6 +284,58 @@ void main() {
 """), ["stuck 11 1 0", "true 0 true 11", "failed; and what it had changed couldn't all be taken back: stuck 12 1 1",
        "a function that undoes or redoes a step can't run a command"])
 
+    IN_THE_BACKGROUND = """void main() {
+	Counter counter = Counter();
+	Commands commands = sample(counter);
+	Background<i64> sum = Background(0);
+	Background<i64> slow = Background(0);
+	CommandParameter last = CommandParameter("last", ParameterKind.Integer);
+	commands.registerBackground(Command("sum.make", "Add Them", parameters = [last]), (args) => {
+		i64 end = args.integer("last");
+		return sum.run(() => {
+			if (end < 0) { throw StateError("too few"); }
+			return end * (end + 1) / 2;
+		}, (made) => {
+			args.commands.execute("count.add", {"amount": JSONValue.Int(made)});
+			args.answer(JSONValue.Int(made));
+		});
+	});
+	commands.registerBackground(Command("sum.wait", "Wait"), (args) => slow.run(() => { Clock.sleepMillis(50); return 1; }));
+
+	CommandRun run = commands.start("sum.make", {"last": JSONValue.Int(100)});
+	Console.print(f"{run.isDone} {counter.now}");
+	Console.print(commands.waitForRuns());
+	Console.print(f"{run.isDone} '{run.error}' {JSON.stringify(run.answer)} {counter.now} {commands.undoCount} {commands.undoLabel || "none"}");
+	commands.undo();
+	Console.print(counter.now);
+	CommandRun failed = commands.start("sum.make", {"last": JSONValue.Int(-1)});
+	commands.waitForRuns();
+	Console.print(f"'{failed.error}' {commands.undoCount} {commands.redoCount}");
+	Console.print(failure(() => { commands.transaction("Both", () => { commands.execute("sum.wait"); }); }));
+
+	commands.showError = (command, error) => { Console.print(f"{command.label}: {error}"); };
+	commands.action("bad", "Bad", () => { throw StateError("at once"); });
+	Console.print(commands.press("bad"));
+	commands.press("sum.wait");
+	commands.press("sum.wait");
+	Console.print(commands.waitForRuns(1000000));
+	Console.print(commands.waitForRuns());
+
+	MCPServer server = MCPServer([commands], "Counter");
+	Function<string(string, i64)> asked = (tool, id) => "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":" + f"{id}" + ",\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"" + tool + "\\"}}";
+	Function<void(string)> said = (reply) => { Console.print(f"answer {JSON.stringify((JSON.asObject(JSON.parse(reply)) || Map<string, JSONValue>())["id"] || JSONValue.Null)}"); };
+	server.answer(asked("sum.wait", 1), said);
+	server.answer(asked("count.add", 2), said);
+	commands.waitForRuns();
+}
+"""
+
+    def test_commands_that_work_in_the_background(self):
+        self.assertEqual(self.lines(self.IN_THE_BACKGROUND), [
+            "false 0", "true", "true '' 5050 5050 1 Add Them", "0", "'too few' 0 1",
+            "'sum.wait' works in the background, so it can't run inside another command",
+            "Bad: at once", "true", "false", "true", "answer 2", "answer 1"])
+
     def test_arguments(self):
         self.assertEqual(self.lines("""void main() {
 	Commands commands = Commands();
@@ -319,10 +372,16 @@ void main() {
        "'twice' has two parameters 'a'", "' x' can't be the name of a command",
        "'n' must be of type number, 'm' is missing, 3"])
 
-    CALL = """string call(MCPServer server, string name, string arguments = "{}", string meta = "{}") {
+    CALL = """string ask(MCPServer server, string message) {
+	Vector<string> replies = [];
+	server.answer(message, (reply) => { replies.push(reply); });
+	return replies.isEmpty ? "none" : replies[0];
+}
+
+string call(MCPServer server, string name, string arguments = "{}", string meta = "{}") {
 	JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(name), "arguments": JSON.parse(arguments), "_meta": JSON.parse(meta)});
 	JSONValue request = JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(7), "method": JSONValue.Text("tools/call"), "params": parameters});
-	return server.answer(JSON.stringify(request)) || "none";
+	return ask(server, JSON.stringify(request));
 }
 
 """
@@ -335,11 +394,10 @@ void main() {
 	tools.action("look", "Look", () => { Console.print("looked"); });
 	tools.action("count.add", "Hidden", () => { Console.print("never"); });
 	MCPServer server = MCPServer([commands, tools], "Counter", "1.2");
-	Function<string(string)> ask = (text) => server.answer(text) || "none";
-	Console.print(ask("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2024-11-05\\"}}"));
-	Console.print(ask("{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"notifications/initialized\\"}"));
-	Console.print(ask("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\\"p\\",\\"method\\":\\"ping\\"}"));
-	Console.print(ask("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
+	Console.print(ask(server, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2024-11-05\\"}}"));
+	Console.print(ask(server, "{\\"jsonrpc\\":\\"2.0\\",\\"method\\":\\"notifications/initialized\\"}"));
+	Console.print(ask(server, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\\"p\\",\\"method\\":\\"ping\\"}"));
+	Console.print(ask(server, "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
 	Console.print(call(server, "count.add", "{\\"amount\\":4}"));
 	Console.print(call(server, "look"));
 	Console.print(call(server, "undo"));
@@ -354,10 +412,10 @@ void main() {
 	Console.print(call(server, "missing"));
 	Console.print(call(server, "count.add", "[]"));
 	Console.print(call(server, "count.add", "{\\"amount\\":\\"x\\"}"));
-	Console.print(ask("{not json"));
-	Console.print(ask("[]"));
-	Console.print(ask("{\\"jsonrpc\\":\\"1.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
-	Console.print(ask("{\\"id\\":3,\\"method\\":\\"tools/none\\"}"));
+	Console.print(ask(server, "{not json"));
+	Console.print(ask(server, "[]"));
+	Console.print(ask(server, "{\\"jsonrpc\\":\\"1.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
+	Console.print(ask(server, "{\\"id\\":3,\\"method\\":\\"tools/none\\"}"));
 }
 """)
         import json
