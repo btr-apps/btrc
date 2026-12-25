@@ -86,6 +86,7 @@ public class TileStore extends TransientMemory {
 	/// be `framesInFlight` frames behind. Up to `maxRequests` tiles are asked for at a time, in `lane` of `group`, which
 	/// says how many are made at once.
 	public TileStore(GpuDevice device, i32 tileWidth, i32 tileHeight, GpuFormat format, i32 slotCount, i64 frameUploadBytes, JobGroup group, i64 lane = 0, i64 maxRequests = 32, i64 framesInFlight = 3) {
+		super();
 		if (tileWidth <= 0 || tileHeight <= 0 || (tileWidth & 3) != 0 || (tileHeight & 3) != 0) {
 			throw InvalidArgumentError("TileStore needs a tile width and height that are multiples of 4");
 		}

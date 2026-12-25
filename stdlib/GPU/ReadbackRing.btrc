@@ -57,6 +57,7 @@ public class ReadbackRing extends TransientMemory {
 
 	/// Takes `slotCount` buffers of `slotCapacityBytes` each from `device`.
 	public ReadbackRing(GpuDevice device, i64 slotCount, i64 slotCapacityBytes) {
+		super();
 		if (slotCount < 1 || slotCount > MAX_SLOTS || slotCapacityBytes < 1) {
 			throw InvalidArgumentError(f"a ReadbackRing has 1 to {MAX_SLOTS} slots of 1 byte or more");
 		}

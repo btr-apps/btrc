@@ -69,6 +69,7 @@ public class UploadRing extends TransientMemory {
 	/// Takes a buffer of `capacityBytes` from `device`, of which one frame can use `perFrameBudgetBytes`. Three times as
 	/// much as a frame needs is enough for a GPU that is two frames behind.
 	public UploadRing(GpuDevice device, i64 capacityBytes, i64 perFrameBudgetBytes) {
+		super();
 		if (perFrameBudgetBytes < 1 || perFrameBudgetBytes > capacityBytes) {
 			throw InvalidArgumentError("an UploadRing needs a budget for each frame of 1 byte up to its capacity");
 		}

@@ -67,6 +67,7 @@ class UploadPool extends TransientMemory {
 
 	/// Takes memory for `count` parts of `partBytes` each.
 	UploadPool(GpuDevice device, i64 count, i64 partBytes) {
+		super();
 		if (count < 1 || count > 65536 || partBytes < 1 || partBytes > device.limits.maxBufferBytes / count) {
 			throw InvalidArgumentError(f"an UploadPool can't have {count} parts of {partBytes} bytes on this device");
 		}
