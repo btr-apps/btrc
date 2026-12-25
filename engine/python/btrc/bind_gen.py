@@ -272,7 +272,8 @@ def run_bind_job(job: dict) -> bytes:
         tables = extras_cfg.get("tables", ())
         symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
                                  *extras_cfg.get("error-text", ())])
-        facts = bind_structs.Facts(extras_cfg.get("fields", {}))
+        facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
+            "handle-arrays", ())], symbols)
         while True:  # the structs of the header, once the first classifier has said which types are known without them
             extras_cfg = {**extras_cfg, "records": [*more, *extras_cfg.get("records", ())]}
             aug_conv, _ = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)

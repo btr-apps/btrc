@@ -142,6 +142,45 @@ static inline int32_t hold(struct holder *held) {
 }
 """
 
+GIVEN = """
+#include <stddef.h>
+#include <stdint.h>
+typedef struct tFormat { uint16_t tag; uint16_t channels; uint32_t rate; } Format;
+typedef struct { Format format; uint32_t mask; } FormatMore;
+typedef struct { uint32_t kind; const uint16_t *text; } Property;
+struct pod { uint32_t size, type; };
+typedef struct { uint32_t all[2]; } __bits_t;
+typedef __bits_t bits_t;
+static FormatMore more = { { 65534, 2, 48000 }, 3 };
+static const uint16_t letters[4] = { 'a', 0xE9, 'c', 0 };
+static int32_t ended;
+static inline void format_get(Format **out) { *out = &more.format; }
+static inline void format_end(void *given) { ended = given == &more; }
+static inline int32_t format_ended(void) { return ended; }
+static inline void property_get(Property *out) { *out = (Property){ 31, letters }; }
+static inline int32_t pods_sum(const struct pod **pods, uint32_t count) {
+	int32_t all = 0;
+	for (uint32_t i = 0; i < count; i++) all += (int32_t)(pods[i]->size * pods[i]->type);
+	return all;
+}
+static inline void bits_add(bits_t *bits, int32_t at) { bits->all[at / 32] |= 1u << at % 32; }
+static inline int32_t bits_first(const bits_t *bits) { return bits ? (int32_t)bits->all[0] : -1; }
+"""
+GIVEN_MANIFEST = """symbols = [
+	"format_get", "format_end", "format_ended", "property_get", "pods_sum", "bits_add", "bits_first",
+]
+handle-arrays = [{ name = "Pods", handle = "pod", handle-pattern = "^const\\\\s+pod\\\\s*\\\\*\\\\*$" }]
+[native.bindings.fields]
+"Property.text" = "text"
+[native.bindings.overrides]
+format_get.parameters = { out = "out_handle:FormatMoreView" }
+format_end.parameters = { given = "handle:FormatMoreView" }
+format_ended.status = "none"
+pods_sum.status = "none"
+bits_add.parameters = { bits = "handle:bits_t" }
+bits_first = { status = "none", parameters = { bits = "nullable_handle:bits_t" } }
+"""
+
 
 class StructsOfAHeader(Interop):
     def test_a_struct_of_numbers_is_a_value(self):
@@ -215,6 +254,22 @@ class StructsOfAHeader(Interop):
             '\tConsole.print(f"{at.where.length} {at.name.length} {address.byteSize()}");\n'
             "\tholder held = holder();\n\theld.owner = node_open();\n\tbool before = held.made == null;\n"
             '\ti32 given = hold(held);\n\tConsole.print(f"{given} {before} {held.made != null}");\n}\n')
+
+    def test_a_manifest_names_the_struct_that_c_means(self):
+        """A `Format **` that gives a longer struct, an array of pointers to structs, a struct that can be missing, and
+        a UTF-16 text."""
+        self.prints(
+            ["65534 2 48000 3", "1", "31 3 233", "26", "5 -1"], GIVEN_MANIFEST, GIVEN,
+            "void main() {\n\tFormatMoreView given = format_get();\n"
+            '\tConsole.print(f"{given.format.tag} {given.format.channels} {given.format.rate} {given.mask}");\n'
+            '\tformat_end(given);\n\tConsole.print(f"{format_ended()}");\n'
+            "\tProperty property = Property();\n\tproperty_get(property);\n\tMemoryRange<u16>? text = property.text;\n"
+            '\tif (text != null) {\n\t\tConsole.print(f"{property.kind} {text.length} {text[1]}");\n\t}\n'
+            "\tPods pods = Pods(2);\n\tpod first = pod();\n\tfirst.size = 2;\n\tfirst.type = 3;\n"
+            "\tpod second = pod();\n\tsecond.size = 4;\n\tsecond.type = 5;\n\tpods.set(0, first);\n"
+            '\tpods.set(1, second);\n\tConsole.print(f"{pods_sum(pods, 2)}");\n'
+            "\tbits_t bits = bits_t();\n\tbits_add(bits, 0);\n\tbits_add(bits, 2);\n"
+            '\tConsole.print(f"{bits_first(bits)} {bits_first(null)}");\n}\n')
 
     def test_a_struct_that_btrc_lays_out_in_another_way_is_refused(self):
         self.refuses(

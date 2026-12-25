@@ -27,7 +27,9 @@ class Facts:
     """What a manifest says of the fields and parameters with a name, and which of it was needed. A `*` in a name
     stands for any letters, and one in what is said of it for the same letters."""
 
-    def __init__(self, said: dict[str, str]):
+    def __init__(self, said: dict[str, str], elements: tuple = (), symbols: tuple = ()):
+        self.elements = set(elements)  # what arrays of objects have in them
+        self.named = {*elements, *symbols, *(key.rpartition(".")[0] for key in said)}
         self.said, self.unused = sorted(said.items(), key=lambda each: ("*" in each[0], "." not in each[0])), set(said)
         self.links = "any" in said.values()  # whether a field can point to any struct
 
@@ -81,7 +83,7 @@ class Structs:
         # a struct that the manifest names as the object behind a pointer is one, also if it has only numbers
         self.objects = {said.partition(":")[2] for each in cls.overrides.values()
                         for said in each.get("parameters", {}).values()
-                        if said.startswith(("handle:", "nullable_handle:"))}
+                        if said.startswith(("handle:", "nullable_handle:"))} | cls.facts.elements
         self.renamed = {said["of"]: name for name, said in cls.overrides.items()
                         if "of" in said and said["of"] not in cls.unit.functions}
         self.typedefs: dict[str, str] = {}  # a name for each tag that has one, the tag's own if that's a typedef too
@@ -91,6 +93,15 @@ class Structs:
                 to and to.c_tag and not to.pointers and to.array_len is None and to.fn_ptr is None) else ""
             if tag and (name == tag or tag not in self.typedefs):
                 self.typedefs[tag] = name
+        for name in sorted((cls.facts.named | self.objects) & cls.unit.types.keys()):  # the manifest's name comes first
+            ref = self._leaf(RawTypeRef(name, name))
+            if not ref.pointers and (tag := self._tag(ref)):
+                self.typedefs[tag] = name
+
+    def _tag(self, ref: RawTypeRef) -> str:
+        """The tag of a struct, or the name of one that has no tag, or "" for any other type."""
+        known = (self.unit.tags if ref.c_tag else self.unit.types).get(ref.base)
+        return "" if known is None or known.kind not in STRUCTS else ref.base if ref.c_tag else known.c_tag or ref.base
 
     def _leaf(self, ref: RawTypeRef) -> RawTypeRef:
         return resolve_alias(ref, self.unit, self.conv, lambda _raw, _tag="": False)
@@ -109,7 +120,7 @@ class Structs:
         known = (self.unit.tags if ref.c_tag else self.unit.types).get(ref.base)
         if known is None or known.kind not in STRUCTS or not known.fields or ref.base.startswith(ANON_TAG):
             return ""
-        return self.typedefs.get(ref.base if ref.c_tag else known.c_tag) or format_c_abi(ref.base, ref.c_tag, "")
+        return self.typedefs.get(self._tag(ref)) or format_c_abi(ref.base, ref.c_tag, "")
 
     def struct(self, ref: RawTypeRef) -> dict | None:
         """The entry of a struct that is a value, or None for any other type."""
@@ -176,14 +187,14 @@ class Structs:
             if inner.pointers or self._field(each) is None:
                 self.lend(each.type, min(inner.pointers, 1))
 
-    def names(self, symbol: str) -> bool:
-        """Makes the struct that a symbol of the manifest names, if it is one."""
+    def names(self, symbol: str, opaque: bool = True) -> bool:
+        """Makes the struct that a symbol of the manifest names, if it is one, or if it's a type that is C's own."""
         tag = None if symbol in self.unit.types else self.unit.tags.get(symbol)
         ref = self._leaf(RawTypeRef(symbol, symbol, c_tag=self.conv.first_token(
             "union_kw" if tag.kind == "union_agg" else "struct_kw") if tag else ""))
         if ref.pointers or not (c_type := self.c_type(ref)):
             known = self.unit.types.get(symbol)
-            if known is None or known.kind != "type_alias":
+            if known is None or known.kind != "type_alias" or not opaque:
                 return False
             self.classes[symbol] = self.name(symbol)  # C's own business: memory of its size
             return True
@@ -195,8 +206,12 @@ class Structs:
     def lent_by(self, fn, said: dict[str, str]) -> None:
         self.lend(fn.result)
         for each in fn.params:
-            if said.get(each.name) == "out":
+            what, _, name = said.get(each.name, "").partition("handle:")
+            struct = name.removesuffix(self.cls.surf.part("struct_view", "name"))
+            if what == "out":
                 self.lend(each.type, 2)
+            elif name != struct and struct in self.unit.types:  # a view that the manifest names
+                self.lend(RawTypeRef(f"{struct} *", struct, 1))
 
     def of_function(self, fn, said: dict[str, str]) -> None:
         for name, declared in [("", fn.result), *((each.name, each.type) for each in fn.params)]:
@@ -236,7 +251,7 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
         found.of_function(fn, said)
     for name in sorted(found.objects.union(*({of} for of, name in found.renamed.items() if name in found.objects))):
         if not cls.has_handle(RawTypeRef(f"{name} *", name, 1)):  # a COM interface is a struct in C too
-            found.names(name)
+            found.names(name, name not in cls.facts.elements)
     return found.entries(), others
 
 
@@ -323,6 +338,8 @@ class ClassWriter:
             self.members.append(write("number", type=value["type"] + "".join(f"[{n}]" for n in ref.dims)))
         elif value:
             self.counts[each.name].append((write, value["type"]))  # its pointers can come after it
+        elif kind == "text" and self.cls._buf_elem(ref) == self.module("rawU16"):
+            self.members.append(write("wide", memory="@externRangeStart(self.memory)"))
         elif self.cls._has_rule("text", ref, "inp"):
             self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
             self.members.append(write("text"))
