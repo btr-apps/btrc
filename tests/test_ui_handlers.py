@@ -13,7 +13,7 @@ import test_stdlib_ui
 HEAD = """import Library.Commands.{Command, CommandLine, Commands};
 import Library.Core.Concurrency.{MainQueue, Mutex};
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.{Background, Run, State, StateList};
+import Library.Core.Reactive.{Background, State, StateList};
 import Library.Core.Time.Clock;
 import Library.System.File;
 import Library.UI.Items.{Item, ItemLayout};
