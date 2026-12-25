@@ -858,7 +858,7 @@ class Soundness(Programs):
     # Text
 
     def test_an_escape_that_means_nothing_is_an_error(self):
-        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');", 'string s = "\\u{41}";'):
+        for line in ('string s = "a\\d";', 'string s = f"a\\d{1}";', "u8 c = u8('\\d');"):
             with self.subTest(line):
                 self.assertIn("isn't an escape: a backslash is written '\\\\'", self.reports_code("E0001", line))
         self.prints(["\"'\\{}\t.", "'{1}"], r'''Console.print("\"\'\\\{\}\t.");''', "i64 one = 1;",
@@ -911,9 +911,8 @@ class Soundness(Programs):
         }
         """)
 
-    @unittest.expectedFailure  # E0103: expected a staticinit, found string
     def test_a_text_can_be_a_constant_of_a_module(self):
-        self.prints(["a", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "a";')
+        self.prints(["A", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "\\u{41}";')
 
     def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
         self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
