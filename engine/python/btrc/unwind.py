@@ -138,7 +138,8 @@ class Control(TypeWriter):
         if core.type is None or self.types[core.type].void:
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
-        if self.types[core.type].reference_counted and not layout.made_field(self.types, core):
+        field = layout.static_field(self.types, core)
+        if self.types[core.type].reference_counted and not (field and field.made):
             self.hoisted[core] = self.type(core.type, "release", ref)
             self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""

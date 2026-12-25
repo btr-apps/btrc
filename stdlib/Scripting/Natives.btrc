@@ -31,12 +31,6 @@ struct NativeArguments {
 	i64 first;
 	i64 count;
 
-	NativeArguments(MemoryRange<Slot> registers, i64 first, i64 count) {
-		self.registers = registers;
-		self.first = first;
-		self.count = count;
-	}
-
 	Slot operator [](i64 index) {
 		return self.registers[self.first + index];
 	}

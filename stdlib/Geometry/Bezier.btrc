@@ -30,13 +30,6 @@ public struct Bezier {
 	public Point control2;
 	public Point end;
 
-	@realtime public Bezier(Point start, Point control1, Point control2, Point end) {
-		self.start = start;
-		self.control1 = control1;
-		self.control2 = control2;
-		self.end = end;
-	}
-
 	/// The straight line from `start` to `end`.
 	@realtime public static Bezier line(Point start, Point end) {
 		return Bezier(start, start.toward(end, 1.0 / 3.0), start.toward(end, 2.0 / 3.0), end);
