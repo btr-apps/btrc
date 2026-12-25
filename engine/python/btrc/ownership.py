@@ -171,8 +171,6 @@ def check(checker, declaration: Core) -> None:
             if inner is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
                                                      f"or in a lambda, on a variable from outside it")
-            if checker.owner and not checker.types[checker.owner].heap:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             type_name = inner.resolve(next(p.of for p in inner.feature.parameters if p.takes == "Field"))[1]
         check_weak_type(checker, type_name, feat.weak_category, feat.label, node.word)
     tag, parameters = closes_label(checker.language), []

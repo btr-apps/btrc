@@ -414,7 +414,7 @@ helper isUnique;
 @emit("{helper.isUnique}({target})")
 irreducible isUnique;
 
-@emit("{member.weak}", start = "{member.weakStart}", last = "{member.weakLast}", visit = "{member.weakVisit}")
+@emit("{member.weak}", start = "{member.weakStart}", keep = "{member.weakKeep}", last = "{member.weakLast}", visit = "{member.weakVisit}")
 irreducible weakMember;
 
 @emit("{helper.weak} *{name} = {helper.weakMake}({value});",
