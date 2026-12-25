@@ -16,6 +16,7 @@ The code generator does three things itself, so that no template has to:
 """
 
 import contextlib
+import copy
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
@@ -37,6 +38,11 @@ def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) ->
     return found
 
 
+# What a node or its named template sets while it is written.
+OWN = ("return_type", "fn_params", "in_weak", "in_inline", "failing", "scopes", "current_word", "struct_info",
+       "saved_emitted", "defer_locals", "item_number")
+
+
 class Writer(Control):
     """Generates the code of one declaration. It tracks the names it gave the declaration's
     variables, the headers the code needs, the other declarations the code uses, and the references
@@ -49,7 +55,7 @@ class Writer(Control):
         self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
         self.includes, self.uses, self.needs, self.entries = set(), set(), {}, {}
         self.released, self.item_number, self.closures, self.closure_count = False, "", [], 0
-        self.raw_cell, self.in_inline, self.in_weak, self.own, self.placed = False, False, False, own or {}, True
+        self.in_inline, self.in_weak, self.own, self.placed = False, False, own or {}, True
         self.skip_weak, self.current_word, self.struct_info = None, None, None
         self.only_called: frozenset[Local] = frozenset()  # the parameters that it only calls
         self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
@@ -63,7 +69,7 @@ class Writer(Control):
     def begin(self) -> None:
         """Starts a function, which has its own names, scopes, handlers and contracts."""
         self.counts, self.scopes, self.statements, self.loops = {}, [], [([], [])], [(0, 0, False)]
-        self.return_type, self.temporaries, self.hoisted, self.handlers, self.moved = None, 0, {}, [], None
+        self.return_type, self.temporaries, self.hoisted, self.handlers = None, 0, {}, []
         self.places: dict[int, str] = {}  # where a value is made that has a template for that, by its node
         self.kept: dict[Core, tuple] = {}  # what a node is after the lines that it has put before a statement
         self.preconditions, self.postconditions, self.pre_done = [], [], False
@@ -71,37 +77,29 @@ class Writer(Control):
         self.renamed: set[Local] = set()  # variables that are another name for a place
         self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
-        self.fn_entered, self.failing, self.copies, self.held, self.moved = False, False, {}, {}, None
+        self.by_value: list[Local] = []  # a closure's parameters, which are values even if they are large
+        self.failing, self.copies, self.held, self.moved = False, {}, {}, None
 
     @contextlib.contextmanager
     def within(self, core: Core, name: str | None = None):
-        """What a node or its named template sets while it is written is as it was before when it ends."""
-        saved = (self.return_type, self.fn_params, self.in_weak, self.fn_entered, self.in_inline, self.failing,
-                 self.scopes, self.current_word, self.struct_info, self.saved_emitted, self.defer_locals,
-                 self.item_number)
+        """What `OWN` names is as it was before when a node or its named template ends."""
+        saved = {each: getattr(self, each) for each in OWN}
         self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
         self.current_word, self.struct_info = core.word, layout.struct_info_for(self, core)
         own = {}
         if core.values and "Function" in core.feature.declares and any(p.has("body") for p in core.feature.parameters):
             own, self.saved_emitted = {p: p.emitted for p in self.fn_params}, {}
-        try:
-            yield
-        finally:
-            for p, old in own.items():
-                p.emitted = old
-                self.boxed_active.discard(p)
-            (self.return_type, self.fn_params, self.in_weak, self.fn_entered, self.in_inline, self.failing,
-             self.scopes, self.current_word, self.struct_info, self.saved_emitted, self.defer_locals,
-             self.item_number) = saved
+        yield
+        for p, old in own.items():
+            p.emitted = old
+            self.boxed_active.discard(p)
+        vars(self).update(saved)
 
     def nested(self) -> "Writer":
         """The writer of a closure, which is a function of its own in the same declaration."""
-        inner = Writer(self.target, self.types, self.enclosing, self.borrowed_locals, self.emit_lines, self.profile_tpl,
-                       self.own)
-        inner.includes, inner.uses, inner.needs, inner.entries = self.includes, self.uses, self.needs, self.entries
-        inner.closures, inner.closure_count, inner.placed = self.closures, self.closure_count, self.placed
-        inner.reached, inner.asks = self.reached, self.asks
-        inner.in_inline, inner.in_weak, inner.current_word = self.in_inline, self.in_weak, self.current_word
+        inner = copy.copy(self)
+        inner.begin()
+        inner.item_number, inner.in_inline, inner.only_called, inner.lasting, inner.fails = "", False, set(), {}, set()
         return inner
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
@@ -164,16 +162,14 @@ class Writer(Control):
                         and any(feature.parameters[i].takes == "value" for s in template.slots
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
-                    filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
+                    once = self.once(core, template)
                     before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
                         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
                                          f"'{feature.label}' with hoisted expressions")
-                    chosen = emit.named[clean_key] if before or after else template
-                    return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
-                                       if s.name in ("before", "cleanup")
-                                       else filled.get((s.name, s.named, s.prefix, s.separator), "")
-                                       if (s.name, s.named, s.prefix, s.separator) in filled else self.slot(core, s)[0])
+                    lines = {"before": before, "cleanup": after}
+                    return (emit.named[clean_key] if before or after else template).fill(
+                        lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 if name == "init" and not text:  # the node's own text is data
                     return self.emit(core)[0]
@@ -194,10 +190,8 @@ class Writer(Control):
         if kept is not None and any(each[0] is kept[0] for each in self.statements):
             return kept[1]
         prev_word, self.current_word, lines = self.current_word, core.word, len(before)
-        try:
-            made = self.emit_core(core)
-        finally:
-            self.current_word = prev_word
+        made = self.emit_core(core)
+        self.current_word = prev_word
         if len(before) > lines and core.feature.annotation("lvalue") is None:
             self.kept[core] = before, made
         return made
@@ -245,12 +239,9 @@ class Writer(Control):
             with loop_reads.copied(self, core):
                 return self.emit_hoisted(core, emit)
         if emit.needs:
-            emit_deps = tuple(sorted({d for t in core.types.values()
-                                      if isinstance(t, str) and (d := self.value_dep(t))}))
-            emit_meta = ("", emit_deps) if emit_deps else None
             saved_lines, self.emit_lines = self.emit_lines, False
-            for name, needed in emit.needs:
-                self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
+            self.need(emit, lambda each: each.fill(lambda slot: self.slot(core, slot)[0]),
+                      after=[self.value_dep(each) for each in core.types.values() if isinstance(each, str)])
             self.emit_lines = saved_lines
         with self.within(core):
             if emit.numbered or flags:
@@ -273,11 +264,9 @@ class Writer(Control):
             if core.feature.scoped and self.scopes or ctor_box:
                 self.scopes = [*self.scopes, []]
             text = template.fill(lambda slot: ownership.chosen(self, core, emit, slot))
-            if core is not self.skip_weak and not self.raw_cell and is_weak_expr(self.types, core):
-                return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if throws:
                 return self.hoist_call(core, text, self.item_number if flags else "")
-            return text, template.precedence, template.operator
+            return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
 
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
         """What goes in one slot of a node's template."""
@@ -329,15 +318,21 @@ class Writer(Control):
             made = self.value(core, parameter, value, slot)
             self.loops.pop()
             return made
+        return self.items(core, parameter, value, slot), 0, ""
+
+    def items(self, core: Core, parameter: Parameter, value: list, slot: Slot) -> str:
+        """What a parameter has that takes more than one node, such as the statements of a function's body."""
         scoped, code, texts = parameter.has("scope") or parameter.has("body"), parameter.takes == "code", []
-        branch = feature.annotation("exhaustive") is not None and parameter.has("matches")
+        branch, leave = core.feature.annotation("exhaustive") is not None and parameter.has("matches"), self.fn_leave
         if scoped:
             self.scopes.append([])
-        if parameter.has("body") and self.fn_params:
-            texts += closure_emit.box_params(self, self.fn_params)
-        saved_hook_state = self.enter_body_hooks(texts) if parameter.has("body") else None
-        if parameter.has("body") and self.preconditions and not self.pre_done:
-            texts += self.emit_contracts(self.preconditions)
+        if parameter.has("body"):
+            texts += closure_emit.box_params(self, [*self.fn_params, *self.by_value])
+            # An @inline function is code of its caller, so it raises the realtime depth no more than that does.
+            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks)
+            texts += enter
+            if self.preconditions and not self.pre_done:
+                texts += self.emit_contracts(self.preconditions)
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))
         is_stmt = code and slot.named is None and not parameter.has("binds")
@@ -360,11 +355,10 @@ class Writer(Control):
             locals = self.scopes.pop()
             if not flow_analysis.ends(value, "any"):
                 texts += [self.release(local) for local in reversed(locals)]
-                if parameter.has("body") and self.fn_leave and self.fn_entered:
-                    texts += list(reversed(self.fn_leave))
-        if saved_hook_state is not None:
-            self.fn_entered, self.fn_leave[:] = saved_hook_state
-        return slot.joined([text for text in texts if text]), 0, ""
+                if parameter.has("body"):
+                    texts += reversed(self.fn_leave)
+        self.fn_leave = leave
+        return slot.joined([text for text in texts if text])
 
     def value(self, core: Core, parameter: Parameter, value, slot: Slot) -> tuple[str, int, str]:
         """One value of a parameter, in the target's code. An expression gets parentheses if the

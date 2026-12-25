@@ -4,9 +4,12 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
+from collections.abc import Callable, Iterable
+
 from . import closure_emit, effect_graph, effects, flow_analysis, intervals, layout, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
+from .reader import Feature
 from .symbol_table import Local
 from .templates import Emit, Slot, Template
 from .type_emit import TypeWriter
@@ -108,8 +111,8 @@ class Control(TypeWriter):
         lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
         lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)
                   if local is not self.moved]
-        if scopes == 0 and statements == 0 and self.fn_leave and self.fn_entered:
-            lines += list(reversed(self.fn_leave))
+        if scopes == 0 and statements == 0:
+            lines += reversed(self.fn_leave)
         return lines
 
     def unwind(self, consume: bool = False) -> list[str]:
@@ -135,7 +138,7 @@ class Control(TypeWriter):
         void, function = core.type is None or self.types[core.type].void, releases.called(core)
         known = function and not core.feature.default_argument and not any(function.get(each) for each in (
             "virtual", "abstract", "overrides", "inline", "constructor", "names"))
-        name = next((self.value(core, p, v, Slot(p.name, None, None, "", None))[0] for p, v in zip(
+        name = next((self.value(core, p, v, Slot(p.name))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
         failed = self.fill(h_emit.named["failed"])  # what it needs comes before this function, which can be inline
         check = failed if not (flag or name) else self.fill(
@@ -221,12 +224,18 @@ class Control(TypeWriter):
         has them if something ends here."""
         self.moved = ownership.returned(self, core)
         cleanup = emit.named["kept" if "kept" in emit.named and ownership.stays(self, core) else "cleanup"]
-        filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-        text = cleanup.fill(lambda s: filled.get((s.name, s.named)) or self.slot(core, s)[0])
+        once = self.once(core, template)
+        text = cleanup.fill(once)
         self.moved = None
         if self.released:
             return text, 0, ""
-        return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
+        return template.fill(once), template.precedence, template.operator
+
+    def once(self, core: Core, template: Template) -> Callable[[Slot], str]:
+        """Fills the slots of a template, for each form of it that has them: what is in a slot is written once."""
+        filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
+        return lambda s: (self.slot(core, s)[0] if (found := filled.get(
+            (s.name, s.named, s.prefix, s.separator))) is None else found)
 
     def leaving(self, kind: str, consume: bool, depth: int = -1, **values) -> str | None:
         """Saves a return, break or continue for the end of the next cleanup around it, if it leaves one."""
@@ -277,11 +286,9 @@ class Control(TypeWriter):
         frame = {"id": num, "scopes": len(self.scopes), "stmts": len(self.statements), "loops": len(self.loops),
                  "catch_label": c_lbl if catches else f_lbl, "has_cleanup": has_fin}
         self.handlers.append(frame)
-        body_text = self.slot(core, Slot(core.feature.parameters[g_idx].name, None, None, "\n", None))[0]
+        body_text = self.slot(core, Slot(core.feature.parameters[g_idx].name, separator="\n"))[0]
         frame["catch_label"] = f_lbl
-        h_param = core.feature.parameters[h_idx]
-        h_slot = Slot(h_param.name, None, None, "", None)
-        catches_list = [self.value(core, h_param, each, h_slot)[0] for each in catches]
+        catches_list = [self.value(core, core.feature.parameters[h_idx], each, Slot(""))[0] for each in catches]
         self.handlers.pop()
         dead = (self.fill(emit.named["unreachable"])
                 if self.return_type is not None and flow_analysis.ends(core) else "")
@@ -294,7 +301,7 @@ class Control(TypeWriter):
             guard.append(self.fill(emit.named["releaseRet"], n=num,
                                    expr=self.type(self.return_type, "release", ret_ref)))
         self.statements.append(([], guard))
-        after_text = self.slot(core, Slot(core.feature.parameters[c_idx].name, None, None, "\n", None))[0]
+        after_text = self.slot(core, Slot(core.feature.parameters[c_idx].name, separator="\n"))[0]
         self.statements.pop()
         r_ty = "" if self.return_type is None else self.type(self.return_type, None)
         tpl = emit.named["withFinallyVoid" if self.return_type is None else "withFinally"]
@@ -360,14 +367,12 @@ class Control(TypeWriter):
         """A helper's code. What the helper has for the sections of a file goes there once, after
         what the helpers that it uses have."""
         emit = self.target.helpers[name][-1]
-        self.includes.update(emit.includes)
 
         def fill(slot: Slot) -> str:
             return self.helper(slot.named) if slot.name != COMPILED else (
                 f"\x00C{slot.named}\x00{slot.separator}\x00{slot.empty}\x00")
 
-        for section, needed in emit.needs:
-            self.needs[section, needed.fill(fill)] = None
+        self.need(emit, lambda each: each.fill(fill))
         return emit.template.fill(fill)
 
     def source(self, core: Core) -> Core:
@@ -390,37 +395,22 @@ class Control(TypeWriter):
         return self.type(local.type, "release", self.local(local))
 
     def queue_hooks(self, core: Core) -> None:
-        """Keeps what the body of a function starts and ends with: a contract, and the `(val, emit)` of
-        effect wrappers (such as `@realtime`)."""
+        """Keeps what the body of a function starts and ends with: its contracts, and effects such as `@realtime`."""
         kept = self.preconditions if core.feature.contract == "precondition" else self.postconditions
         if core.feature.contract and core not in kept:
             kept.append(core)
-        if core.values is None:
-            return
-        effect_kinds = self.target.language.effect_kinds
-        for param, val in zip(core.feature.parameters, core.values):
-            if param.kind in effect_kinds and isinstance(val, Core):
-                e_emit = self.target.emit(val, self.types)
-                if "enter" in e_emit.named and "leave" in e_emit.named and (val, e_emit) not in self.fn_hooks:
-                    self.fn_hooks.append((val, e_emit))
+        self.fn_hooks += [each.feature for each in core.values or () if isinstance(each, Core)
+                          and each.feature.kind in self.target.language.effect_kinds
+                          and "enter" in self.target.emit(each, self.types).named and each.feature not in self.fn_hooks]
 
-    def enter_body_hooks(self, texts: list[str]) -> tuple[bool, list[str]]:
-        """Emits queued effect entry hooks, returning saved `(fn_entered, fn_leave)` state. An `@inline` function
-        has none: it is code of its caller, so it raises the realtime depth no more than that does."""
-        saved = (self.fn_entered, list(self.fn_leave))
-        active = bool(self.fn_hooks) and not self.in_inline
-        self.fn_entered = active
-        self.fn_leave.clear()
-        if active:
-            for val, e_emit in self.fn_hooks:
-                self.includes.update(e_emit.includes)
-                enter_s = e_emit.named["enter"].fill(lambda s, v=val: self.slot(v, s)[0])
-                leave_s = e_emit.named["leave"].fill(lambda s, v=val: self.slot(v, s)[0])
-                if enter_s and enter_s not in texts:
-                    texts.append(enter_s)
-                if leave_s and leave_s not in self.fn_leave:
-                    self.fn_leave.append(leave_s)
-        return saved
+    def hooks(self, effects: Iterable[Feature]) -> tuple[list[str], list[str]]:
+        """The lines that code has first and last for effects that it promises, such as raising the realtime depth."""
+        first, last = {}, {}  # each line once, even if two effects have it
+        for emit in filter(None, (self.target.emits.get(each.name, [None])[-1] for each in effects)):
+            if "enter" in emit.named:
+                self.includes.update(emit.includes)
+                first[self.fill(emit.named["enter"])] = last[self.fill(emit.named["leave"])] = None
+        return [*first], [*last]
 
     def visit_slot(self, core: Core) -> str:
         """Fills `{visit}` on a type declaration from `visitSlot` (cyclic) or `noVisitSlot` (acyclic)."""

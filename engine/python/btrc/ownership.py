@@ -478,7 +478,7 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
     """Wraps a raw `@weak` read expression with its target's atomic weak-load template."""
-    if core is not writer.skip_weak and not writer.raw_cell and releases.is_weak_expr(writer.types, core):
+    if core is not writer.skip_weak and releases.is_weak_expr(writer.types, core):
         return fill_weak(writer, "load", core.type, expr=result[0])
     return result
 

@@ -1,10 +1,12 @@
 """Types in a target's code: their names, their named templates and the helpers that are written for a type."""
 
+from collections.abc import Callable, Iterable
+
 from . import layout, releases
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
-from .templates import WRITTEN, Emit, Slot
+from .templates import WRITTEN, Emit, Slot, Template
 
 
 class TypeWriter:
@@ -44,18 +46,41 @@ class TypeWriter:
         if template is None:
             raise LanguageError(f"{self.target.name}: '{emit.name}' has no `{named}`, which '{type.word}' needs")
 
-        extra_deps: list[str] = []
+        after: list[str | None] = []
 
         def fill(slot: Slot) -> str:
-            return self.type_fill(type, slot, value, number, symbol, extra_deps)
+            if slot.name == HELPER:
+                return self.helper(slot.named)
+            if slot.name in type.arguments:
+                arg = type.arguments[slot.name]
+                if isinstance(arg, tuple):
+                    return slot.joined([t for i, each in enumerate(arg) if (
+                        t := self.type_helper(slot.named, each, str(i)))])
+                return self.type_helper(slot.named, arg)
+            if "<" in slot.name:  # a type made of the arguments, as in `{Vec4<T>}`
+                flat = self.target.language.flat(renamed(slot.name, type.arguments))
+                after.append(self.value_dep(flat))
+                return self.type(flat, slot.named)
+            if slot.name in ("stride", "align"):
+                return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
+            return {"value": value, "n": number}.get(slot.name, symbol)
 
         text = template.fill(fill)
-        self.includes.update(emit.includes)
         if type.instance_of:
-            filled = [(section, needed.fill(fill)) for section, needed in emit.needs]
-            meta = symbol, tuple(sorted({*self.type_deps(type), *extra_deps}))
-            self.needs.update(dict.fromkeys(filled, meta))
+            after += self.type_deps(type)
+            self.need(emit, lambda each: each.fill(fill), symbol, after)
+        else:  # its declaration has the rest
+            self.includes.update(emit.includes)
         return text
+
+    def need(self, emit: Emit, fill: Callable[[Template], str], symbol: str = "",
+             after: Iterable[str | None] = ()) -> None:
+        """Adds the headers of a template and its lines for the sections of the file, after what those lines need
+        themselves. `symbol` is what they declare, and `after` has the names that must be declared before them."""
+        self.includes.update(emit.includes)
+        made = [(section, fill(needed)) for section, needed in emit.needs]
+        names = tuple(sorted({*after} - {None}))
+        self.needs.update(dict.fromkeys(made, (symbol, names) if symbol or names else None))
 
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
@@ -72,25 +97,6 @@ class TypeWriter:
             deps.append(self.symbol(self.types[type.extends]))
         return sorted({*filter(None, deps)})
 
-    def type_fill(self, type: Type, slot: Slot, value: str, number: str, symbol: str, deps: list[str]) -> str:
-        """Fills one slot of a type's template, including nested generic types like `{Vec4<T>}`."""
-        if slot.name == HELPER:
-            return self.helper(slot.named)
-        if slot.name in type.arguments:
-            arg = type.arguments[slot.name]
-            if isinstance(arg, tuple):
-                items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
-                return slot.joined(items)
-            return self.type_helper(slot.named, arg)
-        if "<" in slot.name:
-            flat = self.target.language.flat(renamed(slot.name, type.arguments))
-            if dep := self.value_dep(flat):
-                deps.append(dep)
-            return self.type(flat, slot.named)
-        if slot.name in ("stride", "align"):
-            return str(layout.type_layout(self.types, type.name)[slot.name == "align"])
-        return {"value": value, "n": number}.get(slot.name, symbol)
-
     def addressed(self, emit: Emit, named: str, type_name: str, value: str, **given: str) -> str:
         """What the template of a parameter that gets an address has for reading it, or for giving it a value."""
         given["name"] = value
@@ -103,7 +109,6 @@ class TypeWriter:
             return self.type(type_name, name)
         found = self.types[type_name]
         emit = next(each for each in self.target.type_helpers[name] if each.suits(self.types, lambda _: type_name))
-        self.includes.update(emit.includes)
 
         def fill(slot: Slot) -> str:
             if slot.name == HELPER:
@@ -118,6 +123,5 @@ class TypeWriter:
             sizes = {"size": layout.type_layout(self.types, type_name, True)[0], "offset": offset}
             return str(sizes.get(slot.name, number))
 
-        for section, needed in emit.needs:
-            self.needs[section, needed.fill(fill)] = None
+        self.need(emit, lambda each: each.fill(fill))
         return emit.template.fill(fill)

@@ -5,6 +5,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 """
 
 from collections import Counter
+from functools import partial
 
 from . import flow_analysis, layout, releases, workgroups
 from .inference import Core
@@ -15,7 +16,7 @@ from .templates import Slot, Template
 
 
 def cell_emit(writer, type_name: str, register: bool = True):
-    """Returns `(emit, cell_id, base_type)` for `@synthesized(cell)`, registering needs when boxing."""
+    """The template of `@synthesized(cell)` for a type, and what fills its named ones. Adds what a box needs."""
     cell_feat = writer.target.language.cell
     t_obj = writer.types[type_name]
     base_name = t_obj.base_type or type_name
@@ -25,32 +26,28 @@ def cell_emit(writer, type_name: str, register: bool = True):
         raise CheckError(writer.current_word, "E0143",
                          f"target '{writer.target.name}' doesn't support '{cell_feat.label}'")
     emit = next((e for e in emits[:-1] if all(e.takes(g, t_obj) for g in e.when)), emits[-1])
+    fill = partial(writer.fill, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
+    if register:
+        writer.need(emit, fill, after=[writer.value_dep(base_name)])
     writer.includes.update(emit.includes)
-    if register and emit.needs:
-        dep = writer.value_dep(base_name)
-        meta = ("", (dep,)) if dep else None
-        for section, tpl in emit.needs:
-            text = writer.fill(tpl, types=dict.fromkeys(cell_feat.generics, base_name), cell=cell_id)
-            writer.needs[section, text] = meta
-    return emit, cell_id, base_name
+    return emit, fill
 
 
 def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals: str) -> str:
     """Fills a named template on `@synthesized(cell)` for `type_name`."""
-    emit, cell_id, base_name = cell_emit(writer, type_name, register)
-    types = dict.fromkeys(writer.target.language.cell.generics, base_name)
-    return writer.fill(emit.named[named], types=types, cell=cell_id, **vals)
+    emit, fill = cell_emit(writer, type_name, register)
+    return fill(emit.named[named], **vals)
 
 
 def emit_local(writer, local: Local) -> str:
     """Emits a `Local` read/write expression, dereferencing active boxed capture cells or by-ref receivers."""
     base = writer.raw_local(local)
-    if local.by_ref and not writer.raw_cell:
+    if local.by_ref:
         return layout.deref_by_ref(writer, local.type, base)
     if (local in writer.fn_params or local in writer.renamed) and local not in writer.env_map and (
             local not in writer.boxed_active) and (large := writer.target.by_address(writer.types, local.type)):
         return writer.addressed(large, "read", local.type, base)
-    if local in writer.boxed_active and not writer.raw_cell:
+    if local in writer.boxed_active:
         return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base
 
@@ -62,24 +59,17 @@ def box_params(writer, params: list[Local]) -> list[str]:
         if not local.boxed or local in writer.boxed_active:
             continue
         writer.saved_emitted.setdefault(local, writer.raw_local(local))
-        given, boxed = emit_local(writer, local), writer.fresh_name(local.text)
-        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed, expr=given))
-        local.emitted = boxed
-        writer.boxed_active.add(local)
-        if writer.scopes and local not in writer.scopes[-1]:
-            writer.scopes[-1].append(local)
+        given, local.emitted = emit_local(writer, local), writer.fresh_name(local.text)
+        lines.append(fill_cell(writer, local.type, "makeParam", name=boxed_name(writer, local), expr=given))
     return lines
 
 
 def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
     """Emits a variable declaration or handler clause whose declared `Local` is boxed, or None. A constant
     that is set to a module's constant is no variable of its own: from here on it is that one."""
-    decl_idx = next((i for i, p in enumerate(core.feature.parameters)
-                     if p.has("declares") and p.takes == "Variable"
-                     and isinstance(core.values[i], Local) and not core.values[i].borrowed), None)
-    if decl_idx is None:
+    local = next((each for each in flow_analysis.declared(core) if not each.borrowed), None)
+    if local is None:
         return None
-    local = core.values[decl_idx]
     if not local.boxed:
         if writer.types[local.type].reference_counted or not isinstance(core.values[-1], Core):
             return None
@@ -88,11 +78,9 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
             return rename(writer, core, local)
         local.text, local.module = source.text, source.module
         return "", 0, ""
-    val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "value"), None)
-    if val_idx is not None:
-        val_text = writer.value(core, core.feature.parameters[val_idx], core.values[val_idx],
-                                Slot(core.feature.parameters[val_idx].name, None, None, None, None))[0]
-        raw = boxed_name(writer, local)
+    value = next((each.name for each in core.feature.parameters if each.takes == "value"), None)
+    if value is not None:
+        val_text, raw = writer.slot(core, Slot(value))[0], boxed_name(writer, local)
         return fill_cell(writer, local.type, "weakMakeLocal" if local.weak else "makeLocal",
                          register=not local.weak, name=raw, value=val_text), 0, ""
     if "boxed" in emit.named and "boxedVal" in emit.named:
@@ -101,11 +89,8 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
         decl_line = fill_cell(writer, local.type, "makeOwned", name=raw, expr=val_text)
         writer.boxed_active.add(local)
         writer.scopes.append([local])
-        try:
-            text = emit.named["boxed"].fill(
-                lambda s: decl_line if s.name == "expr" else writer.slot(core, s)[0])
-        finally:
-            writer.scopes.pop()
+        text = emit.named["boxed"].fill(lambda s: decl_line if s.name == "expr" else writer.slot(core, s)[0])
+        writer.scopes.pop()
         return text, 0, ""
     return None
 
@@ -144,7 +129,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
 def chosen(writer, core: Core, emit, name: str = ""):
     """The template of a node: its main one or the one with this name, or the form of it that the node needs."""
     if name:  # what an object's table has for an @inline method raises the realtime depth, if that can matter
-        entered = any(each.feature.forbids for each, _ in writer.fn_hooks) and core.values and (
+        entered = any(each.forbids for each in writer.fn_hooks) and core.values and (
             emit.named.get(f"{name}Entered"))
         body = next((value for each, value in zip(core.feature.parameters, core.values or ()) if each.has("body")), [])
         enters = entered and (writer.preconditions or writer.postconditions
@@ -161,19 +146,6 @@ def chosen(writer, core: Core, emit, name: str = ""):
     elif "kept" in emit.named and not writer.env_map.keys().isdisjoint(flow_analysis.declared(core)):
         form = "kept"
     return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
-
-
-def hooks(writer, promised) -> dict[str, list[str]]:
-    """The lines that code has first and last for the effects that it promises, such as raising the realtime depth."""
-    found: dict[str, list[str]] = {"enter": [], "leave": []}
-    for each in writer.target.language.features:
-        if each.forbids and each.kind in writer.target.language.effect_kinds and promised(each):
-            emit = writer.target.emits.get(each.name, [None])[-1]
-            if emit is not None and found.keys() <= emit.named.keys():
-                writer.includes.update(emit.includes)
-                for name, lines in found.items():
-                    lines.append(emit.named[name].fill(lambda s: writer.helper(s.named)))
-    return found
 
 
 def only_called(declaration: Core) -> frozenset[Local]:
@@ -206,7 +178,7 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
         source = releases.source(writer.types, given)
         if source.feature.callable == "statements" and (captures := source.closure["captures"]) and not any(
                 each.weak for each in captures):
-            name = writer.value(core, core.feature.parameters[called[0]], function, Slot("", None, None, "", None))[0]
+            name = writer.value(core, core.feature.parameters[called[0]], function, Slot(""))[0]
             writer.lent[source] = lent(writer, name, parameter)
 
 
@@ -230,38 +202,29 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         writer.closures.append(writer.on_line(core, code))
         return text, value.precedence, value.operator
 
+    effects = [each for each in writer.target.language.features
+               if each.forbids and each.kind in writer.target.language.effect_kinds]
     if core.feature.callable in ("reference", "bound"):
         # A function raises the depth itself for what it promises, except an @inline one.
         function, asked = releases.called(core), writer.types[core.closure.get("given", core.type)].forbids
-        before, after = hooks(writer, lambda each: (
-            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()
-        extra = {"before": before, "after": after}
+        extra = dict(zip(("before", "after"), writer.hooks(each for each in effects if (
+            function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked))))
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
-    body_core = marked(core, "body")
     param_cores = next(v for p, v in zip(core.feature.parameters, core.values) if not p.has("body"))
-    param_locals: list[Local] = core.closure["param_locals"]
+    parameter, block = next(each for each in zip(core.feature.parameters, core.values) if each[0].has("body"))
     r_type = core.closure["return_type"]
     inner = writer.nested()
-    for loc in param_locals:
+    inner.by_value = core.closure["param_locals"]
+    for loc in inner.by_value:
         loc.emitted = ""
-    c_enter, inner.fn_leave = hooks(
-        writer, lambda each: {*each.forbids} <= {*(core.closure.get("forbids") or ())}).values()
-    inner.fn_entered = bool(c_enter)
+    inner.fn_hooks = [each for each in effects if {*each.forbids} <= {*(core.closure.get("forbids") or ())}]
     inner.return_type = None if writer.types[r_type].void else r_type
     inner.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
                      for i, cap in enumerate(captures)}
     inner.boxed_active = {cap for cap in captures if cap.boxed}
     param_texts = [inner.emit(p)[0] for p in param_cores]
-    inner.scopes = [[]]
-    stmts = body_core.values[0]
-    body_lines = list(box_params(inner, param_locals)) + c_enter
-    for stmt in stmts:
-        inner.statements.append(([], []))
-        body_lines.append(inner.end_statement(stmt, inner.emit(stmt)[0]))
-    if not flow_analysis.ends(stmts, "any"):
-        body_lines += [inner.release(loc) for loc in reversed(inner.scopes[-1])]
-        body_lines += list(reversed(inner.fn_leave))
+    body_lines = [inner.items(core, parameter, block.values[0], Slot("body", separator="\n"))]
     writer.closure_count = inner.closure_count
     if not captures:
         return written(emit.named["staticDef"], emit.template)
@@ -273,9 +236,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
             if part != "Visit" or f"{kind}Visit" in cell_emit(writer, cap.type, boxed)[0].named:
                 named = {"Param": "plainParam", "Init": "weakPlainMake"}.get(part) if made else None
                 texts.append(fill_cell(writer, cap.type, named or kind + part, register=boxed, name=f"c{sep}{i}"))
-        writer.raw_cell = cap.boxed
-        extra["captureArgs"].append(emit_local(writer, cap.source if made else cap))
-        writer.raw_cell = False
+        extra["captureArgs"].append((writer.raw_local if cap.boxed else writer.local)(cap.source if made else cap))
     made, *rest = written(emit.named["heapDef" if any(extra["drops"] + extra["visits"]) else "heapPlainDef"],
                           emit.named["heapExpr"])
     if core not in writer.lent:
@@ -287,8 +248,6 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
 
 def prepend_closures(writer, text: str) -> str:
     """Prepends and drains hoisted closure definitions ahead of `text`."""
-    if not writer.closures:
-        return text
-    out = "\n\n".join([*writer.closures, *([text] if text else [])])
+    out = "\n\n".join(filter(None, [*writer.closures, text]))
     writer.closures.clear()
     return out
