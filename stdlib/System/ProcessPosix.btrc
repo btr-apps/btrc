@@ -302,7 +302,9 @@ class PosixInputWriter {
 			try {
 				self.sent += self.writer.write(self.data.subrange(self.sent, Math.min(PIPE_CHUNK, self.data.length - self.sent)));
 			} catch (PlatformError e) {
-				return e.kind == ErrorKind.WouldBlock;
+				if (e.kind != ErrorKind.Interrupted) {
+					return e.kind == ErrorKind.WouldBlock;
+				}
 			}
 		}
 		return self.sent < self.data.length;
