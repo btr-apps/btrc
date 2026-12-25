@@ -102,7 +102,7 @@ class PlatformUnixStream {
 	}
 
 	/// Writes some of `data`, waiting for room as long as it takes.
-	@send i64 write(MemoryRange<u8> data) {
+	@send i64 write(const MemoryRange<u8> data) {
 		while (!data.isEmpty) {
 			try {
 				return posixWriteSocketNoSigpipe(self.fd.raw(), data);

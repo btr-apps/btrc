@@ -10,7 +10,7 @@ import Library.Core.MemoryRange;
 /// Pure-btrc RFC 1950 Zlib framing codec.
 public class Zlib {
 	/// Compresses `input` into a standard RFC 1950 Zlib stream (header + raw Deflate + Adler-32).
-	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
+	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
 		MemoryRange<u8> deflated = Deflate.compress(input);
 		u32 adler = Adler32.compute(input);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(deflated.length + 6);
@@ -23,7 +23,7 @@ public class Zlib {
 	}
 
 	/// Decompresses an RFC 1950 Zlib stream, validating header flags, trailing Adler-32 checksum, and optional `maxOutputBytes` cap (`null` means uncapped).
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+	public static MemoryRange<u8> decompress(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
