@@ -264,9 +264,11 @@ class Packages(Case):
             workspace.write("btrc.toml", declared)
             self.assertEqual(workspace.build().diagnostics, [expected])
         workspace.write(OLD, "")
-        self.assertEqual(workspace.build().diagnostics, [f"{OLD}: error E0004: delete this file: {FORM}"])
-        (workspace.package / OLD).unlink()
+        obsolete = f"{OLD}: error E0004: delete this file: {FORM}"
+        self.assertEqual(workspace.build().diagnostics, [expected, obsolete])
         workspace.write("btrc.toml", USES_SHAPES)
+        self.assertEqual(workspace.build().diagnostics, [obsolete])
+        (workspace.package / OLD).unlink()
         workspace.main("Console.print(area(Box(2)));", before=MAIN)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
