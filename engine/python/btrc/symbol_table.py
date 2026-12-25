@@ -157,8 +157,7 @@ class Types(dict):
             made.categories |= language.prelude_is.get(name, set())
         users = [found for found in self.values() if isinstance(found, UserType)]
         for found in users:
-            if found.shape["reference_counted"] is None:
-                found.reference_counted = self.resolve_rc(found.name, set())
+            found.reference_counted = self.resolve_rc(found.name, set())
         for found in users:
             resolve_derived(self, found, value_parts)
 
@@ -205,11 +204,11 @@ class Types(dict):
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
             return f"'{word}' isn't a generic type" if dict.__contains__(self, head) else f"unknown type '{word}'"
-        fixed = max(len(generic.generics) - (1 if generic.variadic is not None else 0), generic.min_args)
+        split_at = len(generic.generics) - (generic.variadic is not None)
+        fixed = max(split_at, generic.min_args)
         if len(arguments) < fixed or (generic.variadic is None and len(arguments) != fixed):
             need = f"at least {fixed}" if generic.variadic is not None else str(fixed)
             return f"'{word}' takes {need} type argument{'s' * (fixed != 1)}, not {len(arguments)}"
-        split_at = len(generic.generics) - (1 if generic.variadic is not None else 0)
         params = list(generic.generics.items())
         for index, each in enumerate(arguments):
             parameter, category = params[min(index, split_at)]
@@ -234,15 +233,13 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
-            if made.shape["reference_counted"] is None:
-                made.reference_counted = self.resolve_rc(name, set())
+            made.reference_counted = self.resolve_rc(name, set())
             resolve_derived(self, made, value_parts)
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
         made.components = generic.components
-        if generic.native:
-            self.has_native = True
+        self.has_native |= generic.native
         made.arguments = given
         made.void = any(self[each].void for index, each in enumerate(arguments)
                         if params[min(index, split_at)][0] != generic.allows_void)
@@ -355,20 +352,15 @@ class SymbolTable:
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
         # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]
-        cons: dict[str, list[str]] = {}
-        for cname, ccat in own.get("constraints", ()):
-            cons.setdefault(cname, []).append(ccat)
         for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
-            self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
+            whole = self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
-                cats = ({category} - {None}) | set(cons.get(name, ()))
+                cats = {category, *(asked for each, asked in own.get("constraints", ()) if each == name)} - {None}
                 cats |= {language.operator_categories[op] for op, (key, *_) in language.keys.items() if key in cats}
-                counted = not cats or all(c in language.counted for c in cats)
-                concrete = [c for c in cats if c not in language.counted]
-                types = ([] if counted else [each for each in language.types.values()
-                                             if all(c in each.categories for c in concrete)])
+                concrete = {each for each in cats if each not in language.counted}
+                types = [each for each in language.types.values() if concrete and concrete <= each.categories]
                 heap = any(c in language.heap_categories for c in cats)
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
+                self.types[whole] = TypeParameter(whole, cats, types, not concrete, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
         self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
@@ -420,14 +412,13 @@ class SymbolTable:
                 return each, found[0]
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
-        if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
-                                for each in searched):
+        accessors = {fn.get("accessor") for each in searched for fn in each.functions.get(word.text, ())}
+        if not accessor and any(accessors):
             raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
                              else f"'{word.text}' is a property of '{type.word}', not a function", not field)
         if priv := next((each for each in searched if word.text in each.private_names), None):
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{priv.word}'")
-        if accessor == "set" and any(any(fn.get("accessor") == "get" for fn in each.functions.get(word.text, []))
-                                     for each in searched):
+        if accessor == "set" and "get" in accessors:
             raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
         if accessor:
             raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
