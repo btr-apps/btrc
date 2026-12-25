@@ -285,7 +285,7 @@ helper gpuAsk;
 @include("stdint.h")
 helper gpuSize;
 @emit("btrc__gpu_begin__",
-	helpers = "static inline void btrc__gpu_begin__(struct btrc__gpu_place__ *here__, const btrc__gpu_run__ *run__, void *textures__) {{\n\tmemset(here__, 0, sizeof *here__);\n\there__->run__ = run__;\n\there__->textures__ = textures__;\n\there__->failed__ = -1;\n\tbtrc__gpu_here__ = here__;\n}}")
+	helpers = "static inline void btrc__gpu_begin__(struct btrc__gpu_place__ *here__, const btrc__gpu_run__ *run__, void *textures__) {{\n\tmemset(here__, 0, sizeof *here__);\n\there__->run__ = run__;\n\there__->textures__ = textures__;\n\there__->failed__ = -1;\n\t{helper.gpuPlace} = here__;\n}}")
 @include("string.h")
 helper gpuBegin;
 @emit("btrc__gpu_group__",
