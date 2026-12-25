@@ -51,7 +51,7 @@ class ByHandStream extends DeviceStream {
 void runSteps(AtomicSlot<DeviceCallback> slot, const MemoryRange<i64> values, i64 count, MemoryRange<f32>? played, Atomic<i64> ended) {
 	DeviceCallback? callback = slot.tryTake();
 	if (callback == null) {
-		return;
+		throw StateError("the device has no callback");
 	}
 	bool isInput = played == null;
 	for (i64 i = 0; i < count; i += 1) {
@@ -162,14 +162,26 @@ class ByHandBackend implements IAudioDeviceBackend {
 		MemoryRange<f32> played = self.played;
 		Atomic<i64> ended = Atomic<i64>(0);
 		i64 all = count;
+		// On failure, let the other device finish any steps that were waiting for this one.
 		VoidTask input = spawn(() => {
-			runSteps(records, steps, all, null, ended);
+			try {
+				runSteps(records, steps, all, null, ended);
+			} catch (IError error) {
+				ended.set(all, MemoryOrder.Relaxed);
+				throw error;
+			}
 		});
-		VoidTask output = spawn(() => {
-			runSteps(plays, steps, all, played, ended);
-		});
-		input.join();
-		output.join();
+		try {
+			VoidTask output = spawn(() => {
+				runSteps(plays, steps, all, played, ended);
+			});
+			output.join();
+		} catch (IError error) {
+			ended.set(all, MemoryOrder.Relaxed);
+			throw error;
+		} finally {
+			input.join();
+		}
 	}
 
 	/// The output's thread stands still for `frames` frames, and its device goes on without it.
