@@ -208,13 +208,13 @@ public class ECDHEKeyExchange {
 	public const TLSNamedGroup group;
 	/// Null for X25519.
 	private NistCurve? curve;
-	private KeyPair kp;
+	private KeyPair keyPair;
 	private bool closed = false;
 
 	private ECDHEKeyExchange(TLSNamedGroup group, NistCurve? curve) {
 		self.group = group;
 		self.curve = curve;
-		self.kp = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
+		self.keyPair = curve == null ? X25519.generateKeyPair() : curve.generateKeyPair();
 	}
 
 	~ECDHEKeyExchange() {
@@ -224,7 +224,7 @@ public class ECDHEKeyExchange {
 	@noThrow private void releaseSecrets() {
 		if (!self.closed) {
 			self.closed = true;
-			self.kp.wipe();
+			self.keyPair.wipe();
 		}
 	}
 
@@ -242,7 +242,7 @@ public class ECDHEKeyExchange {
 
 	/// Returns the public key share bytes to send in `key_share`.
 	public MemoryRange<u8> publicKey() {
-		return self.kp.publicKey;
+		return self.keyPair.publicKey;
 	}
 
 	/// Computes the ECDH shared secret with `peerShare` and wipes the local secret scalar copy in `finally`.
@@ -253,14 +253,14 @@ public class ECDHEKeyExchange {
 		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.group)) {
 			throw TLSError("peer key_share length does not match negotiated named group", TLSAlertDescription.IllegalParameter);
 		}
-		MemoryRange<u8> sk = self.kp.secretKey;
+		MemoryRange<u8> secretKey = self.keyPair.secretKey;
 		try {
 			NistCurve? curve = self.curve;
-			return curve == null ? X25519.scalarMult(sk, peerShare) : curve.sharedSecret(sk, peerShare);
+			return curve == null ? X25519.scalarMult(secretKey, peerShare) : curve.sharedSecret(secretKey, peerShare);
 		} catch (InvalidKeyError e) {
 			throw TLSError(f"invalid peer ECDHE key_share: {e.message()}", TLSAlertDescription.IllegalParameter);
 		} finally {
-			sk.wipe();
+			secretKey.wipe();
 		}
 	}
 
