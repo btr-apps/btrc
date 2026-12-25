@@ -17,7 +17,6 @@ import Library.Core.Bytes.Bytes;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 
@@ -159,11 +158,6 @@ struct SoftwareSrgbTable {
 	}
 }
 
-/// The bytes of a software buffer.
-struct SoftwareBufferData {
-	MemoryRange<u8> bytes;
-}
-
 /// The texels of a software texture, and where each mip level begins. A texture with several samples for each texel
 /// has all texels' first samples, then all second ones, and so on.
 class SoftwareTextureData {
@@ -196,7 +190,7 @@ class SoftwareTextureData {
 		self.layerStrideBytes = layerStrideBytes;
 		self.texelBytes = i64(bytesPerPixel(desc.format));
 		self.sampleStrideBytes = sampleStrideBytes;
-		self.srgb = isSrgbFormat(desc.format) ? SoftwareSrgbTable() : null;
+		self.srgb = isSrgb(desc.format) ? SoftwareSrgbTable() : null;
 		self.integers = isInteger(desc.format);
 		self.bytes = bytes;
 	}

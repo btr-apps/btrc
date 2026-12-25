@@ -34,16 +34,16 @@ class MetalEncoder {
 	MetalGpuFacts gpu;
 	MetalObjects objects;
 	MetalCommandBatch batch;
-	MetalPassTargets targets;
+	MetalPassTargets targets = MetalPassTargets();
 	// The encoder of the open render pass.
 	MtlObject? pass = null;
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
-	GpuStageBinds first;
-	GpuStageBinds pixel;
+	GpuStageBinds first = GpuStageBinds();
+	GpuStageBinds pixel = GpuStageBinds();
 	// The encoder has the rest already: the ID and offset of the vertex buffer in each slot, the ID of the pipeline or
 	// 0, and what can also be set apart from it.
-	MemoryRange<u64> vertexIds;
-	MemoryRange<i64> vertexOffsets;
+	MemoryRange<u64> vertexIds = MemoryRange.allocate<u64>(MTL_VERTEX_BUFFERS);
+	MemoryRange<i64> vertexOffsets = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 	u64 pipelineId = 0;
 	MetalDrawFacts? pipeline = null;
 	MetalKernelFacts? kernel = null;
@@ -52,7 +52,7 @@ class MetalEncoder {
 	i32 passHeight = 0;
 	u64 cullMode = 0;
 	u64 winding = 0;
-	DepthBias depthBias;
+	DepthBias depthBias = DepthBias();
 	MetalBufferEntry? indexes = null;
 	i64 indexOffset = 0;
 	bool index32 = true;
@@ -64,12 +64,6 @@ class MetalEncoder {
 		self.gpu = gpu;
 		self.objects = objects;
 		self.batch = batch;
-		self.targets = MetalPassTargets();
-		self.first = GpuStageBinds();
-		self.pixel = GpuStageBinds();
-		self.depthBias = DepthBias();
-		self.vertexIds = MemoryRange.allocate<u64>(MTL_VERTEX_BUFFERS);
-		self.vertexOffsets = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 	}
 
 	/// Encodes all commands of `cmdBuf`. The batch commits them, or drops them if this throws.
@@ -358,7 +352,7 @@ class MetalEncoder {
 	}
 
 	private void sendBytes(MtlObject enc, MetalFunctionKind kind, PushPayload payload, u64 slot) {
-		MemoryRange<u8> bytes = self.batch.stagePush(payload);
+		MemoryRange<u8> bytes = payload.bytes.subrange(payload.offset, payload.length);
 		u64 length = u64(payload.length);
 		switch (kind) {
 			case MetalFunctionKind.Vertex:

@@ -80,18 +80,15 @@ struct DrawKey {
 public class ShaderCalls {
 	GpuDevice device;
 	// By the number of the function.
-	Map<u64, ReadyPipeline> ready;
-	Map<DrawKey, ReadyDraw> readyDraws;
+	Map<u64, ReadyPipeline> ready = {};
+	Map<DrawKey, ReadyDraw> readyDraws = {};
 	// The value of one parameter, on its way to the encoder.
-	MemoryRange<u8> value;
+	MemoryRange<u8> value = MemoryRange.allocate<u8>(MAX_PUSH_CONSTANT_BYTES);
 	Vector<ShaderSpecConstant> constants;
 
 	public ShaderCalls(GpuDevice device, Vector<ShaderSpecConstant> constants = []) {
 		self.device = device;
 		self.constants = constants;
-		self.ready = Map<u64, ReadyPipeline>();
-		self.readyDraws = Map<DrawKey, ReadyDraw>();
-		self.value = MemoryRange.allocate<u8>(4096);
 	}
 
 	/// The function that `call` names, compiled for the device's GPU, or for the CPU if it's a software device: for a render
