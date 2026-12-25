@@ -12,28 +12,17 @@ public enum ShapeKind : u8 { Box = 0, Outline = 1, Line = 2, Text = 3, Picture =
 public struct Shape {
 	public const ShapeKind kind;
 	public const Ink ink;
-	public const Font font;
 	/// The top left corner, or where a line starts.
 	public const Point from;
 	/// The bottom right corner, or where a line ends.
 	public const Point to;
 	/// How round the corners are.
-	public const f64 radius;
+	public const f64 radius = 0.0;
 	/// How wide a line or an outline is.
-	public const f64 width;
+	public const f64 width = 0.0;
+	public const Font font = Font.Body;
 	/// The place of its text, picture or wave in the canvas's list of those.
-	public const i64 content;
-
-	@realtime Shape(ShapeKind kind, Ink ink, Point from, Point to, f64 radius = 0.0, f64 width = 0.0, Font font = Font.Body, i64 content = -1) {
-		self.kind = kind;
-		self.ink = ink;
-		self.font = font;
-		self.from = from;
-		self.to = to;
-		self.radius = radius;
-		self.width = width;
-		self.content = content;
-	}
+	public const i64 content = -1;
 }
 
 /// Draws for a view that `UI.canvas` made. A later shape is over an earlier one.

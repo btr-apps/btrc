@@ -135,7 +135,11 @@ Declaration importSeveral(Module prefix, @inside(prefix) Module modules);
 /// With type parameters it is a generic function: written once for every type in a category. It
 /// is checked once, for all of them, and instantiated for each type a program calls it with.
 ///
-///     T larger<T : integer>(T a, T b) { ... }
+/// ```btrc
+/// T larger<T : integer>(T a, T b) { return a > b ? a : b; }
+///
+/// void main() { Console.print(larger(i32(3), 4)); } // => 4
+/// ```
 @irreducible("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
 Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
@@ -191,8 +195,10 @@ T omittedArgument<T>(Function<T> owner, Number index);
 
 /// A constant of the module: a name for a value that is known when the program is built.
 ///
-///     const i64 MAX_TRACKS = 128;
-///     const string NAME = "kick";
+/// ```btrc
+/// const i64 MAX_TRACKS = 128;
+/// const string NAME = "kick";
+/// ```
 ///
 /// Arrays and structs of numbers and texts can be constants too. All of it is in the program, so reading one makes nothing.
 @irreducible("const type name = value;")
@@ -200,7 +206,11 @@ Declaration constant<T>(Type<T> type, @declares @immutable Variable<T> name, T v
 
 /// Another name for a type, which is the same type everywhere:
 ///
-///     public alias Samples = MemoryRange<f32>;
+/// ```btrc
+/// public alias Samples = MemoryRange<f32>;
+///
+/// i64 count(Samples block) { return block.length; }
+/// ```
 @alias @irreducible("alias name = type;") @contextual("alias")
 Declaration typeAlias<T>(@declares @immutable Variable<T> name, Type<T> type);
 
@@ -213,12 +223,25 @@ Declaration typeAlias<T>(@declares @immutable Variable<T> name, Type<T> type);
 /// of them, and instantiated for each type a program uses it with. A `Box<i64>` and a `Box<f64>`
 /// are two types.
 ///
-///     class Box<T> { public T value; ... }
+/// ```btrc
+/// class Box<T> { public T value; public Box(T value) { self.value = value; } }
+///
+/// void main() { Console.print(Box(i64(5)).value); } // => 5
+/// ```
 ///
 /// A class can extend one class, its parent, and implement any number of interfaces. It inherits
 /// their fields and methods, and its objects can be used wherever theirs can:
 ///
-///     class AudioClip extends Clip implements IShape { ... }
+/// ```btrc
+/// interface ITimed { f64 seconds(); }
+/// class Clip { public string name = "kick"; }
+/// class AudioClip extends Clip implements ITimed { public f64 seconds() { return 1.5; } }
+///
+/// void main() {
+/// 	Clip clip = AudioClip();
+/// 	Console.print(clip.name); // => kick
+/// }
+/// ```
 @irreducible("class name[[<typeParameters, ...>]] [[extends parent]] [[implements interfaces, ...]] { members ... }")
 @referenceCounted @is(class) @is(composite)
 Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParameter typeParameters,
@@ -227,7 +250,9 @@ Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParamet
 /// A class with no objects of its own: only the classes that extend it have objects. Its methods
 /// can be `abstract`, for those classes to give code.
 ///
-///     abstract class Clip { public abstract f64 seconds(); }
+/// ```btrc
+/// abstract class Clip { public abstract f64 seconds(); }
+/// ```
 @irreducible("abstract declaration") @abstract
 Declaration abstractDeclaration(Declaration declaration);
 
@@ -235,7 +260,9 @@ Declaration abstractDeclaration(Declaration declaration);
 /// interface refers to an object of any such class. An interface can extend others, and it can
 /// have type parameters, as a class can.
 ///
-///     interface IShape { f64 area(); }
+/// ```btrc
+/// interface IShape { f64 area(); }
+/// ```
 @irreducible("interface name[[<typeParameters, ...>]] [[extends parents, ...]] { functions ... }")
 @referenceCounted @is(interface, composite) @abstract
 Declaration interface<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Implemented parents,
@@ -264,8 +291,13 @@ Member privateMember(Member member);
 /// Anywhere else, setting it or a part of it is an error. A closure in a constructor counts as anywhere else, since it
 /// can run later, and so does the constructor of a class that extends this one.
 ///
-///     public const Address<T> start;
-///     @range(min = 0) public const i64 length;
+/// ```btrc
+/// class Span {
+/// 	public const i64 start;
+/// 	@range(min = 0) public const i64 length;
+/// 	public Span(i64 start, @range(min = 0) i64 length) { self.start = start; self.length = length; }
+/// }
+/// ```
 ///
 /// Other code reads it like any field, and needs no getter to keep it safe. It never changes once the object is made,
 /// so what a program has tested about it holds as long as the object does: an index that was compared with `length` isn't
@@ -297,7 +329,15 @@ Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 /// of the parent class: a method called on it runs the parent's code, never an override here that
 /// would read fields which aren't set yet.
 ///
-///     public AudioClip(string name, f64 length) { super(name); self.length = length; }
+/// ```btrc
+/// class Clip { public string name; public Clip(string name) { self.name = name; } }
+/// class AudioClip extends Clip {
+/// 	public f64 length;
+/// 	public AudioClip(string name, f64 length) { super(name); self.length = length; }
+/// }
+///
+/// void main() { Console.print(AudioClip("kick", 1.5).name); } // => kick
+/// ```
 @irreducible("name(parameters, ...) { [[parent]] body ... }") @constructor @effect(allocates)
 Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, ParentCall parent,
 	@body Statement body);
@@ -331,7 +371,15 @@ Member genericMethod<O : composite, R>(@self O self, Type<R> result, @declares F
 /// A method that replaces the parent class's method of the same name. It takes and returns what
 /// that one does, and whoever can use that one can use this one.
 ///
-///     public override f64 seconds() { return self.length; }
+/// ```btrc
+/// class Clip { public f64 seconds() { return 0.0; } }
+/// class AudioClip extends Clip { public override f64 seconds() { return 1.5; } }
+///
+/// void main() {
+/// 	Clip clip = AudioClip();
+/// 	Console.print(clip.seconds()); // => 1.5
+/// }
+/// ```
 @irreducible("override result name(parameters, ...) { body ... }") @overrides
 Member overrideMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@body Statement body);
@@ -441,7 +489,14 @@ Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(cond
 /// Says why a loop ends that the compiler can't see an end of. Code with `@realtime` or `@dsp` needs a loop that ends: one
 /// that compares a number that each round moves with a limit, one over a collection or a range, or this one.
 ///
-///     @proven("some thread always gets ahead") while (!self.head.trySet(seen, seen + 1)) { seen = self.head.get(); }
+/// ```btrc
+/// import Library.Core.Concurrency.Atomic;
+///
+/// void add(Atomic<i64> head) {
+/// 	i64 seen = head.get();
+/// 	@proven("some thread always gets ahead") while (!head.trySet(seen, seen + 1)) { seen = head.get(); }
+/// }
+/// ```
 @irreducible("@proven(reason) loop") @proven(loop)
 Statement provenLoop(String reason, Statement loop);
 
@@ -544,7 +599,10 @@ Optional<T> readThrough<O : composite, T>(Optional<O> object, @memberOf(O) Field
 /// A generic function's type parameters are inferred from the arguments and from the type that is
 /// expected. A call can write them out instead, which it must where neither says:
 ///
-///     var box = Box<i64>(5);
+/// ```btrc
+/// var box = Vector<i64>();
+/// box.push(5);
+/// ```
 ///
 /// A name, `<`, types, `>` and `(` are always such a call, as they are in C#: `f(a < b, c > (d))`
 /// calls `a` with two type arguments, so a comparison there goes in parentheses of its own.
@@ -570,7 +628,12 @@ R callMethod<O : composite, R>(O object, @memberOf(object) Function<R> method, T
 
 /// Calls a method as the parent class has it, from a method that replaces it:
 ///
-///     public override f64 seconds() { return super.seconds() + self.tail; }
+/// ```btrc
+/// class Clip { public f64 seconds() { return 1.5; } }
+/// class Echo extends Clip { public override f64 seconds() { return super.seconds() + 0.5; } }
+///
+/// void main() { Console.print(Echo().seconds()); } // => 2
+/// ```
 @irreducible("super.method(arguments, ...)", precedence = 15)
 R callInherited<O : object, R>(@self O self, @memberOf(O) @super Function<R> method, Arguments arguments);
 
@@ -602,9 +665,17 @@ R callOn<O : composite, R>(Variable<O> variable, @memberOf(variable) Function<R>
 
 /// Calls a method on a variable that may have no object, where a test has found that it has one:
 ///
-///     if (next != null) {
-///         next.play();
-///     }
+/// ```btrc
+/// class Clip { public void play() { Console.print("playing"); } }
+///
+/// void play(Clip? next) {
+/// 	if (next != null) {
+/// 		next.play();
+/// 	}
+/// }
+///
+/// void main() { play(Clip()); } // => playing
+/// ```
 @reducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
 R callOnOptional<O : composite, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method,
 	TypeArguments typeArguments, Arguments arguments) {
@@ -865,9 +936,13 @@ void bitwiseOrAssign<T : integer>(@lvalue T left, T value) {
 /// Runs `start` once, then the body and `step` for as long as the condition holds. A variable
 /// `start` declares belongs to the loop.
 ///
-///     for (i32 i = 0; i < 3; i += 1) {
-///         Console.print(i);
-///     }
+/// ```btrc
+/// for (i32 i = 0; i < 2; i += 1) {
+/// 	Console.print(i);
+/// }
+/// // => 0
+/// // => 1
+/// ```
 @reducible("for (start condition; step) body")
 Statement forLoop<T>(Statement start, bool condition, T step, Block body) {
 	{
