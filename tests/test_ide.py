@@ -275,7 +275,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Box.btrc", 4, 7)["type"], "i64")
         self.assertEqual(server.hover("Box.btrc", 7, 13)["type"], "i64")
 
-    def test_content_length_utf8_bytes_and_malformed_json(self):
+    def test_utf8_and_malformed_json(self):
         ws = Workspace(self)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
         self.addCleanup(server.shutdown)
