@@ -178,7 +178,7 @@ public class HTTPFraming {
 	}
 
 	/// Encodes a complete HTTP/1.1 wire request and returns `(wireBytes, addedAcceptEncoding)`.
-	public static (MemoryRange<u8>, bool) buildWireRequest(HTTPMethod method, URL url, u16 port, const MemoryRange<u8>? body, HTTPHeaders? baseHeaders, HTTPClientConfig config) {
+	public static (MemoryRange<u8>, bool) buildWireRequest(HTTPMethod method, URL url, u16 port, MemoryRange<u8>? body, HTTPHeaders? baseHeaders, HTTPClientConfig config) {
 		HTTPHeaders reqHeaders = HTTPFraming.copyHeaders(baseHeaders);
 		reqHeaders.set("Host", HTTPFraming.hostHeaderValue(url, port));
 		if (!reqHeaders.has("Connection")) {

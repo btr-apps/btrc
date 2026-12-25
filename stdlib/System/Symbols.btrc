@@ -476,12 +476,14 @@ public class BinarySymbols {
 
 /// Which symbol an address belongs to.
 public struct SymbolResolver {
+	/// By address, and the largest first of those at the same one.
 	private const Vector<SymbolEntry> sorted;
-	private const Vector<u64> prefixMaxEnd;
+	/// For each symbol, how far it and all before it reach.
+	private const Vector<u64> reaches;
 
-	SymbolResolver(Vector<SymbolEntry> sorted, Vector<u64> prefixMaxEnd) {
+	SymbolResolver(Vector<SymbolEntry> sorted, Vector<u64> reaches) {
 		self.sorted = sorted;
-		self.prefixMaxEnd = prefixMaxEnd;
+		self.reaches = reaches;
 	}
 
 	/// For the symbols of a program or a library, see `BinarySymbols.parse`.
@@ -491,13 +493,13 @@ public struct SymbolResolver {
 
 	/// For `entries` in any order. One without a name or an address is left out.
 	public static SymbolResolver fromSymbols(Vector<SymbolEntry> entries) {
-		Vector<SymbolEntry> copy = Vector<SymbolEntry>(entries.length);
-		for e in entries {
-			if (!e.name.isEmpty && e.address > 0) {
-				copy.push(e);
+		Vector<SymbolEntry> sorted = Vector<SymbolEntry>(entries.length);
+		for entry in entries {
+			if (!entry.name.isEmpty && entry.address > 0) {
+				sorted.push(entry);
 			}
 		}
-		copy.sortBy((a, b) => {
+		sorted.sortBy((a, b) => {
 			if (a.address < b.address) {
 				return -1;
 			}
@@ -512,17 +514,18 @@ public struct SymbolResolver {
 			}
 			return 0;
 		});
-		Vector<u64> maxEnds = Vector<u64>(copy.length);
-		u64 runningMax = 0;
-		for e in copy {
-			if (e.size > 0) {
-				runningMax = Math.max(runningMax, Math.satAddU64(e.address, e.size));
+		Vector<u64> reaches = Vector<u64>(sorted.length);
+		u64 furthest = 0;
+		for entry in sorted {
+			if (entry.size > 0) {
+				furthest = Math.max(furthest, Math.satAddU64(entry.address, entry.size));
 			}
-			maxEnds.push(runningMax);
+			reaches.push(furthest);
 		}
-		return SymbolResolver(copy, maxEnds);
+		return SymbolResolver(sorted, reaches);
 	}
 
+	/// How many symbols there are.
 	@inline @realtime @range(min = 0) public i64 length { get => self.sorted.length; }
 
 	/// The symbol that covers `address`, or the one right before it if the file doesn't say how large that is.
@@ -541,39 +544,35 @@ public struct SymbolResolver {
 		if (count == 0) {
 			return null;
 		}
-		i64 bestIdx = count - 1;
-		u64 nearestAddr = self.sorted[bestIdx].address;
-		SymbolEntry? nearestUnsized = null;
-		bool nearestHadSized = false;
-		for (i64 idx = bestIdx; idx >= 0; idx -= 1) {
-			SymbolEntry sym = self.sorted[idx];
-			if (sym.size > 0) {
-				if (address - sym.address < sym.size) {
-					return sym;
+		// The nearest address before it, and what starts there without a size.
+		u64 nearest = self.sorted[count - 1].address;
+		SymbolEntry? sizeless = null;
+		bool hasSized = false;
+		for (i64 i = count - 1; i >= 0; i -= 1) {
+			SymbolEntry symbol = self.sorted[i];
+			if (symbol.size > 0) {
+				if (address - symbol.address < symbol.size) {
+					return symbol;
 				}
-				if (sym.address == nearestAddr) {
-					nearestHadSized = true;
-				}
-			} else if (sym.address == nearestAddr && nearestUnsized == null) {
-				nearestUnsized = sym;
+				hasSized = hasSized || symbol.address == nearest;
+			} else if (symbol.address == nearest && sizeless == null) {
+				sizeless = symbol;
 			}
-			if (idx == 0) {
-				break;
-			}
-			if (self.sorted[idx - 1].address < nearestAddr && self.prefixMaxEnd[idx - 1] <= address) {
+			if (i > 0 && self.sorted[i - 1].address < nearest && self.reaches[i - 1] <= address) {
+				// None of the symbols before this one reaches as far as `address`.
 				break;
 			}
 		}
-		return nearestHadSized ? null : nearestUnsized;
+		return hasSized ? null : sizeless;
 	}
 
 	/// The name of the symbol that `address` belongs to, with `+0x` and the distance from its start if it isn't the start itself.
 	public string? resolve(u64 address) {
-		SymbolEntry? sym = self.findEntry(address);
-		if (sym == null) {
+		SymbolEntry? symbol = self.findEntry(address);
+		if (symbol == null) {
 			return null;
 		}
-		u64 delta = address - sym.address;
-		return delta == 0 ? sym.name : f"{sym.name}+0x{Hex.encodeNumber(delta)}";
+		u64 distance = address - symbol.address;
+		return distance == 0 ? symbol.name : f"{symbol.name}+0x{Hex.encodeNumber(distance)}";
 	}
 }

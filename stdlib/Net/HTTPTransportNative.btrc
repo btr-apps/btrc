@@ -35,7 +35,7 @@ class PlatformHTTPTransportSession {
 	}
 
 	/// Sends one request and reads its answer, all before `deadlineNs`, a time of `Clock.monotonicNanos()`.
-	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, const MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
+	HTTPResponse exchange(URL url, u16 port, HTTPMethod method, MemoryRange<u8>? body, HTTPHeaders headers, HTTPClientConfig config, bool showsIdentity, i64? deadlineNs) {
 		var (wireRequest, addedAcceptEncoding) = HTTPFraming.buildWireRequest(method, url, port, body, headers, config);
 		// Whatever can't work with this configuration fails before anything is sent.
 		TLSConfig? tlsConfig = url.scheme == "https" ? self.tlsConfig(url.host, config, showsIdentity) : null;

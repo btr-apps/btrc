@@ -15,14 +15,14 @@ const i64 WIN_PIPE_BYTES = 65536;
 /// Reading fewer bytes than this at once isn't worth a call.
 const i64 WIN_LEAST_ROOM = 4096;
 
-/// Generates a 128-bit cryptographic random lowercase hex token via `BCryptGenRandom`.
+/// 128 random bits as text, for a name that nobody can guess.
 string winRandomHexToken() {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
 	fillRandomBytes(raw);
 	return Hex.encode(raw);
 }
 
-/// Deterministically closed Win32 kernel handle wrapper (`@closes`) consuming `WinProcHandle` via `CloseHandle`.
+/// Closes a handle once, however often it's asked to.
 class WinOwnedHandle {
 	private WinProcHandle? rawHandle;
 

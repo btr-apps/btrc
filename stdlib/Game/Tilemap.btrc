@@ -6,7 +6,7 @@
 //! void main() {
 //! 	Tilemap map = Tilemap(16.0, 16.0);
 //! 	map.setTile(2, 3, 7, TILE_MASK_SOLID);
-//! 	Console.print(map.tileIdAt(2, 3) == 7 && map.isSolidAt(2, 3)); // => true
+//! 	Console.print(map.tileIdAt(2, 3) == 7 && map.hasMaskAt(2, 3, TILE_MASK_SOLID)); // => true
 //! }
 //! ```
 
@@ -249,11 +249,6 @@ public class Tilemap {
 		return mask != 0 && (self.tileFlagsAt(tileX, tileY) & mask) == mask;
 	}
 
-	/// Whether `(tileX, tileY)` has a bit of `solidMask`.
-	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY, u16 solidMask = TILE_MASK_SOLID) {
-		return self.hasMaskAt(tileX, tileY, solidMask);
-	}
-
 	/// Registers or replaces an animated frame cycle for `baseTileId`.
 	public void registerAnimation(u16 baseTileId, Vector<u16> frames, f64 frameDurationSec) {
 		AnimatedTileDef def = AnimatedTileDef(baseTileId, frames, frameDurationSec);
@@ -324,21 +319,13 @@ public class Tilemap {
 		return written >= 0 ? written : 0;
 	}
 
-	/// Returns whether any tile overlapped by world-space `box` carries any bit in `mask`.
+	/// Whether a tile that `box` overlaps in the world has a bit of `mask`.
 	@realtime public bool overlapsMask(Bounds2D box, u16 mask) {
-		return self.overlapsRangeMask(box.min.x, box.min.y, box.max.x, box.max.y, mask);
-	}
-
-	/// Returns whether any tile matching `solidMask` (default `TILE_MASK_SOLID`) overlaps world-space `box`.
-	@inline @realtime public bool overlapsSolid(Bounds2D box, u16 solidMask = TILE_MASK_SOLID) {
-		return self.overlapsMask(box, solidMask);
-	}
-
-	@realtime private bool overlapsRangeMask(f32 minX, f32 minY, f32 maxX, f32 maxY, u16 mask) {
-		if (!Math.isFinite(f64(minX)) || !Math.isFinite(f64(minY)) || !Math.isFinite(f64(maxX)) || !Math.isFinite(f64(maxY))) {
-			return false;
-		}
-		if (mask == 0 || maxX < minX || maxY < minY || self.chunkList.isEmpty) {
+		f32 minX = box.min.x;
+		f32 minY = box.min.y;
+		f32 maxX = box.max.x;
+		f32 maxY = box.max.y;
+		if (!isFiniteVec2(box.min) || !isFiniteVec2(box.max) || mask == 0 || maxX < minX || maxY < minY || self.chunkList.isEmpty) {
 			return false;
 		}
 		f32 skinX = scaledSkin(maxX - minX, self.tileWidth);

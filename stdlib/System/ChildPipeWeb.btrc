@@ -1,15 +1,20 @@
 //! Pipes to a child on the web, where no program can start one.
 
+/// The error for every call that starts a child or works on one.
+PlatformError noChildren(string operation, string program = "") {
+	return PlatformError(operation, path = program, kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+}
+
 /// `Process.spawn` throws before anybody could use this.
 class PlatformChildPipe {
 	PlatformChildPipe(bool isInput) {}
 
 	@send i64 read(MemoryRange<u8> buffer) {
-		throw PlatformError("ChildPipe.read", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+		throw noChildren("ChildPipe.read");
 	}
 
 	@send i64 write(const MemoryRange<u8> data) {
-		throw PlatformError("ChildPipe.write", kind = ErrorKind.Unsupported, detail = "subprocesses are not supported on WebAssembly");
+		throw noChildren("ChildPipe.write");
 	}
 
 	@closes @noThrow @send void close() {}

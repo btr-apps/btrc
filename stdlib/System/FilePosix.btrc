@@ -1,4 +1,4 @@
-//! POSIX filesystem provider backing `Library.System.File` via `Library.Interop.Posix`.
+//! Files on POSIX systems.
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
@@ -16,7 +16,7 @@ import Library.System.RawPosix;
 	return FileInfo(info.size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), mode, info.modifiedSec, info.uid, info.modifiedNsec);
 }
 
-/// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
+/// An open file, by its descriptor.
 class PlatformFileHandle {
 	private FileDescriptor fd;
 	string filePath;
@@ -75,17 +75,13 @@ class PlatformFileHandle {
 	@inline @realtime bool isClosed { get => self.fd.isClosed; }
 
 	i64 read(MemoryRange<u8> buffer) {
-		if (buffer.isEmpty) {
-			return 0;
-		}
-		while (true) {
+		while (!buffer.isEmpty) {
 			try {
 				return self.fd.readBytes(buffer);
 			} catch (PlatformError e) {
-				if (e.kind == ErrorKind.Interrupted) {
-					continue;
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e.at(self.filePath);
 				}
-				throw e.at(self.filePath);
 			}
 		}
 		return 0;
@@ -96,7 +92,7 @@ class PlatformFileHandle {
 			try {
 				return self.fd.preadBytes(buffer, offset);
 			} catch (PlatformError e) {
-				if (e.code != i32(EINTR())) {
+				if (e.kind != ErrorKind.Interrupted) {
 					throw e.at(self.filePath);
 				}
 			}
@@ -109,7 +105,7 @@ class PlatformFileHandle {
 			try {
 				return self.fd.pwriteBytes(data, offset);
 			} catch (PlatformError e) {
-				if (e.code != i32(EINTR())) {
+				if (e.kind != ErrorKind.Interrupted) {
 					throw e.at(self.filePath);
 				}
 			}
@@ -118,17 +114,13 @@ class PlatformFileHandle {
 	}
 
 	i64 write(const MemoryRange<u8> data) {
-		if (data.isEmpty) {
-			return 0;
-		}
-		while (true) {
+		while (!data.isEmpty) {
 			try {
 				return self.fd.writeBytes(data);
 			} catch (PlatformError e) {
-				if (e.kind == ErrorKind.Interrupted) {
-					continue;
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e.at(self.filePath);
 				}
-				throw e.at(self.filePath);
 			}
 		}
 		return 0;

@@ -508,6 +508,22 @@ Statement externHandleArraySet<T>(String cType, Address<u8> ptr, i64 index, T va
 @extern @irreducible("@externEnumElemCheck(cType, elemType);")
 Statement externEnumElemCheck<T>(String cType, Type<T> elemType);
 
+/// A field of the C struct at an address. The C compiler checks that the field has the size of `T`.
+@extern @irreducible("@externFieldGet(cType, field, type, at)")
+T externFieldGet<T>(String cType, String field, Type<T> type, Address<u8> at);
+
+/// Sets a field of the C struct at an address. The C compiler checks that the field has the size of `T`.
+@extern @irreducible("@externFieldSet(cType, field, type, at, value);")
+Statement externFieldSet<T>(String cType, String field, Type<T> type, Address<u8> at, T value);
+
+/// How many bytes a field is from the start of a C struct.
+@extern @irreducible("@externFieldOffset(cType, field)")
+i64 externFieldOffset(String cType, String field);
+
+/// How many bytes a field of a C struct has.
+@extern @irreducible("@externFieldSize(cType, field)")
+i64 externFieldSize(String cType, String field);
+
 /// Writes scalar or pointer field `fieldName` on a C record of type `cType`.
 @extern @irreducible("@externRecordSet(cType, fieldName, fieldCType, ptr, value);")
 Statement externRecordSet<T>(String cType, String fieldName, String fieldCType, Address<u8> ptr, T value);
@@ -717,6 +733,8 @@ surface handle;
 	aliasOpt = "{opt} != null && ",
 	outHandleGuard = "\tif ({out} == null) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	handleArg = "{name}_raw",
+	handlePaired = "{name}.length",
+	handleOptPaired = "({name} == null ? 0 : {name}.length)",
 	objcClassRecv = "@externObjcClass(\"{owner}\")",
 	objcSel = "@externObjcSel(\"{selector}\")",
 	outDecl = "\t{elem} {name}_out = {zero};",
@@ -937,7 +955,7 @@ surface thread;
 	valRecMap = "@externRecordMap(\"{c_type}\", {name}) {{\n{fields}\n}}",
 	structMap = "@externStruct(\"{c_type}\", {name}) {{\n{fields}\n}}",
 	valRecMapField = "\t@recField(\"{c_field}\", \"{c_field_type}\", {owner}, {field})",
-	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length() {{\n\t\treturn self.count;\n\t}}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
+	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length {{ get => self.count; }}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
 	harrAtPin = "\t\treturn self.pins[index];\n")
 surface cb;
