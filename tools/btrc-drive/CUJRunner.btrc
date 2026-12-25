@@ -532,7 +532,11 @@ public class CUJRunner {
 		string op = CUJRunner.reqStr(step, "op");
 		string? tool = CUJRunner.inputTool(op);
 		if (tool != null) {
-			// The app checks them, so a field that this input doesn't have is an error.
+			i64 moves = JSON.asInt(step["steps"]) || 1;
+			if (op == "drag" && (moves < 1 || moves > DRIVER_MAX_DRAG_STEPS)) {
+				throw InvalidArgumentError(f"the steps of a drag must be in 1..{DRIVER_MAX_DRAG_STEPS}");
+			}
+			// The app checks the rest, so a field that this input doesn't have is an error.
 			Map<string, JSONValue> arguments = {};
 			for (i64 i = 0; i < step.length; i += 1) {
 				string name = step.keyAt(i);
