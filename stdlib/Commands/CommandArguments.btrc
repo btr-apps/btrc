@@ -11,10 +11,23 @@ public struct CommandArguments {
 	public const Map<string, JSONValue> values;
 	/// Weak, because a step of undo can keep the arguments, and the commands keep the step.
 	@weak private const Commands? owner;
+	/// Gets the answer, if the command works in the background.
+	private const CommandRun? run;
 
-	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null) {
+	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null) {
 		self.values = values || Map<string, JSONValue>();
 		self.owner = commands;
+		self.run = run;
+	}
+
+	/// Says what a command answers that works in the background. The function that gets the result calls it. Any other command
+	/// returns its answer.
+	public void answer(JSONValue answer) {
+		CommandRun? run = self.run;
+		if (run == null) {
+			throw StateError("only a command that works in the background gives its answer like this");
+		}
+		run.give(answer);
 	}
 
 	/// The commands that the command belongs to. Its function records a step of undo or runs another command with these:
@@ -30,7 +43,7 @@ public struct CommandArguments {
 
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
 	/// counts as not given.
-	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null) {
+	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null) {
 		Map<string, JSONValue> values = Map<string, JSONValue>();
 		if (given != null) {
 			for name in given.keys() {
@@ -59,7 +72,7 @@ public struct CommandArguments {
 				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
 			}
 		}
-		return CommandArguments(values, commands);
+		return CommandArguments(values, commands, run);
 	}
 
 	public bool has(string name) {

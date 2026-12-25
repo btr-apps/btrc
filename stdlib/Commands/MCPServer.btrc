@@ -17,8 +17,8 @@ struct AskedConfirmation {
 
 /// Answers the messages of an MCP client. Every command is a tool, and so are `undo` and `redo`.
 ///
-/// The program moves the messages. `RPCReader.serve` of `Library.Net` does it for any stream, such as `Stdio.stream()`:
-/// `RPCReader.serve(stream, (message) => server.answer(message))`.
+/// The program moves the messages. `answer` returns before a command is done that works in the background, and gives the answer
+/// when it is. So answers can come in another order than the messages, and each has the `id` of its message.
 ///
 /// ```btrc
 /// import Library.Commands.{Commands, MCPServer};
@@ -27,7 +27,9 @@ struct AskedConfirmation {
 /// 	Commands commands = Commands();
 /// 	commands.action("file.save", "Save", () => { Console.print("saved"); });
 /// 	MCPServer server = MCPServer([commands], "Notes", "1.0");
-/// 	string? reply = server.answer("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"file.save\"}}"); // => saved
+/// 	string message = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"file.save\"}}";
+/// 	Vector<string> replies = [];
+/// 	server.answer(message, (reply) => { replies.push(reply); }); // => saved
 /// }
 /// ```
 ///
@@ -51,24 +53,42 @@ public class MCPServer {
 		self.version = version;
 	}
 
-	/// Answers one message, or returns null for one that wants no answer. It doesn't throw: what goes wrong is the answer.
-	public string? answer(string message) {
+	/// Answers one message: gives the answer to `reply`, at once or when a command that works in the background is done. A
+	/// message that wants no answer gets none, and this returns false. What goes wrong with the message or its command is the
+	/// answer, and only what `reply` throws is thrown.
+	public bool answer(string message, Function<void(string)> reply) {
 		JSONValue id = JSONValue.Null;
+		string said = "";
+		CommandRun? run = null;
 		try {
 			RPCRequest request = RPCRequest.parse(message);
 			JSONValue? given = request.id;
 			if (given == null) {
-				return null;
+				return false;
 			}
 			id = given;
-			return JSONRPC.result(id, self.call(request.method, request.parameters));
+			if (request.method == "tools/call") {
+				run = self.callTool(request.parameters);
+			} else {
+				said = JSONRPC.result(id, self.call(request.method, request.parameters));
+			}
 		} catch (RPCFailure failure) {
-			return JSONRPC.error(failure.id || id, failure.number, failure.message(), self.revision);
+			said = JSONRPC.error(failure.id || id, failure.number, failure.message(), self.revision);
 		} catch (InvalidArgumentError error) {
-			return JSONRPC.error(id, RPCError.InvalidArguments, error.message(), self.revision);
+			said = JSONRPC.error(id, RPCError.InvalidArguments, error.message(), self.revision);
 		} catch (IError error) {
-			return JSONRPC.error(id, RPCError.Internal, error.message(), self.revision);
+			said = JSONRPC.error(id, RPCError.Internal, error.message(), self.revision);
 		}
+		if (run == null) {
+			reply(said);
+			return true;
+		}
+		CommandRun started = run;
+		JSONValue asked = id;
+		started.whenDone((ended) => {
+			reply(JSONRPC.result(asked, ended.error == "" ? self.reply(started.answer) : self.refusal(ended.error)));
+		});
+		return true;
 	}
 
 	/// The revision of the first commands, which are the program's own.
@@ -87,8 +107,6 @@ public class MCPServer {
 				return JSONValue.Object({});
 			case "tools/list":
 				return JSONValue.Object({"tools": JSONValue.Array(self.tools()), "_meta": self.revision});
-			case "tools/call":
-				return self.callTool(parameters);
 			default:
 				throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 		}
@@ -138,7 +156,8 @@ public class MCPServer {
 		});
 	}
 
-	private JSONValue callTool(Map<string, JSONValue> parameters) {
+	/// Runs the tool that a client calls. What this returns has ended, unless the command works in the background.
+	private CommandRun callTool(Map<string, JSONValue> parameters) {
 		string? name = JSON.asString(parameters["name"]);
 		if (name == null) {
 			throw RPCFailure(RPCError.InvalidArguments, "'tools/call' needs the 'name' of a tool");
@@ -165,15 +184,15 @@ public class MCPServer {
 		}
 		switch (name) {
 			case "undo":
-				return self.reply(JSONValue.Bool(self.sources[0].undo()));
+				return CommandRun.done(JSONValue.Bool(self.sources[0].undo()));
 			case "redo":
-				return self.reply(JSONValue.Bool(self.sources[0].redo()));
+				return CommandRun.done(JSONValue.Bool(self.sources[0].redo()));
 			default:
 				throw RPCFailure(RPCError.InvalidArguments, f"there is no tool '{name}'");
 		}
 	}
 
-	private JSONValue run(Commands source, Command command, Map<string, JSONValue> given) {
+	private CommandRun run(Commands source, Command command, Map<string, JSONValue> given) {
 		bool confirmed = false;
 		if (command.needsConfirmation) {
 			string? token = JSON.asString(given["confirmation"]);
@@ -190,15 +209,17 @@ public class MCPServer {
 			confirmed = true;
 		}
 		try {
-			return self.reply(source.execute(command.name, given, confirmed));
+			return source.start(command.name, given, confirmed);
 		} catch (InvalidArgumentError error) {
 			throw error;
 		} catch (IError error) {
-			return MCPServer.content(error.message(), JSONValue.Object({"error": JSONValue.Text(error.message())}), true, self.revision);
+			CommandRun failed = CommandRun();
+			failed.end(error.message() == "" ? "the command failed" : error.message());
+			return failed;
 		}
 	}
 
-	private JSONValue ask(AskedConfirmation now) {
+	private CommandRun ask(AskedConfirmation now) {
 		if (self.askedInOrder.isFull) {
 			string? oldest = self.askedInOrder.oldest();
 			if (oldest != null) {
@@ -208,13 +229,17 @@ public class MCPServer {
 		string token = f"{now.command}:{now.revision}:{self.askedInOrder.totalPushed + 1}";
 		self.askedInOrder.push(token);
 		self.asked[token] = now;
-		return self.reply(JSONValue.Object({"needsConfirmation": JSONValue.Bool(true), "confirmation": JSONValue.Text(token)}));
+		return CommandRun.done(JSONValue.Object({"needsConfirmation": JSONValue.Bool(true), "confirmation": JSONValue.Text(token)}));
 	}
 
 	/// A result: its JSON as text, and the same as `structuredContent`, which must be an object.
 	private JSONValue reply(JSONValue result) {
 		JSONValue structured = JSON.asObject(result) != null ? result : JSONValue.Object({"result": result});
 		return MCPServer.content(JSON.stringify(result, sortKeys = true), structured, false, self.revision);
+	}
+
+	private JSONValue refusal(string error) {
+		return MCPServer.content(error, JSONValue.Object({"error": JSONValue.Text(error)}), true, self.revision);
 	}
 
 	private static JSONValue content(string text, JSONValue structured, bool isError, JSONValue meta) {
