@@ -70,14 +70,14 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Where the element at `index` is, for a change to a part of it: `bodies[0].x = 5`.
-	@proven(index < length => placeUnchecked) @inline Address<T> place(i64 index) {
+	@proven(index < length => placeUnchecked) @inline @writes Address<T> place(i64 index) {
 		if (index < 0 || index >= self.size) {
 			return throwOutside<Address<T>>(index, self.size);
 		}
 		return Memory.offset(self.rangeAddr, index);
 	}
 
-	@inline @realtime Address<T> placeUnchecked(i64 index) {
+	@inline @realtime @writes Address<T> placeUnchecked(i64 index) {
 		return Memory.offset(self.rangeAddr, index);
 	}
 
@@ -114,14 +114,14 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Fills every slot of this range with `value`.
-	@inline @dsp @writes public void fill(T value) {
+	@inline @dsp @send @writes public void fill(T value) {
 		for (i64 i = 0; i < self.size; i += 1) {
 			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
 	/// Fills `count` elements starting at `offset` with `value`, returning `false` without throwing if out of range.
-	@inline @dsp @writes public bool tryFillRange(T value, i64 offset, i64 count) {
+	@inline @dsp @send @writes public bool tryFillRange(T value, i64 offset, i64 count) {
 		if (offset < 0 || count < 0 || offset > self.size || self.size - offset < count) {
 			return false;
 		}
@@ -140,7 +140,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, safe for overlapping slices.
 	/// Returns `false` without throwing if either range is out of bounds.
-	@dsp @writes public bool tryCopyRange(i64 dstOffset, const MemoryRange<T> source, i64 srcOffset, i64 count) {
+	@dsp @send @writes public bool tryCopyRange(i64 dstOffset, const MemoryRange<T> source, i64 srcOffset, i64 count) {
 		if (dstOffset < 0 || srcOffset < 0 || count < 0) {
 			return false;
 		}
@@ -273,7 +273,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// The same for code that can't throw. Says whether the bytes fit.
-	@when(T : bitwise) @inline @realtime public bool tryWrite<S : record>(i64 offset, S value) {
+	@when(T : bitwise) @inline @realtime @writes public bool tryWrite<S : record>(i64 offset, S value) {
 		if (!self.hasRoom<S>(offset)) {
 			return false;
 		}

@@ -84,4 +84,6 @@ def given(types, type: Type, declaring: Type, function: dict) -> dict:
     caller has alone, such as a copy."""
     if not (types.language.restrictions & type.forbids and function["result"]) or function.get("exclusive") == "result":
         return function
-    return {**function, "result": read_only(types, declaring.of(function["result"]))}
+    result = declaring.of(function["result"])
+    kept = read_only(types, result)
+    return function if kept == result else {**function, "result": kept}
