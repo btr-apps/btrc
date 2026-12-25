@@ -6,21 +6,21 @@ From the repository root:
 
 from __future__ import annotations
 
-import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import cli  # noqa: E402
-from btrc.build import build, executable_on_path  # noqa: E402
+from btrc import manifest as packages  # noqa: E402
+from btrc.build import build  # noqa: E402
+from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 CORE = ("Library.Core", "Library.System", "Library.Testing")
@@ -94,7 +94,7 @@ public string politely(string name) {
         (polite / "Polite.btrc").write_text(text.replace('", please"', '"!"'))
         code, output = self.command(polite)
         self.assertEqual(code, 1)
-        self.assertRegex(output, r"Polite\.btrc:\d+: doc sample failed: .*expected=\['hello Ada, please'\] got=\['hello Ada!'\]")
+        self.assertIn("Polite.btrc:4: doc sample failed: expected\nhello Ada, please\nbut it printed\nhello Ada!\n", output)
 
     def test_a_failing_test_is_named(self):
         code, output = self.command(self.package("Sums", {"Program.btrc": self.SUITE}))
@@ -112,10 +112,9 @@ public string politely(string name) {
 
     def test_a_program_that_does_not_end_is_stopped(self):
         text = "import Library.Core.Time.Clock;\nvoid main() {\n\twhile (true) { Clock.sleepMillis(50); }\n}\n"
-        package, errors = self.package("Endless", {"Program.btrc": text}), io.StringIO()
-        with mock.patch.object(cli, "TEST_SECONDS", 1), redirect_stderr(errors):
-            self.assertEqual(cli.main(["test", str(package), "--store", str(self.store)]), 1)
-        self.assertIn("timed out after 1 seconds", errors.getvalue())
+        code, output = self.command(self.package("Endless", {"Program.btrc": text}))
+        self.assertEqual(code, 1)
+        self.assertRegex(output, r"Endless.* didn't end in [1-9]\d* seconds")
 
     def test_a_package_with_nothing_to_test_fails(self):
         code, output = self.command(self.package("Silent", {"Silent.btrc": "public i32 one() {\n\treturn 1;\n}\n"}, ()))
@@ -438,11 +437,20 @@ void main() {
 	}
 }
 """})
-        made = build(package, self.store, target="web", jobs=2)
-        self.assertEqual(made.diagnostics, [])
-        program = package / "web"
-        subprocess.run([executable_on_path("cc"), "-std=c11", "-w", *made.outputs, "-o", str(program)], check=True, timeout=120)
-        ran = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60)
+        # WASI has a monotonic clock now. Give only this program a clock that never starts.
+        core = package.parent / "Core"
+        shutil.copytree(ROOT / "stdlib/Core", core, ignore=shutil.ignore_patterns("build", "*.md"))
+        clock = core / "Time/Clock.btrc"
+        text = clock.read_text()
+        self.assertEqual(text.count("return Clock.read(false);"), 1)
+        clock.write_text(text.replace("return Clock.read(false);", "return 0;"))
+        libraries = packages.stdlib_packages() | {"Library.Core": str(core)}
+        with real_headers.system("web", self) as web, mock.patch.object(packages, "stdlib_packages", return_value=libraries):
+            made = build(package, self.store, target="web", jobs=2)
+            self.assertEqual(made.diagnostics, [])
+            program = web.link(made.outputs, package, "without-time.wasm")
+        ran = real_headers.run_wasi(program, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual([line.split(": ")[0] for line in ran.stdout.splitlines()], [
             "false 2/2 1/1", "frame_time_not_measured", "frame_allocs", "rss_not_measured",
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])

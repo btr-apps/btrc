@@ -665,7 +665,7 @@ class Drive(Player):
             app.kill()
             app.wait()
         self.assertEqual(drive("ping", sock=folder / "nobody.sock").returncode, 1)
-        self.assertIn("Exit codes:", drive("help").stdout)
+        self.assertIn("Exit codes:", drive("--help").stdout)
 
     def test_a_difference_needs_a_limit(self):
         script, shot = Path(self.folder.name) / "diff.json", str(Path(self.folder.name) / "shot.png")
