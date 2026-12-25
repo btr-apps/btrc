@@ -18,11 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # the label for a member call ends with a separated dot
-    def test_the_dotted_prefix_of_a_call(self):
-        self.reports("Program.btrc:2:16: error E0101: 'super.' is for a function that is called on an object",
-                     "Console.print(super.seconds());", before="")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

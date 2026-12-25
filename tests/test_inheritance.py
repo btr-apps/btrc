@@ -508,8 +508,8 @@ class Inheritance(Case):
                  "class A { public f64 seconds() { return super.seconds(); } }")):
             with self.subTest(text):
                 self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
-        self.reports("Program.btrc:12:16: error E0101: 'super.' is for a function that is called on an object",
-                     "Console.print(super.seconds());", before=CLIP + "\n")
+        self.reports("Program.btrc:2:16: error E0101: 'super.' is for a function that is called on an object",
+                     "Console.print(super.seconds());", before="")
 
     def test_a_wrong_parent_is_reported(self):
         for expected, text in (
