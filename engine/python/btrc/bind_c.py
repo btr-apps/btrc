@@ -9,7 +9,8 @@ from functools import partial
 
 from . import bind_eval, bind_objc, bind_pp, bind_scan
 from .bind_c_decl import Base, Grammar, Named, Unreadable
-from .conventions import ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType, RawTypeRef, RawUnit
+from .conventions import (ANON_TAG, BindingError, Convention, MissingHeader, RawConst, RawFunc, RawType,
+                          RawTypeRef, RawUnit)
 
 MISSING = re.compile(r"file not found|No such file or directory")
 OBJC = "objc_interface", "objc_protocol", "objc_class_fwd"
