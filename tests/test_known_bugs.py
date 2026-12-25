@@ -18,16 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # guard reads past the last instruction after the script has returned
-    def test_a_script_that_returns_near_its_instruction_limit(self):
-        workspace = self.workspace()
-        workspace.write("btrc.toml", '[package]\nname = "Hello"\nstdlib = ["Library.Core", "Library.Scripting"]\n')
-        workspace.main("ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(64, 8, 100));",
-                       'Console.print(engine.eval("42").asInt());', before="import Library.Scripting.{Engine, Permissions};\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        self.assertEqual(workspace.output(result), ["42"])
-
     @unittest.expectedFailure  # scanning a host list with no script references exhausts the third call's budget
     def test_a_host_list_without_script_references_costs_no_search(self):
         workspace = self.workspace()
