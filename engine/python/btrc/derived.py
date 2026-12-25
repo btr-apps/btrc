@@ -36,8 +36,8 @@ def resolved(type, function: dict) -> dict | None:
 
 
 def answering(types, found, function: dict) -> dict | None:
-    """The accessor of a public field, with the restrictions of the property that it answers for, or None if there's none
-    in what the type inherits from. A field that can change has no @send: its author would have to say why that's safe."""
+    """The accessor of a public field, with the restrictions of the property that it answers for, or None if what the
+    type inherits from has none. A field that can change has no @send: its author would have to say that it's safe."""
     name, box = function["name"].rpartition(".")[2], types.language.box_effects
     asked = [other for type in types.inherited(found.name) for other in type.functions.get(name, ())
              if function["accessor"] == other.get("accessor")]

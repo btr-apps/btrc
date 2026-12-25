@@ -289,7 +289,8 @@ T boxed<T>(IBoxed<T> one) { return one.item; }
                      before="interface IX { i64 x { get; set; } }\nstruct A implements IX { public i64 x = 1; }\n\n")
 
     def test_a_public_field_keeps_the_restrictions_of_a_property_of_an_interface(self):
-        types = ("interface IPlayer { @dsp i64 rate { get; } @send string name { get; } @realtime i64 place { get; set; } }\n"
+        types = ("interface IPlayer {\n\t@dsp i64 rate { get; }\n\t@send string name { get; }\n"
+                 "\t@realtime i64 place { get; set; }\n}\n"
                  "class Player implements IPlayer {\n"
                  "\tpublic const i64 rate = 48;\n\tpublic const string name = \"p\";\n\tpublic i64 place = 3;\n"
                  "\n\tpublic Player() {}\n}\n"
