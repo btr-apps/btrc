@@ -62,8 +62,8 @@ def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,
 def dispatch_params(surf: Surface, params: list[dict], closed: str) -> tuple[list[str], str, str, str]:
     """How a dispatch function passes foreign `params` on: `(handler types, raw parameters, wrapping code, arguments)`.
 
-    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped. Without memory for
-    the copy of a text C gets `closed`, as from a callback that is closed.
+    A foreign caller lends each handle for the call, so a counted one is retained before it is wrapped. Without memory
+    for the copy of a text C gets `closed`, as from a callback that is closed.
     """
     types, wraps, args = [], [], []
     for p in params:
