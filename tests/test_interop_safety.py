@@ -284,16 +284,20 @@ class LateCallbacks(Interop):
             'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
             LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
 
-    def let_go(self, field: str) -> None:
-        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", "\n".join(self.holds(
-            f"@realtime void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics))
+    def let_go(self, field: str, effect: str) -> str:
+        return "\n".join(self.holds(
+            f"{effect} void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics)
 
-    def test_realtime_code_cannot_let_go_of_a_callback(self):
-        self.let_go("tick")
+    def test_realtime_code_lets_go_of_what_other_code_ends(self):
+        for field in ("tick", "handle"):
+            self.assertEqual("", self.let_go(field, "@realtime"))
+
+    def test_code_that_never_blocks_cannot_let_go_of_a_callback(self):
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("tick", "@ui"))
 
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
-    def test_realtime_code_cannot_let_go_of_a_handle(self):
-        self.let_go("handle")
+    def test_code_that_never_blocks_cannot_let_go_of_a_handle(self):
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", self.let_go("handle", "@ui"))
 
     def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
         made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"

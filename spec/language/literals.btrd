@@ -117,7 +117,12 @@ SourceLocation sourceLocation(@place(module) String module, @place(function) Str
 	SourceLocation(module, function, @sourceLine)
 }
 
-/// Prints text on a line of its own.
+/// Prints text on a line of its own. Lines that several threads print at once don't mix.
+///
+/// In a program without a window, a print waits until the line is written. A program with a window doesn't wait: from the
+/// first `UiSession` on, a thread writes the lines, in their order. So what a click runs can print. When the program ends,
+/// also through a failed check or an error that nobody catches, every line that it printed before is written first. A line
+/// that another thread prints at that moment can be lost, and so can those that still wait when a signal kills the program.
 @reducible("Console.print(value)")
 void printString(string value) {
 	ConsoleOutput.writeLine(value)
@@ -215,6 +220,25 @@ FormatPart formatBool(@context TextWriter writer, bool value) {
 @reducible("{value}")
 FormatPart formatObject(@context TextWriter writer, IFormattable value) {
 	writer.append(value.toString())
+}
+
+/// Any other value interpolated into an f-string. See `TextWriter.appendValue`.
+///
+/// ```btrc
+/// struct Point {
+/// 	public f64 x = 0.0;
+/// 	public f64 y = 0.0;
+/// }
+///
+/// void main() {
+/// 	Vector<i64> numbers = [1, 2];
+/// 	i64? none = null;
+/// 	Console.print(f"{Point(x = 1.5, y = 2.0)} {numbers} {none}"); // => Point(x = 1.5, y = 2) [1, 2] null
+/// }
+/// ```
+@reducible("{value}") @overload(last)
+FormatPart formatValue<T>(@context TextWriter writer, T value) {
+	writer.appendValue(value)
 }
 
 /// An interpolated string: `f"{count} clips, {total} plays"`. It is written into the memory of the new string, which

@@ -99,7 +99,8 @@ class Feature:
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
-        self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
+        # Whether this @reducible is a derived @overload that yields to direct overloads, or one that is the last to try.
+        self.derived = self.last = False
         self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
         self.part = self.part_call = None  # @assignTarget: the features for a change to a part of the value
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
@@ -337,6 +338,11 @@ def qualify_type(forbids, base: str) -> str:
 def covers(forbids, others) -> bool:
     """Whether some effects include all of some others: `blocks` is of every kind, so it includes `blocks:io`."""
     return all(each in forbids or each.partition(":")[0] in forbids for each in others)
+
+
+def ends_later(language, forbids) -> bool:
+    """Whether no object ends in code with some restrictions: it ends in the code after it (@endsLater)."""
+    return any(each <= {*forbids} for each in language.ends_later)
 
 
 def a(word: str) -> str:

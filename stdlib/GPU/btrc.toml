@@ -88,7 +88,7 @@ symbols = [
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLCompileOptions.new", "MTLFunctionConstantValues.new", "MTLSamplerDescriptor.new", "MTLStencilDescriptor.new", "MTLRenderPipelineDescriptor.new",
 	"MTLDepthStencilDescriptor.new", "CAMetalLayer.new", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
 	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
-	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.used", "MTLBufferBinding.bufferDataSize",
+	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.isUsed", "MTLBufferBinding.bufferDataSize",
 	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
@@ -118,8 +118,8 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture",
-	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.depthTexture", "MTLTextureBinding.arrayLength",
-	"MTLFunction.vertexAttributes", "MTLVertexAttribute.active", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.isDepthTexture", "MTLTextureBinding.arrayLength",
+	"MTLFunction.vertexAttributes", "MTLVertexAttribute.isActive", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
 
@@ -231,11 +231,6 @@ VkPipelineCache = { ownership = "borrowed", nullable = true }
 VkSwapchainKHR = { ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
-# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
-# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
-vkFreeMemory = { realtime = true }
-vkDestroyDevice = { realtime = true }
-vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"

@@ -22,7 +22,7 @@ from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
 from .releases import called
-from .symbol_table import CheckError, Local, Word
+from .symbol_table import CheckError, Local, TypeParameter, Word
 from .types import Checker
 
 
@@ -176,6 +176,8 @@ def check_exhaustive(checker: Checker, body) -> None:
         variants = (scrut_type.shape or {}).get("variants")
         seen_vars, seen_vals, wildcard = set(), set(), None
         arms = marked(node, "matches", "code")
+        if not arms and isinstance(scrut_type, TypeParameter):  # it has no cases yet: see @parts
+            continue
         for arm, following in zip(arms, [*arms[1:], None]):
             if following is not None and not steps(arm):
                 leave = next(each.label for each in checker.language.features if (exits := each.annotation("exits"))

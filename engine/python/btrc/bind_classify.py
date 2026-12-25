@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from . import bind_com as bcom, bind_handles as bhand, bind_rules as br, bind_valrec as bv, bind_waits
+from . import (bind_com as bcom, bind_handles as bhand, bind_report as brep, bind_rules as br, bind_valrec as bv,
+               bind_waits)
 from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
 from .bind_eval import parse_const_int
@@ -357,7 +358,7 @@ class Classifier:
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in br.OUT_ROLES]
-        if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
+        if outs and brep.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         fn_disp = f"{fn.owner.rsplit('/', 1)[-1]}_" * bool(fn.owner) + ("new" if fn.name == "<init>" else fn.name)
         sname = self._alloc_top_name(name or fn_disp, "fn", True)
@@ -372,7 +373,7 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
                          ov.get("thread", "" if blocking else fn.thread), blocking,
                          ov.get("availability", fn.availability), fn.header, sname,
-                         br.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
+                         brep.compute_emitted_result(ret_role, ret_type, status, outs, self.surf), is_rt, length,
                          fn.method)
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
