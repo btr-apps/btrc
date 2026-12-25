@@ -10,24 +10,12 @@ import sys
 import unittest
 
 from test_build import ROOT, Workspace
-from test_gpu_math import GpuCase
 from test_language import Case
 
 # A function that calls itself with a bigger type each time: every instance of it needs another.
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
         "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
-
-class PtxFields(GpuCase):
-    @unittest.expectedFailure  # E0143: the PTX target has no template for fieldMember or constMember
-    def test_a_struct_can_have_both_constant_and_mutable_fields(self):
-        source = """public struct Pair { public const f32 first; public f32 second; }
-@gpu(compute) public void k(WriteBuffer<f32> out, Pair pair) {
-	out[GPU.globalId().x] = pair.first + pair.second;
-}
-"""
-        self.built(self.package("Shaders", {"Kernels.btrc": source}), "ptx")
-
 
 class KnownBugs(Case):
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
