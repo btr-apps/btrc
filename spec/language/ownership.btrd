@@ -1,7 +1,19 @@
 //! Ownership modifiers: non-owning `@weak` references.
 
-/// Marks a class field as a weak (non-owning) reference to an optional heap object. Does not keep
-/// its target alive; reads as `null` once the target is destroyed.
+/// A field that doesn't keep its object alive. It is `null` once the object is gone. A field of a structure can be weak
+/// too, so a list of objects that others keep is a list of structures, and none of its entries is an object:
+///
+/// ```btrc
+/// class Player { public i64 n = 7; }
+/// struct Seen { @weak public Player? player; }
+///
+/// void main() {
+/// 	Player here = Player();
+/// 	Vector<Seen> all = [Seen(here), Seen(Player())];
+/// 	Console.print(all[0].player.n || 0); // => 7
+/// 	Console.print(all[1].player == null); // => true
+/// }
+/// ```
 @irreducible("@weak member") @weak(object) @effect(allocates)
 Member weakMember(Member member);
 

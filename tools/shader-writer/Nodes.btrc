@@ -1,0 +1,47 @@
+//! Nodes: what a file is written from, for the formats `bitstream` and `text`.
+
+enum NodeKind { Atom, List, Record, Block, Bits, Bytes, Mark, Span, Digest, Definition, Instruction }
+
+/// A piece of a file. What `words` are and what `nodes` has depends on the kind:
+///
+/// - Atom: a literal or a symbol. List: nodes, of which more can come until the file is written.
+/// - Record: a code, and its operands. Block: an id and the width of its abbreviations, and what is in it. Both are of a bitstream.
+/// - Bits: a whole bitstream. Bytes: literals, of which each is a byte. Any other literal is a word of 32 bits.
+/// - Mark: the name of a place. Span: the names of an end and a start, whose distance it is, and what that is divided by.
+/// - Digest: how the digest of everything after it is made.
+/// - Definition: a symbol and its table, and nodes. Instruction: a symbol, its table, a code and the operands. The symbol gets the
+///   table's next number.
+class Node {
+	const NodeKind kind;
+	const Vector<string> words;
+	const Vector<Node> nodes;
+
+	Node(NodeKind kind, Vector<string> words, Vector<Node> nodes = []) {
+		self.kind = kind;
+		self.words = words;
+		self.nodes = nodes;
+	}
+
+	static Node atom(string text) {
+		return Node(NodeKind.Atom, [text]);
+	}
+
+	/// The atoms of the nodes, also of those in lists.
+	static Vector<string> atoms(Vector<Node> nodes) {
+		Vector<string> found = [];
+		Node.addAtoms(found, nodes);
+		return found;
+	}
+
+	private static void addAtoms(Vector<string> found, Vector<Node> nodes) {
+		for node in nodes {
+			if (node.kind == NodeKind.List) {
+				Node.addAtoms(found, node.nodes);
+			} else if (node.kind == NodeKind.Atom) {
+				found.push(node.words[0]);
+			} else {
+				throw FormatError("an operand is a literal or a symbol");
+			}
+		}
+	}
+}

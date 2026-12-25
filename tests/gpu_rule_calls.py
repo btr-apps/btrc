@@ -19,7 +19,7 @@ void wrongDescriptions(GpuDevice dev) {
 	wrong("texture with an unknown usage", () => makeTexture(dev, GpuFormat.RGBA8Unorm, 32, GpuTextureDimension.D2));
 	wrong("buffer without a usage", () => dev.createBuffer(16, 0).close());
 	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 256 | BUFFER_USAGE_COPY_SRC).close());
-	wrong("anisotropy between nearest texels", () => dev.createSampler(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, GpuAddressMode.ClampToEdge, 4).close());
+	wrong("anisotropy between nearest texels", () => dev.createSampler(SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest, maxAnisotropy = 4)).close());
 	wrong("depth cleared to 2", () => {
 		GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
 			emptyPass(dev, RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, clearDepth = 2.0)));
@@ -269,7 +269,7 @@ void wrongTextureShapes(GpuDevice dev, GpuComputePipeline paint, GpuTexture to, 
 }
 
 void wrongShapes(GpuDevice dev, Kernels k) {
-	GpuComputePipeline paint = dev.createComputePipelineFromShader(k.paint); try {
+	GpuComputePipeline paint = dev.createComputePipeline(k.paint); try {
 	GpuTexture to = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE); try {
 	GpuTexture otherFormat = dev.createTexture(N, N, GpuFormat.R32Float, TEXTURE_USAGE_STORAGE); try {
 		wrongTextureShapes(dev, paint, to, otherFormat);
