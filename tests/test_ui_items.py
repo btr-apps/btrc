@@ -169,6 +169,88 @@ void main() {
 """
 
 
+MENU = """import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.ControlCatalog;
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// Shows nothing, and keeps the function of each menu.
+class Menus implements IUiBackend {
+	public Vector<Function<Vector<Command>()>> shown = [];
+	public i64 updates = 0;
+	public Menus() {}
+	public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, Function<Vector<Command>()>? shown, Commands _commands) {
+		if (shown != null) { self.shown.push(shown); }
+	}
+	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.updates += 1; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// Says what is selected when a menu asks for its commands.
+Vector<Command> asked(StateList<string> list, Selection selection, Command trash) {
+	string names = "";
+	for (i64 i = 0; i < list.length; i += 1) {
+		if (selection.has<string>(list.keyAt(i))) { names = f"{names}{list.get(i)}"; }
+	}
+	Console.print(f"asked with '{names}'");
+	return [trash];
+}
+
+void use(Menus menus) {
+	ControlHost host = ControlHost(menus);
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
+	host.root = root;
+	Commands commands = Commands();
+	host.commands = commands;
+	StateList<string> list = StateList<string>(["a", "b", "c"]);
+	Selection selection = Selection();
+	Command trash = commands.action("item.trash", "Trash", () => { list.remove(selection); });
+	UI.items<string>(list, (item) => UI.label(item.value).menu(asked(list, selection, trash)), ItemLayout.Rows(20.0), selection).mount(host, root);
+	host.syncFrame(200.0, 100.0);
+	host.syncFrame(200.0, 100.0);
+	i64 before = menus.updates;
+	Console.print(f"{menus.shown.length} menus, {menus.shown[1]().length} command, drawn {menus.updates > before}");
+	selection.setAll<string>([list.keyAt(0), list.keyAt(2)]);
+	host.syncFrame(200.0, 100.0);
+	menus.shown[2]();
+	menus.shown[1]();
+	host.tree.setEnabled(root, false);
+	Console.print(f"disabled: {menus.shown[0]().length}");
+	host.tree.setEnabled(root, true);
+	commands.execute("item.trash");
+	host.syncFrame(200.0, 100.0);
+	i64 left = 0;
+	for each in menus.shown { left += each().length; }
+	Console.print(f"{list.length} items, {left} menus");
+	host.clearAllHandlers();
+}
+
+void main() {
+	Menus menus = Menus();
+	use(menus);
+	i64 left = 0;
+	for each in menus.shown { left += each().length; }
+	Console.print(f"without a window: {left}");
+}
+"""
+
+
 class Items(test_stdlib_ui.UiProgram):
     def test_items_of_different_heights_are_found(self):
         self.assertEqual(self._run_ui_prog(HEIGHTS), ["199 to 206", "0 to 6", "998 to 1000"])
@@ -178,6 +260,15 @@ class Items(test_stdlib_ui.UiProgram):
 
     def test_items_that_change_while_they_are_shown(self):
         self.assertEqual(self._run_ui_prog(INSIDE), ["176 checks, 0 wrong"])
+
+    def test_a_menu_selects_the_item_under_it_first(self):
+        """An item that is selected already leaves the others selected too. A disabled view and one without an item have no menu."""
+        self.assertEqual(self._run_ui_prog(MENU), [
+            "asked with 'b'", "3 menus, 1 command, drawn true",
+            "asked with 'ac'", "asked with 'b'", "disabled: 0",
+            "asked with 'a'", "asked with 'c'", "2 items, 2 menus",
+            "without a window: 0",
+        ])
 
 
 if __name__ == "__main__":

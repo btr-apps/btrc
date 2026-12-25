@@ -15,6 +15,7 @@ import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeColors;
 import Library.UI.Tree.NodeHandlers;
+import Library.UI.Tree.NodeMenu;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.SizeHandlers;
 import Library.UI.Tree.ViewTree;
@@ -453,15 +454,30 @@ public class ControlHost {
 		self.handlersFor(handle).scroll = handler;
 	}
 
+	/// Calls `select` before a menu opens on `handle` or in it. `select` selects the item that `handle` shows, so that the
+	/// commands of the menu act on it, and returns whether that has changed the selection.
+	public void onMenuOpened(Handle<View> handle, Function<bool()> select) {
+		self.handlersFor(handle).selectItem = select;
+	}
+
 	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. `shown` gives the
-	/// commands each time, right before the menu opens, and holds this host with `@weak(host)`. While there are no `commands`,
-	/// this does nothing.
+	/// commands each time, right before the menu opens. A `shown` that needs this host holds it with `@weak(host)`. While there
+	/// are no `commands`, this does nothing.
 	public void setMenu(Handle<View> handle, Function<Vector<Command>()>? shown) {
 		self.requireValidHandle(handle);
 		Commands? commands = self.commands;
-		if (commands != null) {
-			self.backend.setMenu(handle, shown, commands);
+		if (commands == null) {
+			return;
 		}
+		if (shown == null) {
+			self.backend.setMenu(handle, null, commands);
+			return;
+		}
+		Function<Vector<Command>()> asked = shown;
+		self.backend.setMenu(handle, () => {
+			ControlHost? host = @weak(self);
+			return host != null ? NodeMenu.commandsAt(host, handle, asked) : Vector<Command>();
+		}, commands);
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
