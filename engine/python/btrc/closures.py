@@ -158,7 +158,7 @@ def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool
         if value.pending is None:
             checker.propagate(value)
             if value.feature.body is not None:
-                checker.expand_deferred(value)
+                checker.lowering.expand_deferred(checker, value)
             return True
     return False
 

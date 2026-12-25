@@ -6,6 +6,6 @@ import Library.Net.RawLinuxSock;
 void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {}
 
 /// Writes `data` to `fd`. A peer that has gone is the error `EPIPE`.
-@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {
+@send i64 posixWriteSocketNoSigpipe(i32 fd, const MemoryRange<u8> data) {
 	return send(fd, data, i32(MSG_NOSIGNAL()));
 }

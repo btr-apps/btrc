@@ -28,7 +28,7 @@ const u16 TIFF_HIGH_FIRST = 0x4D4D;
 
 /// A TIFF file, or an EXIF block, which is built like one. Its start says in which order the bytes of its numbers are.
 struct TIFFBytes {
-	const MemoryRange<u8> bytes;
+	MemoryRange<u8> bytes { get; private set; }
 	const bool isBigEndian;
 	/// Where the first directory is, if there is one at all.
 	const i64 directory;

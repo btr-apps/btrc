@@ -23,7 +23,7 @@ const u8 GZIP_FLG_RESERVED = 0xE0;
 /// Pure-btrc RFC 1952 Gzip framing codec.
 public class Gzip {
 	/// Compresses `input` into a standard RFC 1952 Gzip stream with optional `filename`.
-	public static MemoryRange<u8> compress(MemoryRange<u8> input, string filename = "") {
+	public static MemoryRange<u8> compress(const MemoryRange<u8> input, string filename = "") {
 		for (i64 i = 0; i < filename.length; i += 1) {
 			if (filename.byteAt(i) == 0) {
 				throw InvalidArgumentError("Gzip filename must not contain NUL bytes");
@@ -53,7 +53,7 @@ public class Gzip {
 	/// The text of a Gzip stream: that of every member, joined, as `cat a.gz b.gz` makes them. Every header, CRC-32
 	/// and length is checked. Zeros after the last member are padding; anything else there is an error. The
 	/// output may have at most `maxOutputBytes` bytes, or any number if that is `null`.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+	public static MemoryRange<u8> decompress(const MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
@@ -78,7 +78,7 @@ public class Gzip {
 	}
 
 	/// Where the next member starts after `end`, or the end of `input` if only zeros follow.
-	private static i64 skipPadding(MemoryRange<u8> input, i64 end) {
+	private static i64 skipPadding(const MemoryRange<u8> input, i64 end) {
 		i64 at = end;
 		while (at < input.length && input[at] == 0) {
 			at += 1;
@@ -108,7 +108,7 @@ public class Gzip {
 	}
 
 	/// The text of the member that `input` starts with, and how many bytes the member has.
-	private static (MemoryRange<u8>, i64) decompressMember(MemoryRange<u8> input, i64? maxOutputBytes) {
+	private static (MemoryRange<u8>, i64) decompressMember(const MemoryRange<u8> input, i64? maxOutputBytes) {
 		ByteReader bytes = ByteReader(input, "truncated Gzip stream");
 		u8 flags = Gzip.readHeader(bytes);
 		if ((flags & GZIP_FLG_FEXTRA) != 0) {

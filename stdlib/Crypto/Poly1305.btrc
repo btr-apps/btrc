@@ -20,7 +20,7 @@ public class Poly1305 {
 	private bool finished = false;
 
 	/// Creates a Poly1305 authenticator from a 32-byte one-time key (`r || s`).
-	@dataIndependentTiming public Poly1305(MemoryRange<u8> key) {
+	@dataIndependentTiming public Poly1305(const MemoryRange<u8> key) {
 		self.reset(key);
 	}
 
@@ -65,7 +65,7 @@ public class Poly1305 {
 	}
 
 	/// Reinitializes this authenticator with a fresh 32-byte one-time `key` without reallocating.
-	@dataIndependentTiming public void reset(MemoryRange<u8> key) {
+	@dataIndependentTiming public void reset(const MemoryRange<u8> key) {
 		if (key.length != 32) {
 			throw InvalidKeyError("Poly1305 key must be 32 bytes");
 		}
@@ -89,7 +89,7 @@ public class Poly1305 {
 	}
 
 	/// Absorbs `data` into the Poly1305 accumulator.
-	@dataIndependentTiming public void update(MemoryRange<u8> data) {
+	@dataIndependentTiming public void update(const MemoryRange<u8> data) {
 		self.requireUnfinished();
 		i64 pos = 0;
 		while (self.partLength > 0 && pos < data.length) {
@@ -232,14 +232,14 @@ public class Poly1305 {
 	@inline @realtime @range(min = 1) public i64 tagSize { get => 16; }
 
 	/// Computes the 16-byte Poly1305 tag over `data` under 32-byte one-time `key`.
-	public static MemoryRange<u8> compute(MemoryRange<u8> key, MemoryRange<u8> data) {
+	public static MemoryRange<u8> compute(const MemoryRange<u8> key, const MemoryRange<u8> data) {
 		Poly1305 p = Poly1305(key);
 		p.update(data);
 		return p.finish();
 	}
 
 	/// Verifies `expectedTag` over `data` in constant time.
-	public static bool verify(MemoryRange<u8> key, MemoryRange<u8> data, MemoryRange<u8> expectedTag) {
+	public static bool verify(const MemoryRange<u8> key, const MemoryRange<u8> data, const MemoryRange<u8> expectedTag) {
 		MemoryRange<u8> actual = Poly1305.compute(key, data);
 		bool ok = ConstantTime.equals(actual, expectedTag);
 		actual.wipe();
