@@ -31,7 +31,7 @@ public class Ed25519 {
 	}
 
 	/// Derives the 32-byte Ed25519 public key from a 32-byte private seed.
-	public static MemoryRange<u8> publicKeyFromSeed(MemoryRange<u8> seed) {
+	@dataIndependentTiming public static MemoryRange<u8> publicKeyFromSeed(MemoryRange<u8> seed) {
 		if (seed.length != 32) {
 			throw InvalidKeyError("Ed25519 seed must be 32 bytes");
 		}
@@ -69,7 +69,7 @@ public class Ed25519 {
 	}
 
 	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.
-	public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, MemoryRange<u8> message) {
+	@dataIndependentTiming public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, MemoryRange<u8> message) {
 		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
 			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
 		}

@@ -1,9 +1,12 @@
 //! ConstantTime: constant-time comparisons, selections and swaps without a branch.
+//!
+//! In this package `@dataIndependentTiming` is on every function that computes with a key, a private number or a tag itself, so that no
+//! instruction takes longer for some values on an ARM processor. One that only passes a secret on to such a function doesn't have it.
 
 /// Constant-time primitives safe for secrets and authentication tags.
 public class ConstantTime {
 	/// Compares two byte ranges in time independent of their contents (lengths are public).
-	@realtime public static bool equals(MemoryRange<u8> a, MemoryRange<u8> b) {
+	@dataIndependentTiming @realtime public static bool equals(MemoryRange<u8> a, MemoryRange<u8> b) {
 		if (a.length != b.length) {
 			return false;
 		}
