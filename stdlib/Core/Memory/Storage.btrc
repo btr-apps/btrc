@@ -25,6 +25,10 @@ interface IStoragePin {
 ///   `Memory.replace` puts the new value in place before the old one ends, and `shorten` ends several values.
 /// - One number says how many values there are: `count`.
 /// New storage runs no program code, and neither does a move of values to it.
+///
+/// Storage can have cells (`AtomicCell`), which a class then uses where they are. A copy of a cell is another cell. The
+/// compiler refuses one where the code names the cell's type, but not where a generic class copies its `T`: so never move
+/// cells to other storage.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity = 0;

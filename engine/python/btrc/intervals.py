@@ -183,7 +183,7 @@ def assigned_locals(node, types=None) -> set[Local]:
            if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
                else variable(n.values[p_i], True)) is not None}
     if types is not None:
-        out |= layout.mutated_locals(types, node, every, variable)
+        out |= layout.mutated_locals(types, node, every)
     return out
 
 
@@ -312,7 +312,7 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
 
 
 def constant(core: Core, code: str = "E0118", message: str = "", types=None, allow_ctor: bool = False,
-             req_cat: str | None = None, target=None, refs: list[str] | None = None) -> None:
+             req_cat: str | None = None, target=None) -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
     msg = message or "the value of a module's constant is made of numbers, texts, operators and other constants"
@@ -324,7 +324,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
             raise CheckError(core.word, code, f"this value is stored in the program, and "
                                               f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
-    if has_type and types is not None and (named := layout.static_field(types, core)) and not named[2]:
+    if has_type and types is not None and (named := layout.static_field(types, core)) and not named.constant:
         raise CheckError(core.word, code, msg)
     ok_ctor = (allow_ctor and types is not None and bool(core.type)
                and (rt := types.get(core.type)) is not None and not rt.heap
@@ -337,10 +337,9 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         if (parameter.takes == "Function" and not ok_ctor) or is_field:
             raise CheckError(core.word, code, msg)
         if isinstance(value, Local):
-            if value.module is None or (target is not None and refs is None and not value.static_ok):
-                raise CheckError(core.word, code, msg)
-            if refs is not None:
-                refs.append(value.text)
+            if value.module is None or value.settable:
+                raise CheckError(core.word, code, f"'{value.text}' can get its value from outside the program, so only "
+                                                  "code reads it, and no constant" if value.settable else msg)
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
-                constant(each, code, msg, types, allow_ctor, req_cat, target, refs)
+                constant(each, code, msg, types, allow_ctor, req_cat, target)

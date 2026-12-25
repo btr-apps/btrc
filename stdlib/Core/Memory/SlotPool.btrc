@@ -23,7 +23,6 @@ public class SlotPool<T> {
 	FlatIntMap keyToSlot;
 	/// Fixed slot count of the pool.
 	@range(min = 1) public const i64 capacity;
-	i64 active = 0;
 	i64 clockHand = 0;
 	i64 visibleStart = 0;
 	i64 visibleEnd = 0;
@@ -43,7 +42,7 @@ public class SlotPool<T> {
 	}
 
 	/// Number of non-empty slots currently assigned to keys.
-	@inline @realtime @range(min = 0) public i64 length { get => self.active; }
+	@realtime @range(min = 0) public i64 length { get; private set; } = 0;
 
 	/// Sets the pinned visible key range `[first, end)` protected from eviction.
 	@inline @realtime public void setVisibleWindow(i64 first, i64 end) {
@@ -113,14 +112,14 @@ public class SlotPool<T> {
 		}
 		if (Memory.read(self.states.start, victim) != SlotResidency.Empty) {
 			self.keyToSlot.remove(Memory.read(self.keys.start, victim));
-			self.active -= 1;
+			self.length -= 1;
 		}
 		u32 gen = self.bumpGeneration(victim);
 		Memory.write(self.keys.start, victim, key);
 		Memory.write(self.states.start, victim, SlotResidency.Loading);
 		Memory.write(self.touched.start, victim, true);
 		self.keyToSlot.put(key, victim);
-		self.active += 1;
+		self.length += 1;
 		Memory.replace(self.payloads, self.payloads.start, victim, null);
 		return (victim, gen);
 	}
@@ -169,7 +168,7 @@ public class SlotPool<T> {
 		Memory.write(self.states.start, slot, SlotResidency.Empty);
 		Memory.write(self.touched.start, slot, false);
 		self.bumpGeneration(slot);
-		self.active -= 1;
+		self.length -= 1;
 		Memory.replace(self.payloads, self.payloads.start, slot, null);
 	}
 

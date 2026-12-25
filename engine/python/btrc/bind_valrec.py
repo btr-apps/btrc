@@ -93,26 +93,19 @@ def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
 def order_records(records: list[dict]) -> list[dict]:
     """Validates `by-value` record dependency cycles (`E0144`) and orders nested records cleanly."""
     val_map = {r["name"]: r for r in records if r.get("by-value")}
-    if not val_map:
-        return list(records)
-    deps = {name: [f["type"] for f in rec.get("fields", ()) if f.get("type") in val_map]
-            for name, rec in val_map.items()}
-    state, ordered_vals = {}, []
+    ordered: dict[str, dict] = {}
 
-    def visit(name: str) -> None:
-        if state.get(name) == 2:
-            return
-        if state.get(name) == 1:
-            raise BindingError("E0144", f"by-value record '{name}' has a cyclic dependency")
-        state[name] = 1
-        for dep in deps[name]:
-            visit(dep)
-        state[name] = 2
-        ordered_vals.append(val_map[name])
+    def visit(name: str, inside: tuple[str, ...]) -> None:
+        check_bind(name in inside, f"by-value record '{name}' has a cyclic dependency")
+        if name not in ordered:
+            for field in val_map[name].get("fields", ()):
+                if field.get("type") in val_map:
+                    visit(field["type"], (*inside, name))
+            ordered[name] = val_map[name]
 
     for name in val_map:
-        visit(name)
-    return [*ordered_vals, *(r for r in records if not r.get("by-value"))]
+        visit(name, ())
+    return [*ordered.values(), *(r for r in records if not r.get("by-value"))]
 
 
 def rec_tag_aliases(name: str, conv: Convention, unit: RawUnit | None) -> tuple[list[str], tuple[str, str] | None]:
@@ -328,11 +321,9 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return BoundParam(pname, "callback_ctx", cls._opt(cbn, is_null), cls._mp("rawPtr"), cls._c_abi(ref), ref.raw,
                           "manifest", is_null, handle=cbn, orig_idx=idx)
     if po in ("raw_buffer", "nullable_raw_buffer"):
-        if ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
-            raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         rec = _valrec_lookup(cls.conv, ref)
         elem = rec["to"] if rec else cls._buf_elem(ref)
-        if elem is None:
+        if elem is None or ref.pointers != 1 or ref.array_len is not None or ref.fn_ptr is not None or ref.sal_count:
             raise cls._err(f"{po} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_")
         return BoundParam(pname, "raw_buffer", cls._opt(cls._mp("rangeType").format(elem=elem), is_null),
@@ -394,7 +385,7 @@ def _void_stars(cls, ref: RawTypeRef) -> int:
 
 
 def named_handle(cls, said: str, ref: RawTypeRef, sym_key: str, what: str = "result override") -> HandleSpec | None:
-    """The class that the manifest names for a handle that is a `void *` or an `id` in C, or that its type has anyway."""
+    """The class that the manifest names for a `void *` or an `id` of C, or that the type has anyway."""
     if not (name := said.partition("handle:")[2]):
         return None
     any_object = ref.raw == cls.conv.first_token("objc_id") or (
@@ -432,10 +423,9 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
     for p in params:
         if p.role not in ok_roles or p.ownership == "consumed" or p.check == "nonNegative":
             raise cls._err(f"realtime override on '{sym_key}' forbids parameter '{p.name}' ({p.role})")
-        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and p.len_type:
-            lr = cls.type_ranges.get(p.len_type)
-            if lr is not None and lr[1] < (1 << 63) - 1:
-                raise cls._err(f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
+        most = cls.type_ranges.get(p.len_type, (0, 1 << 63))[1]
+        if p.role in ("buffer", "inout_buffer") and p.paired_idx >= 0 and most < (1 << 63) - 1:
+            raise cls._err(f"realtime override on '{sym_key}' forbids throwing length check on '{p.name}'")
 
 
 def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str, sym_key: str,

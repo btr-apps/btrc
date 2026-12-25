@@ -465,7 +465,6 @@ void main() {
 			cleared += 1;
 			return JSONValue.Null;
 		});
-		session.keymap.bind("Primary+K", "song.clear");
 		View start = UI.button(clear).id("start");
 		UI.window("Song", 800, 600).body(UI.column([start])).mount(session.host);
 		Function<void(string)> state = (what) => {
@@ -515,7 +514,7 @@ void main() {
 			muted.reset();
 		});
 		ControlHost host = session.host;
-		host.runCommand = (name) => { commands.execute(name); };
+		host.commands = commands;
 		View slider = UI.slider(volume);
 		View picker = UI.picker(device);
 		View toggle = UI.toggle(muted);

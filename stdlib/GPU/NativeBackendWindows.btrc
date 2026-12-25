@@ -9,11 +9,6 @@ import Library.GPU.PipelineState;
 	return GpuBackendKind.D3D12;
 }
 
-/// Whether btrc can open it.
-@inline @realtime bool hasNativeBackend() {
-	return true;
-}
-
 IGpuBackend openNativeBackend() {
 	return D3d12GpuBackend.open();
 }

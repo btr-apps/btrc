@@ -48,6 +48,11 @@ class Slot:
         self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
 
+    def joined(self, items) -> str:
+        """These items as the slot writes them, or its text for none."""
+        text = self.separator.join(items)
+        return (self.separator + text if self.prefix and items else text) or self.empty
+
 
 class Template:
     def __init__(self, text: str, target: Target):
