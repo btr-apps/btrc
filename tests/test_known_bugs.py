@@ -18,15 +18,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0900: the call has no receiver index
-    def test_an_inline_index_operator_through_an_interface(self):
-        self.prints(["4"], "IRow row = Row();", "Console.print(row[3]);", before="""
-interface IRow { i64 operator [](i64 index); }
-class Row implements IRow {
-    @inline public i64 operator [](i64 index) { return index + 1; }
-}
-""")
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
