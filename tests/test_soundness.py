@@ -926,18 +926,27 @@ class Soundness(Programs):
                     self.assertIn(message + why, self.reports_code(code, f"Sample one = Sample({value});", *lines,
                                                                    before=before))
 
-    # Today a parameter list or a result that `main` can't have is an error about a type in the shorthand's body.
-    @unittest.expectedFailure
     def test_a_main_that_no_program_can_start_with_says_which_ones_can(self):
-        for main in ("void main(Vector<string> args) {}", "i64 main() { return 1; }", "public string main() { return 1; }",
-                     "i32 main(i32 count) { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
+        for main in ("i64 main() { return 1; }", "string main() { return 1; }", "i64 main(Vector<i64> args) { return 1; }"):
             with self.subTest(main):
-                workspace = self.workspace("Gallery")
-                workspace.write("Program.btrc", main + "\n")
-                [message] = workspace.build().diagnostics
-                self.assertTrue(message.startswith("Program.btrc:1:"), message)
-                self.assertIn("error E0113: a program starts with one of `void main()`, `i32 main()` and "
-                              "`i32 main(Vector<string> args)`", message)
+                self.refuses_main(main)
+
+    # Only the first overload of a declaration's shorthand is ever used, so a wrong parameter is an error about a type in
+    # its body. `public` is refused by itself, with E0122.
+    @unittest.expectedFailure
+    def test_a_main_with_a_wrong_parameter_or_annotation_says_which_ones_can(self):
+        for main in ("void main(Vector<string> args) {}", "i32 main(i32 count) { return 1; }",
+                     "public string main() { return 1; }"):
+            with self.subTest(main):
+                self.refuses_main(main)
+
+    def refuses_main(self, main):
+        workspace = self.workspace("Gallery")
+        workspace.write("Program.btrc", main + "\n")
+        [message] = workspace.build().diagnostics
+        self.assertTrue(message.startswith("Program.btrc:1:"), message)
+        self.assertIn("error E0121: a program starts with one of `void main()`, `i32 main()` and "
+                      "`i32 main(Vector<string> args)`", message)
 
 
 if __name__ == "__main__":
