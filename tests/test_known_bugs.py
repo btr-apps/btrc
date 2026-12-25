@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 
+from test_bindings_tags import Bindings
 from test_build import ROOT, Workspace
 from test_language import Case
 
@@ -16,6 +17,17 @@ from test_language import Case
 GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
         "i64 grow<U>(U a, i64 left) {\n\tif (left == 0) {\n\t\treturn 0;\n\t}\n"
         "\treturn 1 + grow<Crate<U>>(Crate<U>(a), left - 1);\n}\n\n")
+
+class HandleAccess(Bindings):
+    @unittest.expectedFailure  # A task can read a handle without a thread safety guarantee.
+    def test_a_task_cannot_read_the_address_of_a_directory_stream(self):
+        result, _ = self.bind("Folder", "#include <dirent.h>\n", binding("Folder.Raw", ["opendir"], "posix"),
+                              "u64 address(DirectoryStream stream) {\n"
+                              "\tvar task = spawn(() => stream.rawAddress());\n"
+                              "\treturn task.join();\n}\nvoid main() {}\n", check_only=True)
+        self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
+        self.assertIn("error E0136:", result.diagnostics[0])
+
 
 class KnownBugs(Case):
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
