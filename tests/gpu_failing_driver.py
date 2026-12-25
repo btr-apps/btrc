@@ -516,12 +516,20 @@ class Changed(NamedTuple):
 
 
 def with_lines(text: str, change: Changed) -> str:
-    """The generated C with the lines of `change`. Each function has to be there exactly once. In a line, LAST_BUT_ONE
-    stands for the function's last parameter but one."""
+    """Each hook names parameters as written in btrc. The compiler can add a numeric suffix to a reserved name.
+    LAST_BUT_ONE stands for the function's penultimate parameter."""
+    def insert(found):
+        parameters = re.findall(r"\w+(?=[,)])", found[0])
+        names = {re.sub(r"__(?:0n)?\d+$", "", name): name for name in parameters}
+        if len(parameters) >= 2:
+            names["LAST_BUT_ONE"] = parameters[-2]
+        hook = re.sub(r"\b\w+\b", lambda word: names.get(word[0], word[0]), line)
+        return found[0] + "\t" + hook + "\n"
+
     prefix = change.module.replace(".", "__") + "__"
     for function, line in change.lines.items():
         head = re.compile(rf"^[\w *]*\b{re.escape(prefix + function)}\([^;{{}}]*\) \{{\n", re.MULTILINE)
-        text, count = head.subn(lambda found, line=line: found[0] + "\t" + line.replace("LAST_BUT_ONE", ([""] + re.findall(r"\w+(?=[,)])", found[0]))[-2]) + "\n", text)
+        text, count = head.subn(insert, text)
         if count != 1:
             raise AssertionError(f"the generated C has {count} functions {prefix}{function}, not one")
     return text
