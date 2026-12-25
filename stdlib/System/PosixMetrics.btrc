@@ -3,6 +3,6 @@
 import Library.Interop.Posix.Process;
 import Library.System.RawPosixMetrics;
 
-i64 posixCpuNanos() {
+i64 posixCPUNanos() {
 	return clockNanos(i32(CLOCK_PROCESS_CPUTIME_ID()));
 }

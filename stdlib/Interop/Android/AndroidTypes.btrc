@@ -1,4 +1,0 @@
-//! Pure-btrc Android log priority definitions.
-
-/// Android logcat priority levels.
-public enum LogPriority : i32 { Debug = 3, Info = 4, Warn = 5, Error = 6 }

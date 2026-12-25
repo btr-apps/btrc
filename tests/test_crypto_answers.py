@@ -81,7 +81,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, ASN1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NistCurve, X25519};
+import Library.Crypto.{AESGCM, ASN1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NISTCurve, X25519};
 import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
@@ -146,7 +146,7 @@ void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
 }
 
 /// Uses every operation of one kept curve twice, and says what each gave.
-void useAll(NistCurve curve, MemoryRange<u8> text) {
+void useAll(NISTCurve curve, MemoryRange<u8> text) {
 	MemoryRange<u8> hash = hashWith(curve.hashAlgorithm, text);
 	for (i64 round = 0; round < 2; round += 1) {
 		KeyPair a = curve.generateKeyPair();
@@ -167,23 +167,23 @@ void useAll(NistCurve curve, MemoryRange<u8> text) {
 
 void run(string what) {
 	if (what == "curves") {
-		useAll(NistCurve.p256(), Runtime.arg(2).toBytes());
-		useAll(NistCurve.p384(), Runtime.arg(2).toBytes());
+		useAll(NISTCurve.p256(), Runtime.arg(2).toBytes());
+		useAll(NISTCurve.p384(), Runtime.arg(2).toBytes());
 	} else if (what == "p384-key") {
-		Console.print(Hex.encode(NistCurve.p384().publicKey(bytes(2))));
+		Console.print(Hex.encode(NISTCurve.p384().publicKey(bytes(2))));
 	} else if (what == "p384-shared") {
-		Console.print(Hex.encode(NistCurve.p384().sharedSecret(bytes(2), bytes(3))));
+		Console.print(Hex.encode(NISTCurve.p384().sharedSecret(bytes(2), bytes(3))));
 	} else if (what == "p384-sign") {
-		Console.print(Hex.encode(NistCurve.p384().sign(bytes(2), Runtime.arg(3).toBytes())));
+		Console.print(Hex.encode(NISTCurve.p384().sign(bytes(2), Runtime.arg(3).toBytes())));
 	} else if (what == "p256-sign") {
-		Console.print(Hex.encode(NistCurve.p256().sign(bytes(2), Runtime.arg(3).toBytes())));
+		Console.print(Hex.encode(NISTCurve.p256().sign(bytes(2), Runtime.arg(3).toBytes())));
 	} else if (what == "p384-verify") {
 		for (i64 i = 4; i < Runtime.args().length; i += 1) {
-			Console.print(NistCurve.p384().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
+			Console.print(NISTCurve.p384().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
 		}
 	} else if (what == "p256-verify") {
 		for (i64 i = 4; i < Runtime.args().length; i += 1) {
-			Console.print(NistCurve.p256().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
+			Console.print(NISTCurve.p256().verify(bytes(2), Runtime.arg(3).toBytes(), bytes(i)));
 		}
 	} else if (what == "x25519-rounds") {
 		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
@@ -238,8 +238,8 @@ void main() {
 
 # Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
 BROKEN_SOURCE = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{BigInt, Ed25519, Errors, NistCurve, RSA, SecretStream, SystemRandom, X25519};
-import Library.Net.{IPAddr, Socket, TCP, TLS, TLSConfig, TLSServer};
+import Library.Crypto.{BigInt, Digest, Ed25519, Errors, NISTCurve, RSA, SecretStream, SystemRandom, X25519};
+import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer};
 import Library.System.File;
 
 string make(string what) {
@@ -251,9 +251,9 @@ string make(string what) {
 		} else if (what == "X25519") {
 			X25519.generateKeyPair();
 		} else if (what == "P-256") {
-			NistCurve.p256().generateKeyPair();
+			NISTCurve.p256().generateKeyPair();
 		} else if (what == "P-384") {
-			NistCurve.p384().generateKeyPair();
+			NISTCurve.p384().generateKeyPair();
 		} else if (what == "Ed25519") {
 			Ed25519.generateKeyPair();
 		} else if (what == "SecretStream") {

@@ -1,4 +1,4 @@
-"""How `Tilemap.sweepAabb` moves a box against the tiles in its way.
+"""How `Tilemap.sweepAABB` moves a box against the tiles in its way.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_game_tiles
@@ -17,7 +17,7 @@ class SweptBoxes(unittest.TestCase):
 import Library.Game.Tilemap;
 
 string moved(Tilemap map, Bounds2D box, f32x2 by) {
-	var (delta, hitX, hitY) = map.sweepAabb(box, by);
+	var (delta, hitX, hitY) = map.sweepAABB(box, by);
 	return f"{delta.x} {delta.y} {hitX} {hitY}";
 }
 
@@ -118,7 +118,7 @@ void main() {
 				}
 				return false;
 			});
-			var (delta, gotX, gotY) = map.sweepAabb(box, by, TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+			var (delta, gotX, gotY) = map.sweepAABB(box, by, TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 			if (delta.x != x || delta.y != y || gotX != hitX || gotY != hitY) {
 				Console.print(f"map {round}, move {i}: {delta.x} {delta.y} {gotX} {gotY}, and not {x} {y} {hitX} {hitY}");
 			}

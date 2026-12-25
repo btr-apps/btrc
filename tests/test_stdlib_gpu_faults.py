@@ -25,7 +25,7 @@ HEADLESS_SRC = """import Library.GPU.RawVulkan;
 import Library.GPU.VulkanBackend;
 
 /// Creates a surface that shows its frames nowhere.
-public VkSurfaceKHR createHeadlessSurface(VulkanGpuBackend gpu) {
+public VkSurfaceKHR createHeadlessSurface(VulkanBackend gpu) {
 \tVkHeadlessSurfaceCreateInfoEXT info = VkHeadlessSurfaceCreateInfoEXT();
 \tinfo.setSType(1000256000);
 \tVkSurfaceKHR? made = vkCreateHeadlessSurfaceEXT(gpu.instance, info, null);
@@ -36,7 +36,7 @@ public VkSurfaceKHR createHeadlessSurface(VulkanGpuBackend gpu) {
 }
 
 /// Destroys a surface of `createHeadlessSurface`.
-public void destroySurface(VulkanGpuBackend gpu, VkSurfaceKHR surface) {
+public void destroySurface(VulkanBackend gpu, VkSurfaceKHR surface) {
 \tvkDestroySurfaceKHR(gpu.instance, surface, null);
 }
 """
@@ -53,29 +53,29 @@ HEADLESS_MANIFEST = [
 PRESENT_SRC = """import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanBackend;
 import Library.GPU.VulkanHeadless;
 
 void main() {
-\tVulkanGpuBackend vulkan = VulkanGpuBackend.open();
+\tVulkanBackend vulkan = VulkanBackend.open();
 \tVkSurfaceKHR surface = createHeadlessSurface(vulkan);
-\tGpuDevice gpu = GpuDevice.create(vulkan, GpuLimits()); try {
+\tGPUDevice gpu = GPUDevice.create(vulkan, GPULimits()); try {
 \t\ttry {
-\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16), GpuWindow(GpuWindowKind.Wayland, surface.rawAddress())).close();
+\t\t\tgpu.createSwapchain(SwapchainDesc(16, 16), GPUWindow(GPUWindowKind.Wayland, surface.rawAddress())).close();
 \t\t} catch (InvalidArgumentError e) { Console.print(e.message()); }
 \t\ttry {
-\t\t\tIGpuSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16), surface); try {
+\t\t\tIGPUSwapchain chain = vulkan.createSurfaceSwapchain(SwapchainDesc(16, 16), surface); try {
 \t\t\t\ti32 shown = 0;
 \t\t\t\tfor (i32 n = 0; n < 1000 && shown < 8; n += 1) {
 \t\t\t\t\tif (shown == 4 && chain.width == 16) { chain.resize(24, 8); }
 \t\t\t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(gpu.queue.poll());
 \t\t\t\t\tif (frame == null) { gpu.queue.waitIdle(); continue; }
-\t\t\t\t\tGpuCommandEncoder enc = gpu.createCommandEncoder();
+\t\t\t\t\tGPUCommandEncoder enc = gpu.createCommandEncoder();
 \t\t\t\t\tenc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 \t\t\t\t\tenc.endRenderPass();
 \t\t\t\t\tgpu.queue.submitAndPresent(enc.finish(), chain, frame);
@@ -135,7 +135,7 @@ class GpuFaultTests(unittest.TestCase):
 
     def test_frames_are_presented_to_a_surface(self):
         self.assertEqual(self.run_vulkan("PresentVulkan", PRESENT_SRC), [
-            "Vulkan shows a window through its VkSurfaceKHR: use VulkanGpuBackend.createSurfaceSwapchain",
+            "Vulkan shows a window through its VkSurfaceKHR: use VulkanBackend.createSurfaceSwapchain",
             "shown 8, now 24x8",
         ])
 

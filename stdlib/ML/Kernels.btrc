@@ -1,0 +1,45 @@
+//! Kernels: `@gpu(compute)` functions on matrices and rows of numbers, for every GPU target. A software device runs the same
+//! functions on the CPU, and they give the numbers of the methods of `Tensor`.
+
+import Library.ML.Activations;
+
+/// The sizes of a product of two matrices: the first has `rows` rows of `inner` numbers, and the second `inner` rows of
+/// `columns`.
+public struct MatMulSize {
+	public u32 rows;
+	public u32 columns;
+	public u32 inner;
+}
+
+/// The product of two matrices, each in a buffer row after row.
+@gpu(compute) public void mlMatMul(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> c, MatMulSize size) {
+	u32 row = GPU.globalId().y;
+	u32 col = GPU.globalId().x;
+	if (row >= size.rows || col >= size.columns) {
+		return;
+	}
+	f32 acc = 0.0;
+	u32 aBase = row * size.inner;
+	for (u32 p = 0; p < size.inner; p += 1) {
+		acc += a[aBase + p] * b[p * size.columns + col];
+	}
+	c[row * size.columns + col] = acc;
+}
+
+/// Element-wise ReLU activation `dst[i] = max(0, src[i])`. NaN stays NaN where the GPU's compiler keeps NaNs.
+@gpu(compute) public void mlReLUCompute(ReadBuffer<f32> src, ReadWriteBuffer<f32> dst, u32 count) {
+	u32 idx = GPU.globalId().x;
+	if (idx >= count) {
+		return;
+	}
+	dst[idx] = relu(src[idx]);
+}
+
+/// Vector SAXPY `dst[i] = alpha * x[i] + y[i]`.
+@gpu(compute) public void mlSaxpyCompute(ReadBuffer<f32> x, ReadBuffer<f32> y, ReadWriteBuffer<f32> dst, u32 count, f32 alpha) {
+	u32 idx = GPU.globalId().x;
+	if (idx >= count) {
+		return;
+	}
+	dst[idx] = alpha * x[idx] + y[idx];
+}

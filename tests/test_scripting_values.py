@@ -188,7 +188,7 @@ void main() {
 
     def test_a_branch_with_another_number_of_operands_is_refused(self):
         lines = self._run(DEPS, """
-import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Value};
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Value};
 
 void main() {
 	// One way to instruction 4 leaves a value behind that the other one doesn't have.

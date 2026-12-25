@@ -20,9 +20,9 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
-STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
+STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Certificate.btrc").read_text())[1].split(", ")
 PROGRAM = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{ASN1, X509, X509Identity};
+import Library.Crypto.{ASN1, X509Certificate, X509Chain, X509Identity};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;

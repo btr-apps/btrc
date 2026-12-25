@@ -1,7 +1,6 @@
 //! Digest: streaming cryptographic digest interface and algorithm dispatch for `Library.Crypto`.
 
 import Library.Crypto.BLAKE2b;
-import Library.Crypto.Errors;
 import Library.Crypto.SHA256;
 import Library.Crypto.SHA512;
 
@@ -51,3 +50,6 @@ public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
 	d.update(data);
 	return d.finish();
 }
+
+/// Cryptographic hash functions supported across `HMAC`, `HKDF`, and `PBKDF2`.
+public enum HashAlgorithm { SHA256, SHA384, SHA512, BLAKE2b256, BLAKE2b512 }

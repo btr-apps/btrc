@@ -15,7 +15,7 @@ from test_image_color import _ImageTestCase, adobe, dct_jpeg, segment
 
 
 class JpegFiles(_ImageTestCase):
-    def decode(self, files: dict[str, bytes], call: str = "JpegCodec.decode(file)") -> dict[str, str]:
+    def decode(self, files: dict[str, bytes], call: str = "JPEGCodec.decode(file)") -> dict[str, str]:
         """What the program says about each file: its size and the CRC-32 of its RGB bytes, or the error."""
         for name, content in files.items():
             self.path(f"{name}.jpg", content)
@@ -72,7 +72,7 @@ void main() {
         lines = self.run_media("""
 void decode(string name, i64 most) {
 	try {
-		Console.print(JpegCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).bytes.length);
+		Console.print(JPEGCodec.decode(File.readBytes(f"DIR/{name}.jpg"), most).bytes.length);
 	} catch (OutOfMemory error) {
 		Console.print("too large");
 	}
@@ -118,9 +118,9 @@ class DamagedJpegs(_ImageTestCase):
         lines = self.run_media("""
 void main() {
 	for name in [NAMES] {
-		Image whole = JpegCodec.decode(File.readBytes(f"DIR/whole-{name}.jpg"));
+		Image whole = JPEGCodec.decode(File.readBytes(f"DIR/whole-{name}.jpg"));
 		try {
-			Image image = JpegCodec.decode(File.readBytes(f"DIR/damaged-{name}.jpg"));
+			Image image = JPEGCodec.decode(File.readBytes(f"DIR/damaged-{name}.jpg"));
 			string line = f"{image.completeRows} rows, {image.problem || "whole"}|";
 			for (i64 block = 0; block < image.width * image.height / 64; block += 1) {
 				i64 wrong = 0;
@@ -212,7 +212,7 @@ class JpegThreads(_ImageTestCase):
         lines = self.run_media("""
 /// The rows that don't touch those which the smaller image lacks, and what is wrong with them.
 string decode(string name, i64 least) {
-	Image image = JpegCodec.decodeScaled(File.readBytes(f"DIR/{name}.jpg"), least, 1);
+	Image image = JPEGCodec.decodeScaled(File.readBytes(f"DIR/{name}.jpg"), least, 1);
 	i64 rows = image.width * 5 / 2;
 	u64 sum = 0;
 	for (i64 at = 0; at < rows * image.width * 4; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
@@ -265,7 +265,7 @@ void main() {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
 		Vector<i64> widths = [1, 13, 14, 27, 1000];
 		for least in widths {
-			Image image = JpegCodec.decodeScaled(file, least, 1);
+			Image image = JPEGCodec.decodeScaled(file, least, 1);
 			File.writeBytes(f"DIR/{name}-{image.width}.rgba", image.bytes);
 			Console.print(f"{name} {least}: {image.width} x {image.height}");
 		}
@@ -292,7 +292,7 @@ void main() {
         self.path("stripes.jpg", dct_jpeg([flat, stripes, flat[:8]], [(2, 2), (1, 1), (1, 1)], adobe(0)))
         lines = self.run_media("""
 void main() {
-	Image image = JpegCodec.decodeScaled(File.readBytes("DIR/stripes.jpg"), 16, 8);
+	Image image = JPEGCodec.decodeScaled(File.readBytes("DIR/stripes.jpg"), 16, 8);
 	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
 }
 """.replace("DIR", self._tmp.name))
@@ -308,9 +308,9 @@ void main() {
         self.path("tall.jpg", dct_jpeg([[row[:16] for row in flat] * 2, tall, half], [(1, 2), (1, 1), (1, 1)], adobe(0)))
         lines = self.run_media("""
 void main() {
-	Image wide = JpegCodec.decodeScaled(File.readBytes("DIR/wide.jpg"), 16, 8);
+	Image wide = JPEGCodec.decodeScaled(File.readBytes("DIR/wide.jpg"), 16, 8);
 	Console.print(f"{wide.width} x {wide.height}: {pixel(wide, 4)}, {pixel(wide, 5)}");
-	Image tall = JpegCodec.decodeScaled(File.readBytes("DIR/tall.jpg"), 8, 16);
+	Image tall = JPEGCodec.decodeScaled(File.readBytes("DIR/tall.jpg"), 8, 16);
 	Color atAbove = tall.colorAt(3, 4); u8 above = atAbove.g;
 	Color atBelow = tall.colorAt(3, 5); u8 below = atBelow.g;
 	Console.print(f"{tall.width} x {tall.height}: {above}, {below}");

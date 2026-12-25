@@ -1,6 +1,6 @@
 //! A descriptor for a process, which never means another one, unlike its number.
 
-import Library.Interop.Posix.Fd;
+import Library.Interop.Posix.FileDescriptor;
 import Library.System.RawPidFd;
 
 /// Opens the process `pid`, or returns `null` where the kernel can't: before Linux 5.3, or if a sandbox forbids it.

@@ -54,18 +54,18 @@ class HostileFiles(_ImageTestCase):
             self.path(f"{tags}.icc", struct.pack(">I", 128 + len(body)) + profile[4:128] + body)
         lines = self.run_media("""
 import Library.Core.Memory.Runtime;
-import Library.Image.IccProfile;
+import Library.Image.ICCProfile;
 
 i64 allocations(MemoryRange<u8> file) {
 	i64 before = Runtime.allocationCount();
-	IccProfile.parse(file);
+	ICCProfile.parse(file);
 	return Runtime.allocationCount() - before;
 }
 
 void main() {
 	MemoryRange<u8> many = File.readBytes("DIR/400.icc");
 	Console.print(allocations(many) - allocations(File.readBytes("DIR/2.icc")));
-	IccProfile profile = IccProfile.parse(many);
+	ICCProfile profile = ICCProfile.parse(many);
 	Console.print(f"{profile.tagCount} tags, {profile.description}");
 }
 """.replace("DIR", self._tmp.name))
@@ -86,15 +86,15 @@ void main() {
         at = wide.index(struct.pack("<HHIHH", 322, 3, 1, 16, 0))
         self.path("wide.tif", wide[:at] + struct.pack("<HHII", 322, 4, 1, 100000000) + wide[at + 12:])
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 void main() {
-	Image image = TiffCodec.decode(File.readBytes("DIR/cut.tif"));
+	Image image = TIFFCodec.decode(File.readBytes("DIR/cut.tif"));
 	bool same = true;
 	for (i64 i = 0; i < 120; i += 1) { if (image.bytes[i] != u8(i * 7 % 256)) { same = false; } }
 	Console.print(f"{image.width} x {image.height} {same}");
 	try {
-		TiffCodec.decode(File.readBytes("DIR/wide.tif"));
+		TIFFCodec.decode(File.readBytes("DIR/wide.tif"));
 	} catch (FormatError error) {
 		Console.print(error.message());
 	}
@@ -109,12 +109,12 @@ void main() {
         self.path("plain.tif", tiff(4, 200, pixels, 8, 1, compression=32773, rows=1))
         lines = self.run_media("""
 import Library.Core.Memory.Runtime;
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 i64 allocations(string name) {
 	MemoryRange<u8> file = File.readBytes(f"DIR/{name}.tif");
 	i64 before = Runtime.allocationCount();
-	TiffCodec.decode(file);
+	TIFFCodec.decode(file);
 	return Runtime.allocationCount() - before;
 }
 
@@ -132,13 +132,13 @@ void main() {
         self.path("wide.png", png(70000, 0, [bytes(70000)]))
         self.path("wide.tif", tiff(70000 % 65536, 1, [(0,)] * (70000 % 65536), 8, 1).replace(struct.pack("<HHIHH", 256, 3, 1, 4464, 0), struct.pack("<HHII", 256, 4, 1, 70000)))
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 void main() {
 	for name in ["wide.qoi", "tall.qoi", "wide.png", "wide.tif"] {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{name}");
 		try {
-			Image image = name.endsWith("qoi") ? QoiCodec.decode(file) : (name.endsWith("png") ? PngCodec.decode(file) : TiffCodec.decode(file));
+			Image image = name.endsWith("qoi") ? QOICodec.decode(file) : (name.endsWith("png") ? PNGCodec.decode(file) : TIFFCodec.decode(file));
 			Console.print(image.width);
 		} catch (FormatError error) {
 			Console.print(f"{name}: error in the file");
@@ -155,7 +155,7 @@ void main() {
         lines = self.run_media("""
 void main() {
 	try {
-		Console.print(PngCodec.decode(File.readBytes("PATH")).bytes.length);
+		Console.print(PNGCodec.decode(File.readBytes("PATH")).bytes.length);
 	} catch (OutOfMemory error) {
 		Console.print("too large");
 	}
@@ -179,7 +179,7 @@ i64 fastest(string name) {
 	i64 best = I64_MAX;
 	for (i64 again = 0; again < 5; again += 1) {
 		i64 start = Clock.monotonicNanos();
-		Image image = PngCodec.decode(file);
+		Image image = PNGCodec.decode(file);
 		best = Math.min(best, Clock.monotonicNanos() - start);
 		if ((image.problem == null) != (name == "whole")) { Console.print(f"{name}: {image.problem || "whole"}"); }
 	}
@@ -216,7 +216,7 @@ void main() {
         got = self.run_media("""
 void main() {
 	for (i64 count = 1; count < COUNT; count += 1) {
-		Image image = PngCodec.decode(File.readBytes(f"DIR/{count}.png"));
+		Image image = PNGCodec.decode(File.readBytes(f"DIR/{count}.png"));
 		StringBuilder line = StringBuilder();
 		for (i64 at = 0; at < image.width * image.height; at += 1) {
 			Color atV = image.colorAt(at % image.width, at / image.width); u8 v = atV.r;
@@ -237,12 +237,12 @@ void main() {
         self.path("tiles.tif", tiff(20, 20, [(1,)] * 400, 8, 1, tile=(64, 16)))
         self.path("a.qoi", b"qoif" + struct.pack(">IIBB", 64, 64, 4, 0) + b"\xfd" * 66 + b"\xc3" + bytes(7) + b"\1")
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 void decode(string name, i64 most) {
 	MemoryRange<u8> file = File.readBytes(f"DIR/{name}");
 	try {
-		Image image = name.endsWith("jpg") ? JpegCodec.decode(file, most) : (name.endsWith("png") ? PngCodec.decode(file, most) : (name.endsWith("qoi") ? QoiCodec.decode(file, most) : TiffCodec.decode(file, most)));
+		Image image = name.endsWith("jpg") ? JPEGCodec.decode(file, most) : (name.endsWith("png") ? PNGCodec.decode(file, most) : (name.endsWith("qoi") ? QOICodec.decode(file, most) : TIFFCodec.decode(file, most)));
 		Console.print(f"{name}: {image.problem || "whole"}");
 	} catch (OutOfMemory error) {
 		Console.print(f"{error.message()} ({error.requested})");
@@ -257,7 +257,7 @@ void decode(string name, i64 most) {
 void main() {
 	for (i64 most = 0; most >= -1; most -= 1) {
 		for name in ["one.jpg", "many.jpg", "a.png", "a.tif", "a.qoi"] { decode(name, most); }
-		try { JpegCodec.decodeLossless(File.readBytes("DIR/one.jpg"), most); } catch (InvalidArgumentError error) { Console.print(error.message()); }
+		try { JPEGCodec.decodeLossless(File.readBytes("DIR/one.jpg"), most); } catch (InvalidArgumentError error) { Console.print(error.message()); }
 	}
 	for name in ["one.jpg", "many.jpg", "a.png", "a.tif", "a.qoi"] { decode(name, 4095); }
 	decode("one.jpg", 16384);
@@ -323,11 +323,11 @@ class DamagedPictures(_ImageTestCase):
             self.path(f"whole-{name}", whole)
             self.path(f"damaged-{name}", damaged)
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 Image decode(string name) {
 	MemoryRange<u8> file = File.readBytes(name);
-	return name.endsWith("jpg") ? JpegCodec.decode(file) : (name.endsWith("png") ? PngCodec.decode(file) : (name.endsWith("qoi") ? QoiCodec.decode(file) : TiffCodec.decode(file)));
+	return name.endsWith("jpg") ? JPEGCodec.decode(file) : (name.endsWith("png") ? PNGCodec.decode(file) : (name.endsWith("qoi") ? QOICodec.decode(file) : TIFFCodec.decode(file)));
 }
 
 void main() {
@@ -431,7 +431,7 @@ void main() {
         shown = lambda whole, others: f"so only {whole} of 30 rows are whole, and no checksum confirms {others} others that are shown"
         found = got.pop("passes.png")
         self.assertRegex(found, "^\\d+ rows, then less detail: PNG: .*, so only 0 of 30 rows are whole, and no checksum confirms 30 others that are shown$")
-        self.assertRegex(got.pop("header.png"), "^PNG: |^PngIhdr")
+        self.assertRegex(got.pop("header.png"), "^PNG: |^PNGHeader")
         self.assertEqual(got, {
             "chunk.png": f"11 rows, then less detail: PNG: chunk CRC-32 mismatch, {shown(11, 19)}",
             "missing.png": f"11 rows, then nothing: {early}, so only 11 of 30 rows are whole",
@@ -530,10 +530,10 @@ void main() {
         gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
         self.path("cut.jpg", gray[:gray.index(b"\xff\xd3")])
         lines = self.run_media("""
-import Library.Image.{ColorProfile, ColorSpace, Resize, TiffCodec};
+import Library.Image.{ColorProfile, ColorSpace, Resize, TIFFCodec};
 
 void main() {
-	Image image = JpegCodec.decode(File.readBytes("DIR/cut.jpg"));
+	Image image = JPEGCodec.decode(File.readBytes("DIR/cut.jpg"));
 	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
 	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toRGBA16(),
 		image.toRGBA8(), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
@@ -636,7 +636,7 @@ class Orientation(_ImageTestCase):
         self.path("none.png", png(w, 2, [bytes(v for p in row for v in p) for row in shown]))
         self.path("6.jpg", solid_jpeg((90, 100, 110), segment(0xE1, b"Exif\0\0" + oriented(6))))
         lines = self.run_media("""
-import Library.Image.TiffCodec;
+import Library.Image.TIFFCodec;
 
 string pixels(Image image) {
 	StringBuilder out = StringBuilder();
@@ -650,27 +650,27 @@ string pixels(Image image) {
 }
 
 void main() {
-	string shown = pixels(PngCodec.decode(File.readBytes("DIR/none.png")));
+	string shown = pixels(PNGCodec.decode(File.readBytes("DIR/none.png")));
 	for (i64 turn = 1; turn <= 8; turn += 1) {
 		MemoryRange<u8> file = File.readBytes(f"DIR/{turn}.png");
-		Image image = PngCodec.decode(file);
+		Image image = PNGCodec.decode(file);
 		Image upright = image.upright();
-		Image other = TiffCodec.decode(File.readBytes(f"DIR/{turn}.tif"));
+		Image other = TIFFCodec.decode(File.readBytes(f"DIR/{turn}.tif"));
 		// What is written is upright too, since none of these files says how to turn it.
-		Image again = PngCodec.decode(PngCodec.encode(image));
-		Image tiff = TiffCodec.decode(TiffCodec.encode(image.toRGBA16()));
-		Image qoi = QoiCodec.decode(QoiCodec.encode(image));
-		Console.print(f"{image.orientation} {PngCodec.readInfo(file).orientation} {other.orientation} {upright.orientation} {upright.width} x {upright.height} {pixels(upright) == shown} {pixels(other.upright()) == shown} {pixels(again) == shown} {pixels(tiff) == shown} {pixels(qoi) == shown}");
+		Image again = PNGCodec.decode(PNGCodec.encode(image));
+		Image tiff = TIFFCodec.decode(TIFFCodec.encode(image.toRGBA16()));
+		Image qoi = QOICodec.decode(QOICodec.encode(image));
+		Console.print(f"{image.orientation} {PNGCodec.readInfo(file).orientation} {other.orientation} {upright.orientation} {upright.width} x {upright.height} {pixels(upright) == shown} {pixels(other.upright()) == shown} {pixels(again) == shown} {pixels(tiff) == shown} {pixels(qoi) == shown}");
 	}
 	MemoryRange<u8> photo = File.readBytes("DIR/6.jpg");
-	var (image, meta) = JpegCodec.decodeWithMetadata(photo);
-	Console.print(f"{image.orientation} {JpegCodec.decodeScaled(photo, 1, 1).orientation} {JpegCodec.readInfo(photo).orientation} {image.toRGBA32F().orientation}");
+	var (image, meta) = JPEGCodec.decodeWithMetadata(photo);
+	Console.print(f"{image.orientation} {JPEGCodec.decodeScaled(photo, 1, 1).orientation} {JPEGCodec.readInfo(photo).orientation} {image.toRGBA32F().orientation}");
 	// The EXIF that goes with a decoded picture into a new file says how that is stored.
-	Console.print(JpegCodec.decode(JpegCodec.encode(image, 90, false, meta.exifPayload)).orientation);
-	Console.print(JpegCodec.decode(JpegCodec.encode(image.upright(), 90, false, meta.exifPayload)).orientation);
-	Console.print(JpegCodec.decode(JpegCodec.encode(image)).orientation);
+	Console.print(JPEGCodec.decode(JPEGCodec.encode(image, 90, false, meta.exifPayload)).orientation);
+	Console.print(JPEGCodec.decode(JPEGCodec.encode(image.upright(), 90, false, meta.exifPayload)).orientation);
+	Console.print(JPEGCodec.decode(JPEGCodec.encode(image)).orientation);
 	// Nobody said how an image made here is stored, so its EXIF is taken as it is.
-	Console.print(JpegCodec.decode(JpegCodec.encode(Image.allocate(2, 2), 90, false, meta.exifPayload)).orientation);
+	Console.print(JPEGCodec.decode(JPEGCodec.encode(Image.allocate(2, 2), 90, false, meta.exifPayload)).orientation);
 }
 """.replace("DIR", self._tmp.name))
         self.assertEqual(lines[:8], [f"{turn} {turn} {turn} 1 3 x 2 true true true true true" for turn in range(1, 9)])

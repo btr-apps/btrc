@@ -90,9 +90,9 @@ public struct TransferFunction {
 				}
 				return light < 0.0 ? -stored : stored;
 			case TransferKind.PQ:
-				return linearToPq(light);
+				return linearToPQ(light);
 			case TransferKind.HLG:
-				return linearToHlg(light);
+				return linearToHLG(light);
 		}
 	}
 }
@@ -106,7 +106,7 @@ public struct TransferFunction {
 	return rest <= 1e-12 ? 1.0 : Math.pow(Math.max(0.0, p - PQ_C1) / rest, 1.0 / PQ_M1);
 }
 
-@noThrow @realtime f64 linearToPq(f64 light) {
+@noThrow @realtime f64 linearToPQ(f64 light) {
 	f64 y = Math.isNaN(light) ? light : Math.clamp(light, 0.0, 1.0);
 	if (y == 0.0) {
 		return 0.0;
@@ -123,7 +123,7 @@ public struct TransferFunction {
 	return x <= 0.5 ? (x * x / 3.0) : ((Math.exp((x - HLG_C) / HLG_A) + HLG_B) / 12.0);
 }
 
-@noThrow @realtime f64 linearToHlg(f64 light) {
+@noThrow @realtime f64 linearToHLG(f64 light) {
 	if (Math.isNaN(light)) {
 		return light;
 	}

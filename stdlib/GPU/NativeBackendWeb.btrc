@@ -4,13 +4,13 @@
 //! of them, so opening it is an error. The software device works in every browser.
 
 import Library.GPU.Backend;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 
 /// The kind of GPU backend that belongs to this system.
-@inline @realtime GpuBackendKind nativeKind() {
-	return GpuBackendKind.WebGPU;
+@inline @realtime GPUBackendKind nativeKind() {
+	return GPUBackendKind.WebGPU;
 }
 
-IGpuBackend openNativeBackend() {
-	throw StateError("btrc has no WebGPU backend yet: use GpuDevice.createSoftware() on the web");
+IGPUBackend openNativeBackend() {
+	throw StateError("btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web");
 }

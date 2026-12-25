@@ -28,12 +28,12 @@ file = "HTTPTransportWeb.btrc"
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["macos", "ios", "ipados"]
-file = "UnixOsApple.btrc"
+file = "UnixOSApple.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["linux", "android"]
-file = "UnixOsLinux.btrc"
+file = "UnixOSLinux.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
@@ -99,7 +99,7 @@ modules = ["ChainVerifierWindows.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["NetOsAppleCommon.btrc"]
+modules = ["NetOSAppleCommon.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"
@@ -584,7 +584,7 @@ arg3 = "out_view:WinAddrInfoView"
 arg0 = "view:WinAddrInfoView"
 
 [[native.bindings.records]]
-name = "WsaData"
+name = "WSAData"
 c-type = "WSADATA"
 handle-pattern = '^LPWSADATA$'
 handle-c-type = "LPWSADATA"
