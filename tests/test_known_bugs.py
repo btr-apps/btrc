@@ -38,12 +38,6 @@ class KnownBugs(Case):
 }
 """, corpus="Gallery")
 
-    @unittest.expectedFailure  # A restriction of a callback hides the shader effect from the caller.
-    def test_main_cannot_read_a_compute_id_through_a_callback(self):
-        self.reports("Program.btrc:4:31: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
-                     "via main > place", "@noThrow Function<u32()> f = place;", "f();",
-                     before="@noThrow u32 place() { return GPU.globalId().x; }\n\n")
-
 
 if __name__ == "__main__":
     unittest.main()

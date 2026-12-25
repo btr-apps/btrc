@@ -231,6 +231,13 @@ class Vectors(Case):
         self.assertEqual(result.diagnostics, ["Program.btrc:2:10: error E0136: 'GPU.vertexIndex' has effect "
                                              "'gpuVertexOnly', forbidden here (gpuVertexOnly)"])
 
+    def test_main_cannot_read_a_compute_id_through_a_callback(self):
+        self.reports("Program.btrc:4:31: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
+                     "via main > place", "@noThrow Function<u32()> f = place;", "f();",
+                     before="@noThrow u32 place() { return GPU.globalId().x; }\n\n")
+        self.reports("Program.btrc:2:31: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "
+                     "via main", "@noThrow Function<u32()> f = () => GPU.globalId().x;", "f();", before="")
+
     def test_a_shader_can_call_a_helper_that_main_cannot(self):
         helper = "u32 place() { return GPU.globalId().x; }\n\n"
         self.reports("Program.btrc:4:2: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' "

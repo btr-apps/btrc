@@ -142,6 +142,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         parameters of a closure: what calls it lets it write to the ranges among them."""
         direct: dict[str, int] = {}
         calls: dict[tuple, int] = {}
+        references: dict[tuple, int] = {}  # closures checked against their own promises and also from the entry
         vcalls: list[list] = []
         runs: list[list] = []
         assigned: set[str] = set()
@@ -282,10 +283,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                         raise CheckError(item.word, "E0136", f"another thread can't use '{each.text}': {why}")
                 if lam_forbids and (taken := [*made.get("calls", ()), *read(item)]):
                     inners.append([lam_forbids, taken, "", True])
-                elif not lam_forbids:
-                    nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
-                    code[item] = target(checker.table.module, label, own["n"], own.get("types", ()))
-                    call(item, code[item])
+                nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
+                key = target(checker.table.module, label, own["n"], own.get("types", ()))
+                if lam_forbids:
+                    references[key] = origin(item.word) * tokens
+                else:
+                    code[item] = key
+                    call(item, key)
                 return
             if (feat.effects and "Variable" in feat.declares and item is not node
                     and any(p.takes == "value" for p in params)):  # a value that is made at its first use
@@ -375,9 +379,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 if any(p.takes == "Arguments" for p in params) and set(feat.effects) - set(val.get("effects", ())):
                     raise CheckError(item.word, "E0136", f"'{feat.label}' takes a function with effect "
                                                          f"'{feat.effects[0]}', which '{val['name']}' doesn't have")
-                if both := [each for each in val.get("effects", ()) if each in fn_forbids and each not in feat.effects]:
+                both = [each for each in val.get("effects", ()) if each in fn_forbids]
+                if both and (missing := next((each for each in both if each not in feat.effects), None)):
                     raise CheckError(item.word, "E0136",  # only a feature with that effect names it
-                                     f"'{val['name']}' has effect '{both[0]}', so it can't be called directly")
+                                     f"'{val['name']}' has effect '{missing}', so it can't be called directly")
                 open_ = "names" not in val and val.get("module") and "tag" not in val
                 if feat.callable in ("reference", "bound"):
                     forbids = sorted(types[item.type].forbids) if item.type and open_ else ()
@@ -385,13 +390,14 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                         call(item, callee(item, val, mark="'"))
                     if forbids:
                         key, taken = callee(item, val), risk_of(item, val["parameters"])
+                        references.setdefault(key, origin(item.word) * tokens)
                         row = [*key[:3], key[3] + OWN * (taken == ""), origin(item.word), *key[4:]]
                         inners.append([forbids, [row, *read(item)], taken, True])
                     continue
                 record(val.get("effects", ()), item.word, val["name"], is_caught)
                 if feat.default_argument and "names" not in val and val.get("module"):
                     call(item, (val["module"], f"{val['name']}@{item.values[1].text}", val["n"], is_caught))
-                elif open_ and not any(each in fn_forbids for each in feat.effects):
+                elif open_ and not both:
                     # A feature allowed to name a function that forbids direct calls does not run its body here.
                     gives.append(callee(item, val, is_caught))
                     call(item, gives[-1])
@@ -410,7 +416,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         return {k: v for k, v in (
             ("direct", sorted([e, t * tokens] for e, t in direct.items())),
             ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls), ("runs", runs),
-            ("sets", [""] if "" in assigned else sorted(assigned)),
+            ("references", rows(references)), ("sets", [""] if "" in assigned else sorted(assigned)),
             ("turns", sorted(turns) if node is not declaration else ())) if v}
 
     def rows(calls: dict[tuple, int]) -> list[list]:
