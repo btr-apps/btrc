@@ -400,7 +400,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// Modular exponentiation `self^exp mod m` that takes `bitWidth` steps (`m.bitLength` by default) whatever `exp` is.
-	public BigInt modPowConstantTime(BigInt exp, BigInt m, i64 bitWidth = 0) {
+	@dataIndependentTiming public BigInt modPowConstantTime(BigInt exp, BigInt m, i64 bitWidth = 0) {
 		if (m <= BigInt.one() || !m.isOdd) {
 			throw InvalidArgumentError("modPowConstantTime requires an odd modulus > 1");
 		}
