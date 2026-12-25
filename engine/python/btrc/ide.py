@@ -1,4 +1,4 @@
-"""What an editor asks the engine, each question and each answer a line of JSON. tools/btrc-editor is the server that asks.
+"""What an editor asks the engine, each question and answer a line of JSON. tools/btrc-editor is the server that asks.
 
 Reuses the build's query engine with in-memory buffer overlays and `recovery.parse_recovering`,
 caching position-independent per-declaration type, definition, and scope facts under declaration
@@ -8,10 +8,11 @@ cache keys.
 import json
 import os
 from collections.abc import Iterable
+from functools import cached_property
 from pathlib import Path
 
-from . import bounds, ownership, rules, symbol_table
-from .build import LANGUAGE, Inputs
+from . import bounds, jobs, live, outline, ownership, rules, symbol_table
+from .build import LANGUAGE, Inputs, build
 from .formatter import format_source
 from .lexer import Tokens, location
 from .lowering import located
@@ -20,9 +21,21 @@ from .queries import Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
+from .run import BuildError
 from .scheduler import Job, Pool
 from .store import digest, key
 from .types import Checker
+
+
+def library_profile(kind: str, language: str, target: str) -> str:
+    """The profile that builds a library of the kind that `--as` names, or nothing if it names none."""
+    if not kind:
+        return ""
+    chosen = jobs.target_of({"language": language, "identity": "library", "target": target}, lazy=True)
+    if not chosen.flags_of("name", kind):
+        kinds = " or ".join(profile for stage, profile in chosen.stages if stage == "name")
+        raise BuildError("E0004", f"--as takes {kinds} for {chosen.name}, not '{kind}'")
+    return kind
 
 
 class OverlayProgram(Program):
@@ -48,6 +61,10 @@ class OverlayProgram(Program):
 
     def read(self, path: str) -> str:
         return self.overlays[path] if path in self.overlays else super().read(path)
+
+    def starts(self, path: str) -> list[int]:
+        tokens = self.tokens_by_path.get(path)
+        return tokens.starts if tokens else super().starts(path)
 
     def parse(self, path: str):
         [file_digest] = yield [("file", path)]
@@ -77,16 +94,22 @@ class OverlayProgram(Program):
 
 
 class IdeWorkspace:
-    """Incremental IDE query engine backed by in-memory buffer overlays and cached check facts."""
+    """Incremental IDE query engine backed by in-memory buffer overlays and cached check facts. It reads the package
+    when a query first needs that: a build and the outline of one file don't."""
 
-    def __init__(self, package: str | Path, store: str | Path, language: str | Path = LANGUAGE, target: str = ""):
+    def __init__(self, package: str | Path, store: str | Path, language: str | Path = LANGUAGE, target: str = "",
+                 jobs: int = 1, keep_days: float = 30):
         self.package = os.path.realpath(package)
         self.store_path = os.path.realpath(store)
+        self.language, self.target, self.jobs, self.keep_days = os.path.realpath(language), target, jobs, keep_days
         self.overlays: dict[str, str] = {}
         self.facts_cache: dict[tuple[str, ...], dict] = {}
         self.in_edit = False
-        inputs = Inputs(self.package, os.path.realpath(language), target)
-        self.prog = OverlayProgram(self.package, self.store_path, inputs, self.overlays)
+
+    @cached_property
+    def prog(self) -> OverlayProgram:
+        inputs = Inputs(self.package, self.language, self.target)
+        return OverlayProgram(self.package, self.store_path, inputs, self.overlays)
 
     def norm(self, path: str | Path) -> str:
         p = str(path)
@@ -126,8 +149,33 @@ class IdeWorkspace:
         self.set_buffer(path, None)
 
     def shutdown(self) -> None:
-        self.prog.pool.stop()
-        self.prog.store.flush()
+        if "prog" in self.__dict__:
+            self.prog.pool.stop()
+            self.prog.store.flush()
+
+    def build(self, package: str, profile: str = "", check: bool = False, processor: str = "",
+              library: str = "") -> dict:
+        made = build(package, self.store_path, self.jobs, self.language, self.keep_days, self.target,
+                     library_profile(library, self.language, self.target) or profile, check, processor)
+        return {"diagnostics": made.diagnostics, "executable": made.executable, "outputs": made.outputs,
+                "ran": any(step.ran for step in made.steps), "target": self.target}
+
+    @cached_property
+    def edits(self) -> live.Edits:
+        return live.Edits(self.package, self.language, self.target)
+
+    def live(self) -> dict | None:
+        """Builds the package, and says what that changes for the program that runs: see live.py."""
+        return self.edits.next(self.build(self.package, "debug")["diagnostics"])
+
+    def patch(self, source: str, output: str, program: str) -> str | None:
+        return self.edits.patch(source, output, program)
+
+    def dependencies(self) -> dict:
+        """The package's name, and the folder of each package that it depends on."""
+        table = self.query(("table",))
+        return {"name": table["packages"][-1],
+                "uses": {table["packages"][number]: self.prog.roots[number] for number in table["uses"][-1]}}
 
     def query(self, node: tuple):
         self.in_edit = False
@@ -143,21 +191,15 @@ class IdeWorkspace:
         if used and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
         if used and parsed["diagnostics"]:
-            source = self.prog.read(real)
             tokens = self.prog.tokens_by_path.get(real)
-            starts = tokens.starts if tokens else []
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
             broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(parsed["declarations"], tokens)
             for number, d in enumerate(parsed["declarations"]):
                 checked = self.query(("check", real, d["label"], d["n"])) if number not in partial else None
-                first, table = d["first"], d["tokens"]
-                for tok, code, msg in (checked or {}).get("diagnostics", ()):
-                    if code and starts:
-                        idx = min(first + (table[tok] if table and tok < len(table) else tok), len(starts) - 1)
-                        ln, col = location(source, starts[idx])
-                        item = [self.prog.display(real), ln, col, code, msg]
-                        if item not in raw and ln not in broken:
-                            raw.append(item)
+                reports = [(d["label"], d["n"], *each) for each in (checked or {}).get("diagnostics", ())]
+                for item in self.prog.format_diags(real, parsed, reports) if reports and tokens else ():
+                    if item not in raw and item[1] not in broken:
+                        raw.append(item)
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
 
     def symbols(self, path: str | Path) -> list[dict]:
@@ -166,20 +208,7 @@ class IdeWorkspace:
         tokens = self.prog.tokens_by_path.get(real)
         if not parsed or tokens is None:
             return []
-        source, out, lim = self.prog.read(real), [], len(tokens.starts) - 1
-        for d in parsed["declarations"]:
-            iface = d["declares"]
-            if d.get("implicit") or not iface.get("name"):
-                continue
-            tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-            ln, col = location(source, tokens.starts[min(tok, lim)])
-            doc_ln = location(source, tokens.starts[min(d["first"], lim)])[0]
-            kind = iface.get("kind", "declaration")
-            detail = (fmt_sig(self.prog.language, d["label"], iface["parameters"], iface.get("result"))
-                      if kind == "Function" else kind if kind == "TypeName" else iface.get("result") or kind)
-            out.append({"name": d["label"], "kind": kind, "line": ln, "column": col,
-                        "detail": detail, "doc": extract_doc(source, doc_ln)})
-        return out
+        return outline.symbols(self.prog.language, self.prog.read(real), parsed, tokens)
 
     def decl_facts(self, real: str, decl: dict) -> dict:
         """Type-checks one declaration with caching and returns its relative-token IDE facts."""
@@ -386,6 +415,11 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q in ("hover", "definition", "completions"):
             fn = ws.hover if q == "hover" else (ws.definition if q == "definition" else ws.completions)
             return {"id": req_id, "result": fn(params["path"], params["line"], params["column"])}, False
+        if q in ("build", "dependencies", "live", "patch"):
+            return {"id": req_id, "result": getattr(ws, q)(**params)}, False
+        if q in ("language", "outline"):
+            fn = outline.entry if q == "language" else outline.outline
+            return {"id": req_id, "result": fn(ws.language, **params)}, False
         return {"id": req_id, "error": f"unknown query '{q}'"}, False
     except Exception as err:
         return {"id": req_id, "error": str(err)}, False

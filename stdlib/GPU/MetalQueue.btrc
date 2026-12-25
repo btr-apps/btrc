@@ -34,11 +34,6 @@ string metalFailure(MtlObject cmdBuf) {
 struct MetalSubmission {
 	const MtlObject cmdBuf;
 	const i64 ticket;
-
-	@inline @noThrow MetalSubmission(MtlObject cmdBuf, i64 ticket) {
-		self.cmdBuf = cmdBuf;
-		self.ticket = ticket;
-	}
 }
 
 /// The command queue, and its command buffers that the GPU still works on. They have numbers, from 1.

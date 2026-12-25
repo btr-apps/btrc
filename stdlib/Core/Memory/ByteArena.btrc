@@ -10,7 +10,6 @@ import Library.Core.MemoryRange;
 /// all space at once without freeing or reallocating backing storage.
 public class ByteArena {
 	MemoryRange<u8> backing;
-	i64 offset = 0;
 
 	/// Creates a bump allocator with `capacityBytes` of preallocated backing storage.
 	public ByteArena(i64 capacityBytes) {
@@ -31,10 +30,10 @@ public class ByteArena {
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.backing.length; }
 
 	/// Bytes currently consumed from the backing buffer.
-	@inline @realtime @range(min = 0) public i64 used { get => self.offset; }
+	@realtime @range(min = 0) public i64 used { get; private set; } = 0;
 
 	/// Remaining unallocated bytes.
-	@inline @realtime @range(min = 0) public i64 remaining { get => self.backing.length - self.offset; }
+	@inline @realtime @range(min = 0) public i64 remaining { get => self.backing.length - self.used; }
 
 	/// Allocates a slice of `bytes` aligned to power-of-two `align`, or returns `null` if exhausted.
 	@arenaAllocates public MemoryRange<u8>? tryAllocate(i64 bytes, i64 align = 8) {
@@ -42,11 +41,11 @@ public class ByteArena {
 			throw InvalidArgumentError("invalid arena allocation size or alignment");
 		}
 		i64 mask = align - 1;
-		i64 aligned = (self.offset + mask) & (~mask);
-		if (aligned < self.offset || aligned > self.backing.length - bytes) {
+		i64 aligned = (self.used + mask) & (~mask);
+		if (aligned < self.used || aligned > self.backing.length - bytes) {
 			return null;
 		}
-		self.offset = aligned + bytes;
+		self.used = aligned + bytes;
 		return self.backing.slice(aligned, bytes);
 	}
 
@@ -61,25 +60,19 @@ public class ByteArena {
 
 	/// Captures the current bump offset for scoped rollback via `rewind`.
 	@inline @realtime public i64 mark() {
-		return self.offset;
+		return self.used;
 	}
 
 	/// Rewinds the arena back to a previously captured `savedMark`.
 	public void rewind(i64 savedMark) {
-		if (savedMark < 0 || savedMark > self.offset) {
+		if (savedMark < 0 || savedMark > self.used) {
 			throw InvalidArgumentError("invalid arena rewind mark");
 		}
-		self.offset = savedMark;
+		self.used = savedMark;
 	}
 
 	/// Resets the bump cursor to zero so all backing storage can be reused without freeing.
 	@inline @realtime public void reset() {
-		self.offset = 0;
-	}
-
-	/// Resets the bump cursor to zero and zeroes all previously used bytes.
-	public void resetZeroed() {
-		self.backing.fillRange(0, 0, self.offset);
-		self.offset = 0;
+		self.used = 0;
 	}
 }

@@ -1,0 +1,35 @@
+//! packages: the packages in git repositories, for packages.py of the engine. Each request begins with its name and the path of
+//! `git`, which is empty if there's none:
+//!
+//! - `fetch` with a package's name, its address and a version gives the commit, and then the path and the bytes of each file. btrc
+//!   compares them with the hash in the lock before it writes one.
+//! - `add` with the folder of a package, its btrc.toml and where the new dependency is, and `update` with the same two and a
+//!   dependency's name. Both can have a version at the end. They give the new text of the btrc.toml, what to say if nothing else is
+//!   new, and the names of the dependencies that have a new version. They write nothing.
+
+import Library.Core.Text.UTF8;
+import Packages.{Change, Repository};
+import ToolRequests.Requests;
+
+Vector<MemoryRange<u8>> answer(Vector<MemoryRange<u8>> parts) {
+	Vector<string> words = parts.map((MemoryRange<u8> part) => UTF8.decodeLossy(part));
+	string git = words[1];
+	if (words[0] == "fetch") {
+		return fetch(git, words[2], words[3], words[4]);
+	}
+	string name = words.length > 4 ? words[4] : "";
+	string version = words.length > 5 ? words[5] : "";
+	Change change = Change(git, words[2], words[3]);
+	if (words[0] == "add") {
+		change.add(name, version);
+	} else {
+		change.update(name, version);
+	}
+	Vector<string> said = [change.text, change.note];
+	said.extend(change.names);
+	return said.map((string each) => each.toBytes());
+}
+
+void main() {
+	answerRequests(answer);
+}

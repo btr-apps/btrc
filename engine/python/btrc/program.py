@@ -180,19 +180,13 @@ class Program(Embedded, Stages):
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+        place = self.places(path, parsed)
         rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
         tpl = self.target.line_template.replace("{file}", rel)
         resolved = []
         for key, each in zip(decls, made):
-            first, table = dmap.get(key, (0, None))
-
             def line(m: re.Match) -> str:
-                tok = int(m[2])
-                index = first + (table[tok] if table and tok < len(table) else tok)
-                return str(location(source, starts[min(index, len(starts) - 1)])[0])
+                return str(place(*key, int(m[2]))[0])
 
             lines, directive = [], ""
             for text in each["definition"].split("\n"):
@@ -203,13 +197,26 @@ class Program(Embedded, Stages):
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
+    def starts(self, path: str) -> list[int]:
+        """Where each token of a file starts."""
+        return lex(self.read(path), self.language.symbols).starts
+
+    def places(self, path: str, parsed: dict):
+        """The function that gives the line and column of a declaration's token. A type's declaration numbers
+        its tokens without its members, and its table maps them back."""
+        source, starts = self.read(path), self.starts(path)
+        found = {(each["label"], each["n"]): (each["first"], each["tokens"]) for each in parsed["declarations"]}
+
+        def place(label: str, n: int, token: int) -> tuple[int, int]:
+            first, table = found.get((label, n), (0, None))
+            index = first + (table[token] if table and token < len(table) else token)
+            return location(source, starts[min(index, len(starts) - 1)])
+        return place
+
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-        return [[self.display(path), *location(source, starts[(p := dmap.get((lbl, n), (0, None)))[0]
-                 + (p[1][tok] if p[1] else tok)]), code or default, msg]
-                for lbl, n, tok, code, msg in items if code or default]
+        place = self.places(path, parsed)
+        return [[self.display(path), *place(label, n, token), code or default, message]
+                for label, n, token, code, message in items if code or default]
 
     def answered(self, text: str):
         """A file's text with the answers to its questions: effect_graph.keeps."""
@@ -473,7 +480,8 @@ class Program(Embedded, Stages):
         if cross := next((file["cross"] for file in files if "cross" in file), ""):
             return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
         if not entries and not library:
-            return result
+            name = packages[-1]["name"]
+            return {**result, "why": f"{name} has no {self.entry}, so there's no program: all of its code compiles"}
         if library:
             files += yield [("runtime object",)]
         made, beside = yield from self.link(packages[-1]["name"], files, next(answers))

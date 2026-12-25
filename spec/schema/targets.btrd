@@ -1,0 +1,224 @@
+//! The annotations of a target's files: those of the `target` itself, and those of its templates.
+//! spec/schema.btrd says how a target's file is written, and has all other annotations.
+
+/// Marks a target that covers a subset of the language (such as a GPU shader target), or an
+/// individual template inside a complete target that the target intentionally leaves unsupported:
+/// missing or `@partial` templates report a compile error (`E0143`) only if a program uses them.
+@on(target, template)
+annotation partial;
+
+/// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
+/// word streams, `bitstream` for container-wrapped variable-width bitstreams, or `text` for the lines of
+/// an assembly language. The last two have one file for each entry point.
+@on(target) @takes(1) @words(words, bitstream, text)
+annotation format;
+
+/// A build for this target compiles the functions of the package whose feature has this effect, and what they use. The
+/// rest isn't for the target, so nothing checks it. A package without any such function is compiled as a whole.
+@on(target) @takes(1)
+annotation entries;
+
+/// The arguments the target's compiler or linker gets. With `stage = link`, the arguments apply
+/// when linking (default `stage = compile`). The other stages are for the libraries of a package's
+/// manifest: `source` compiles its C, `system` and `framework` link a library of the system with
+/// that `{name}`, and `beside` links a shared library that goes beside the program, with its
+/// `{path}`. `library` has the name that such a library has inside, and then the bytes that one can begin with, each as
+/// hexadecimal digits. A target without the arguments for one of these has no such libraries. In the profiles
+/// `static` and `shared`, which build a package as a library, `name` is what the file is called and
+/// `archive` is for the archiver. With `profile = name`, the arguments apply only when building
+/// with that profile (or with `profile = default` when none is selected);
+/// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
+/// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
+/// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
+@on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
+annotation flags;
+
+/// The target's reserved names, each a regular expression that must match a whole name. A variable
+/// with a reserved name is emitted with a number after it. So is one with the name of any
+/// identifier the target's own templates use, which needs no listing here. A field with a
+/// reserved name is emitted with the separator after it.
+@on(target) @takes(1, any)
+annotation reserved;
+
+/// What joins the parts of a name the compiler emits: a module's parts and a function's name, or
+/// a variable's name and the number that makes it unique. No name in a program, and no name of a
+/// package or a module, can contain it or end with a start of it, so two joined names always read
+/// one way. A name that a template makes up ends with it, and so is no name of a program.
+@on(target) @takes(1)
+annotation separator;
+
+/// A small program in the target. The build compiles and links it once per compiler, to check
+/// that running the compiler and the linker directly gives the same bytes as running them through
+/// the `cc` command. Optional `extension` sets the linked executable suffix (for example `"exe"`
+/// or `"wasm"`). What `processor` says comes before the program in a build with `--processor`, with
+/// the name of that one for `{processor}`, and a compiler for another one refuses it.
+@on(target) @takes(1) @named(extension, processor)
+annotation probe;
+
+/// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
+/// takes it. The binder needs them only where the target's own compiler isn't there: the one of this
+/// computer reads the headers then, with these macros in place of the ones for its own system. What
+/// a compiler defines for every target isn't here. With `processor` they are for that one, and
+/// `--processor` chooses it. Without that option it's the first one that the target names.
+@on(target) @takes(1, any) @named(processor)
+annotation predefined;
+
+/// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
+/// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
+/// `associative`, grouping doesn't change the result, as in `a && b && c`. Operators are
+/// left-associative, or right-associative with the word `right`.
+@on(target) @takes(1, any) @named(precedence, family) @words(associative, right)
+annotation binary;
+
+/// The target's prefix operators. With `cast`, a type in parentheses before an operand has the
+/// same precedence.
+@on(target) @takes(1, any) @named(precedence) @words(cast)
+annotation unary;
+
+/// An operator of the second family directly inside one of the first gets parentheses that the
+/// target doesn't need, because the target's compiler warns without them. An associative operator
+/// inside itself doesn't.
+@on(target) @takes(2)
+annotation clarify;
+
+/// The layout of one module's file: {module} is its name, {includes} its header lines and
+/// {definitions} its declarations. Every other name in braces is a section of the file. A
+/// declaration puts there the text that its features have under that name in @emit, and so does
+/// each declaration of another module that this one uses. `extension` is the file's extension.
+/// Optional `line` is a line-mapping directive template with `{line}` and `{file}` slots, emitted
+/// in profiles declared with `@flags(..., lines)` so debuggers map generated code back to source lines.
+@on(target) @takes(1) @named(extension, line)
+annotation file;
+
+/// One header line. {name} is the header.
+@on(target) @takes(1)
+annotation header;
+
+/// How the target writes the UTF-8 bytes of a `String` parameter. The first value is a regular
+/// expression matching one ASCII byte that the target writes as it is. Any other byte is written
+/// with the second value, where `{octal}` is its three octal digits, `{hex}` its two hexadecimal
+/// digits and `{decimal}` its number in decimal.
+@on(target) @takes(2)
+annotation escape;
+
+/// The target's code for a type or an irreducible feature. The text is a template: {parameter} is what the
+/// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
+/// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
+/// In the template of a fixed array, {parameter:separator} of a parameter that is one expression writes it
+/// once for each element. {parameter:separator} writes a repeating parameter with that text
+/// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
+/// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
+/// parentheses an expression needs where it is written, and keeps a parameter's lines at the
+/// indent of its `{`.
+///
+/// A named value is another template of the same feature or type. One with the name of a section
+/// of the @file layout is what a declaration puts in that section, and what any other use of the
+/// feature or the type puts there, once, in the file that uses it: a helper function, for one.
+/// `{parameter.name}` writes that template of each item of a parameter, with `{n}` set to each item's
+/// 0-based position and `{enclosing}` to the enclosing declaration's target symbol. On a feature that returns
+/// from the function or leaves a loop, `cleanup` is written instead of the main template where the
+/// scope still has references to release, and {cleanup} in it is those releases. Its `kept` template is
+/// written instead of that one where the value is in a variable that no release changes. On a feature that stores
+/// a value, `place` names where in the target's code, and a value with an `into` template is made there, with
+/// `into` instead of the main template and `{place}` in it: a large one has no copy on the stack. On any other
+/// feature with a `cleanup` template, a named template that fills value parameters runs in its own
+/// statement frame and uses `cleanup` (with {before} and {cleanup}) if temporaries were created. On the feature that declares
+/// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
+/// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
+/// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
+/// one statement's temporaries apart. On a feature that declares a class or a structure, `copy` gives the variable of
+/// number {n} a copy of the fields of the object {value} and `copyRead` is how that is read: a loop reads
+/// one instead of an object whose fields never change.
+///
+/// {helper.name} writes the template of the helper `name`, which the target's file declares as
+/// `helper name;`. A helper is code that many templates share, as every class shares the function
+/// that releases an object. Its template has no parameters, and what it has for the sections of
+/// the @file layout goes there once in each file that uses it, after the lines of the helpers
+/// that it uses itself. A helper uses the helpers before it in the file. A parameterized helper
+/// `helper name<T>;` takes one type parameter (and `{n}` for the element's 0-based position) and
+/// is expanded across a variadic generic type's arguments via `{T.name:separator}`.
+///
+/// {compiled.name:separator} in a helper's template is the declaration that uses the helper, as the
+/// target `name` compiles it: the bytes of a file with that declaration and what it uses, each as a
+/// decimal number, with the separator between them. What that target can't have is an error, or with
+/// `{compiled.name:separator|empty}` it is `empty`. A declaration that the program's entry can't reach
+/// isn't compiled, and has one zero.
+///
+/// The template of a generic type is filled once for each instance of it. {T} is the type
+/// argument for its type parameter T, and {name} a name for the instance, which no other type
+/// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
+/// the template is one type parameter and nothing else, as {T} is, the instance is written as
+/// that type argument is, in every way that it has no template of its own for.
+///
+/// Control-flow and contract features use named templates too:
+/// - `@contract(precondition)` and `@contract(postcondition)` define `check` (emitted at entry or
+///   before return). `@contract(postcondition)` also defines `returnRef`, `returnPost`, and
+///   `returnPostVoid` (with `{ret}`, `{value}`, `{check}`, `{cleanup}`) for wrapping returns.
+/// - `@handles` defines `withFinally`, `withFinallyVoid`, `unreachable`, `catchLabel`,
+///   `finallyErrLabel`, `retRef`, `hoistVoid`, `hoistValue`, `hoistRef`, `hoistEmpty`,
+///   `unwindReturn`, `unwindVoid`, `unwindGoto`, `saveRet`, `saveVoid`, `saveBreak`,
+///   `saveContinue`, `releaseSaved`, `releaseRet`, `dispatchErr`, `dispatchRet`, `dispatchBreak`,
+///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
+///   The {check} of `hoistVoid` and `hoistValue`, whether the call threw, is one of `failed` (reads
+///   the thread's error), `flagged` (reads the call's own flag, which `flag` declares) and `known`
+///   (what the declaration of the function {expr} says: `failed`, or `never` for one that can't throw).
+///   `choice` is `{expr}` if `{check}` is 1, and `{ret}` if it is 0: an object that needs no reference during a call,
+///   because the program has nothing that would take it out of its field, or the object with one.
+///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
+///   may use `{preconditions}` to run preconditions before parent construction).
+/// - An inline function that may throw uses `failingDeclarations` and `failingHelpers` in place of
+///   `inlineDeclarations` and `inlineHelpers`, and leaves through `failReturn` or `failVoid` of the
+///   `@handles` feature, which set its caller's flag. A call to it uses the template `failing`.
+/// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
+///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
+///   slots for any value parameter whose evaluation hoisted statements.
+/// - Other statements with branches may define `hoisted`, a line that puts the value which chooses the branch in a
+///   variable and then ends the value's temporaries (`{param.after}`), and `hoistRef`, the variable. Without them,
+///   and where the value has no temporaries, the main template takes the value, and temporaries end after the statement.
+/// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
+///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`). `lentExpr` is
+///   for a function value that a call gives a function: it is in the caller's frame if `{lent}` is 1, and `{made}`, which
+///   takes memory, otherwise. A parameter declares the name `{lent}`, and `{calls}` is 1 if its function only calls it.
+///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`, and `{before}` and `{after}`
+///   the call for what the effects of the function write, and those of the type that the value is given to).
+/// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
+///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
+///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
+///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
+///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`, and `weakPlainMake`, which
+///   makes the weak reference of a `@weak` expression from the object. Handler clauses that declare a
+///   variable may also define `boxed` and `boxedVal`, and binding features may define `payloadExpr` for
+///   boxing enum-payload variables.
+/// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
+///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
+///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.
+/// - Type declarations with cycle tracing may define `visitSlot`, `noVisitSlot`, and `{visit}`
+///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
+///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
+/// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
+///   function/closure entry and every exit. An `@inline` function has neither: it is code of its caller. If it's a
+///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
+///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
+/// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
+///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
+/// - A target template may define a `profile_<name>` named template (such as `profile_live`) which
+///   code generation uses in place of the main template when building with profile `<name>`.
+/// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
+///   (unconditional) template of the same feature or generic type.
+/// - In a template with a @when, `{next}` is what stands in the same place of the feature's next template that is for
+///   all that this one is for.
+@on(template) @takes(1) @named(any)
+annotation emit;
+
+/// The headers that the target's code for a type or an irreducible feature needs.
+@on(template) @takes(1, any)
+annotation include;
+
+/// This template of an irreducible feature, or of a generic type, is for some types: it is used
+/// where the type of a type parameter is one of the types or in one of the categories named after
+/// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
+/// counted. With more than one @when, where each of them holds. Of two that hold, the first in
+/// the file is used. One template of the feature has no @when, and is for the rest.
+@on(template) @takes(2, any)
+annotation when;

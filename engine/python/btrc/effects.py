@@ -420,15 +420,13 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(box_effs, item.word, feat.label, is_caught, "what this cast finds can be changed by other threads, "
                        f"so give the closure a '{checker.language.spell(groups.present(checker.language, item.type))}'")
             assigned.update({""} if (found := sets(checker, item)) is None else found)
-            if layout.made_field(types, item):
-                holder, name = layout.static_name(types, item)
-                key = target(holder.module, f"{holder.word}.{name}", 0, (), is_caught + OWN)
+            if (named := layout.static_field(types, item)) and named.made:
+                key = target(named.owner.module, f"{named.owner.word}.{named.name}", 0, (), is_caught + OWN)
                 calls[key] = origin(item.word)
                 checker.reached.setdefault(item, set()).add(key[:3])
-            elif (named := layout.static_field(types, item)) is not None and not named[2] and (
-                    PLACE not in types[named[0]].categories):  # any thread can change it, and not only as one step
-                record(box_effs, item.word, next(v.text for p, v in zip(params, item.values) if p.takes == "Field"),
-                       is_caught)
+            elif named and not named.constant and (
+                    PLACE not in types[named.type].categories):  # any thread can change it, and not only as one step
+                record(box_effs, item.word, named.name, is_caught)
             for each, key in [(each, key) for each in ends.get(item, ()) for key in dropped(each)]:
                 call(item, key, each if isinstance(each, Core) else None)
             if releases.writes(types, item, new):

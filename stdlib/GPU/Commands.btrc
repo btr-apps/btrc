@@ -149,12 +149,6 @@ struct PushPayload {
 	MemoryRange<u8> bytes;
 	i64 offset;
 	i64 length;
-
-	@inline @noThrow PushPayload(MemoryRange<u8> bytes, i64 offset, i64 length) {
-		self.bytes = bytes;
-		self.offset = offset;
-		self.length = length;
-	}
 }
 
 /// Where the push constants of one command are.

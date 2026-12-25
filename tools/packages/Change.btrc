@@ -1,0 +1,185 @@
+//! Change: a btrc.toml with another dependency, or with other versions of those that it has. Every other character stays as it is.
+
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.{Regex, UTF8};
+import Library.System.{Env, File, Path};
+import Packages.Repository;
+
+const string MANIFEST = "btrc.toml";
+const string HEAD = "[dependencies]";
+
+class Change {
+	private const string git;
+	/// The folder of the package.
+	private const string package;
+	/// The btrc.toml, as it is now.
+	string text;
+	/// What there is to say if no package from a repository is new.
+	string note = "nothing new";
+	/// The dependencies that can have other files now.
+	Vector<string> names = [];
+
+	Change(string git, string package, string text) {
+		self.git = git;
+		self.package = package;
+		self.text = text;
+	}
+
+	/// Adds the package in a folder, or in a repository, there with the version or else the newest.
+	void add(string place, string version) {
+		bool isFolder = File.exists(place) && File.info(place).isDirectory;
+		if (isFolder && !version.isEmpty) {
+			throw Error("a folder has no versions");
+		}
+		Map<string, TOMLValue> wants = Map<string, TOMLValue>();
+		string theirs = "";
+		if (isFolder) {
+			wants["path"] = TOMLValue.Text(Path.relativeTo(File.realPath(place), self.package).replace(Env.platform().pathSep, "/"));
+			theirs = File.readText(Path.join(place, MANIFEST));
+		} else {
+			string chosen = version.isEmpty ? newest(self.git, place, place) : version;
+			wants["git"] = TOMLValue.Text(place);
+			wants["version"] = TOMLValue.Text(chosen);
+			theirs = manifestIn(fetch(self.git, place, place, chosen));
+		}
+		string? name = nameIn(theirs);
+		if (name == null) {
+			throw Error(f"{place} has a {MANIFEST} with mistakes");
+		}
+		Map<string, TOMLValue> wanted = TOML.parse(self.text);
+		Map<string, TOMLValue> dependencies = tableIn(wanted, "dependencies");
+		if (dependencies.has(name)) {
+			throw Error(f"{MANIFEST} has '{name}' already, and `update` gives it another version");
+		}
+		dependencies[name] = TOMLValue.Table(wants);
+		wanted["dependencies"] = TOMLValue.Table(dependencies);
+		Vector<string> parts = wants.keys().map((string part) => f"{part} = {json(textIn(wants, part))}");
+		string key = name.contains(".") ? json(name) : name;
+		self.take(self.withRow(key + " = { " + string.join(parts, ", ") + " }\n"), wanted, {name: TOMLValue.Table(wants)});
+		self.names = [name];
+		self.note = isFolder ? f"{name} in {textIn(wants, "path")}" : f"{name} {textIn(wants, "version")}";
+	}
+
+	/// Gives a dependency from a repository this version, or else the newest. Without a name it's the newest for each that has a
+	/// version with numbers, and what wants another tag or a commit stays.
+	void update(string name, string version) {
+		Map<string, TOMLValue> wanted = TOML.parse(self.text);
+		Map<string, TOMLValue> dependencies = tableIn(wanted, "dependencies");
+		Map<string, TOMLValue> wants = Map<string, TOMLValue>();
+		Map<string, string> before = Map<string, string>();
+		for each in dependencies.keys() {
+			Map<string, TOMLValue> said = tableIn(dependencies, each);
+			string old = textIn(said, "version");
+			if (said.has("git") && (name.isEmpty ? isNumbered(old) : each == name)) {
+				said["version"] = TOMLValue.Text(version.isEmpty ? newest(self.git, each, textIn(said, "git")) : version);
+				wants[each] = TOMLValue.Table(said);
+				before[each] = old;
+			}
+		}
+		if (!name.isEmpty && wants.isEmpty) {
+			throw Error(f"{MANIFEST} has no '{name}' from a repository");
+		}
+		wanted = TOML.parse(self.text);
+		for each in wants.keys() {
+			string chosen = textIn(tableIn(wants, each), "version");
+			tableIn(tableIn(wanted, "dependencies"), each)["version"] = TOMLValue.Text(chosen);
+			self.take(self.withVersion(before[each] || "", chosen, wanted), wanted, wants);
+		}
+		self.names = wants.keys();
+	}
+
+	/// Takes a text if it says what is wanted, which isn't so where a dependency is written in some way that nobody expects.
+	private void take(string text, Map<string, TOMLValue> wanted, Map<string, TOMLValue> wants) {
+		if (!says(text, wanted)) {
+			throw Error(f"{MANIFEST} says this in a way that only you can change: {shown(wants)}");
+		}
+		self.text = text;
+	}
+
+	/// The text with one more line in its dependencies.
+	private string withRow(string row) {
+		i64 at = 0;
+		while (at < self.text.length) {
+			i64 end = self.text.indexOf("\n", at) + 1;
+			end = end == 0 ? self.text.length : end;
+			if (self.text.slice(at, end).trimStart().startsWith(HEAD)) {
+				return f"{self.text.slice(0, end).trimEnd()}\n{row}{self.text.slice(end, self.text.length)}";
+			}
+			at = end;
+		}
+		return f"{self.text.trimEnd()}\n\n{HEAD}\n{row}";
+	}
+
+	/// The text with a new version in place of an old one, at the place where it then says what is wanted.
+	private string withVersion(string old, string version, Map<string, TOMLValue> wanted) {
+		for place in Regex.compile("\\bversion\\s*=\\s*").findAll(self.text) {
+			for quote in ["\"", "'"] {
+				string value = f"{quote}{old}{quote}";
+				if (self.text.slice(place.end, self.text.length).startsWith(value)) {
+					string made = f"{self.text.slice(0, place.start)}version = {json(version)}{self.text.slice(place.end + value.length, self.text.length)}";
+					if (says(made, wanted)) {
+						return made;
+					}
+				}
+			}
+		}
+		return "";
+	}
+}
+
+bool says(string text, Map<string, TOMLValue> wanted) {
+	try {
+		return TOML.stringify(TOML.parse(text), sortKeys = true) == TOML.stringify(wanted, sortKeys = true);
+	} catch (FormatError error) {
+		return false;
+	}
+}
+
+/// The table with this name in another, or an empty one.
+Map<string, TOMLValue> tableIn(Map<string, TOMLValue> table, string name) {
+	TOMLValue? value = table[name];
+	return (value == null ? null : TOML.asTable(value)) || Map<string, TOMLValue>();
+}
+
+string textIn(Map<string, TOMLValue> table, string name) {
+	TOMLValue? value = table[name];
+	return (value == null ? null : TOML.asString(value)) || "";
+}
+
+/// What a package in a repository says about itself, or an empty text.
+string manifestIn(Vector<MemoryRange<u8>> fetched) {
+	for (i64 i = 1; i + 1 < fetched.length; i += 2) {
+		if (string.fromBytes(fetched[i]) == MANIFEST) {
+			return UTF8.decodeLossy(fetched[i + 1]);
+		}
+	}
+	return "";
+}
+
+/// The name that a btrc.toml gives its package, or null if it gives none or can't be read.
+string? nameIn(string manifest) {
+	try {
+		string name = textIn(tableIn(TOML.parse(manifest), "package"), "name");
+		return name.isEmpty ? null : name;
+	} catch (FormatError error) {
+		return null;
+	}
+}
+
+string json(string text) {
+	return JSON.stringify(JSONValue.Text(text), escapeNonASCII = true);
+}
+
+/// The dependencies that were wanted, as an error shows them.
+string shown(Map<string, TOMLValue> wants) {
+	Map<string, JSONValue> all = Map<string, JSONValue>();
+	for name in wants.keys() {
+		Map<string, JSONValue> one = Map<string, JSONValue>();
+		Map<string, TOMLValue> said = tableIn(wants, name);
+		for key in said.keys() {
+			one[key] = JSONValue.Text(textIn(said, key));
+		}
+		all[name] = JSONValue.Object(one);
+	}
+	return JSON.stringify(JSONValue.Object(all), escapeNonASCII = true);
+}
