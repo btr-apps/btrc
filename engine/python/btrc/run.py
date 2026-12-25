@@ -169,13 +169,11 @@ class Run:
         for path in paths:
             if path in self.digests and (path not in canonicalize or path in self.canon):
                 continue
-            try:
-                status = os.stat(path)
-            except OSError:
+            if (stamp := stamp_of(path)) is None:
                 continue
-            stamp, want_canon = [status.st_size, status.st_mtime_ns, status.st_ino], path in canonicalize
+            want_canon = path in canonicalize
             old = self.record["inputs"].get(path)
-            if (old is not None and old[:3] == stamp and status.st_mtime_ns < self.record["saved"]
+            if (old is not None and old[:3] == stamp and stamp[1] < self.record["saved"]
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
