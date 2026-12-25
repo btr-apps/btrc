@@ -230,6 +230,6 @@ class WinHIDProvider implements IHIDProvider {
 	}
 
 	public HIDDevice openDevice(HIDDeviceInfo info) {
-		return HIDDevice.open(info, self.openTransport(info));
+		return HIDDevice(info, self.openTransport(info));
 	}
 }
