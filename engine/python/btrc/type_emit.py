@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-from . import layout, releases
+from . import layout, read_only, releases
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
@@ -35,6 +35,9 @@ class TypeWriter:
             return name
         if type.base_type is not None:
             return self.type(type.base_type, named, value, number)
+        if type.instance_of is not None:
+            name = read_only.stored(self.types, name)
+            type = self.types[name]
         emit = self.target.type_emit(type, self.types, self.current_word)
         if type.instance_of is None:
             symbol, template = self.symbol(type), emit.named.get(named or "type")
@@ -84,9 +87,11 @@ class TypeWriter:
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
         found = self.types.get(name)
+        found = found and self.types.get(found.base_type) or found
         if found is None or found.heap or found.native or found.instance_of is None and found.shape is None:
             return None
-        return self.symbol(found) if found.instance_of is None else self.target.identifier(found.name)
+        return self.symbol(found) if found.instance_of is None else self.target.identifier(
+            read_only.stored(self.types, found.name))
 
     def type_deps(self, type: Type) -> list[str]:
         """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""

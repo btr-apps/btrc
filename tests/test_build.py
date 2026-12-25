@@ -18,12 +18,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import Result, build, kept, state_path  # noqa: E402
-from btrc.store import Store  # noqa: E402
+from btrc.store import Store, digest, key  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
 from shared_tools import own_store  # noqa: E402
 
 HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
+# Writes 4,000 entries into a store, as a build does. Every 20th is large enough for a blob.
+WRITES = """import sys
+from pathlib import Path
+from btrc.store import INLINE, Store, key
+store = Store(Path(sys.argv[1]))
+for each in range(4000):
+    store.put(key(each), b"%d" % each + bytes(0 if each % 20 else INLINE))
+store.flush()
+"""
 
 
 def run_program(executable, seconds: int = 40, **options) -> subprocess.CompletedProcess:
@@ -375,6 +384,28 @@ class Cache(unittest.TestCase):
         shutil.copytree(workspace.package, checkout, ignore=shutil.ignore_patterns("build"))
         result = build(checkout, workspace.store, language=workspace.language)
         self.assertEqual((result.ran(), result.diagnostics), ([], []))
+
+    def test_a_sweep_while_another_process_writes(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for hours in (0, 1):  # with 0 it deletes what is there already, but nothing that is still being written
+            store = Store(Path(folder.name) / str(hours))
+            with subprocess.Popen([sys.executable, "-B", "-c", WRITES, str(store.root)], text=True,
+                                  env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")},
+                                  stderr=subprocess.PIPE) as writer:
+                while writer.poll() is None:
+                    store.swept = 0
+                    store.sweep(hours * 3600, set())
+                self.assertEqual((writer.returncode, writer.stderr.read()), (0, ""))
+        self.assertEqual([each for each in range(4000) if store.find(key(each)) is None], [])
+        # An old blob that a build needs again is new from then on. A sweep that has read the actions before the
+        # build's own is there would delete it otherwise.
+        data = store.find(key(20))
+        blob = store.root / "blobs" / digest(data)[:2] / digest(data)
+        os.utime(blob, (0, 0))
+        store.put(key("another"), data)
+        store.flush()
+        self.assertGreater(blob.stat().st_mtime, 0)
 
 
 class Parallel(unittest.TestCase):

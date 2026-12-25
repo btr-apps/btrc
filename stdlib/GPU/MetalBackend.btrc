@@ -130,7 +130,7 @@ public class MetalBackend implements IGPUBackend {
 		return self.isClosed ? self.queueTracker.completedFence : self.queueTracker.pollCompleted();
 	}
 
-	public i64 finishedNs(i64 ticket) {
+	public i64? finishedNs(i64 ticket) {
 		return self.queueTracker.finishTimes.finishedNs(ticket);
 	}
 
@@ -190,7 +190,7 @@ public class MetalBackend implements IGPUBackend {
 			throw StateError("Metal doesn't tell what the function of the compute pipeline reads");
 		}
 		Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-		addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
+		addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
 		facts.compiled(found);
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
@@ -287,9 +287,9 @@ public class MetalBackend implements IGPUBackend {
 		}
 	}
 
-	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount) {
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src) {
 		self.requireOpen("write a buffer");
-		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
+		self.objects.buffer(bufferId).memory.asWriteView().writeBytesAt(at, src);
 	}
 
 	/// The range keeps the Metal buffer, and with it the memory.
@@ -299,12 +299,12 @@ public class MetalBackend implements IGPUBackend {
 		return entry.memory.asRange(entry.buffer).sliceTo(entry.byteLength);
 	}
 
-	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		self.requireOpen("read a buffer");
 		MetalBufferEntry entry = self.objects.buffer(bufferId);
 		self.queueTracker.waitForCommit(entry.lastCommit);
-		if (byteCount > 0) {
-			entry.memory.asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteCount);
+		if (!dst.isEmpty) {
+			entry.memory.asWriteView().copyBytesRangeAt(at, dst, 0, dst.length);
 		}
 	}
 
@@ -467,7 +467,7 @@ public class MetalBackend implements IGPUBackend {
 		try {
 			MTLObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, constants);
 			GPUPipelineFacts facts = GPUPipelineFacts();
-			facts.addNeeds(shader.reflection, STAGE_FIRST);
+			facts.addNeeds(shader.reflection, BindingStage.First);
 			return self.addCompute(open, function, facts, x, y, z);
 		} finally {
 			drainPool(pool);

@@ -201,7 +201,7 @@ class Structs:
         """Notes the struct behind a pointer that C gives, and the structs that it leads to in turn."""
         ref = self._leaf(declared)
         if ref.pointers != stars or ref.fn_ptr is not None or not (c_type := self.c_type(ref)) or self.cls.has_handle(
-                RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)):
+                RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)) or self.cls.has_handle(declared):
             return
         known = c_type in self.lent
         self.lent[c_type] = self.lent.get(c_type, True) and not ref.is_const

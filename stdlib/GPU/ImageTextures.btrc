@@ -71,7 +71,7 @@ void uploadLevels(GPUDevice device, GPUTexture texture, Vector<Image> levels) {
 			Image level = levels[mip];
 			i64 pitch = checkedAlignUp(level.strideBytes, rowAlignment);
 			for (i64 y = 0; y < level.height; y += 1) {
-				upload.writeBytes(start + y * pitch, level.bytes, y * level.strideBytes, level.strideBytes);
+				upload.writeBytes(start + y * pitch, level.bytes.subrange(y * level.strideBytes, level.strideBytes));
 			}
 			encoder.copyBufferToTexture(BufferRows(upload.id, start, pitch), TextureRegion(texture.id, 0, 0, i32(level.width), i32(level.height), i32(mip)));
 			start += checkedAlignUp(pitch * level.height, TEXTURE_COPY_ALIGNMENT);

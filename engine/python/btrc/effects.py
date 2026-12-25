@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
 from . import groups, layout, releases, replaced, sharing
-from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable
+from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
 from .restrictions import advice, covers, ends_later, matching_forbid, plain
@@ -57,11 +57,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
     decl_name = decl_word.text or own["name"]
-    inner = declaration
-    while "Function" not in inner.feature.declares and inner.values and (nxt := next(
-            (v for p, v in zip(inner.feature.parameters, inner.values)
-             if isinstance(v, Core) and p.kind == inner.feature.kind), None)) is not None:
-        inner = nxt
+    inner = within(declaration, lambda each: each.has("declares") and each.takes == "Function") or declaration
     self_eff, self_forb = set(inner.feature.effects), list(inner.feature.forbids)
     for eff in own_effects:
         if (forbid := matching_forbid(own_forbids, eff)) is not None and (

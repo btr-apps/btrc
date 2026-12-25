@@ -45,11 +45,11 @@ class PlatformFileHandle {
 		throw noFiles("File.readAt");
 	}
 
-	i64 writeAt(i64 offset, MemoryRange<u8> data) {
+	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
 		throw noFiles("File.writeAt");
 	}
 
-	i64 write(MemoryRange<u8> data) {
+	i64 write(const MemoryRange<u8> data) {
 		throw noFiles("File.write");
 	}
 

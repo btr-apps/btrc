@@ -65,9 +65,8 @@ class Graph:
         if outside:
             raise BuildError("E0004", f"{user} comes from a repository and wants {name} from this computer: {shown}")
         if name not in self.chosen:
-            self.chosen[name] = wanted, f"{user} wants {shown}", wanted
-            if wanted is wants:
-                self.chosen[name] = wanted, f"{user} wants {shown}", self.fetched(name, *wants)
+            place = self.fetched(name, *wants) if wanted is wants else wanted
+            self.chosen[name] = wanted, f"{user} wants {shown}", place
         before, why, place = self.chosen[name]
         if wanted not in (before, place):
             raise BuildError("E0004", f"a program has one {name}: {why}, and {user} wants {shown}")
@@ -81,6 +80,7 @@ class Graph:
         entry = next((each for each in self.held
                       if (each["name"], each["git"], each["version"]) == (name, url, version)), {})
         if entry and os.path.isdir(self.place(entry)):
+            os.utime(self.place(entry))  # so that a sweep beside this build keeps it
             if self.content(self.place(entry)) != entry["sha256"]:
                 raise BuildError("E0004", f"{self.place(entry)} doesn't have the files of {name} that {LOCK} says. "
                                           "Delete it, and the next build fetches them again")

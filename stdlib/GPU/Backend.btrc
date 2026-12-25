@@ -101,9 +101,9 @@ public interface IGPUBackend {
 	/// Makes a buffer of `byteLength` bytes, for which `alignedByteLength` are allocated.
 	Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
 
-	/// Copies `src[srcOffset .. srcOffset + byteCount)` into the buffer at `dstOffset` without waiting: the
-	/// caller makes sure that the GPU isn't using those bytes.
-	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 dstOffset, MemoryRange<u8> src, i64 srcOffset, i64 byteCount);
+	/// Copies `src` into the buffer from byte `at` on without waiting: the caller makes sure that the GPU isn't using
+	/// those bytes.
+	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> src);
 
 	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.
@@ -113,8 +113,8 @@ public interface IGPUBackend {
 	/// still writes, and the memory goes with the last range.
 	MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId);
 
-	/// Copies `byteCount` bytes from the buffer at `srcOffset` into `dst` at `dstOffset`.
-	void readBufferInto(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
+	/// Fills `dst` with the bytes of the buffer from `at` on.
+	void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst);
 
 	/// Releases a buffer.
 	@noThrow void destroyBuffer(Handle<GPUBuffer> bufferId);
@@ -164,8 +164,8 @@ public interface IGPUBackend {
 	/// Non-blocking poll returning the highest timeline fence ticket completed by the device.
 	i64 pollCompletedFence();
 
-	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or 0 if it isn't known.
-	i64 finishedNs(i64 ticket);
+	/// When the device finished `ticket`, in `Clock.monotonicNanos()` time, or null if it isn't known.
+	i64? finishedNs(i64 ticket);
 
 	/// Blocks until timeline ticket `ticket` has completed on the device.
 	void waitForFence(i64 ticket);

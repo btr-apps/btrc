@@ -72,24 +72,24 @@ class VkSwapchainImages {
 		}
 	}
 
-	/// Takes the next image without waiting. Returns its index, or -1 if the display has all of them or if the
+	/// Takes the next image without waiting. Returns its index, or null if the display has all of them or if the
 	/// swapchain is outdated.
-	i64 acquire(VkDevice dev) {
+	i64? acquire(VkDevice dev) {
 		i64? back = self.kept.pop();
 		if (back != null) {
 			return back;
 		}
 		VkSemaphore? signal = self.spare;
 		if (signal == null) {
-			return -1;
+			return null;
 		}
 		var (rc, index) = vkAcquireNextImageKHR(dev, self.handle, 0, signal, null);
 		if (rc == VK_NOT_READY || rc == VK_TIMEOUT) {
-			return -1;
+			return null;
 		}
 		if (rc == VK_ERROR_OUT_OF_DATE_KHR) {
 			self.outdated = true;
-			return -1;
+			return null;
 		}
 		if (rc < 0) {
 			throw PlatformError("vkAcquireNextImageKHR", rc);
@@ -200,9 +200,9 @@ class VulkanSwapchainState {
 	i32 wantedWidth;
 	i32 wantedHeight;
 	FrameRing ring;
-	// By frame: the index of its image, or -1, and whether a submission hands the image to the display.
-	Vector<i64> images;
-	Vector<bool> handedOver;
+	// By frame: the index of its image, and whether a submission hands the image to the display.
+	Vector<i64?> images = [];
+	Vector<bool> handedOver = [];
 	VkSwapchainKHRArray presentChain;
 	VkSemaphoreArray presentWait;
 	MemoryRange<u32> presentImage;
@@ -218,12 +218,6 @@ class VulkanSwapchainState {
 		self.wantedWidth = desc.width;
 		self.wantedHeight = desc.height;
 		self.ring = ring;
-		Vector<i64> images = Vector<i64>();
-		images.resize(ring.frames.length, -1);
-		self.images = images;
-		Vector<bool> handed = Vector<bool>();
-		handed.resize(ring.frames.length, false);
-		self.handedOver = handed;
 		VkSwapchainKHRArray chains = VkSwapchainKHRArray(1);
 		VkSemaphoreArray waits = VkSemaphoreArray(1);
 		MemoryRange<u32> imageIndex = MemoryRange.allocate<u32>(1);
@@ -235,6 +229,8 @@ class VulkanSwapchainState {
 		self.presentWait = waits;
 		self.presentImage = imageIndex;
 		self.presentInfo = pi;
+		self.images.resize(ring.frames.length, null);
+		self.handedOver.resize(ring.frames.length, false);
 	}
 
 	/// Opens a swapchain on `surface`, or on offscreen images without one.
@@ -407,21 +403,21 @@ class VulkanSwapchainState {
 		}
 	}
 
-	/// Takes an image of the display without waiting. Returns -1 if there's none now.
-	private i64 takeImage(VkSurfaceKHR window) {
+	/// Takes an image of the display without waiting. Returns null if there's none now.
+	private i64? takeImage(VkSurfaceKHR window) {
 		self.collect();
 		// A swapchain can turn out to be outdated only here, and then a new one has a free image.
 		for (i32 attempt = 0; attempt < 2; attempt += 1) {
 			VkSwapchainImages? chain = self.current(window);
 			if (chain == null) {
-				return -1;
+				return null;
 			}
-			i64 image = chain.acquire(self.gpu.device);
-			if (image >= 0 || !chain.outdated) {
+			i64? image = chain.acquire(self.gpu.device);
+			if (image != null || !chain.outdated) {
 				return image;
 			}
 		}
-		return -1;
+		return null;
 	}
 
 	SwapchainFrame? acquireNextDrawable(i64 completedFence, i64? nowNs) {
@@ -438,9 +434,9 @@ class VulkanSwapchainState {
 		if (window == null) {
 			return self.ring.acquire(done, nowNs);
 		}
-		i64 image = self.takeImage(window);
+		i64? image = self.takeImage(window);
 		VkSwapchainImages? chain = self.chain;
-		if (image < 0 || chain == null) {
+		if (image == null || chain == null) {
 			self.ring.stream.recordDroppedFrame();
 			return null;
 		}
@@ -461,6 +457,15 @@ class VulkanSwapchainState {
 		self.ring.required(frame);
 	}
 
+	/// The index of the image that `frame` has.
+	private i64 imageOf(SwapchainFrame frame) {
+		i64? image = self.images[i64(frame.slotIndex)];
+		if (image == null) {
+			throw StateError("the frame has no image");
+		}
+		return image;
+	}
+
 	/// Records the barrier that hands the image of `frame` to the display. Returns the semaphore that the submission has
 	/// to signal, or null for an offscreen image.
 	VkSemaphore? recordHandover(VkCommandBuffer cb, SwapchainFrame frame) {
@@ -469,7 +474,7 @@ class VulkanSwapchainState {
 			return null;
 		}
 		self.objects.texture(frame.textureId).useWhole(self.submits.sync, cb, VkUse.present());
-		return chain.rendered[self.images[i64(frame.slotIndex)]];
+		return chain.rendered[self.imageOf(frame)];
 	}
 
 	/// Notes that the submission with the barrier of `recordHandover` was made.
@@ -515,8 +520,9 @@ class VulkanSwapchainState {
 		if (!self.handedOver[at]) {
 			self.submitHandover(frame);
 		}
-		self.presentWait.set(0, chain.rendered[self.images[at]]);
-		self.presentImage[0] = u32(self.images[at]);
+		i64 image = self.imageOf(frame);
+		self.presentWait.set(0, chain.rendered[image]);
+		self.presentImage[0] = u32(image);
 		chain.afterPresent = self.submits.lastSerial + 1;
 		i32 rc = vkQueuePresentKHR(self.gpu.queue, self.presentInfo);
 		if (rc == VK_ERROR_OUT_OF_DATE_KHR || (rc == VK_SUBOPTIMAL_KHR && self.surfaceResized(window))) {
@@ -542,7 +548,7 @@ class VulkanSwapchainState {
 			if (self.handedOver[at]) {
 				chain.outdated = true;
 			} else {
-				chain.kept.push(self.images[at]);
+				chain.kept.push(self.imageOf(frame));
 			}
 		}
 		self.forget(frame);
@@ -553,7 +559,7 @@ class VulkanSwapchainState {
 		entry.image = null;
 		entry.sampledView = null;
 		entry.attachmentViews[0] = null;
-		self.images[i64(frame.slotIndex)] = -1;
+		self.images[i64(frame.slotIndex)] = null;
 		self.handedOver[i64(frame.slotIndex)] = false;
 	}
 
@@ -628,16 +634,18 @@ class VulkanSwapchainState {
 
 /// The format with red and blue swapped, or `format` itself if it has no such pair.
 GPUFormat swapRedBlue(GPUFormat format) {
-	if (format == GPUFormat.BGRA8Unorm) {
-		return GPUFormat.RGBA8Unorm;
+	switch (format) {
+		case GPUFormat.BGRA8Unorm:
+			return GPUFormat.RGBA8Unorm;
+		case GPUFormat.RGBA8Unorm:
+			return GPUFormat.BGRA8Unorm;
+		case GPUFormat.BGRA8UnormSRGB:
+			return GPUFormat.RGBA8UnormSRGB;
+		case GPUFormat.RGBA8UnormSRGB:
+			return GPUFormat.BGRA8UnormSRGB;
+		default:
+			return format;
 	}
-	if (format == GPUFormat.RGBA8Unorm) {
-		return GPUFormat.BGRA8Unorm;
-	}
-	if (format == GPUFormat.BGRA8UnormSRGB) {
-		return GPUFormat.RGBA8UnormSRGB;
-	}
-	return format == GPUFormat.RGBA8UnormSRGB ? GPUFormat.BGRA8UnormSRGB : format;
 }
 
 /// The surface's best way to blend the window: opaque or premultiplied as asked, or else the
