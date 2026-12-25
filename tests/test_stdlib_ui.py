@@ -72,7 +72,7 @@ class UiProgram(unittest.TestCase):
 
 class TestStdlibUi(UiProgram):
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Verifies the roles of controls, Light/Dark tints, WCAG contrast, and refresh rate errors."""
+        """Check control roles, tints, contrast, spacing, corners and refresh rates."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
@@ -81,7 +81,9 @@ import Library.UI.ThemeCatalog;
 void main() {
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
-	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
+	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast)
+		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
+	bool sizesOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999;
 	bool rateOk = Math.absFloat(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.absFloat(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -89,10 +91,10 @@ void main() {
 	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
 	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
 	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
