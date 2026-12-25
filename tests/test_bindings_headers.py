@@ -77,7 +77,8 @@ class Headers(Bindings):
 
     def test_class_with_a_protocol(self):
         unit = self.read("apple", "typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n")
-        self.assertNotEqual(getattr(unit.types.get("Class"), "kind", ""), "unbindable")
+        self.assertEqual(unit.types["Appearance"].target.raw, "Class")
+        self.assertNotIn("Class", unit.types)
 
     def test_a_macro_call_with_no_semicolon(self):
         unit = self.read("posix", (
@@ -152,12 +153,12 @@ class Headers(Bindings):
         self.assertEqual(constants(
             "#define V F(2)\n#define F(x) ((x) * 3)\nenum { E = F(5), G = V };\n#undef F\n#define F(x) ((x) * 4)\n"),
             {"E": 15, "G": 6, "V": 8})
-        # Seven doublings are 128 terms. Fourteen are more than one expression may have, so they have no value.
+        # Seven doublings are 128 terms, and fourteen are 16384.
         self.assertEqual(constants(
             "#define D(x) x + x\n#define TWICE(x) D(D(D(D(D(D(D(x)))))))\n#define SMALL TWICE(1)\n"
-            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128, "LARGE": ""})
+            "#define LARGE TWICE(TWICE(1))\n"), {"SMALL": 128, "LARGE": 16384})
         deep = {name: "(" * levels + "7" + ")" * levels for name, levels in (("DEEP", 63), ("DEEPER", 64))}
-        self.assertEqual(constants("".join(f"#define {name} {text}\n" for name, text in deep.items())), {"DEEP": 7})
+        self.assertEqual(constants("".join(f"#define {name} {text}\n" for name, text in deep.items())), {"DEEP": 7, "DEEPER": 7})
         self.assertEqual(constants(
             "#define LL sizeof(long long)\n#define CHAR sizeof(const unsigned char)\n#define POINTER sizeof(char *)\n"
             "#define RECORD sizeof(struct r)\n#define DOUBLE sizeof(double)\n"), {"LL": 8, "CHAR": 1})

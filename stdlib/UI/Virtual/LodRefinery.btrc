@@ -1,9 +1,8 @@
 //! LodRefinery: refines what is on screen in place, from a placeholder to full quality, without blocking the UI thread.
 
-import Library.Core.Concurrency.JobQueue;
+import Library.Core.Concurrency.{JobQueue, MainQueue};
 import Library.Core.Memory.Runtime;
 import Library.Core.Memory.SlotPool;
-import Library.Core.Concurrency.BlockingQueue;
 
 /// Progressive visual refinement stages refined in place without blocking the UI thread.
 public enum LodStage : u8 { Placeholder = 0, Preview = 1, Viewport = 2, Full = 3 }
@@ -58,18 +57,19 @@ struct LodJob<T> {
 class LodWorker<T> {
 	JobGroup group;
 	i64 lane;
-	BlockingQueue<LodResult<T>> finished;
+	MainQueue<LodResult<T>> finished;
 	JobQueue<LodJob<T>> jobs;
 
-	LodWorker(JobGroup group, i64 lane, i64 capacity) {
-		BlockingQueue<LodResult<T>> finished = BlockingQueue<LodResult<T>>();
+	LodWorker(JobGroup group, i64 lane, i64 capacity, Function<void(LodResult<T>)> take) {
+		MainQueue<LodResult<T>> finished = MainQueue<LodResult<T>>(take);
+		MainSender<LodResult<T>> sender = finished.sender;
 		self.group = group;
 		self.lane = lane;
 		self.finished = finished;
 		self.jobs = JobQueue<LodJob<T>>(group, capacity, (LodJob<T> job, RunningJob running) => {
 			T payload = job.producer();
 			if (!running.isStale) {
-				finished.push(LodResult<T>(job.request, payload));
+				sender.send(LodResult<T>(job.request, payload));
 			}
 		});
 	}
@@ -82,8 +82,9 @@ class LodWorker<T> {
 		return self.group.startGeneration(self.lane);
 	}
 
-	LodResult<T>? next() {
-		return self.finished.tryPop();
+	/// Puts the oldest payload that is ready in its slot. Returns false if none is.
+	bool takeOne() {
+		return self.finished.takeOne();
 	}
 }
 
@@ -127,7 +128,9 @@ public class LodRefinery<T> {
 			}
 			self.generation = group.generation(lane);
 			// Stale jobs keep their room until their turn comes, so there is some to spare.
-			self.worker = LodWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4);
+			self.worker = LodWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4, (result) => {
+				@weak(self)?.take(result);
+			});
 		}
 	}
 
@@ -212,28 +215,27 @@ public class LodRefinery<T> {
 		return self.generation;
 	}
 
-	/// Drains up to `maxCommits` completed refinements on the UI thread, dropping stale generations or superseded epochs.
+	/// Puts a payload that a job made in its slot, unless it is out of date.
+	private void take(LodResult<T> result) {
+		if (self.isClosed) {
+			return;
+		}
+		SlotPool<T> pool = self.poolOf(result.request.stage);
+		i64 slot = self.slotFor(result.request, pool);
+		if (slot >= 0 && !self.place(pool, slot, pool.beginLoad(slot), result.payload)) {
+			self.staleDroppedCount += 1;
+		}
+	}
+
+	/// Puts up to `maxCommits` payloads that are ready in their slots, and drops what is out of date. A window does this at the
+	/// start of each frame for what jobs have made. Without jobs, this is where the payloads are made.
 	public i64 drainCompleted(i64 maxCommits = 64) {
 		self.ensureOpen();
 		i64 budget = Math.max(1, maxCommits);
-		i64 applied = 0;
+		i64 before = self.committedCount;
 		LodWorker<T>? worker = self.worker;
-		while (worker != null && applied < budget) {
-			LodResult<T>? result = worker.next();
-			if (result == null) {
-				break;
-			}
-			SlotPool<T> pool = self.poolOf(result.request.stage);
-			i64 slot = self.slotFor(result.request, pool);
-			if (slot >= 0) {
-				u32 loading = pool.beginLoad(slot);
-				if (self.place(pool, slot, loading, result.payload)) {
-					applied += 1;
-				} else {
-					self.staleDroppedCount += 1;
-				}
-			}
-		}
+		while (worker != null && self.committedCount - before < budget && worker.takeOne()) {}
+		i64 applied = self.committedCount - before;
 		while (applied < budget && !self.tasks.isEmpty) {
 			LodTask<T> task = self.takeFirstTask();
 			SlotPool<T> pool = self.poolOf(task.request.stage);

@@ -60,6 +60,32 @@ class Threads(Programs):
         i64 numbers() { HandleAllocator<i64> table = HandleAllocator<i64>(4); return table.allocate().table; }
         """)
 
+    def test_a_call_goes_by_what_the_type_it_is_made_through_promises(self):
+        # `twice` can be called from one thread only, so a Counter that is given can be changed by others.
+        sources = """
+        abstract class Source<T> { public abstract T read(i64 n); public T twice() { self.read(1); return self.read(2); } }
+        class Counter extends Source<i64> {
+            private Atomic<i64> now = Atomic<i64>(0);
+            public Counter() {}
+            @send @noThrow public override i64 read(i64 n) { return self.now.add(n) + n; }
+        }
+        class Later extends Counter { public Later() { super(); } }
+        class Plain extends Source<i64> {
+            i64 all = 0;
+            public override i64 read(i64 n) { if (n < 0) { throw StateError("less"); } self.all += n; return self.all; }
+        }
+        """
+        for type in ("Counter", "Later"):
+            self.prints(["5", "3"], f"Console.print(spawned({type}()));", "Console.print(Plain().read(3));", before=sources + (
+                f"i64 spawned({type} counter) {{ return spawn(() => counter.read(5)).join(); }}\n"
+                f"@noThrow i64 quiet({type} counter) {{ return counter.read(1); }}"))
+        self.assertIn("reached a write to an object via spawned > Source.read > Plain.read", self.reports_code(
+            "E0136", "Console.print(spawned(Counter()));", before=sources + (
+                "i64 spawned(Source<i64> source) { return spawn(() => source.read(5)).join(); }")))
+        self.assertIn("'read' must keep effect restriction 'sharedMut' from 'Counter'", self.reports_code(
+            "E0137", before=sources + "class Bad extends Counter { public Bad() { super(); } "
+                                      "@noThrow public override i64 read(i64 n) { return n; } }"))
+
     def test_a_task_can_use_the_objects_that_it_makes(self):
         self.prints(["text", "6", "2", "9", "12", "3", "2"], 'string name = "  text ";',
                     "VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });", "pushed.join();",

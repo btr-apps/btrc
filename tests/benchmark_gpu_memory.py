@@ -128,12 +128,6 @@ class Rig {
 		}
 		enc.finishInto(self.frame);
 		i64 ticket = self.dev.queue.submit(self.frame);
-		if (uploading) {
-			self.uploads.endFrame(ticket);
-		}
-		if (reading) {
-			self.readbacks.endFrame(ticket);
-		}
 		self.dev.queue.waitFor(ticket);
 		if (reading) {
 			for (i64 i = 0; i < self.calls; i += 1) {
