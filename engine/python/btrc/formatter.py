@@ -1,15 +1,13 @@
-"""Formats programs with tools/formatter. That knows no word of the language: it gets the grammar as data, which this writes
-into the store, for each version of the language's files once."""
+"""Formats programs with tools/formatter. That knows no word of the language: it gets the grammar as data, which this
+writes into the store, once for each version of the language's files. Only that needs the rest of the engine, so `fmt`
+starts without it."""
 
 import functools
 import json
 import os
 from pathlib import Path
 
-from . import jobs, parser
 from .build import ENGINE, LANGUAGE, sources
-from .lexer import Tokens
-from .loader import Language
 from .store import digest, key
 from .tools import Refused, ask, store_of, tool
 
@@ -20,9 +18,10 @@ class FormatError(RuntimeError):
     """Why a text is no program, with the line and the column. Such a text is never rewritten."""
 
 
-def syntax(loaded: Language) -> bytes:
-    """The grammar of a language, for tools/formatter/Grammar.btrc: the parser's states and the text of each pattern. A kind
-    and a state are written as their number."""
+def syntax(loaded) -> bytes:
+    """The grammar of a language, for tools/formatter/Grammar.btrc: the parser's states and the text of each pattern. A
+    kind and a state are written as their number."""
+    from . import parser
     grammar, kinds = loaded.grammar, {kind: number for number, kind in enumerate(loaded.grammar.prefix)}
     states = [*grammar.prefix.values(), *grammar.infix.values()]
     numbers = {state: number for number, state in enumerate(states)}
@@ -41,7 +40,7 @@ def syntax(loaded: Language) -> bytes:
             return [code, [[kind, shape(each) if kind == parser.ONE else each] for kind, each in rest[0]], rest[1]]
         return [code, shape(rest[0]), *rest[1:]] if code in (parser.EACH, parser.OPTIONAL) else [*wanted]
 
-    expected = parser.Parser(Tokens(""), grammar).expected
+    expected = parser.Parser(parser.Tokens(""), grammar).expected
     written = [{"literals": {text: number(after) for text, after in state.literals.items()},
                 "parameters": [[shape(wanted), number(after), state.guards.get(index)]
                                for index, (wanted, after) in enumerate(state.parameters)],
@@ -72,22 +71,26 @@ def keep(store: str, name: str, make) -> str:
 
 
 def command(store: str = STORE, language: str = LANGUAGE) -> list[str]:
-    """The program and its grammar, to which `--check`, files and folders are added. This loads the language only if the store
-    has no grammar for its files."""
+    """The program and its grammar, to which `--check`, files and folders are added. This loads the language only if the
+    store has no grammar for its files."""
     language = os.path.realpath(language)
     files = sorted((*sources(language, language, (".btrd",)), *sources(ENGINE, ENGINE, (".py",))))
     name = key("syntax", [digest(Path(path).read_bytes()) for path in files])
-    return [tool(store, "formatter"),
-            keep(store, name, lambda: syntax(jobs.language({"language": language, "identity": "fmt"})))]
+
+    def make() -> bytes:
+        from . import jobs
+        return syntax(jobs.language({"language": language, "identity": "fmt"}))
+
+    return [tool(store, "formatter"), keep(store, name, make)]
 
 
 @functools.cache
-def grammar_of(loaded: Language, store: str) -> str:
+def grammar_of(loaded, store: str) -> str:
     data = syntax(loaded)
     return keep(store, digest(data), lambda: data)
 
 
-def format_source(source: str, loaded: Language, store: str = STORE) -> str:
+def format_source(source: str, loaded, store: str = STORE) -> str:
     """The formatted text of a program."""
     try:
         return ask(store, "formatter", grammar_of(loaded, store).encode(), source.encode())[0].decode()

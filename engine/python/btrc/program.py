@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, tools
+from . import effect_graph, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -68,6 +68,7 @@ class Program(Embedded, Stages):
                 "instance objects": self.instance_objects, "reachable": self.reachable,
                 "module effects": self.module_effects, "effect errors": self.effect_errors,
                 "effect diagnostics": self.effect_diagnostics,
+                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
                 "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
                 "compiled errors": self.compiled_errors,
                 "program": self.program, "build": self.build}
@@ -178,19 +179,13 @@ class Program(Embedded, Stages):
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+        place = self.places(path, parsed)
         rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
         tpl = self.target.line_template.replace("{file}", rel)
         resolved = []
         for key, each in zip(decls, made):
-            first, table = dmap.get(key, (0, None))
-
             def line(m: re.Match) -> str:
-                tok = int(m[2])
-                index = first + (table[tok] if table and tok < len(table) else tok)
-                return str(location(source, starts[min(index, len(starts) - 1)])[0])
+                return str(place(*key, int(m[2]))[0])
 
             lines, directive = [], ""
             for text in each["definition"].split("\n"):
@@ -201,13 +196,26 @@ class Program(Embedded, Stages):
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
+    def starts(self, path: str) -> list[int]:
+        """Where each token of a file starts."""
+        return lex(self.read(path), self.language.symbols).starts
+
+    def places(self, path: str, parsed: dict):
+        """The function that gives the line and column of a declaration's token. A type's declaration numbers
+        its tokens without its members, and its table maps them back."""
+        source, starts = self.read(path), self.starts(path)
+        found = {(each["label"], each["n"]): (each["first"], each["tokens"]) for each in parsed["declarations"]}
+
+        def place(label: str, n: int, token: int) -> tuple[int, int]:
+            first, table = found.get((label, n), (0, None))
+            index = first + (table[token] if table and token < len(table) else token)
+            return location(source, starts[min(index, len(starts) - 1)])
+        return place
+
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
-        source = self.read(path)
-        starts = lex(source, self.language.symbols).starts
-        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-        return [[self.display(path), *location(source, starts[(p := dmap.get((lbl, n), (0, None)))[0]
-                 + (p[1][tok] if p[1] else tok)]), code or default, msg]
-                for lbl, n, tok, code, msg in items if code or default]
+        place = self.places(path, parsed)
+        return [[self.display(path), *place(label, n, token), code or default, message]
+                for label, n, token, code, message in items if code or default]
 
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))
@@ -362,7 +370,7 @@ class Program(Embedded, Stages):
         items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
                   for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
         return {"module": module,
-                "has_forbids": any(info.get("forbids") or info.get("inner") for *_, info in items), "items": items}
+                "has_forbids": any({"forbids", "inner", "under"} & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
@@ -403,7 +411,7 @@ class Program(Embedded, Stages):
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
         by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language.error_effect, self.language.box_effects):
+        for p, *rest in effect_graph.verify(entries, self.language):
             by_p.setdefault(p, []).append(rest)
         return by_p
 

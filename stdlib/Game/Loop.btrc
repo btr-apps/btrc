@@ -209,10 +209,10 @@ public class GameLoop {
 	/// How long a step is.
 	@inline @realtime public f64 fixedStepSec { get => self.clock.fixedStepSec; }
 
-	/// How often the display shows a frame in a second.
+	/// How often the display shows a frame in a second, or 0 if that isn't known.
 	@inline @realtime public i64 displayRefreshHz { get => self.frameStream.refreshRateHz; }
 
-	/// How long a frame may take on this display.
+	/// How long a frame may take on this display, or 0 if its rate isn't known.
 	@inline @realtime public i64 targetFrameBudgetNs { get => self.frameStream.targetBudgetNs; }
 
 	/// How many steps and frames there were.
