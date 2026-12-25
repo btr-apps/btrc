@@ -97,18 +97,13 @@ class D3d12Encoder {
 	i64 colorCount = 0;
 	Vector<D3d12Resolve> resolves;
 	GpuCounts counts;
-	MemoryRange<D3d12CpuHandle> targetHandles;
-	MemoryRange<D3d12CpuHandle> depthHandle;
+	MemoryRange<D3D12_CPU_DESCRIPTOR_HANDLE> targetHandles;
+	MemoryRange<D3D12_CPU_DESCRIPTOR_HANDLE> depthHandle;
 	MemoryRange<f32> color;
 	// Zeros for the rest of a constant buffer that push constants fill only in part.
 	MemoryRange<u8> padding;
-	D3d12Viewport viewport;
-	D3d12Rect scissor;
-	D3d12VertexBufferView vertexView;
-	D3d12IndexBufferView indexView;
-	D3d12CbvDesc constantView;
-	D3d12SrvDesc readView;
-	D3d12UavDesc writeView;
+	D3D12_SHADER_RESOURCE_VIEW_DESC readView;
+	D3D12_UNORDERED_ACCESS_VIEW_DESC writeView;
 
 	D3d12Encoder(ID3D12Device device, D3d12CpuHeaps heaps, D3d12Entries entries, D3d12SubmitQueue submits, GpuPassUses uses) {
 		self.device = device;
@@ -127,27 +122,20 @@ class D3d12Encoder {
 		self.variant = D3d12Variant(DepthBias(), D3D12_STRIP_CUT_NONE);
 		self.resolves = Vector<D3d12Resolve>(i64(MAX_COLOR_ATTACHMENTS));
 		self.counts = GpuCounts();
-		self.targetHandles = MemoryRange.allocate<D3d12CpuHandle>(i64(MAX_COLOR_ATTACHMENTS));
-		self.depthHandle = MemoryRange.allocate<D3d12CpuHandle>(1);
+		self.targetHandles = MemoryRange.allocate<D3D12_CPU_DESCRIPTOR_HANDLE>(i64(MAX_COLOR_ATTACHMENTS));
+		self.depthHandle = MemoryRange.allocate<D3D12_CPU_DESCRIPTOR_HANDLE>(1);
 		self.color = MemoryRange.allocate<f32>(4);
 		MemoryRange<u8> padding = MemoryRange.allocate<u8>(D3D12_CONSTANT_ALIGNMENT);
 		padding.fill(0);
 		self.padding = padding;
-		self.viewport = D3d12Viewport();
-		self.scissor = D3d12Rect();
-		self.vertexView = D3d12VertexBufferView();
-		self.indexView = D3d12IndexBufferView();
-		self.constantView = D3d12CbvDesc();
-		D3d12SrvDesc srv = D3d12SrvDesc();
-		srv.setFormat(DXGI_FORMAT_R32_TYPELESS);
-		srv.setViewDimension(D3D12_SRV_DIMENSION_BUFFER);
-		srv.setShader4ComponentMapping(D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
-		srv.setBufFlags(D3D12_BUFFER_SRV_FLAG_RAW);
+		D3D12_SHADER_RESOURCE_VIEW_DESC srv = D3D12_SHADER_RESOURCE_VIEW_DESC();
+		srv.Format = DXGI_FORMAT_R32_TYPELESS;
+		srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		self.readView = srv;
-		D3d12UavDesc uav = D3d12UavDesc();
-		uav.setFormat(DXGI_FORMAT_R32_TYPELESS);
-		uav.setViewDimension(D3D12_UAV_DIMENSION_BUFFER);
-		uav.setBufFlags(D3D12_BUFFER_UAV_FLAG_RAW);
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uav = D3D12_UNORDERED_ACCESS_VIEW_DESC();
+		uav.Format = DXGI_FORMAT_R32_TYPELESS;
+		uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 		self.writeView = uav;
 	}
 
@@ -380,22 +368,12 @@ class D3d12Encoder {
 	}
 
 	private void setViewport(ID3D12GraphicsCommandList cl, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {
-		self.viewport.setTopLeftX(x);
-		self.viewport.setTopLeftY(y);
-		self.viewport.setWidth(width);
-		self.viewport.setHeight(height);
-		self.viewport.setMinDepth(minDepth);
-		self.viewport.setMaxDepth(maxDepth);
-		ID3D12GraphicsCommandList_RSSetViewports(cl, 1, self.viewport);
+		ID3D12GraphicsCommandList_RSSetViewports(cl, 1, D3D12_VIEWPORT(x, y, width, height, minDepth, maxDepth));
 	}
 
 	private void setScissor(ID3D12GraphicsCommandList cl, i32 x, i32 y, i32 width, i32 height) {
 		PassClip clip = PassClip(x, y, width, height, self.passWidth, self.passHeight);
-		self.scissor.setLeft(clip.x);
-		self.scissor.setTop(clip.y);
-		self.scissor.setRight(clip.x + clip.width);
-		self.scissor.setBottom(clip.y + clip.height);
-		ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, self.scissor);
+		ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, D3D12_RECT(clip.x, clip.y, clip.x + clip.width, clip.y + clip.height));
 	}
 
 	private void setBlend(ID3D12GraphicsCommandList cl, f32x4 color) {
@@ -447,10 +425,8 @@ class D3d12Encoder {
 			changed.stripCut = self.stripCutOf(bound);
 			self.setVariant(changed);
 		}
-		self.indexView.setBufferLocation(buf.address + u64(offset));
-		self.indexView.setSizeInBytes(d3d12ViewBytes(buf.byteLength - offset));
-		self.indexView.setFormat(index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT);
-		ID3D12GraphicsCommandList_IASetIndexBuffer(cl, self.indexView);
+		u32 format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+		ID3D12GraphicsCommandList_IASetIndexBuffer(cl, D3D12_INDEX_BUFFER_VIEW(buf.address + u64(offset), d3d12ViewBytes(buf.byteLength - offset), format));
 	}
 
 	/// Sets the views of the vertex buffers that changed and that the pipeline reads.
@@ -462,10 +438,8 @@ class D3d12Encoder {
 				// Without a buffer no attribute reads this slot, or `GpuCommandCheck` would have asked for one.
 				continue;
 			}
-			self.vertexView.setBufferLocation(source.address);
-			self.vertexView.setSizeInBytes(d3d12ViewBytes(source.bytes));
-			self.vertexView.setStrideInBytes(bound.strides[slot]);
-			ID3D12GraphicsCommandList_IASetVertexBuffers(cl, u32(slot), 1, self.vertexView);
+			D3D12_VERTEX_BUFFER_VIEW view = D3D12_VERTEX_BUFFER_VIEW(source.address, d3d12ViewBytes(source.bytes), bound.strides[slot]);
+			ID3D12GraphicsCommandList_IASetVertexBuffers(cl, u32(slot), 1, view);
 		}
 		self.vertexDirty &= ~bound.vertexSlots;
 	}
@@ -602,7 +576,7 @@ class D3d12Encoder {
 	}
 
 	/// The table with the views that `binds` names for `stage`. It writes one if there is none.
-	private D3d12GpuHandle findViews(D3d12SubmitSlot slot, GpuStageBinds binds, D3d12StageLayout stage) {
+	private D3D12_GPU_DESCRIPTOR_HANDLE findViews(D3d12SubmitSlot slot, GpuStageBinds binds, D3d12StageLayout stage) {
 		D3d12TableSet tables = stage.viewTables;
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.views, self.key);
@@ -617,7 +591,7 @@ class D3d12Encoder {
 		return self.views.gpuAt(tables.starts[at]);
 	}
 
-	private D3d12GpuHandle findSamplers(GpuStageBinds binds, D3d12StageLayout stage) {
+	private D3D12_GPU_DESCRIPTOR_HANDLE findSamplers(GpuStageBinds binds, D3d12StageLayout stage) {
 		D3d12TableSet tables = stage.samplerTables;
 		binds.fillKey(tables.bindings, 0, self.key);
 		i64 at = tables.find(self.samplers, self.key);
@@ -643,7 +617,7 @@ class D3d12Encoder {
 	}
 
 	/// Writes the descriptor for one register.
-	private void describe(D3d12SubmitSlot slot, GpuStageBinds binds, DxilBinding b, D3d12CpuHandle to) {
+	private void describe(D3d12SubmitSlot slot, GpuStageBinds binds, DxilBinding b, D3D12_CPU_DESCRIPTOR_HANDLE to) {
 		i64 at = i64(b.slot);
 		if (bindingSpace(b.kind) == SPACE_TEXTURE) {
 			D3d12TextureEntry tex = self.entries.texture(Handle<GpuTexture>(binds.ids[GPU_BIND_TEXTURES + at]));
@@ -655,22 +629,19 @@ class D3d12Encoder {
 		i64 offset = place.offset;
 		i64 end = place.pushMemory >= 0 ? offset + place.pushLength : buf.byteLength;
 		if (b.kind == ShaderBindingKind.UniformBuffer) {
-			self.constantView.setBufferLocation(buf.address + u64(offset));
-			self.constantView.setSizeInBytes(u32(Math.min(d3d12AlignUp(end - offset, D3D12_CONSTANT_ALIGNMENT), D3D12_MAX_CONSTANT_BYTES)));
-			ID3D12Device_CreateConstantBufferView(self.device, self.constantView, to);
+			i64 bytes = Math.min(d3d12AlignUp(end - offset, D3D12_CONSTANT_ALIGNMENT), D3D12_MAX_CONSTANT_BYTES);
+			ID3D12Device_CreateConstantBufferView(self.device, D3D12_CONSTANT_BUFFER_VIEW_DESC(buf.address + u64(offset), u32(bytes)), to);
 			return;
 		}
 		// A raw view counts 4-byte words. The buffer is large enough to round the last one up.
 		u64 firstWord = u64(offset / 4);
 		u32 words = u32((end - offset + 3) / 4);
 		if (b.readOnly) {
-			self.readView.setBufFirstElem(firstWord);
-			self.readView.setBufNumElems(words);
+			self.readView.Buffer = D3D12_BUFFER_SRV(firstWord, words, 0, D3D12_BUFFER_SRV_FLAG_RAW);
 			ID3D12Device_CreateShaderResourceView(self.device, buf.resource, self.readView, to);
 			return;
 		}
-		self.writeView.setBufFirstElem(firstWord);
-		self.writeView.setBufNumElems(words);
+		self.writeView.Buffer = D3D12_BUFFER_UAV(firstWord, words, 0, 0, D3D12_BUFFER_UAV_FLAG_RAW);
 		ID3D12Device_CreateUnorderedAccessView(self.device, buf.resource, self.writeView, to);
 	}
 }
@@ -693,7 +664,7 @@ void setD3d12Root(ID3D12GraphicsCommandList cl, bool compute, u32 parameter, u64
 	}
 }
 
-void setD3d12Table(ID3D12GraphicsCommandList cl, bool compute, u32 parameter, D3d12GpuHandle start) {
+void setD3d12Table(ID3D12GraphicsCommandList cl, bool compute, u32 parameter, D3D12_GPU_DESCRIPTOR_HANDLE start) {
 	if (compute) {
 		ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(cl, parameter, start);
 	} else {

@@ -735,6 +735,12 @@ handle-arrays = [
 	{ name = "ID3D12DescriptorHeapArray", handle = "ID3D12DescriptorHeap", c-type = "ID3D12DescriptorHeap *" },
 ]
 
+[native.bindings.fields]
+"p*s" = "count:Num*"
+"D3D12_INPUT_LAYOUT_DESC.pInputElementDescs" = "count:NumElements"
+"D3D12_SHADER_BYTECODE.pShaderBytecode" = "count:BytecodeLength"
+cbSize = "size"
+
 [native.bindings.resources]
 WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullable = true }
 
@@ -750,9 +756,9 @@ ID3D12Device_CreateCommandQueue = { parameters = { arg3 = "out_handle:ID3D12Comm
 ID3D12Device_CreateCommandAllocator = { parameters = { arg1 = "as:u32", arg3 = "out_handle:ID3D12CommandAllocator" } }
 ID3D12Device_CreateGraphicsPipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
 ID3D12Device_CreateComputePipelineState = { blocking = "compute", parameters = { arg3 = "out_handle:ID3D12PipelineState" } }
-checkArchitecture = { of = "ID3D12Device_CheckFeatureSupport", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12ArchitectureData" } }
-checkFormatSupport = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12FormatSupport" } }
-checkSampleLevels = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3d12SampleLevels" } }
+checkArchitecture = { of = "ID3D12Device_CheckFeatureSupport", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_ARCHITECTURE" } }
+checkFormatSupport = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_FORMAT_SUPPORT" } }
+checkSampleLevels = { of = "ID3D12Device_CheckFeatureSupport", status = "none", parameters = { arg1 = "as:u32", arg2 = "handle:D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS" } }
 ID3D12Device_GetDeviceRemovedReason = { status = "none" }
 ID3D12Device_CreateQueryHeap = { parameters = { arg3 = "out_handle:ID3D12QueryHeap" } }
 ID3D12Device_CreateCommandList = { parameters = { arg2 = "as:u32", arg4 = "null", arg6 = "out_handle:ID3D12GraphicsCommandList" } }
@@ -793,188 +799,6 @@ IDXGISwapChain3_ResizeBuffers = { parameters = { arg4 = "as:u32" } }
 IDXGISwapChain3_GetFrameLatencyWaitableObject = { result = "handle:WinHandle" }
 IDXGISwapChain3_CheckColorSpaceSupport = { parameters = { arg1 = "as:u32", arg2 = "out" } }
 IDXGISwapChain3_SetColorSpace1 = { parameters = { arg1 = "as:u32" } }
-
-[[native.bindings.records]]
-name = "D3d12CpuHandle"
-c-type = "D3D12_CPU_DESCRIPTOR_HANDLE"
-by-value = true
-fields = [{ name = "ptr", type = "i64", c-type = "SIZE_T" }]
-[[native.bindings.records]]
-name = "D3d12GpuHandle"
-c-type = "D3D12_GPU_DESCRIPTOR_HANDLE"
-by-value = true
-fields = [{ name = "ptr", type = "u64", c-type = "UINT64" }]
-[[native.bindings.records]]
-name = "D3d12Guid"
-c-type = "GUID"
-handle-pattern = "^REFIID$"
-fields = [{ name = "Data1", type = "u32", c-type = "unsigned __LONG32" }, { name = "Data2", type = "u16", c-type = "unsigned short" }, { name = "Data3", type = "u16", c-type = "unsigned short" }, { name = "Data4", kind = "bytes", max-len = 8 }]
-[[native.bindings.records]]
-name = "D3d12CommandQueueDesc"
-c-type = "D3D12_COMMAND_QUEUE_DESC"
-fields = [{ name = "Type", type = "u32", c-type = "D3D12_COMMAND_LIST_TYPE" }, { name = "Priority", type = "i32", c-type = "INT" }, { name = "Flags", type = "u32", c-type = "D3D12_COMMAND_QUEUE_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12DescriptorHeapDesc"
-c-type = "D3D12_DESCRIPTOR_HEAP_DESC"
-fields = [{ name = "Type", type = "u32", c-type = "D3D12_DESCRIPTOR_HEAP_TYPE" }, { name = "NumDescriptors", type = "u32", c-type = "UINT" }, { name = "Flags", type = "u32", c-type = "D3D12_DESCRIPTOR_HEAP_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12HeapProperties"
-c-type = "D3D12_HEAP_PROPERTIES"
-fields = [{ name = "Type", type = "u32", c-type = "D3D12_HEAP_TYPE" }]
-[[native.bindings.records]]
-name = "D3d12HeapDesc"
-c-type = "D3D12_HEAP_DESC"
-fields = [{ name = "SizeInBytes", type = "u64", c-type = "UINT64" }, { name = "Properties.Type", btrc = "heapType", type = "u32", c-type = "D3D12_HEAP_TYPE" }, { name = "Alignment", type = "u64", c-type = "UINT64" }, { name = "Flags", type = "u32", c-type = "D3D12_HEAP_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12AllocationInfo"
-c-type = "D3D12_RESOURCE_ALLOCATION_INFO"
-by-value = true
-fields = [{ name = "SizeInBytes", btrc = "sizeInBytes", type = "i64", c-type = "UINT64" }, { name = "Alignment", btrc = "alignment", type = "i64", c-type = "UINT64" }]
-[[native.bindings.records]]
-name = "D3d12ResourceDesc"
-c-type = "D3D12_RESOURCE_DESC"
-fields = [{ name = "Dimension", type = "u32", c-type = "D3D12_RESOURCE_DIMENSION" }, { name = "Alignment", type = "u64", c-type = "UINT64" }, { name = "Width", type = "u64", c-type = "UINT64" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "DepthOrArraySize", type = "u16", c-type = "UINT16" }, { name = "MipLevels", type = "u16", c-type = "UINT16" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "Layout", type = "u32", c-type = "D3D12_TEXTURE_LAYOUT" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12Range"
-c-type = "D3D12_RANGE"
-fields = [{ name = "Begin", type = "i64", c-type = "SIZE_T" }, { name = "End", type = "i64", c-type = "SIZE_T" }]
-[[native.bindings.records]]
-name = "D3d12ResourceBarrier"
-c-type = "D3D12_RESOURCE_BARRIER"
-array = true
-array-handle-pattern = "^const D3D12_RESOURCE_BARRIER \\*$"
-fields = [{ name = "Type", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_TYPE" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_BARRIER_FLAGS" }, { name = "Transition.pResource", btrc = "transResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "Transition.Subresource", btrc = "transSubresource", type = "u32", c-type = "UINT" }, { name = "Transition.StateBefore", btrc = "transBefore", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "Transition.StateAfter", btrc = "transAfter", type = "u32", c-type = "D3D12_RESOURCE_STATES" }, { name = "UAV.pResource", btrc = "uavResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }]
-[[native.bindings.records]]
-name = "D3d12TexCopyLocation"
-c-type = "D3D12_TEXTURE_COPY_LOCATION"
-fields = [
-	{ name = "pResource", kind = "handle", handle = "ID3D12Resource", c-type = "ID3D12Resource *" }, { name = "Type", type = "u32", c-type = "D3D12_TEXTURE_COPY_TYPE" }, { name = "SubresourceIndex", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Offset", btrc = "fpOffset", type = "u64", c-type = "UINT64" },
-	{ name = "PlacedFootprint.Footprint.Format", btrc = "fpFormat", type = "u32", c-type = "DXGI_FORMAT" }, { name = "PlacedFootprint.Footprint.Width", btrc = "fpWidth", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.Height", btrc = "fpHeight", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.Depth", btrc = "fpDepth", type = "u32", c-type = "UINT" }, { name = "PlacedFootprint.Footprint.RowPitch", btrc = "fpRowPitch", type = "u32", c-type = "UINT" },
-]
-[[native.bindings.records]]
-name = "D3d12Box"
-c-type = "D3D12_BOX"
-fields = [{ name = "left", type = "u32", c-type = "UINT" }, { name = "top", type = "u32", c-type = "UINT" }, { name = "front", type = "u32", c-type = "UINT" }, { name = "right", type = "u32", c-type = "UINT" }, { name = "bottom", type = "u32", c-type = "UINT" }, { name = "back", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12Viewport"
-c-type = "D3D12_VIEWPORT"
-fields = [{ name = "TopLeftX", type = "f32", c-type = "FLOAT" }, { name = "TopLeftY", type = "f32", c-type = "FLOAT" }, { name = "Width", type = "f32", c-type = "FLOAT" }, { name = "Height", type = "f32", c-type = "FLOAT" }, { name = "MinDepth", type = "f32", c-type = "FLOAT" }, { name = "MaxDepth", type = "f32", c-type = "FLOAT" }]
-[[native.bindings.records]]
-name = "D3d12Rect"
-c-type = "D3D12_RECT"
-fields = [{ name = "left", type = "i32", c-type = "LONG" }, { name = "top", type = "i32", c-type = "LONG" }, { name = "right", type = "i32", c-type = "LONG" }, { name = "bottom", type = "i32", c-type = "LONG" }]
-[[native.bindings.records]]
-name = "D3d12VertexBufferView"
-c-type = "D3D12_VERTEX_BUFFER_VIEW"
-fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }, { name = "StrideInBytes", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12IndexBufferView"
-c-type = "D3D12_INDEX_BUFFER_VIEW"
-fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }]
-[[native.bindings.records]]
-name = "D3d12SamplerDesc"
-c-type = "D3D12_SAMPLER_DESC"
-fields = [{ name = "Filter", type = "u32", c-type = "D3D12_FILTER" }, { name = "AddressU", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "AddressV", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "AddressW", type = "u32", c-type = "D3D12_TEXTURE_ADDRESS_MODE" }, { name = "MaxAnisotropy", type = "u32", c-type = "UINT" }, { name = "ComparisonFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" }, { name = "BorderColor", kind = "bytes", max-len = 16 }, { name = "MinLOD", type = "f32", c-type = "FLOAT" }, { name = "MaxLOD", type = "f32", c-type = "FLOAT" }]
-[[native.bindings.records]]
-name = "D3d12CbvDesc"
-c-type = "D3D12_CONSTANT_BUFFER_VIEW_DESC"
-fields = [{ name = "BufferLocation", type = "u64", c-type = "D3D12_GPU_VIRTUAL_ADDRESS" }, { name = "SizeInBytes", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12UavDesc"
-c-type = "D3D12_UNORDERED_ACCESS_VIEW_DESC"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_UAV_DIMENSION" }, { name = "Buffer.FirstElement", btrc = "bufFirstElem", type = "u64", c-type = "UINT64" }, { name = "Buffer.NumElements", btrc = "bufNumElems", type = "u32", c-type = "UINT" }, { name = "Buffer.Flags", btrc = "bufFlags", type = "u32", c-type = "D3D12_BUFFER_UAV_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12SrvDesc"
-c-type = "D3D12_SHADER_RESOURCE_VIEW_DESC"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_SRV_DIMENSION" }, { name = "Shader4ComponentMapping", type = "u32", c-type = "UINT" }, { name = "Buffer.FirstElement", btrc = "bufFirstElem", type = "u64", c-type = "UINT64" }, { name = "Buffer.NumElements", btrc = "bufNumElems", type = "u32", c-type = "UINT" }, { name = "Buffer.Flags", btrc = "bufFlags", type = "u32", c-type = "D3D12_BUFFER_SRV_FLAGS" }, { name = "Texture2D.MipLevels", btrc = "tex2dMipLevels", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipLevels", btrc = "tex2dArrMipLevels", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12RtvDesc"
-c-type = "D3D12_RENDER_TARGET_VIEW_DESC"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_RTV_DIMENSION" }, { name = "Texture2D.MipSlice", btrc = "tex2dMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipSlice", btrc = "tex2dArrMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.FirstArraySlice", btrc = "tex2dArrFirstSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12DsvDesc"
-c-type = "D3D12_DEPTH_STENCIL_VIEW_DESC"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "ViewDimension", type = "u32", c-type = "D3D12_DSV_DIMENSION" }, { name = "Texture2D.MipSlice", btrc = "tex2dMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.MipSlice", btrc = "tex2dArrMipSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.FirstArraySlice", btrc = "tex2dArrFirstSlice", type = "u32", c-type = "UINT" }, { name = "Texture2DArray.ArraySize", btrc = "tex2dArrSize", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12DescriptorRange"
-c-type = "D3D12_DESCRIPTOR_RANGE"
-array = true
-fields = [{ name = "RangeType", type = "u32", c-type = "D3D12_DESCRIPTOR_RANGE_TYPE" }, { name = "NumDescriptors", type = "u32", c-type = "UINT" }, { name = "BaseShaderRegister", type = "u32", c-type = "UINT" }, { name = "RegisterSpace", type = "u32", c-type = "UINT" }, { name = "OffsetInDescriptorsFromTableStart", btrc = "tableOffset", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12RootParameter"
-c-type = "D3D12_ROOT_PARAMETER"
-array = true
-fields = [
-	{ name = "ParameterType", type = "u32", c-type = "D3D12_ROOT_PARAMETER_TYPE" }, { name = "DescriptorTable.NumDescriptorRanges", btrc = "tableRangeCount", type = "u32", c-type = "UINT" }, { name = "Descriptor.ShaderRegister", btrc = "rootRegister", type = "u32", c-type = "UINT" }, { name = "Descriptor.RegisterSpace", btrc = "rootSpace", type = "u32", c-type = "UINT" },
-	{ name = "Constants.ShaderRegister", btrc = "constantsRegister", type = "u32", c-type = "UINT" }, { name = "Constants.RegisterSpace", btrc = "constantsSpace", type = "u32", c-type = "UINT" }, { name = "Constants.Num32BitValues", btrc = "constantsCount", type = "u32", c-type = "UINT" },
-	{ name = "DescriptorTable.pDescriptorRanges", btrc = "tableRanges", kind = "handle", handle = "D3d12DescriptorRangeArray", c-type = "const D3D12_DESCRIPTOR_RANGE *" }, { name = "ShaderVisibility", type = "u32", c-type = "D3D12_SHADER_VISIBILITY" },
-]
-[[native.bindings.records]]
-name = "D3d12RootSignatureDesc"
-c-type = "D3D12_ROOT_SIGNATURE_DESC"
-fields = [{ name = "NumParameters", type = "u32", c-type = "UINT" }, { name = "pParameters", kind = "handle", handle = "D3d12RootParameterArray", c-type = "const D3D12_ROOT_PARAMETER *" }, { name = "Flags", type = "u32", c-type = "D3D12_ROOT_SIGNATURE_FLAGS" }]
-[[native.bindings.records]]
-name = "D3d12InputElementDesc"
-c-type = "D3D12_INPUT_ELEMENT_DESC"
-array = true
-fields = [{ name = "SemanticName", kind = "cstr_ptr" }, { name = "SemanticIndex", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "InputSlot", type = "u32", c-type = "UINT" }, { name = "AlignedByteOffset", type = "u32", c-type = "UINT" }, { name = "InputSlotClass", type = "u32", c-type = "D3D12_INPUT_CLASSIFICATION" }, { name = "InstanceDataStepRate", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12GraphicsPsoDesc"
-c-type = "D3D12_GRAPHICS_PIPELINE_STATE_DESC"
-fields = [
-	{ name = "pRootSignature", kind = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }, { name = "VS.pShaderBytecode", btrc = "vsCode", kind = "bytes_ptr", c-type = "const void *", len-field = "VS.BytecodeLength", len-c-type = "SIZE_T" }, { name = "PS.pShaderBytecode", btrc = "psCode", kind = "bytes_ptr", c-type = "const void *", len-field = "PS.BytecodeLength", len-c-type = "SIZE_T" },
-	{ name = "InputLayout.pInputElementDescs", btrc = "inputElems", kind = "handle", handle = "D3d12InputElementDescArray", c-type = "const D3D12_INPUT_ELEMENT_DESC *" }, { name = "InputLayout.NumElements", btrc = "inputCount", type = "u32", c-type = "UINT" }, { name = "RasterizerState.FillMode", btrc = "fillMode", type = "u32", c-type = "D3D12_FILL_MODE" }, { name = "RasterizerState.CullMode", btrc = "cullMode", type = "u32", c-type = "D3D12_CULL_MODE" },
-	{ name = "RasterizerState.FrontCounterClockwise", btrc = "frontCCW", type = "i32", c-type = "WINBOOL" }, { name = "RasterizerState.DepthBias", btrc = "depthBias", type = "i32", c-type = "INT" }, { name = "RasterizerState.DepthBiasClamp", btrc = "depthBiasClamp", type = "f32", c-type = "FLOAT" }, { name = "RasterizerState.SlopeScaledDepthBias", btrc = "slopeScaledDepthBias", type = "f32", c-type = "FLOAT" }, { name = "RasterizerState.DepthClipEnable", btrc = "depthClipEnable", type = "i32", c-type = "WINBOOL" },
-	{ name = "SampleMask", type = "u32", c-type = "UINT" }, { name = "IBStripCutValue", btrc = "stripCut", type = "u32", c-type = "D3D12_INDEX_BUFFER_STRIP_CUT_VALUE" }, { name = "PrimitiveTopologyType", type = "u32", c-type = "D3D12_PRIMITIVE_TOPOLOGY_TYPE" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "NumRenderTargets", type = "u32", c-type = "UINT" }, { name = "BlendState.IndependentBlendEnable", btrc = "independentBlend", type = "i32", c-type = "WINBOOL" }, { name = "RTVFormats", btrc = "rtvFormats", kind = "bytes", max-len = 32 }, { name = "DSVFormat", btrc = "dsvFormat", type = "u32", c-type = "DXGI_FORMAT" },
-	{ name = "BlendState.RenderTarget[0].BlendEnable", btrc = "rt0BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[0].SrcBlend", btrc = "rt0SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].DestBlend", btrc = "rt0DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].BlendOp", btrc = "rt0BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[0].SrcBlendAlpha", btrc = "rt0SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].DestBlendAlpha", btrc = "rt0DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[0].BlendOpAlpha", btrc = "rt0BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[0].RenderTargetWriteMask", btrc = "rt0WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[1].BlendEnable", btrc = "rt1BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[1].SrcBlend", btrc = "rt1SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].DestBlend", btrc = "rt1DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].BlendOp", btrc = "rt1BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[1].SrcBlendAlpha", btrc = "rt1SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].DestBlendAlpha", btrc = "rt1DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[1].BlendOpAlpha", btrc = "rt1BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[1].RenderTargetWriteMask", btrc = "rt1WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[2].BlendEnable", btrc = "rt2BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[2].SrcBlend", btrc = "rt2SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].DestBlend", btrc = "rt2DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].BlendOp", btrc = "rt2BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[2].SrcBlendAlpha", btrc = "rt2SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].DestBlendAlpha", btrc = "rt2DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[2].BlendOpAlpha", btrc = "rt2BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[2].RenderTargetWriteMask", btrc = "rt2WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[3].BlendEnable", btrc = "rt3BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[3].SrcBlend", btrc = "rt3SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].DestBlend", btrc = "rt3DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].BlendOp", btrc = "rt3BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[3].SrcBlendAlpha", btrc = "rt3SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].DestBlendAlpha", btrc = "rt3DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[3].BlendOpAlpha", btrc = "rt3BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[3].RenderTargetWriteMask", btrc = "rt3WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[4].BlendEnable", btrc = "rt4BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[4].SrcBlend", btrc = "rt4SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].DestBlend", btrc = "rt4DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].BlendOp", btrc = "rt4BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[4].SrcBlendAlpha", btrc = "rt4SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].DestBlendAlpha", btrc = "rt4DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[4].BlendOpAlpha", btrc = "rt4BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[4].RenderTargetWriteMask", btrc = "rt4WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[5].BlendEnable", btrc = "rt5BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[5].SrcBlend", btrc = "rt5SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].DestBlend", btrc = "rt5DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].BlendOp", btrc = "rt5BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[5].SrcBlendAlpha", btrc = "rt5SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].DestBlendAlpha", btrc = "rt5DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[5].BlendOpAlpha", btrc = "rt5BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[5].RenderTargetWriteMask", btrc = "rt5WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[6].BlendEnable", btrc = "rt6BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[6].SrcBlend", btrc = "rt6SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].DestBlend", btrc = "rt6DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].BlendOp", btrc = "rt6BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[6].SrcBlendAlpha", btrc = "rt6SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].DestBlendAlpha", btrc = "rt6DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[6].BlendOpAlpha", btrc = "rt6BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[6].RenderTargetWriteMask", btrc = "rt6WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "BlendState.RenderTarget[7].BlendEnable", btrc = "rt7BlendEnable", type = "i32", c-type = "WINBOOL" }, { name = "BlendState.RenderTarget[7].SrcBlend", btrc = "rt7SrcBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].DestBlend", btrc = "rt7DstBlend", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].BlendOp", btrc = "rt7BlendOp", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[7].SrcBlendAlpha", btrc = "rt7SrcBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].DestBlendAlpha", btrc = "rt7DstBlendAlpha", type = "u32", c-type = "D3D12_BLEND" }, { name = "BlendState.RenderTarget[7].BlendOpAlpha", btrc = "rt7BlendOpAlpha", type = "u32", c-type = "D3D12_BLEND_OP" }, { name = "BlendState.RenderTarget[7].RenderTargetWriteMask", btrc = "rt7WriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "DepthStencilState.DepthEnable", btrc = "depthEnable", type = "i32", c-type = "WINBOOL" }, { name = "DepthStencilState.DepthWriteMask", btrc = "depthWriteMask", type = "u32", c-type = "D3D12_DEPTH_WRITE_MASK" }, { name = "DepthStencilState.DepthFunc", btrc = "depthFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" }, { name = "DepthStencilState.StencilEnable", btrc = "stencilEnable", type = "i32", c-type = "WINBOOL" }, { name = "DepthStencilState.StencilReadMask", btrc = "stencilReadMask", type = "u8", c-type = "UINT8" }, { name = "DepthStencilState.StencilWriteMask", btrc = "stencilWriteMask", type = "u8", c-type = "UINT8" },
-	{ name = "DepthStencilState.FrontFace.StencilFailOp", btrc = "frontFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilDepthFailOp", btrc = "frontDepthFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilPassOp", btrc = "frontPass", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.FrontFace.StencilFunc", btrc = "frontFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" },
-	{ name = "DepthStencilState.BackFace.StencilFailOp", btrc = "backFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilDepthFailOp", btrc = "backDepthFail", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilPassOp", btrc = "backPass", type = "u32", c-type = "D3D12_STENCIL_OP" }, { name = "DepthStencilState.BackFace.StencilFunc", btrc = "backFunc", type = "u32", c-type = "D3D12_COMPARISON_FUNC" },
-]
-[[native.bindings.records]]
-name = "D3d12ComputePsoDesc"
-c-type = "D3D12_COMPUTE_PIPELINE_STATE_DESC"
-fields = [{ name = "pRootSignature", kind = "handle", handle = "ID3D12RootSignature", c-type = "ID3D12RootSignature *" }, { name = "CS.pShaderBytecode", btrc = "csCode", kind = "bytes_ptr", c-type = "const void *", len-field = "CS.BytecodeLength", len-c-type = "SIZE_T" }]
-[[native.bindings.records]]
-name = "DxgiSwapChainDesc1"
-c-type = "DXGI_SWAP_CHAIN_DESC1"
-fields = [{ name = "Width", type = "u32", c-type = "UINT" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "BufferUsage", type = "u32", c-type = "DXGI_USAGE" }, { name = "BufferCount", type = "u32", c-type = "UINT" }, { name = "Scaling", type = "u32", c-type = "DXGI_SCALING" }, { name = "SwapEffect", type = "u32", c-type = "DXGI_SWAP_EFFECT" }, { name = "AlphaMode", type = "u32", c-type = "DXGI_ALPHA_MODE" }, { name = "Flags", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "D3d12Luid"
-c-type = "LUID"
-by-value = true
-fields = [{ name = "LowPart", type = "u32", c-type = "DWORD" }, { name = "HighPart", type = "i32", c-type = "LONG" }]
-[[native.bindings.records]]
-name = "D3d12ArchitectureData"
-c-type = "D3D12_FEATURE_DATA_ARCHITECTURE"
-fields = [{ name = "UMA", btrc = "unified", type = "i32", read-only = true }]
-[[native.bindings.records]]
-name = "D3d12FormatSupport"
-c-type = "D3D12_FEATURE_DATA_FORMAT_SUPPORT"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "Support1", btrc = "support", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "D3d12SampleLevels"
-c-type = "D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS"
-fields = [{ name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleCount", type = "u32", c-type = "UINT" }, { name = "NumQualityLevels", btrc = "levels", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "D3d12QueryHeapDesc"
-c-type = "D3D12_QUERY_HEAP_DESC"
-fields = [{ name = "Type", type = "u32", c-type = "D3D12_QUERY_HEAP_TYPE" }, { name = "Count", type = "u32", c-type = "UINT" }]
-[[native.bindings.records]]
-name = "DxgiAdapterDesc1"
-c-type = "DXGI_ADAPTER_DESC1"
-fields = [{ name = "Description", btrc = "description", kind = "wstr", max-len = 128 }, { name = "VendorId", btrc = "vendorId", type = "u32", read-only = true }, { name = "DeviceId", btrc = "deviceId", type = "u32", read-only = true }, { name = "DedicatedVideoMemory", btrc = "ownMemory", type = "i64", read-only = true }, { name = "SharedSystemMemory", btrc = "sharedMemory", type = "i64", read-only = true }, { name = "Flags", btrc = "flags", type = "u32", read-only = true }]
-[[native.bindings.records]]
-name = "DwmTimingInfo"
-c-type = "DWM_TIMING_INFO"
-fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRefresh.uiNumerator", btrc = "refreshNumerator", type = "u32", read-only = true }, { name = "rateRefresh.uiDenominator", btrc = "refreshDenominator", type = "u32", read-only = true }]
 
 [[native.libraries]]
 os = ["linux", "windows"]

@@ -31,8 +31,8 @@ class D3d12ShaderHeap {
 
 	D3d12ShaderHeap(ID3D12Device device, u32 type, i64 capacity, i64 most) {
 		ID3D12DescriptorHeap made = createD3d12Heap(device, type, capacity, true);
-		D3d12CpuHandle cpu = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(made);
-		D3d12GpuHandle gpu = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(made);
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(made);
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(made);
 		self.device = device;
 		self.type = type;
 		self.capacity = capacity;
@@ -53,8 +53,8 @@ class D3d12ShaderHeap {
 	ID3D12DescriptorHeap replace() {
 		i64 larger = Math.min(self.capacity * 2, self.most);
 		ID3D12DescriptorHeap made = createD3d12Heap(self.device, self.type, larger, true);
-		D3d12CpuHandle cpu = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(made);
-		D3d12GpuHandle gpu = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(made);
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(made);
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(made);
 		ID3D12DescriptorHeap before = self.heap;
 		self.heap = made;
 		self.capacity = larger;
@@ -65,12 +65,12 @@ class D3d12ShaderHeap {
 		return before;
 	}
 
-	D3d12CpuHandle cpuAt(i64 index) {
-		return D3d12CpuHandle(self.cpuStart + index * self.stride);
+	D3D12_CPU_DESCRIPTOR_HANDLE cpuAt(i64 index) {
+		return D3D12_CPU_DESCRIPTOR_HANDLE(self.cpuStart + index * self.stride);
 	}
 
-	D3d12GpuHandle gpuAt(i64 index) {
-		return D3d12GpuHandle(self.gpuStart + u64(index * self.stride));
+	D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(i64 index) {
+		return D3D12_GPU_DESCRIPTOR_HANDLE(self.gpuStart + u64(index * self.stride));
 	}
 }
 

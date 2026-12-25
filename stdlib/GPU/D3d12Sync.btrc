@@ -65,13 +65,13 @@ class D3d12Track {
 /// reads need nothing and two unordered writes a barrier of their own.
 class D3d12SyncRecorder {
 	Vector<D3d12Track> used;
-	D3d12ResourceBarrierArray barriers;
+	D3D12_RESOURCE_BARRIER barriers;
 	i64 count = 0;
 	i64 command = 1;
 
 	D3d12SyncRecorder() {
 		self.used = Vector<D3d12Track>(64);
-		self.barriers = D3d12ResourceBarrierArray(D3D12_BARRIER_BATCH);
+		self.barriers = D3D12_RESOURCE_BARRIER(D3D12_BARRIER_BATCH);
 	}
 
 	/// Starts the next command: a draw, dispatch, copy or clear.
@@ -87,29 +87,29 @@ class D3d12SyncRecorder {
 		}
 	}
 
-	private D3d12ResourceBarrier next(ID3D12GraphicsCommandList cl) {
+	private D3D12_RESOURCE_BARRIER next(ID3D12GraphicsCommandList cl) {
 		if (self.count == D3D12_BARRIER_BATCH) {
 			self.flush(cl);
 		}
-		D3d12ResourceBarrier b = self.barriers.at(self.count);
+		D3D12_RESOURCE_BARRIER b = self.barriers[self.count];
 		self.count += 1;
 		return b;
 	}
 
 	void transition(ID3D12GraphicsCommandList cl, ID3D12Resource resource, u32 subresource, u32 before, u32 after) {
-		D3d12ResourceBarrier b = self.next(cl);
-		b.setType(D3D12_RESOURCE_BARRIER_TYPE_TRANSITION);
-		b.setTransResource(resource);
-		b.setTransSubresource(subresource);
-		b.setTransBefore(before);
-		b.setTransAfter(after);
+		D3D12_RESOURCE_BARRIER b = self.next(cl);
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		b.Transition.pResource = resource;
+		b.Transition.Subresource = subresource;
+		b.Transition.StateBefore = before;
+		b.Transition.StateAfter = after;
 	}
 
 	/// Makes later unordered accesses of `resource` wait for the earlier ones.
 	private void order(ID3D12GraphicsCommandList cl, ID3D12Resource resource) {
-		D3d12ResourceBarrier b = self.next(cl);
-		b.setType(D3D12_RESOURCE_BARRIER_TYPE_UAV);
-		b.setUavResource(resource);
+		D3D12_RESOURCE_BARRIER b = self.next(cl);
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		b.UAV.pResource = resource;
 	}
 
 	/// Prepares a buffer in GPU memory for a use in state `want`.
@@ -185,9 +185,8 @@ class D3d12SyncRecorder {
 	/// Lets go of the resources in recorded barriers, which a swapchain needs before it can resize.
 	void forget() {
 		for (i64 i = 0; i < D3D12_BARRIER_BATCH; i += 1) {
-			D3d12ResourceBarrier b = self.barriers.at(i);
-			b.setUavResource(null);
-			b.setTransResource(null);
+			// A barrier for unordered accesses has its resource in the same place.
+			self.barriers[i].Transition.pResource = null;
 		}
 	}
 

@@ -262,7 +262,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 
 	public Handle<GpuSampler> createSampler(SamplerDesc desc) {
 		D3d12Objects d3d = self.live();
-		D3d12SamplerDesc described = describeD3d12Sampler(desc);
+		D3D12_SAMPLER_DESC described = describeD3d12Sampler(desc);
 		i32 index = d3d.heaps.samplers.take();
 		ID3D12Device_CreateSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
 		Handle<GpuSampler> id = self.resources.addSampler();

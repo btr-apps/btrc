@@ -50,18 +50,18 @@ class D3d12OpenDevice {
 
 	/// The `D3D12_FORMAT_SUPPORT1` flags of `format`, or none if the device doesn't know it.
 	private u32 supportOf(u32 format) {
-		D3d12FormatSupport told = D3d12FormatSupport();
-		told.setFormat(format);
-		i32 status = checkFormatSupport(self.device, D3D12_FEATURE_FORMAT_SUPPORT, told, u32(D3d12FormatSupport.byteSize()));
-		return status < 0 ? 0 : told.support();
+		D3D12_FEATURE_DATA_FORMAT_SUPPORT told = D3D12_FEATURE_DATA_FORMAT_SUPPORT();
+		told.Format = format;
+		i32 status = checkFormatSupport(self.device, D3D12_FEATURE_FORMAT_SUPPORT, told, u32(D3D12_FEATURE_DATA_FORMAT_SUPPORT.byteSize()));
+		return status < 0 ? 0 : told.Support1;
 	}
 
 	private bool hasSamples(u32 format, u32 count) {
-		D3d12SampleLevels told = D3d12SampleLevels();
-		told.setFormat(format);
-		told.setSampleCount(count);
-		i32 status = checkSampleLevels(self.device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, told, u32(D3d12SampleLevels.byteSize()));
-		return status >= 0 && told.levels() > 0;
+		D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS told = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS();
+		told.Format = format;
+		told.SampleCount = count;
+		i32 status = checkSampleLevels(self.device, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, told, u32(D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS.byteSize()));
+		return status >= 0 && told.NumQualityLevels > 0;
 	}
 
 	/// What the device can do with textures of `format`.
@@ -90,7 +90,7 @@ class D3d12OpenDevice {
 /// Opens a device of feature level 11.0, the lowest that Direct3D 12 has: nothing in the backend needs more.
 ID3D12Device createD3d12Device() {
 	try {
-		return D3D12CreateDevice(null, D3D_FEATURE_LEVEL_11_0, iidID3D12Device());
+		return D3D12CreateDevice(null, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device);
 	} catch (PlatformError e) {
 		if (e.code == DXGI_ERROR_UNSUPPORTED || e.code == DXGI_ERROR_NOT_FOUND) {
 			throw StateError("Direct3D 12 found no GPU that supports feature level 11.0");
@@ -101,21 +101,21 @@ ID3D12Device createD3d12Device() {
 
 D3d12OpenDevice openD3d12Device() {
 	ID3D12Device dev = createD3d12Device();
-	D3d12CommandQueueDesc qd = D3d12CommandQueueDesc();
-	qd.setType(D3D12_COMMAND_LIST_TYPE_DIRECT);
-	ID3D12CommandQueue queue = ID3D12Device_CreateCommandQueue(dev, qd, iidID3D12CommandQueue());
-	IDXGIFactory4 factory = CreateDXGIFactory2(0, iidIDXGIFactory4());
-	D3d12Luid luid = ID3D12Device_GetAdapterLuid(dev);
-	DxgiAdapterDesc1 adapter = DxgiAdapterDesc1();
-	IDXGIAdapter1_GetDesc1(IDXGIFactory4_EnumAdapterByLuid(factory, luid, iidIDXGIAdapter1()), adapter);
-	D3d12ArchitectureData built = D3d12ArchitectureData();
-	checkArchitecture(dev, D3D12_FEATURE_ARCHITECTURE, built, u32(D3d12ArchitectureData.byteSize()));
-	bool unified = built.unified() != 0;
-	bool isWarp = adapter.vendorId() == WARP_VENDOR_ID && adapter.deviceId() == WARP_DEVICE_ID;
-	i64 total = unified ? adapter.sharedMemory() : adapter.ownMemory();
+	D3D12_COMMAND_QUEUE_DESC qd = D3D12_COMMAND_QUEUE_DESC();
+	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+	ID3D12CommandQueue queue = ID3D12Device_CreateCommandQueue(dev, qd, IID_ID3D12CommandQueue);
+	IDXGIFactory4 factory = CreateDXGIFactory2(0, IID_IDXGIFactory4);
+	LUID luid = ID3D12Device_GetAdapterLuid(dev);
+	DXGI_ADAPTER_DESC1 adapter = DXGI_ADAPTER_DESC1();
+	IDXGIAdapter1_GetDesc1(IDXGIFactory4_EnumAdapterByLuid(factory, luid, IID_IDXGIAdapter1), adapter);
+	D3D12_FEATURE_DATA_ARCHITECTURE built = D3D12_FEATURE_DATA_ARCHITECTURE();
+	checkArchitecture(dev, D3D12_FEATURE_ARCHITECTURE, built, u32(D3D12_FEATURE_DATA_ARCHITECTURE.byteSize()));
+	bool unified = built.UMA != 0;
+	bool isWarp = adapter.VendorId == WARP_VENDOR_ID && adapter.DeviceId == WARP_DEVICE_ID;
+	i64 total = unified ? i64(adapter.SharedSystemMemory) : i64(adapter.DedicatedVideoMemory);
 	i64 largest = Math.min(Math.max(total / 4, D3D12_MIN_MAX_RESOURCE_BYTES), D3D12_MAX_MAX_RESOURCE_BYTES);
 	f64 ticksPerSecond = f64(ID3D12CommandQueue_GetTimestampFrequency(queue));
-	bool isSoftware = isWarp || (adapter.flags() & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
-	GpuAdapterInfo info = GpuAdapterInfo(UTF8.decodeUTF16UnitsNullTerminated(adapter.description()), gpuVendorName(adapter.vendorId()), GpuBackendKind.D3D12, isSoftware, unified);
+	bool isSoftware = isWarp || (adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+	GpuAdapterInfo info = GpuAdapterInfo(UTF8.decodeUTF16UnitsNullTerminated(adapter.Description), gpuVendorName(adapter.VendorId), GpuBackendKind.D3D12, isSoftware, unified);
 	return D3d12OpenDevice(dev, D3d12Memory(dev, total), queue, factory, info, largest, 1000000000.0 / ticksPerSecond);
 }
