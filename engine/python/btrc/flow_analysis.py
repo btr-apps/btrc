@@ -344,8 +344,9 @@ class Flow(Members):
         feature that would narrow it: its first one for a variable, which a test can narrow, and
         its last one for any other expression."""
         rows = [list(value) if isinstance(value, list) else [value] for value in given]
-        for row in reversed(rows[setter:]):  # the last one first, so that the one which makes an overload fit is needed;
-            # a setter's first one is the property, which no narrowing changes
+        # From the last one, so that the one which lets an overload fit is needed first. A setter's first one is the
+        # property itself, which nothing narrows.
+        for row in reversed(rows[setter:]):
             for index in reversed(range(len(row))):
                 each = row[index]
                 target = each.values[1] if isinstance(each, Core) and each.feature.named_argument else each

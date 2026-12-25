@@ -151,6 +151,13 @@ class TypeCode:
         text = settled(written(self.language, node, self.leaf, expansion, self.length), self.table.annotations)
         return self.named(Word(text, node[2], expansion))
 
+    def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
+        """The error for the first @prelude type that a feature needs and that this package has no prelude for."""
+        name = next((each for each in needed if each not in self.types and each not in self.types.generic), None)
+        return None if name is None else CheckError(
+            word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and no prelude of this package declares it: "
+                           f"{'.'.join(name.split('.')[:2])} does")
+
     def length(self, child: list, expansion: Expansion) -> str:
         """The number of a constant in type code, or the name of a type parameter that stands for a number."""
         return expansion.arguments[child[1]].text if child[0] == PARAMETER else self.qualified_type(child[2], expansion)

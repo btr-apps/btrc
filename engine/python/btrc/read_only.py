@@ -36,7 +36,7 @@ def read_only(types, name: str) -> str:
 
 
 def stored(types, name: str) -> str:
-    """The type that a target has for a type: for a read-only one the type itself, also in a value such as an optional."""
+    """The type that a target has for a type: the type itself for a read-only one, also in a value like an optional."""
     forbids, base = qualifiers(name)
     head, arguments = split(base)
     generic = types.generic.get(head)
@@ -50,13 +50,15 @@ def restricted(types, name: str, inner: Type) -> Type | str:
     language, forbids = types.language, qualifiers(name)[0]
     limits, category = forbids & language.restrictions, language.closure_category
     if limits and not (forbids == limits and writers(types, inner.name)):
-        return (f"'{language.spell(name)}' is no type: {inner.described} has no method that "
+        return (f"'{language.spell(name)}' is no type: {inner.described} has nothing that "
                 f"{' or '.join(sorted(limits))}")
     if not limits and category and category not in inner.categories:
         return f"'{language.spell(name)}' is no type: effect qualifiers only go on {a(category)}"
-    made = object.__new__(type(inner)) if limits else Type(name, inner.categories)
     if limits:  # it has the members of the type itself
-        vars(made).update(vars(inner), name=name)
+        made = type(inner)(name, inner.shape, inner.arguments or None, inner.flat)
+        made.categories, made.functions = inner.categories, inner.functions
+    else:
+        made = Type(name, inner.categories)
     made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
     made.arguments, made.void = inner.arguments, inner.void
     made.reference_counted, made.heap = inner.reference_counted, inner.heap
@@ -75,6 +77,14 @@ def from_fields(types, constructor: dict) -> dict:
     return {**constructor, "parameters": [
         read_only(types, type) if field in shape.get("consts", ()) else type
         for field, type in zip(shape["fields"], constructor["parameters"], strict=True)]}
+
+
+def top_level(types, variables: dict, functions: dict[str, list]) -> None:
+    """Gives a file's constants the types that code can use them as, and its constructors theirs."""
+    for each in variables.values():
+        each.type = read_only(types, each.type)
+    for name, found in functions.items():
+        functions[name] = [from_fields(types, each) if each.get("memberwise") else each for each in found]
 
 
 def refused(types, type: Type, function: dict) -> str | None:

@@ -323,11 +323,7 @@ class SymbolTable:
                         settable=found["settable"])
             for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
-        for each in self.variables.values():
-            each.type = read_only.read_only(self.types, each.type)
-        for name, found in self.functions.items():
-            self.functions[name] = [read_only.from_fields(self.types, each) if each.get("memberwise") else each
-                                    for each in found]
+        read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all

@@ -281,7 +281,7 @@ class Inference(TypeCode):
                 [found] = self.fit(feature, order, given, value.word, [], made.types)
                 if isinstance(found, Core):
                     return [found]
-                if feature is not value.feature:
+                if split(feature.result)[0] != split(value.type or value.pending)[0]:
                     raise found
         for feature, types, known, source in self.makers(type, value.word) if value.others else ():
             if known and (steps := self.other(value, source)) is not None:
@@ -530,13 +530,6 @@ class Inference(TypeCode):
                  or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
         ), 0)
         core.expand(feature, pack_len)
-
-    def missing_prelude(self, needed: tuple[str, ...], word: Word) -> CheckError | None:
-        """The error for the first @prelude type that a feature needs and that this package has no prelude for."""
-        name = next((each for each in needed if each not in self.types and each not in self.types.generic), None)
-        return None if name is None else CheckError(
-            word, "E0133", f"'{name.rpartition('.')[2]}' is needed here, and no prelude of this package declares it: "
-                           f"{'.'.join(name.split('.')[:2])} does")
 
     def provided_for(self, core: Core, parameter: Parameter):
         """The most recent variable declared in an enclosing shorthand body that fits a @context parameter."""
