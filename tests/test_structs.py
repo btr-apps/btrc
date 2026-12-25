@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_bindings import make_package
+from test_bindings import main_source, make_package
 from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -459,7 +459,7 @@ void main() {
             self.assertEqual(out, "64,4|33,44|128,100,200|true,10,true,40")
 
             # Verify @align(64) emits ISO C11 anonymous union + _Alignas(64) and aligned_alloc.
-            main_c = next(p for p in (tmp / "AlignRings" / "build").rglob("*Main*.c")).read_text()
+            main_c = main_source(tmp / "AlignRings")
             self.assertIn("_Alignas(64)", main_c)
             self.assertIn("aligned_alloc", main_c)
 
@@ -473,7 +473,7 @@ void main() {
             )})
             lay_res = run_build(lay_pkg, tmp / "store_lay", jobs=1)
             self.assertEqual(lay_res.diagnostics, [], lay_res.diagnostics)
-            lay_c = next(p for p in (lay_pkg / "build").rglob("*Main*.c")).read_text()
+            lay_c = main_source(lay_pkg)
             probe = (
                 lay_c + "\n#include <stddef.h>\n"
                 "_Static_assert(sizeof(CpuGpuLayout__Main__Inner) == 8, \"Inner size\");\n"
