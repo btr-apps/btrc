@@ -8,7 +8,7 @@ objects, and code_generator.py leaves out what an object that owns nothing doesn
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from . import layout
-from .flow_analysis import every, operands, variable
+from .flow_analysis import every, member, operands, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
 from .reader import PLACE, Feature, Parameter
@@ -144,6 +144,14 @@ def itself(language, value: Core) -> Core:
     while value.values and isinstance(value.values[0], Core) and language.converts(value.feature):
         value = value.values[0]
     return value
+
+
+def lets_out(checker, code: Core) -> bool:
+    """Whether a function stores its object or gives it to other code, and does more than use its members."""
+    language = checker.language
+    return checker.object is not None and any(
+        variable(itself(language, value)) is checker.object and not (member(node) and value is node.values[0])
+        for node in every(code, False) if not language.converts(node.feature) for _, value in operands(node))
 
 
 def gets(node: Core) -> list[Core]:
