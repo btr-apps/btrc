@@ -244,7 +244,7 @@ void main() {
 	Counter counter = Counter();
 	Counter allowed = Counter();
 	Commands commands = Commands();
-	Function<void()> takeBack = () => {
+	@ui Function<void()> takeBack = () => {
 		if (allowed.now == 0) {
 			throw StateError("stuck");
 		}
@@ -323,7 +323,7 @@ void main() {
 
 	MCPServer server = MCPServer([commands], "Counter");
 	Function<string(string, i64)> asked = (tool, id) => "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":" + f"{id}" + ",\\"method\\":\\"tools/call\\",\\"params\\":{\\"name\\":\\"" + tool + "\\"}}";
-	Function<void(string)> said = (reply) => { Console.print(f"answer {JSON.stringify((JSON.asObject(JSON.parse(reply)) || Map<string, JSONValue>())["id"] || JSONValue.Null)}"); };
+	@ui Function<void(string)> said = (reply) => { Console.print(f"answer {JSON.stringify((JSON.asObject(JSON.parse(reply)) || Map<string, JSONValue>())["id"] || JSONValue.Null)}"); };
 	server.answer(asked("sum.wait", 1), said);
 	server.answer(asked("count.add", 2), said);
 	commands.waitForRuns();
@@ -470,7 +470,7 @@ string call(MCPServer server, string name, string arguments = "{}", string meta 
 
     LINE = """CommandLine drive() {
 	Commands commands = Commands();
-	Function<JSONValue(CommandArguments)> tell = (args) => JSONValue.Object(args.values);
+	@ui Function<JSONValue(CommandArguments)> tell = (args) => JSONValue.Object(args.values);
 	commands.register(Command("diff", description = "Compares two files", parameters = [
 		CommandParameter("maxChanged", ParameterKind.Integer, description = "Pixels that may differ", fallback = JSONValue.Int(0), letter = "m"),
 		CommandParameter("exact", ParameterKind.Flag, required = false, letter = "e"),

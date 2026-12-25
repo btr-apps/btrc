@@ -662,7 +662,7 @@ import Library.UI.View.UI;
 import Library.UI.View.View;
 
 /// A card of the app: a title, a state in the color of its tone, and what was measured.
-View card(string name, string title, @lazy Function<string()> state, Ink tone, Vector<View> metrics) {
+View card(string name, string title, @lazy @ui Function<string()> state, Ink tone, Vector<View> metrics) {
 	View heading = UI.row([UI.label(title).font(Font.Headline).grow(), UI.label(state()).color(tone).id(f"{name}.state")]);
 	return UI.surface(UI.column([heading, UI.form(metrics).id(f"{name}.metrics")]), MaterialKind.Sidebar).id(name);
 }

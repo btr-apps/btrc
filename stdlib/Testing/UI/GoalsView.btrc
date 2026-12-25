@@ -72,7 +72,7 @@ string summaryText(GoalReport? report) {
 
 /// Shows the goals of `report` with those of a milestone under its heading, and how far the app has come. It takes the room that
 /// it gets: `goalsView(report.value, goals.milestones).size(360, 280)`.
-public View goalsView(@lazy Function<GoalReport?()> report, @lazy Function<Vector<MilestoneSpec>()> milestones = () => []) {
+public View goalsView(@lazy @ui Function<GoalReport?()> report, @lazy @ui Function<Vector<MilestoneSpec>()> milestones = () => []) {
 	Computed<StateList<GoalLine>> lines = Computed(() => StateList<GoalLine>(linesOf(report(), milestones())));
 	return UI.surface(UI.column([
 		UI.label("Goals").font(Font.Headline), UI.label(summaryText(report())).font(Font.Caption).color(Ink.TextSecondary).id("goals.summary"),

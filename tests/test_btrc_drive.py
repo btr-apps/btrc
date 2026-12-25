@@ -629,7 +629,7 @@ i32 main(Vector<string> args) {
 		host.appendChild(win, bar);
 		host.appendChild(win, vp);
 
-		Function<void(bool)> applyAccent = (bool on) => {
+		@ui Function<void(bool)> applyAccent = (bool on) => {
 			st.accentOn = on;
 			tree.setBackground(stage, on ? Color.hex(0xD84830FF) : Color.hex(0x1E2430FF));
 			tree.setTitle(btn, on ? "Accent On" : "Accent Off");

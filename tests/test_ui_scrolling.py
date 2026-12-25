@@ -137,7 +137,7 @@ i32 main(Vector<string> args) {
 	UiSession session = UiSession.headless(320, 200, 120.0);
 	try {
 		StateList<string> list = StateList<string>(songs);
-		Function<View(Item<string>)> cell = (song) => UI.label(song.value);
+		@ui Function<View(Item<string>)> cell = (song) => UI.label(song.value);
 		if (shown == "list") {
 			scrollThrough(shown, session, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, f64(rows) * 40.0, 100);
 		} else if (shown == "list by the pixel") {
@@ -289,13 +289,13 @@ import Library.UI.View.View;
 class Rows {
 	public State<string> name = State("a");
 	public i64 again = -1;
-	public Function<void()> change = () => {};
+	public @ui Function<void()> change = () => {};
 	public Rows() {}
 	public string first(i64 item) {
 		string name = self.name.value;
 		if (item == self.again) {
 			self.again = -1;
-			Function<void()> now = self.change;
+			@ui Function<void()> now = self.change;
 			now();
 		}
 		return f"{name}{item}";

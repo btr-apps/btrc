@@ -821,7 +821,7 @@ void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
 		Handle<View> root = window(session, 640.0, 400.0);
-		Function<View(Item<string>)> cell = (song) => UI.label(song.value);
+		@ui Function<View(Item<string>)> cell = (song) => UI.label(song.value);
 		follow("list", session, root, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
 		// Four columns of 154 points, so 100000 points are 617 lines.
 		follow("grid", session, root, UI.items<string>(list, cell, ItemLayout.Grid(150.0), gap = 8.0), false, "Song 0", "Song 2472");
