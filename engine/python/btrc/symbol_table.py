@@ -393,7 +393,7 @@ class SymbolTable:
 
     def promised(self, type: Type, function: dict, word: str, accessor: str) -> dict:
         """A method with what the nearest override of a type says about it, which can be more than the first declaration
-        does and never less, and with the name of that override: a call for this type runs it, or one that replaces it."""
+        does and never less, and with the name of that override: a call for this type runs it, or what replaces it."""
         used = self.types.used(type.name, word, len(function["parameters"]), accessor)
         if used is None or not used[1].get("overrides"):
             return function
