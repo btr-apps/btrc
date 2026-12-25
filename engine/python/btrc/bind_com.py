@@ -25,8 +25,11 @@ def _c_name(cls, ref: RawTypeRef) -> str:
     """The name of a C type, one name for two spellings of a type and for all objects of Objective-C."""
     if ref.pointers == 1 and ref.base in cls.unit.classes:
         return cls.conv.first_token("objc_id")
-    is_object = ref.base == cls.conv.first_token("objc_id") and not ref.pointers
-    return ref.base if is_object else re.sub(cls.conv.syntax["implied"][0], "", cls._c_abi(_in_c(cls, ref)))
+    if ref.base == cls.conv.first_token("objc_id") and not ref.pointers:
+        return ref.base
+    ref = _in_c(cls, ref)
+    same = cls.conv.type_maps.get(ref.base, {}).get("same", ref.base)
+    return re.sub(cls.conv.syntax["implied"][0], "", cls._c_abi(replace(ref, raw=ref.raw.replace(ref.base, same))))
 
 
 def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:

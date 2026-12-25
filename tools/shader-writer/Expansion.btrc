@@ -1,0 +1,823 @@
+//! Expansion: each entry point of a module as one function of scalar instructions, for the formats `bitstream` and `text`.
+//!
+//! A call is written in place. A value of a type with parts is a tuple of its parts, and an instruction with such an operand is
+//! made once for each of them, so a target that has no calls, vectors or structs runs code that does. Which instructions,
+//! definitions and records there are comes from the target's `.btrd` templates, as these forms:
+//!
+//! - `(macro name ($a ($b default) *more) forms...)`: `(name x y)` stands for the forms. An argument is evaluated first, `$b` is
+//!   `default` without one, and what `*more` stands for is copied as it is. Any other `$name` stays, so the forms can be macros too.
+//! - `(def %symbol table list nodes...)`: a definition, which goes into the list when something first refers to it.
+//! - `(size %type bytes lane)`: a scalar's size in memory, and the bytes of the lane that it is loaded in.
+//! - `(type %type (%part offset)...)`: a type with parts.
+//! - `(array %type %element count bytes)`: a type whose parts are all alike. `(item %type array index)` is one of them,
+//!   `(fill count value)` a value with equal ones, and `(table %type value)` an array that stays as it is.
+//! - `(fn %name ((%a %type)...) (%result %type) statements...)`: a function. `ref` in place of a type makes the parameter the place
+//!   that the argument names, and not a variable of its own.
+//! - `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
+//! - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
+//! - `(global %type kind)`: a variable outside of the function, whose rows the macro `kind` declares. The setting `shared` is the
+//!   most bytes that all of them have.
+//! - `(address place)`: a pointer to a place.
+//! - `(noted name value)`: the value, whose instructions the form `(name n)` says something about, by their numbers.
+//! - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
+//!
+//! The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants), `load` and
+//! `store`, `load.cell` and `store.cell` for one in an array, `plus`, `mul`, `number`, `nil`, `load:<memory>:<type>`,
+//! `lane:<memory>:<type>` and `store:<memory>:<type>` make the instructions of variables and memory.
+
+import ShaderWriter.Flow;
+import ShaderWriter.Form;
+import ShaderWriter.Literals;
+import ShaderWriter.Macros;
+import ShaderWriter.Module;
+import ShaderWriter.Names;
+import ShaderWriter.Nodes;
+import ToolRequests.Requests;
+
+/// A slot of a scalar, or of an array's scalars that are of one type.
+struct Slot {
+	const string type;
+	const i64 size;
+	const string symbol;
+
+	/// The same for slots that can stand in for each other.
+	string kind { get => f"{self.type} {self.size}"; }
+}
+
+/// Neighbours in memory that one instruction reaches.
+struct Run {
+	const string type;
+	const i64 size;
+	const i64 first;
+	const i64 count;
+
+	/// The lanes that an instruction reads or writes, a bit for each.
+	string mask { get => f"{(1 << self.count) - 1}"; }
+}
+
+/// The expansion of one entry point. A form's value is a form too: an atom, a tuple of parts, or a place.
+class Expansion extends Flow {
+	private const Module module;
+	private const string name;
+	/// What isn't in a list yet. A symbol that is has no forms any more.
+	private const Map<string, Vector<Form>> definitions = Map<string, Vector<Form>>();
+	private const Map<string, Form> lazies = Map<string, Form>();
+	private Names<Form> names = Names<Form>();
+	/// The functions that are being written in place, and where the last one goes on after a return.
+	private const Vector<string> calls = [];
+	private string exit = "";
+
+	/// The first block, and those of values that are made at the start.
+	private const Vector<Block> head = [Block("%_start")];
+	private const Vector<Instruction> slots = [];
+	private const Map<string, string> slotTypes = Map<string, string>();
+	/// The slots of this call, and those of ended calls, which are free again.
+	private Vector<Slot> taken = [];
+	private Map<string, Vector<string>> free = Map<string, Vector<string>>();
+	/// The values that aren't stored: a slot stands for one place in memory.
+	private const Map<string, Memory> held = Map<string, Memory>();
+	/// The bytes of the variables outside of the function.
+	private i64 shared = 0;
+
+	/// The file's lists of nodes, and its numbers.
+	private const Map<string, Vector<Node>> lists = Map<string, Vector<Node>>();
+	private const Map<string, i64> flags = Map<string, i64>();
+	/// What a form says something about, by its symbol.
+	private const Map<string, string> notes = Map<string, string>();
+
+	private Expansion(Module module, string name) {
+		super();
+		self.module = module;
+		self.name = name;
+		self.settings.read(module.settings);
+		for symbol, forms in module.definitions {
+			self.definitions[symbol] = forms;
+		}
+		for symbol, value in module.lazies {
+			self.lazies[symbol] = value;
+		}
+	}
+
+	/// The nodes of the file of `(entry name (lazies) body nodes...)`.
+	static Vector<Node> nodes(Module module, string name, Form entry) {
+		return Expansion(module, name).written(entry);
+	}
+
+	private Vector<Node> written(Form entry) {
+		for each in entry.item(2).items {
+			self.lazies[each.word(1)] = each.item(2);
+		}
+		Vector<Block> body = self.blocks;
+		self.start("%_main");
+		self.place(entry.item(3));
+		self.emitTemplate("ret_void");
+		self.blocks = self.head;
+		self.isEnded = false;
+		self.jump("%_main");
+		Vector<Instruction> first = self.slots.clone();
+		first.extend(self.head[0].code);
+		Vector<Block> all = [Block(self.head[0].label, first)];
+		all.extend(self.head.slice(1, self.head.length));
+		all.extend(body);
+		self.lists["body"] = self.instructions(all);
+		return self.plan(entry.items.slice(4, entry.items.length));
+	}
+
+	// What the file has: definitions and records.
+
+	private Vector<Node> list(string name) {
+		Vector<Node>? found = self.lists.get(name);
+		if (found != null) {
+			return found;
+		}
+		Vector<Node> made = [];
+		self.lists[name] = made;
+		return made;
+	}
+
+	/// The nodes that forms stand for, after the definitions they refer to.
+	private Vector<Node> plan(Vector<Form> forms) {
+		Vector<Node> out = [];
+		for form in forms {
+			string head = form.head;
+			Macro? macro = self.module.macros.get(head);
+			if (macro != null) {
+				out.extend(self.plan(self.formsOf(macro, form)));
+			} else if (head == "each") {
+				out.push(Node(NodeKind.List, [], self.list(form.word(1))));
+			} else if (head == "given") {
+				bool isGiven = (self.flags.get(form.word(1)) || 0) != 0 || self.count(form.word(1)) != 0;
+				out.extend(self.plan(form.item(isGiven ? 2 : 3).items));
+			} else if (head == "rec") {
+				out.push(self.node(NodeKind.Record, form, 1));
+			} else if (head == "subblock") {
+				out.push(self.node(NodeKind.Block, form, 2));
+			} else if (head == "bits") {
+				out.push(self.node(NodeKind.Bits, form, 0));
+			} else if (head == "bytes") {
+				out.push(self.node(NodeKind.Bytes, form, 0));
+			} else if (head == "mark" || head == "span" || head == "digest") {
+				NodeKind kind = head == "mark" ? NodeKind.Mark : head == "span" ? NodeKind.Span : NodeKind.Digest;
+				out.push(Node(kind, form.items.slice(1, form.items.length).map((Form each) => each.text)));
+			} else {
+				Form made = self.value(form);
+				if (!made.isNothing) {
+					out.push(Node.atom(self.needed(self.textOf(made))));
+				}
+			}
+		}
+		return out;
+	}
+
+	/// A node whose first `count` operands are words.
+	private Node node(NodeKind kind, Form form, i64 count) {
+		Vector<string> words = [];
+		for (i64 i = 1; i <= count; i += 1) {
+			words.push(form.word(i));
+		}
+		return Node(kind, words, self.plan(form.items.slice(1 + count, form.items.length)));
+	}
+
+	/// Defines the symbol in an operand.
+	private string needed(string atom) {
+		string symbol = atom.startsWith("%") ? atom : atom.slice(atom.indexOf(":") + 1, atom.length);
+		Vector<Form> forms = self.definitions.get(symbol) || [];
+		if (!forms.isEmpty) {
+			self.definitions[symbol] = [];
+			Vector<Node> planned = self.plan(forms.slice(2, forms.length));
+			self.list(forms[1].text).push(Node(NodeKind.Definition, [symbol, forms[0].text], planned));
+		}
+		return atom;
+	}
+
+	/// The nodes of the blocks that something jumps to.
+	private Vector<Node> instructions(Vector<Block> blocks) {
+		Map<string, Block> labels = Map<string, Block>();
+		for block in blocks {
+			labels[block.label] = block;
+		}
+		Set<string> seen = Set<string>();
+		Vector<Block> next = [blocks[0]];
+		while (!next.isEmpty) {
+			Block block = next.removeAt(next.length - 1);
+			seen.add(block.label);
+			for each in block.code[block.code.length - 1].operands {
+				Block? target = labels.get(each);
+				if (target != null && !seen.has(each)) {
+					next.push(target);
+				}
+			}
+		}
+		Vector<Node> out = [];
+		Vector<Node> label = self.settings.all("label").map((string each) => Node.atom(each));
+		string table = self.settings.word("relative");
+		Vector<string> symbols = [];
+		for block in blocks {
+			if (!seen.has(block.label)) {
+				continue;
+			}
+			out.push(Node(NodeKind.Definition, [block.label, "blk"], label));
+			for each in block.code {
+				Vector<string> words = [each.symbol, table, each.code];
+				for operand in each.operands {
+					words.push(self.needed(operand));
+				}
+				out.push(Node(NodeKind.Instruction, words));
+				symbols.push(each.symbol);
+			}
+		}
+		for (i64 n = 0; n < symbols.length; n += 1) {
+			string? note = self.notes.get(symbols[n]);
+			if (note != null) {
+				self.plan([Form.words([note, f"{n}"])]);
+			}
+		}
+		return out;
+	}
+
+	// What the function does.
+
+	override i64 beginNames() {
+		return self.names.mark();
+	}
+
+	override void endNames(i64 mark) {
+		self.names.restore(mark);
+	}
+
+	override void statement(Form form) {
+		if (!self.isEnded && !(form.isList && form.items.isEmpty)) {
+			self.place(form);
+		}
+	}
+
+	override string operand(Form form) {
+		return self.textOf(self.value(form));
+	}
+
+	/// A value as an operand: its symbol or its literal, or the handle of the buffer that it is in.
+	private string textOf(Form value) {
+		Memory? memory = value.asMemory;
+		if (memory != null) {
+			return memory.handle;
+		}
+		if (!value.isAtom) {
+			throw FormatError("an operand has several parts, or none");
+		}
+		return value.text;
+	}
+
+	/// Evaluates a form at the start of the entry point, after the forms that it refers to, also from a branch. Its variables live
+	/// until the end, so they are none of a call that ended, which later calls write to again.
+	private Form atStart(Form form) {
+		Vector<Block> blocks = self.blocks;
+		bool isEnded = self.isEnded;
+		Names<Form> names = self.names;
+		Map<string, Vector<string>> free = self.free;
+		Vector<Slot> taken = self.taken;
+		self.blocks = [Block("")];
+		self.isEnded = false;
+		self.names = Names<Form>();
+		self.free = Map<string, Vector<string>>();
+		self.taken = [];
+		Form made = self.place(form);
+		self.head[self.head.length - 1].code.extend(self.blocks[0].code);
+		self.head.extend(self.blocks.slice(1, self.blocks.length));
+		self.blocks = blocks;
+		self.isEnded = isEnded;
+		self.names = names;
+		self.free = free;
+		self.taken = taken;
+		return made;
+	}
+
+	/// What a name stands for, or an atom or a value as it is.
+	private Form named(Form form) {
+		if (!form.isAtom) {
+			return form;
+		}
+		Form? found = self.names.get(form.text);
+		if (found != null) {
+			return found;
+		}
+		Form? lazy = self.lazies.get(form.text);
+		if (lazy == null) {
+			return form;
+		}
+		Form made = self.atStart(lazy);
+		self.lazies[form.text] = made;
+		self.names.set(form.text, made);
+		return made;
+	}
+
+	/// The value of a form: what is in a place, if the form names one.
+	private Form value(Form form) {
+		Form made = self.place(form);
+		Form? slots = made.slots;
+		if (slots != null) {
+			return byPart((Vector<Form> each) => self.read(each[0]), [slots]);
+		}
+		Memory? memory = made.asMemory;
+		return memory != null && memory.base != null ? self.fetch(memory) : made;
+	}
+
+	private Vector<Form> formsOf(Macro macro, Form use) {
+		return macro.filled(use, (Form argument) => self.value(argument));
+	}
+
+	/// Runs all forms but the last, and gives the value or the place of that one.
+	private Form steps(Vector<Form> forms) {
+		if (forms.isEmpty) {
+			return Form.none();
+		}
+		self.run(forms.slice(0, forms.length - 1));
+		return self.place(forms[forms.length - 1]);
+	}
+
+	/// The value of the form that a macro or an instruction is written with.
+	private string call(Vector<string> words) {
+		return self.textOf(self.value(Form.words(words)));
+	}
+
+	/// The value of a form, or the place that it names.
+	private Form place(Form form) {
+		if (!form.isList) {
+			return self.named(form);
+		}
+		string head = form.head;
+		Macro? macro = self.module.macros.get(head);
+		if (macro != null) {
+			return self.steps(self.formsOf(macro, form));
+		}
+		if (head == "seq") {
+			return self.steps(form.items.slice(1, form.items.length));
+		}
+		if (head == "part") {
+			return self.part(self.place(form.item(1)), i64(integer(form.word(2))));
+		}
+		if (head == "item") {
+			Form array = self.place(form.item(2));
+			return self.item(form.word(1), array, self.operand(form.item(3)));
+		}
+		if (head == "address") {
+			return Form.atom(self.pointer(self.slotsOf(self.place(form.item(1)))));
+		}
+		if (head == "expand") {
+			return self.expand(form);
+		}
+		if (head == "def") {
+			if (!self.definitions.has(form.word(1))) {
+				self.definitions[form.word(1)] = form.items.slice(2, form.items.length);
+			}
+			return form.item(1);
+		}
+		if (head == "variable") {
+			self.names.set(form.word(1), self.variable(form.word(2), form.items.length > 3 ? self.value(form.items[3]) : null));
+		} else if (head == "st") {
+			Form value = self.value(form.item(2));
+			self.store(self.place(form.item(1)), value);
+		} else if (head == "ret") {
+			self.jump(self.exit);
+		} else if (head == "put") {
+			Vector<Node> planned = self.plan(form.items.slice(2, form.items.length));
+			self.list(form.word(1)).push(Node(NodeKind.List, [], planned));
+		} else if (!self.control(form)) {
+			return self.made(head, form.items.slice(1, form.items.length).map((Form each) => self.value(each)));
+		}
+		return Form.none();
+	}
+
+	/// The value of a form whose arguments are all values.
+	private Form made(string head, Vector<Form> values) {
+		if (values.isEmpty) {
+			throw FormatError(f"'{head}' needs an operand");
+		}
+		string first = values[0].text;
+		Vector<Form> rest = values.slice(1, values.length);
+		if (head == "op") {
+			return byPart((Vector<Form> each) => self.instruction(first, each), rest);
+		}
+		if (head == "eff") {
+			self.emit(first, rest.map((Form each) => self.textOf(each)));
+			return Form.none();
+		}
+		if (head == "parts") {
+			return Form.parts(values);
+		}
+		if (head == "mem") {
+			string? base = rest.length > 2 ? rest[2].text : null;
+			return Form.memory(Memory(first, rest[0].text, self.textOf(rest[1]), base, rest.length > 3 ? i64(integer(rest[3].text)) : 0));
+		}
+		if (head == "at") {
+			Memory? memory = values[0].asMemory;
+			if (memory == null) {
+				throw FormatError("'at' needs a buffer");
+			}
+			return Form.memory(Memory(memory.kind, memory.type, memory.handle, rest.isEmpty ? "" : rest[0].text, memory.offset));
+		}
+		if (head == "fill") {
+			Vector<Form> parts = [];
+			for (u64 i = 0; i < integer(first); i += 1) {
+				parts.extend(rest);
+			}
+			return Form.parts(parts);
+		}
+		if (head == "table") {
+			return self.table(first, rest[0]);
+		}
+		if (head == "global") {
+			return self.global(first, rest[0].text);
+		}
+		if (head == "noted") {
+			for each in rest[0].scalars() {
+				self.notes[each.text] = first;
+			}
+			return rest[0];
+		}
+		if (head == "zero") {
+			return self.shaped(first, self.leaves(first).map((Part each) => self.value(Form.words(["nil", each.type]))));
+		}
+		if (head == "count") {
+			i64 sum = 0;
+			for each in values {
+				sum += self.count(each.text);
+			}
+			return Form.atom(f"{sum}");
+		}
+		if (head == "flags") {
+			i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)));
+			self.flags[first] = flags;
+			return rest.isEmpty ? Form.atom(f"{flags}") : Form.none();
+		}
+		if (head == "fold") {
+			Vector<Form> all = rest.length > 1 ? rest : rest[0].scalars();
+			Form folded = all[0];
+			for each in all.slice(1, all.length) {
+				folded = self.value(Form.list([values[0], folded, each]));
+			}
+			return folded;
+		}
+		throw FormatError(f"unknown form '{head}'");
+	}
+
+	private i64 count(string list) {
+		return self.lists.get(list).length || 0;
+	}
+
+	private Form instruction(string code, Vector<Form> operands) {
+		string symbol = self.fresh();
+		self.emit(code, operands.map((Form each) => self.textOf(each)), symbol);
+		return Form.atom(symbol);
+	}
+
+	/// An array that stays as it is: a row of constants, or a variable if something in it has to be computed.
+	private Form table(string type, Form value) {
+		Vector<Form> data = value.scalars();
+		for each in data {
+			if (each.text.startsWith("%") && !self.definitions.has(each.text)) {
+				return self.variable(type, value);
+			}
+		}
+		return Form.variable(self.storage(type, "data", data));
+	}
+
+	private Form global(string type, string kind) {
+		for each in self.leaves(type) {
+			self.shared += self.sizeOf(each.type).lane;
+		}
+		if (self.shared > self.settings.number("shared")) {
+			throw Refusal([self.name, f"{self.shared} bytes of shared memory, where a number of 8 bits takes 4"]);
+		}
+		return Form.variable(self.storage(type, kind));
+	}
+
+	/// `(expand %name arguments...)`
+	private Form expand(Form form) {
+		string name = form.word(1);
+		Form? function = self.module.functions.get(name);
+		if (function == null) {
+			throw FormatError(f"there's no function '{name}'");
+		}
+		for each in self.calls {
+			if (each == name) {
+				string plain = name.slice(name.indexOf("_") + 1, name.length);
+				throw Refusal([self.name, f"a function that calls itself, which '{plain}' does"]);
+			}
+		}
+		Vector<Form> parameters = function.item(2).items;
+		Vector<Form> given = [];
+		for (i64 i = 0; i < parameters.length; i += 1) {
+			given.push(parameters[i].word(1) == "ref" ? self.place(form.item(i + 2)) : self.value(form.item(i + 2)));
+		}
+		Names<Form> names = self.names;
+		Vector<Loop> loops = self.loops;
+		string exit = self.exit;
+		Vector<Slot> taken = self.taken;
+		Names<Form> own = Names<Form>();
+		self.taken = [];
+		own.set(function.item(3).word(0), self.variable(function.item(3).word(1), null));
+		self.names = own;
+		self.loops = [];
+		self.exit = self.fresh("%_x");
+		for (i64 i = 0; i < parameters.length; i += 1) {
+			string type = parameters[i].word(1);
+			own.set(parameters[i].word(0), type == "ref" ? given[i] : self.variable(type, given[i]));
+		}
+		self.calls.push(name);
+		self.run(function.items.slice(4, function.items.length));
+		self.jump(self.exit);
+		self.start(self.exit);
+		Form value = self.value(function.item(3).item(0));
+		self.calls.pop();
+		for each in self.taken {
+			if (!self.free.has(each.kind)) {
+				self.free[each.kind] = [];
+			}
+			self.free.get(each.kind)?.push(each.symbol);
+		}
+		self.names = names;
+		self.loops = loops;
+		self.exit = exit;
+		self.taken = taken;
+		return value;
+	}
+
+	// Variables and memory.
+
+	/// A slot for a scalar, or for `size` of them. A new one is made before everything else.
+	private string slot(string type, i64 size = 0) {
+		if (!self.module.sizes.has(type)) {
+			return self.fresh();  // a buffer has none, since nothing is stored for it
+		}
+		string? symbol = self.free.get(Slot(type, size, "").kind)?.pop();
+		if (symbol == null) {
+			Vector<Block> blocks = self.blocks;
+			self.blocks = [Block("", self.slots)];
+			symbol = self.call(size == 0 ? ["slot", type] : ["slots", type, f"{size}"]);
+			self.blocks = blocks;
+		}
+		string found = symbol || "";
+		self.taken.push(Slot(type, size, found));
+		self.slotTypes[found] = type;
+		return found;
+	}
+
+	private Form variable(string type, Form? value) {
+		Form slots = Form.variable(self.storage(type));
+		if (value != null) {
+			self.store(slots, value);
+		}
+		return slots;
+	}
+
+	/// The slots of a variable of a type, or the rows of an array that the macro `kind` declares, which can hold `data`.
+	private Form storage(string type, string kind = "", Vector<Form> data = []) {
+		Vector<Part>? parts = self.module.types.get(type);
+		if (parts == null) {
+			return Form.atom(self.slot(type));
+		}
+		if (!self.module.arrays.has(type)) {
+			return Form.parts(parts.map((Part each) => self.storage(each.type)));
+		}
+		Vector<Part> leaves = self.leaves(type);
+		Map<string, Vector<string>> rows = Map<string, Vector<string>>();
+		Vector<i64> places = [];
+		for (i64 i = 0; i < leaves.length && (data.isEmpty || i < data.length); i += 1) {
+			if (!rows.has(leaves[i].type)) {
+				rows[leaves[i].type] = [];
+			}
+			Vector<string> row = rows.get(leaves[i].type) || [];
+			places.push(row.length);
+			row.push(data.isEmpty ? "" : data[i].text);
+		}
+		Map<string, string> made = Map<string, string>();
+		for scalar, row in rows {
+			if (kind.isEmpty) {
+				made[scalar] = self.slot(scalar, row.length);
+				continue;
+			}
+			Vector<string> words = [kind, self.fresh(), scalar, f"{row.length}"];
+			if (!data.isEmpty) {
+				words.extend(row);
+			}
+			made[scalar] = self.call(words);
+		}
+		Vector<Form> cells = [];
+		for (i64 i = 0; i < places.length; i += 1) {
+			string scalar = leaves[i].type;
+			cells.push(Form.cell(Cell(made.get(scalar) || "", scalar, rows.get(scalar).length || 0, places[i])));
+		}
+		return self.shaped(type, cells);
+	}
+
+	private Form slotsOf(Form place) {
+		Form? slots = place.slots;
+		if (slots == null) {
+			throw FormatError("a value is in no variable");
+		}
+		return slots;
+	}
+
+	private string pointer(Form slot) {
+		Cell? cell = slot.asCell;
+		if (cell == null) {
+			return self.textOf(slot);
+		}
+		string number = self.call(["number", f"{cell.n}"]);
+		string at = cell.at.isEmpty ? number : cell.n == 0 ? cell.at : self.call(["plus", cell.at, number]);
+		return self.call(["cell", cell.row, cell.type, f"{cell.size}", at]);
+	}
+
+	/// The key of a slot or of a cell, and its type.
+	private (string, string) identity(Form slot) {
+		Cell? cell = slot.asCell;
+		if (cell != null) {
+			return (cell.key, cell.type);
+		}
+		return (slot.text, self.slotTypes.get(slot.text) || "");
+	}
+
+	private Form read(Form slot) {
+		var (key, type) = self.identity(slot);
+		Memory? memory = self.held.get(key);
+		if (memory != null) {
+			return Form.memory(memory);
+		}
+		return self.value(Form.words([slot.asCell == null ? "load" : "load.cell", self.pointer(slot), type]));
+	}
+
+	/// The place of an array's element.
+	private Form item(string type, Form array, string index) {
+		ArrayType? found = self.module.arrays.get(type);
+		if (found == null) {
+			throw FormatError(f"'{type}' isn't an array");
+		}
+		Memory? memory = array.asMemory;
+		if (memory != null) {
+			string start = self.address(memory, 0);
+			string base = self.call(["plus", start, self.times(index, found.stride)]);
+			return Form.memory(Memory(memory.kind, found.element, memory.handle, base, memory.offset));
+		}
+		Form cells = self.slotsOf(array.slots == null ? self.variable(type, array) : array);
+		Map<string, string> places = Map<string, string>();
+		return Form.variable(byPart((Vector<Form> two) => self.moved(two[0], two[1], index, places), [cells.items[0], cells.items[Math.min(1, cells.items.length - 1)]]));
+	}
+
+	/// A cell of the element with the number `index`, from the same cell of the first two. `places` has what is computed already.
+	private Form moved(Form first, Form second, string index, Map<string, string> places) {
+		Cell? cell = first.asCell;
+		if (cell == null) {
+			throw FormatError("an array's element has no cells");
+		}
+		i64 step = (second.asCell.n || cell.n) - cell.n;
+		string? times = places.get(f"{step}");
+		string key = f"{cell.at} {step}";
+		string? at = places.get(key);
+		if (at == null) {
+			if (times == null) {
+				times = self.times(index, step);
+				places[f"{step}"] = times || "";
+			}
+			at = cell.at.isEmpty ? times : self.call(["plus", cell.at, times || ""]);
+			places[key] = at || "";
+		}
+		return Form.cell(Cell(cell.row, cell.type, cell.size, cell.n, at || ""));
+	}
+
+	private string times(string index, i64 step) {
+		return step == 1 ? index : self.textOf(self.value(Form.list([Form.atom("mul"), Form.atom(index), Form.words(["number", f"{step}"])])));
+	}
+
+	private Form part(Form whole, i64 n) {
+		if (whole.kind == FormKind.Parts) {
+			return whole.items[n];
+		}
+		Form? slots = whole.slots;
+		if (slots != null) {
+			return Form.variable(slots.items[n]);
+		}
+		Memory? memory = whole.asMemory;
+		if (memory == null) {
+			throw FormatError(f"'{whole.text}' has no parts");
+		}
+		Part part = (self.module.types.get(memory.type) || [])[n];
+		return Form.memory(Memory(memory.kind, part.type, memory.handle, memory.base, memory.offset + part.offset));
+	}
+
+	/// The scalars of a type, each with its offset.
+	private Vector<Part> leaves(string type, i64 offset = 0) {
+		Vector<Part>? parts = self.module.types.get(type);
+		if (parts == null) {
+			return [Part(type, offset)];
+		}
+		Vector<Part> found = [];
+		for each in parts {
+			found.extend(self.leaves(each.type, offset + each.offset));
+		}
+		return found;
+	}
+
+	/// A value of a type from its scalars.
+	private Form shaped(string type, Vector<Form> scalars) {
+		var (made, _) = self.shapedFrom(type, scalars, 0);
+		return made;
+	}
+
+	/// The same from the scalar with the number `at` on, and the number of the one after it.
+	private (Form, i64) shapedFrom(string type, Vector<Form> scalars, i64 at) {
+		Vector<Part>? parts = self.module.types.get(type);
+		if (parts == null) {
+			return (scalars[at], at + 1);
+		}
+		Vector<Form> made = [];
+		i64 next = at;
+		for each in parts {
+			var (part, after) = self.shapedFrom(each.type, scalars, next);
+			made.push(part);
+			next = after;
+		}
+		return (Form.parts(made), next);
+	}
+
+	private Size sizeOf(string type) {
+		Size? size = self.module.sizes.get(type);
+		if (size == null) {
+			throw FormatError(f"'{type}' has no size");
+		}
+		return size;
+	}
+
+	/// The scalars of a value in memory, as neighbours that one instruction reaches.
+	private Vector<Run> runs(Memory memory) {
+		Vector<Run> out = [];
+		i64 row = self.settings.number("row");
+		for leaf in self.leaves(memory.type, memory.offset) {
+			Size size = self.sizeOf(leaf.type);
+			Run? last = out.last();
+			if (last != null && last.type == leaf.type && leaf.offset == last.first + last.count * size.bytes && size.bytes == size.lane && last.count < self.settings.number("lanes") && leaf.offset / row == last.first / row) {
+				out.pop();
+				out.push(Run(leaf.type, size.bytes, last.first, last.count + 1));
+			} else {
+				out.push(Run(leaf.type, size.bytes, leaf.offset, 1));
+			}
+		}
+		return out;
+	}
+
+	private string address(Memory memory, i64 offset) {
+		string base = memory.base || "";
+		if (!base.isEmpty && offset == 0) {
+			return base;
+		}
+		string number = self.call(["number", f"{offset}"]);
+		return base.isEmpty ? number : self.call(["plus", base, number]);
+	}
+
+	/// Loads a value from memory: by rows, from a kind of memory that is addressed so.
+	private Form fetch(Memory memory) {
+		Vector<Form> out = [];
+		i64 row = memory.kind == self.settings.word("rows") ? self.settings.number("row") : 0;
+		for each in self.runs(memory) {
+			i64 lane = self.sizeOf(each.type).lane;
+			i64 within = row == 0 ? 0 : each.first % row;
+			string where = row == 0 ? self.address(memory, each.first) : self.call(["number", f"{each.first / row}"]);
+			Form got = self.value(Form.words([f"load:{memory.kind}:{each.type}", memory.handle, where, each.mask]));
+			for (i64 i = 0; i < each.count; i += 1) {
+				i64 byte = within + i * each.size;
+				out.push(self.value(Form.list([Form.atom(f"lane:{memory.kind}:{each.type}"), got, Form.atom(f"{byte / lane}"), Form.atom(f"{8 * (byte % lane)}")])));
+			}
+		}
+		return self.shaped(memory.type, out);
+	}
+
+	private void store(Form place, Form value) {
+		Vector<Form> values = value.scalars();
+		Memory? memory = place.asMemory;
+		if (memory != null) {
+			i64 next = 0;
+			for run in self.runs(memory) {
+				Vector<Form> store = [Form.atom(f"store:{memory.kind}:{run.type}"), Form.atom(memory.handle), Form.atom(self.address(memory, run.first)), Form.atom(run.mask)];
+				store.extend(values.slice(next, next + run.count));
+				next += run.count;
+				self.value(Form.list(store));
+			}
+			return;
+		}
+		Vector<Form> slots = self.slotsOf(place).scalars();
+		for (i64 i = 0; i < Math.min(slots.length, values.length); i += 1) {
+			var (key, type) = self.identity(slots[i]);
+			Memory? buffer = values[i].asMemory;
+			if (buffer == null) {
+				string store = slots[i].asCell == null ? "store" : "store.cell";
+				self.value(Form.list([Form.atom(store), Form.atom(self.pointer(slots[i])), values[i], Form.atom(type)]));
+				continue;
+			}
+			Memory? before = self.held.get(key);
+			if (before == null) {
+				self.held[key] = buffer;
+			} else if (!before.isAt(buffer)) {
+				throw Refusal([self.name, "a choice between buffers while the shader runs"]);
+			}
+		}
+	}
+}

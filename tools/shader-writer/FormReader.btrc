@@ -1,0 +1,106 @@
+//! FormReader: reads a module's text into its forms.
+
+import Library.Core.Bytes.ASCII;
+import ShaderWriter.Form;
+
+/// The forms of a text: `(name form ...)`, atoms and texts in quotes, which can have a tag, as `ascii:"a b"`. A `;` where an
+/// atom could begin starts a comment.
+class FormReader {
+	private const string text;
+	private i64 at = 0;
+	/// Where the last token ended.
+	private i64 end = 0;
+
+	private FormReader(string text) {
+		self.text = text;
+	}
+
+	static Vector<Form> read(string text) {
+		FormReader reader = FormReader(text);
+		Vector<Form> forms = reader.items();
+		if (reader.at < text.length) {
+			throw FormatError("unmatched ')'");
+		}
+		return forms;
+	}
+
+	/// The forms up to a bracket that closes, or to the end.
+	private Vector<Form> items() {
+		Vector<Form> found = [];
+		while (self.skip() && self.text.byteAt(self.at) != ')') {
+			if (self.text.byteAt(self.at) != '(') {
+				found.push(Form.atom(self.atom()));
+				continue;
+			}
+			self.at += 1;
+			found.push(Form.list(self.items()));
+			if (self.at >= self.text.length) {
+				throw FormatError("unclosed '('");
+			}
+			self.at += 1;
+			self.end = self.at;
+		}
+		return found;
+	}
+
+	/// Goes to the next token, and says whether there is one.
+	private bool skip() {
+		while (self.at < self.text.length) {
+			u8 next = self.text.byteAt(self.at);
+			if (next == ';') {
+				i64 line = self.text.indexOf("\n", self.at);
+				self.at = line < 0 ? self.text.length : line;
+			} else if (ASCII.isSpace(next)) {
+				self.at += 1;
+			} else {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private string atom() {
+		i64 start = self.at;
+		while (self.at < self.text.length && FormReader.isWord(self.text.byteAt(self.at))) {
+			self.at += 1;
+		}
+		bool tagged = self.at == start || self.text.byteAt(self.at - 1) == ':' && self.isTag(start);
+		if (self.at < self.text.length && self.text.byteAt(self.at) == '"' && tagged) {
+			self.quoted();
+		}
+		self.end = self.at;
+		return self.text.slice(start, self.at);
+	}
+
+	/// Whether there is nothing but a tag from `start` on.
+	private bool isTag(i64 start) {
+		for (i64 i = start; i < self.at - 1; i += 1) {
+			if (!isNamePart(self.text.byteAt(i))) {
+				return false;
+			}
+		}
+		return self.at - 1 > start;
+	}
+
+	private void quoted() {
+		i64 quote = self.at;
+		self.at += 1;
+		while (self.at < self.text.length) {
+			u8 next = self.text.byteAt(self.at);
+			self.at += next == '\\' ? 2 : 1;
+			if (next == '"') {
+				return;
+			}
+		}
+		throw FormatError(f"unexpected token near '{self.text.slice(self.end, quote + 1)}'");
+	}
+
+	private static bool isWord(u8 byte) {
+		return !ASCII.isSpace(byte) && byte != '(' && byte != ')' && byte != '"';
+	}
+}
+
+/// The text between quotes, or an atom that has none as it is.
+string unquoted(string atom) {
+	return atom.startsWith("\"") ? atom.slice(1, atom.length - 1).replace("\\\"", "\"").replace("\\\\", "\\") : atom;
+}

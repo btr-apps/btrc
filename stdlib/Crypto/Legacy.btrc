@@ -316,6 +316,20 @@ public class MD5 implements IDigest {
 		self.reset();
 	}
 
+	/// The digest of whole blocks of 64 bytes that have their padding already, and starts over. It's for formats that pad in
+	/// a way of their own, as a container of Direct3D does.
+	public MemoryRange<u8> finishPadded() {
+		if ((self.totalBytes & 63) != 0) {
+			throw StateError("MD5.finishPadded needs whole blocks of 64 bytes");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+		for (i64 i = 0; i < 4; i += 1) {
+			Bytes.writeU32LE(out, i * 4, self.state[i]);
+		}
+		self.reset();
+		return out;
+	}
+
 	/// Finalizes and returns the 16-byte MD5 digest, resetting for reuse.
 	public MemoryRange<u8> finish() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);

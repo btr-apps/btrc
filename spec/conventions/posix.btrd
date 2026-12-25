@@ -60,3 +60,40 @@ rule posix_errno_int_status;
 rule posix_errno_val_status;
 @map(kind = "infallible", symbols = "getpid,getppid,getuid,geteuid,getgid,getegid,getpgrp,sleep,alarm,_exit,isatty,umask,htonl,htons,ntohl,ntohs")
 rule posix_infallible;
+
+// The functions that can wait, as c.btrd describes them.
+@map(kind = "blocking", to = "io", endings = "64", symbols = "open,openat,openat2,creat,mkstemp,mkostemp,mkstemps,mkostemps,mkdtemp,read,write,readv,writev,pread,pwrite,preadv,pwritev,preadv2,pwritev2,truncate,ftruncate,fsync,fdatasync,sync,syncfs,sync_file_range,msync,fallocate,posix_fallocate,posix_fadvise,readahead,copy_file_range,sendfile,splice,tee,vmsplice")
+rule posix_io_files;
+@map(kind = "blocking", to = "io", endings = "64", symbols = "stat,lstat,fstat,fstatat,statx,statfs,fstatfs,statvfs,fstatvfs,access,faccessat,eaccess,euidaccess,realpath,canonicalize_file_name,pathconf,fpathconf,chdir,fchdir,chroot,chmod,fchmod,fchmodat,lchmod,chown,fchown,lchown,fchownat,utime,utimes,lutimes,futimes,futimens,futimesat,utimensat,link,linkat,symlink,symlinkat,unlink,unlinkat,renameat,renameat2,readlink,readlinkat,mkdir,mkdirat,rmdir,mkfifo,mkfifoat,mknod,mknodat")
+rule posix_io_paths;
+@map(kind = "blocking", to = "io", symbols = "getxattr,lgetxattr,fgetxattr,setxattr,lsetxattr,fsetxattr,listxattr,llistxattr,flistxattr,removexattr,lremovexattr,fremovexattr")
+rule posix_io_attributes;
+@map(kind = "blocking", to = "io", endings = "64", symbols = "opendir,readdir,readdir_r,scandir,scandirat,getdents64,getdirentries,ftw,nftw,fts_open,fts_read,fts_children,glob,inotify_add_watch,mount,umount,umount2,unmount")
+rule posix_io_folders;
+@map(kind = "blocking", to = "io", endings = "_unlocked", symbols = "getline,getdelim,getw,putw,dprintf,vdprintf,fflush,fread,fwrite,fgetc,fgets,fputc,fputs,getc,getchar,putc,putchar")
+rule posix_io_streams;
+@map(kind = "blocking", to = "io", symbols = "accept,accept4,connect,recv,recvfrom,recvmsg,recvmmsg,send,sendto,sendmsg,sendmmsg")
+rule posix_io_sockets;
+@map(kind = "blocking", to = "io", symbols = "poll,ppoll,select,pselect,epoll_wait,epoll_pwait,epoll_pwait2,kevent,kevent64,aio_suspend,lio_listio,eventfd_read,eventfd_write,mq_receive,mq_send,mq_timedreceive,mq_timedsend")
+rule posix_io_ready;
+@map(kind = "blocking", to = "io", symbols = "ioctl,tcdrain,tcsendbreak,tcsetattr,ttyname,ttyname_r,syslog,vsyslog")
+rule posix_io_devices;
+@map(kind = "blocking", to = "io", endings = "_r", symbols = "getaddrinfo,getnameinfo,gethostbyname,gethostbyname2,gethostbyaddr,gethostid,gai_suspend,getservbyname,getservbyport,getprotobyname,getprotobynumber,getnetbyname,getnetbyaddr,res_query,res_search,res_send,res_querydomain,res_nquery,res_nsearch,res_nsend,res_nquerydomain")
+rule posix_io_names;
+@map(kind = "blocking", to = "io", endings = "_r", symbols = "getpwnam,getpwuid,getpwent,getgrnam,getgrgid,getgrent,getspnam,getspent,getgrouplist,initgroups,getlogin")
+rule posix_io_users;
+@map(kind = "blocking", to = "io", symbols = "dlopen,dlmopen")
+rule posix_io_libraries;
+@map(kind = "blocking", to = "threadWait", symbols = "sleep,usleep,nanosleep,clock_nanosleep,pause,sigsuspend,sigwait,sigwaitinfo,sigtimedwait,getpass")
+rule posix_waits_for_time;
+@map(kind = "blocking", to = "threadWait", symbols = "wait,wait3,wait4,waitpid,waitid,pclose,flock,lockf,semop,semtimedop,msgrcv,msgsnd")
+rule posix_waits_for_processes;
+@map(kind = "blocking", to = "threadWait", symbols = "pthread_join,pthread_timedjoin_np,pthread_clockjoin_np,pthread_mutex_lock,pthread_mutex_timedlock,pthread_mutex_clocklock,pthread_cond_wait,pthread_cond_timedwait,pthread_cond_clockwait,pthread_rwlock_rdlock,pthread_rwlock_wrlock,pthread_rwlock_timedrdlock,pthread_rwlock_timedwrlock,pthread_rwlock_clockrdlock,pthread_rwlock_clockwrlock,pthread_barrier_wait,pthread_once,pthread_spin_lock,sem_wait,sem_timedwait,sem_clockwait,flockfile")
+rule posix_waits_for_threads;
+@map(kind = "blocking", to = "spawn", symbols = "fork,vfork,forkpty,daemon,clone,posix_spawn,posix_spawnp,pidfd_spawn,pidfd_spawnp,popen,execl,execle,execlp,execv,execve,execvp,execvpe,execveat,fexecve,pthread_create")
+rule posix_starts_processes;
+// Android's C code has this convention too, and these are the NDK's own.
+@map(kind = "blocking", to = "io", symbols = "AAudioStreamBuilder_openStream,AAudioStream_requestStart,AAudioStream_requestPause,AAudioStream_requestFlush,AAudioStream_requestStop,AAudioStream_read,AAudioStream_write")
+rule posix_io_ndk_audio;
+@map(kind = "blocking", to = "threadWait", symbols = "AAudioStream_close,AAudioStream_release,AAudioStream_waitForStateChange")
+rule posix_waits_for_ndk_audio;
