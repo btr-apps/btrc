@@ -263,9 +263,8 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
 def out_ownership(ref: RawTypeRef, h: HandleSpec) -> str:
     """`borrowed` if an out parameter gives an object that something else owns. The header says, or else its type."""
     lent = ref.ownership_attr == "not_retained" or h.out_retain and ref.ownership_attr != "retained"
-    if lent and h.release and not h.retain:
-        raise BindingError("E0144", f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs "
-                                    "'retain'")
+    check_bind(lent and bool(h.release) and not h.retain,
+               f"C keeps the '{ref.raw}' that it gives, and '{h.name}' would end it: it needs 'retain'")
     return "borrowed" if lent else ""
 
 
