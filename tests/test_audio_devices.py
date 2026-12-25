@@ -73,10 +73,11 @@ class Through implements IAudioCallback {
 	@dsp public void process(AudioBlock block) {
 		Vector<MemoryRange<f32>> outputs = block.outputs;
 		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
 		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
-			outputs[c].tryCopyRange(0, inputs[c], 0, block.frames);
+			outputs[c].tryCopyRange(0, inputs[c], 0, frames);
 		}
-		self.notes.addBlock(block.frames);
+		self.notes.addBlock(frames);
 		if (block.inputTime != 0 && block.outputTime > i64(self.notes.settledAt * 1000000000.0)) {
 			self.notes.addDelay(f64(block.outputTime - block.inputTime) / 1000000.0);
 		}
@@ -386,10 +387,7 @@ class Ones implements IAudioCallback {
 	private const Seen seen;
 	public Ones(Seen seen) { self.seen = seen; }
 	@dsp public void process(AudioBlock block) {
-		Vector<MemoryRange<f32>> outputs = block.outputs;
-		for (i64 c = 0; c < outputs.length; c += 1) {
-			outputs[c].tryFillRange(1.0, 0, block.frames);
-		}
+		for output in block.outputs { output.tryFillRange(1.0, 0, block.frames); }
 		self.seen.add(block.sampleRate, block.maxFrames);
 	}
 }
@@ -605,13 +603,8 @@ class Ones implements IAudioCallback {
 	public Ones(Atomic<f32> heard) { self.heard = heard; }
 
 	@dsp public void process(AudioBlock block) {
-		Vector<MemoryRange<f32>> outputs = block.outputs;
-		for (i64 c = 0; c < outputs.length; c += 1) {
-			outputs[c].tryFillRange(1.0, 0, block.frames);
-		}
-		Vector<MemoryRange<f32>> inputs = block.inputs;
-		for (i64 c = 0; c < inputs.length; c += 1) {
-			MemoryRange<f32> samples = inputs[c];
+		for output in block.outputs { output.tryFillRange(1.0, 0, block.frames); }
+		for samples in block.inputs {
 			i64 last = block.frames - 1;
 			if (last >= 0 && last < samples.length) {
 				self.heard.set(samples[last]);

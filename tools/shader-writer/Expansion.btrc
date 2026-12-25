@@ -20,6 +20,8 @@
 //! - `(address place)`: a pointer to a place.
 //! - `(noted name value)`: the value, whose instructions the form `(name n)` says something about, by their numbers.
 //! - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
+//! - `(put list nodes...)`: adds to a list, `(pad list n nodes...)` adds the same until the list has a multiple of `n`, and
+//!   `(count list...)` is how many they have. `(flags name bits by)` sets bits, `by` places up, and `(flags name)` has all of them.
 //!
 //! The target's macros `slot`, `slots` (one for several scalars), `cell` (one of them), `data` (a row of constants), `load` and
 //! `store`, `load.cell` and `store.cell` for one in an array, `plus`, `mul`, `number`, `nil`, `load:<memory>:<type>`,
@@ -379,8 +381,11 @@ class Expansion extends Flow {
 		} else if (head == "ret") {
 			self.jump(self.exit);
 		} else if (head == "put") {
-			Vector<Node> planned = self.plan(form.items.slice(2, form.items.length));
-			self.list(form.word(1)).push(Node(NodeKind.List, [], planned));
+			self.put(form.word(1), form.items.slice(2, form.items.length));
+		} else if (head == "pad") {
+			while (self.count(form.word(1)) % i64(integer(form.word(2))) != 0) {
+				self.put(form.word(1), form.items.slice(3, form.items.length));
+			}
 		} else if (!self.control(form)) {
 			return self.made(head, form.items.slice(1, form.items.length).map((Form each) => self.value(each)));
 		}
@@ -445,7 +450,8 @@ class Expansion extends Flow {
 			return Form.atom(f"{sum}");
 		}
 		if (head == "flags") {
-			i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)));
+			i64 by = rest.length > 1 ? i64(integer(rest[1].text)) : 0;
+			i64 flags = (self.flags.get(first) || 0) | (rest.isEmpty ? 0 : i64(integer(rest[0].text)) << by);
 			self.flags[first] = flags;
 			return rest.isEmpty ? Form.atom(f"{flags}") : Form.none();
 		}
@@ -458,6 +464,11 @@ class Expansion extends Flow {
 			return folded;
 		}
 		throw FormatError(f"unknown form '{head}'");
+	}
+
+	private void put(string list, Vector<Form> forms) {
+		Vector<Node> planned = self.plan(forms);
+		self.list(list).push(Node(NodeKind.List, [], planned));
 	}
 
 	private i64 count(string list) {
