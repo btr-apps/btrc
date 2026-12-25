@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from . import (bounds, changes, code_generator, derived, effects, interface as declarations, layout, loader, lowering,
-               meta, ownership, reader, rules, symbol_table, synthesized, templates)
+               meta, ownership, parts, reader, rules, symbol_table, synthesized, templates)
 from .build import kept, packed
 from .interface import renumber, unfit
 from .lexer import NAMED, LexError, lex, location
@@ -407,6 +407,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
                                    profile_tpl=job.get("profile_tpl", ""), own=own)
     try:
         checked = checker.declaration(tree)
+        if own.get("test"):
+            parts.confirm(checker)
         rules.check(checker, checked)
         if "exported" in own and (why := unfit(loaded, target, own, job["type_names"])):
             raise symbol_table.CheckError(checker.declared, "E0122", why)
