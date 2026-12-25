@@ -195,7 +195,9 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
 	/// memory again. It allocates nothing, so a destructor can call it. `@wipe(self.state)` does it for an array in an object.
 	@when(T : bitwise) @realtime @send @writes public void wipe() {
-		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), self.length * @sizeOf<T>());
+		i64 elemBytes = @sizeOf<T>();
+		i64 total = elemBytes > 1 && self.length > I64_MAX / elemBytes ? I64_MAX : self.length * elemBytes;
+		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), total);
 	}
 
 	/// Zero-copy byte view over bitwise-plain value elements, keeping the underlying storage pinned.
@@ -235,7 +237,11 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Whether a struct with a `@layout` has room at byte `offset`.
 	@when(T : bitwise) @inline @realtime private bool hasRoom<S : record>(i64 offset) {
-		return offset >= 0 && offset <= self.length * @sizeOf<T>() - @layoutSize<S>();
+		i64 elemBytes = @sizeOf<T>();
+		if (elemBytes > 1 && self.length > I64_MAX / elemBytes) {
+			return false;
+		}
+		return offset >= 0 && offset <= self.length * elemBytes - @layoutSize<S>();
 	}
 
 	/// The struct with a `@layout` that begins at byte `offset`: `ZipEnd end = bytes.read<ZipEnd>(at)`. A `FormatError` if
@@ -295,6 +301,10 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	@inline @realtime u64 addressIdentity() {
 		return @addressInt(self.rangeAddr);
+	}
+
+	@inline @realtime IStoragePin? storagePin() {
+		return self.owned;
 	}
 
 	@inline @realtime bool coversFullBacking() {
