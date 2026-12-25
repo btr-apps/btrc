@@ -292,7 +292,7 @@ import Library.GPU.ShaderModule;
 void main() {
 \tGpuDevice dev = GpuDevice.createSoftware(); try {
 \tGpuComputePipeline cp = dev.createComputePipelineFromShader(ShaderModule.fromSoftware("nowhere", GpuShaderStage.Compute, 4, 1, 1), "cp"); try {
-\tGpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("rp", ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+\tGpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GpuShaderStage.Pixel), label = "rp")); try {
 \tGpuTexture rt = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt"); try {
 \t\tGpuCommandEncoder a = dev.createCommandEncoder("compute");
 \t\ta.beginComputePass();
@@ -301,7 +301,7 @@ void main() {
 \t\ta.endComputePass();
 \t\ttry { dev.queue.submit(a.finish()); Console.print("no error"); } catch (StateError e) { Console.print(e.message()); }
 \t\tGpuCommandEncoder b = dev.createCommandEncoder("render");
-\t\tb.beginRenderPass(rt.id, GpuLoadOp.Clear, GpuStoreOp.Store);
+\t\tb.beginRenderPass(ColorAttachmentDesc(rt.id));
 \t\tb.setRenderPipeline(rp.id);
 \t\tb.draw(3);
 \t\tb.endRenderPass();
@@ -312,7 +312,8 @@ void main() {
 """
 
 
-FRAME_TIMING_SRC = """import Library.GPU.FrameStream;
+FRAME_TIMING_SRC = """import Library.GPU.Device;
+import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
 
 void main() {
@@ -325,7 +326,9 @@ void main() {
 \t\t}
 \t}
 \tConsole.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {SwapchainDesc(8, 8, 59.94).refreshRateHz} Hz");
-\ttry { SwapchainDesc d = SwapchainDesc(8, 8, -1.0); Console.print(d.width); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\tGpuDevice dev = GpuDevice.createSoftware(); try {
+\t\ttry { dev.createSwapchain(SwapchainDesc(8, 8, -1.0)).close(); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+\t} finally { dev.close(); }
 }
 """
 
@@ -501,7 +504,7 @@ void recordFrame(GpuCommandEncoder enc, GpuCommandBuffer cmd, GpuComputePipeline
 \t}
 \tenc.endComputePass();
 \tif (draw != null && depth != null) {
-\t\tenc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, depth.id);
+\t\tenc.beginRenderPass(ColorAttachmentDesc(target), DepthStencilAttachmentDesc(depth.id));
 \t\tenc.setRenderPipeline(draw.id);
 \t\tenc.setViewport(Rect(0.0, 0.0, 64.0, 48.0));
 \t\tenc.setScissor(Rect(0.0, 0.0, 64.0, 48.0));
@@ -547,7 +550,7 @@ i64 countFrames(GpuDevice dev, ShaderModule compute, GpuRenderPipeline? draw, Gp
 }
 
 i64 countDrawnFrames(GpuDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag, i64 readings) {
-\tGpuRenderPipeline draw = dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("count", vert, frag, [], [], [ColorTargetState(GpuFormat.BGRA8Unorm)], DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Less, true))); try {
+\tGpuRenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GpuFormat.D32Float, depthWrite = true), label = "count")); try {
 \tGpuTexture depth = dev.createTexture(64, 48, GpuFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET); try {
 \tIGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48, 60.0)); try {
 \t\treturn countFrames(dev, compute, draw, depth, chain, readings);
@@ -625,8 +628,8 @@ class GpuXplatTests(unittest.TestCase):
 
     def test_software_device_refuses_a_shader_that_nobody_registered(self):
         self.assertEqual(run_gpu_app("Unregistered", UNREGISTERED_SHADER_SRC), [
-            "no shader is registered as 'nowhere'",
-            "no shader is registered as 'novert'",
+            "no shader is registered as 'nowhere' (command 2, dispatch)",
+            "no shader is registered as 'novert' (command 2, draw)",
             "0 dispatches, 0 draws",
         ])
 
@@ -720,7 +723,7 @@ class GpuXplatTests(unittest.TestCase):
             "\t\t&& (StencilFaceState() == StencilFaceState());\n"
             "\tbool badClearRejected = false;\n"
             "\ttry {\n"
-            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, f32(Math.nan()));\n"
+            "\t\tColorAttachmentDesc bad = ColorAttachmentDesc(id, clearColor = f32x4(f32(Math.nan()), 0.0, 0.0, 1.0));\n"
             "\t\tvalEq = valEq && bad.textureId == id;\n"
             "\t} catch (InvalidArgumentError ignored) {\n"
             "\t\tbadClearRejected = true;\n"

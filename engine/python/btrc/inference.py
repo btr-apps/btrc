@@ -16,7 +16,7 @@ converts to.
 """
 
 from .lexer import number
-from .loader import TYPE_NAME, Language, a, renamed, split
+from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, Word
@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw")
+                 "loose", "converted", "widened", "use", "narrowed", "others", "closure", "checked", "raw", "named")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -51,10 +51,11 @@ class Core:
         self.closure: dict | None = None
         self.checked = False  # whether its index is proven to be in range, or checked: see bounds.py
         self.raw: tuple | None = None  # an argument as it is written, for a @lazy parameter
+        self.named = word  # what names the function that it calls: `word` can be the start of its receiver
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
-        self.feature, self.values, self.word = other.feature, other.values, other.word
+        self.feature, self.values, self.word, self.named = other.feature, other.values, other.word, other.named
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
         self.deferred, self.converted, self.others, self.closure, self.checked = (
@@ -272,12 +273,15 @@ class Inference(TypeCode):
 
     def rank(self, core: Core) -> tuple:
         """How well an overload fits, where less is better: how many expressions it converts, and how specific it is.
+        A member or a declaration for each type yields to one for a category.
         A number with no type yet is converted where a type is expected that no number has."""
         later = [(value.category, self.types.get(core.resolve(wanted)[1])) for wanted, value in core.deferred
                  if isinstance(value, Core) and value.category is not None]
         converts = len(core.converted) + sum(
             type is not None and category not in type.categories for category, type in later)
-        return converts or core.widened, core.feature.derived, len(core.feature.generics)
+        generics = core.feature.generics.values()
+        return converts or core.widened, core.feature.derived, len(generics), core.feature.kind != VALUE and sum(
+            category is None for category in generics)
 
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
@@ -391,7 +395,8 @@ class Inference(TypeCode):
             if bound is not None and bound.void and non_feat:
                 raise CheckError(word, "E0103", f"expected a value, found {self.language.spell(type)}")
             if bound is not None and category is not None and category not in bound.categories:
-                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}"
+                                 + self.types.lacks(type, category))
             core.types[expected] = type
             return
         exp_q, exp_base = qualifiers(expected)

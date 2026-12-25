@@ -97,6 +97,34 @@ class ClassesOfResults(Interop):
                 self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
 
 
+class ConstElements(Interop):
+    """The C compiler agrees on the type of an array's elements, whatever is const about them."""
+
+    HEADER = (
+        "typedef struct { float x, y; } point_t;\nstruct pair { int first, second; };\ntypedef float four_t[4];\n"
+        "static inline float last(const float of[4]) { return of[3]; }\n"
+        "static inline void clear(float all[2]) { all[0] = all[1] = 0; }\n"
+        "static inline float far(const point_t points[2]) { return points[1].x; }\n"
+        "static inline int names(const char *const list[2], char *const own[2], const char *other[2]) {\n"
+        "    return !list + !own + !other;\n}\n"
+        "static inline int pairs(const struct pair all[2], struct pair *const each[2]) { return !all + !each; }\n"
+        "static inline int four(const four_t all, const int more) { return !all + more; }\n")
+
+    def test_the_compiler_agrees_on_each_type(self):
+        self.prints(["4.5 2.5 3 2 5"], (
+            'symbols = ["last", "clear", "far", "names", "pairs", "four"]\n'
+            '[[native.bindings.records]]\nname = "Point"\nc-type = "point_t"\nby-value = true\n'
+            'fields = [{ name = "x", type = "f32" }, { name = "y", type = "f32" }]\n'
+            '[native.bindings.overrides]\nlast = { parameters = { of = "in_array" } }\n'
+            'clear = { parameters = { all = "out_array" } }\n'
+            'names = { parameters = { list = "null", own = "null", other = "null" } }\n'
+            'pairs = { parameters = { all = "null", each = "null" } }\nfour = { parameters = { all = "null" } }\n'),
+            self.HEADER, (
+                "void main() {\n\tMemoryRange<Point> points = MemoryRange.allocate<Point>(2);\n"
+                "\tpoints[1] = Point(x = 2.5, y = 0.0);\n\tMemoryRange<f32> of = MemoryRange.allocate<f32>(4);\n"
+                '\tof[3] = 4.5;\n\tConsole.print(f"{last(of)} {far(points)} {names()} {pairs()} {four(4)}");\n}\n'))
+
+
 class LeftOut(Interop):
     """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
 
@@ -411,7 +439,7 @@ class WhatHeadersSay(unittest.TestCase):
         """The functions that the headers declare, and the words of each declaration."""
         language, texts = loader.load(ROOT / "spec"), {}
         job = {"module": "App.Raw", "conventions": "apple", "target": target, "flags": [], "other": "", "native": True,
-               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [(name, True, "") for name in headers],
+               "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [(name, True, "") for name in headers],
                "symbols": ["NSObject.new"], "extras": {}, "overrides": {}, "quote_dirs": [], "search_dirs": []}
         return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1].functions, texts
 
@@ -451,7 +479,7 @@ class Statements(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
             (Path(folder) / "all.h").write_text(self.HEADER)
             job = {"module": "App.Raw", "conventions": "c", "target": "linux", "flags": [], "other": "", "native": True,
-                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": [("all.h", False, "")],
+                   "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "processor": "", "files": [("all.h", False, "")],
                    "symbols": ["area"], "extras": {}, "overrides": {}, "quote_dirs": [folder], "search_dirs": []}
             texts = {}
             unit = bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1]
@@ -491,6 +519,39 @@ class Threads(Interop):
             "class Counter {\n\tpublic i32 count = 0;\n}\n\nvoid main() {\n\tCounter counter = Counter();\n"
             "\tTick tick = Tick((i32 n) => {\n\t\tcounter.count += n;\n\t\treturn n;\n\t});\n\ttry {\n\t\tkeep(tick);\n"
             "\t\ti32 got = fire(2);\n\t} finally {\n\t\ttick.close();\n\t}\n\tConsole.print(counter.count);\n}\n"))
+
+
+class CallbacksInRecords(Interop):
+    def test_a_callback_in_a_record_inside_a_record_is_called(self):
+        self.prints(["3"], """symbols = ["add"]
+[[native.bindings.callbacks]]
+name = "Added"
+sig-type = "added_fn"
+thread = "caller"
+[[native.bindings.records]]
+name = "Outer"
+c-type = "struct outer"
+[[native.bindings.records.fields]]
+name = "ops.added"
+kind = "callback"
+callback = "Added"
+fn-c-type = "added_fn"
+ctx-field = "ops.data"
+""", """#include <stdint.h>
+typedef void (*added_fn)(void *ctx, int32_t n);
+struct outer { struct { added_fn added; void *data; } ops; };
+static inline void add(struct outer *outer, int32_t n) { outer->ops.added(outer->ops.data, n); }
+""", """void main() {
+	Outer outer = Outer();
+	Added added = Added((i32 n) => { Console.print(n); });
+	try {
+		outer.added(added);
+		add(outer, 3);
+	} finally {
+		added.close();
+	}
+}
+""")
 
 
 class Tables(Interop):

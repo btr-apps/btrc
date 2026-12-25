@@ -1,6 +1,5 @@
 //! X509Key: X.509 SubjectPublicKeyInfo, PKCS#8/SEC1/PKCS#1 private keys, and RFC 4055/5758/8410 signature algorithms.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ASN1;
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
@@ -410,18 +409,16 @@ public class X509PrivateKey {
 	public const bool isPSSOnly;
 	private MemoryRange<u8> rawSecret;
 	private RSAPrivateKey? rsaKey;
-	private Atomic<u64> wipeFence;
 
 	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false) {
 		self.kind = kind;
 		self.isPSSOnly = isPSSOnly;
 		self.rawSecret = rawSecret;
 		self.rsaKey = rsaKey;
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~X509PrivateKey() {
-		ConstantTime.wipeWithFence(self.rawSecret, self.wipeFence);
+		self.rawSecret.wipe();
 	}
 
 	/// Creates an ECDSA P-256 signing key from a 32-byte big-endian private scalar.
@@ -429,9 +426,7 @@ public class X509PrivateKey {
 		if (scalar32.length != X509_P256_SCALAR_BYTES) {
 			throw InvalidKeyError("ECDSA P-256 private key must be 32 bytes");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(X509_P256_SCALAR_BYTES);
-		copy.copyFrom(scalar32);
-		return X509PrivateKey(X509PublicKeyKind.P256, copy, null);
+		return X509PrivateKey(X509PublicKeyKind.P256, scalar32.clone(), null);
 	}
 
 	/// Creates an ECDSA P-384 signing key from a 48-byte big-endian private scalar.
@@ -439,9 +434,7 @@ public class X509PrivateKey {
 		if (scalar48.length != X509_P384_SCALAR_BYTES) {
 			throw InvalidKeyError("ECDSA P-384 private key must be 48 bytes");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(X509_P384_SCALAR_BYTES);
-		copy.copyFrom(scalar48);
-		return X509PrivateKey(X509PublicKeyKind.P384, copy, null);
+		return X509PrivateKey(X509PublicKeyKind.P384, scalar48.clone(), null);
 	}
 
 	/// Creates an Ed25519 signing key from a 32-byte private seed.
@@ -549,7 +542,7 @@ public class X509PrivateKey {
 			}
 			return X509PrivateKey.fromP256Scalar(padded);
 		} finally {
-			ConstantTime.wipe(padded);
+			padded.wipe();
 		}
 	}
 
@@ -601,7 +594,7 @@ public class X509PrivateKey {
 		try {
 			return X509PrivateKey.parsePEMBytes(copy);
 		} finally {
-			ConstantTime.wipe(copy);
+			copy.wipe();
 		}
 	}
 
@@ -622,7 +615,7 @@ public class X509PrivateKey {
 			}
 		} finally {
 			for blk in blocks {
-				ConstantTime.wipe(blk.der);
+				blk.der.wipe();
 			}
 		}
 		throw FormatError("no supported private key PEM block found");

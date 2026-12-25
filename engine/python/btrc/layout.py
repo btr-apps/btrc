@@ -1,13 +1,10 @@
-"""Value-type layout computation, memberwise constructor synthesis,
-lvalue root tracking, and constant-initializer emission helpers.
-"""
+"""Value-type layout computation, lvalue root tracking, and constant-initializer emission helpers."""
+
+import functools
 
 from . import releases
 from .inference import Core
-from .interface import renumber
-from .lexer import lex
-from .loader import ACCESS, TYPE, VALUE, Language
-from .parser import LEAF, MANY, NODE, Parser
+from .loader import ACCESS, Language
 from .symbol_table import CheckError, Local, UserType, Word, value_parts
 
 LAYOUT_SLOTS = frozenset({"align", "stride", "fieldIndex", "fieldOffset", "fieldSize",
@@ -180,95 +177,6 @@ def check_size(checker, word: Word, name: str, stored: bool,
             "a type can have" if stored else f"on the stack: {advice}"))
 
 
-def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) -> tuple[list, str]:
-    """Builds a synthesized memberwise constructor AST for a non-heap type with no explicit constructor."""
-    pats = loaded.grammar.patterns
-    fields = []
-    name = declared["name"]
-
-    def scan(node: list, acc: str, outer_acc: str) -> None:
-        if node[0] != NODE:
-            return
-        f = pats[node[1]][0]
-        hit = next((a for a in ACCESS if f.annotation(a)), "")
-        cur, next_outer = (hit, acc) if hit else (acc, outer_acc)
-        if "Field" in f.declares and not f.annotation("variant"):
-            ps = {f.parameters[i].takes: c for i, c in zip(f.order, node[4])}
-            fn = next((c[2] for i, c in zip(f.order, node[4])
-                       if f.parameters[i].has("declares") and f.parameters[i].kind == "Field"), "")
-            if ps.get(TYPE) is not None and fn:
-                if "." not in fn:
-                    fields.append((cur, ps[TYPE], fn, fn, ps.get("value")))
-                elif len(parts := fn.split(".")) == 3 and parts[0] == name:
-                    fields.append((outer_acc, ps[TYPE], fn, parts[1], ps.get("value")))
-            return
-        for i, ch in zip(f.order, node[4]):
-            if not f.parameters[i].has("body") and f.parameters[i].takes == "code":
-                for e in (ch[1] if ch[0] == MANY else [ch]):
-                    scan(e, cur, next_outer)
-
-    scan(whole, "", "")
-    cats = set(declared["categories"])
-    acc = (ACCESS[1] if any(a == ACCESS[1] for a, *_ in fields) else ACCESS[0]
-           if declared["access"] == ACCESS[0] and all(a == ACCESS[0] for a, *_ in fields) else "")
-    c_pat = next((i for i, o in enumerate(pats) if any(
-        f.annotation("constructor") and next((f.generics.get(p.kind) for p in f.parameters
-                                              if p.has("self")), None) in cats for f in o)),
-        loaded.default_constructor[1])
-    ctor_f = pats[c_pat][0]
-    p_kind = next((p.kind for p in ctor_f.parameters if p.takes == "code" and not p.has("body")
-                   and any(f.kind == p.kind and "Variable" in f.declares for f in loaded.features)), None)
-    if not fields or p_kind is None:
-        return [NODE, c_pat, 0, 0, [[LEAF, 0, name] if ctor_f.parameters[pi].has("declares") else [MANY, []]
-                                    for pi in ctor_f.order]], acc
-    sk = next(p.kind for p in ctor_f.parameters if p.has("body"))
-
-    def find(fn):
-        return next((i for i, o in enumerate(pats) if fn(o[0])), None)
-
-    def zero_tok(n: list) -> list:
-        if n[0] == LEAF:
-            return [LEAF, 0, n[2]]
-        if n[0] == MANY:
-            return [MANY, [zero_tok(e) for e in n[1]]]
-        if n[0] == NODE:
-            return [NODE, n[1], 0, 0, [zero_tok(c) for c in n[4]]]
-        return list(n)
-
-    p_pat = find(lambda f: len(f.order) == 2 and not f.default_value and f.kind == p_kind
-                 and [f.parameters[j].takes for j in f.order] == [TYPE, "Variable"])
-    dp_pat, rd = find(lambda f: f.default_value and f.kind == p_kind), find(lambda f: f is loaded.reads)
-    as_p = find(lambda f: f.assigns and len(f.order) == 2 and f.kind == VALUE
-                and f.parameters[f.order[0]].has("lvalue") and f.parameters[f.order[1]].has("retains"))
-    es_p = find(lambda f: f.kind == sk and not f.annotation("extern") and len(f.order) == 1
-                and f.parameters[f.order[0]].takes == "value" and f.parameters[f.order[0]].kind in f.generics)
-    mb_p = find(lambda f: f.annotation("lvalue") and len(f.order) == 2 and not f.components
-                and f.parameters[f.order[0]].takes == "value" and f.parameters[f.order[1]].takes == "Field"
-                and f.parameters[f.order[1]].has("memberOf"))
-    self_n = next(p.name for p in ctor_f.parameters if p.has("self"))
-    fdef = next((i for i in range(len(fields), 0, -1) if fields[i - 1][4] is None), 0) if dp_pat else len(fields)
-    params = [[NODE, dp_pat, 0, 0, [zero_tok(tn), [LEAF, 0, pn], zero_tok(vn)]] if idx >= fdef and vn and dp_pat
-              else [NODE, p_pat, 0, 0, [zero_tok(tn), [LEAF, 0, pn]]] for idx, (_, tn, _, pn, vn) in enumerate(fields)]
-    stmts = [[NODE, es_p, 0, 0, [[NODE, as_p, 0, 0, [
-        [NODE, mb_p, 0, 0, [[NODE, rd, 0, 0, [[LEAF, 0, self_n]]], [LEAF, 0, fn]]],
-        [NODE, rd, 0, 0, [[LEAF, 0, pn]]]]]]] for _, _, fn, pn, _ in fields]
-    return [NODE, c_pat, 0, 0, [
-        [LEAF, 0, name] if ctor_f.parameters[pi].has("declares") else [MANY, stmts] if ctor_f.parameters[pi].has("body")
-        else [MANY, params] if ctor_f.parameters[pi].kind == p_kind else [MANY, []] for pi in ctor_f.order]], acc
-
-
-def derived_members(language: Language, declared: dict, names: list[str]) -> list[list]:
-    """The members that a type can get without declaring them, made from the type and its fields: see @derives."""
-    feature, generics, made = language.by_name.get(declared.get("feature")), [n for n, _ in declared["generics"]], []
-    for _, category, _, makes in feature.derives if feature is not None else ():
-        if makes and all(language.operator_categories.get(name) != category for name in names):
-            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == makes)
-            written = lex(declared["name"] + f"<{','.join(generics)}>" * bool(generics), language.symbols)
-            type = renumber(Parser(written, language.grammar).node(TYPE), lambda token: 0)
-            made.append([NODE, pattern, 0, 0, [type, [MANY, [[LEAF, 0, name] for name, *_ in declared["fields"]]]]])
-    return made
-
-
 def root_value_local(types, expr) -> Local | None:
     """Root non-heap `Local` mutated by an lvalue projection chain, or None if heap/storage/rvalue."""
     cur = expr
@@ -301,10 +209,13 @@ def check_packed(checker, word: Word) -> None:
     types, owner = checker.types, checker.types[checker.owner]
     around = checker.language.by_name.get(owner.shape.get("layout"))
     needed = {category for needs, *_ in around.derives for category in needs} if around else set()
-    for type, name, _ in packed(types, checker.owner) if needed else ():
+    parts = packed(types, checker.owner) if needed else []
+    if parts and len(parts) > (most := around.annotation("derives").number("maxFields") or len(parts)):
+        raise CheckError(word, "E0103", f"'{around.label}' is for at most {most} fields, not {len(parts)}")
+    for type, name, _ in parts:
         if not needed <= types[type].categories:
-            raise CheckError(word, "E0103", f"'{around.label}' is for numbers, arrays of them and structs that have it "
-                                            f"too, and '{name}' is {types[type].word}")
+            raise CheckError(word, "E0103", f"'{around.label}' is for {around.annotation('derives').named['fields']}, "
+                                            f"and '{name}' is {types[type].word}")
 
 
 def projected(types, core: Core) -> Core | None:
@@ -319,13 +230,45 @@ def projected(types, core: Core) -> Core | None:
     return None
 
 
-def static_field(types, node: Core) -> list | None:
-    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+@functools.cache
+def static_init_cat(language: Language, target=None) -> str | None:
+    """Category required by mutable static member variables (for example `staticInit`), if supported."""
+    kinds = {p.kind for f in language.features if "TypeName" in f.declares for p in f.parameters if p.takes == "code"}
+    for each in language.features:
+        value = next((p for p in each.parameters if p.takes == "value"), None)
+        if value is not None and not each.effects and each.body is None and each.kind in kinds and "Variable" in each.declares and not any(
+                p.has("declares") and p.takes == "Variable" and p.has("immutable") for p in each.parameters):
+            missing = target is not None and all(emit.partial for emit in target.emits.get(each.name, ()))
+            return None if missing else each.generics.get(value.kind)
+    return None
+
+
+def check_static(type: UserType, word: Word, name: str) -> None:
+    """A static field is one value for the whole program, so its class has no type parameters (`E0118`)."""
+    if type.shape["generics"]:
+        raise CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type "
+                                        f"parameters: put it in a class without them")
+
+
+def static_name(types, node: Core) -> tuple:
+    """The type that a node reads a member of on its name, and the name of the member, if it does so."""
     parameters = node.feature.parameters
     name = next((value.text for each, value in zip(parameters, node.values)
-                 if each.takes == "Field" and isinstance(value, Word)), None)
-    owner = name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"), None)
+                 if each.takes == "Field" and isinstance(value, Word)), "")
+    return name and next((types.get(node.types.get(each.of)) for each in parameters if each.takes == "TypeName"),
+                         None), name
+
+
+def static_field(types, node: Core) -> list | None:
+    """The static field that a node names on its type, as [type, who can use it, whether it is constant]."""
+    owner, name = static_name(types, node)
     return owner.static_fields.get(name) if isinstance(owner, UserType) else None
+
+
+def made_field(types, node: Core) -> bool:
+    """Whether a node reads a static field that is made at its first use, because its type is no data."""
+    named = static_field(types, node)
+    return named is not None and not named[2] and static_init_cat(types.language) not in types[named[0]].categories
 
 
 def check_assignable(checker, feature: Feature, target: Core, direct: bool = False) -> None:
@@ -340,7 +283,7 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if named[2] or checker.types[named[0]].reference_counted:  # one that has references could end in another thread
+        if named[2] or checker.types[named[0]].reference_counted or made_field(checker.types, target):
             name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
             raise CheckError(target.word, "E0108", f"'{name.text}' is " + (
                 "a constant, so it can't be assigned" if named[2] else
@@ -404,20 +347,12 @@ def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_f
 
 def mutated_locals(types, node, every, variable) -> set[Local]:
     """Every non-module `Local` mutated directly, through a value projection, or via a `@mut` call."""
-    out: set[Local] = set()
+    out: set[Local | None] = set()
     for n in every(node):
         for p, v in zip(n.feature.parameters, n.values):
-            loc = None
-            if p.has("lvalue"):
-                if isinstance(v, Local):
-                    loc = v
-                elif isinstance(v, Core):
-                    loc = root_value_local(types, v) or variable(v, True)
-            elif is_mut_receiver(n, p) and "Function" not in n.feature.declares:
-                loc = v if isinstance(v, Local) else root_value_local(types, v)
-            if loc is not None and loc.module is None:
-                out.add(loc)
-    return out
+            if p.has("lvalue") or is_mut_receiver(n, p) and "Function" not in n.feature.declares:
+                out.add(v if isinstance(v, Local) else root_value_local(types, v) or variable(v, True))
+    return {each for each in out if each is not None and each.module is None}
 
 
 def deref_by_ref(writer, type_name: str, base: str) -> str:

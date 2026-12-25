@@ -196,7 +196,7 @@ class VulkanSwapchainState {
 	VkSwapchainImages? chain = null;
 	// Earlier swapchains that the device or the display may still use.
 	Vector<VkSwapchainImages> former;
-	// `format` and `presentMode` are what the surface has.
+	// What the program asked for. The format and the present mode that the surface has are in `ring`.
 	SwapchainDesc desc;
 	// The size that the program asked for. A surface can have its own.
 	i32 wantedWidth;
@@ -244,11 +244,12 @@ class VulkanSwapchainState {
 	}
 
 	/// Opens a swapchain on `surface`, or on offscreen images without one.
-	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GpuResourceTable resources, SwapchainDesc wanted, VkSurfaceKHR? surface) {
+	static VulkanSwapchainState open(VkOpenDevice gpu, VkSubmitQueue submits, VkObjects objects, GpuResourceTable resources, SwapchainDesc desc, VkSurfaceKHR? surface) {
 		// Vulkan 1.3 has no call that tells the rate of the display behind a surface.
-		f64 rateHz = wanted.rateOrDisplay(null);
+		f64 rateHz = desc.rateOrDisplay(null);
 		VkSurfaceCapabilitiesKHR caps = VkSurfaceCapabilitiesKHR();
-		SwapchainDesc desc = wanted;
+		GpuFormat format = desc.format;
+		GpuPresentMode mode = desc.presentMode;
 		u32 usage = SWAPCHAIN_TEXTURE_USAGE;
 		if (surface != null) {
 			if (!gpu.canPresent) {
@@ -259,15 +260,14 @@ class VulkanSwapchainState {
 			}
 			vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, caps);
 			usage = swapchainUsage(caps.supportedUsageFlags());
-			GpuFormat format = chooseVkFormat(gpu.physical, surface, wanted);
-			GpuPresentMode mode = chooseVkPresentMode(gpu.physical, surface, wanted.presentMode);
-			desc = SwapchainDesc(wanted.width, wanted.height, rateHz, format, wanted.bufferCount, mode, wanted.colorSpace, wanted.framebufferOnly, wanted.opaque, wanted.label);
+			format = chooseVkFormat(gpu.physical, surface, desc);
+			mode = chooseVkPresentMode(gpu.physical, surface, desc.presentMode);
 		}
-		FrameRing ring = FrameRing(resources, desc, rateHz, submits.finishTimes, usage);
+		FrameRing ring = FrameRing(resources, desc, rateHz, submits.finishTimes, usage, format, mode);
 		VulkanSwapchainState state = VulkanSwapchainState(gpu, submits, objects, surface, caps, desc, ring);
 		try {
 			for frame in ring.frames {
-				objects.swapchains.put(frame.textureId, state);
+				objects.swapchains[frame.textureId] = state;
 			}
 			if (surface == null) {
 				state.makeOffscreen(desc.width, desc.height);
@@ -291,8 +291,8 @@ class VulkanSwapchainState {
 
 	/// Makes offscreen images. Those of the size before go when the device has finished with them.
 	private void makeOffscreen(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.desc.format, SWAPCHAIN_TEXTURE_USAGE | GPU_TEXTURE_USAGE_COPY_DST);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.desc.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE | GPU_TEXTURE_USAGE_COPY_DST);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
 			for frame in self.ring.frames {
@@ -306,15 +306,15 @@ class VulkanSwapchainState {
 		}
 		self.dropEntries();
 		for (i64 i = 0; i < made.length; i += 1) {
-			self.objects.textures.put(self.ring.frames[i].textureId, made[i]);
+			self.objects.textures[self.ring.frames[i].textureId] = made[i];
 		}
 	}
 
 	/// Forgets the frames' textures. Offscreen images go when the device has finished with them.
 	private void dropEntries() {
 		for frame in self.ring.frames {
-			VkTextureEntry? entry = self.objects.textures.at(frame.textureId);
-			self.objects.textures.drop(frame.textureId);
+			VkTextureEntry? entry = self.objects.textures[frame.textureId];
+			self.objects.textures.remove(frame.textureId);
 			if (entry != null && self.surface == null) {
 				self.submits.retire(VkRetired.ofTexture(entry.sync.lastSerial, entry));
 			}
@@ -345,7 +345,7 @@ class VulkanSwapchainState {
 		ci.setSType(VK_STYPE_SWAPCHAIN_CREATE_INFO_KHR);
 		ci.setSurface(window);
 		ci.setMinImageCount(images);
-		ci.setImageFormat(u32(vulkanFormat(self.desc.format)));
+		ci.setImageFormat(u32(vulkanFormat(self.ring.format)));
 		ci.setImageColorSpace(vulkanColorSpace(self.desc.colorSpace));
 		ci.setExtentWidth(width);
 		ci.setExtentHeight(height);
@@ -354,7 +354,7 @@ class VulkanSwapchainState {
 		ci.setImageSharingMode(VK_SHARING_MODE_EXCLUSIVE);
 		ci.setPreTransform(identity ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : can.currentTransform());
 		ci.setCompositeAlpha(chooseVkAlpha(can.supportedCompositeAlpha(), self.desc.opaque));
-		ci.setPresentMode(vulkanPresentMode(self.desc.presentMode));
+		ci.setPresentMode(vulkanPresentMode(self.ring.presentMode));
 		ci.setClipped(1);
 		VkSwapchainImages? before = self.chain;
 		if (before != null) {
@@ -369,7 +369,7 @@ class VulkanSwapchainState {
 		}
 		VkSwapchainImages made = VkSwapchainImages(handle, i32(width), i32(height));
 		try {
-			made.load(self.gpu.device, self.desc.format);
+			made.load(self.gpu.device, self.ring.format);
 			self.makeEntries(made.width, made.height);
 		} catch (IError err) {
 			made.destroy(self.gpu.device);
@@ -383,12 +383,12 @@ class VulkanSwapchainState {
 
 	/// The frames' textures at a size. Each gets its image when the frame is acquired.
 	private void makeEntries(i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.desc.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
 			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
 			entry.presentable = true;
-			self.objects.textures.put(frame.textureId, entry);
+			self.objects.textures[frame.textureId] = entry;
 		}
 	}
 
@@ -571,7 +571,7 @@ class VulkanSwapchainState {
 	}
 
 	void cancel(SwapchainFrame frame) {
-		if (self.isClosed || !frame.isAcquired) {
+		if (self.isClosed || !self.ring.isAcquired(frame)) {
 			return;
 		}
 		self.ring.required(frame);
@@ -614,7 +614,7 @@ class VulkanSwapchainState {
 			self.dropEntries();
 		} catch (IError ignored) {}
 		for frame in self.ring.frames {
-			self.objects.swapchains.drop(frame.textureId);
+			self.objects.swapchains.remove(frame.textureId);
 		}
 		self.ring.close();
 	}

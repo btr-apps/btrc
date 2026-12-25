@@ -3,7 +3,7 @@
 //! focus traversal, pointer capture, slider gestures, and full `UiInspectNode` snapshots.
 
 import Library.Core.Bytes.Hash;
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
@@ -13,6 +13,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeColors;
+import Library.UI.Tree.NodeHandlers;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.SizeHandlers;
 import Library.UI.Tree.ViewTree;
@@ -116,15 +117,8 @@ public class ControlHost {
 	f64 sliderInitialVal = 0.0;
 	f64 sliderCurrentVal = 0.0;
 
-	Map<Handle<View>, Function<void(Handle<View>)>> clickHandlers;
-	Map<Handle<View>, Function<void(Handle<View>)>> doubleClickHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, string)>> textHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, string, bool)>> textEndHandlers = Map<Handle<View>, Function<void(Handle<View>, string, bool)>>();
-	Map<Handle<View>, Function<void(Handle<View>, Drag)>> dragHandlers = Map<Handle<View>, Function<void(Handle<View>, Drag)>>();
-	Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>> sliderHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, bool)>> toggleHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, i64)>> selectHandlers;
-	Map<Handle<View>, Function<void(Handle<View>, f64, f64)>> scrollHandlers;
+	/// The handlers of the nodes that have some.
+	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUiBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
@@ -137,13 +131,6 @@ public class ControlHost {
 		self.sink = HostReconcileSink(backend);
 		self.scaleFactor = backingScale;
 		self.activeTheme = State(theme);
-		self.clickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
-		self.doubleClickHandlers = Map<Handle<View>, Function<void(Handle<View>)>>();
-		self.textHandlers = Map<Handle<View>, Function<void(Handle<View>, string)>>();
-		self.sliderHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, DragPhase)>>();
-		self.toggleHandlers = Map<Handle<View>, Function<void(Handle<View>, bool)>>();
-		self.selectHandlers = Map<Handle<View>, Function<void(Handle<View>, i64)>>();
-		self.scrollHandlers = Map<Handle<View>, Function<void(Handle<View>, f64, f64)>>();
 	}
 
 	@get @inline @realtime public Handle<View> root() {
@@ -301,19 +288,11 @@ public class ControlHost {
 		}
 	}
 
-	/// Removes all interactive callbacks registered on `handle` (used by `ElementPool` on slot reset).
-	public void clearNodeHandlers(Handle<View> handle) {
-		self.clickHandlers.remove(handle);
-		self.doubleClickHandlers.remove(handle);
-		self.textHandlers.remove(handle);
-		self.textEndHandlers.remove(handle);
-		self.dragHandlers.remove(handle);
+	/// Forgets the functions that a node which ends has been given.
+	private void clearNodeHandlers(Handle<View> handle) {
+		self.handlers.remove(handle);
 		self.sizeHandlers.byNode.remove(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
-		self.sliderHandlers.remove(handle);
-		self.toggleHandlers.remove(handle);
-		self.selectHandlers.remove(handle);
-		self.scrollHandlers.remove(handle);
 	}
 
 	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
@@ -428,33 +407,35 @@ public class ControlHost {
 		return self.isAttachedAndVisible(handle) && self.isEffectivelyEnabled(handle);
 	}
 
-	public void onClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
+	/// The handlers of `handle`, which gets some if it has none.
+	private NodeHandlers handlersFor(Handle<View> handle) {
 		self.requireValidHandle(handle);
-		self.clickHandlers[handle] = handler;
+		NodeHandlers own = self.handlers[handle] || NodeHandlers();
+		self.handlers[handle] = own;
+		return own;
+	}
+
+	public void onClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
+		self.handlersFor(handle).click = handler;
 	}
 	public void onDoubleClick(Handle<View> handle, Function<void(Handle<View>)> handler) {
-		self.requireValidHandle(handle);
-		self.doubleClickHandlers[handle] = handler;
+		self.handlersFor(handle).doubleClick = handler;
 	}
 	public void onTextChanged(Handle<View> handle, Function<void(Handle<View>, string)> handler) {
-		self.requireValidHandle(handle);
-		self.textHandlers[handle] = handler;
+		self.handlersFor(handle).text = handler;
 	}
 	/// Calls `handler` with the text of a field when a change of it has ended. `isKept` is true after Return and when the
 	/// focus leaves, and false after Escape, when the field has its old text again.
 	public void onTextEnded(Handle<View> handle, Function<void(Handle<View>, string, bool)> handler) {
-		self.requireValidHandle(handle);
-		self.textEndHandlers[handle] = handler;
+		self.handlersFor(handle).textEnd = handler;
 	}
 	/// Calls `handler` with the value of a slider for each move of a drag, and once more when the drag ends or is cancelled.
 	public void onSliderChanged(Handle<View> handle, Function<void(Handle<View>, f64, DragPhase)> handler) {
-		self.requireValidHandle(handle);
-		self.sliderHandlers[handle] = handler;
+		self.handlersFor(handle).slider = handler;
 	}
 	/// Calls `handler` for each move of a pointer that was pressed on `handle`, and once more when the drag ends.
 	public void onDragged(Handle<View> handle, Function<void(Handle<View>, Drag)> handler) {
-		self.requireValidHandle(handle);
-		self.dragHandlers[handle] = handler;
+		self.handlersFor(handle).drag = handler;
 	}
 	/// Calls `handler` when the layout has given `handle` another size, and for its first one. What the handler changes is
 	/// in the same frame.
@@ -463,31 +444,20 @@ public class ControlHost {
 		self.sizeHandlers.set(handle, handler);
 	}
 	public void onToggled(Handle<View> handle, Function<void(Handle<View>, bool)> handler) {
-		self.requireValidHandle(handle);
-		self.toggleHandlers[handle] = handler;
+		self.handlersFor(handle).toggle = handler;
 	}
 	public void onSelected(Handle<View> handle, Function<void(Handle<View>, i64)> handler) {
-		self.requireValidHandle(handle);
-		self.selectHandlers[handle] = handler;
+		self.handlersFor(handle).select = handler;
 	}
 	/// Calls `handler` with the node and how far it moved, or for a node that isn't a viewport, how far the scroll goes.
 	public void onScroll(Handle<View> handle, Function<void(Handle<View>, f64, f64)> handler) {
-		self.requireValidHandle(handle);
-		self.scrollHandlers[handle] = handler;
+		self.handlersFor(handle).scroll = handler;
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
 	public void clearAllHandlers() {
-		self.clickHandlers.clear();
-		self.doubleClickHandlers.clear();
-		self.textHandlers.clear();
-		self.textEndHandlers.clear();
-		self.dragHandlers.clear();
+		self.handlers.clear();
 		self.sizeHandlers.byNode.clear();
-		self.sliderHandlers.clear();
-		self.toggleHandlers.clear();
-		self.selectHandlers.clear();
-		self.scrollHandlers.clear();
 	}
 
 	/// Runs the bindings whose states have changed, reconciles dirty props, solves the layout at `backingScale`, and arranges
@@ -683,12 +653,12 @@ public class ControlHost {
 
 	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A
 	/// button or another control keeps its clicks, and so does a window. None when none does.
-	private Handle<View> handledBy(Map<Handle<View>, Function<void(Handle<View>)>> handlers, Handle<View> target) {
+	private Handle<View> handledBy(Handle<View> target, bool isDouble) {
 		i64 slot = self.tree.slotOf(target) || -1;
 		while (slot >= 0) {
 			Handle<View> node = self.tree.handleAtSlot(slot);
 			ControlKind kind = self.tree.kindOf(node);
-			if (handlers.has(node)) {
+			if (self.handlers[node]?.forClick(isDouble) != null) {
 				return node;
 			}
 			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
@@ -708,18 +678,18 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return Handle();
 		}
-		Handle<View> taker = ControlHost.actsAlone(self.tree.kindOf(target)) ? target : self.handledBy(self.clickHandlers, target);
-		return !taker.isNone ? taker : self.handledBy(self.doubleClickHandlers, target);
+		Handle<View> taker = ControlHost.actsAlone(self.tree.kindOf(target)) ? target : self.handledBy(target, false);
+		return !taker.isNone ? taker : self.handledBy(target, true);
 	}
 
 	/// Calls the handler that a click on `target` is for, and returns whether there is one.
-	private bool callClickHandler(Map<Handle<View>, Function<void(Handle<View>)>> handlers, Handle<View> target) {
-		Handle<View> node = self.handledBy(handlers, target);
-		Function<void(Handle<View>)>? handler = !node.isNone ? handlers[node] : null;
-		if (!node.isNone && handler != null && self.quietDepth == 0) {
+	private bool callClickHandler(Handle<View> target, bool isDouble) {
+		Handle<View> node = self.handledBy(target, isDouble);
+		Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
+		if (handler != null && self.quietDepth == 0) {
 			handler(node);
 		}
-		return !node.isNone;
+		return handler != null;
 	}
 
 	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
@@ -733,7 +703,7 @@ public class ControlHost {
 		if (kind == ControlKind.Switch) {
 			return self.dispatchToggle(target);
 		}
-		return self.callClickHandler(self.clickHandlers, target) || ControlHost.actsAlone(kind);
+		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);
 	}
 
 	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
@@ -742,7 +712,7 @@ public class ControlHost {
 			return false;
 		}
 		self.setFocus(target);
-		return self.callClickHandler(self.doubleClickHandlers, target);
+		return self.callClickHandler(target, true);
 	}
 
 	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
@@ -764,7 +734,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, i64)>? cb = self.selectHandlers[target];
+		Function<void(Handle<View>, i64)>? cb = self.handlers[target].select;
 		if (cb != null) {
 			cb(target, index);
 		}
@@ -779,7 +749,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, f64, f64)>? cb = self.scrollHandlers[target];
+		Function<void(Handle<View>, f64, f64)>? cb = self.handlers[target].scroll;
 		if (cb != null) {
 			cb(target, deltaX, deltaY);
 		}
@@ -792,7 +762,7 @@ public class ControlHost {
 			return false;
 		}
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && !self.textHandlers.has(target)) {
+		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && self.handlers[target].text == null) {
 			return false;
 		}
 		if (self.quietDepth > 0) {
@@ -808,7 +778,7 @@ public class ControlHost {
 		}
 		self.tree.setText(target, text);
 		self.editedNode = target;
-		Function<void(Handle<View>, string)>? cb = self.textHandlers[target];
+		Function<void(Handle<View>, string)>? cb = self.handlers[target].text;
 		if (cb != null) {
 			cb(target, text);
 		}
@@ -834,7 +804,7 @@ public class ControlHost {
 		if (!isKept) {
 			self.tree.setText(field, self.textBefore);
 		}
-		Function<void(Handle<View>, string, bool)>? cb = self.textEndHandlers[field];
+		Function<void(Handle<View>, string, bool)>? cb = self.handlers[field].textEnd;
 		if (cb != null) {
 			cb(field, self.tree.textOf(field), isKept);
 		}
@@ -843,7 +813,7 @@ public class ControlHost {
 
 	/// Sends `target` a drag, and returns whether it takes one.
 	public bool dispatchDrag(Handle<View> target, Drag drag) {
-		Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.dragHandlers[target] : null;
+		Function<void(Handle<View>, Drag)>? handler = self.isInteractable(target) ? self.handlers[target].drag : null;
 		if (handler != null && self.quietDepth == 0) {
 			handler(target, drag);
 		}
@@ -852,7 +822,7 @@ public class ControlHost {
 
 	/// Turns the switch `target`, or any node with a toggle handler. False when `target` doesn't turn.
 	public bool dispatchToggle(Handle<View> target) {
-		if (!self.isInteractable(target) || self.tree.kindOf(target) != ControlKind.Switch && !self.toggleHandlers.has(target)) {
+		if (!self.isInteractable(target) || self.tree.kindOf(target) != ControlKind.Switch && self.handlers[target].toggle == null) {
 			return false;
 		}
 		bool next = !self.tree.isChecked(target);
@@ -860,7 +830,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, bool)>? cb = self.toggleHandlers[target];
+		Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
 		if (cb != null) {
 			cb(target, next);
 		}
@@ -869,7 +839,7 @@ public class ControlHost {
 
 	/// Whether `target` can be set to a value: a slider, or any node with a slider handler.
 	public bool isSlider(Handle<View> target) {
-		return self.isInteractable(target) && (self.tree.kindOf(target) == ControlKind.Slider || self.sliderHandlers.has(target));
+		return self.isInteractable(target) && (self.tree.kindOf(target) == ControlKind.Slider || self.handlers[target].slider != null);
 	}
 
 	public bool beginSliderGesture(Handle<View> target) {
@@ -899,7 +869,7 @@ public class ControlHost {
 		if (self.quietDepth > 0) {
 			return true;
 		}
-		Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
+		Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
 		if (cb != null) {
 			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
 		}
@@ -931,7 +901,7 @@ public class ControlHost {
 		self.tree.setValue(target, initial);
 		f64 restored = self.tree.valueOf(target);
 		if (self.quietDepth == 0) {
-			Function<void(Handle<View>, f64, DragPhase)>? cb = self.sliderHandlers[target];
+			Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
 			if (cb != null) {
 				cb(target, restored, DragPhase.Cancel);
 			}

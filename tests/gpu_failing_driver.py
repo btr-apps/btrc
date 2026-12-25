@@ -110,7 +110,7 @@ class Rig {
 		self.chain = chain;
 		self.words = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
 		self.pixels = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | COPIED);
-		self.smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4));
+		self.smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
 		self.mips = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
 		self.twin = dev.createTexture(N, N, GpuFormat.RGBA8UnormSrgb, COPY_BOTH);
 		self.depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN);
@@ -142,7 +142,7 @@ void makeBuffer(GpuDevice dev) {
 void makeTextures(Rig rig) {
 	GpuDevice dev = rig.dev;
 	GpuTexture stored = dev.createTexture(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 2); try {
-	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {
+	GpuTexture smooth = dev.createTextureWithDesc(GpuTextureDesc(N, N, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 	GpuTexture depth = dev.createTexture(N, N, GpuFormat.D32FloatStencil8, DRAWN); try {
 	GpuSampler sampler = dev.createSampler(); try {
 	} finally { sampler.close(); } } finally { depth.close(); } } finally { smooth.close(); } } finally { stored.close(); }
@@ -151,7 +151,7 @@ void makeTextures(Rig rig) {
 void makePipelines(GpuDevice dev, Kernels k) {
 	GpuComputePipeline copy = dev.createComputePipelineFromShader(k.copy); try {
 	GpuRenderPipeline plain = pulledPipeline(dev, k, GpuTopology.TriangleList, 1); try {
-	GpuRenderPipeline deep = pulledPipeline(dev, k, GpuTopology.TriangleStrip, 2, null, DepthStencilState(GpuFormat.D32FloatStencil8, GpuCompareOp.Less, true, StencilFaceState(), StencilFaceState())); try {
+	GpuRenderPipeline deep = pulledPipeline(dev, k, GpuTopology.TriangleStrip, 2, null, DepthStencilState(GpuFormat.D32FloatStencil8, depthWrite = true, stencilFront = StencilFaceState())); try {
 	} finally { deep.close(); } } finally { plain.close(); } } finally { copy.close(); }
 }
 
@@ -200,9 +200,9 @@ string showFrame(Rig rig, IGpuSwapchain chain, bool apart = false) {
 i64 submitFrame(Rig rig, IGpuSwapchain chain, SwapchainFrame frame, bool apart) {
 	try {
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.2, 0.4, 0.6, 1.0);
+		enc.beginRenderPass(ColorAttachmentDesc(frame.textureId, clearColor = f32x4(0.2, 0.4, 0.6, 1.0)));
 		enc.endRenderPass();
-		enc.copyTextureToBuffer(frame.textureId, 0, 0, 0, N, N, rig.pixels.id, 0, 256);
+		enc.copyTextureToBuffer(TextureRegion(frame.textureId, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256));
 		if (!apart) {
 			return rig.dev.queue.submitAndPresent(enc.finish(), chain, frame);
 		}
@@ -234,13 +234,13 @@ void submitAll(Rig rig) {
 	enc.dispatch(4);
 	enc.endComputePass();
 	enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 512, 64);
-	enc.copyBufferToTexture(rig.words.id, 0, 256, rig.mips.id, 0, 0, 0, N, N);
-	enc.copyTextureToTexture(rig.mips.id, 0, 0, 0, 0, rig.twin.id, 0, 0, 0, 0, N, N);
+	enc.copyBufferToTexture(BufferRows(rig.words.id, 0, 256), TextureRegion(rig.mips.id, 0, 0, N, N));
+	enc.copyTextureToTexture(TextureRegion(rig.mips.id, 0, 0, N, N), TextureRegion(rig.twin.id, 0, 0, N, N));
 	enc.generateMipmaps(rig.mips.id);
-	enc.copyTextureToBuffer(rig.mips.id, 1, 0, 0, N / 2, N / 2, rig.pixels.id, 2048, 256);
-	enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rig.smooth.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0, 0, 0, rig.canvas.color.id)]));
+	enc.copyTextureToBuffer(TextureRegion(rig.mips.id, 0, 0, N / 2, N / 2, 1), BufferRows(rig.pixels.id, 2048, 256));
+	enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rig.smooth.id, resolveTargetId = rig.canvas.color.id)]));
 	enc.endRenderPass();
-	enc.beginRenderPass(rig.canvas.color.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+	enc.beginRenderPass(ColorAttachmentDesc(rig.canvas.color.id));
 	drawColumns(enc, rig);
 	rig.dev.queue.submit(enc.finish());
 	// The submission may still read what this writes.
@@ -286,7 +286,6 @@ string nextFrame(Rig rig) {
 
 /// What a run may not change.
 string held(Rig rig) {
-	Runtime.collectCycles();
 	return f"{openResources(rig.dev)} resources, {driver(LIVE, 0)} objects, {driver(BYTES, 0)} bytes";
 }
 
@@ -356,7 +355,6 @@ void loseEach(Function<IStage()> open, Function<Kernels()> kernels, string name,
 		op(rig);
 		calls = driver(CALLS, 0);
 	});
-	Runtime.collectCycles();
 	i64 before = driver(LIVE, 0);
 	Console.print(f"{name}\\t{LOSE}\\t{calls}");
 	for (i64 n = 1; n <= calls; n += 1) {
@@ -372,7 +370,6 @@ void loseEach(Function<IStage()> open, Function<Kernels()> kernels, string name,
 			failed = driver(FAILED, 0);
 		}));
 		driver(FAIL_ONE, 0);
-		Runtime.collectCycles();
 		string wrong = closing.isEmpty ? "" : f"closing: {closing}";
 		if (later.isEmpty) {
 			wrong = f"{wrong} a frame went on without the device";
@@ -439,7 +436,7 @@ void drawUnasked(IStage stage) {
 					continue;
 				}
 				enc.reset();
-				enc.beginRenderPass(frame.textureId, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
+				enc.beginRenderPass(ColorAttachmentDesc(frame.textureId));
 				enc.endRenderPass();
 				queue.submitAndPresent(enc.finish(), chain, frame);
 				drawn += 1;
@@ -454,7 +451,6 @@ void drawUnasked(IStage stage) {
 
 /// Prints how many native objects are left at the end.
 void countLeft() {
-	Runtime.collectCycles();
 	Console.print(f"left\\t{driver(LIVE, 0)}");
 }
 """

@@ -28,7 +28,7 @@ class Key implements IHashable {
 }
 /// Adds, removes and finds keys, which are the numbers below `range`, and does the same to two lists in the order in
 /// which the keys were added.
-i64 compare<K : IEquatable, V : IEquatable>(Function<K(i64)> keyOf, Function<V(i64)> valueOf, i64 range, i64 steps) {
+i64 compare<K : IKey, V : IEquatable>(Function<K(i64)> keyOf, Function<V(i64)> valueOf, i64 range, i64 steps) {
 	SplitMix64 random = SplitMix64(u64(range));
 	Map<K, V> map = Map<K, V>();
 	Set<K> set = Set<K>();

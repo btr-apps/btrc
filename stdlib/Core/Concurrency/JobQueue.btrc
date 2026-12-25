@@ -1,5 +1,6 @@
 //! JobQueue: jobs that the pool's threads do in the background, the most urgent first.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.IError;
@@ -11,8 +12,7 @@ import Library.Core.Concurrency.LineCells;
 import Library.Core.Memory.Storage;
 import Library.Core.Concurrency.Thread;
 
-/// What a group counts: jobs that run, that were done, that ended with an error, that were dropped because they were
-/// stale, and that wait.
+/// What a group counts: jobs that run, that were done, that ended with an error, that were dropped, and that wait.
 const i64 RUNNING = 0;
 const i64 DONE = 1;
 const i64 FAILED = 2;
@@ -73,7 +73,7 @@ public class JobGroup {
 	/// How many jobs have ended with an error.
 	@noThrow @realtime @send @range(min = 0) public i64 failedCount { get => Math.max(0, self.counted(FAILED)); }
 
-	/// How many jobs didn't start because they were stale.
+	/// How many jobs didn't start: they were stale, were taken back, or still waited when their queue was closed.
 	@noThrow @realtime @send @range(min = 0) public i64 droppedCount { get => Math.max(0, self.counted(DROPPED)); }
 
 	/// The generation that a lane is in. The first one is 1. A lane that isn't there is in none, which is 0.
@@ -113,7 +113,8 @@ public class JobGroup {
 public struct RunningJob {
 	private JobGroup group;
 	private i64 lane;
-	private i64 generation;
+	/// The generation that the job belongs to.
+	public const i64 generation;
 
 	RunningJob(JobGroup group, i64 lane, i64 generation) {
 		self.group = group;
@@ -126,23 +127,56 @@ public struct RunningJob {
 	@noThrow @realtime @send public bool isStale { get => self.group.generation(self.lane) != self.generation; }
 }
 
-/// The words of a job in its slot. `LEFT` and `RIGHT` are the slots below it in the heap.
-const i64 SCORE = 0;
-const i64 ORDER = 1;
-const i64 LANE = 2;
-const i64 GENERATION = 3;
-const i64 LEFT = 4;
-const i64 RIGHT = 5;
-const i64 JOB_WORDS = 6;
+/// The cells of a slot, which any thread can change: its state, the lane of its job with the generation that the job belongs
+/// to, the job's number in the order in which they came, and the next slot in the list of the free ones and in the list of
+/// those that changed.
+const i64 STATE = 0;
+const i64 LANE = 1;
+const i64 GENERATION = 2;
+const i64 ORDER = 3;
+const i64 NEXT_FREE = 4;
+const i64 NEXT_CHANGED = 5;
+const i64 SLOT_CELLS = 6;
+
+/// The state of a slot is one number, so that one atomic change decides who gets the job: whether a job waits there, whether
+/// the slot is in the list of those that changed, the score of the job in 34 bits, and which use of the slot this is.
+const i64 WAITS = 1;
+const i64 CHANGED = 2;
+const i64 SCORE_SHIFT = 2;
+const i64 SCORE_MASK = 17179869183;
+const i64 USE_SHIFT = 36;
+
+/// The uses of a slot are numbered from 1 to this, and then begin again. So only a handle from a million jobs ago could
+/// stand for a later one.
+const i64 LAST_USE = 1048575;
+
+/// A generation has the use of the slot in front of it, in the same cell.
+const i64 GENERATION_BITS = 43;
+const i64 GENERATION_MASK = 8796093022207;
+
+/// How many jobs a queue has room for at most: a handle has 24 bits for the slot.
+const i64 MOST_JOBS = 16777215;
+
+/// The words of a slot in the heap, which only a thread uses that has locked it: score and number of the job when it was
+/// put there, the two slots below, and the place, which is `NOWHERE`, `ON_TOP`, or the slot above plus `BELOW`.
+const i64 HEAP_SCORE = 0;
+const i64 HEAP_ORDER = 1;
+const i64 LEFT = 2;
+const i64 RIGHT = 3;
+const i64 PLACE = 4;
+const i64 HEAP_WORDS = 5;
+const i64 NOWHERE = 0;
+const i64 ON_TOP = 1;
+const i64 BELOW = 2;
 
 /// Stands for no slot. The lists use the number of a slot plus one, so there it is 0.
 const i64 NO_SLOT = -1;
 
-/// The ends of the lists: slots that were used and are free, how many slots were never used, jobs that have just come, and
-/// how many have come so far.
+/// The ends of the lists: free slots that were used, how many slots were never used, slots that changed, and how many jobs
+/// have come so far.
 const i64 FREE = 0;
 const i64 FRESH = 1;
-const i64 ARRIVED = 2;
+const i64 CHANGES = 2;
 const i64 ORDERS = 3;
 
 /// The end of the free list has the slot in its low half, and in the other half a number that every change counts up. So a
@@ -156,33 +190,47 @@ const i32 QUEUE_OPEN = 0;
 const i32 QUEUE_CLOSING = 1;
 const i32 QUEUE_ENDED = 2;
 
+/// Whether a slot in this state has a job that waits, in this use of it.
+@inline @noThrow @realtime @send bool isWaiting(i64 state, i64 use) {
+	return (state & WAITS) != 0 && (state >> USE_SHIFT) == use;
+}
+
+/// The score of a job. The lowest runs first.
+@inline @noThrow @realtime @send i64 scoreOf(JobPriority priority, i64 distance) {
+	return i64(priority) * PRIORITY_DISTANCES + Math.min(Math.max(distance, 0), PRIORITY_DISTANCES - 1);
+}
+
 /// The jobs of a queue. The pool has this and not the queue, so a queue that nobody uses any more ends and closes this.
 ///
-/// Giving a job never waits for another thread: the slot goes on a list with one atomic exchange. The threads that do the
-/// jobs move it from there into a heap, which only they lock.
+/// The threads that do the jobs keep them in a heap, which only they lock. All others change the state of a slot and put it
+/// on a list, both with one atomic change, so they never wait for another thread. Whoever takes the next job first puts
+/// the slots of that list in their places. A slot whose job was cancelled can stay in the heap until it comes to the top or
+/// gets another job: it is free all the same.
 class JobSlots<T> implements IJobSource {
 	private JobGroup group;
 	private @send Function<void(T, RunningJob)> handler;
 	private i64 capacity;
 	private i64 place = -1;
+	/// What this queue's handles have as their table.
+	private u64 table = TableNumbers.next();
 	private Storage<T> values;
 	private Storage<i64> words;
-	private Storage<AtomicCell<i64>> links;
+	private Storage<AtomicCell<i64>> cells;
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(4);
 	/// The slot of the most urgent job. Only a thread that has locked this uses the heap.
 	private Mutex<i64> first = Mutex<i64>(NO_SLOT);
 	private AtomicCell<i32> state = @cell(QUEUE_OPEN);
 
 	JobSlots(JobGroup group, i64 capacity, @send Function<void(T, RunningJob)> handler) {
-		if (capacity < 1 || capacity >= SLOT_MASK) {
-			throw InvalidArgumentError("a queue needs room for at least 1 job");
+		if (capacity < 1 || capacity > MOST_JOBS) {
+			throw InvalidArgumentError(f"a queue has room for 1 to {MOST_JOBS} jobs");
 		}
 		self.group = group;
 		self.handler = handler;
 		self.capacity = capacity;
 		self.values = Storage.withRoom<T>(capacity);
-		self.words = Storage.withRoom<i64>(capacity * JOB_WORDS);
-		self.links = Storage.withRoom<AtomicCell<i64>>(capacity);
+		self.words = Storage.withRoom<i64>(capacity * HEAP_WORDS);
+		self.cells = Storage.withRoom<AtomicCell<i64>>(capacity * SLOT_CELLS);
 	}
 
 	/// A job can come while another thread closes the queue. It stays until here.
@@ -198,11 +246,23 @@ class JobSlots<T> implements IJobSource {
 	@inline @noThrow @realtime @send private LineCells ends { get => LineCells(self.endWords.start); }
 
 	@inline @noThrow @realtime @send private i64 wordOf(i64 slot, i64 word) {
-		return Memory.read(self.words.start, slot * JOB_WORDS + word);
+		return Memory.read(self.words.start, slot * HEAP_WORDS + word);
 	}
 
 	@inline @noThrow @realtime @send private void setWord(i64 slot, i64 word, i64 value) {
-		Memory.initialize(self.words.start, slot * JOB_WORDS + word, value);
+		Memory.initialize(self.words.start, slot * HEAP_WORDS + word, value);
+	}
+
+	@inline @noThrow @realtime @send private i64 cellOf(i64 slot, i64 cell, MemoryOrder order = MemoryOrder.Relaxed) {
+		return Memory.atomicLoad(Memory.read(self.cells.start, slot * SLOT_CELLS + cell), i32(order));
+	}
+
+	@inline @noThrow @realtime @send private void setCell(i64 slot, i64 cell, i64 value) {
+		Memory.atomicStore(Memory.read(self.cells.start, slot * SLOT_CELLS + cell), value, i32(MemoryOrder.Relaxed));
+	}
+
+	@inline @noThrow @realtime @send private bool trySetCell(i64 slot, i64 cell, i64 expected, i64 desired) {
+		return Memory.atomicCompareExchange(Memory.read(self.cells.start, slot * SLOT_CELLS + cell), expected, desired, i32(MemoryOrder.SequentiallyConsistent));
 	}
 
 	/// A slot that no other thread has, or `NO_SLOT`.
@@ -210,7 +270,7 @@ class JobSlots<T> implements IJobSource {
 		i64 end = self.ends.get(FREE, MemoryOrder.Acquire);
 		@proven("some thread always gets ahead") while ((end & SLOT_MASK) != 0) {
 			i64 slot = (end & SLOT_MASK) - 1;
-			i64 next = Memory.atomicLoad(Memory.read(self.links.start, slot), i32(MemoryOrder.Relaxed));
+			i64 next = self.cellOf(slot, NEXT_FREE);
 			if (self.ends.trySet(FREE, end, (end & ~SLOT_MASK) + CHANGE + next, MemoryOrder.AcquireRelease)) {
 				return slot;
 			}
@@ -229,34 +289,96 @@ class JobSlots<T> implements IJobSource {
 	@noThrow @realtime @send private void giveSlot(i64 slot) {
 		@proven("some thread always gets ahead") while (true) {
 			i64 end = self.ends.get(FREE, MemoryOrder.Relaxed);
-			Memory.atomicStore(Memory.read(self.links.start, slot), end & SLOT_MASK, i32(MemoryOrder.Relaxed));
+			self.setCell(slot, NEXT_FREE, end & SLOT_MASK);
 			if (self.ends.trySet(FREE, end, (end & ~SLOT_MASK) + CHANGE + slot + 1, MemoryOrder.AcquireRelease)) {
 				return;
 			}
 		}
 	}
 
-	@noThrow @realtime @send bool add(T job, i64 score, i64 lane, i64 generation) {
+	/// Returns the job's handle, or one that stands for none if the job won't run.
+	@noThrow @realtime @send Handle<T> add(T job, i64 score, i64 lane, i64 generation) {
 		if (generation != self.group.generation(lane) || generation == 0) {
 			self.group.count(DROPPED, 1);
-			return false;
+			return Handle<T>();
 		}
 		if (Memory.atomicLoad(self.state, i32(MemoryOrder.Acquire)) != QUEUE_OPEN) {
-			return false;
+			return Handle<T>();
 		}
 		i64 slot = self.takeSlot();
 		if (slot == NO_SLOT) {
-			return false;
+			return Handle<T>();
+		}
+		i64 use = (self.cellOf(slot, STATE) >> USE_SHIFT) + 1;
+		if (use > LAST_USE) {
+			use = 1;
 		}
 		Memory.put(self.values, self.values.start, slot, job);
-		self.setWord(slot, SCORE, score);
-		self.setWord(slot, ORDER, self.ends.add(ORDERS, 1, MemoryOrder.Relaxed));
-		self.setWord(slot, LANE, lane);
-		self.setWord(slot, GENERATION, generation);
+		self.setCell(slot, LANE, lane);
+		self.setCell(slot, GENERATION, (use << GENERATION_BITS) | generation);
+		self.setCell(slot, ORDER, self.ends.add(ORDERS, 1, MemoryOrder.Relaxed));
 		self.countWaiting(1);
-		self.arrive(slot);
+		i64 next = (use << USE_SHIFT) | (score << SCORE_SHIFT) | CHANGED | WAITS;
+		i64 now = self.cellOf(slot, STATE);
+		@proven("some thread always gets ahead") while (!self.trySetCell(slot, STATE, now, next)) {
+			now = self.cellOf(slot, STATE);
+		}
+		if ((now & CHANGED) == 0) {
+			self.putOnList(slot);
+		}
 		Pool.ready().wakeOne();
-		return true;
+		return Handle.at<T>(self.table, use, slot);
+	}
+
+	/// The slot that a handle of this queue stands for, or `NO_SLOT`. Its state says whether the handle is still the slot's.
+	@inline @noThrow @realtime @send private i64 slotOf(Handle<T> job) {
+		return job.bits > self.table && job.table == i64(self.table >> 44) && job.slot < self.capacity ? job.slot : NO_SLOT;
+	}
+
+	/// The generation comes first: a thread that takes the job after its state has changed sees it.
+	@noThrow @realtime @send bool move(Handle<T> job, i64 score) {
+		i64 slot = self.slotOf(job);
+		if (slot == NO_SLOT) {
+			return false;
+		}
+		i64 use = job.generation;
+		i64 generation = self.group.generation(self.cellOf(slot, LANE, MemoryOrder.Acquire));
+		i64 had = self.cellOf(slot, GENERATION);
+		@proven("some thread always gets ahead") while ((had >> GENERATION_BITS) == use && (had & GENERATION_MASK) < generation) {
+			if (self.trySetCell(slot, GENERATION, had, (use << GENERATION_BITS) | generation)) {
+				break;
+			}
+			had = self.cellOf(slot, GENERATION);
+		}
+		i64 now = self.cellOf(slot, STATE);
+		@proven("some thread always gets ahead") while (isWaiting(now, use)) {
+			i64 next = ((now >> SCORE_SHIFT) & SCORE_MASK) == score ? now : (use << USE_SHIFT) | (score << SCORE_SHIFT) | CHANGED | WAITS;
+			if (self.trySetCell(slot, STATE, now, next)) {
+				if ((now & CHANGED) == 0 && next != now) {
+					self.putOnList(slot);
+				}
+				return true;
+			}
+			now = self.cellOf(slot, STATE);
+		}
+		return false;
+	}
+
+	@noThrow @send bool cancel(Handle<T> job) {
+		i64 slot = self.slotOf(job);
+		if (slot == NO_SLOT) {
+			return false;
+		}
+		i64 now = self.cellOf(slot, STATE);
+		@proven("some thread always gets ahead") while (isWaiting(now, job.generation)) {
+			if (self.trySetCell(slot, STATE, now, now & ~WAITS)) {
+				self.countWaiting(-1);
+				self.drop(slot);
+				return true;
+			}
+			now = self.cellOf(slot, STATE);
+		}
+		return false;
 	}
 
 	/// A job counts before it is on the list, so a thread that sees no job here has none to miss.
@@ -265,39 +387,73 @@ class JobSlots<T> implements IJobSource {
 		self.group.count(WAITING, more);
 	}
 
-	@noThrow @realtime @send private void arrive(i64 slot) {
+	/// Puts a slot on the list of those that changed. It isn't there yet: `CHANGED` says so in its state.
+	@noThrow @realtime @send private void putOnList(i64 slot) {
 		@proven("some thread always gets ahead") while (true) {
-			i64 end = self.ends.get(ARRIVED, MemoryOrder.Relaxed);
-			Memory.atomicStore(Memory.read(self.links.start, slot), end, i32(MemoryOrder.Relaxed));
-			if (self.ends.trySet(ARRIVED, end, slot + 1, MemoryOrder.SequentiallyConsistent)) {
+			i64 end = self.ends.get(CHANGES, MemoryOrder.Relaxed);
+			self.setCell(slot, NEXT_CHANGED, end);
+			if (self.ends.trySet(CHANGES, end, slot + 1, MemoryOrder.SequentiallyConsistent)) {
 				return;
 			}
 		}
 	}
 
-	/// Puts the jobs that have come into the heap. The caller has locked it.
+	/// Puts the slots that changed in their places in the heap. The caller has locked it.
 	@noThrow @realtime @send private void sortIn() {
-		i64 end = self.ends.get(ARRIVED, MemoryOrder.SequentiallyConsistent);
-		@proven("some thread always gets ahead") while (end != 0 && !self.ends.trySet(ARRIVED, end, 0, MemoryOrder.SequentiallyConsistent)) {
-			end = self.ends.get(ARRIVED, MemoryOrder.SequentiallyConsistent);
+		i64 end = self.ends.get(CHANGES, MemoryOrder.SequentiallyConsistent);
+		@proven("some thread always gets ahead") while (end != 0 && !self.ends.trySet(CHANGES, end, 0, MemoryOrder.SequentiallyConsistent)) {
+			end = self.ends.get(CHANGES, MemoryOrder.SequentiallyConsistent);
 		}
 		for (i64 seen = 0; end != 0 && seen < self.capacity; seen += 1) {
 			i64 slot = end - 1;
-			end = Memory.atomicLoad(Memory.read(self.links.start, slot), i32(MemoryOrder.Relaxed));
-			self.setWord(slot, LEFT, NO_SLOT);
-			self.setWord(slot, RIGHT, NO_SLOT);
-			self.first.held = self.merged(self.first.held, slot);
+			end = self.cellOf(slot, NEXT_CHANGED);
+			// From here on another thread can put it on the list again.
+			i64 now = Memory.atomicFetchAdd(Memory.read(self.cells.start, slot * SLOT_CELLS + STATE), -CHANGED, i32(MemoryOrder.SequentiallyConsistent));
+			self.takeOut(slot);
+			if ((now & WAITS) != 0) {
+				self.setWord(slot, HEAP_SCORE, (now >> SCORE_SHIFT) & SCORE_MASK);
+				self.setWord(slot, HEAP_ORDER, self.cellOf(slot, ORDER));
+				self.setWord(slot, LEFT, NO_SLOT);
+				self.setWord(slot, RIGHT, NO_SLOT);
+				self.putOnTop(self.merged(self.first.held, slot));
+			}
+		}
+	}
+
+	@inline @noThrow @realtime @send private void putOnTop(i64 slot) {
+		self.first.held = slot;
+		if (slot != NO_SLOT) {
+			self.setWord(slot, PLACE, ON_TOP);
+		}
+	}
+
+	/// Takes a slot out of the heap, wherever it is there. The two sides below it, as one heap, take its place.
+	@noThrow @realtime @send private void takeOut(i64 slot) {
+		i64 place = self.wordOf(slot, PLACE);
+		if (place == NOWHERE) {
+			return;
+		}
+		i64 rest = self.merged(self.wordOf(slot, LEFT), self.wordOf(slot, RIGHT));
+		self.setWord(slot, PLACE, NOWHERE);
+		if (place == ON_TOP) {
+			self.putOnTop(rest);
+			return;
+		}
+		i64 above = place - BELOW;
+		self.setWord(above, self.wordOf(above, LEFT) == slot ? LEFT : RIGHT, rest);
+		if (rest != NO_SLOT) {
+			self.setWord(rest, PLACE, place);
 		}
 	}
 
 	@noThrow @realtime @send private bool comesBefore(i64 a, i64 b) {
-		i64 scoreA = self.wordOf(a, SCORE);
-		i64 scoreB = self.wordOf(b, SCORE);
-		return scoreA != scoreB ? scoreA < scoreB : self.wordOf(a, ORDER) < self.wordOf(b, ORDER);
+		i64 scoreA = self.wordOf(a, HEAP_SCORE);
+		i64 scoreB = self.wordOf(b, HEAP_SCORE);
+		return scoreA != scoreB ? scoreA < scoreB : self.wordOf(a, HEAP_ORDER) < self.wordOf(b, HEAP_ORDER);
 	}
 
 	/// One heap from two, after Sleator and Tarjan's skew heap (1986): the right sides are merged, and the two sides change
-	/// places on the way. So a heap needs no balance and no memory of its own.
+	/// places on the way. So a heap needs no balance and no memory of its own. The caller gives the top its place.
 	@noThrow @realtime @send private i64 merged(i64 a, i64 b) {
 		if (a == NO_SLOT) {
 			return b;
@@ -315,10 +471,12 @@ class JobSlots<T> implements IJobSource {
 			i64 next = isRightFirst ? right : other;
 			other = isRightFirst ? other : right;
 			self.setWord(at, LEFT, next);
+			self.setWord(next, PLACE, at + BELOW);
 			at = next;
 			right = self.turn(at);
 		}
 		self.setWord(at, LEFT, other);
+		self.setWord(other, PLACE, at + BELOW);
 		return top;
 	}
 
@@ -329,13 +487,32 @@ class JobSlots<T> implements IJobSource {
 		return right;
 	}
 
-	/// The slot of the most urgent job, which is out of the heap from now on, or `NO_SLOT`.
+	/// The slot of the most urgent job that still waits, or `NO_SLOT`. Those of cancelled jobs go on the way there.
+	@noThrow @realtime @send private i64 firstWaiting() {
+		i64 slot = self.first.held;
+		for (i64 seen = 0; slot != NO_SLOT && seen < self.capacity && (self.cellOf(slot, STATE) & WAITS) == 0; seen += 1) {
+			self.takeOut(slot);
+			slot = self.first.held;
+		}
+		return slot;
+	}
+
+	/// Takes the job in a slot for the calling thread, unless it was taken back just now.
+	@noThrow @realtime @send private bool tryTake(i64 slot) {
+		i64 now = self.cellOf(slot, STATE);
+		return (now & WAITS) != 0 && self.trySetCell(slot, STATE, now, now & ~WAITS);
+	}
+
+	/// Takes the most urgent job for the calling thread, and returns its slot, or `NO_SLOT`.
 	@noThrow @blocking(threadWait) @send private i64 takeFirst() {
 		self.first.acquire();
 		self.sortIn();
-		i64 slot = self.first.held;
+		i64 slot = self.firstWaiting();
+		@proven("some thread always gets ahead") while (slot != NO_SLOT && !self.tryTake(slot)) {
+			slot = self.firstWaiting();
+		}
 		if (slot != NO_SLOT) {
-			self.first.held = self.merged(self.wordOf(slot, LEFT), self.wordOf(slot, RIGHT));
+			self.takeOut(slot);
 			self.countWaiting(-1);
 		}
 		self.first.release();
@@ -348,8 +525,8 @@ class JobSlots<T> implements IJobSource {
 		}
 		self.first.acquire();
 		self.sortIn();
-		i64 slot = self.first.held;
-		i64 score = slot == NO_SLOT ? NOT_URGENT : Math.min(self.wordOf(slot, SCORE), NOT_URGENT - 1);
+		i64 slot = self.firstWaiting();
+		i64 score = slot == NO_SLOT ? NOT_URGENT : self.wordOf(slot, HEAP_SCORE);
 		self.first.release();
 		return score;
 	}
@@ -369,7 +546,7 @@ class JobSlots<T> implements IJobSource {
 	/// The slot is free again before the job runs, so a job can give new ones even if the queue was full.
 	@noThrow @blocking(threadWait) @send private void runSlot(i64 slot) {
 		T job = Memory.take(self.values.start, slot);
-		RunningJob running = RunningJob(self.group, self.wordOf(slot, LANE), self.wordOf(slot, GENERATION));
+		RunningJob running = RunningJob(self.group, self.cellOf(slot, LANE), self.cellOf(slot, GENERATION) & GENERATION_MASK);
 		self.giveSlot(slot);
 		if (running.isStale) {
 			self.group.count(DROPPED, 1);
@@ -413,6 +590,7 @@ class JobSlots<T> implements IJobSource {
 
 	@noThrow @send private void drop(i64 slot) {
 		T unused = Memory.take(self.values.start, slot);
+		self.group.count(DROPPED, 1);
 		self.giveSlot(slot);
 	}
 }
@@ -458,14 +636,39 @@ public class JobQueue<T> {
 	}
 
 	/// Gives a job. Of two with the same priority the one with the smaller `distance` runs first, such as the picture that is
-	/// closer to the middle of the window, and of two with the same distance the one that came first. A job that belongs to a
-	/// lane and one of its generations is dropped as soon as the lane has a newer one. Without a generation it belongs to the
-	/// one that the lane has now.
+	/// closer to the middle of the window, and of two with the same distance the one that came first. A distance counts from
+	/// 0 to 4,294,967,295. A job that belongs to a lane and one of its generations is dropped as soon as the lane has a newer
+	/// one. Without a generation it belongs to the one that the lane has now.
 	///
-	/// Returns false if the job won't run: its generation is over, there is no room, or the queue is closed.
-	@noThrow @realtime @send public bool add(T job, JobPriority priority = JobPriority.Visible, i64 distance = 0, i64 lane = 0, i64 generation = 0) {
-		i64 score = i64(priority) * PRIORITY_DISTANCES + Math.min(Math.max(distance, 0), PRIORITY_DISTANCES - 1);
-		return self.slots.add(job, score, lane, generation == 0 ? self.group.generation(lane) : generation);
+	/// Returns the job's handle, for `move` and `cancel`. Its `isNone` says that the job won't run: its generation is over,
+	/// there is no room, or the queue is closed.
+	@noThrow @realtime @send public Handle<T> add(T job, JobPriority priority = JobPriority.Visible, i64 distance = 0, i64 lane = 0, i64 generation = 0) {
+		return self.slots.add(job, scoreOf(priority, distance), lane, generation == 0 ? self.group.generation(lane) : generation);
+	}
+
+	/// Gives a job that waits another place in the order, and the generation that its lane has now. So a job whose result has
+	/// come into view overtakes the others, in all queues. Returns false if the job has started, was dropped or was taken back.
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.JobQueue;
+	///
+	/// void main() {
+	/// 	JobQueue<string> pages = JobQueue<string>(JobGroup(1), 8, (string page, RunningJob job) => {});
+	/// 	Handle<string> next = pages.add("page 2", JobPriority.Prefetch);
+	/// 	pages.move(next, JobPriority.Visible);
+	/// 	pages.cancel(next);
+	/// 	pages.close();
+	/// 	Console.print(pages.cancel(next)); // => false
+	/// }
+	/// ```
+	@noThrow @realtime @send public bool move(Handle<T> job, JobPriority priority, i64 distance = 0) {
+		return self.slots.move(job, scoreOf(priority, distance));
+	}
+
+	/// Takes back a job that hasn't started: it won't run, the queue lets go of it, and its room is free. The group counts it
+	/// as dropped. Returns false if the job has started, was dropped or was taken back before.
+	@noThrow @send public bool cancel(Handle<T> job) {
+		return self.slots.cancel(job);
 	}
 
 	/// Takes no more jobs, drops those that wait, and waits until those that run have ended. A job that closes its own queue

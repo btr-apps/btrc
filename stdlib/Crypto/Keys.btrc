@@ -1,6 +1,5 @@
 //! Keys: high-level Ed25519 `Ed25519PublicKey`, `Ed25519SigningKey`, and `TrustedKeys` key-ring management.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Hash, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Ed25519;
@@ -21,9 +20,7 @@ public struct Ed25519PublicKey implements IHashable {
 		if (!Ed25519.isValidPublicKey(bytes)) {
 			throw InvalidKeyError("Ed25519PublicKey is not the canonical encoding of a usable curve point");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(32);
-		copy.copyFrom(bytes);
-		self.raw = copy;
+		self.raw = bytes.clone();
 	}
 
 	/// Decodes a 64-character hex string into an `Ed25519PublicKey`.
@@ -33,9 +30,7 @@ public struct Ed25519PublicKey implements IHashable {
 
 	/// Returns a defensive copy of the 32 raw public key bytes.
 	public MemoryRange<u8> bytes() {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(32);
-		copy.copyFrom(self.raw);
-		return copy;
+		return self.raw.clone();
 	}
 
 	/// Encodes this public key as a 64-character lowercase hexadecimal string.
@@ -68,16 +63,14 @@ public struct Ed25519PublicKey implements IHashable {
 public class Ed25519SigningKey {
 	private MemoryRange<u8> secretKey;
 	private Ed25519PublicKey pub;
-	private Atomic<u64> wipeFence;
 
 	Ed25519SigningKey(MemoryRange<u8> sk64, Ed25519PublicKey pub) {
 		self.secretKey = sk64;
 		self.pub = pub;
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~Ed25519SigningKey() {
-		ConstantTime.wipeWithFence(self.secretKey, self.wipeFence);
+		self.secretKey.wipe();
 	}
 
 	/// Generates a fresh Ed25519 signing key from `SystemRandom`.
@@ -86,7 +79,7 @@ public class Ed25519SigningKey {
 		try {
 			return Ed25519SigningKey.fromSeed(seed);
 		} finally {
-			ConstantTime.wipe(seed);
+			seed.wipe();
 		}
 	}
 
@@ -99,7 +92,7 @@ public class Ed25519SigningKey {
 			try {
 				return Ed25519SigningKey(skCopy, pub);
 			} catch (IError err) {
-				ConstantTime.wipe(skCopy);
+				skCopy.wipe();
 				throw err;
 			}
 		} finally {

@@ -25,7 +25,7 @@ public string bleGattUuid128(BleGattService service) {
 }
 
 /// The 16 bits that the Bluetooth SIG gave `service`, or 0 for a service with a UUID of its own.
-public u16 bleGattUuid16(BleGattService service) {
+u16 bleGattUuid16(BleGattService service) {
 	return BLE_SERVICES[i64(service)].uuid16;
 }
 
@@ -40,7 +40,7 @@ public u16 bleGattUuid16(BleGattService service) {
 }
 
 /// The name of the service whose UUID is `uuid`, in lower case with hyphens, or an empty string.
-@noThrow public string bleGattServiceNameFromUuid128(string uuid) {
+@noThrow string bleGattServiceNameFromUuid128(string uuid) {
 	for row in BLE_SERVICES {
 		if (row.uuid128 == uuid) {
 			return row.name;

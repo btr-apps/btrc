@@ -83,7 +83,7 @@ HidDeviceInfo describeHidDevice(IoKitRef device) {
 }
 
 /// Open HID device: a manager matched to it, its input callback, and the reports waiting to be read.
-public class IoKitHidTransport implements IHidTransport {
+class IoKitHidTransport implements IHidTransport {
 	IoKitRef? manager;
 	IoKitRef device;
 	IoKitRef runLoopMode;
@@ -206,7 +206,7 @@ public class IoKitHidTransport implements IHidTransport {
 		raw[0] = reportId;
 		i64 got = IOHIDDeviceGetReport(self.device, HID_REPORT_FEATURE, i64(reportId), raw);
 		i64 header = reportId != 0 ? 1 : 0;
-		return got > header ? copyBytes(raw, header, got - header) : null;
+		return got > header ? raw.slice(header, got - header).clone() : null;
 	}
 
 	/// Unschedules and closes the manager, which ends input delivery, before it closes the callback.
@@ -233,7 +233,7 @@ public class IoKitHidTransport implements IHidTransport {
 }
 
 /// Native macOS IOKit HID device enumerator and opener (`IHidProvider`).
-public class IoKitHidProvider implements IHidProvider {
+class IoKitHidProvider implements IHidProvider {
 	public IoKitHidProvider() {}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.IoKit; }

@@ -1,12 +1,14 @@
 //! D3d12Frames: submits command lists from a ring of reusable slots. Each slot keeps its command
 //! memory and upload memory until the GPU has finished with them.
 
+import Library.Core.Memory.WeakRef;
 import Library.GPU.D3d12Device;
 import Library.GPU.D3d12Helpers;
 import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Sync;
 import Library.GPU.FrameClock;
+import Library.GPU.OpenRanges;
 import Library.GPU.RawD3d12;
 import Library.GPU.RenderPassDesc;
 import Library.Core.Time.Clock;
@@ -186,6 +188,8 @@ class D3d12SubmitQueue {
 	// Zeros in GPU memory, for new buffers in a place that another resource had.
 	D3d12BufferEntry? zeros = null;
 	Vector<D3d12Retired> retired;
+	// Whether one of them had an open range at the last look.
+	bool waitsForRange = false;
 	FinishTimes finishTimes;
 	DeviceClock clock;
 	i64 lastSerial = 0;
@@ -412,7 +416,7 @@ class D3d12SubmitQueue {
 				self.finishedSerial += 1;
 			}
 		}
-		if (self.finishedSerial != before) {
+		if (self.finishedSerial != before || self.waitsForRange) {
 			self.collect();
 		}
 	}
@@ -446,18 +450,37 @@ class D3d12SubmitQueue {
 		self.waitForSerial(self.nextSerial);
 	}
 
-	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished.
-	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
-		if (serial > self.finishedSerial) {
-			self.retired.push(D3d12Retired(serial, placed, pipeline, heap));
+	/// Keeps a closed resource, pipeline or descriptor heap until submission `serial` has finished and none of the `ranges`
+	/// over it is open.
+	void retire(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null, WeakRef<OpenRanges>? ranges = null) {
+		D3d12Retired item = D3d12Retired(serial, placed, pipeline, heap, ranges);
+		bool isMapped = item.isMapped();
+		if (serial > self.finishedSerial || isMapped) {
+			self.waitsForRange = self.waitsForRange || isMapped;
+			self.retired.push(item);
 		}
+	}
+
+	/// The closed buffers with an open range, for when the backend closes.
+	D3d12LeftBuffers? leftBuffers() {
+		D3d12LeftBuffers? left = null;
+		for item in self.retired {
+			D3d12Placed? placed = item.placed;
+			if (placed != null) {
+				left = D3d12LeftBuffers.add(left, placed, item.ranges);
+			}
+		}
+		return left;
 	}
 
 	private void collect() {
 		i64 kept = 0;
+		self.waitsForRange = false;
 		for (i64 i = 0; i < self.retired.length; i += 1) {
 			D3d12Retired item = self.retired[i];
-			if (item.serial > self.finishedSerial) {
+			bool isMapped = item.isMapped();
+			if (item.serial > self.finishedSerial || isMapped) {
+				self.waitsForRange = self.waitsForRange || isMapped;
 				self.retired[kept] = item;
 				kept += 1;
 			}

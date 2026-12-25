@@ -18,7 +18,7 @@ const i32 USB_SPEED_SUPER = 5;
 const i32 USB_SPEED_SUPER_PLUS = 6;
 
 /// Live usbfs transport implementing `IUsbTransport`. It belongs to one thread: a call in another one is a compile error.
-public class UsbfsTransport implements IUsbTransport {
+class UsbfsTransport implements IUsbTransport {
 	KernelNode node;
 
 	UsbfsTransport(@closes KernelNode node) {

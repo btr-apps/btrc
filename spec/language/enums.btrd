@@ -25,7 +25,7 @@ Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variant
 
 /// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
 @irreducible("enum name : underlying { variants, ... }")
-@is(value, staticInit, structuralEq, IEquatable, discrete)
+@is(value, staticInit, structuralEq, IEquatable, IKey, discrete)
 Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
 	EnumVariant variants, @variant(category = spare, zeroCategory = plain) Number spare);
 
@@ -71,6 +71,18 @@ T asVariant<T : discrete, From : integer>(TypeName<T> type, From value);
 T intToEnum<T : discrete, From : integer>(TypeName<T> type, From value) {
 	@hasVariant(type, value) ? @asVariant(type, value)
 		: @raised(InvalidArgumentError("this enum has no value with this number"), Error.report)
+}
+
+/// The value of a plain enum with this number, or `null` if the enum has none: `Color.of(2)`. The number can have any
+/// integer type, and one that doesn't fit in the enum's own is `null` too. A static function `of` of a type comes first.
+@reducible("type.name(value)")
+Optional<T> enumOf<T : discrete>(TypeName<T> type, @memberOf(type, of) Field<Optional<T>> name, i64 value) {
+	@hasVariant(type, value) ? @asVariant(type, value) : null
+}
+@reducible("type.name(value)")
+Optional<T> enumOfUnsigned<T : discrete, From : unsigned>(TypeName<T> type,
+	@memberOf(type, of) Field<Optional<T>> name, From value) {
+	@hasVariant(type, value) ? @asVariant(type, value) : null
 }
 
 /// An argument that a function can't take, supplied by the prelude.

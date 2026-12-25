@@ -13,7 +13,7 @@ class Page {
 }
 """
 # In each of these classes the methods whose names begin with `wrong` don't build, and the others do.
-HANDED = "import Library.Core.Concurrency.Slot;" + PAGE + """
+HANDED = "import Library.Core.Concurrency.{Slot, Task};" + PAGE + """
 class Shelf {
 	Page last = Page();
 	Slot<Page> slot = Slot<Page>();
@@ -111,7 +111,8 @@ class Shelf {
 }
 """
 GUARDED = """
-import Library.System.Sync;
+import Library.Core.Concurrency.{Mutex, Task};
+import Library.Core.Concurrency.BlockingQueue;
 class Names {
 	private Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
 	Vector<string> last = [];
@@ -209,7 +210,7 @@ class Names {
 	}
 }
 """
-TASKS = "import Library.System.Sync;" + PAGE + """
+TASKS = "import Library.Core.Concurrency.Task; import Library.Core.Concurrency.BlockingQueue;" + PAGE + """
 class Shelf {
 	Task<Page>? task = null;
 	BlockingQueue<Page> pages = BlockingQueue<Page>();
@@ -245,6 +246,7 @@ class Shelf {
 }
 """
 HELD = """
+import Library.Core.Concurrency.Mutex;
 struct Kept { public Vector<i64>? all = null; }
 class Holder {
 	Mutex<Kept> kept = Mutex<Kept>(Kept());

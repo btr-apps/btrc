@@ -83,12 +83,19 @@ class GpuCommandCheck {
 		self.journal.clear();
 		self.table.uses.restart(self.table.buffers.length, self.table.textures.length);
 		self.draws.begin();
-		Vector<GpuCommand> ops = cmdBuf.ops;
-		i64 count = ops.length;
+		Vector<GpuCommand> commands = cmdBuf.list.commands;
+		i64 count = commands.length;
+		i64 at = 0;
 		try {
-			for (i64 i = 0; i < count; i += 1) {
-				self.command(cmdBuf, ops[i]);
+			for (; at < count; at += 1) {
+				self.command(cmdBuf, commands[at]);
 			}
+		} catch (InvalidArgumentError err) {
+			self.undo();
+			throw InvalidArgumentError(whichCommand(err, commands[at], at));
+		} catch (StateError err) {
+			self.undo();
+			throw StateError(whichCommand(err, commands[at], at));
 		} catch (IError err) {
 			self.undo();
 			throw err;
@@ -122,16 +129,8 @@ class GpuCommandCheck {
 
 	private void command(GpuCommandBuffer cmdBuf, GpuCommand cmd) {
 		switch (cmd) {
-			case GpuCommand.BeginRenderPass(target, _, _, _, _, _, _):
-				self.beginRenderPass();
-				self.colorAttachment(target, 0, 0);
-			case GpuCommand.BeginRenderPassWithDepth(target, _, _, _, _, _, _, depth, _, _, _):
-				self.beginRenderPass();
-				self.colorAttachment(target, 0, 0);
-				self.depthAttachment(depth, 0, 0);
-			case GpuCommand.BeginRenderPassDesc(index):
-				self.beginRenderPass();
-				self.describedPass(cmdBuf.passDescAt(index));
+			case GpuCommand.BeginRenderPass(index):
+				self.beginRenderPass(cmdBuf.passDescAt(index));
 			case GpuCommand.BeginComputePass:
 				self.beginPass();
 			case GpuCommand.EndRenderPass:
@@ -162,17 +161,17 @@ class GpuCommandCheck {
 				self.checkViewport(x, y, width, height);
 			case GpuCommand.SetScissor(_, _, _, _):
 				{}
-			case GpuCommand.SetBlendColor(_, _, _, _):
+			case GpuCommand.SetBlendColor(_):
 				{}
 			case GpuCommand.SetStencilReference(front, back):
 				if (front != back && !self.table.features.stencilReferencePerFace) {
 					throw InvalidArgumentError("this device has one stencil reference for both faces");
 				}
-			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				if (clamp != 0.0 && !self.table.features.depthBiasClamp) {
+			case GpuCommand.SetDepthBias(bias):
+				if (bias.clamp != 0.0 && !self.table.features.depthBiasClamp) {
 					throw InvalidArgumentError("this device can't clamp the depth bias");
 				}
-				self.draws.setBias(bias != 0.0 || slopeScale != 0.0);
+				self.draws.setBias(bias.amount != 0.0 || bias.slopeScale != 0.0);
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 				self.draws.draw(vertices, instances, firstVertex, firstInstance);
 			case GpuCommand.DrawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance):
@@ -181,16 +180,12 @@ class GpuCommandCheck {
 				self.draws.dispatch(x, y, z);
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 				self.copyBuffer(src, srcOffset, dst, dstOffset, count);
-			case GpuCommand.CopyBufferToTexture(buffer, offset, pitch, texture, mip, x, y, width, height):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, true);
-			case GpuCommand.CopyBufferToTextureLayer(buffer, offset, pitch, texture, mip, layer, x, y, width, height):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, true);
-			case GpuCommand.CopyTextureToBuffer(texture, mip, x, y, width, height, buffer, offset, pitch):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, 0, x, y), width, height, false);
-			case GpuCommand.CopyTextureToBufferLayer(texture, mip, layer, x, y, width, height, buffer, offset, pitch):
-				self.copyBufferTexture(buffer, offset, pitch, texture, TextureRegion(mip, layer, x, y), width, height, false);
-			case GpuCommand.CopyTextureToTexture(src, srcMip, srcLayer, srcX, srcY, dst, dstMip, dstLayer, dstX, dstY, width, height):
-				self.copyTexture(src, TextureRegion(srcMip, srcLayer, srcX, srcY), dst, TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
+			case GpuCommand.CopyBufferToTexture(source, target):
+				self.copyRows(source, target, true);
+			case GpuCommand.CopyTextureToBuffer(source, target):
+				self.copyRows(target, source, false);
+			case GpuCommand.CopyTextureToTexture(source, target):
+				self.copyTexture(source, target);
 			case GpuCommand.GenerateMipmaps(id):
 				self.generateMipmaps(id);
 			case GpuCommand.TextureBarrier(id, before, after):
@@ -198,11 +193,6 @@ class GpuCommandCheck {
 			case GpuCommand.BufferBarrier(id, before, after):
 				self.bufferBarrier(id, before, after);
 		}
-	}
-
-	private void beginRenderPass() {
-		self.beginPass();
-		self.table.uses.begin();
 	}
 
 	/// Starts a pass: nothing is bound yet.
@@ -219,7 +209,9 @@ class GpuCommandCheck {
 
 	// Render passes
 
-	private void describedPass(RenderPassDesc desc) {
+	private void beginRenderPass(RenderPassDesc desc) {
+		self.beginPass();
+		self.table.uses.begin();
 		for color in desc.colorAttachments {
 			GpuTextureFacts facts = self.colorAttachment(color.textureId, color.mipLevel, color.arrayLayer);
 			if (!color.resolveTargetId.isNone) {
@@ -358,11 +350,11 @@ class GpuCommandCheck {
 		}
 	}
 
-	private void copyBufferTexture(Handle<GpuBuffer> buffer, i64 offset, i64 pitch, Handle<GpuTexture> texture, TextureRegion region, i32 width, i32 height, bool upload) {
-		GpuBufferFacts bytes = self.table.usedBuffer(buffer, "the copy's buffer", upload ? GPU_BUFFER_USAGE_COPY_SRC : GPU_BUFFER_USAGE_COPY_DST, upload ? "COPY_SRC" : "COPY_DST");
-		GpuTextureFacts facts = self.table.usedTexture(texture, "the copy's texture", upload ? GPU_TEXTURE_USAGE_COPY_DST : GPU_TEXTURE_USAGE_COPY_SRC, upload ? "COPY_DST" : "COPY_SRC");
-		requireSubresource(facts, region.mipLevel, region.slice);
-		region.requireInside(facts.width, facts.height, width, height);
+	private void copyRows(BufferRows rows, TextureRegion region, bool upload) {
+		GpuBufferFacts bytes = self.table.usedBuffer(rows.buffer, "the copy's buffer", upload ? GPU_BUFFER_USAGE_COPY_SRC : GPU_BUFFER_USAGE_COPY_DST, upload ? "COPY_SRC" : "COPY_DST");
+		GpuTextureFacts facts = self.table.usedTexture(region.texture, "the copy's texture", upload ? GPU_TEXTURE_USAGE_COPY_DST : GPU_TEXTURE_USAGE_COPY_SRC, upload ? "COPY_DST" : "COPY_SRC");
+		requireSubresource(facts, region.mipLevel, region.layer);
+		region.requireInside(facts.width, facts.height);
 		if (facts.sampleCount != 1) {
 			throw InvalidArgumentError("a texture with several samples can't be copied to or from a buffer: resolve it first");
 		}
@@ -370,39 +362,40 @@ class GpuCommandCheck {
 			throw InvalidArgumentError("a texture with depth and stencil can't be copied to or from a buffer: use readMipBytes");
 		}
 		i64 texel = i64(bytesPerPixel(facts.format));
-		i64 row = i64(width) * texel;
+		i64 row = i64(region.width) * texel;
+		i64 pitch = rows.rowPitch;
 		if (pitch < row) {
 			throw InvalidArgumentError(f"the copy's row pitch is {pitch}, and a row has {row} bytes");
 		}
-		if (pitch % texel != 0 || offset % texel != 0) {
+		if (pitch % texel != 0 || rows.offset % texel != 0) {
 			throw InvalidArgumentError(f"the copy's row pitch and offset need multiples of the texel's {texel} bytes");
 		}
 		if (pitch > MAX_ROW_PITCH) {
 			throw InvalidArgumentError(f"the copy's row pitch is {pitch}, and can be up to {MAX_ROW_PITCH}");
 		}
-		requireElements(offset, i64(height) - 1, pitch, row, bytes.byteLength);
+		requireElements(rows.offset, i64(region.height) - 1, pitch, row, bytes.byteLength);
 	}
 
-	private void copyTexture(Handle<GpuTexture> src, TextureRegion from, Handle<GpuTexture> dst, TextureRegion to, i32 width, i32 height) {
-		GpuTextureFacts source = self.table.usedTexture(src, "the copy's source", GPU_TEXTURE_USAGE_COPY_SRC, "COPY_SRC");
-		GpuTextureFacts target = self.table.usedTexture(dst, "the copy's destination", GPU_TEXTURE_USAGE_COPY_DST, "COPY_DST");
-		requireSubresource(source, from.mipLevel, from.slice);
-		requireSubresource(target, to.mipLevel, to.slice);
-		from.requireInside(source.width, source.height, width, height);
-		to.requireInside(target.width, target.height, width, height);
+	private void copyTexture(TextureRegion from, TextureRegion to) {
+		GpuTextureFacts source = self.table.usedTexture(from.texture, "the copy's source", GPU_TEXTURE_USAGE_COPY_SRC, "COPY_SRC");
+		GpuTextureFacts target = self.table.usedTexture(to.texture, "the copy's destination", GPU_TEXTURE_USAGE_COPY_DST, "COPY_DST");
+		requireSubresource(source, from.mipLevel, from.layer);
+		requireSubresource(target, to.mipLevel, to.layer);
+		from.requireInside(source.width, source.height);
+		to.requireInside(target.width, target.height);
 		if (linearFormat(source.format) != linearFormat(target.format)) {
 			throw InvalidArgumentError("a texture copy needs equal formats, or a format and its sRGB form");
 		}
 		if (source.sampleCount != target.sampleCount) {
 			throw InvalidArgumentError("a texture copy needs equal sample counts");
 		}
-		if (src == dst && from.mipLevel == to.mipLevel && from.slice == to.slice) {
+		if (from.texture == to.texture && from.mipLevel == to.mipLevel && from.layer == to.layer) {
 			throw InvalidArgumentError("a texture copy needs two different mip levels or layers");
 		}
 		if (source.sampleCount != 1 || isDepth(source.format)) {
 			// Direct3D 12 can only copy these whole.
-			requireWhole(source, from, width, height);
-			requireWhole(target, to, width, height);
+			requireWhole(source, from);
+			requireWhole(target, to);
 		}
 	}
 
@@ -443,6 +436,11 @@ bool sameFormat(GpuFormat? a, GpuFormat? b) {
 	return a == b;
 }
 
+/// The error's text, with the place of the command in its command buffer, counted from 0.
+string whichCommand(IError err, GpuCommand cmd, i64 at) {
+	return f"{err.message()} (command {at}, {commandName(cmd)})";
+}
+
 void requireBefore(GpuResourceState tracked, GpuResourceState before) {
 	if (before != GpuResourceState.Undefined && before != tracked) {
 		throw StateError("the barrier's beforeState isn't the state that the resource is in");
@@ -450,10 +448,10 @@ void requireBefore(GpuResourceState tracked, GpuResourceState before) {
 }
 
 void requireSubresource(GpuTextureFacts facts, i32 mipLevel, i32 layer) {
-	if (mipLevel >= facts.mipLevels) {
+	if (mipLevel < 0 || mipLevel >= facts.mipLevels) {
 		throw IndexError(i64(mipLevel), i64(facts.mipLevels));
 	}
-	if (layer >= facts.layersAt(mipLevel)) {
+	if (layer < 0 || layer >= facts.layersAt(mipLevel)) {
 		throw IndexError(i64(layer), i64(facts.layersAt(mipLevel)));
 	}
 }
@@ -477,8 +475,8 @@ void requireReadable(GpuResourceTable table, Handle<GpuTexture> id, i32 mipLevel
 	requireSubresource(facts, mipLevel, layer);
 }
 
-void requireWhole(GpuTextureFacts facts, TextureRegion region, i32 width, i32 height) {
-	if (region.x != 0 || region.y != 0 || width != textureMipExtent(facts.width, region.mipLevel) || height != textureMipExtent(facts.height, region.mipLevel)) {
+void requireWhole(GpuTextureFacts facts, TextureRegion region) {
+	if (region.x != 0 || region.y != 0 || region.width != textureMipExtent(facts.width, region.mipLevel) || region.height != textureMipExtent(facts.height, region.mipLevel)) {
 		throw InvalidArgumentError("textures with a depth format or several samples are copied as whole mip levels");
 	}
 }

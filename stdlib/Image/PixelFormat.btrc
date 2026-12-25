@@ -1,7 +1,7 @@
 //! PixelFormat: how an image stores a pixel.
 
-import Library.Core.Bytes.Bits;
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bits, Bytes};
+import Library.Image.Color;
 
 /// How many channels a pixel has, and how each is stored. The channels follow each other, and so do the pixels.
 ///
@@ -88,6 +88,26 @@ public struct PixelFormat implements IFormattable {
 		self.setChannelAt(bytes, at, self.isBlueFirst ? pixel.b : pixel.r);
 		self.setChannelAt(bytes, at + size, pixel.g);
 		self.setChannelAt(bytes, at + size * 2, self.isBlueFirst ? pixel.r : pixel.b);
+	}
+
+	/// Whether a pixel is the four bytes of a `Color`, in their order or with red and blue exchanged.
+	@inline @noThrow @realtime private bool isFourBytes { get => self.channels == 4 && self.bitDepth == 8; }
+
+	/// The pixel that starts at byte `at` in 8 bits for each channel. Past the end of `bytes` it is nothing.
+	@inline @realtime Color colorAt(MemoryRange<u8> bytes, i64 at) {
+		if (!self.isFourBytes) {
+			return Color.of(self.pixelAt(bytes, at));
+		}
+		Color stored = Color.hex(Bytes.tryReadU32BE(bytes, at) || 0);
+		return self.isBlueFirst ? Color(stored.b, stored.g, stored.r, stored.a) : stored;
+	}
+
+	@inline @realtime void setColorAt(MemoryRange<u8> bytes, i64 at, Color color) {
+		if (!self.isFourBytes) {
+			self.setPixelAt(bytes, at, color.values);
+			return;
+		}
+		Bytes.tryWriteU32BE(bytes, at, (self.isBlueFirst ? Color(color.b, color.g, color.r, color.a) : color).rgba);
 	}
 
 	/// Stores the alpha of the pixel that starts at byte `at`, if the format has one.

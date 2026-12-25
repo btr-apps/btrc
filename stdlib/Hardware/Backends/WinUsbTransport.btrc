@@ -43,7 +43,7 @@ class WinUsbInterface {
 }
 
 /// Live WinUSB transport implementing `IUsbTransport`.
-public class WinUsbTransport implements IUsbTransport {
+class WinUsbTransport implements IUsbTransport {
 	WinHandle device;
 	Vector<WinUsbInterface> interfaces;
 
@@ -191,7 +191,7 @@ public class WinUsbTransport implements IUsbTransport {
 
 /// Native Windows USB enumerator and opener (`IUsbProvider`). WinUSB reaches only devices whose driver is WinUSB; the others
 /// are not listed.
-public class WinUsbProvider implements IUsbProvider {
+class WinUsbProvider implements IUsbProvider {
 	public WinUsbProvider() {}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.Win32Native; }

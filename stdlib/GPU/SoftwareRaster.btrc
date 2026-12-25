@@ -15,6 +15,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Parallel;
+import Library.Core.Gpu.CpuShader;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
@@ -28,6 +29,7 @@ import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareRasterShapes;
 import Library.GPU.SoftwareRasterVertices;
 import Library.GPU.SoftwareRasterWorker;
+import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_VERTEX_ATTRIBS = i64(MAX_VERTEX_ATTRIBUTES);
@@ -70,11 +72,29 @@ public class SoftwareVertexInput {
 	/// The vertex as the draw counts it, after the base vertex is added, and the instance after the first one is.
 	public i32 vertexId = 0;
 	public i32 instanceId = 0;
+	/// Runs a `@gpu(vertex)` function, which leaves the position in `position`.
+	private CpuRun cpu;
+	private MemoryRange<f32x4> position;
 
 	SoftwareVertexInput(SoftwareResourceTable resources) {
 		self.resources = resources;
+		self.cpu = CpuRun(resources);
+		self.position = MemoryRange.allocate<f32x4>(1);
 		self.attributes = MemoryRange.allocate<f32x4>(SW_MAX_VERTEX_ATTRIBS);
 		self.attributeBits = MemoryRange.allocate<u32x4>(SW_MAX_VERTEX_ATTRIBS);
+	}
+
+	/// Gives a `@gpu(vertex)` function what is bound in its slots.
+	void bind(Vector<ShaderBindingInfo> bound) {
+		bindSoftwareMemory(self.cpu, bound, self.resources);
+	}
+
+	/// Runs a `@gpu(vertex)` function for this vertex.
+	@send void run(CpuShader shader, SoftwareVertexOutput out) {
+		self.cpu.vertices(shader, CpuVertices(self.position, out.floats, out.bits), i64(self.vertexId), i64(self.vertexId) + 1, u32(self.instanceId));
+		out.pos = self.position[0];
+		out.floatMask = shader.floats;
+		out.bitMask = shader.integers;
 	}
 
 	/// Forgets the attributes of the last draw.
@@ -83,8 +103,7 @@ public class SoftwareVertexInput {
 		self.attributeBits.fill(u32x4(0));
 		self.wholeAttributes = 0;
 		for attribute in declared {
-			var (whole, _) = integerAttribute(attribute.format);
-			if (whole && attribute.location >= 0 && attribute.location < MAX_VERTEX_ATTRIBUTES) {
+			if (isWhole(attribute.format) && attribute.location >= 0 && attribute.location < MAX_VERTEX_ATTRIBUTES) {
 				self.wholeAttributes |= u32(1) << u32(attribute.location);
 			}
 		}
@@ -245,28 +264,42 @@ public class SoftwareFragmentInput {
 	public f32x4 fragCoord = f32x4(0.0, 0.0, 0.0, 1.0);
 	public bool frontFacing = true;
 	public bool discarded = false;
-	/// The samples of this run that need a level of detail, those levels, and the coordinates that they come from, in
-	/// texels, for the four pixels of a block.
-	i64 levelCount = 0;
-	i64 blockPixel = 0;
-	MemoryRange<f32> levels;
-	MemoryRange<f64> levelU;
-	MemoryRange<f64> levelV;
+	SoftwarePixelTextures textures;
+	/// Runs a `@gpu(pixel)` function, which finds the pixel's position and the weights in `pixel`.
+	private CpuRun cpu;
+	private MemoryRange<f32x4> pixel;
 
 	SoftwareFragmentInput(SoftwareResourceTable resources) {
+		SoftwarePixelTextures textures = SoftwarePixelTextures(resources);
 		self.resources = resources;
+		self.textures = textures;
+		self.cpu = CpuRun(textures);
+		self.pixel = MemoryRange.allocate<f32x4>(2);
 		self.base = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
 		self.toSecond = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
 		self.toThird = MemoryRange.allocate<f32x4>(SW_MAX_VARYINGS);
 		self.baseBits = MemoryRange.allocate<u32x4>(SW_MAX_VARYINGS);
 		self.colors = MemoryRange.allocate<f32x4>(i64(MAX_COLOR_ATTACHMENTS));
 		self.bits = MemoryRange.allocate<u32x4>(i64(MAX_COLOR_ATTACHMENTS));
-		self.levels = MemoryRange.allocate<f32>(SW_MAX_LEVEL_SAMPLES);
-		self.levelU = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
-		self.levelV = MemoryRange.allocate<f64>(SW_MAX_LEVEL_SAMPLES * 4);
+		self.cpu.setPixel(CpuPixel(self.pixel, self.base, self.baseBits, self.toSecond, self.toThird, self.colors, self.bits));
 	}
 
-	@send void beginDraw(i64 colorCount, u32 integerTargets, u32 floatMask, u32 bitMask, u32 flat) {
+	/// Runs a `@gpu(pixel)` function for this pixel.
+	@send void run(CpuShader shader) {
+		self.pixel[0] = self.fragCoord;
+		self.pixel[1] = f32x4(self.second, self.third, 0.0, 0.0);
+		CpuColor color = self.cpu.pixel(shader);
+		self.discarded = color == CpuColor.Discarded;
+		if (color == CpuColor.Integers) {
+			self.emitU32(self.bits[0]);
+		}
+	}
+
+	/// Prepares for a draw. `bound` is what a `@gpu(pixel)` function has in its slots.
+	@send void beginDraw(Vector<ShaderBindingInfo>? bound, i64 colorCount, u32 integerTargets, u32 floatMask, u32 bitMask, u32 flat) {
+		if (bound != null) {
+			bindSoftwareMemory(self.cpu, bound, self.resources);
+		}
 		self.colorCount = colorCount;
 		self.integerTargets = integerTargets;
 		self.floatMask = floatMask;
@@ -302,8 +335,7 @@ public class SoftwareFragmentInput {
 	@inline @send void beginPixel(i32 blockPixel) {
 		self.discarded = false;
 		self.givenBits = 0;
-		self.levelCount = 0;
-		self.blockPixel = i64(blockPixel);
+		self.textures.begin(blockPixel);
 		for (i64 t = 0; t < self.colorCount; t += 1) {
 			self.colors[t] = f32x4(0.0, 0.0, 0.0, 1.0);
 		}
@@ -394,37 +426,9 @@ public class SoftwareFragmentInput {
 		return (self.givenBits & bit) != 0 ? self.bits[target] : floatToInteger(self.colors[target], isSigned);
 	}
 
-	/// The level of detail for the next sample of this run, and a note of where it is.
-	@send private f32 nextLevel(SoftwareTextureData tex, f32 u, f32 v) {
-		i64 call = self.levelCount;
-		if (call >= SW_MAX_LEVEL_SAMPLES) {
-			throw SoftwareShaderError("a pixel shader can call sampleTexture2D # times: use sampleTexture2DLevel or sampleTexture2DGrad", i32(SW_MAX_LEVEL_SAMPLES));
-		}
-		self.levelCount = call + 1;
-		self.levelU[call * 4 + self.blockPixel] = f64(u) * f64(tex.width);
-		self.levelV[call * 4 + self.blockPixel] = f64(v) * f64(tex.height);
-		return self.levels[call];
-	}
-
-	/// Finds the levels of the first `count` samples from the coordinates of a block's four pixels. Returns whether
-	/// any is new.
-	@send bool updateLevels(i64 count) {
-		bool changed = false;
-		for (i64 call = 0; call < count; call += 1) {
-			i64 at = call * 4;
-			f32 level = softwareLevelOfDetail(self.levelU[at + 1] - self.levelU[at], self.levelV[at + 1] - self.levelV[at], self.levelU[at + 2] - self.levelU[at], self.levelV[at + 2] - self.levelV[at]);
-			changed = changed || level != self.levels[call];
-			self.levels[call] = level;
-		}
-		return changed;
-	}
-
 	/// Samples a texture at the level of detail that follows from how far the coordinates move from pixel to pixel.
 	@send public f32x4 sampleTexture2D(i32 texSlot, i32 sampSlot, f32 u, f32 v) {
-		SoftwareTextureData tex = self.resources.requireTexture(texSlot);
-		SamplerDesc sampler = self.resources.samplerAt(sampSlot);
-		f32 level = tex.mipLevels > 1 || sampler.minFilter != sampler.magFilter ? self.nextLevel(tex, u, v) : 0.0;
-		return sampleSoftware2D(tex, sampler, u, v, level, 0);
+		return self.textures.sampled(texSlot, sampSlot, f32x3(u, v, 0.0), 0);
 	}
 
 	@send public bool specConstantBool(u32 id, bool defaultValue = false) {
@@ -486,23 +490,52 @@ public class SoftwareFragmentInput {
 	}
 }
 
-/// A render pipeline: its state, its shaders, and the constants that they are specialized with.
+/// A render pipeline: what a draw reads of its description, its shaders, and the constants that they are specialized
+/// with. The lists are its own, because the program can change the ones that it made the pipeline with.
 class SoftwareRenderPipelineData {
-	RenderPipelineDesc desc;
+	Vector<ColorTargetState> colorTargets;
+	DepthStencilState? depthStencil;
+	Vector<VertexBufferLayoutDesc> vertexLayouts;
+	Vector<VertexAttributeDesc> vertexAttributes;
+	GpuTopology topology;
+	GpuCullMode cullMode;
+	FrontFaceWinding frontFace;
+	u32 flatVaryings;
+	/// The names of the shaders, or null without one.
+	string? vertexName;
+	string? pixelName;
 	@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn;
 	@send Function<void(SoftwareFragmentInput)>? pixelFn;
 	Vector<ShaderSpecConstant> vertSpecs;
 	Vector<ShaderSpecConstant> pixSpecs;
+	/// What `@gpu` functions have in their slots. Null for any other shader.
+	Vector<ShaderBindingInfo>? vertexBound;
+	Vector<ShaderBindingInfo>? pixelBound;
 
 	SoftwareRenderPipelineData(RenderPipelineDesc desc, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, @send Function<void(SoftwareFragmentInput)>? pixelFn) {
-		ShaderModule? vm = desc.vertexShader;
-		ShaderModule? pm = desc.pixelShader;
-		self.desc = desc;
+		ShaderReflection? vertex = desc.vertexShader.reflection;
+		ShaderReflection? pixel = desc.pixelShader.reflection;
+		self.colorTargets = desc.colorTargets.clone();
+		self.depthStencil = desc.depthStencil;
+		self.vertexLayouts = desc.vertexLayouts.clone();
+		self.vertexAttributes = desc.vertexAttributes.clone();
+		self.topology = desc.topology;
+		self.cullMode = desc.cullMode;
+		self.frontFace = desc.frontFace;
+		self.flatVaryings = (vertex.flatVaryingMask || 0) | (pixel.flatVaryingMask || 0);
+		self.vertexName = vertex.entryPoint;
+		self.pixelName = pixel.entryPoint;
 		self.vertexFn = vertexFn;
 		self.pixelFn = pixelFn;
-		self.vertSpecs = mergeSoftwareSpecConstants(vm.reflection.specConstants, desc.specializationConstants);
-		self.pixSpecs = mergeSoftwareSpecConstants(pm.reflection.specConstants, desc.specializationConstants);
+		self.vertSpecs = mergeSoftwareSpecConstants(vertex.specConstants, desc.specializationConstants);
+		self.pixSpecs = mergeSoftwareSpecConstants(pixel.specConstants, desc.specializationConstants);
+		self.vertexBound = desc.vertexShader.cpu == null ? null : vertex.bindings;
+		self.pixelBound = desc.pixelShader.cpu == null ? null : pixel.bindings;
 	}
+}
+
+StateError missingSoftwareShader(string? name) {
+	return StateError(f"no software shader is registered as '{name || ""}'");
 }
 
 /// The state of a render pass, and the draws in it.
@@ -539,10 +572,8 @@ class SoftwareRasterizer {
 	f32x4 blendColor = f32x4(0.0, 0.0, 0.0, 0.0);
 	u32 stencilFrontRef = 0;
 	u32 stencilBackRef = 0;
-	bool hasDynBias = false;
-	f32 dynBias = 0.0;
-	f32 dynBiasSlope = 0.0;
-	f32 dynBiasClamp = 0.0;
+	/// The depth bias that a command set after the pipeline, or null for the pipeline's own.
+	DepthBias? depthBias = null;
 
 	SoftwareRasterizer(SoftwareResourceTable resources) {
 		Vector<SoftwareTextureData?> ct = Vector<SoftwareTextureData?>(i64(MAX_COLOR_ATTACHMENTS));
@@ -554,7 +585,7 @@ class SoftwareRasterizer {
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
-		self.fetch = SoftwareVertexFetch(SW_MAX_VERTEX_ATTRIBS);
+		self.fetch = SoftwareVertexFetch(Vector<SoftwareAttributeSource>(SW_MAX_VERTEX_ATTRIBS));
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
@@ -626,10 +657,7 @@ class SoftwareRasterizer {
 		self.blendColor = f32x4(0.0, 0.0, 0.0, 0.0);
 		self.stencilFrontRef = 0;
 		self.stencilBackRef = 0;
-		self.hasDynBias = false;
-		self.dynBias = 0.0;
-		self.dynBiasSlope = 0.0;
-		self.dynBiasClamp = 0.0;
+		self.depthBias = null;
 	}
 
 	@inline @realtime void setViewport(f32 x, f32 y, f32 w, f32 h, f32 minDepth, f32 maxDepth) {
@@ -648,58 +676,44 @@ class SoftwareRasterizer {
 		self.scH = h;
 	}
 
-	@inline @realtime void setBlendColor(f32 r, f32 g, f32 b, f32 a) {
-		self.blendColor = f32x4(r, g, b, a);
-	}
-
 	@inline @realtime void setStencilReference(u32 frontRef, u32 backRef) {
 		self.stencilFrontRef = frontRef & STENCIL_MASK_ALL;
 		self.stencilBackRef = backRef & STENCIL_MASK_ALL;
 	}
 
-	@inline @realtime void resetPipelineDynamicState() {
-		self.hasDynBias = false;
-		self.dynBias = 0.0;
-		self.dynBiasSlope = 0.0;
-		self.dynBiasClamp = 0.0;
-	}
-
-	@inline @realtime void setDepthBias(f32 bias, f32 slopeScale, f32 clamp) {
-		self.hasDynBias = true;
-		self.dynBias = bias;
-		self.dynBiasSlope = slopeScale;
-		self.dynBiasClamp = clamp;
-	}
-
 	/// Prepares everything that all vertices and pixels of a draw share.
 	private void beginDraw(SoftwareRenderPipelineData pipe) {
-		RenderPipelineDesc desc = pipe.desc;
 		SoftwareDraw draw = self.draw;
 		SoftwareTextureData? first = self.activeColorCount > 0 ? self.colorTexs[0] : self.depthTex;
 		draw.setTarget(self.passW, first != null ? first.sampleCount : 1);
 		draw.pixel = pipe.pixelFn;
-		draw.flat = desc.flatVaryingMask;
+		draw.pixelBound = pipe.pixelBound;
+		draw.flat = pipe.flatVaryings;
 		draw.colorCount = pipe.pixelFn == null ? 0 : i64(self.activeColorCount);
 		draw.integerTargets = 0;
 		for (i64 t = 0; t < i64(self.activeColorCount); t += 1) {
 			SoftwareColorSlot slot = draw.colors[t];
-			slot.prepare(self.colorTexs[t], self.colorMips[t], self.colorLayers[t], t < desc.colorTargets.length ? desc.colorTargets[t] : null, self.blendColor);
+			slot.prepare(self.colorTexs[t], self.colorMips[t], self.colorLayers[t], t < pipe.colorTargets.length ? pipe.colorTargets[t] : null, self.blendColor);
 			if (slot.integers) {
 				draw.integerTargets |= u32(1) << u32(t);
 			}
 		}
-		draw.depth.prepare(self.depthTex, self.depthMip, self.depthLayer, desc, self.stencilFrontRef, self.stencilBackRef);
+		draw.depth.prepare(self.depthTex, self.depthMip, self.depthLayer, pipe.depthStencil, self.stencilFrontRef, self.stencilBackRef);
 		draw.vertices.beginDraw();
 		SoftwareShapes shapes = draw.shapes;
 		shapes.clear();
 		shapes.samples = draw.samples;
-		shapes.cull = desc.cullMode;
-		shapes.winding = desc.frontFace;
+		shapes.cull = pipe.cullMode;
+		shapes.winding = pipe.frontFace;
 		shapes.setView(f64(self.vpX), f64(self.vpY), f64(self.vpW), f64(self.vpH), f64(self.vpMinD), f64(self.vpMaxD), i64(self.scX), i64(self.scY), i64(self.scW), i64(self.scH), self.passW, self.passH);
-		shapes.setBias(desc.depthFormat, self.hasDynBias ? self.dynBias : desc.depthBias, self.hasDynBias ? self.dynBiasSlope : desc.depthBiasSlopeScale, self.hasDynBias ? self.dynBiasClamp : desc.depthBiasClamp);
-		self.vertexIn.begin(desc.vertexAttributes);
-		self.fetch.prepare(desc, self.resources.buffers, self.vbIds, self.vbOffsets);
+		shapes.setBias(pipe.depthStencil.format, self.depthBias || pipe.depthStencil.depthBias || DepthBias());
+		self.vertexIn.begin(pipe.vertexAttributes);
+		self.fetch.prepare(pipe.vertexAttributes, pipe.vertexLayouts, self.resources.buffers, self.vbIds, self.vbOffsets);
 		self.enterVertexStage(pipe);
+		Vector<ShaderBindingInfo>? bound = pipe.vertexBound;
+		if (bound != null) {
+			self.vertexIn.bind(bound);
+		}
 	}
 
 	private void enterVertexStage(SoftwareRenderPipelineData pipe) {
@@ -806,14 +820,14 @@ class SoftwareRasterizer {
 			}
 		}
 		if (pipe.vertexFn == null) {
-			throw StateError(f"no software shader is registered as '{pipe.desc.vertexEntry}'");
+			throw missingSoftwareShader(pipe.vertexName);
 		}
 		// Only a depth pass can go without a pixel shader.
-		if (pipe.pixelFn == null && !(pipe.desc.isDepthOnly && pipe.desc.pixelEntry.isEmpty)) {
-			throw StateError(f"no software shader is registered as '{pipe.desc.pixelEntry}'");
+		if (pipe.pixelFn == null && pipe.pixelName != null) {
+			throw missingSoftwareShader(pipe.pixelName);
 		}
 		self.beginDraw(pipe);
-		GpuTopology topology = pipe.desc.topology;
+		GpuTopology topology = pipe.topology;
 		bool strip = topology == GpuTopology.LineStrip || topology == GpuTopology.TriangleStrip;
 		i32 corners = topology == GpuTopology.PointList ? 1 : (topology == GpuTopology.LineList || topology == GpuTopology.LineStrip ? 2 : 3);
 		for (i32 inst = 0; inst < instanceCount; inst += 1) {

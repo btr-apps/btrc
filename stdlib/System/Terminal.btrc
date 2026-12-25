@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
+import Library.System.StdioStream;
 import Library.System.TerminalBackend;
 import Library.System.TerminalTable;
 
@@ -98,6 +99,12 @@ public class Stdio {
 	/// The bytes of a character that the last read cut off, behind a 1: `0x1C3` is the byte `0xC3`.
 	private static i64 cut = 1;
 
+	/// Standard input and output as bytes, for a program that another one talks to. Make one and give it to all that write, so that
+	/// their messages don't mix.
+	public static StdioStream stream() {
+		return StdioStream();
+	}
+
 	/// Writes `text` to standard output without adding a newline.
 	public static void writeStdout(string text) {
 		platformStdioWriteStdout(text);
@@ -121,11 +128,12 @@ public class Stdio {
 			}
 		}
 		while (true) {
-			MemoryRange<u8> more = platformStdioRead(Math.max(1, maxBytes - read.length));
-			read.writeBytes(more);
+			MemoryRange<u8> room = MemoryRange.allocate<u8>(platformStdinRoom(Math.max(1, maxBytes - read.length)));
+			i64 got = platformStdioRead(room);
+			read.writeBytes(room.slice(0, got));
 			MemoryRange<u8> bytes = read.toMemoryRange();
-			i64 cutLength = more.isEmpty ? 0 : cutCharacterLength(bytes);
-			if (more.isEmpty || cutLength < bytes.length) {
+			i64 cutLength = got == 0 ? 0 : cutCharacterLength(bytes);
+			if (got == 0 || cutLength < bytes.length) {
 				i64 rest = 1;
 				for (i64 i = bytes.length - cutLength; i < bytes.length; i += 1) {
 					rest = (rest << 8) | i64(bytes[i]);

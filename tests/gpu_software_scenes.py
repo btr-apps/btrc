@@ -52,7 +52,7 @@ void drawOnce(Rig rig, RenderPassDesc pass, GpuRenderPipeline pipe, MemoryRange<
 
 /// A target that is cleared to transparent black, and resolved into another one if there is one.
 ColorAttachmentDesc cleared(Handle<GpuTexture> id, Handle<GpuTexture> into = Handle<GpuTexture>()) {
-	return ColorAttachmentDesc(id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 0.0, 0, 0, into);
+	return ColorAttachmentDesc(id, clearColor = f32x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = into);
 }
 
 /// The bytes of the 32-bit words in some texts, which have a space between any two numbers.
@@ -96,10 +96,10 @@ void shapes(
 	MemoryRange<u8> some = MemoryRange.allocate<u8>(corners * 32);
 	GpuRenderPipeline pipe = rig.pipeline(pixel, topology, samples, state); try {
 	GpuTexture tex = rig.dev.createTexture(size, size, state.format, DRAWN); try {
-	GpuTexture many = rig.dev.createTextureWithDesc(GpuTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, samples)); try {
+	GpuTexture many = rig.dev.createTextureWithDesc(GpuTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = samples)); try {
 		for (i64 first = 0; first < all.length; first += some.length) {
 			some.copyRange(0, all, first, some.length);
-			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, clear[0], clear[1], clear[2], clear[3]);
+			ColorAttachmentDesc into = samples > 1 ? cleared(many.id, tex.id) : ColorAttachmentDesc(tex.id, clearColor = f32x4(clear[0], clear[1], clear[2], clear[3]));
 			drawOnce(rig, RenderPassDesc([into]), pipe, some, with);
 			printTexels(name, tex);
 		}
@@ -153,9 +153,8 @@ class Rig {
 	}
 
 	GpuRenderPipeline pipeline(string pixel, GpuTopology topology, i32 samples = 1, ColorTargetState? target = null, DepthStencilState? depth = null) {
-		return self.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-			pixel, ShaderModule.fromSoftware("plain", GpuShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GpuShaderStage.Pixel),
-			null, null, [target || ColorTargetState(GpuFormat.RGBA8Unorm)], depth, topology, GpuCullMode.None, FrontFaceWinding.CounterClockwise, samples
+		return self.dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("plain", GpuShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GpuShaderStage.Pixel), colorTargets = [target || ColorTargetState()], depthStencil = depth, topology = topology, sampleCount = samples,
+			label = pixel
 		));
 	}
 
@@ -226,15 +225,15 @@ HLSL = {
 DEVICE_RIG = """
 /// What each shader reads and writes, for devices that ask for it.
 Vector<ShaderBindingInfo> bindingsOf(string name) {
-	ShaderBindingInfo from = ShaderBindingInfo(0, ShaderBindingKind.StorageBuffer, "", true);
-	ShaderBindingInfo tex = ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, "", true);
-	ShaderBindingInfo how = ShaderBindingInfo(2, ShaderBindingKind.Sampler, "", true);
+	ShaderBindingInfo from = ShaderBindingInfo(0, ShaderBindingKind.StorageBuffer, readOnly = true);
+	ShaderBindingInfo tex = ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, readOnly = true);
+	ShaderBindingInfo how = ShaderBindingInfo(2, ShaderBindingKind.Sampler, readOnly = true);
 	ShaderBindingInfo to = ShaderBindingInfo(3, ShaderBindingKind.StorageBuffer);
 	if (name == "plain" || name == "plainPoint") {
 		return [from];
 	}
 	if (name == "picked") {
-		return [ShaderBindingInfo(3, ShaderBindingKind.StorageBuffer, "", true)];
+		return [ShaderBindingInfo(3, ShaderBindingKind.StorageBuffer, readOnly = true)];
 	}
 	if (name == "textured" || name == "chained") {
 		return [tex, how];
@@ -258,9 +257,8 @@ class Rig {
 	}
 
 	GpuRenderPipeline pipeline(string pixel, GpuTopology topology, i32 samples = 1, ColorTargetState? target = null, DepthStencilState? depth = null) {
-		return self.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-			pixel, self.module(topology == GpuTopology.PointList ? "plainPoint" : "plain", GpuShaderStage.Vertex), self.module(pixel, GpuShaderStage.Pixel),
-			null, null, [target || ColorTargetState(GpuFormat.RGBA8Unorm)], depth, topology, GpuCullMode.None, FrontFaceWinding.CounterClockwise, samples
+		return self.dev.createRenderPipeline(RenderPipelineDesc(self.module(topology == GpuTopology.PointList ? "plainPoint" : "plain", GpuShaderStage.Vertex), self.module(pixel, GpuShaderStage.Pixel), colorTargets = [target || ColorTargetState()], depthStencil = depth, topology = topology, sampleCount = samples,
+			label = pixel
 		));
 	}
 
@@ -317,10 +315,10 @@ void integers(Rig rig) {
 		inp.emitU32At(1, inp.varyingU32(1));
 	});
 	GpuComputePipeline copy = rig.dev.createComputePipelineFromShader(ShaderModule.fromSoftware("texels", GpuShaderStage.Compute)); try {
-	GpuRenderPipeline draw = rig.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-		"numbers", ShaderModule.fromSoftware("numbers", GpuShaderStage.Vertex, 1, 1, 1, 3), ShaderModule.fromSoftware("numbers", GpuShaderStage.Pixel),
-		[VertexBufferLayoutDesc(0, 20)], [VertexAttributeDesc(0, 0, 0, VertexFormat.Uint4), VertexAttributeDesc(1, 0, 16, VertexFormat.Int)],
-		[ColorTargetState(GpuFormat.RGBA32Uint), ColorTargetState(GpuFormat.R32Sint)]
+	GpuRenderPipeline draw = rig.dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("numbers", GpuShaderStage.Vertex, flatVaryingMask = 3), ShaderModule.fromSoftware("numbers", GpuShaderStage.Pixel),
+		colorTargets = [ColorTargetState(GpuFormat.RGBA32Uint), ColorTargetState(GpuFormat.R32Sint)],
+		vertexLayouts = [VertexBufferLayoutDesc(0, 20)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Uint4), VertexAttributeDesc(1, 0, 16, VertexFormat.Int)],
+		label = "numbers"
 	)); try {
 	GpuBuffer numbers = rig.dev.createBuffer(60, WORDS); try {
 	GpuTexture wide = rig.dev.createTexture(1, 1, GpuFormat.RGBA32Uint, PLAIN | TEXTURE_USAGE_RENDER_TARGET); try {
@@ -379,7 +377,7 @@ void upload(Rig rig, GpuTexture tex, i32 mip, i32 layer, MemoryRange<u8> texels)
 	GpuBuffer from = rig.dev.createBuffer(texels.length, WORDS); try {
 		from.writeBytes(0, texels);
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
-		enc.copyBufferToTextureLayer(from.id, 0, i64(width) * bytesPerPixel(tex.format), tex.id, mip, layer, 0, 0, width, height);
+		enc.copyBufferToTexture(BufferRows(from.id, 0, i64(width) * bytesPerPixel(tex.format)), TextureRegion(tex.id, 0, 0, width, height, mip, layer));
 		rig.dev.queue.submit(enc.finish());
 	} finally { from.close(); }
 }
@@ -442,7 +440,7 @@ void quiet(Rig rig, GpuTexture mips) {
 	GpuRenderPipeline lines = rig.pipeline("shown", GpuTopology.LineStrip, 4); try {
 	GpuSampler sampler = rig.dev.createSampler(); try {
 	GpuBuffer vertices = rig.dev.createBuffer(96, WORDS); try {
-	GpuTexture many = rig.dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GpuTextureDimension.D2, 1, 1, 4)); try {
+	GpuTexture many = rig.dev.createTextureWithDesc(GpuTextureDesc(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
 	GpuTexture one = rig.dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, DRAWN); try {
 		vertices.writeBytes(0, EVERYWHERE);
 		GpuCommandEncoder enc = rig.dev.createCommandEncoder();
@@ -472,9 +470,8 @@ void refused(Rig rig) {
 	rig.sw.registerPixelShader("numbered", (SoftwareFragmentInput inp) => { inp.emitU32(u32x4(7, 0, 0, 0)); });
 	GpuTexture tex = rig.dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, DRAWN); try {
 		for pixel in ["shown", "numbered"] {
-			GpuRenderPipeline pipe = rig.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create(
-				pixel, ShaderModule.fromSoftware(pixel == "shown" ? "numbered" : "plain", GpuShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GpuShaderStage.Pixel),
-				null, null, [ColorTargetState(GpuFormat.RGBA8Unorm)]
+			GpuRenderPipeline pipe = rig.dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(pixel == "shown" ? "numbered" : "plain", GpuShaderStage.Vertex), ShaderModule.fromSoftware(pixel, GpuShaderStage.Pixel),
+				label = pixel
 			)); try {
 				drawOnce(rig, RenderPassDesc([cleared(tex.id)]), pipe, EVERYWHERE);
 				Console.print("refused: no error");
@@ -519,7 +516,7 @@ void mipmaps(Rig rig, string name, GpuTexture tex, MemoryRange<u8> texels) {
 DRAWING = """
 /// Draws a triangle into a depth texture and prints it, and, with a sampler, what it gives for some coordinates.
 void depths(Rig rig, string name, DepthStencilState state, f32 near, f32 far, MemoryRange<u8> vertices, SamplerDesc? how = null, MemoryRange<u8>? at = null) {
-	GpuRenderPipeline pipe = rig.pipeline("shown", GpuTopology.TriangleList, 1, ColorTargetState(GpuFormat.RGBA8Unorm), state); try {
+	GpuRenderPipeline pipe = rig.pipeline("shown", GpuTopology.TriangleList, 1, ColorTargetState(), state); try {
 	GpuTexture color = rig.dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, DRAWN); try {
 	GpuTexture depth = rig.dev.createTexture(4, 4, state.format, DRAWN | TEXTURE_USAGE_SAMPLED); try {
 		drawOnce(rig, RenderPassDesc([cleared(color.id)], DepthStencilAttachmentDesc(depth.id)), pipe, vertices, (GpuCommandEncoder enc) => enc.setViewport(Rect(0.0, 0.0, 4.0, 4.0), near, far));
@@ -562,7 +559,7 @@ void views(Rig rig, MemoryRange<u8> cases) {
 /// Draws large triangles over each other, whole and then in bands of 8 rows. Prints how many bytes differ, and how many
 /// were drawn.
 void inBands(Rig rig, MemoryRange<u8> vertices) {
-	ColorTargetState state = ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha);
+	ColorTargetState state = ColorTargetState(blendEnabled = true);
 	GpuRenderPipeline pipe = rig.pipeline("shown", GpuTopology.TriangleList, 1, state); try {
 	GpuTexture whole = rig.dev.createTexture(1024, 512, GpuFormat.RGBA8Unorm, DRAWN); try {
 	GpuTexture parts = rig.dev.createTexture(1024, 512, GpuFormat.RGBA8Unorm, DRAWN); try {
@@ -596,7 +593,7 @@ void manyTriangles(Rig rig) {
 		Bytes.writeF32LE(vertices, n * 32 + 12, 1.0);
 		Bytes.writeF32LE(vertices, n * 32 + 16, 1.0 / 255.0);
 	}
-	shapes(rig, "many", GpuTopology.TriangleList, 3 * 4096 * 3, vertices, 64, 1, ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.One, GpuBlendFactor.One));
+	shapes(rig, "many", GpuTopology.TriangleList, 3 * 4096 * 3, vertices, 64, 1, ColorTargetState(blendEnabled = true, srcColorBlend = GpuBlendFactor.One, dstColorBlend = GpuBlendFactor.One));
 }
 
 """
@@ -906,7 +903,8 @@ def floats_text(values: list[float]) -> str:
 def sampler(mode: str, smaller: str, larger: str = "", mip: str = "", compare: str = "null") -> str:
     """A sampler with an address mode, the filters for textures that get smaller and larger, and that between levels."""
     filters = ", ".join(f"GpuFilterMode.{name}" for name in (smaller, larger or smaller, mip or smaller))
-    return f'SamplerDesc({filters}, {", ".join([f"GpuAddressMode.{mode}"] * 3)}, 1, {compare}, "", 0.0, 1000.0, GpuBorderColor.OpaqueWhite)'
+    modes = ", ".join([f"GpuAddressMode.{mode}"] * 3)
+    return f"SamplerDesc({filters}, {modes}, compareOp = {compare}, lodMaxClamp = 1000.0, borderColor = GpuBorderColor.OpaqueWhite)"
 
 
 def scene_calls(software: bool) -> list[str]:
@@ -920,7 +918,7 @@ def scene_calls(software: bool) -> list[str]:
         calls.append(f'loads(rig, "{name}", GpuFormat.{name}, {text(list(struct.unpack(f"<{len(raw) // 4}I", raw)))});')
     for form, pick, ops, mask, source, target, constant in BLENDS:
         a, b, c, d = (f"GpuBlendFactor.{name}" for name in pick)
-        state = f"ColorTargetState(GpuFormat.{form}, true, {a}, {b}, GpuBlendOp.{ops[0]}, {c}, {d}, GpuBlendOp.{ops[1]}, {mask})"
+        state = f"ColorTargetState(GpuFormat.{form}, blendEnabled = true, srcColorBlend = {a}, dstColorBlend = {b}, colorBlendOp = GpuBlendOp.{ops[0]}, srcAlphaBlend = {c}, dstAlphaBlend = {d}, alphaBlendOp = GpuBlendOp.{ops[1]}, writeMask = {mask})"
         with_constant = f"(GpuCommandEncoder enc) => enc.setBlendColor({floats_text(constant)[1:-1]})"
         calls.append(f'shapes(rig, "blend {form}", GpuTopology.TriangleList, 3, {text(everywhere(source))}, 1, 1, {state}, "shown", {floats_text(target)}, {with_constant});')
     calls.append("GpuTexture tex = rig.dev.createTexture(5, 3, GpuFormat.R32Float, PLAIN, 2); try {")
@@ -932,8 +930,8 @@ def scene_calls(software: bool) -> list[str]:
     calls.append(f'sampled(rig, "sample by level", "samples", {sampler("Repeat", "Linear", "Nearest", "Nearest")}, tex, {numbers_text(COORDINATES)});')
     calls.append("} finally { tex.close(); }")
     wide, high, deep = VOLUME
-    volume = f"GpuTextureDesc({wide}, {high}, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, 1, {deep})"
-    cube = f"GpuTextureDesc({CUBE}, {CUBE}, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, 1, 6)"
+    volume = f"GpuTextureDesc({wide}, {high}, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, depthOrArrayLayers = {deep})"
+    cube = f"GpuTextureDesc({CUBE}, {CUBE}, GpuFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, depthOrArrayLayers = 6)"
     for how in ("Nearest", "Linear"):
         for mode in ("Repeat", "ClampToBorder"):
             calls.append(f'sampledSlices(rig, "volume {mode} {how}", "samples3D", {sampler(mode, how)}, {volume}, {numbers_text(VOLUME_TEXELS)}, {numbers_text(VOLUME_PLACES)});')
@@ -955,13 +953,13 @@ def scene_calls(software: bool) -> list[str]:
     slanted = [w for corners in PERSPECTIVE for x, y, w, value in corners for w in vertex(Fraction(x, 256), Fraction(y, 256), 0.5, w, (value, 1.0, 0.0, 0.0))]
     calls.append(f'shapes(rig, "perspective", GpuTopology.TriangleList, 3, {text(slanted)}, {SIZE}, 1, ColorTargetState(GpuFormat.RGBA32Float));')
     net = ground()
-    calls.append(f'shapes(rig, "ground", GpuTopology.TriangleList, {len(net) // 8}, {text(net)}, 64, 1, ColorTargetState(GpuFormat.RGBA8Unorm, true, GpuBlendFactor.One, GpuBlendFactor.One));')
+    calls.append(f'shapes(rig, "ground", GpuTopology.TriangleList, {len(net) // 8}, {text(net)}, 64, 1, ColorTargetState(blendEnabled = true, srcColorBlend = GpuBlendFactor.One, dstColorBlend = GpuBlendFactor.One));')
     calls += ["manyTriangles(rig);", f"inBands(rig, {text(LAYERS)});"]
     calls.append(f"views(rig, {text(view_words())});")
     for form, bias, near, far, shape in DEPTHS:
-        state = f"DepthStencilState(GpuFormat.{form}, GpuCompareOp.Always, true, null, null, STENCIL_MASK_ALL, STENCIL_MASK_ALL, {bias[0]!r}, {bias[1]!r}, {bias[2]!r})"
+        state = f"DepthStencilState(GpuFormat.{form}, GpuCompareOp.Always, depthWrite = true, depthBias = DepthBias({bias[0]!r}, slopeScale = {bias[1]!r}, clamp = {bias[2]!r}))"
         calls.append(f'depths(rig, "depth {form}", {state}, {near}, {far}, {text(screen_triangle(shape))});')
-    state = "DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Always, true)"
+    state = "DepthStencilState(GpuFormat.D32Float, GpuCompareOp.Always, depthWrite = true)"
     for how in ("Nearest", "Linear"):
         compares = sampler("ClampToEdge", how, compare="GpuCompareOp.LessEqual")
         calls.append(f'depths(rig, "slope {how}", {state}, 0.0, 1.0, {text(screen_triangle(SLOPE))}, {compares}, {numbers_text(COMPARED)});')
@@ -993,7 +991,7 @@ def program(kind: str) -> str:
         source = PRELUDE + SOFTWARE_RIG + PAST_THE_END + INTEGERS.replace("EXACT", text(EXACT)) + QUIET
     else:
         module = {
-            "Metal": f"return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, 1, 1, 1, bindingsOf(name)), {json.dumps(MSL)});",
+            "Metal": f"return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, bindings = bindingsOf(name)), {json.dumps(MSL)});",
             "Vulkan": 'string folder = Env.get("SCENES_SPIRV") || "";\n\t\treturn ShaderModule.fromSpirv("main", stage, File.readBytes(f"{folder}/{name}.spv"), 1, 1, 1);',
         }[kind]
         source = "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PRELUDE + DEVICE_RIG.replace("SHADER_MODULE", module).replace("BACKEND", kind)

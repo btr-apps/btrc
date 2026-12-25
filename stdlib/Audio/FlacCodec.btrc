@@ -28,7 +28,6 @@ const u32 FLAC_MAGIC = 0x664C6143;
 const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 const i64 FLAC_MD5_SIZE = 16;
 const i64 FLAC_MAX_SAMPLE_RATE = 655350;
-const i64 FLAC_MAX_BLOCK_SAMPLES = 65536;
 
 /// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
 enum FlacMetaBlockType : u8 { StreamInfo = 0 }

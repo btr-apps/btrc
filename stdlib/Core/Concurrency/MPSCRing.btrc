@@ -1,123 +1,127 @@
-//! MPSCRing: lock-free multi-producer single-consumer bounded ring buffer with CAS sequence slots.
-//!
-//! Uses a single contiguous `AtomicCell<i64>` sequence array so multiple producer threads can call
-//! `tryPush` concurrently while a single consumer thread drains via `tryPop`, with zero realtime
-//! allocations and zero RC traffic on the hot path.
-//! ```btrc
-//! import Library.Core.Concurrency.MPSCRing;
-//!
-//! void main() {
-//! 	MPSCRing<i64> q = MPSCRing<i64>(8);
-//! 	q.tryPush(7);
-//! 	q.tryPush(9);
-//! 	i64? a = q.tryPop();
-//! 	i64? b = q.tryPop();
-//! 	Console.print(a == 7 && b == 9 && q.isEmpty); // => true
-//! }
-//! ```
+//! MPSCRing: a ring of plain values from any number of threads to one, of which none ever waits.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.LineCells;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
-import Library.Core.MemoryRange;
-import Library.Core.Concurrency.LineCells;
 import Library.Core.Memory.Storage;
 
-/// Maximum supported MPSC ring capacity (`2^20` slots).
-public const i64 MPSC_MAX_CAPACITY = 1048576;
+/// The most items that a ring can have room for: `2^20`.
+const i64 MPSC_MAX_CAPACITY = 1048576;
 
-/// The number of the next item to take out, and of the next one to put in.
+/// The cells of a ring, each alone in its cache line: how many items were taken out, and how many places were given to items.
 const i64 HEAD = 0;
 const i64 TAIL = 1;
 
-/// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
+/// A ring of plain values from any number of threads to one. None of them waits, locks or allocates.
+///
+/// Any thread can put items into the ring itself. The ring gives the end that takes them out once, and one thread at a time
+/// can use it, which the compiler checks:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{MPSCRing, Task};
+///
+/// void main() {
+/// 	MPSCRing<i64> done = MPSCRing<i64>(64);
+/// 	MPSCReader<i64> reader = done.takeReader();
+/// 	VoidTask one = spawn(() => { done.tryPush(1); });
+/// 	VoidTask two = spawn(() => { done.tryPush(2); });
+/// 	one.join();
+/// 	two.join();
+/// 	Console.print((reader.tryPop() || 0) + (reader.tryPop() || 0)); // => 3
+/// }
+/// ```
 public class MPSCRing<T : plain> {
-	private MemoryRange<T> slots;
-	Storage<AtomicCell<i64>> seqs;
-	i64 cap;
-	i64 mask;
-	/// The two indexes, each alone in its cache line: a thread that writes one doesn't slow down one that writes the other.
-	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
+	private Storage<T> items;
+	/// For each place the number of the item that can go there, or that number plus one once the item is there.
+	private Storage<AtomicCell<i64>> turns;
+	private Storage<AtomicCell<i64>> cells = LineCells.room(2);
+	private const i64 room;
+	private Atomic<bool> isReaderTaken = Atomic<bool>(false);
 
-	/// Creates a power-of-two MPSC ring holding at least `minCapacity` items (rounded up, `<= 2^20`).
+	/// A ring with room for at least `minCapacity` items: the next power of two.
 	public MPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > MPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("MPSCRing capacity must be in [1, 2^20]");
 		}
-		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
-		self.cap = cap;
-		self.mask = cap - 1;
-		self.slots = MemoryRange.allocate<T>(cap);
-		self.seqs = Storage.zeroed<AtomicCell<i64>>(cap);
-		for (i64 i = 0; i < cap; i += 1) {
-			Memory.atomicStore(Memory.read(self.seqs.start, i), i, i32(MemoryOrder.Relaxed));
+		i64 room = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
+		Storage<AtomicCell<i64>> turns = Storage.zeroed<AtomicCell<i64>>(room);
+		for (i64 at = 0; at < room; at += 1) {
+			Memory.atomicStore(Memory.read(turns.start, at), at, i32(MemoryOrder.Relaxed));
 		}
+		self.room = room;
+		self.items = Storage.zeroed<T>(room);
+		self.turns = turns;
 	}
 
-	@inline @dsp private LineCells ends { get => LineCells(self.endWords.start); }
+	/// How many items the ring has room for.
+	@inline @dsp @send public i64 capacity { get => self.room; }
 
-	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @range(min = 2) public i64 capacity { get {
-		i64 v = self.cap;
-		return v >= 2 ? v : 2;
-	} }
-
-	/// Approximate number of items currently queued for reading.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
-		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
-		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
-		i64 diff = t - h;
-		return diff > 0 ? diff : 0;
-	} }
-
-	/// Whether the queue appears empty.
-	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }
-
-	/// Attempts to push `value` from any producer thread without locking or allocating.
-	@dsp public bool tryPush(T value) {
-		MemoryRange<T> buf = self.slots;
+	/// Puts `value` in, or returns false if the ring is full.
+	@dsp @send public bool tryPush(T value) {
+		LineCells cells = LineCells(self.cells.start);
+		i64 tail = cells.get(TAIL, MemoryOrder.Relaxed);
 		@proven("some thread always gets ahead") while (true) {
-			i64 pos = self.ends.get(TAIL, MemoryOrder.Relaxed);
-			i64 idx = pos & self.mask;
-			if (idx < 0 || idx >= self.cap) {
-				break;
+			i64 place = tail & (self.room - 1);
+			i64 turn = Memory.atomicLoad(Memory.read(self.turns.start, place), i32(MemoryOrder.Acquire));
+			if (turn < tail) {
+				return false;
 			}
-			i64 seq = Memory.atomicLoad(Memory.read(self.seqs.start, idx), i32(MemoryOrder.Acquire));
-			i64 diff = seq - pos;
-			if (diff == 0) {
-				if (self.ends.trySet(TAIL, pos, pos + 1, MemoryOrder.Relaxed)) {
-					if (idx >= 0 && idx < buf.length) {
-						buf[idx] = value;
-					}
-					Memory.atomicStore(Memory.read(self.seqs.start, idx), pos + 1, i32(MemoryOrder.Release));
-					return true;
-				}
-			} else if (diff < 0) {
-				break;
+			if (turn == tail && cells.trySet(TAIL, tail, tail + 1, MemoryOrder.Relaxed)) {
+				Memory.write(self.items.start, place, value);
+				Memory.atomicStore(Memory.read(self.turns.start, place), tail + 1, i32(MemoryOrder.Release));
+				return true;
 			}
+			tail = cells.get(TAIL, MemoryOrder.Relaxed);
 		}
 		return false;
 	}
 
-	/// Attempts to pop the next committed item from the single consumer thread without allocating.
-	@dsp public T? tryPop() {
-		MemoryRange<T> buf = self.slots;
-		i64 pos = self.ends.get(HEAD, MemoryOrder.Relaxed);
-		i64 idx = pos & self.mask;
-		if (idx < 0 || idx >= self.cap) {
-			return null;
+	/// The end that takes items out. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public MPSCReader<T> takeReader() {
+		if (!self.isReaderTaken.trySet(false, true)) {
+			throw StateError("the ring's reader was taken already");
 		}
-		i64 seq = Memory.atomicLoad(Memory.read(self.seqs.start, idx), i32(MemoryOrder.Acquire));
-		if (seq - (pos + 1) != 0) {
-			return null;
-		}
-		if (idx < 0 || idx >= buf.length) {
-			return null;
-		}
-		T val = buf[idx];
-		Memory.atomicStore(Memory.read(self.seqs.start, idx), pos + self.cap, i32(MemoryOrder.Release));
-		self.ends.set(HEAD, pos + 1, MemoryOrder.Release);
-		return val;
+		return MPSCReader<T>(self.items, self.turns, self.cells, self.room);
 	}
+}
+
+/// The end of an `MPSCRing` that takes items out.
+public class MPSCReader<T : plain> {
+	private Storage<T> items;
+	private Storage<AtomicCell<i64>> turns;
+	private Storage<AtomicCell<i64>> cells;
+	/// How many items the ring has room for.
+	public const i64 capacity;
+
+	MPSCReader(Storage<T> items, Storage<AtomicCell<i64>> turns, Storage<AtomicCell<i64>> cells, i64 capacity) {
+		self.items = items;
+		self.turns = turns;
+		self.cells = cells;
+		self.capacity = capacity;
+	}
+
+	/// Takes out the oldest item, or returns null if there is none, or if another thread is still putting it in.
+	@dsp public T? tryPop() {
+		LineCells cells = LineCells(self.cells.start);
+		i64 head = cells.get(HEAD, MemoryOrder.Relaxed);
+		i64 place = head & (self.capacity - 1);
+		if (Memory.atomicLoad(Memory.read(self.turns.start, place), i32(MemoryOrder.Acquire)) != head + 1) {
+			return null;
+		}
+		T oldest = Memory.read(self.items.start, place);
+		Memory.atomicStore(Memory.read(self.turns.start, place), head + self.capacity, i32(MemoryOrder.Release));
+		cells.set(HEAD, head + 1, MemoryOrder.Relaxed);
+		return oldest;
+	}
+
+	/// How many places have an item, or were given to one that another thread is putting in.
+	@inline @dsp @range(min = 0) public i64 availableRead { get {
+		LineCells cells = LineCells(self.cells.start);
+		return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
+	} }
+
+	/// Whether there is no item.
+	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }
 }

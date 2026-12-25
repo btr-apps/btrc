@@ -23,27 +23,6 @@ public enum UsbTransferType : u8 { Control = 0, Isochronous = 1, Bulk = 2, Inter
 /// Standard USB 2.0 descriptor type identifiers (`bDescriptorType`).
 public enum UsbDescriptorType : u8 { Device = 1, Configuration = 2, String = 3, Interface = 4, Endpoint = 5, Hid = 0x21, HidReport = 0x22 }
 
-@inline @realtime UsbDescriptorType? usbDescriptorTypeFromByte(u8 raw) {
-	switch (raw) {
-		case 1:
-			return UsbDescriptorType.Device;
-		case 2:
-			return UsbDescriptorType.Configuration;
-		case 3:
-			return UsbDescriptorType.String;
-		case 4:
-			return UsbDescriptorType.Interface;
-		case 5:
-			return UsbDescriptorType.Endpoint;
-		case 0x21:
-			return UsbDescriptorType.Hid;
-		case 0x22:
-			return UsbDescriptorType.HidReport;
-		default:
-			return null;
-	}
-}
-
 /// One endpoint of an interface: a stream of data in one direction.
 public struct UsbEndpointInfo {
 	/// The number of the endpoint, with bit 7 set for one that sends to the computer.
@@ -83,7 +62,7 @@ public struct UsbInterfaceInfo {
 	public Vector<UsbEndpointInfo> endpoints = [];
 
 	/// Maps `interfaceClass` through `UsbTables`, or `null` if unknown.
-	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.interfaceClass); }
+	@inline @realtime public UsbClassCode? classKind { get => UsbClassCode.of(self.interfaceClass); }
 }
 
 /// One way to run a device, with its interfaces.
@@ -131,7 +110,7 @@ public struct UsbDeviceInfo {
 	}
 
 	/// Maps `deviceClass` through `UsbTables`, or `null` if composite (`0`) or unknown.
-	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.deviceClass); }
+	@inline @realtime public UsbClassCode? classKind { get => UsbClassCode.of(self.deviceClass); }
 }
 
 /// Reads what USB devices say about themselves. Throws a `FormatError` where the bytes end too early or are something else.
@@ -201,7 +180,7 @@ public class UsbDescriptorParser {
 			if (hdr.length < 2 || i64(hdr.length) > end - pos) {
 				throw FormatError("invalid USB child descriptor length");
 			}
-			UsbDescriptorType? kind = usbDescriptorTypeFromByte(hdr.descriptorType);
+			UsbDescriptorType? kind = UsbDescriptorType.of(hdr.descriptorType);
 			if (kind != null) {
 				switch (kind) {
 					case UsbDescriptorType.Interface:

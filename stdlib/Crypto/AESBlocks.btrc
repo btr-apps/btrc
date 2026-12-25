@@ -3,7 +3,6 @@
 //! No step reads memory at an address, or takes a branch, that depends on a key or a text. SubBytes is the circuit of Boyar and Peralta,
 //! "A depth-16 circuit for the AES S-box" (2011).
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
 import Library.Crypto.Errors;
 
@@ -18,7 +17,6 @@ const i64 AES_KEY_WORDS = 240;
 class AESRoundKeys {
 	u64[AES_KEY_WORDS] bytes = [0; AES_KEY_WORDS];
 	i64 rounds;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Expands a key of 16 or 32 bytes. `blocks` is working memory.
 	AESRoundKeys(const MemoryRange<u8> key, AESBlocks blocks) {
@@ -53,8 +51,7 @@ class AESRoundKeys {
 	}
 
 	~AESRoundKeys() {
-		self.bytes = [0; AES_KEY_WORDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.bytes);
 	}
 }
 
@@ -72,19 +69,17 @@ class AESBlocks {
 	private u32 nonceLow = 0;
 	/// The counter of block 0 of `stream`, negative while there is none.
 	private i64 first = -1;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~AESBlocks() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		self.bits = [0; 2 * AES_BIT_WORDS];
-		self.stream = [0; AES_BIT_WORDS];
-		self.nonceHigh = 0;
-		self.nonceLow = 0;
+		@wipe(self.bits);
+		@wipe(self.stream);
+		@wipe(self.nonceHigh);
+		@wipe(self.nonceLow);
 		self.first = -1;
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Starts the stream of another nonce or key: 12 bytes, of which the first is the highest. A counter of 32 bits follows them in each block.

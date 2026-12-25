@@ -1,6 +1,5 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
@@ -8,7 +7,7 @@ const i64 SHA256_ROUNDS = 64;
 
 /// What a digest starts from (FIPS 180-4, 5.3.3). BLAKE2s starts from it too.
 const u32[8] SHA256_START = [
-	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 /// The constants of the rounds (FIPS 180-4, 4.2.2).
@@ -20,7 +19,7 @@ const u32[64] SHA256_K = [
 	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
 	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
 	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
 /// Streaming FIPS 180-4 SHA-256 hasher with preallocated state and zero-allocation `reset()`.
@@ -29,15 +28,13 @@ public class SHA256 implements IDigest {
 	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
 	private u32[SHA256_ROUNDS] schedule = [0; SHA256_ROUNDS];
 	private u64 totalBytes = 0;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {}
 
 	~SHA256() {
-		self.state = [0; 8];
-		self.schedule = [0; SHA256_ROUNDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.state);
+		@wipe(self.schedule);
 	}
 
 	/// Resets this hasher to its initial state without heap allocation.

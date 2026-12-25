@@ -133,11 +133,11 @@ def bind(workspace) -> dict[str, tuple[str, dict[str, str]]]:
     if run.inputs.cc is None:
         raise BuildError("E0147", f"{run.no_compiler()}, and it reads the headers")
     surface = conventions.load_surface(run.language)
-    system = bind_gen.active_os(surface, run.target_name)
+    system = bind_gen.active_os(surface, run.target.name)
     loaded = jobs.language({**run.base, "target": system})
-    active, _, _, wrong = bind_gen.parse_manifest(root, manifest["data"], system, surface)
+    active, wrong = bind_gen.entries_of(manifest["data"], system, surface)
     if wrong:
-        raise BuildError("E0144", describe(*wrong[0]))
+        raise BuildError("E0144", wrong[0])
     here = [each for each in manifest["data"].get("native", {}).get("bindings", ()) if system in (
         each.get("os") or [system])]
     for entry, whole in zip(here, active):
@@ -147,7 +147,7 @@ def bind(workspace) -> dict[str, tuple[str, dict[str, str]]]:
         whole["include-dirs"] = [*whole.get("include-dirs", ()), *libraries["includes"].get(entry["module"], ())]
         found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
-            raise BuildError("E0144", describe(*wrong[0]))
+            raise BuildError("E0144", wrong[0])
         read, before = {}, {}
         job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
         try:

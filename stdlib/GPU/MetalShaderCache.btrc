@@ -114,7 +114,7 @@ class MetalShaderCache {
 					Bytes.writeI32LE(self.scalarScratch, 0, sc.asI32);
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_INT, u64(sc.id));
 				case ShaderSpecKind.Uint32:
-					Bytes.writeU32LE(self.scalarScratch, 0, sc.asU32);
+					Bytes.writeU32LE(self.scalarScratch, 0, sc.bits);
 					MTLFunctionConstantValues_setConstantValue_type_atIndex(fcv, self.scalarScratch.slice(0, 4), MTL_DATA_TYPE_UINT, u64(sc.id));
 				case ShaderSpecKind.Float32:
 					Bytes.writeF32LE(self.scalarScratch, 0, sc.asF32);
@@ -124,67 +124,45 @@ class MetalShaderCache {
 		return fcv;
 	}
 
+	/// A function that has constants is good for a pipeline only if it was looked up with their values, even without any:
+	/// so all of them are.
 	private MtlObject lookupInLibrary(MtlObject lib, string entryPoint, Vector<ShaderSpecConstant> specs) {
-		NSString fnName = makeNSString(entryPoint);
-		if (specs.isEmpty) {
-			MtlObject? fn = MTLLibrary_newFunctionWithName(lib, fnName);
-			if (fn == null) {
-				throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library");
-			}
-			return fn;
-		}
 		MtlObject fcv = self.buildFunctionConstants(specs);
-		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, fnName, fcv);
+		var (fn, err) = MTLLibrary_newFunctionWithName_constantValues_error(lib, makeNSString(entryPoint), fcv);
 		if (fn == null) {
 			string reason = describeError(err);
-			throw InvalidArgumentError(f"Metal specialized function '{entryPoint}' failed: {reason}");
+			throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library: {reason}");
 		}
 		return fn;
 	}
 
-	/// Resolves an `MTLFunction` from a `ShaderModule` (MSL source or `.metallib` bytes) or loaded libraries,
-	/// applying pipeline `specConstants` via `MTLFunctionConstantValues` when present.
-	MtlObject resolveFunction(MtlObject dev, Vector<MtlObject> libraries, ShaderModule? shader, string entryPoint, GpuShaderStage expectedStage, Vector<ShaderSpecConstant> specConstants) {
-		if (entryPoint.isEmpty) {
-			throw StateError("Metal shader entryPoint must not be empty");
+	/// Finds the function of `shader` in its MSL or its `.metallib` bytes, or without either in `libraries`, the latest one
+	/// first. `specConstants` win over the ones of the shader.
+	MtlObject resolveFunction(MtlObject dev, Vector<MtlObject> libraries, ShaderModule shader, Vector<ShaderSpecConstant> specConstants) {
+		if (shader.format != ShaderFormat.Msl) {
+			throw InvalidArgumentError("MetalGpuBackend requires ShaderFormat.Msl shaders");
 		}
-		Vector<ShaderSpecConstant> effSpecs = specConstants;
-		if (shader != null) {
-			if (shader.format != ShaderFormat.Msl) {
-				throw InvalidArgumentError("MetalGpuBackend requires ShaderFormat.Msl shaders");
-			}
-			if (shader.stage != expectedStage) {
-				throw InvalidArgumentError("Metal ShaderModule stage does not match pipeline stage");
-			}
-			effSpecs = mergeMetalSpecConstants(shader.reflection.specConstants, specConstants);
-			string? src = shader.sourceText;
-			if (src != null) {
-				MtlObject lib = self.compileSourceLibrary(dev, src);
-				return self.lookupInLibrary(lib, entryPoint, effSpecs);
-			}
-			MemoryRange<u8>? bin = shader.binaryBytes;
-			if (bin != null) {
-				MtlObject lib = self.loadBinaryLibrary(dev, bin);
-				return self.lookupInLibrary(lib, entryPoint, effSpecs);
-			}
+		string entryPoint = shader.entryPoint;
+		Vector<ShaderSpecConstant> effSpecs = mergeMetalSpecConstants(shader.reflection.specConstants, specConstants);
+		string? src = shader.sourceText;
+		if (src != null) {
+			MtlObject lib = self.compileSourceLibrary(dev, src);
+			return self.lookupInLibrary(lib, entryPoint, effSpecs);
+		}
+		MemoryRange<u8>? bin = shader.binaryBytes;
+		if (bin != null) {
+			MtlObject lib = self.loadBinaryLibrary(dev, bin);
+			return self.lookupInLibrary(lib, entryPoint, effSpecs);
 		}
 		if (libraries.isEmpty) {
 			throw StateError(f"cannot create Metal pipeline '{entryPoint}': no Metal shader library loaded");
 		}
 		NSString fnName = makeNSString(entryPoint);
-		MtlObject? fcv = !effSpecs.isEmpty ? self.buildFunctionConstants(effSpecs) : null;
+		MtlObject fcv = self.buildFunctionConstants(effSpecs);
 		for (i64 i = libraries.length - 1; i >= 0; i -= 1) {
-			MtlObject lib = libraries[i];
-			if (fcv == null) {
-				MtlObject? fn = MTLLibrary_newFunctionWithName(lib, fnName);
-				if (fn != null) {
-					return fn;
-				}
-			} else {
-				var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(lib, fnName, fcv);
-				if (fn != null) {
-					return fn;
-				}
+			var (fn, _) = MTLLibrary_newFunctionWithName_constantValues_error(libraries[i], fnName, fcv);
+			if (fn != null) {
+				return fn;
 			}
 		}
 		throw StateError(f"Metal shader function '{entryPoint}' not found in any loaded library");

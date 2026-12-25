@@ -1,8 +1,7 @@
 # Mount-once reactive retained cross-platform native UI foundation:
 # catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
-# `ThemeCatalog`, `IconCatalog`), `ElementPool` subtree recycling with focus/pointer/IME pinning,
-# unified Z-layered `Grid`, `Viewport(PanZoom)` with native scroll bridge and physical-pixel
-# `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# `ThemeCatalog`, `IconCatalog`), `UI.items` for lists of any length in cells that are used
+# again, unified Z-layered `Grid`, physical-pixel `LodRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
 # screens made with the functions of `UI`, composed widgets, deterministic `GpuSdfBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
@@ -26,7 +25,17 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitBackend.btrc",
+	"Backends/AppKitWake.btrc",
 ]
+
+[[native.bindings]]
+module = "Library.UI.RawApplePool"
+os = ["macos"]
+sdk-header = ["objc/NSObject.h", "Foundation/NSAutoreleasePool.h"]
+symbols = ["NSAutoreleasePool.new", "NSAutoreleasePool.drain"]
+
+[native.bindings.resources]
+PoolRef = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
 
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
@@ -34,7 +43,7 @@ os = ["macos"]
 sdk-header = [
 	"limits.h", "objc/NSObjCRuntime.h", "objc/NSObject.h", "objc/runtime.h",
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
-	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h",
+	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
 	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h",
 	"Foundation/NSGeometry.h",
@@ -44,8 +53,8 @@ sdk-header = [
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
-	"AppKit/NSImageRep.h", "AppKit/NSBitmapImageRep.h", "AppKit/NSImage.h",
-	"AppKit/NSImageView.h", "AppKit/NSGraphicsContext.h", "AppKit/NSFont.h",
+	"AppKit/NSImageRep.h", "AppKit/NSImage.h",
+	"AppKit/NSImageView.h", "AppKit/NSFont.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
@@ -53,15 +62,17 @@ sdk-header = [
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
-	"CGDataProviderCreateWithCFData", "CGDataProviderCopyData", "CGImageCreate",
-	"CGImageGetWidth", "CGImageGetHeight", "CGImageGetBytesPerRow", "CGImageGetDataProvider", "CGImageGetBitmapInfo",
-	"CGContextSaveGState", "CGContextRestoreGState", "CGContextTranslateCTM", "CGContextScaleCTM",
+	"CGDataProviderCreateWithCFData", "CGImageCreate",
+	"CGBitmapContextCreate", "CGContextSetFillColorWithColor", "CGContextFillRect", "CGContextFlush",
+	"CGContextTranslateCTM", "CGContextScaleCTM",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
 	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:", "NSURL.path",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
-	"NSDate.distantPast",
+	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
+	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+	"NSApplication.postEvent:atStart:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
 	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.running", "NSApplication.activationPolicy",
@@ -93,10 +104,7 @@ symbols = [
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
 	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
-	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
-	"NSBitmapImageRep.alloc", "NSBitmapImageRep.CGImage",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
-	"NSGraphicsContext.graphicsContextWithBitmapImageRep:", "NSGraphicsContext.CGContext", "NSGraphicsContext.flushGraphics",
 	"NSFont.systemFontOfSize:", "NSColor.colorWithSRGBRed:green:blue:alpha:",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
@@ -131,17 +139,16 @@ NSView = { types = [
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
 	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
 ] }
-NSImageRep = { types = ["NSImageRep", "NSBitmapImageRep"] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSString = { types = ["NSString"] }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
-BitmapPlanesPtr = { types = ["unsigned char **"], ownership = "borrowed", nullable = true }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # What an `id` is.
 [native.bindings.overrides]
+CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 class_createInstance = { result = "nullable_handle:NSView" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }

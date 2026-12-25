@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
-import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TiffTables};
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TiffBytes, TiffTables};
 
 /// About how many bytes of pixels go into one strip, which a reader unpacks as a whole.
 const i64 TIFF_STRIP_BYTES = 262144;
@@ -60,12 +60,9 @@ public class TiffWriter {
 
 	/// The first 8 bytes of the file. They are right once it is finished.
 	public MemoryRange<u8> header { get {
-		// Low byte first, version 42, and the directory's position.
-		ByteWriter out = ByteWriter(8);
-		out.writeString("II");
-		out.writeU16LE(42);
-		out.writeU32LE(u32(self.directoryAt));
-		return out.toMemoryRange();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(Bytes.sizeOf<TiffHeader>());
+		out.write(0, TiffHeader(directory = u32(self.directoryAt)));
+		return out;
 	} }
 
 	/// Takes the next rows of the image, any number of them and as wide as it, and returns the next part of the file.
@@ -206,10 +203,10 @@ public class TiffWriter {
 
 /// A TIFF's directory being built: tags in rising order, and after them the values that are longer than 4 bytes.
 class TiffDirectory {
-	ByteWriter entries = ByteWriter();
+	Vector<TiffEntry> entries = Vector<TiffEntry>();
+	/// The values that don't fit into their entries, and the numbers of those entries, whose `value` is the place in `data`.
 	ByteWriter data = ByteWriter();
-	Vector<i64> pointers = Vector<i64>();
-	i64 count = 0;
+	Vector<i64> distant = Vector<i64>();
 
 	TiffDirectory() {}
 
@@ -239,35 +236,34 @@ class TiffDirectory {
 	}
 
 	private void put(TiffTag tag, u16 type, i64 length, const MemoryRange<u8> content) {
-		self.entries.writeU16LE(u16(tag));
-		self.entries.writeU16LE(type);
-		self.entries.writeU32LE(u32(length));
+		TiffEntry entry = TiffEntry(u16(tag), type, u32(length), 0);
 		if (content.length <= 4) {
-			self.entries.writeBytes(content);
-			for (i64 i = content.length; i < 4; i += 1) {
-				self.entries.writeU8(0);
+			for (i64 i = 0; i < content.length; i += 1) {
+				entry.value |= u32(content[i]) << u32(i * 8);
 			}
 		} else {
-			self.pointers.push(self.entries.length);
-			self.entries.writeU32LE(u32(self.data.length));
+			self.distant.push(self.entries.length);
+			entry.value = u32(self.data.length);
 			self.data.writeBytes(content);
 			if (content.length % 2 != 0) {
 				self.data.writeU8(0);
 			}
 		}
-		self.count += 1;
+		self.entries.push(entry);
 	}
 
 	/// The directory for position `at` of the file.
 	MemoryRange<u8> encode(i64 at) {
-		MemoryRange<u8> entries = self.entries.toMemoryRange();
-		i64 dataStart = at + 2 + entries.length + 4;
-		for pointer in self.pointers {
-			Bytes.writeU32LE(entries, pointer, u32(dataStart + i64(Bytes.readU32LE(entries, pointer))));
+		// The number of entries comes before them, and the place of the next directory after them.
+		i64 dataStart = at + 2 + self.entries.length * Bytes.sizeOf<TiffEntry>() + 4;
+		for index in self.distant {
+			self.entries[index].value += u32(dataStart);
 		}
-		ByteWriter out = ByteWriter(6 + entries.length + self.data.length);
-		out.writeU16LE(u16(self.count));
-		out.writeBytes(entries);
+		ByteWriter out = ByteWriter(dataStart - at + self.data.length);
+		out.writeU16LE(u16(self.entries.length));
+		for entry in self.entries {
+			out.write(entry);
+		}
 		out.writeU32LE(0);
 		out.writeBytes(self.data.toMemoryRange());
 		return out.toMemoryRange();

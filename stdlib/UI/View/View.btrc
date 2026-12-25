@@ -2,6 +2,7 @@
 //! what read a state that has changed is read again.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.TextBuffer;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -17,7 +18,6 @@ public class View {
 	Vector<View> children;
 	/// What the view does to its node when it is mounted: each sets a property, or binds one to a function.
 	Vector<Function<void(ControlHost, Handle<View>)>> steps = [];
-	Handle<View> node = Handle();
 	string tag = "";
 	/// What a form writes beside the view, or nothing.
 	string caption = "";
@@ -33,7 +33,7 @@ public class View {
 	}
 
 	/// The view's node, which is none while the view isn't mounted.
-	public Handle<View> handle { get => self.node; }
+	public Handle<View> handle { get; private set; } = Handle();
 
 	/// Adds a step for the mount, and returns the view.
 	View with(Function<void(ControlHost, Handle<View>)> step) {
@@ -52,6 +52,13 @@ public class View {
 				}
 			});
 		});
+	}
+
+	/// Shows the text that `read` gives with `show`, now and whenever a state that `read` has read changes. An f-string is
+	/// written into the memory of the text before the last one, so a text that changes on every frame needs no new memory.
+	View bindText(Function<string(TextBuffer)> read, Function<void(ControlHost, Handle<View>, string)> show) {
+		TextBuffer buffer = TextBuffer();
+		return self.bind<string>(() => buffer.write(read), show);
 	}
 
 	/// Makes the view `width` points wide. Without it, the view is as wide as its content.
@@ -92,10 +99,10 @@ public class View {
 		});
 	}
 
-	/// Leaves `points` of room between the view's edges and its content.
-	public View pad(f64 points) {
+	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves.
+	public View pad(f64? points = null) {
 		return self.with((host, node) => {
-			host.tree.setPaddingUniform(node, points);
+			host.tree.setPaddingUniform(node, points || STANDARD_PADDING);
 		});
 	}
 
@@ -127,8 +134,8 @@ public class View {
 	}
 
 	/// What a screen reader says for the view. A control with a label has one already.
-	public View describe(@lazy Function<string()> text) {
-		return self.bind<string>(text, (host, node, now) => {
+	public View describe(@lazy Function<string(TextBuffer)> text) {
+		return self.bindText(text, (host, node, now) => {
 			host.tree.setAriaLabel(node, now);
 		});
 	}
@@ -143,24 +150,24 @@ public class View {
 	/// The size and weight of the view's text.
 	public View font(Font font) {
 		return self.with((host, node) => {
-			host.tree.setFontSize(node, f64(typeScaleSize(font)));
+			host.tree.setFontSize(node, typeScaleSize(font));
 		});
 	}
 
 	/// The color of the view's text.
-	public View color(Ink ink) {
+	public View color(@lazy Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setForeground(node, themeColor(live.themeMode, ink));
+				live.tree.setForeground(node, themeColor(live.themeMode, ink()));
 			});
 		});
 	}
 
 	/// The color behind the view.
-	public View background(Ink ink) {
+	public View background(@lazy Function<Ink()> ink) {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
-				live.tree.setBackground(node, themeColor(live.themeMode, ink));
+				live.tree.setBackground(node, themeColor(live.themeMode, ink()));
 			});
 		});
 	}
@@ -168,7 +175,7 @@ public class View {
 	/// How round the view's corners are.
 	public View corner(Corner corner) {
 		return self.with((host, node) => {
-			host.tree.setCornerRadius(node, f64(radiusPx(corner)));
+			host.tree.setCornerRadius(node, radiusPx(corner));
 		});
 	}
 
@@ -182,7 +189,7 @@ public class View {
 	/// A view is mounted once: a second mount is an error. An app opens a window instead. This is for a test, and for a
 	/// screen that still makes some of its nodes itself.
 	public Handle<View> mount(ControlHost host, Handle<View> parent) {
-		if (!self.node.isNone) {
+		if (!self.handle.isNone) {
 			throw StateError("the view is mounted already");
 		}
 		Handle<View> made = host.createChild(parent, self.kind, self.tag, (node) => {
@@ -196,7 +203,7 @@ public class View {
 				child.mount(host, node);
 			}
 		});
-		self.node = made;
+		self.handle = made;
 		// The bindings are the node's now, so what they captured goes with the node and not with this object.
 		self.steps.clear();
 		return made;
@@ -204,8 +211,8 @@ public class View {
 
 	/// Takes the view and its children off the screen, and ends their bindings.
 	public void unmount(ControlHost host) {
-		Handle<View> mounted = self.node;
-		self.node = Handle();
+		Handle<View> mounted = self.handle;
+		self.handle = Handle();
 		if (host.tree.isValid(mounted)) {
 			host.destroySubtree(mounted);
 		}

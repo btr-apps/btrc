@@ -1,7 +1,10 @@
 //! BlockingQueue: items that threads hand to each other, in order.
 
-import Library.Core.Concurrency.{Atomic, Mutex};
-import Library.Core.Concurrency.Slot;
+import Library.Core.Concurrency.{Atomic, Mutex, Slot};
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Vector;
 
 /// The items of a queue, which its mutex guards. They are in a ring of slots that grows, so a queue in steady use
 /// allocates nothing.
@@ -46,7 +49,7 @@ class QueueItems<T> {
 /// An object is handed over with `push`, and the thread that takes it has it alone, so that it can change it:
 ///
 /// ```btrc
-/// import Library.System.Sync;
+/// import Library.Core.Concurrency.BlockingQueue;
 ///
 /// void main() {
 /// 	BlockingQueue<Vector<i64>> lists = BlockingQueue<Vector<i64>>();
@@ -123,9 +126,30 @@ public class BlockingQueue<T> {
 		return self.take(guard);
 	}
 
+	/// Takes the oldest item, and waits up to `nanos` nanoseconds for one while there is none. Returns `null` when that time is
+	/// over, or once the queue is closed and empty: `isClosed` tells which.
+	@send @exclusive public T? popWithin(i64 nanos) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		i64 left = nanos;
+		while (left > 0 && guard.value.count == 0 && !guard.value.isClosed) {
+			left = self.notEmpty.wait(guard, left);
+		}
+		return self.take(guard);
+	}
+
 	/// Takes the oldest item, or returns `null` if there is none. An empty queue costs one atomic read.
 	@send @exclusive public T? tryPop() {
 		return self.count.get() == 0 ? null : self.take(self.items.lock());
+	}
+
+	/// Waits up to `nanos` nanoseconds until there is an item, leaves it in the queue, and returns whether there is one.
+	@send public bool waitForItem(i64 nanos) {
+		MutexGuard<QueueItems<T>> guard = self.items.lock();
+		i64 left = nanos;
+		while (left > 0 && guard.value.count == 0 && !guard.value.isClosed) {
+			left = self.notEmpty.wait(guard, left);
+		}
+		return guard.value.count > 0;
 	}
 
 	/// Lets no further item in and wakes all who wait. The items that are there can still be taken.

@@ -1,133 +1,162 @@
-//! SPSCRing: wait-free single-producer single-consumer power-of-two ring buffer.
-//!
-//! Preallocates its backing `MemoryRange<T>` once at construction. Both `tryPush` and `tryPop`
-//! are `@dsp` with zero allocations, zero locks, and acquire/release memory ordering.
-//! ```btrc
-//! import Library.Core.Concurrency.SPSCRing;
-//!
-//! void main() {
-//! 	SPSCRing<i64> q = SPSCRing<i64>(8);
-//! 	q.tryPush(10);
-//! 	q.tryPush(20);
-//! 	i64? a = q.tryPop();
-//! 	i64? b = q.tryPop();
-//! 	Console.print(a == 10 && b == 20 && q.isEmpty); // => true
-//! }
-//! ```
+//! SPSCRing: a ring of plain values from one thread to one other, of which neither ever waits.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.LineCells;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Concurrency.LineCells;
+import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
 
-/// Maximum supported ring capacity (`2^30`).
-public const i64 SPSC_MAX_CAPACITY = 1073741824;
+/// The most items that a ring can have room for: `2^30`.
+const i64 SPSC_MAX_CAPACITY = 1073741824;
 
-/// The number of the next item to take out, and of the next one to put in.
+/// The cells of a ring, each alone in its cache line: how many items the reader has taken out and the writer has put in, and
+/// what each of the two last saw of the other's number. A thread reads the other's own cell only when the number that it
+/// saw isn't enough, so most calls touch no line that the other thread writes.
 const i64 HEAD = 0;
 const i64 TAIL = 1;
+const i64 SEEN_HEAD = 2;
+const i64 SEEN_TAIL = 3;
+const i64 RING_CELLS = 4;
 
-/// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
+/// A ring of plain values from one thread to one other. Neither waits, locks or allocates, so audio code can be at either end.
+///
+/// The ring has two ends, and gives each of them once: the writer puts items in, and the reader takes them out. One thread at
+/// a time can use an end, which the compiler checks, so no item is lost or comes twice:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{SPSCRing, Task};
+///
+/// void main() {
+/// 	SPSCRing<f32> levels = SPSCRing<f32>(256);
+/// 	SPSCWriter<f32> writer = levels.takeWriter();
+/// 	SPSCReader<f32> reader = levels.takeReader();
+/// 	VoidTask playing = spawn(() => { writer.tryPush(0.5); });
+/// 	playing.join();
+/// 	Console.print(reader.tryPop() || 0.0); // => 0.5
+/// }
+/// ```
+///
+/// `MPSCRing` takes items from any number of threads.
 public class SPSCRing<T : plain> {
-	private MemoryRange<T> slots;
-	i64 cap;
-	i64 mask;
-	/// The two indexes, each alone in its cache line: a thread that writes one doesn't slow down one that writes the other.
-	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
+	private Storage<T> items;
+	private Storage<AtomicCell<i64>> cells = LineCells.room(RING_CELLS);
+	private const i64 room;
+	private Atomic<bool> isWriterTaken = Atomic<bool>(false);
+	private Atomic<bool> isReaderTaken = Atomic<bool>(false);
 
-	/// Creates a power-of-two SPSC ring holding at least `minCapacity` items (rounded up, `<= 2^30`).
+	/// A ring with room for at least `minCapacity` items: the next power of two.
 	public SPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > SPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("SPSCRing capacity must be in [1, 2^30]");
 		}
-		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
-		self.cap = cap;
-		self.mask = cap - 1;
-		self.slots = MemoryRange.allocate<T>(cap);
+		i64 room = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
+		self.room = room;
+		self.items = Storage.zeroed<T>(room);
 	}
 
-	@inline @dsp private LineCells ends { get => LineCells(self.endWords.start); }
+	/// How many items the ring has room for.
+	@inline @dsp @send public i64 capacity { get => self.room; }
 
-	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @range(min = 2) public i64 capacity { get {
-		i64 v = self.cap;
-		return v >= 2 ? v : 2;
-	} }
+	/// The end that puts items in. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public SPSCWriter<T> takeWriter() {
+		if (!self.isWriterTaken.trySet(false, true)) {
+			throw StateError("the ring's writer was taken already");
+		}
+		return SPSCWriter<T>(self.items, self.cells, self.room);
+	}
 
-	/// Approximate number of items currently available for reading.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
-		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
-		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
-		i64 diff = t - h;
-		return diff > 0 ? diff : 0;
-	} }
+	/// The end that takes items out. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public SPSCReader<T> takeReader() {
+		if (!self.isReaderTaken.trySet(false, true)) {
+			throw StateError("the ring's reader was taken already");
+		}
+		return SPSCReader<T>(self.items, self.cells, self.room);
+	}
+}
 
-	/// Approximate number of free slots currently available for writing.
-	@inline @dsp @range(min = 0) public i64 availableWrite { get {
-		i64 free = self.cap - self.availableRead;
-		return free > 0 ? free : 0;
-	} }
+/// The end of an `SPSCRing` that puts items in.
+public class SPSCWriter<T : plain> {
+	private Storage<T> items;
+	private Storage<AtomicCell<i64>> cells;
+	/// How many items the ring has room for.
+	public const i64 capacity;
 
-	/// Whether the ring currently contains zero unread items.
-	@inline @dsp public bool isEmpty { get => self.ends.get(HEAD, MemoryOrder.Acquire) == self.ends.get(TAIL, MemoryOrder.Acquire); }
+	SPSCWriter(Storage<T> items, Storage<AtomicCell<i64>> cells, i64 capacity) {
+		self.items = items;
+		self.cells = cells;
+		self.capacity = capacity;
+	}
 
-	/// Whether the ring is currently full.
-	@inline @dsp public bool isFull { get => self.ends.get(TAIL, MemoryOrder.Acquire) - self.ends.get(HEAD, MemoryOrder.Acquire) >= self.cap; }
-
-	/// Attempts to push `value` from the producer thread without blocking or allocating.
+	/// Puts `value` in, or returns false if the ring is full.
 	@dsp public bool tryPush(T value) {
-		i64 t = self.ends.get(TAIL, MemoryOrder.Relaxed);
-		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
-		if (t - h >= self.cap) {
-			return false;
+		LineCells cells = LineCells(self.cells.start);
+		i64 tail = cells.get(TAIL, MemoryOrder.Relaxed);
+		if (tail - cells.get(SEEN_HEAD, MemoryOrder.Relaxed) >= self.capacity) {
+			i64 head = cells.get(HEAD, MemoryOrder.Acquire);
+			cells.set(SEEN_HEAD, head, MemoryOrder.Relaxed);
+			if (tail - head >= self.capacity) {
+				return false;
+			}
 		}
-		MemoryRange<T> buf = self.slots;
-		i64 idx = t & self.mask;
-		if (idx < 0 || idx >= buf.length) {
-			return false;
-		}
-		buf[idx] = value;
-		self.ends.set(TAIL, t + 1, MemoryOrder.Release);
+		Memory.write(self.items.start, tail & (self.capacity - 1), value);
+		cells.set(TAIL, tail + 1, MemoryOrder.Release);
 		return true;
 	}
 
-	/// Attempts to pop the oldest item from the consumer thread without blocking or allocating.
+	/// How many items have room. There can only be more by the time that they are put in.
+	@inline @dsp @range(min = 0) public i64 availableWrite { get {
+		LineCells cells = LineCells(self.cells.start);
+		return Math.max(0, self.capacity - (cells.get(TAIL, MemoryOrder.Relaxed) - cells.get(HEAD, MemoryOrder.Acquire)));
+	} }
+
+	/// Whether there is no room for another item.
+	@inline @dsp public bool isFull { get => self.availableWrite == 0; }
+}
+
+/// The end of an `SPSCRing` that takes items out.
+public class SPSCReader<T : plain> {
+	private Storage<T> items;
+	private Storage<AtomicCell<i64>> cells;
+	/// How many items the ring has room for.
+	public const i64 capacity;
+
+	SPSCReader(Storage<T> items, Storage<AtomicCell<i64>> cells, i64 capacity) {
+		self.items = items;
+		self.cells = cells;
+		self.capacity = capacity;
+	}
+
+	/// Takes out the oldest item, or returns null if there is none.
 	@dsp public T? tryPop() {
-		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
-		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
-		if (h == t) {
-			return null;
+		T? oldest = self.tryPeek();
+		if (oldest != null) {
+			LineCells cells = LineCells(self.cells.start);
+			cells.set(HEAD, cells.get(HEAD, MemoryOrder.Relaxed) + 1, MemoryOrder.Release);
 		}
-		MemoryRange<T> buf = self.slots;
-		i64 idx = h & self.mask;
-		if (idx < 0 || idx >= buf.length) {
-			return null;
-		}
-		T val = buf[idx];
-		self.ends.set(HEAD, h + 1, MemoryOrder.Release);
-		return val;
+		return oldest;
 	}
 
-	/// Peeks at the oldest unread item from the consumer thread without removing it.
-	@dsp public T? tryPeek() {
-		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
-		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
-		if (h == t) {
-			return null;
+	/// The oldest item, which stays in the ring, or null if there is none.
+	@inline @dsp public T? tryPeek() {
+		LineCells cells = LineCells(self.cells.start);
+		i64 head = cells.get(HEAD, MemoryOrder.Relaxed);
+		if (head == cells.get(SEEN_TAIL, MemoryOrder.Relaxed)) {
+			i64 tail = cells.get(TAIL, MemoryOrder.Acquire);
+			cells.set(SEEN_TAIL, tail, MemoryOrder.Relaxed);
+			if (head == tail) {
+				return null;
+			}
 		}
-		MemoryRange<T> buf = self.slots;
-		i64 idx = h & self.mask;
-		if (idx < 0 || idx >= buf.length) {
-			return null;
-		}
-		return buf[idx];
+		return Memory.read(self.items.start, head & (self.capacity - 1));
 	}
 
-	/// Resets cursors to empty. Caller must ensure no concurrent producer or consumer is active.
-	@dsp public void reset() {
-		self.ends.set(HEAD, 0, MemoryOrder.SequentiallyConsistent);
-		self.ends.set(TAIL, 0, MemoryOrder.SequentiallyConsistent);
-	}
+	/// How many items there are. There can only be more by the time that they are taken out.
+	@inline @dsp @range(min = 0) public i64 availableRead { get {
+		LineCells cells = LineCells(self.cells.start);
+		return Math.max(0, cells.get(TAIL, MemoryOrder.Acquire) - cells.get(HEAD, MemoryOrder.Relaxed));
+	} }
+
+	/// Whether there is no item.
+	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }
 }

@@ -1,6 +1,5 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / SHA-384 / SHA-512) over `BigInt`.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
@@ -62,7 +61,6 @@ class RSAPrimes {
 	private MemoryRange<u64> dP;
 	private MemoryRange<u64> dQ;
 	private MemoryRange<u64> qInverse;
-	private Atomic<u64> wipeFence;
 
 	private RSAPrimes(BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
 		self.p = p + BigInt.zero();
@@ -70,15 +68,14 @@ class RSAPrimes {
 		self.dP = dP.toLimbs(p.wideCount);
 		self.dQ = dQ.toLimbs(p.wideCount);
 		self.qInverse = qInv.toLimbs(p.wideCount);
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~RSAPrimes() {
-		self.p.wipeWithFence(self.wipeFence);
-		self.q.wipeWithFence(self.wipeFence);
-		ConstantTime.wipeWithFence(self.dP, self.wipeFence);
-		ConstantTime.wipeWithFence(self.dQ, self.wipeFence);
-		ConstantTime.wipeWithFence(self.qInverse, self.wipeFence);
+		self.p.wipe();
+		self.q.wipe();
+		self.dP.wipe();
+		self.dQ.wipe();
+		self.qInverse.wipe();
 	}
 
 	/// The parameters if they fit `n`, else null: both primes need the same number of limbs, `p q = n` and `q qInv = 1 mod p`.
@@ -102,10 +99,10 @@ class RSAPrimes {
 			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
 			return fits == 1 ? made : null;
 		} finally {
-			ConstantTime.wipeWithFence(plainP, made.wipeFence);
-			ConstantTime.wipeWithFence(plainQ, made.wipeFence);
-			ConstantTime.wipeWithFence(check, made.wipeFence);
-			ConstantTime.wipeWithFence(product, made.wipeFence);
+			plainP.wipe();
+			plainQ.wipe();
+			check.wipe();
+			product.wipe();
 		}
 	}
 
@@ -136,10 +133,10 @@ class RSAPrimes {
 			if (made.modPow(e, n) == message) {
 				return made;
 			}
-			made.wipeWithFence(self.wipeFence);
+			made.wipe();
 			return null;
 		} finally {
-			ConstantTime.wipeWithFence(work, self.wipeFence);
+			work.wipe();
 		}
 	}
 }
@@ -156,7 +153,6 @@ public class RSAPrivateKey {
 	@range(min = 1) public const i64 modulusBytes;
 	private MemoryRange<u64> d;
 	private RSAPrimes? primes = null;
-	private Atomic<u64> wipeFence;
 
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
 	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
@@ -167,7 +163,6 @@ public class RSAPrivateKey {
 		self.n = n;
 		self.e = e;
 		self.d = d.toLimbs(n.wideCount);
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	/// Creates an RSA private key with PKCS#1 CRT parameters. Ones that don't fit the key aren't used: it then signs with `d` alone.
@@ -178,7 +173,7 @@ public class RSAPrivateKey {
 	}
 
 	~RSAPrivateKey() {
-		ConstantTime.wipeWithFence(self.d, self.wipeFence);
+		self.d.wipe();
 	}
 
 	/// Constructs an `RSAPrivateKey` from hexadecimal `(n, e, d)` strings.
@@ -348,7 +343,7 @@ public class RSA {
 		try {
 			return RSA.signPSSWithHashAndSalt(key, algo, message, salt);
 		} finally {
-			ConstantTime.wipe(salt);
+			salt.wipe();
 		}
 	}
 

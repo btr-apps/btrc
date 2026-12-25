@@ -13,7 +13,7 @@ public class VirtualHidTransport implements IHidTransport {
 	bool closed = false;
 
 	public VirtualHidTransport(MemoryRange<u8> reportDescriptor) {
-		self.reportDescriptor = copyBytes(reportDescriptor);
+		self.reportDescriptor = reportDescriptor.clone();
 		self.inputQueue = Deque<MemoryRange<u8>>();
 		self.sentReports = Vector<MemoryRange<u8>>();
 		self.featureReports = Map<u8, MemoryRange<u8>>();
@@ -24,7 +24,7 @@ public class VirtualHidTransport implements IHidTransport {
 
 	/// Returns a defensive copy of captured output report at `index`.
 	public MemoryRange<u8> sentReportAt(i64 index) {
-		return copyBytes(self.sentReports[index]);
+		return self.sentReports[index].clone();
 	}
 
 	private void requireOpen() {
@@ -36,12 +36,12 @@ public class VirtualHidTransport implements IHidTransport {
 	/// Enqueues a synthetic input report for deterministic host-side reads in O(1) amortized time.
 	public void injectInputReport(MemoryRange<u8> report) {
 		self.requireOpen();
-		self.inputQueue.pushBack(copyBytes(report));
+		self.inputQueue.pushBack(report.clone());
 	}
 
 	public MemoryRange<u8> readDescriptor() {
 		self.requireOpen();
-		return copyBytes(self.reportDescriptor);
+		return self.reportDescriptor.clone();
 	}
 
 	public MemoryRange<u8>? readReport() {
@@ -51,19 +51,19 @@ public class VirtualHidTransport implements IHidTransport {
 
 	public i64 writeReport(const MemoryRange<u8> report) {
 		self.requireOpen();
-		self.sentReports.push(copyBytes(report));
+		self.sentReports.push(report.clone());
 		return report.length;
 	}
 
 	public void sendFeatureReport(u8 reportId, const MemoryRange<u8> payload) {
 		self.requireOpen();
-		self.featureReports[reportId] = copyBytes(payload);
+		self.featureReports[reportId] = payload.clone();
 	}
 
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		self.requireOpen();
 		MemoryRange<u8>? stored = self.featureReports[reportId];
-		return stored != null ? copyBytes(stored) : null;
+		return stored != null ? stored.clone() : null;
 	}
 
 	@noThrow public void closeTransport() {

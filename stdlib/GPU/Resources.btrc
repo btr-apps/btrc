@@ -1,6 +1,6 @@
 //! Resources: what a device knows of its open buffers, textures, samplers and pipelines, the same on each backend.
 //!
-//! The backend keeps the native objects, in lists by the slot of a handle. This table has the facts that decide
+//! The backend keeps the native objects, in a `HandleMap` each. This table has the facts that decide
 //! what a command may do with a resource, so that `GpuCommandCheck` can refuse it before a backend sees it.
 
 import Library.Core.Collections.Handle;
@@ -138,13 +138,14 @@ class GpuPipelineFacts {
 		self.colorFormats = Vector<GpuFormat>();
 	}
 
+	/// `desc` has passed `requirePipeline`.
 	static GpuPipelineFacts ofRender(RenderPipelineDesc desc) {
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.draws = true;
 		for target in desc.colorTargets {
 			facts.colorFormats.push(target.format);
 		}
-		facts.depthFormat = desc.depthFormat;
+		facts.depthFormat = desc.depthStencil.format;
 		facts.sampleCount = desc.sampleCount;
 		facts.isTriangles = desc.topology == GpuTopology.TriangleList || desc.topology == GpuTopology.TriangleStrip;
 		facts.isStrip = desc.topology == GpuTopology.TriangleStrip || desc.topology == GpuTopology.LineStrip;
@@ -160,16 +161,14 @@ class GpuPipelineFacts {
 	}
 
 	private void addAttribute(VertexAttributeDesc attribute) {
-		i64 reach = attribute.offset + vertexFormatByteSize(attribute.format);
+		i64 reach = attribute.offset + vertexFormatFacts(attribute.format).bytes;
 		for (i64 i = 0; i < self.vertexNeeds.length; i += 1) {
 			GpuVertexNeed need = self.vertexNeeds[i];
 			if (need.slot == attribute.bufferSlot) {
 				need.reach = Math.max(need.reach, reach);
 				self.vertexNeeds[i] = need;
-				return;
 			}
 		}
-		throw InvalidArgumentError(f"vertex attribute {attribute.location} is in buffer slot {attribute.bufferSlot}, which has no VertexBufferLayoutDesc");
 	}
 
 	/// Adds the bindings that `shader` was declared with, once for each stage and slot.
@@ -220,14 +219,7 @@ ShaderTextureShape? mergedShape(ShaderTextureShape? found, ShaderTextureShape? d
 	if (found == null || declared == null) {
 		return found == null ? declared : found;
 	}
-	ShaderTextureShape both = found;
-	if (both.numbers == null) {
-		both.numbers = declared.numbers;
-	}
-	if (both.format == null) {
-		both.format = declared.format;
-	}
-	return both;
+	return ShaderTextureShape(found.dimension, found.numbers || declared.numbers, found.multisampled, found.format || declared.format);
 }
 
 const i32 SPACE_BUFFER = 0;
@@ -254,42 +246,6 @@ const i32 SPACE_SAMPLER = 2;
 	}
 }
 
-/// The native objects of type `T` that a backend keeps for the resources of type `R`, each at the slot of its handle.
-class SlotList<R, T> {
-	Vector<T?> items;
-
-	SlotList() {
-		self.items = Vector<T?>();
-	}
-
-	/// The object of `id`, which has to be open: the slot of a closed one may have another resource.
-	@inline T? at(Handle<R> id) {
-		return id.slot < self.items.length ? self.items[id.slot] : null;
-	}
-
-	void put(Handle<R> id, T item) {
-		while (self.items.length <= id.slot) {
-			self.items.push(null);
-		}
-		self.items[id.slot] = item;
-	}
-
-	/// Forgets the object of `id`.
-	@noThrow void drop(Handle<R> id) {
-		try {
-			if (id.slot < self.items.length) {
-				self.items[id.slot] = null;
-			}
-		} catch (IError ignored) {}
-	}
-
-	@noThrow void clear() {
-		try {
-			self.items.clear();
-		} catch (IError ignored) {}
-	}
-}
-
 /// The open resources of one device, what it can do, and how far it is. A program can pass a table on, and only this package
 /// reads and changes one.
 public class GpuResourceTable {
@@ -297,10 +253,6 @@ public class GpuResourceTable {
 	GpuFeatures features;
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	/// How many threads may be writing into mapped memory of this device.
-	i64 writers = 0;
-	/// Whether the device was closed while there were some. The last of them closes the backend.
-	bool closesLater = false;
 	HandleAllocator<GpuBuffer> bufferIds;
 	HandleAllocator<GpuTexture> textureIds;
 	HandleAllocator<GpuSampler> samplerIds;

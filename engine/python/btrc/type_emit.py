@@ -4,7 +4,7 @@ from . import layout, releases
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
-from .templates import Slot
+from .templates import WRITTEN, Slot
 
 
 class TypeWriter:
@@ -18,7 +18,11 @@ class TypeWriter:
     def type(self, name: str, named: str | None, value: str = "", number: str = "") -> str:
         """A type in the target's code, or one of its named templates, filled: how the type is
         written, or how its values are retained and released, where {value} is the value and {n}
-        tells one statement's temporaries apart."""
+        tells one statement's temporaries apart. `spelled` is the type as a program writes it, and `identifier` a name
+        for it in the target's code."""
+        if named in WRITTEN:
+            return self.target.escape(self.target.language.spell(name)) if named == WRITTEN[0] else (
+                self.target.identifier(name))
         if name in self.target.types:
             emit, needed, needs = self.target.types[name]
             self.includes.update(needed)

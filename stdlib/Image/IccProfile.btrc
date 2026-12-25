@@ -4,16 +4,13 @@ import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Image.{ColorProfile, ColorSpace, ImageHeaders};
 
-/// ICC.1 fixed header size (`128` bytes), tag-count offset (`132`), and safety bounds.
-const i64 ICC_HEADER_SIZE = 128;
-const i64 ICC_TAG_TABLE_OFFSET = 132;
+/// The most tags that a profile may have. Real ones have less than 100.
 const i64 ICC_MAX_TAGS = 4096;
 const u32 ICC_TAG_DESC = 0x64657363;
 const u32 ICC_SPACE_LAB = 0x4C616220;
 
 /// Parsed ICC.1 profile header and validated tag table.
 public class IccProfile {
-	/// The first 40 bytes of the profile, up to its signature.
 	public const IccProfileHeader header;
 	private const Vector<IccTagRecord> tags;
 	const MemoryRange<u8> fileBytes;
@@ -59,27 +56,30 @@ public class IccProfile {
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
 	public static IccProfile parse(const MemoryRange<u8> bytes) {
-		if (bytes.length < ICC_TAG_TABLE_OFFSET) {
+		i64 tagsAt = Bytes.sizeOf<IccProfileHeader>();
+		if (bytes.length < tagsAt) {
 			throw FormatError("ICC profile shorter than 132 bytes");
 		}
-		IccProfileHeader hdr = IccProfileHeader.decode(bytes, 0);
+		IccProfileHeader hdr = bytes.read<IccProfileHeader>();
+		if (!hdr.isValid) {
+			throw FormatError("ICC: the profile doesn't have the signature acsp");
+		}
 		i64 profSize = i64(hdr.profileSize);
-		if (profSize < ICC_TAG_TABLE_OFFSET || profSize > bytes.length) {
+		if (profSize < tagsAt || profSize > bytes.length) {
 			throw FormatError("ICC profile size mismatch or truncated");
 		}
-		u32 tagCountU = Bytes.readU32BE(bytes, ICC_HEADER_SIZE);
-		if (tagCountU > u32(ICC_MAX_TAGS)) {
+		i64 tagCount = i64(hdr.tagCount);
+		if (tagCount > ICC_MAX_TAGS) {
 			throw FormatError("ICC profile tag count exceeds safe limit");
 		}
-		i64 tagCount = i64(tagCountU);
-		i64 recSize = IccTagRecord.byteSize();
-		if (tagCount > (profSize - ICC_TAG_TABLE_OFFSET) / recSize) {
+		i64 recSize = Bytes.sizeOf<IccTagRecord>();
+		if (tagCount > (profSize - tagsAt) / recSize) {
 			throw FormatError("ICC profile tag table truncated");
 		}
-		i64 tagDataMin = ICC_TAG_TABLE_OFFSET + tagCount * recSize;
+		i64 tagDataMin = tagsAt + tagCount * recSize;
 		Vector<IccTagRecord> tags = Vector<IccTagRecord>(tagCount);
 		for (i64 i = 0; i < tagCount; i += 1) {
-			IccTagRecord rec = IccTagRecord.decode(bytes, ICC_TAG_TABLE_OFFSET + i * recSize);
+			IccTagRecord rec = bytes.read<IccTagRecord>(tagsAt + i * recSize);
 			i64 o64 = i64(rec.offset);
 			i64 s64 = i64(rec.size);
 			if (o64 < tagDataMin || o64 > profSize || s64 > profSize - o64) {

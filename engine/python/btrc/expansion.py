@@ -17,6 +17,8 @@ instructions, definitions and records there are comes from the target's `.btrd` 
   the place that the argument names, and not a variable of its own.
 - `(expand %name arguments...)`: the value of a call of it, whose statements are written here.
 - `(lazy %name value)`: a value that is made at the start of the entry point when something first refers to it.
+- `(global %type kind)`: a variable outside the function, whose rows the macro `kind` declares. `(address place)` is a
+  pointer to a place.
 - `(noted name value)`: the value, whose instructions the form `(name n)` says something about, by their numbers.
 - `(entry name (lazies) body nodes...)`: an entry point, and what is in its file.
 
@@ -106,7 +108,7 @@ class Expansion(Lowerer):
         self.known, self.name, self.defs = known, name, dict(known["def"])
         self.lazy = known["lazy"] | {symbol: value for _, symbol, value in lazies}
         self.lists, self.flags, self.held, self.slot_types, self.calls, self.exit = {}, {}, {}, {}, [], ""
-        self.taken, self.free = [], {}  # slots of this call, and by type and size those of calls that ended
+        self.taken, self.free, self.shared = [], {}, 0  # slots of this call, those of ended calls, and bytes
         self.slots, self.head, self.notes, main = [], [("%_start", [])], {}, self.blocks
         self.start_block("%_main")
         self.place(body)
@@ -224,6 +226,8 @@ class Expansion(Lowerer):
             return self.part(self.place(rest[0]), int(rest[1]))
         if h == "item":
             return self.item(rest[0], self.place(rest[1]), self.expr(rest[2]))
+        if h == "address":
+            return self.pointer(self.place(rest[0]).of)
         if h == "expand":
             return self.call(*rest)
         if h == "def":
@@ -261,8 +265,13 @@ class Expansion(Lowerer):
         if h == "table":
             data = scalars(args[0])
             if all(each in self.defs or each[0] != "%" for each in data):  # constants: nothing has to be computed
-                return Slots(self.storage(head, data))
+                return Slots(self.storage(head, "data", data))
             return self.variable(head, *args)
+        if h == "global":
+            self.shared += sum(int(self.known["size"][ty][1]) for ty, _ in self.leaves(head))
+            if self.shared > self.cfg["shared"]:
+                raise Unsupported(self.name, f"{self.shared} bytes of shared memory, where a number of 8 bits takes 4")
+            return Slots(self.storage(head, *args))
         if h == "noted":
             self.notes |= dict.fromkeys(scalars(args[0]), head)
             return args[0]
@@ -282,8 +291,11 @@ class Expansion(Lowerer):
 
     def instruction(self, op: int | str, operands: tuple) -> str:
         out = self.fresh()
-        self.emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], out)
+        self.emit_fn(op, operands, out)
         return out
+
+    def emit_fn(self, op: int | str, operands, *result) -> None:
+        super().emit_fn(op, [each.handle if isinstance(each, Memory) else each for each in operands], *result)
 
     def call(self, name: str, *args):
         params, (result, ty), *body = self.known["fn"][name]
@@ -312,8 +324,8 @@ class Expansion(Lowerer):
             self.store(slots, value)
         return slots
 
-    def storage(self, ty: str, data=None):
-        """The slots of a variable of a type, or the rows of constants that an array of them has."""
+    def storage(self, ty: str, kind: str = "", data=None):
+        """The slots of a variable of a type, or the rows of an array that `kind` declares, which can hold `data`."""
         if ty not in self.known["type"]:
             return self.slot(ty)
         if ty not in self.known["array"]:
@@ -322,7 +334,7 @@ class Expansion(Lowerer):
         for each, value in zip(leaves, data or leaves):
             rows.setdefault(each, []).append(value)
             cells.append((each, len(rows[each]) - 1))
-        made = {each: self.expr(["data", self.fresh(), each, str(len(row)), *row]) if data
+        made = {each: self.expr([kind, self.fresh(), each, str(len(row)), *(row if data else ())]) if kind
                 else self.slot(each, len(row)) for each, row in rows.items()}
         return self.shaped(ty, (Cell(made[each], each, len(rows[each]), n) for each, n in cells))
 

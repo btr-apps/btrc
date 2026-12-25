@@ -114,6 +114,8 @@ class Language(Spelling):
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
+        # operator name -> the category of types that have a method of an interface too, that interface, and the method
+        self.keys: dict[str, tuple[str, str, str]] = {}
         self.pattern_operators, self.setter_operators, self.op_feats = {}, {}, frozenset()
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
@@ -293,8 +295,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
-    op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
-               if f.annotation("overload") and "category" in f.annotation("overload").named}
+    op_cats = {str(f.annotation("overload").named[name]) for f in language.features if f.annotation("overload")
+               for name in ("category", "key") if name in f.annotation("overload").named}
     register_categories(language, declared, op_cats, collect_variant_categories(language.features))
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
@@ -304,6 +306,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
             language.operators[name] = feature
             if feature.overload_category:
                 language.operator_categories[name] = feature.overload_category
+                if key := feature.annotation("overload").named.get("key"):
+                    method = str(feature.annotation("overload").named["hash"])
+                    language.keys[name] = str(key), language.prelude[method.partition(".")[0]], method
         literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
         symbols.update(literal for literal in literals if not literal.isidentifier())
@@ -318,6 +323,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.produced_kinds = language.effect_kinds - {f.kind for f in language.features if f.forbids}
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = language.by_name = {feature.name: feature for feature in language.features}
+    language.field_accessors = {next(iter(found.words())): feature.name for feature in language.features
+                                if (found := feature.annotation("fieldAccessor")) is not None}
     for feature in language.features:
         for name in (feature.otherwise, feature.part, feature.part_call, *(each[3] for each in feature.derives)):
             if name and (name not in by_name or by_name[name].body is None):

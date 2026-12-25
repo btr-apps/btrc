@@ -68,10 +68,8 @@ public class MetalDriver implements IGpuBackend {
 	MetalEncoder? encoder;
 	MetalQueueTracker queueTracker;
 	MetalShaderCache shaderCache;
-	string devName;
-	bool unifiedFlag;
-	GpuLimits limitsVal;
-	GpuResourceTable table;
+	public const string deviceName;
+	public const bool hasUnifiedMemory;
 	MetalObjects objects;
 	Vector<MtlObject> libraries;
 	i64 cmdBuffersCount = 0;
@@ -80,13 +78,13 @@ public class MetalDriver implements IGpuBackend {
 		self.encoder = encoder;
 		self.queueTracker = encoder.batch.tracker;
 		self.shaderCache = MetalShaderCache();
-		self.devName = name;
-		self.unifiedFlag = unifiedMemory;
-		self.limitsVal = limits;
+		self.deviceName = name;
+		self.hasUnifiedMemory = unifiedMemory;
+		self.limits = limits;
 		GpuResourceTable table = GpuResourceTable();
 		table.features.vertexStorageWrites = encoder.gpu.writesFromDraws;
 		table.features.pixelStorageWrites = encoder.gpu.writesFromDraws;
-		self.table = table;
+		self.resources = table;
 		self.objects = encoder.objects;
 		self.libraries = Vector<MtlObject>();
 	}
@@ -131,15 +129,13 @@ public class MetalDriver implements IGpuBackend {
 		return OpenedBackend(driver, driver.deviceName, "Apple", driver.hasUnifiedMemory);
 	}
 
-	@inline @realtime public string deviceName { get => self.devName; }
-	@inline @realtime public bool hasUnifiedMemory { get => self.unifiedFlag; }
-	@inline @realtime @range(min = 0) public i64 maxBufferLength { get => clampMin0I64(self.limitsVal.maxBufferBytes); }
+	@inline @realtime @range(min = 0) public i64 maxBufferLength { get => clampMin0I64(self.limits.maxBufferBytes); }
 	@inline @realtime @range(min = 0) public i64 executedCommandBuffers { get => clampMin0I64(self.cmdBuffersCount); }
 
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.Metal; }
 	@inline @realtime public bool isClosed { get => self.encoder == null; }
-	@inline public GpuLimits limits { get => self.limitsVal; }
-	@inline public GpuResourceTable resources { get => self.table; }
+	@realtime public GpuLimits limits { get; private set; }
+	@realtime public GpuResourceTable resources { get; private set; }
 	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
 	public GpuFormatSupport formatSupport(GpuFormat format) {
@@ -227,8 +223,8 @@ public class MetalDriver implements IGpuBackend {
 		addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), STAGE_FIRST);
 		facts.compiled(found);
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, x, y, z);
-		Handle<GpuComputePipeline> id = self.table.addComputePipeline(facts);
-		self.objects.computePipelines.put(id, entry);
+		Handle<GpuComputePipeline> id = self.resources.addComputePipeline(facts);
+		self.objects.computePipelines[id] = entry;
 		return id;
 	}
 
@@ -249,21 +245,21 @@ public class MetalDriver implements IGpuBackend {
 			throw InvalidArgumentError(f"dispatchComputeResources takes at most {MTL_MAX_INLINE_BYTES} uniformBytes, at slot 0 to 30");
 		}
 		MetalEncoder open = self.requireOpen("dispatch compute");
-		if (self.table.computeIds.slotOf(pipelineId) < 0) {
-			throw refused(self.table.computeIds, pipelineId, "the compute pipeline");
+		if (self.resources.computeIds.slotOf(pipelineId) < 0) {
+			throw refused(self.resources.computeIds, pipelineId, "the compute pipeline");
 		}
-		MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(pipelineId);
+		MetalComputePipelineEntry? pipe = self.objects.computePipelines[pipelineId];
 		if (pipe == null) {
 			throw StateError("the compute pipeline is closed");
 		}
 		for id in buffers {
-			if (self.table.bufferIds.slotOf(id) < 0) {
-				throw refused(self.table.bufferIds, id, "the dispatch's buffer");
+			if (self.resources.bufferIds.slotOf(id) < 0) {
+				throw refused(self.resources.bufferIds, id, "the dispatch's buffer");
 			}
 		}
 		for id in textures {
-			if (self.table.textureIds.slotOf(id) < 0) {
-				throw refused(self.table.textureIds, id, "the dispatch's texture");
+			if (self.resources.textureIds.slotOf(id) < 0) {
+				throw refused(self.resources.textureIds, id, "the dispatch's texture");
 			}
 		}
 		u64 most = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
@@ -313,8 +309,8 @@ public class MetalDriver implements IGpuBackend {
 				throw OutOfMemory(alignedByteLength);
 			}
 			MetalBufferEntry entry = MetalBufferEntry(made, byteLength);
-			Handle<GpuBuffer> id = self.table.addBuffer(byteLength, usage);
-			self.objects.buffers.put(id, entry);
+			Handle<GpuBuffer> id = self.resources.addBuffer(byteLength, usage);
+			self.objects.buffers[id] = entry;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -326,9 +322,11 @@ public class MetalDriver implements IGpuBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteCount);
 	}
 
-	/// The memory is mapped, but a binding's view of C's memory can't be made a range yet.
+	/// The range keeps the Metal buffer, and with it the memory.
 	public MemoryRange<u8>? mappedBytes(Handle<GpuBuffer> bufferId) {
-		return null;
+		self.requireOpen("map a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		return entry.memory.asRange(entry.buffer).sliceTo(entry.byteLength);
 	}
 
 	public void readBufferInto(Handle<GpuBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
@@ -342,9 +340,9 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyBuffer(Handle<GpuBuffer> bufferId) {
 		PoolRef? pool = pushPool();
-		self.objects.buffers.drop(bufferId);
+		self.objects.buffers.remove(bufferId);
 		drainPool(pool);
-		self.table.removeBuffer(bufferId);
+		self.resources.removeBuffer(bufferId);
 	}
 
 	/// The Metal description of `desc`.
@@ -379,7 +377,8 @@ public class MetalDriver implements IGpuBackend {
 		MetalEncoder open = self.requireOpen("create texture");
 		bool is3d = desc.dimension == GpuTextureDimension.D3;
 		var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, Math.max(rowPitchAlignment, MTL_ROW_PITCH_ALIGNMENT), desc.dimension);
-		i64 total = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		i64 sampleBytes = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		i64 total = checkedMulPositive(sampleBytes, i64(desc.sampleCount), "texture samples");
 		if (total > maxMemoryBytes) {
 			throw InvalidArgumentError(f"the texture needs {total} bytes, and the device allows {maxMemoryBytes}");
 		}
@@ -390,8 +389,8 @@ public class MetalDriver implements IGpuBackend {
 				throw OutOfMemory(total);
 			}
 			MetalTextureEntry entry = MetalTextureEntry(made, desc, mips);
-			Handle<GpuTexture> id = self.table.addTexture(desc);
-			self.objects.textures.put(id, entry);
+			Handle<GpuTexture> id = self.resources.addTexture(desc);
+			self.objects.textures[id] = entry;
 			return (id, total);
 		} finally {
 			drainPool(pool);
@@ -441,9 +440,9 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyTexture(Handle<GpuTexture> textureId) {
 		PoolRef? pool = pushPool();
-		self.objects.textures.drop(textureId);
+		self.objects.textures.remove(textureId);
 		drainPool(pool);
-		self.table.removeTexture(textureId);
+		self.resources.removeTexture(textureId);
 	}
 
 	public Handle<GpuSampler> createSampler(SamplerDesc desc) {
@@ -451,8 +450,8 @@ public class MetalDriver implements IGpuBackend {
 		PoolRef? pool = pushPool();
 		try {
 			MtlObject made = buildMetalSampler(open.device, desc);
-			Handle<GpuSampler> id = self.table.addSampler();
-			self.objects.samplers.put(id, made);
+			Handle<GpuSampler> id = self.resources.addSampler();
+			self.objects.samplers[id] = made;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -461,9 +460,9 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroySampler(Handle<GpuSampler> samplerId) {
 		PoolRef? pool = pushPool();
-		self.objects.samplers.drop(samplerId);
+		self.objects.samplers.remove(samplerId);
 		drainPool(pool);
-		self.table.removeSampler(samplerId);
+		self.resources.removeSampler(samplerId);
 	}
 
 	public Handle<GpuRenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
@@ -472,8 +471,8 @@ public class MetalDriver implements IGpuBackend {
 		try {
 			GpuPipelineFacts facts = GpuPipelineFacts.ofRender(desc);
 			MetalRenderPipelineEntry entry = buildMetalRenderPipeline(open.device, self.shaderCache, self.libraries, desc, facts);
-			Handle<GpuRenderPipeline> id = self.table.addRenderPipeline(facts);
-			self.objects.renderPipelines.put(id, entry);
+			Handle<GpuRenderPipeline> id = self.resources.addRenderPipeline(facts);
+			self.objects.renderPipelines[id] = entry;
 			return id;
 		} finally {
 			drainPool(pool);
@@ -482,25 +481,25 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyRenderPipeline(Handle<GpuRenderPipeline> pipelineId) {
 		PoolRef? pool = pushPool();
-		self.objects.renderPipelines.drop(pipelineId);
+		self.objects.renderPipelines.remove(pipelineId);
 		drainPool(pool);
-		self.table.removeRenderPipeline(pipelineId);
+		self.resources.removeRenderPipeline(pipelineId);
 	}
 
 	public Handle<GpuComputePipeline> createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
-		return self.makeCompute(null, entryPoint, Vector<ShaderSpecConstant>(), workgroupX, workgroupY, workgroupZ);
+		return self.makeCompute(ShaderModule.fromLibrary(entryPoint, GpuShaderStage.Compute), [], workgroupX, workgroupY, workgroupZ);
 	}
 
 	public Handle<GpuComputePipeline> createComputePipelineFromShader(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
 		ShaderReflection declared = shader.reflection;
-		return self.makeCompute(shader, declared.entryPoint, specializationConstants || Vector<ShaderSpecConstant>(), declared.workgroupX, declared.workgroupY, declared.workgroupZ);
+		return self.makeCompute(shader, specializationConstants || [], declared.workgroupX, declared.workgroupY, declared.workgroupZ);
 	}
 
-	private Handle<GpuComputePipeline> makeCompute(ShaderModule? shader, string entryPoint, Vector<ShaderSpecConstant> constants, i32 x, i32 y, i32 z) {
+	private Handle<GpuComputePipeline> makeCompute(ShaderModule shader, Vector<ShaderSpecConstant> constants, i32 x, i32 y, i32 z) {
 		MetalEncoder open = self.requireOpen("create compute pipeline");
 		PoolRef? pool = pushPool();
 		try {
-			MtlObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, entryPoint, GpuShaderStage.Compute, constants);
+			MtlObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, constants);
 			GpuPipelineFacts facts = GpuPipelineFacts();
 			facts.addNeeds(shader.reflection, STAGE_FIRST);
 			return self.addCompute(open, function, facts, x, y, z);
@@ -511,9 +510,9 @@ public class MetalDriver implements IGpuBackend {
 
 	@noThrow public void destroyComputePipeline(Handle<GpuComputePipeline> pipelineId) {
 		PoolRef? pool = pushPool();
-		self.objects.computePipelines.drop(pipelineId);
+		self.objects.computePipelines.remove(pipelineId);
 		drainPool(pool);
-		self.table.removeComputePipeline(pipelineId);
+		self.resources.removeComputePipeline(pipelineId);
 	}
 
 	/// Creates a typed `MetalSwapchain` backed by a new or adopted `CAMetalLayer`.
@@ -522,7 +521,7 @@ public class MetalDriver implements IGpuBackend {
 		CATransaction_begin();
 		PoolRef? pool = pushPool();
 		try {
-			return MetalSwapchain(MetalSwapchainState(self.objects, self.table, open.device, self.queueTracker, desc, nativeSurfaceHandle));
+			return MetalSwapchain(MetalSwapchainState(self.objects, self.resources, open.device, self.queueTracker, desc, nativeSurfaceHandle));
 		} finally {
 			drainPool(pool);
 			CATransaction_commit();
@@ -557,7 +556,7 @@ public class MetalDriver implements IGpuBackend {
 			open.encode(cmdBuf);
 			MtlObject? drawable = null;
 			if (frame != null) {
-				MetalSwapchainState? chain = self.objects.swapchains.at(frame.textureId);
+				MetalSwapchainState? chain = self.objects.swapchains[frame.textureId];
 				drawable = chain?.takeDrawable(frame);
 			}
 			if (open.batch.commit(fenceTicket, drawable)) {

@@ -659,7 +659,9 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareRaster;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
@@ -697,8 +699,7 @@ void main() {
 			try {
 				GpuBuffer ib = dev.createBuffer(144, BUFFER_USAGE_INDEX);
 				try {
-					GpuPipelineDesc pDesc = GpuPipelineDesc("scene", GpuFormat.RGBA8Unorm, null, GpuTopology.TriangleList, GpuCullMode.None, false, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, GpuCompareOp.Less, false, "sceneVert", "sceneFrag");
-					GpuRenderPipeline pipe = dev.createRenderPipeline(pDesc);
+					GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("sceneVert", GpuShaderStage.Vertex), ShaderModule.fromSoftware("sceneFrag", GpuShaderStage.Pixel), label = "scene"));
 					try {
 					Scene scene = Scene();
 					Handle<Entity> e1 = scene.spawn("BoxA");
@@ -730,7 +731,7 @@ void main() {
 							&& renderer.visibleSlotCount == 2
 							&& renderer.culledSlotCount == 1
 							&& renderer.batchedDrawCount == 1
-							&& cmd1.drawCount == 1
+							&& cmd1.counts.draws == 1
 							&& renderer.slotRebuildCount == 1
 							&& renderer.commandRebuildCount == 1
 							&& renderer.cacheHitCount == 0
@@ -836,7 +837,7 @@ void main() {
 					} finally { devA.close(); }
 
 					bool nanClearErr = false;
-					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32(Math.nan())); } catch (InvalidArgumentError e) { nanClearErr = true; }
+					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32x4(f32(Math.nan()))); } catch (InvalidArgumentError e) { nanClearErr = true; }
 					// Verify all 3 FrameSlots remain acquirable (no leak on error).
 					FrameSlot? s0 = stream.acquireNextFrame(dev.queue.completedFence, 70000000);
 					FrameSlot? s1 = stream.acquireNextFrame(dev.queue.completedFence, 70000001);

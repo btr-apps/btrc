@@ -1,7 +1,5 @@
 //! ReceiveBuffer: bytes that have come in and wait until they are used.
 
-import Library.Crypto.ConstantTime;
-
 /// A queue of bytes, for what a stream brings until a whole line, frame or record of it is there.
 ///
 /// A stream reads into `room`, and `add` says how much came. `waiting` and `take` give slices of the same memory, which hold until the next
@@ -48,7 +46,7 @@ class ReceiveBuffer {
 			MemoryRange<u8> target = grows ? MemoryRange.allocate<u8>(Math.max(old.length * 2, length + count)) : old;
 			target.copyRange(0, old, self.start, length);
 			if (grows) {
-				ConstantTime.wipe(old);
+				old.wipe();
 			}
 			self.memory = target;
 			self.start = 0;
@@ -108,7 +106,7 @@ class ReceiveBuffer {
 
 	/// Drops what waits, and leaves nothing of it or of what came before it in memory.
 	@noThrow void wipe() {
-		ConstantTime.wipe(self.memory);
+		self.memory.wipe();
 		self.start = 0;
 		self.end = 0;
 		self.searched = 0;

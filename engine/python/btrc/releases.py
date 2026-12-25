@@ -40,14 +40,18 @@ def source(types: Types, core: Core) -> Core:
     return core
 
 
+def field(node: Core) -> tuple[Core | None, str]:
+    """The object that a node reads a field of, and the field's name."""
+    parameters = node.feature.parameters
+    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
+    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
+
+
 def field_of(types: Types, place: Core) -> tuple[str, Sequence]:
     """The name of the field that a place is, and what its type declares of it. Nothing if it is no field of a value."""
-    named = {parameter.takes: value for parameter, value in zip(place.feature.parameters, place.values)}
-    field, value = named.get("Field"), named.get("value")
-    if not isinstance(field, Word) or not isinstance(value, Core):
-        return "", ()
-    name = field.text
-    return name, next((each.fields[name] for each in types.chain(value.type) if name in each.fields), ())
+    value, name = field(place)
+    owners = types.chain(value.type) if isinstance(value, Core) else ()
+    return name, next((each.fields[name] for each in owners if name in each.fields), ())
 
 
 def is_weak_expr(types: Types, core) -> bool:
@@ -141,6 +145,8 @@ def throws(types, node: Core) -> bool:
         return err not in types[applied(node).type].forbids
     if runs_methods(node.feature):
         return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
+    if layout.made_field(types, node):
+        return True
     function = called(node)
     if not function or "tag" in function and not node.feature.default_argument:
         return False
@@ -289,8 +295,8 @@ def ended(types: Types, node: Core) -> Iterator[Core | Local]:
 
 
 def runs_methods(feature: Feature) -> bool:
-    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an interface that
-    it is given."""
+    """Whether an expression has the error effect because it runs methods that it doesn't name: those of an
+    interface that it is given."""
     return feature.kind == VALUE and feature.language.error_effect in feature.effects and any(
         each.takes == TYPE for each in feature.parameters)
 

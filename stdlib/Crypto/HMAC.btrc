@@ -1,6 +1,5 @@
 //! HMAC: RFC 2104 / RFC 4231 keyed-hash message authentication code parameterized by `HashAlgorithm`.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
@@ -11,7 +10,6 @@ public class HMAC {
 	private IDigest outer;
 	private MemoryRange<u8> ipad;
 	private MemoryRange<u8> opad;
-	private Atomic<u64> wipeFence;
 	/// Whether both digests have taken in their pads, which costs a block each and waits for the message.
 	private bool begun = false;
 
@@ -24,7 +22,7 @@ public class HMAC {
 		if (key.length > blockLen) {
 			const MemoryRange<u8> hashed = hashWith(algo, key);
 			keyBlock.copyFrom(hashed);
-			ConstantTime.wipe(hashed);
+			hashed.wipe();
 		} else {
 			keyBlock.copyFrom(key);
 		}
@@ -34,17 +32,16 @@ public class HMAC {
 			ipadBuf[i] = keyBlock[i] ^ 0x36;
 			opadBuf[i] = keyBlock[i] ^ 0x5c;
 		}
-		ConstantTime.wipe(keyBlock);
+		keyBlock.wipe();
 		self.inner = innerDigest;
 		self.outer = outerDigest;
 		self.ipad = ipadBuf;
 		self.opad = opadBuf;
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~HMAC() {
-		ConstantTime.wipeWithFence(self.ipad, self.wipeFence);
-		ConstantTime.wipeWithFence(self.opad, self.wipeFence);
+		self.ipad.wipe();
+		self.opad.wipe();
 	}
 
 	/// Resets this HMAC context for a new message under the same key without reallocating pads.
@@ -73,7 +70,7 @@ public class HMAC {
 		self.begin();
 		MemoryRange<u8> innerDigest = self.inner.finish();
 		self.outer.update(innerDigest);
-		ConstantTime.wipe(innerDigest);
+		innerDigest.wipe();
 		MemoryRange<u8> tag = self.outer.finish();
 		self.reset();
 		return tag;
@@ -93,7 +90,7 @@ public class HMAC {
 	public static bool verify(HashAlgorithm algo, const MemoryRange<u8> key, MemoryRange<u8> message, const MemoryRange<u8> expectedTag) {
 		const MemoryRange<u8> actual = HMAC.compute(algo, key, message);
 		bool ok = ConstantTime.equals(actual, expectedTag);
-		ConstantTime.wipe(actual);
+		actual.wipe();
 		return ok;
 	}
 }

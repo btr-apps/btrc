@@ -176,7 +176,7 @@ public class AESGCM {
 		MemoryRange<u8> text = out.sliceTo(length);
 		scratch.start(key, nonce);
 		if (!scratch.verifyTag(key, ciphertextAndTag, aad)) {
-			ConstantTime.wipe(text);
+			text.wipe();
 			throw AuthenticationError("AES-GCM tag verification failed");
 		}
 		text.copyFrom(ciphertextAndTag);

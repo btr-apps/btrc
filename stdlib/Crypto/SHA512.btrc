@@ -1,6 +1,5 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.Digest;
 
@@ -9,13 +8,13 @@ const i64 SHA512_ROUNDS = 80;
 /// What a digest of SHA-512 starts from (FIPS 180-4, 5.3.5). BLAKE2b starts from it too.
 const u64[8] SHA512_START = [
 	0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
-	0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+	0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
 ];
 
 /// What a digest of SHA-384 starts from (FIPS 180-4, 5.3.4).
 const u64[8] SHA384_START = [
 	0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
-	0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4
+	0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
 ];
 
 /// The constants of the rounds (FIPS 180-4, 4.2.3).
@@ -39,7 +38,7 @@ const u64[80] SHA512_K = [
 	0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
 	0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
 	0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
-	0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817
+	0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 ];
 
 /// Shared 64-bit FIPS 180-4 compression engine for SHA-512 and SHA-384.
@@ -50,7 +49,6 @@ class SHA512Core {
 	/// SHA-512 counts to 2^125 bytes, and nobody gets to the 2^64 of this.
 	private u64 totalBytes = 0;
 	private bool is384;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	SHA512Core(bool is384) {
 		self.is384 = is384;
@@ -58,9 +56,8 @@ class SHA512Core {
 	}
 
 	~SHA512Core() {
-		self.state = [0; 8];
-		self.schedule = [0; SHA512_ROUNDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.state);
+		@wipe(self.schedule);
 	}
 
 	@realtime void reset() {

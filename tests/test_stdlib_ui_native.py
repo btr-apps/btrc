@@ -200,7 +200,15 @@ void main() {
 		Image fontSurf = Image.allocate(80, 16);
 		fontSurf.fill(Color.hex(0x000000FF));
 		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", Color.white, 1, 0, 0, 80, 16);
-		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && fontSurf.colorAt(2, 8).r == 255;
+		i64 drawn = 0; // The letters of which at least one dot is there.
+		for (i64 letter = 0; letter < 11; letter += 1) {
+			bool hasDot = false;
+			for (i64 dot = 0; dot < 35; dot += 1) {
+				hasDot = hasDot || fontSurf.colorAt(2 + letter * 6 + dot % 5, 2 + dot / 5).r == 255;
+			}
+			drawn += hasDot ? 1 : 0;
+		}
+		bool fontOk = drawn == 11 && fontSurf.colorAt(2, 8).r == 255;
 		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
 		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
@@ -226,10 +234,12 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies the pictures of recycled items, Inspector picker, and LodRefinery."""
+        """Verifies the pictures of recycled items, a picker of a command, and LodRefinery."""
         lines = self._run_prog("""
 import Library.Commands.{Command, Commands};
+import Library.Commands.Parameter;
 import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Data.JSON;
 import Library.Image.{Color, Image};
@@ -248,8 +258,6 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.Inspector;
 
 void main() {
 	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
@@ -296,18 +304,14 @@ void main() {
 		ses.sync();
 		bool stripImgBound = count(strip, true) == 3 && count(strip, false) == 0;
 
-		// Inspector.addPicker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
-		i64 pickedIdx = -1;
-		ses.commands.register(Command("codec.select", "Select Codec", parameters = [CommandParameter("choice", ParameterKind.Integer)]), (args) => {
-			pickedIdx = args.integer("choice");
-			return JSONValue.Null;
-		});
-		Inspector insp = Inspector(ses.host, root, "insp", ses.commands);
-		Vector<string> codecs = ["RAW", "HEIF", "PNG"];
-		Handle<View> pk = insp.addPicker(ses.host, "Format", "", 0, codecs, "codec.select", "choice");
+		// UI.picker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
+		Choice codec = ses.commands.choice("codec.select", "Format", ["RAW", "HEIF", "PNG"]);
+		View picker = UI.picker(codec);
+		UI.form([picker]).mount(ses.host, root);
+		Handle<View> pk = picker.handle;
 		ses.host.dispatchSelect(pk, 2);
 		bool oobSelect = ses.host.dispatchSelect(pk, 99);
-		bool pickerOk = pickedIdx == 2 && !oobSelect && ses.tree.selectedIndexOf(pk) == 2 && ses.tree.optionsOf(pk).length == 3;
+		bool pickerOk = codec.value == 2 && !oobSelect && ses.tree.selectedIndexOf(pk) == 2 && ses.tree.optionsOf(pk).length == 3;
 		ses.tree.setOptions(pk, Vector<string>());
 		bool emptyResetOk = ses.tree.selectedIndexOf(pk) == 0;
 
@@ -373,8 +377,9 @@ void main() {
 		bool scDisabled = ses.dispatchEvent(UiSyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
 		bool scrollGateOk = !scDisabled && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 
-		// Major #14 + Audit #11: CurveEditor 24x24 handles, and 24 points for the button that opens a node of a tree.
-		CurveEditor ce = CurveEditor(ses.host, root, "ce");
+		// Major #14 + Audit #11: 24 by 24 points for the points of a curve, and for the button that opens a node of a tree.
+		State<Curve> tones = State(Curve.through([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]));
+		Handle<View> curve = UI.curveEditor(tones).size(200.0, 200.0).mount(ses.host, root);
 		StateList<i64> nodes = StateList<i64>([1, 2]);
 		Outline<i64> outline = nodes.outline((number) => number, (number) => number - 1, Selection());
 		Handle<View> rows = UI.items<i64>(outline, (number) => UI.branch<i64>(outline, number, UI.label(f"{number.value}")), ItemLayout.Rows(28.0)).size(300.0, 200.0).mount(ses.host, root);
@@ -382,9 +387,16 @@ void main() {
 		chosen.set<i64>(three.keyAt(1));
 		bool propOk = outline.length == 2 && three.first(chosen) == 2;
 		ses.sync();
-		Rect? ceHandleRect = ses.host.layout.frame.rectOf(ses.tree, ce.pointNodeHandle(0));
+		Rect area = ses.host.layout.frame.rectOf(ses.tree, curve) || Rect();
+		bool pointsOk = true;
+		Vector<(f64, f64)> edges = [(-11.9, 0.0), (11.9, 0.0), (0.0, -11.9), (0.0, 11.9)];
+		for edge in edges {
+			var (x, y) = edge;
+			ses.dispatchEvent(UiSyntheticEvent.Drag(curve, area.centerX + x, area.centerY + y, area.centerX, area.centerY, false, true));
+			pointsOk = pointsOk && tones.value.length == 3;
+		}
 		Rect? tvDiscRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.firstChildOf(ses.tree.firstChildOf(rows)));
-		bool curveHitOk = ceHandleRect != null && ceHandleRect.width >= 24.0 && ceHandleRect.height >= 24.0 && tvDiscRect != null && tvDiscRect.width >= 24.0 && propOk;
+		bool curveHitOk = pointsOk && tvDiscRect != null && tvDiscRect.width >= 24.0 && propOk;
 
 		i64 dblCount = 0;
 		f64 scrollSum = 0.0;
@@ -443,7 +455,6 @@ import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 
 Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
@@ -889,11 +900,13 @@ void main() { AppKitBackend b = AppKitBackend(); }
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.StateList;
+import Library.Core.Reactive.{State, StateList};
 import Library.Image.Image;
 import Library.UI.BitmapFont;
+import Library.Core.Math.Curve;
 import Library.UI.ControlCatalog;
 import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Layout.GridTrack;
 import Library.UI.PixelSurface;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;
@@ -905,7 +918,6 @@ import Library.UI.View.Pane;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.Inspector;
 
 void main() {
 	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
@@ -951,7 +963,9 @@ void main() {
 		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
 		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Grid(40.0)).mount(ses.host, root);
 		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Strip(40.0)).mount(ses.host, root);
-		Inspector _insp = Inspector(ses.host, root, "insp", cmds);
+		State<Curve> tones = State(Curve.flat(0.5));
+		View form = UI.form([UI.section("Track", [UI.slider(cmds.number("gain", "Gain", 0.5)), UI.toggle(cmds.flag("mute", "Mute"))])]);
+		UI.layers([UI.columns([GridBreakpoint(0.0, 2)], [form, UI.curveEditor(tones)]), UI.dialog(UI.label("Export"), State(false))]).mount(ses.host, root);
 		ses.sync();
 	} finally {
 		ses.close();

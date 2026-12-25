@@ -32,6 +32,7 @@
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
 import Library.GPU.SoftwareRasterSampler;
 
 /// The steps of a position in a pixel, and half of them.
@@ -297,12 +298,12 @@ class SoftwareShapes {
 	/// for a float format the last bit of the triangle's greatest depth, which is 2^-24 at 0.5 and 2^-34 at 0.001.
 	/// The slope is the greater of the two changes of depth from a pixel to the next one, across and down. Lines and
 	/// points have no bias, as in Direct3D 12.
-	void setBias(GpuFormat? format, f32 units, f32 slopeScale, f32 clamp) {
-		self.biased = units != 0.0 || slopeScale != 0.0;
+	void setBias(GpuFormat? format, DepthBias bias) {
+		self.biased = bias.amount != 0.0 || bias.slopeScale != 0.0;
 		self.floatDepth = format != null && format != GpuFormat.D24PlusStencil8;
-		self.bias = f64(units);
-		self.biasSlope = f64(slopeScale);
-		self.biasClamp = f64(clamp);
+		self.bias = f64(bias.amount);
+		self.biasSlope = f64(bias.slopeScale);
+		self.biasClamp = f64(bias.clamp);
 	}
 
 	private f64 biasOf(f64 greatest, f64 slope) {

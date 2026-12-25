@@ -4,7 +4,7 @@
 import Library.Audio.DSP.AudioMath;
 
 /// Maximum supported circular delay line capacity in samples (`33,554,432`, >10 s at 3.072 MHz).
-public const i64 DELAY_LINE_MAX_CAPACITY = 33554432;
+const i64 DELAY_LINE_MAX_CAPACITY = 33554432;
 const i64 COMB_FILTER_MAX_LENGTH = 1048576;
 const i64 ALLPASS_MAX_LENGTH = 1048576;
 const f64 REVERB_MAX_PRE_DELAY_SEC = 0.16;

@@ -16,15 +16,15 @@ string httpDefaultUserAgent() {
 }
 
 /// Default maximum HTTP response header block size (`64 KiB`).
-public const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
+const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
 /// Default maximum HTTP response body size (`64 MiB`).
-public const i64 HTTP_DEFAULT_MAX_BODY_BYTES = 67108864;
+const i64 HTTP_DEFAULT_MAX_BODY_BYTES = 67108864;
 /// Default maximum HTTP chunked trailer block size (`16 KiB`).
-public const i64 HTTP_DEFAULT_MAX_TRAILER_BYTES = 16384;
+const i64 HTTP_DEFAULT_MAX_TRAILER_BYTES = 16384;
 /// Maximum number of `1xx` interim responses skipped before final response.
-public const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
+const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
 /// Maximum stacked `Content-Encoding` layers decoded automatically.
-public const i64 HTTP_MAX_CONTENT_ENCODINGS = 4;
+const i64 HTTP_MAX_CONTENT_ENCODINGS = 4;
 
 const i32 HTTP_DEFAULT_REQUEST_TIMEOUT_MS = 300000;
 const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;

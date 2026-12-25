@@ -6,8 +6,6 @@ import Library.Image.{ColorProfile, ColorSpace, Image, ImageHeaders, PixelFormat
 
 /// Maximum PNG chunk payload length (`2^31 - 1` per PNG spec §5.3).
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
-const u32 PNG_SIG_HI = 0x89504E47;
-const u32 PNG_SIG_LO = 0x0D0A1A0A;
 
 /// PNG IHDR color type codes.
 public enum PngColorType : u8 { Gray = 0, RGB = 2, Indexed = 3, GrayAlpha = 4, RGBA = 6 }
@@ -26,14 +24,11 @@ void writePngChunk(ByteWriter out, PngChunkType chunkType, const MemoryRange<u8>
 	if (payload.length > PNG_MAX_CHUNK_BYTES) {
 		throw FormatError("PNG: chunk payload exceeds 2^31 - 1 byte limit");
 	}
-	PngChunkHeader hdr = PngChunkHeader(u32(payload.length), u32(chunkType));
-	MemoryRange<u8> hdrBytes = hdr.encode();
-	out.writeBytes(hdrBytes);
+	i64 start = out.length;
+	out.write(PngChunkHeader(u32(payload.length), u32(chunkType)));
 	out.writeBytes(payload);
-	CRC32 crc = CRC32(false);
-	crc.update(hdrBytes.slice(4, 4));
-	crc.update(payload);
-	out.writeU32BE(crc.finish());
+	// The checksum is of the name and the data.
+	out.writeU32BE(CRC32.compute(out.toMemoryRange().sliceFrom(start + 4)));
 }
 
 /// What PNG's fifth filter predicts a byte from: the one to the left, above, or left above that is closest to their gradient.

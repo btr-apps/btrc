@@ -1,8 +1,6 @@
 //! TLSRecord: RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.Bytes;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Net.ReceiveBuffer;
@@ -84,7 +82,6 @@ class TLSRecordEngine {
 	private bool allowCCS = false;
 	private i64 ccsReceived = 0;
 	private i64 earlyDataLeft = 0;
-	private Atomic<u64> wipeFence;
 
 	TLSRecordEngine(@closes ITransport transport, bool isServer = false) {
 		self.transport = transport;
@@ -94,7 +91,6 @@ class TLSRecordEngine {
 		self.txRecordBuf = txRecordBuf;
 		self.tx = txRecordBuf.sliceTo(0);
 		self.exporterSecret = MemoryRange.allocate<u8>(0);
-		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~TLSRecordEngine() {
@@ -126,8 +122,8 @@ class TLSRecordEngine {
 			self.writeCipher = null;
 			self.rx.wipe();
 			self.messages.wipe();
-			ConstantTime.wipeWithFence(self.txRecordBuf, self.wipeFence);
-			ConstantTime.wipeWithFence(self.exporterSecret, self.wipeFence);
+			self.txRecordBuf.wipe();
+			self.exporterSecret.wipe();
 			self.transport.close();
 		}
 	}
@@ -596,9 +592,7 @@ class TLSRecordEngine {
 
 	/// Ends the handshake, both Finished messages being through.
 	void establish(const MemoryRange<u8> exporterSecret, string alpn, string sni, bool hrr) {
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(exporterSecret.length);
-		copy.copyFrom(exporterSecret);
-		self.exporterSecret = copy;
+		self.exporterSecret = exporterSecret.clone();
 		self.negotiatedALPN = alpn;
 		self.negotiatedSNI = sni;
 		self.didHRR = hrr;

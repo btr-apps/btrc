@@ -173,11 +173,10 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
         self.assertEqual(len(server.facts_cache), cached_before)
 
-    def test_stdio_server_supports_ndjson_and_content_length_framing(self):
+    def test_stdio_server(self):
         ws = Workspace(self)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
         self.addCleanup(server.shutdown)
-        # NDJSON session
         reqs = [
             {"id": 1, "query": "diagnostics", "params": {"path": "Program.btrc"}},
             {"id": 2, "query": "symbols", "params": {"path": "Geometry.btrc"}},
@@ -190,13 +189,6 @@ class IdeTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in resps], [1, 2, 3])
         self.assertEqual(resps[0]["result"], [])
         self.assertIn("square", [s["name"] for s in resps[1]["result"]])
-        # Content-Length framed session
-        msg = json.dumps({"id": 9, "query": "shutdown"})
-        framed_in = io.StringIO(f"Content-Length: {len(msg)}\r\n\r\n{msg}")
-        framed_out = io.StringIO()
-        self.assertEqual(ide.serve(server, framed_in, framed_out), 0)
-        self.assertIn("Content-Length:", framed_out.getvalue())
-        self.assertIn('"id":9', framed_out.getvalue())
 
     def test_recovering_parser_works_on_non_btrc_mini_language(self):
         import tempfile
@@ -283,7 +275,7 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(server.hover("Box.btrc", 4, 7)["type"], "i64")
         self.assertEqual(server.hover("Box.btrc", 7, 13)["type"], "i64")
 
-    def test_content_length_utf8_bytes_and_malformed_json(self):
+    def test_utf8_and_malformed_json(self):
         ws = Workspace(self)
         server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
         self.addCleanup(server.shutdown)
@@ -291,10 +283,8 @@ class IdeTests(unittest.TestCase):
             "path": "Geometry.btrc", "text": "/// café\npublic i32 square(i32 x) { return x * x; }\n",
         }}, ensure_ascii=False)
         req2 = json.dumps({"id": 2, "query": "shutdown"})
-        stream = (f"Content-Length: {len(req1.encode('utf-8'))}\r\n\r\n{req1}"
-                  f"Content-Length: {len(req2.encode('utf-8'))}\r\n\r\n{req2}")
         out = io.StringIO()
-        self.assertEqual(ide.serve(server, io.StringIO(stream), out), 0)
+        self.assertEqual(ide.serve(server, io.StringIO(f"{req1}\n{req2}\n"), out), 0)
         self.assertIn('"id":1', out.getvalue())
         self.assertIn('"id":2', out.getvalue())
         # Malformed JSON and non-object JSON return an error response instead of crashing.

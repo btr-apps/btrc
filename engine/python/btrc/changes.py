@@ -51,6 +51,7 @@ again after an edit that these rules rest on.
 from . import layout, releases
 from .flow_analysis import every, variable
 from .inference import Core
+from .releases import field
 from .symbol_table import Local, Types, UserType, Word, value_parts
 
 
@@ -70,13 +71,6 @@ def owner(types: Types, fn: dict) -> UserType | None:
     """The type that a function is a member of."""
     name = f"{fn['module']}.{fn['name'].rpartition('.')[0]}" if fn.get("module") else ""
     return types.generic.get(name) or types.get(name)
-
-
-def field(node: Core) -> tuple[Core | None, str]:
-    """The object that a node reads a field of, and the field's name."""
-    parameters = node.feature.parameters
-    name = next((v.text for p, v in zip(parameters, node.values) if p.has("memberOf") and isinstance(v, Word)), "")
-    return next((v for p, v in zip(parameters, node.values) if name and p.takes == "value"), None), name
 
 
 def runs_other_code(types: Types, node: Core) -> bool:
@@ -111,6 +105,14 @@ def runs_other_code(types: Types, node: Core) -> bool:
     return not native and alone is None or bool(fn.get("mutating") and native or fn.get("effects")) or (
         not (alone or makes and makes <= forbids) or own is not None and own.heap or not all(
             number(types, each) for each in (*given, *(releases.inside(own) if own is not None else ()))))
+
+
+def makes_error(types: Types, node: Core) -> bool:
+    """Whether a node gives only numbers to a function of a @native package that can throw."""
+    parts = call_parts(node)
+    kind = parts and owner(types, parts[1])
+    return bool(kind and kind.shape and kind.shape.get("native") and releases.throws(types, node) and all(
+        number(types, each.type) for each in parts[3] if isinstance(each, (Core, Local))))
 
 
 def number(types: Types, name: str) -> bool:
@@ -228,7 +230,9 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
 def confirm(checker, declaration: Core) -> None:
     """Asks these rules about a function that fields.py found alone by its text, and about the default values that it
     found to run no code, so that a mistake there ends the build. What a function assigns is its caller's to know:
-    `assigned_fields`. So is the default value of a parameter, which the caller works out."""
+    `assigned_fields`. So is the default value of a parameter, which the caller works out. A function that is alone only
+    because it forbids allocation can still call one of a @native package that makes an error, as `a / b` does: that
+    breaks its promise, and effects.py reports it."""
     own, owner, nodes = checker.table.own, checker.table.owner, every(declaration)
     found = (checker.types[owner] if owner else checker.table).functions.get(own["name"].rpartition(".")[2], ())
     known = next((each for each in found if (each["module"], each["n"]) == (own["module"], own["n"])), {})
@@ -237,10 +241,12 @@ def confirm(checker, declaration: Core) -> None:
             node.values) if {int(word.text) for word in node.values if isinstance(word, Word)
                              and word.text.isdecimal()} <= {*known["settled"]}):
         raise RuntimeError(f"a default value of '{own['name']}' runs code, and it was found to run none")
-    if known.get("alone") is not None:
+    alone, makes = known.get("alone"), checker.language.cell and {*checker.language.cell.effects}
+    if alone or alone is False and makes and makes <= {*own.get("forbids", ())}:
         given = {id(each) for node in values for each in every(node)}
-        if any(id(node) not in given and (runs_other_code(checker.types, node) or ends_one(
-                checker.types, node, node is declaration)) for node in nodes):
+        if any(id(node) not in given and (runs_other_code(checker.types, node) and (
+                alone or not makes_error(checker.types, node)) or ends_one(checker.types, node, node is declaration))
+               for node in nodes):
             raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
 
 

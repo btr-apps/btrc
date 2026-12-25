@@ -21,7 +21,8 @@ import Library.Core.Concurrency.Atomic;
 /// room again, so it calls `skipTo` for each block that it plays, also while it plays silence, and the next block fits.
 class FrameRing {
 	i64 channels;
-	i64 frames;
+	/// Frames that fit.
+	const i64 capacity;
 	MemoryRange<f32> samples;
 	Atomic<i64> written = Atomic<i64>(0);
 	Atomic<i64> read = Atomic<i64>(0);
@@ -30,12 +31,9 @@ class FrameRing {
 	FrameRing(i64 channels, i64 leastFrames) {
 		i64 frames = i64(Math.nextPow2(u64(leastFrames)));
 		self.channels = channels;
-		self.frames = frames;
+		self.capacity = frames;
 		self.samples = MemoryRange.allocate<f32>(frames * channels);
 	}
-
-	/// Frames that fit.
-	@inline @dsp i64 capacity { get => self.frames; }
 
 	/// The number of the frame that the writer puts in next. For the writer.
 	@inline @dsp i64 next { get => self.written.get(MemoryOrder.Relaxed); }
@@ -43,11 +41,11 @@ class FrameRing {
 	/// Puts in the first `count` frames of `packed`, or returns `false` when they don't fit. For the writer.
 	@dsp bool tryWrite(const MemoryRange<f32> packed, i64 count) {
 		i64 first = self.written.get(MemoryOrder.Relaxed);
-		if (first + count - self.read.get(MemoryOrder.Acquire) > self.frames) {
+		if (first + count - self.read.get(MemoryOrder.Acquire) > self.capacity) {
 			return false;
 		}
-		i64 at = first & (self.frames - 1);
-		i64 head = Math.min(count, self.frames - at);
+		i64 at = first & (self.capacity - 1);
+		i64 head = Math.min(count, self.capacity - at);
 		self.samples.tryCopyRange(at * self.channels, packed, 0, head * self.channels);
 		self.samples.tryCopyRange(0, packed, head * self.channels, (count - head) * self.channels);
 		self.written.set(first + count, MemoryOrder.Release);
@@ -77,7 +75,7 @@ class FrameRing {
 		i64 first = self.begin;
 		i64 there = Math.min(count, self.end - first);
 		for (i64 i = 0; i < there; i += 1) {
-			resampler.push(self.samples, (first + i) & (self.frames - 1));
+			resampler.push(self.samples, (first + i) & (self.capacity - 1));
 		}
 		for (i64 i = there; i < count; i += 1) {
 			// There is no frame before the first.

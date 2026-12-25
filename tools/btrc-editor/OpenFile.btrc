@@ -1,0 +1,89 @@
+//! OpenFile: a file that is open in the editor, and what the engine and the editor know of it.
+
+import BtrcEditor.Document;
+import Library.Core.Data.{JSON, JSONNode};
+
+/// How long nobody has to type before an error on the line of the cursor shows, and before other files are checked.
+const i64 PAUSE_MS = 400;
+
+/// An error in a text, on a line from 0, as the editor wants it.
+struct ShownError {
+	const i64 line;
+	const JSONValue content;
+
+	ShownError(i64 line, JSONValue content) {
+		self.line = line;
+		self.content = content;
+	}
+
+	/// The errors that the engine found in `document`.
+	static Vector<ShownError> of(JSONNode found, Document document) {
+		Vector<ShownError> made = [];
+		for each in found.items {
+			i64 line = each["line"].integer;
+			made.push(ShownError(line - 1, JSONValue.Object({
+				"range": document.rangeOfWord(document.offsetOf(line, each["column"].integer)), "severity": JSONValue.Int(1),
+				"code": JSONValue.Text(each["code"].textOr("")), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(each["message"].text)
+			})));
+		}
+		return made;
+	}
+}
+
+/// A file that is open.
+class OpenFile {
+	const Document document;
+	/// The folder of its package, and the system that it's for if that is another one.
+	const string package;
+	const string target;
+	/// The version of the text that the engine has, and the one that it was last asked to check.
+	i64 sent = -1;
+	i64 checked = -1;
+	/// When and on which line the last change was.
+	i64 changedAt = 0;
+	private i64 changedLine = -1;
+	private Vector<ShownError> errors = [];
+	private Vector<i64> shownLines = [];
+	/// Whether the line of the last change showed an error before it.
+	private bool lineHadError = false;
+	/// Whether an error waits for a pause in typing.
+	bool holdsBack = false;
+
+	OpenFile(Document document, string package, string target) {
+		self.document = document;
+		self.package = package;
+		self.target = target;
+	}
+
+	/// Takes in the changes that the editor made, at a time in milliseconds.
+	void change(JSONNode changes, i64 now) {
+		for each in changes.items {
+			self.changedLine = self.document.change(each);
+		}
+		self.document.version += 1;
+		self.changedAt = now;
+		self.lineHadError = self.shownLines.contains(self.changedLine);
+	}
+
+	/// Takes in what the engine found.
+	void found(JSONNode errors) {
+		self.errors = ShownError.of(errors, self.document);
+	}
+
+	/// The errors to show now. One that is new on the line being typed waits for a pause.
+	Vector<JSONValue> shown(i64 now) {
+		bool waits = now < self.changedAt + PAUSE_MS && !self.lineHadError;
+		Vector<JSONValue> made = [];
+		self.shownLines.clear();
+		self.holdsBack = false;
+		for each in self.errors {
+			if (waits && each.line == self.changedLine) {
+				self.holdsBack = true;
+			} else {
+				made.push(each.content);
+				self.shownLines.push(each.line);
+			}
+		}
+		return made;
+	}
+}

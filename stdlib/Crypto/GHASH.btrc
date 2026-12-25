@@ -5,7 +5,6 @@
 //! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
 //! which is so on x86-64 and arm64.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 
@@ -19,7 +18,6 @@ const u64 GHASH_EVERY_FOURTH = 0x1111111111111111;
 /// The powers `H` to `H^8` of a key's `H`, split for the multiplication.
 class GHASHKey {
 	u64[GHASH_LANES * GHASH_POWER_WORDS] powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	GHASHKey(u64 high, u64 low) {
 		GHASH hash = GHASH();
@@ -40,8 +38,7 @@ class GHASHKey {
 	}
 
 	~GHASHKey() {
-		self.powers = [0; GHASH_LANES * GHASH_POWER_WORDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.powers);
 	}
 }
 
@@ -51,17 +48,15 @@ class GHASH {
 	private u64 low = 0;
 	/// Part `p` of the factor in lane `b` is `factors[p * 8 + b]`.
 	u64[GHASH_PARTS * GHASH_LANES] factors = [0; GHASH_PARTS * GHASH_LANES];
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~GHASH() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		self.high = 0;
-		self.low = 0;
-		self.factors = [0; GHASH_PARTS * GHASH_LANES];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.high);
+		@wipe(self.low);
+		@wipe(self.factors);
 	}
 
 	/// Starts a new hash.

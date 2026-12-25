@@ -15,7 +15,7 @@ from copy import copy
 
 from .type_text import no_length, worked_out
 from .loader import TYPE_NAME, Language, Type, a, renamed, split
-from .meta import resolve_derived
+from .derived import lacks, resolve_derived
 from .reader import LENGTH, Feature, covers, qualifiers, qualify_type
 
 
@@ -152,13 +152,11 @@ class Types(dict):
         super().__init__(language.types)
         self.language, self.generic, self.starting = language, dict(language.generic), False
         self.has_native = any(type.native for type in language.types.values())
+        self.deriving: set[str] = set()  # the types whose categories are being worked out
         for name, shape in shapes.items():
             made = (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
             made.categories |= language.prelude_is.get(name, set())
         users = [found for found in self.values() if isinstance(found, UserType)]
-        if language.operator_categories:
-            for found in users:
-                self.add_protocols(found)
         for found in users:
             if found.shape["reference_counted"] is None:
                 found.reference_counted = self.resolve_rc(found.name, set())
@@ -233,21 +231,22 @@ class Types(dict):
                 return no_length(each, inner) or self.instance(each)
             if argument is None:
                 return self.instance(each)
+            if category is not None and category not in argument.categories:
+                resolve_derived(self, argument, value_parts)
             if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
                     and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
             if (category is not None and category not in argument.categories) or (
                     LENGTH in argument.categories and category != LENGTH):
                 category = category or "type"
-                return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+                return (f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+                        + self.lacks(each, category))
         given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
             given[generic.variadic] = tuple(arguments[split_at:])
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
-            if self.language.operator_categories:
-                self.add_protocols(made)
             if made.shape["reference_counted"] is None:
                 made.reference_counted = self.resolve_rc(name, set())
             resolve_derived(self, made, value_parts)
@@ -268,6 +267,9 @@ class Types(dict):
         if generic.derives:
             resolve_derived(self, made, value_parts)
         return made
+
+    def lacks(self, name: str, category: str | None) -> str:
+        return lacks(self, name, category, value_parts)
 
     def chain(self, name: str | None) -> list[UserType]:
         """A type, the type it extends, the one that extends, and so on. A type that the chain
@@ -410,6 +412,7 @@ class SymbolTable:
             self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
                 cats = ({category} - {None}) | set(cons.get(name, ()))
+                cats |= {language.operator_categories[op] for op, (key, *_) in language.keys.items() if key in cats}
                 counted = not cats or all(c in language.counted for c in cats)
                 concrete = [c for c in cats if c not in language.counted]
                 types = ([] if counted else [each for each in language.types.values()
@@ -418,6 +421,7 @@ class SymbolTable:
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and renamed(job["owner"], self.type_names)
+        self.types.starting = split(self.owner)[0] if own.get("constructor") else ""  # whose fixed fields it assigns
 
     def asked(self) -> dict:
         """The values of constants that the proofs of this declaration have read, for the result of its check."""
@@ -434,9 +438,9 @@ class SymbolTable:
             raise CheckError(word, "E0123", f"only compiler-generated bindings can use '{feature.label}'")
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
-        """The error for a use of something that this declaration can't use: what is private is for
-        the members of its type, and what isn't exported is for its package, and for the bodies of the language."""
-        if access == "private" and split(type)[0] != split(self.owner or "")[0]:
+        """The error for a use of something that this declaration can't use: what is private is for its type and
+        that type's members, and what isn't exported is for its package, and for the bodies of the language."""
+        if access == "private" and split(type)[0] != split(self.owner or f"{self.module}.{self.own['name']}")[0]:
             return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
         if not access and package != self.own["package"] and not (
                 word and word.expansion and word.expansion.feature):
@@ -451,6 +455,8 @@ class SymbolTable:
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
+            if accessor and word.text in each.fields:  # it answers for a property, and is read itself
+                break
             found = ((each.fields.get(word.text) or each.static_fields.get(word.text)) if field
                      else each.functions.get(word.text))
             if not field and found is not None:

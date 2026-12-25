@@ -32,16 +32,16 @@ string mslSource() {{
 	return {json.dumps(MSL)};
 }}
 
-ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
+ShaderModule metal(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {{
 	Vector<ShaderVariable>? outputs = stage == GpuShaderStage.Pixel ? [ShaderVariable(0)] : null;
-	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, x, y, z, bindings, null, 0, 0, 0, inputs, outputs), mslSource());
+	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), mslSource());
 }}
 
 void main() {{
 	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
 	GpuDevice other = createForBackend(GpuBackendKind.Metal, smallLimits()); try {{
 		Kernels k = Kernels(
-			metal("pulled", GpuShaderStage.Vertex, null, 1, 1, 1, pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
+			metal("pulled", GpuShaderStage.Vertex, inputs = pulledInputs()), metal("numbered", GpuShaderStage.Vertex), metal("shaded", GpuShaderStage.Pixel),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings()), metal("paint", GpuShaderStage.Compute, paintBindings()),
 			metal("copyWords", GpuShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
 			metal("placed", GpuShaderStage.Vertex), metal("tinted", GpuShaderStage.Pixel), metal("mixed", GpuShaderStage.Pixel, mixedBindings())
@@ -81,10 +81,10 @@ void main() {
 
 
 D3D12_MAIN = HLSL_KERNEL_SRC + f"""
-ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo>? bindings = null, i32 x = 1, i32 y = 1, i32 z = 1) {{
+ShaderModule dxil(string name, GpuShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1) {{
 	Map<string, string> sources = {{{", ".join(f"{json.dumps(name)}: {json.dumps(source)}" for name, (_, source) in HLSL.items())}}};
 	string profile = stage == GpuShaderStage.Vertex ? "vs_5_0" : (stage == GpuShaderStage.Pixel ? "ps_5_0" : "cs_5_0");
-	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, x, y, z, bindings), compileHlsl(name, profile, sources[name] || ""));
+	return ShaderModule.fromEmbedded(ShaderFormat.Dxil, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings), compileHlsl(name, profile, sources[name] || ""));
 }}
 
 /// "numbered" as btrc compiles it: it adds the first vertex and the first instance, which are in b0 of space 1.
@@ -121,7 +121,7 @@ void main() {{
 		Kernels k = Kernels(
 			dxil("pulled", GpuShaderStage.Vertex), dxil("numbered", GpuShaderStage.Vertex), dxil("shaded", GpuShaderStage.Pixel),
 			dxil("copyWords", GpuShaderStage.Compute), dxil("paint", GpuShaderStage.Compute, paintBindings()),
-			dxil("copyWords", GpuShaderStage.Compute, null, WIDE_X, WIDE_Y, WIDE_Z),
+			dxil("copyWords", GpuShaderStage.Compute, x = WIDE_X, y = WIDE_Y, z = WIDE_Z),
 			dxil("placed", GpuShaderStage.Vertex), dxil("tinted", GpuShaderStage.Pixel), dxil("mixed", GpuShaderStage.Pixel, mixedBindings())
 		);
 		runRules(dev, other, k);

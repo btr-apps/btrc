@@ -9,12 +9,7 @@ type AtomicCell<T : scalar>;
 
 /// The first value of a cell, before another thread can reach it (only with `native = true`).
 @native @irreducible("@cell(value)")
-AtomicCell<T> cell<T : scalar>(T value);
-
-/// The name of the function that this is in, such as `Shelf.fill`, as UTF-8 with a 0 behind it. In a shorthand's body it is
-/// the function that uses the shorthand, and in a closure the one that has it.
-@native @irreducible("@functionName")
-Address<u8> functionName();
+AtomicCell<T> atomicCell<T : scalar>(T value);
 
 /// Background task producing a value of type `T`, supplied by the prelude.
 @prelude(Library.Core.Concurrency.Task.Task)
@@ -84,7 +79,8 @@ Effect sendEffect();
 Parameter exclusiveParameter(Parameter parameter);
 
 /// Gives the caller an object that nothing else has, so any thread can change what it gets from the function. The function
-/// made the object, or got it through `@exclusive`.
+/// made the object, or got it through `@exclusive`. Of a list the caller has the list alone: its items are those of the list
+/// that it was copied from, so if they are objects, other code can have them too.
 @irreducible("@exclusive member") @exclusive
 Member exclusiveMember(Member member);
 
@@ -113,13 +109,13 @@ Member constrainedMember<T>(TypeName<T> type, OfType<T> category, Member member)
 /// complete.
 @reducible("spawn(entry)") @contextual("spawn")
 Task<T> spawnTask<T>(@forbids(sharedMut) Closure<T> entry) {
-	Task.start(entry, @functionName)
+	Task.start(entry, @sourceLocation())
 }
 
 /// Starts a void `entry` on a background thread and returns a `VoidTask`. The end of the program stops it too: see above.
 @reducible("spawn(entry)") @contextual("spawn") @overload
 VoidTask spawnVoid(@forbids(sharedMut) Closure<void> entry) {
-	VoidTask.start(entry, @functionName)
+	VoidTask.start(entry, @sourceLocation())
 }
 
 /// Runs `body` for every item in `items` across worker threads.

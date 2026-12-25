@@ -276,7 +276,7 @@ class TLSWireCodec {
 	private static Vector<TLSSignatureScheme> knownSchemes(Vector<u16> numbers) {
 		Vector<TLSSignatureScheme> schemes = Vector<TLSSignatureScheme>();
 		for number in numbers {
-			TLSSignatureScheme? scheme = tlsSignatureSchemeFromWire(number);
+			TLSSignatureScheme? scheme = TLSSignatureScheme.of(number);
 			if (scheme != null) {
 				schemes.push(scheme);
 			}
@@ -297,7 +297,7 @@ class TLSWireCodec {
 			throw TLSError("TLS 1.3 downgrade canary detected in ServerHello.random", TLSAlertDescription.IllegalParameter);
 		}
 		MemoryRange<u8> sessionId = TLSWireCodec.readSessionId(reader);
-		TLSCipherSuite? suite = tlsCipherSuiteFromWire(reader.readU16BE());
+		TLSCipherSuite? suite = TLSCipherSuite.of(reader.readU16BE());
 		if (suite == null) {
 			throw TLSError("ServerHello selected unsupported cipher suite", TLSAlertDescription.IllegalParameter);
 		}
@@ -318,7 +318,7 @@ class TLSWireCodec {
 					throw TLSError("ServerHello selected a version that wasn't offered", TLSAlertDescription.IllegalParameter);
 				}
 			} else if (extension.isAt(TLSExtensionType.KeyShare)) {
-				TLSNamedGroup? group = tlsNamedGroupFromWire(content.readU16BE());
+				TLSNamedGroup? group = TLSNamedGroup.of(content.readU16BE());
 				if (group == null) {
 					throw TLSError("ServerHello key_share selected unsupported named group", TLSAlertDescription.IllegalParameter);
 				}
@@ -501,7 +501,7 @@ class TLSWireCodec {
 				hello.supportsTLS13 = extension.onlyNumbers(1).contains(TLS_VERSION_13);
 			} else if (extension.isAt(TLSExtensionType.SupportedGroups)) {
 				for number in extension.onlyNumbers(2) {
-					TLSNamedGroup? group = tlsNamedGroupFromWire(number);
+					TLSNamedGroup? group = TLSNamedGroup.of(number);
 					if (group != null && !hello.supportedGroups.contains(group)) {
 						hello.supportedGroups.push(group);
 					}
@@ -519,7 +519,7 @@ class TLSWireCodec {
 				for entry in TLSWireCodec.readShares(extension.onlyBlock(2, 0)) {
 					var (number, share) = entry;
 					hello.keyShareCount += 1;
-					TLSNamedGroup? group = tlsNamedGroupFromWire(number);
+					TLSNamedGroup? group = TLSNamedGroup.of(number);
 					if (group != null) {
 						TLSWireCodec.requireShareLength(group, share);
 						hello.keyShares.push((group, share));

@@ -13,7 +13,8 @@
 @partial
 @format(bitstream)
 @separator("_q")
-@file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (term 11 10) (relative val) (base md) (row 16) (rows cb) (lanes 4) (tpl br (ins 11 $dst)) (tpl cbr (ins 11 $t $f $cond)) (tpl ret_void (ins 10)))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
+@entries(gpuEntry)
+@file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (term 11 10) (relative val) (base md) (row 16) (rows cb) (lanes 4) (shared 32768) (tpl br (ins 11 $dst)) (tpl cbr (ins 11 $t $f $cond)) (tpl ret_void (ins 10)))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
 	extension = "dxil")
 target dxil;
 
@@ -56,8 +57,15 @@ helper dxilMetadata;
 
 /// Resources: `(srv slot)`, `(uav slot)` and `(cbv slot space bytes)` declare one and make its handle. Each list numbers
 /// its own from 0, for the metadata and for `PSV0`.
-@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $what $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.$n 0) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$what (undef %p_$what)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro uav ($slot) (property 16) (resource uav uav 1 (count uav.md) $slot 0 7 (mi 11) (no) (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
+@emit("", helpers = "(extern createHandle 2 %t_handle %t_i8 %t_i32 %t_i32 %t_i1)\n(macro pointer ($n $s) (def %s_$n ty types (rec 19 ascii:$s) (rec 20 0 %t_i32)) (def %p_$n ty types (rec 8 %s_$n 0)))\n(pointer srv struct.ByteAddressBuffer)\n(pointer uav struct.RWByteAddressBuffer)\n(pointer cbv constants)\n(macro resource ($kind $what $class $n $slot $space $psv *more) (flags resources 1) (put $kind.psv $psv $space $slot $slot) (put $kind.$n 0) (put $kind.md (node %md.$kind.$n (mi $n) (mv %p_$what (undef %p_$what)) %empty (mi $space) (mi $slot) (mi 1) *more)) (dx createHandle 57 (b $class) (i $n) (i $slot) (int %t_i1 0)))\n(macro no () (mv %t_i1 (int %t_i1 0)))\n(macro srv ($slot) (property 16) (resource srv srv 0 (count srv.md) $slot 0 4 (mi 11) (mi 0) 0))\n(macro coherent () (mv %t_i1 (int %t_i1 1)))\n(macro uav ($slot ($coherent (no))) (property 16) (resource uav uav 1 (count uav.md) $slot 0 7 (mi 11) $coherent (no) (no) 0))\n(macro cbv ($slot $space $bytes) (resource cbv cbv 2 (count cbv.md) $slot $space 2 (mi $bytes) 0))")
 helper dxilResources;
+
+/// Memory that a workgroup shares: for each scalar in its elements, an array in the address space 3, which the threads
+/// clear together. The place of an atomic element is `raw` with its buffer and its offset there, or `shared` with its
+/// pointer. A change is the code of an `atomicBinOp` and that of an `atomicrmw`. Another thread can change what `get`
+/// reads, so a buffer of atomic elements is `coherent`.
+@emit("", helpers = "(extern flattenedThreadIdInGroup.i32 1 %t_i32)\n(extern atomicCompareExchange.i32 3 %t_i32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(macro shared ($name $t $n) (def $name val globals (rec 7 (several $t $n) 14 0 0 3 0)))\n(macro atomic ($do $p *v) (atomic.at $do (part $p 0) $p *v))\n(macro atomic.at ($do $kind $p *v) (atomic.$do.$kind $p *v))\n(macro atomic.get.raw ($p) (op 26 (dx bufferLoad.i32 68 (part $p 1) (part $p 2) (undef %t_i32)) 0))\n(macro atomic.get.shared ($p) (op 20 (part $p 1) %t_i32 3 0))\n(macro atomic.set.raw ($p $v) (store:raw:%t_i32 (part $p 1) (part $p 2) 1 $v))\n(macro atomic.set.shared ($p $v) (eff 44 (part $p 1) $v 3 0))\n(macro atomic.change.raw ($p $op $rmw $v) (change (part $p 1) $op (part $p 2) $v))\n(macro atomic.change.shared ($p $op $rmw $v) (op 38 (part $p 1) $v $rmw 0 6 1))\n(macro atomic.trySet.raw ($p $old $new) (op 28 (dx atomicCompareExchange.i32 79 (part $p 1) (part $p 2) (undef %t_i32) (undef %t_i32) $old $new) $old 32))\n(macro atomic.trySet.shared ($p $old $new) (op 28 (op 26 (op 46 (part $p 1) $old $new 0 6 1 6 0) 0) $old 32))")
+helper dxilShared;
 
 /// Textures: `(texture slot shape type)` and `(sampler slot)` declare one in the register of its slot. `fetched` reads a
 /// texel at whole numbers, and `sampled` and `leveled` filter it, with the third coordinate and its offset for those that
@@ -85,7 +93,7 @@ helper dxilModule;
 helper dxilContainer;
 
 /// All of the above, which an entry point needs.
-@emit("{helper.dxilValues}{helper.dxilMath}{helper.dxilFunctions}{helper.dxilBuffers}{helper.dxilRows}{helper.dxilBytes}{helper.dxilMetadata}{helper.dxilResources}{helper.dxilTextures}{helper.dxilSignature}{helper.dxilInputs}{helper.dxilModule}{helper.dxilContainer}")
+@emit("{helper.dxilValues}{helper.dxilMath}{helper.dxilFunctions}{helper.dxilBuffers}{helper.dxilRows}{helper.dxilBytes}{helper.dxilMetadata}{helper.dxilResources}{helper.dxilShared}{helper.dxilTextures}{helper.dxilSignature}{helper.dxilInputs}{helper.dxilModule}{helper.dxilContainer}")
 helper dxil;
 
 // Scalar types (`f64` and `bf16` have none, and report E0143). `fit` wraps a result that is computed in more bits.
@@ -154,6 +162,8 @@ type Mat4;
 @emit("%t_{name}", stride = "{stride}", align = "{align}", eq = "%fn_eq_{name}", layouts = "(array %t_{name} {T} {N} {stride})",
 	helpers = "(fn %fn_eq_{name} ((%v_a %t_{name}) (%v_b %t_{name})) (%r %t_i1)\n\t(st %r (int %t_i1 1))\n\t(variable %n %t_i32 (i 0))\n\t(rep () (op 28 %n (i {N}) 36) ((st %n (plus %n (i 1))))\n\t\t((variable %a {T} (item %t_{name} %v_a %n))\n\t\t(variable %b {T} (item %t_{name} %v_b %n))\n\t\t(sel {T.equalItem} () ((st %r (int %t_i1 0)) (exit_loop))))))")
 type FixedArray;
+@when(T, i32, u32) @emit("{T}", stride = "4") type GpuAtomic;
+@emit("%t_{name}", layouts = "(array %t_{name} {T} {N} {T.stride})") type SharedArray;
 @emit("%t_{name}") type ReadBuffer;
 @emit("%t_{name}") type ReadWriteBuffer;
 @emit("%t_{name}") type WriteBuffer;
@@ -192,6 +202,7 @@ type FixedArray;
 @when(T, array) @emit("", declarations = "(lazy %v_{name} (table {type} {value.init}))") irreducible constant;
 @when(T, array) @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} (table {type} {value.init}))") irreducible staticConstant;
 @emit("", declarations = "(lazy %v_{name} {value})", declarationsCleanup = "(lazy %v_{name} (seq {before:\n} {value}))") irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(lazy %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
@@ -224,6 +235,7 @@ irreducible structDeclaration;
 @emit("(expand %fn_{owner}_qdefault_q{index})") irreducible omittedArgument;
 
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (srv {n})))") irreducible gpuReadBufferParam;
+@when(E, place) @emit("", resource = "(lazy %v_{name} (mem raw {E} (uav {n} (coherent))))") irreducible gpuRwBufferParam;
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (uav {n})))") irreducible gpuRwBufferParam;
 @emit("", resource = "(lazy %v_{name} (mem raw {E} (uav {n})))") irreducible gpuWriteBufferParam;
 @emit("", resource = "(lazy %v_{name} (texture {n} 2 {E.sign}))") irreducible gpuTexture2DParam;
@@ -243,7 +255,8 @@ irreducible structConstructor;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible function;
 @emit("(fn %fn_{name} ({parameters: }) (%r {result})\n\t{body:\n}){parameters.defaults+:\n}") irreducible staticMethod;
 
-@emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (flags props 1) (expand %fn_{name}))\n\t(container cs {name} 5 0x50060 0 (mi 4) (node %md.threads (mi {x:|64}) (mi {y:|1}) (mi {z:|1}))))")
+@emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (flags props 1) (expand %fn_{name}))\n\t(container cs {name} 5 0x50060 0 (mi 4) (node %md.threads (mi {x:|64}) (mi {y:|1}) (mi {z:|1}))))",
+	sharing = "{helper.dxil}(fn %fn_{name} () (%r {result})\n\t(variable %threads %t_i32 (mul (i {x:|64}) (mul (i {y:|1}) (i {z:|1}))))\n\t{kept:\n}\n\t(do barrier 80 (i 9))\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (flags props 1) (expand %fn_{name}))\n\t(container cs {name} 5 0x50060 0 (mi 4) (node %md.threads (mi {x:|64}) (mi {y:|1}) (mi {z:|1}))))")
 irreducible gpuCompute;
 @emit("{helper.dxil}(fn %fn_{name} () (%r {result})\n\t{body:\n})\n(entry {name} ({parameters.resource:\n})\n\t(seq (result SV_Position 3 1 9 3 4 4 15 0) (out4 f32 (expand %fn_{name})))\n\t(container vs {name} 1 0x10060 1))")
 irreducible gpuVertex;
@@ -324,6 +337,7 @@ irreducible forStep;
 @emit("{result}", before = "{first}") irreducible sequenceValue;
 @emit("(int %t_i1 1)") irreducible true;
 @emit("(int %t_i1 0)") irreducible false;
+@when(T, place) @emit("%v_{enclosing}_qs_{name}") irreducible read;
 @emit("%v_{name}") irreducible read;
 @emit("(expand %fn_{function} {arguments: })") irreducible call;
 @emit("(expand %fn_{function} {arguments: })") irreducible callStatic;
@@ -401,6 +415,7 @@ irreducible conditional;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec2Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec3Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec4Add;
+@emit("(op 2 {a} {b} 12)") irreducible vec4Xor;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec2Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec3Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec4Sub;
@@ -482,6 +497,7 @@ irreducible conditional;
 @emit("(expand %fn_{op} {object} {index})") irreducible indexGet;
 @emit("(expand %fn_{op} {object} {index} {value})") irreducible indexSet;
 @emit("(at {buffer} (mul {index} (i {T.stride})))") irreducible readBufferGet;
+@when(T, place) @emit("(parts raw {buffer} (mul {index} (i 4)))") irreducible rwBufferGet;
 @emit("(at {buffer} (mul {index} (i {T.stride})))") irreducible rwBufferGet;
 @emit("(at {buffer} (mul {index} (i {T.stride})))") irreducible writeBufferSlot;
 @emit("(st (at {buffer} (mul {index} (i {T.stride}))) {value})") irreducible writeBufferSet;
@@ -492,7 +508,25 @@ irreducible conditional;
 @emit("%vertex") irreducible gpuVertexIndex;
 @emit("%instance") irreducible gpuInstanceIndex;
 @emit("%pixel") irreducible gpuPixelPosition;
-@emit("(do barrier 80 (i 9))") irreducible workgroupBarrier;
+@emit("(do barrier 80 (i 11))") irreducible waitForWorkgroup;
+
+@emit("", declarations = "(lazy %v_{enclosing}_qs_{name} (global {SharedArray<T,N>} shared))", at = "{name}",
+	declared = "(variable %i %t_i32 (dx flattenedThreadIdInGroup.i32 96))\n\t(rep () (op 28 %i (i {N}) 36) ((st %i (plus %i %threads))) ((st (item {SharedArray<T,N>} %v_{enclosing}_qs_{name} %i) (zero {T}))))")
+irreducible sharedMemory;
+@when(T, place) @emit("(parts shared (address (item {SharedArray<T,N>} {memory} {index})))") irreducible sharedElement;
+@emit("(item {SharedArray<T,N>} {memory} {index})") irreducible sharedElement;
+@emit("(atomic get {place})") irreducible atomicGet;
+@emit("(atomic set {place} {value})") irreducible atomicSet;
+@emit("(atomic change {place} 8 0 {value})") irreducible atomicExchange;
+@emit("(atomic trySet {place} {values: })") irreducible atomicTrySet;
+@emit("(atomic change {place} 0 1 {value})") irreducible atomicAdd;
+@when(T, signed) @emit("(atomic change {place} 4 8 {value})") irreducible atomicMin;
+@emit("(atomic change {place} 6 10 {value})") irreducible atomicMin;
+@when(T, signed) @emit("(atomic change {place} 5 7 {value})") irreducible atomicMax;
+@emit("(atomic change {place} 7 9 {value})") irreducible atomicMax;
+@emit("(atomic change {place} 1 3 {value})") irreducible atomicAnd;
+@emit("(atomic change {place} 2 5 {value})") irreducible atomicOr;
+@emit("(atomic change {place} 3 6 {value})") irreducible atomicXor;
 @emit("(do discard 82 (int %t_i1 1))") irreducible discardPixel;
 @when(T, value) @emit("(int %t_i64 {T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(int %t_i64 {T.align})") irreducible alignOf;

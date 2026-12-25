@@ -192,7 +192,7 @@ f64 longestDelay(f32 milliseconds) {
 
 /// Stereo feedback delay processor embedding inline `DelayLine` structs (zero per-block RC traffic).
 public class DelayProcessor extends StatefulAudioProcessor {
-	f32 maxDelayMsVal;
+	public const f32 maxDelayMs;
 
 	public DelayProcessor(f32 maxDelayMs = 2000.0) {
 		super([
@@ -201,13 +201,11 @@ public class DelayProcessor extends StatefulAudioProcessor {
 			AudioParameter("feedback", "", ParameterRange(-0.95, 0.95, 0.3)),
 			AudioParameter("mix", "", ParameterRange(0.0, 1.0, 0.5))
 		]);
-		self.maxDelayMsVal = maxDelayMs;
+		self.maxDelayMs = maxDelayMs;
 	}
 
-	@inline @dsp public f32 maxDelayMs { get => self.maxDelayMsVal; }
-
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
-		f64 needed = Math.ceil((f64(self.maxDelayMsVal) * 0.001) * sampleRate) + 16.0;
+		f64 needed = Math.ceil((f64(self.maxDelayMs) * 0.001) * sampleRate) + 16.0;
 		if (!Math.isFinite(needed) || needed > f64(DELAY_LINE_MAX_CAPACITY)) {
 			throw InvalidArgumentError("DelayProcessor: the longest delay needs more than DELAY_LINE_MAX_CAPACITY samples at this rate");
 		}

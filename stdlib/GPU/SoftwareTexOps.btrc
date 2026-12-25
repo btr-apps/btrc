@@ -14,6 +14,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.PipelineDesc;
@@ -116,7 +117,7 @@ struct SoftwareSrgbTable {
 }
 
 /// The channels of a texel of an integer format, with 0, 0 and 1 for a missing green, blue and alpha.
-@send u32x4 readIntegerPixel(const MemoryRange<u8> src, i64 off, GpuFormat format) {
+@send u32x4 readIntegerPixel(MemoryRange<u8> src, i64 off, GpuFormat format) {
 	if (format == GpuFormat.R16Uint) {
 		return u32x4(u32(Bytes.readU16LE(src, off)), 0, 0, 1);
 	}
@@ -130,7 +131,7 @@ struct SoftwareSrgbTable {
 	return u32x4(r, 0, 0, 1);
 }
 
-@inline @send u8 readStencilU8(const MemoryRange<u8> src, i64 off, GpuFormat format) {
+@inline @send u8 readStencilU8(MemoryRange<u8> src, i64 off, GpuFormat format) {
 	return src[off + (format == GpuFormat.D24PlusStencil8 ? 3 : 4)];
 }
 
@@ -144,7 +145,7 @@ struct SoftwareSrgbTable {
 	return format == GpuFormat.D24PlusStencil8 ? f32(floatToUnorm(depth, SW_D24_MAX)) : depth;
 }
 
-@inline @send f32 readStoredDepth(const MemoryRange<u8> src, i64 off, GpuFormat format) {
+@inline @send f32 readStoredDepth(MemoryRange<u8> src, i64 off, GpuFormat format) {
 	u32 bits = Bytes.readU32LE(src, off);
 	return format == GpuFormat.D24PlusStencil8 ? f32(bits & SW_D24_MAX) : Math.f32FromBits(bits);
 }
@@ -182,8 +183,8 @@ class SoftwareTextureData {
 	bool integers;
 	MemoryRange<u8> bytes;
 
-	/// `bytes` has room for one sample of each texel. With more samples, the texture allocates its own memory.
-	SoftwareTextureData(GpuTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, const MemoryRange<u8> bytes) {
+	/// `bytes` has room for all samples, `sampleStrideBytes` for each.
+	SoftwareTextureData(GpuTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerStrideBytes, i64 sampleStrideBytes, MemoryRange<u8> bytes) {
 		self.width = desc.width;
 		self.height = desc.height;
 		self.arrayLayers = desc.depthOrArrayLayers;
@@ -194,10 +195,10 @@ class SoftwareTextureData {
 		self.mips = mips;
 		self.layerStrideBytes = layerStrideBytes;
 		self.texelBytes = i64(bytesPerPixel(desc.format));
-		self.sampleStrideBytes = bytes.length;
+		self.sampleStrideBytes = sampleStrideBytes;
 		self.srgb = isSrgbFormat(desc.format) ? SoftwareSrgbTable() : null;
 		self.integers = isInteger(desc.format);
-		self.bytes = desc.sampleCount > 1 ? MemoryRange.allocate<u8>(checkedMulPositive(bytes.length, i64(desc.sampleCount), "texture samples")) : bytes;
+		self.bytes = bytes;
 	}
 
 	MipLevelLayout mipAt(i32 mipLevel) {
@@ -543,14 +544,14 @@ void averageSoftwareLevel(SoftwareTextureData tex, i32 mip, i32 layer, i32 fromW
 
 /// Writes the average of the samples of each texel of `source` to `target`, which has one sample. sRGB colors are
 /// averaged as linear ones, as both APIs say.
-void resolveSoftwareSamples(SoftwareTextureData source, TextureRegion from, SoftwareTextureData target, TextureRegion to, i32 width, i32 height) {
+void resolveSoftwareSamples(SoftwareTextureData source, TextureRegion from, SoftwareTextureData target, TextureRegion to) {
 	i64 samples = i64(source.sampleCount);
 	bool plain = hasPlainBytes(source.format) && source.format == target.format;
 	f32 share = 1.0 / f32(source.sampleCount);
-	for (i32 y = 0; y < height; y += 1) {
-		i64 at = source.texelOffset(from.x, from.y + y, from.mipLevel, from.slice);
-		i64 out = target.texelOffset(to.x, to.y + y, to.mipLevel, to.slice);
-		for (i32 x = 0; x < width; x += 1) {
+	for (i32 y = 0; y < from.height; y += 1) {
+		i64 at = source.texelOffset(from.x, from.y + y, from.mipLevel, from.layer);
+		i64 out = target.texelOffset(to.x, to.y + y, to.mipLevel, to.layer);
+		for (i32 x = 0; x < from.width; x += 1) {
 			if (plain) {
 				for (i64 c = 0; c < source.texelBytes; c += 1) {
 					i64 sum = 0;

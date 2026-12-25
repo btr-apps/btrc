@@ -58,7 +58,7 @@ public struct FilmstripJourneyResult {
 			"sheet_width": JSONValue.Int(self.sheet.width),
 			"sheet_height": JSONValue.Int(self.sheet.height),
 			"labels": JSONValue.Array(self.labels.map((label) => JSONValue.Text(label))),
-			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest)))
+			"frame_sha256s": JSONValue.Array(self.frameSha256s.map((digest) => JSONValue.Text(digest))),
 		});
 	}
 
@@ -106,7 +106,7 @@ public class AutoQaReport {
 			"telemetry": self.telemetryStats.toJSONValue(),
 			"watchdog_stalls": Measure.json(self.watchdogStallCount),
 			"view_rebuilds": JSONValue.Int(self.viewRebuildCount),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		};
 		QaCoverageReport? suite = self.suiteReport;
 		if (suite != null) {
@@ -137,22 +137,16 @@ public class AutoQaHarness {
 
 		watchdog?.beat(0, QaPhase.Layout);
 		LayoutAuditReport layoutRep = LayoutAudit.audit(target);
-		for lv in layoutRep.violations {
-			violations.push(lv.toQaViolation());
-		}
+		violations.extend(layoutRep.violations.map((found) => found.toQaViolation()));
 
 		watchdog?.beat(1, QaPhase.Layout);
 		ResizeSweepReport resizeRep = UiMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget, watchdog);
-		for rv in resizeRep.violations {
-			violations.push(rv);
-		}
+		violations.extend(resizeRep.violations);
 
 		watchdog?.beat(2, QaPhase.Input);
 		UiTelemetry inputs = UiTelemetry(liveHz);
 		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, inputs, budget, watchdog);
-		for mv in monkeyRep.violations {
-			violations.push(mv);
-		}
+		violations.extend(monkeyRep.violations);
 		for (i64 i = 0; i < inputs.length; i += 1) {
 			telemetry.pushFrame(inputs[i]);
 		}
@@ -167,9 +161,7 @@ public class AutoQaHarness {
 			watchdog?.beat(3, QaPhase.Reconcile);
 			QaCoverageReport cov = suite.verifyFullCoverage();
 			suiteRep = cov;
-			for sv in cov.violations {
-				violations.push(sv);
-			}
+			violations.extend(cov.violations);
 		}
 
 		watchdog?.beat(0, QaPhase.Present);
@@ -198,12 +190,7 @@ public class AutoQaHarness {
 			}
 		}
 
-		bool passed = layoutRep.passed && resizeRep.passed && monkeyRep.passed && suiteRep.passed != false && goalRep.allPassed != false;
-		for v in violations {
-			if (v.failsGate) {
-				passed = false;
-			}
-		}
+		bool passed = layoutRep.passed && resizeRep.passed && monkeyRep.passed && suiteRep.passed != false && goalRep.allPassed != false && UiMonkey.passes(violations);
 		return AutoQaReport(passed, layoutRep, resizeRep, monkeyRep, suiteRep, goalRep, stats, stallCount, target.viewRebuildCount, violations);
 	}
 

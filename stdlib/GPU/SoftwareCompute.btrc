@@ -7,7 +7,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Gpu.CpuShader;
-import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.PipelineDesc;
@@ -15,6 +15,7 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareRasterSampler;
+import Library.GPU.SoftwareStages;
 import Library.GPU.SoftwareTexOps;
 
 const i64 SW_MAX_BIND_SLOTS = 32;
@@ -84,7 +85,7 @@ const i64 SW_STAGE_ROWS = 2;
 /// A shader that reaches past the end of a buffer gets an `IndexError`, and nothing of a write that goes partly past
 /// it is written. Only a texture coordinate can be out of range: a load takes the nearest texel, and a store does
 /// nothing. What a slot stands for is looked up once, when it's bound.
-public class SoftwareResourceTable implements ICpuTextures {
+class SoftwareResourceTable implements ICpuTextures {
 	Map<Handle<GpuBuffer>, SoftwareBufferData> buffers;
 	Map<Handle<GpuTexture>, SoftwareTextureData> textures;
 	Map<Handle<GpuSampler>, SamplerDesc> samplers;
@@ -204,7 +205,7 @@ public class SoftwareResourceTable implements ICpuTextures {
 	}
 
 	/// The bytes of what is bound at `slot`, from its offset on, which are at least `byteCount`.
-	MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
+	@send MemoryRange<u8> requireBytes(i32 slot, i64 byteCount) {
 		var (bytes, first) = self.requireBufferMem(slot, 0, byteCount);
 		return bytes.slice(first, self.bufferByteLength(slot));
 	}
@@ -263,7 +264,7 @@ public class SoftwareResourceTable implements ICpuTextures {
 		for (i64 i = self.activeSpecs.length - 1; i >= 0; i -= 1) {
 			ShaderSpecConstant sc = self.activeSpecs[i];
 			if (sc.id == id) {
-				return sc.asU32;
+				return sc.bits;
 			}
 		}
 		return defaultValue;
@@ -355,10 +356,19 @@ public class SoftwareResourceTable implements ICpuTextures {
 		return self.sampleTexture2DLevel(slot, sampler, at.x, at.y, level, layer);
 	}
 
+	/// Level 0: only a pixel shader has a level that fits.
+	@send public f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer) {
+		return self.filtered(slot, sampler, at, layer, 0.0);
+	}
+
 	@send public u32x3 size(i32 slot, u32 level) {
 		SoftwareTextureData tex = self.requireTexture(slot);
 		i32 mip = nearestIndex(level);
 		return u32x3(u32(textureMipExtent(tex.width, mip)), u32(textureMipExtent(tex.height, mip)), u32(tex.sliceCountForMip(mip)));
+	}
+
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {
+		self.storeTexel2D(slot, nearestIndex(at.x), nearestIndex(at.y), color);
 	}
 
 	/// Stores floats. A texture of whole numbers takes them rounded towards zero.
@@ -593,11 +603,7 @@ class SoftwareComputeRunner {
 		c.resources.setSpecConstants(pipe.specConstants);
 		CpuShader? cpu = pipe.cpu;
 		if (cpu != null) {
-			for binding in pipe.shader.bindings {
-				if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
-					self.cpuRun.setMemory(binding.slot, c.resources.requireBytes(binding.slot, binding.byteSize));
-				}
-			}
+			bindSoftwareMemory(self.cpuRun, pipe.shader.bindings, c.resources);
 			self.cpuRun.dispatch(cpu, groupsX, groupsY, groupsZ);
 			return;
 		}

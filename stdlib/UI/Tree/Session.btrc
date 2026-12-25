@@ -2,7 +2,7 @@
 //! `ControlHost`, `Commands`, `Keymap`, `GestureRecognizer` and `Animator`.
 
 import Library.Core.Memory.Runtime;
-import Library.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Time.Clock;
@@ -18,6 +18,7 @@ import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -39,6 +40,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	Handle<View> draggedNode = Handle();
 	Point dragStart = Point();
+	/// The dialog that asks whether a command should run, or none.
+	Handle<View> question = Handle();
 	public const Animator animator;
 	f64 viewportW;
 	f64 viewportH;
@@ -65,11 +68,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.backend = backend;
 		self.frameCapture = capture;
 		self.host = host;
-		Commands commands = Commands();
-		self.commands = commands;
-		host.runCommand = (name) => {
-			commands.execute(name);
-		};
+		self.commands = Commands();
 		self.keymap = Keymap();
 		self.gestures = GestureRecognizer();
 		self.animator = Animator();
@@ -79,6 +78,9 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		self.backingScale = backingScale;
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
+		host.runCommand = (name) => {
+			@weak(self)?.run(name);
+		};
 	}
 
 	/// Creates a deterministic headless `GpuSdfBackend` session with explicit hardware/test `displayRefreshHz`.
@@ -100,6 +102,25 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		if (self.isClosed) {
 			throw StateError("UiSession is closed");
 		}
+	}
+
+	/// Runs the command `name`. One that needs a confirmation runs after a person has given it, in a dialog.
+	private void run(string name) {
+		try {
+			self.commands.execute(name);
+		} catch (ConfirmationError needed) {
+			self.ask(needed.command);
+		}
+	}
+
+	private void ask(Command command) {
+		if (self.host.tree.isValid(self.question)) {
+			self.host.destroySubtree(self.question);
+		}
+		Commands commands = self.commands;
+		self.question = askBefore(self.host, command, () => {
+			commands.execute(command.name, confirmed = true);
+		});
 	}
 
 	/// Does one frame, and returns how many nodes were arranged: moves the animations by `dtSeconds`, shows what has changed,
@@ -134,7 +155,8 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		}
 	}
 
-	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions.
+	/// Reconciles dirty properties and runs 6-pass layout at the
+	/// session's logical viewport dimensions.
 	public i64 sync() {
 		self.ensureOpen();
 		return self.host.syncFrame(self.viewportW, self.viewportH);
@@ -198,7 +220,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					restX = movedX != 0.0 ? 0.0 : restX;
 					restY = movedY != 0.0 ? 0.0 : restY;
 				}
-			} else if (self.host.scrollHandlers.has(node)) {
+			} else if (self.host.handlers[node].scroll != null) {
 				self.host.dispatchScroll(node, restX, restY);
 				taken = true;
 				break;
@@ -216,7 +238,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 
 	/// Presses the node at `(x, y)`, and returns whether the press is for something: a slider that can now be dragged, or
 	/// a node that takes a click.
-	private bool press(f64 x, f64 y, i64 timestampNanos) {
+	private bool press(f64 x, f64 y) {
 		ControlHost host = self.host;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
@@ -235,10 +257,10 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
 			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
 			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
-			self.gestures.pointerDown(hit, x, y, timestampNanos, host.tree.valueOf(hit), low, high, perPixel);
+			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
 			return host.beginSliderGesture(hit);
 		}
-		self.gestures.pointerDown(hit, x, y, timestampNanos);
+		self.gestures.pointerDown(hit, x, y);
 		return true;
 	}
 
@@ -248,7 +270,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		ViewTree tree = self.host.tree;
 		Handle<View> node = target;
 		while (tree.isValid(node)) {
-			if (self.host.dragHandlers.has(node)) {
+			if (self.host.handlers[node].drag != null) {
 				return node;
 			}
 			ControlKind kind = tree.kindOf(node);
@@ -267,8 +289,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, at));
 	}
 
-	/// Cancels what a person is doing, as Escape does: a drag, or else the change of a field's text.
+	/// Cancels what a person is doing, as Escape does: the question about a command, a drag, or the change of a field's text.
 	private bool cancel() {
+		if (self.host.tree.isValid(self.question)) {
+			self.host.destroySubtree(self.question);
+			return true;
+		}
 		bool moved = self.gestures.phase == GesturePhase.Dragging;
 		bool pressed = self.gestures.cancel() != GestureActionKind.None;
 		// Where the drag began, so nothing is moved.
@@ -365,21 +391,21 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				f64 cur = self.host.tree.valueOf(target);
 				f64 span = hi - lo;
 				f64 vpp = span > 0.0 ? (span / DEFAULT_DRAG_SWEEP_PX) : DEFAULT_VALUE_PER_PIXEL;
-				self.gestures.pointerDown(target, startX, startY, 1, cur, lo, hi, vpp);
-				self.gestures.pointerMove(endX, endY, 2, optionFine);
+				self.gestures.pointerDown(target, startX, startY, cur, lo, hi, vpp);
+				self.gestures.pointerMove(endX, endY, optionFine);
 				if (commit) {
 					self.gestures.pointerUp(endX, endY, 3);
 					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 				}
 				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
-			case UiSyntheticEvent.PointerDown(x, y, ts):
-				return self.press(x, y, ts);
-			case UiSyntheticEvent.PointerMove(x, y, ts):
+			case UiSyntheticEvent.PointerDown(x, y, _ts):
+				return self.press(x, y);
+			case UiSyntheticEvent.PointerMove(x, y, _ts):
 				Handle<View> active = self.pressedNode;
 				if (active.isNone) {
 					return false;
 				}
-				GestureActionKind moveAct = self.gestures.pointerMove(x, y, ts, false);
+				GestureActionKind moveAct = self.gestures.pointerMove(x, y);
 				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
 					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 				}
@@ -394,7 +420,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				if (pressed == null || self.typesInField(pressed)) {
 					return false;
 				}
-				KeyDispatchOutcome res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
+				KeyDispatchOutcome res = KeyDispatchOutcome.Command;
+				try {
+					res = self.keymap.press(pressed, self.commands, self.isAppleShortcuts);
+				} catch (ConfirmationError needed) {
+					self.ask(needed.command);
+				}
 				switch (res) {
 					case KeyDispatchOutcome.FocusNext:
 						return !self.host.focusNext().isNone;

@@ -44,7 +44,7 @@ public struct ResizeSweepReport {
 			"view_rebuilds_after": JSONValue.Int(self.viewRebuildsAfter),
 			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 
@@ -68,7 +68,7 @@ public struct PlaybackReport {
 			"passed": JSONValue.Bool(self.passed),
 			"frames": JSONValue.Int(self.frames),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 
@@ -102,7 +102,7 @@ public struct MonkeyRunReport {
 			"view_rebuild_delta": JSONValue.Int(self.viewRebuildDelta),
 			"actions": JSONValue.Array(self.actions.map((action) => JSONValue.Text(action))),
 			"telemetry": self.stats.toJSONValue(),
-			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue()))
+			"violations": JSONValue.Array(self.violations.map((violation) => violation.toJSONValue())),
 		});
 	}
 
@@ -117,9 +117,7 @@ public class UiMonkey {
 	/// Adds what `stats` breaks of `budget`, or, without one, that `what` allocated anything in a frame.
 	private static void holdTo(QaBudget? budget, TelemetryStats stats, string what, Vector<QaViolation> violations) {
 		if (budget != null) {
-			for broken in budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount) {
-				violations.push(broken);
-			}
+			violations.extend(budget.evaluate(stats.timedP99Ns, stats.maxAllocDelta, Measure.residentBytes(), stats.hitchCount));
 			return;
 		}
 		i64? most = stats.maxAllocDelta;
@@ -128,7 +126,8 @@ public class UiMonkey {
 		}
 	}
 
-	private static bool passes(Vector<QaViolation> violations) {
+	/// Whether none of `violations` is one that a run fails with.
+	static bool passes(Vector<QaViolation> violations) {
 		for found in violations {
 			if (found.failsGate) {
 				return false;

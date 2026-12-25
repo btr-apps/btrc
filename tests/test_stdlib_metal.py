@@ -132,7 +132,10 @@ import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 
 void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();
@@ -158,7 +161,7 @@ void main() {{
 		}}
 		bool renderPipeRejected = false;
 		try {{
-			GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("rp", GpuFormat.RGBA8Unorm));
+			GpuRenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromLibrary("missingVert", GpuShaderStage.Vertex), ShaderModule.fromLibrary("missingFrag", GpuShaderStage.Pixel), label = "rp"));
 			rp.close();
 		}} catch (StateError e) {{
 			renderPipeRejected = true;
@@ -301,16 +304,16 @@ void main() {{
 			GpuBuffer stage = dev.createBuffer(tex.mipByteSize(0), BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST, 256, "stage");
 			try {{
 				GpuCommandEncoder enc2 = dev.createCommandEncoder("tex-pass");
-				enc2.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 1.0, 0.0, 1.0);
+				enc2.beginRenderPass(ColorAttachmentDesc(tex.id, clearColor = f32x4(0.0, 1.0, 0.0, 1.0)));
 				enc2.endRenderPass();
-				enc2.copyTextureToBuffer(tex.id, 0, 0, 0, 8, 4, stage.id, 0, tex.mipRowPitch(0));
+				enc2.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 8, 4), BufferRows(stage.id, 0, tex.mipRowPitch(0)));
 				dev.queue.submit(enc2.finish());
 				MemoryRange<u8> mip0 = tex.readMipBytes(0, 0);
 				MemoryRange<u8> rb = stage.readBytes(0, 16);
 				// Truthful Draw / DrawIndexed rejection (never silently bumps executed.draws!)
 				bool drawRejected = false;
 				GpuCommandEncoder drawEnc = dev.createCommandEncoder("bad-draw");
-				drawEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+				drawEnc.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
 				drawEnc.draw(3);
 				drawEnc.endRenderPass();
 				try {{
@@ -320,7 +323,7 @@ void main() {{
 				}}
 				bool drawIdxRejected = false;
 				GpuCommandEncoder drawIdxEnc = dev.createCommandEncoder("bad-draw-idx");
-				drawIdxEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+				drawIdxEnc.beginRenderPass(ColorAttachmentDesc(tex.id, GpuLoadOp.Load));
 				drawIdxEnc.drawIndexed(3);
 				drawIdxEnc.endRenderPass();
 				try {{
@@ -358,9 +361,9 @@ void main() {{
 				}}
 				subBuf.writeBytes(0, patch);
 				GpuCommandEncoder encMip = dev.createCommandEncoder("mip1-subrect");
-				encMip.beginRenderPass(mipTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 1.0, 1.0);
+				encMip.beginRenderPass(ColorAttachmentDesc(mipTex.id, clearColor = f32x4(0.0, 0.0, 1.0, 1.0)));
 				encMip.endRenderPass();
-				encMip.copyBufferToTexture(subBuf.id, 0, 8, mipTex.id, 1, 1, 2, 2, 2);
+				encMip.copyBufferToTexture(BufferRows(subBuf.id, 0, 8), TextureRegion(mipTex.id, 1, 2, 2, 2, 1));
 				dev.queue.submit(encMip.finish());
 				MemoryRange<u8> mip0Clear = mipTex.readMipBytes(0, 0);
 				MemoryRange<u8> mip1Bytes = mipTex.readMipBytes(1, 0);
@@ -399,7 +402,7 @@ void main() {{
 				try {{
 					i64 copiesBefore = dev.executed.copies;
 					GpuCommandEncoder encUnalignTex = dev.createCommandEncoder("unaligned-buf-to-tex");
-					encUnalignTex.copyBufferToTexture(uBufA.id, 5, 3, r8Tex.id, 0, 1, 2, 3, 1);
+					encUnalignTex.copyBufferToTexture(BufferRows(uBufA.id, 5, 3), TextureRegion(r8Tex.id, 1, 2, 3, 1));
 					dev.queue.submit(encUnalignTex.finish());
 					MemoryRange<u8> r8Bytes = r8Tex.readMipBytes(0, 0);
 					i64 r8Pitch = r8Tex.mipRowPitch(0);
@@ -474,6 +477,7 @@ import Library.GPU.Formats;
 import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
 
 void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();
@@ -503,7 +507,7 @@ void main() {{
 
 						// 1. GpuCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
 						GpuCommandEncoder enc = dev.createCommandEncoder("coexist-slots");
-						enc.beginRenderPass(srcTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.8, 0.4, 1.0, 1.0);
+						enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f32x4(0.8, 0.4, 1.0, 1.0)));
 						enc.endRenderPass();
 						enc.beginComputePass();
 						enc.setComputePipeline(pipe.id);
@@ -609,6 +613,7 @@ import Library.GPU.Formats;
 import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
+import Library.GPU.RenderPassDesc;
 
 void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();

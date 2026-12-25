@@ -1,6 +1,5 @@
 //! BLAKE2s: RFC 7693 constant-time cryptographic digest supporting 1..32 byte output and optional keying.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes, Hex};
 import Library.Crypto.BLAKE2b;
 import Library.Crypto.Digest;
@@ -28,7 +27,6 @@ public class BLAKE2s implements IDigest {
 	private i64 keyLen = 0;
 	private i64 blockLen = 0;
 	private u64 totalBytes = 0;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	/// Creates a BLAKE2s hasher with `outLen` bytes (`1..32`) and optional `key` (`0..32` bytes).
 	public BLAKE2s(i64 outLen = 32, const MemoryRange<u8>? key = null) {
@@ -50,15 +48,14 @@ public class BLAKE2s implements IDigest {
 	}
 
 	~BLAKE2s() {
-		self.h = [0; BLAKE2S_STATE_WORDS];
-		self.keyBlock = [0; BLAKE2S_WORK_WORDS];
+		@wipe(self.h);
+		@wipe(self.keyBlock);
 		self.wipeBlock();
 	}
 
 	@noThrow @realtime private void wipeBlock() {
-		self.v = [0; BLAKE2S_WORK_WORDS];
-		self.m = [0; BLAKE2S_WORK_WORDS];
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+		@wipe(self.v);
+		@wipe(self.m);
 	}
 
 	/// Resets this hasher to its initial (possibly keyed) state without reallocating buffers.

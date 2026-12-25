@@ -7,14 +7,12 @@ import os
 import re
 from pathlib import Path
 
-from .reader import COMMENTS, LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, read
+from .reader import LENGTH, Annotation, Bare, Declaration, Feature, LanguageError, Reader, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
-TARGET_DECL = re.compile(rb"(?:^|[;})\s])target\s+([A-Za-z_]\w*)\s*;")
-DEFAULT_ANN = re.compile(rb'@default\b(?:\s*\(\s*system\s*=\s*"([^"]*)"\s*\))?')
-PLAIN = re.compile(rb'"[^"\\;{}]*"')  # a string that can't be read as code
-EXTENDS_ANN = re.compile(rb"@extends\s*\(\s*([A-Za-z_]\w*)\s*\)")
+# A target's declaration, which isn't in a comment or a string.
+TARGET_DECL = re.compile(r'^(?:[^"/\n]|"(?:[^"\\\n]|\\.)*")*\btarget(?:\s|//.*\n)+\w+(?:\s|//.*\n)*;', re.MULTILINE)
 FLAG_STAGES = ("compile", "link", "source", "system", "framework", "beside", "archive", "name")
 SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
@@ -102,17 +100,13 @@ def resolve_targets(language) -> None:
     for name, tfile in language.targets.items():
         if tfile.target is None:
             continue
-        exts = tfile.target.all("extends")
-        if len(exts) > 1:
-            raise LanguageError(f"{exts[1].where}: target '{name}' already has @extends")
-        if exts:
-            vals = exts[0].values
-            if len(vals) != 1 or not isinstance(vals[0], Bare):
-                raise LanguageError(f"{exts[0].where}: @extends on target '{name}' names one parent target")
-            pname = str(vals[0])
+        if (extends := optional_only(tfile.target, "extends")) is not None:
+            if len(extends.values) != 1 or not isinstance(extends.values[0], Bare):
+                raise LanguageError(f"{extends.where}: @extends on target '{name}' names one parent target")
+            pname = str(extends.values[0])
             if pname not in language.targets or language.targets[pname].target is None:
-                raise LanguageError(f"{exts[0].where}: target '{name}' extends unknown target '{pname}'")
-            parents[name] = (pname, exts[0].where)
+                raise LanguageError(f"{extends.where}: target '{name}' extends unknown target '{pname}'")
+            parents[name] = (pname, extends.where)
     done, visiting = set(), set()
 
     def resolve_one(name: str) -> None:
@@ -130,30 +124,14 @@ def resolve_targets(language) -> None:
         c_single = {a.name for a in cdecl.annotations if a.name in SINGLE_TARGET_ANN}
         inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends", "partial")
                      and a.name not in c_single]
-        cfile.target = Declaration(cdecl.keyword, cdecl.name, inherited + list(cdecl.annotations),
-                                   cdecl.generics, cdecl.variadic, cdecl.where)
-        for group, pmap in pfile.templates.items():
-            cmap = cfile.templates[group]
-            if group == "helper":
-                merged, done_c, c_keys = {}, set(), list(cmap)
-                for pk, pv in pmap.items():
-                    if pk in cmap:
-                        for ck in c_keys[:c_keys.index(pk)]:
-                            if ck not in done_c and ck not in pmap:
-                                merged[ck] = list(cmap[ck])
-                                done_c.add(ck)
-                        merged[pk] = list(cmap[pk])
-                        done_c.add(pk)
-                    else:
-                        merged[pk] = list(pv)
-                for ck in c_keys:
-                    if ck not in done_c:
-                        merged[ck] = list(cmap[ck])
-            else:
-                merged = {k: list(v) for k, v in pmap.items()}
-                for k, v in cmap.items():
-                    merged[k] = list(v)
-            cfile.templates[group] = merged
+        cdecl.annotations = inherited + cdecl.annotations
+        for group, theirs in pfile.templates.items():  # each template of its own goes before the inherited one after it
+            own, merged = cfile.templates[group], {}
+            for each in theirs:
+                before = list(own)[:list(own).index(each)] if each in own else []
+                merged.update({key: own[key] for key in before if key not in theirs})
+                merged[each] = own.get(each, theirs[each])
+            cfile.templates[group] = {**merged, **own}
         done.add(name)
 
     for name in list(language.targets):
@@ -173,25 +151,6 @@ def type_components(declaration: Declaration) -> int:
     return vals[0]
 
 
-def strip_braces(data: bytes) -> bytes:
-    """Replaces brace-delimited `{ ... }` bodies with `{}` so reducible bodies never match top-level decls."""
-    if b"{" not in data:
-        return data
-    out, depth = bytearray(), 0
-    for b in data:
-        if b == 123:
-            if depth == 0:
-                out.append(b)
-            depth += 1
-        elif b == 125 and depth > 0:
-            depth -= 1
-            if depth == 0:
-                out.append(b)
-        elif depth == 0:
-            out.append(b)
-    return bytes(out)
-
-
 def system() -> str:
     """What the operating system of this computer calls itself."""
     return os.environ.get("OS", "") if os.name == "nt" else os.uname().sysname
@@ -208,52 +167,45 @@ def files_of(directory: Path) -> list[Path]:
     return [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
 
 
+def default_of(target: Declaration) -> str | None:
+    """The system that a target's @default names, "" if it names none, and None without @default."""
+    said = optional_only(target, "default")
+    return None if said is None else str(said.named.get("system", ""))
+
+
+def targets_of(path: Path, file: str) -> list[Declaration]:
+    """The targets that a file declares, without reading what comes after the last one."""
+    text = path.read_text()
+    end = max((found.end() for found in TARGET_DECL.finditer(text)), default=0)
+    try:
+        declared = Reader(text[:end], file).declarations()
+    except LanguageError:  # what looks like the last one is in the body of a feature
+        declared = Reader(text, file).declarations()
+    return [each for each in declared if isinstance(each, Declaration) and each.keyword == "target"]
+
+
 def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:
-    """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
+    """Finds the `.btrd` files needed for one target without reading the templates of the others. Returns
     `(target_name, paths)`, or None when errors/ambiguity require loading every file."""
     paths = files_of(directory)
-    targets: dict[str, tuple[Path, Path, str | None, str]] = {}
-    for p in paths:
-        raw = p.read_bytes()
-        if b"target" not in raw:
-            continue
-        clean = strip_braces(COMMENTS.sub(lambda m: (m[1] if PLAIN.fullmatch(m[1]) else b'""') if m[1] else b"", raw))
-        found = list(TARGET_DECL.finditer(clean))
-        if len(found) > 1:
-            return None
-        if len(found) == 1:
-            name = found[0].group(1).decode("ascii")
-            if name in targets:
-                return None
-            prev = max(clean.rfind(b";", 0, found[0].start()), clean.rfind(b"}", 0, found[0].start()))
-            head = clean[prev + 1:found[0].start()]
-            default = DEFAULT_ANN.search(head)
-            em = EXTENDS_ANN.search(head)
-            par = em.group(1).decode("ascii") if em else ""
-            targets[name] = (p, p.relative_to(directory).parent / name,
-                             default and (default[1] or b"").decode(), par)
-    if not targets:
+    declared = [(path, each) for path in paths for each in targets_of(path, str(path.relative_to(directory)))]
+    targets = {each.name: each for _, each in declared}
+    files = {each.name: path for path, each in declared}
+    if len({*files.values()}) != len(declared) or len(targets) != len(declared):
         return None
-    if requested:
-        if requested not in targets:
+    chosen = [requested] if requested else [*targets] if len(targets) == 1 else defaults(
+        {name: default_of(each) for name, each in targets.items()})
+    if len(chosen) != 1:
+        return None
+    keep = []
+    while chosen:
+        if chosen[0] not in targets or chosen[0] in keep:
             return None
-        chosen = requested
-    elif len(targets) == 1:
-        chosen = next(iter(targets))
-    else:
-        defs = defaults({name: default for name, (*_, default, _) in targets.items()})
-        if len(defs) != 1:
-            return None
-        chosen = defs[0]
-    keep, cur = {chosen}, chosen
-    while parent := targets[cur][3]:
-        if parent not in targets or parent in keep:
-            return None
-        keep.add(parent)
-        cur = parent
-    skip_files = {tp for n, (tp, *_) in targets.items() if n not in keep}
-    skip_dirs = {td for n, (_, td, *_) in targets.items() if n not in keep}
-    return chosen, [p for p in paths if p not in skip_files and p.relative_to(directory).parent not in skip_dirs]
+        keep += chosen
+        chosen = [str(value) for each in targets[keep[-1]].all("extends") for value in each.values]
+    skipped = {files[name] for name in targets if name not in keep} | {
+        files[name].parent / name for name in targets if name not in keep}
+    return keep[0], [path for path in paths if path not in skipped and path.parent not in skipped]
 
 
 def escape_byte(pattern: str, byte: int, where: str) -> str:
@@ -410,8 +362,8 @@ def read_feature_meta(feature: Feature, where: str) -> None:
     """Validates and stores `@derives`, `@align`, and `@mutating` metadata on a `Feature`."""
     wraps = any(p.kind == feature.kind for p in feature.parameters)
     if der := [a for a in feature.annotations if a.name == "derives"]:
-        if "TypeName" not in feature.declares and not wraps:
-            raise LanguageError(f"{where}: @derives goes on a feature that declares a type, or wraps one that does")
+        if not {"TypeName", "Field"} & set(feature.declares) and not wraps:
+            raise LanguageError(f"{where}: @derives goes on a feature that declares a type or a field, or wraps one")
         feature.derives = parse_derives(der, where)
     if feature.annotation("align") is not None:
         if not wraps or [p.takes for p in feature.parameters].count("Number") != 1:
@@ -438,41 +390,3 @@ def register_categories(language, declared: list, op_cats: set[str], var_cats: s
     heap = ({c for f, c in declared if (rc := f.annotation("referenceCounted")) and not rc.values}
             | {c for t in language.generic.values() if t.heap for c in t.categories})
     language.heap_categories = frozenset(heap - non_heap - {None})
-
-
-def resolve_derived(types, found, parts_fn, visiting: set[str] | None = None) -> None:
-    """Adds transitively satisfied `@derives` categories onto a `UserType` or generic `Type`."""
-    vis = set() if visiting is None else visiting
-    if found.name in vis:
-        return
-    vis.add(found.name)
-    custom_ops: set[str] = set()
-    if found.shape is not None and found.instance_of is None:
-        feat = types.language.by_name.get(found.feature)
-        derives = (*(feat.derives if feat else ()), *(
-            types.language.by_name[around].derives if (around := found.shape.get("layout")) else ()))
-        parts = parts_fn(found)
-        custom_ops = {cat for op, cat in types.language.operator_categories.items()
-                      if any(not each.get("derived") for each in found.functions.get(op, ()))}
-    elif found.instance_of is not None and (gen := types.generic.get(found.instance_of)):
-        derives = gen.derives
-        parts = [e for n, a in found.arguments.items() for e in (a if isinstance(a, tuple) else (a,))
-                 if gen.generics.get(n) != LENGTH]
-    else:
-        return
-
-    def has_cat(p: str, c: str, seen: set[str]) -> bool:
-        if p in seen or (t := types.get(p)) is None:
-            return False
-        if c not in t.categories and (t.shape is not None or t.instance_of is not None):
-            resolve_derived(types, t, parts_fn, seen)
-        return c in t.categories
-
-    blocked, granted = {reqs for reqs, gr, *_ in derives if gr in custom_ops}, set()
-    for reqs, gr, mf, makes in derives:
-        if (reqs not in blocked and not (makes and gr in granted) and len(parts) >= mf
-                and all(all(has_cat(p, r, set(vis)) for r in reqs) for p in parts)):
-            found.categories |= {gr}
-            granted.add(gr)
-        elif makes:
-            found.functions = {op: each for op, each in found.functions.items() if not each[0].get("derived")}

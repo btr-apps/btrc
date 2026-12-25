@@ -78,33 +78,28 @@ MtlObject buildMetalSampler(MtlObject dev, SamplerDesc desc) {
 	return state;
 }
 
-MtlObject buildMetalStencilDescriptor(StencilFaceState face, u32 readMask, u32 writeMask) {
+MtlObject buildMetalStencilDescriptor(StencilFaceState face, DepthStencilState state) {
 	MtlObject st = checkMade(MTLStencilDescriptor_new(), "stencil descriptor");
 	MTLStencilDescriptor_setStencilCompareFunction(st, u64(metalCompareOp(face.compareOp)));
 	MTLStencilDescriptor_setStencilFailureOperation(st, u64(metalStencilOp(face.failOp)));
 	MTLStencilDescriptor_setDepthFailureOperation(st, u64(metalStencilOp(face.depthFailOp)));
 	MTLStencilDescriptor_setDepthStencilPassOperation(st, u64(metalStencilOp(face.passOp)));
-	MTLStencilDescriptor_setReadMask(st, readMask & STENCIL_MASK_ALL);
-	MTLStencilDescriptor_setWriteMask(st, writeMask & STENCIL_MASK_ALL);
+	MTLStencilDescriptor_setReadMask(st, state.stencilReadMask);
+	MTLStencilDescriptor_setWriteMask(st, state.stencilWriteMask);
 	return st;
 }
 
-/// Tells Metal where the vertex function finds its attributes.
-MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc) {
+/// Tells Metal where the vertex function finds its attributes. `needs` has an element for each layout of `desc`.
+MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc, Vector<GpuVertexNeed> needs) {
 	MtlObject? made = MTLVertexDescriptor_vertexDescriptor();
 	MtlObject? layouts = made == null ? null : MTLVertexDescriptor_layouts(made);
 	MtlObject? attributes = made == null ? null : MTLVertexDescriptor_attributes(made);
 	if (made == null || layouts == null || attributes == null) {
 		throw StateError("MTLVertexDescriptor.vertexDescriptor returned null");
 	}
-	for layout in desc.vertexLayouts {
-		// How far the attributes of one vertex reach.
-		i64 reach = 0;
-		for attribute in desc.vertexAttributes {
-			if (attribute.bufferSlot == layout.bufferSlot) {
-				reach = Math.max(reach, attribute.offset + vertexFormatByteSize(attribute.format));
-			}
-		}
+	for (i64 i = 0; i < desc.vertexLayouts.length; i += 1) {
+		VertexBufferLayoutDesc layout = desc.vertexLayouts[i];
+		i64 reach = needs[i].reach;
 		if (reach == 0) {
 			continue;
 		}
@@ -137,18 +132,14 @@ MtlObject buildMetalVertexDescriptor(RenderPipelineDesc desc) {
 
 /// Compiles `desc`, and puts the bindings that its functions use into `facts`.
 MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalShaderCache shaderCache, Vector<MtlObject> libraries, RenderPipelineDesc desc, GpuPipelineFacts facts) {
-	if (desc.vertexEntry.isEmpty) {
-		throw StateError("Metal render pipeline requires non-empty vertexEntry");
+	ShaderModule? vertex = desc.vertexShader;
+	if (vertex == null) {
+		throw missingVertexShader();
 	}
-	if (!desc.isDepthOnly && desc.pixelEntry.isEmpty) {
-		throw StateError("Metal render pipeline with color targets requires non-empty pixelEntry");
-	}
-	MtlObject vertFn = shaderCache.resolveFunction(dev, libraries, desc.vertexShader, desc.vertexEntry, GpuShaderStage.Vertex, desc.specializationConstants);
+	MtlObject vertFn = shaderCache.resolveFunction(dev, libraries, vertex, desc.specializationConstants);
 	requireInterfaces(desc, metalInputs(vertFn), null, null, null);
-	MtlObject? fragFn = null;
-	if (!desc.pixelEntry.isEmpty) {
-		fragFn = shaderCache.resolveFunction(dev, libraries, desc.pixelShader, desc.pixelEntry, GpuShaderStage.Pixel, desc.specializationConstants);
-	}
+	ShaderModule? pixel = desc.pixelShader;
+	MtlObject? fragFn = pixel != null ? shaderCache.resolveFunction(dev, libraries, pixel, desc.specializationConstants) : null;
 
 	MtlObject rpd = checkMade(MTLRenderPipelineDescriptor_new(), "render pipeline descriptor");
 	if (!desc.label.isEmpty) {
@@ -161,7 +152,7 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalShaderCach
 	MTLRenderPipelineDescriptor_setRasterSampleCount(rpd, u64(desc.sampleCount));
 
 	if (!desc.vertexAttributes.isEmpty) {
-		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(desc));
+		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(desc, facts.vertexNeeds));
 	}
 
 	Vector<ColorTargetState> targets = desc.colorTargets;
@@ -191,25 +182,19 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MtlObject dev, MetalShaderCach
 	}
 
 	MtlObject? dss = null;
-	GpuFormat? dFmt = desc.depthFormat;
-	if (dFmt != null) {
-		u64 mtlDepthFmt = u64(metalPixelFormat(dFmt));
+	DepthStencilState? depth = desc.depthStencil;
+	if (depth != null) {
+		u64 mtlDepthFmt = u64(metalPixelFormat(depth.format));
 		MTLRenderPipelineDescriptor_setDepthAttachmentPixelFormat(rpd, mtlDepthFmt);
-		if (hasStencil(dFmt)) {
+		if (hasStencil(depth.format)) {
 			MTLRenderPipelineDescriptor_setStencilAttachmentPixelFormat(rpd, mtlDepthFmt);
 		}
 		MtlObject dsd = checkMade(MTLDepthStencilDescriptor_new(), "depth and stencil descriptor");
-		MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(desc.depthCompare)));
-		MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, desc.depthWrite);
-		if (hasStencil(dFmt)) {
-			StencilFaceState? front = desc.stencilFront;
-			StencilFaceState? back = desc.stencilBack;
-			if (front != null) {
-				MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(front, desc.stencilReadMask, desc.stencilWriteMask));
-			}
-			if (back != null) {
-				MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(back, desc.stencilReadMask, desc.stencilWriteMask));
-			}
+		MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(depth.depthCompare)));
+		MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, depth.depthWrite);
+		if (depth.testsStencil) {
+			MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(depth.frontFace, depth));
+			MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(depth.backFace, depth));
 		}
 		dss = MTLDevice_newDepthStencilStateWithDescriptor(dev, dsd);
 		if (dss == null) {
@@ -275,14 +260,15 @@ class MetalPassTargets {
 	}
 
 	/// Fills the next color attachment.
-	void color(MetalTextureEntry entry, i32 mipLevel, i32 layer, GpuLoadOp loadOp, GpuStoreOp storeOp, f32 r, f32 g, f32 b, f32 a) {
+	void color(MetalTextureEntry entry, ColorAttachmentDesc desc) {
 		MtlObject target = self.colors[self.usedColors];
 		self.usedColors += 1;
-		MetalPassTargets.attach(target, entry, mipLevel, layer, loadOp);
-		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(storeOp)));
-		if (loadOp == GpuLoadOp.Clear) {
+		MetalPassTargets.attach(target, entry, desc.mipLevel, desc.arrayLayer, desc.loadOp);
+		MTLRenderPassAttachmentDescriptor_setStoreAction(target, u64(metalStoreOp(desc.storeOp)));
+		if (desc.loadOp == GpuLoadOp.Clear) {
 			GpuFormat format = entry.desc.format;
-			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(r, format), sanitizeMetalClearChannel(g, format), sanitizeMetalClearChannel(b, format), sanitizeMetalClearChannel(a, format)));
+			f32x4 clear = desc.clearColor;
+			MTLRenderPassColorAttachmentDescriptor_setClearColor(target, MtlClearColor(sanitizeMetalClearChannel(clear.x, format), sanitizeMetalClearChannel(clear.y, format), sanitizeMetalClearChannel(clear.z, format), sanitizeMetalClearChannel(clear.w, format)));
 		}
 	}
 
@@ -304,7 +290,7 @@ class MetalPassTargets {
 		if (hasStencil(entry.desc.format)) {
 			MetalPassTargets.attach(self.stencil, entry, desc.mipLevel, desc.arrayLayer, desc.stencilLoadOp);
 			MTLRenderPassAttachmentDescriptor_setStoreAction(self.stencil, u64(metalStoreOp(desc.stencilStoreOp)));
-			MTLRenderPassStencilAttachmentDescriptor_setClearStencil(self.stencil, desc.clearStencil & STENCIL_MASK_ALL);
+			MTLRenderPassStencilAttachmentDescriptor_setClearStencil(self.stencil, desc.clearStencil);
 		}
 	}
 

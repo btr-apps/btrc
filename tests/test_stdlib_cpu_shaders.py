@@ -48,11 +48,6 @@ const u32 TILE = 8;
 	output[Gpu.globalId().x] = input[Gpu.globalId().x + 1];
 }
 
-@gpu(compute) public void waits(ReadWriteBuffer<f32> output) {
-	output[Gpu.globalId().x] = 1.0;
-	workgroupBarrier();
-}
-
 /// Four numbers of a picture: a texel, a filtered place between two, the size of level 1, and a texel of a layer.
 @gpu(compute) public void looks(Texture2D<f32> picture, Sampler smooth, Texture2DArray<u32> numbers,
 	WriteBuffer<f32x4> output) {
@@ -144,8 +139,8 @@ void look(GpuDevice device, ShaderCalls shaders, GpuTexture picture, GpuTexture 
 	}
 	output.writeBytes(0, rows);
 	GpuCommandEncoder encoder = device.createCommandEncoder();
-	encoder.copyBufferToTexture(output.id, 0, 256, picture.id, 0, 0, 0, 2, 2);
-	encoder.copyBufferToTextureLayer(output.id, 512, 256, numbers.id, 0, 1, 0, 0, 2, 2);
+	encoder.copyBufferToTexture(BufferRows(output.id, 0, 256), TextureRegion(picture.id, 0, 0, 2, 2));
+	encoder.copyBufferToTexture(BufferRows(output.id, 512, 256), TextureRegion(numbers.id, 0, 0, 2, 2, 0, 1));
 	device.queue.submit(encoder.finish());
 	run(device, shaders, Gpu.call(looks, picture.argument(), smooth.argument(), numbers.argument(), output.argument()), 1);
 	MemoryRange<u8> made = output.readBytes(0, 64);
@@ -223,7 +218,6 @@ void all(GpuDevice device) {
 		GpuBuffer other = device.createBuffer(256, USAGE);
 		try {
 			Console.print(fault(device, shaders, Gpu.call(past, small.argument(), other.argument())));
-			Console.print(fault(device, shaders, Gpu.call(waits, small.argument())));
 		} finally {
 			other.close();
 		}
@@ -275,8 +269,7 @@ class CpuShaders(unittest.TestCase):
     def test_a_whole_function_runs_on_every_core(self):
         """Buffers from an offset on, a structure as a value, places of a group in a helper, textures, and faults."""
         self.assertEqual(self.lines(False), [
-            "true", "true true", "index 256 out of range for length 256",
-            "a function that waits for its group with workgroupBarrier() can't run on the CPU", *PICTURE,
+            "true", "true true", "index 256 out of range for length 256", *PICTURE,
             "the texture at software shader slot 2 has other numbers than the function reads"])
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")

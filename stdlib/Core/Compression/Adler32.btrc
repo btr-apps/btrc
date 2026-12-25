@@ -5,7 +5,7 @@ import Library.Core.MemoryRange;
 import Library.Core.String;
 
 /// Largest prime smaller than `65536` used as the RFC 1950 Adler-32 modulus.
-public const u32 ADLER32_MOD = 65521;
+const u32 ADLER32_MOD = 65521;
 
 /// The most bytes that both sums take without going past 32 bits, if they start below the modulus and every byte is 255: with
 /// `n` bytes the second one is at most `255 * n * (n + 1) / 2 + (n + 1) * 65520`.

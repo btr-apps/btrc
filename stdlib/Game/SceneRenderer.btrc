@@ -186,14 +186,26 @@ public class SceneRenderer {
 	u64 lastXformRev = 0;
 	u64 lastCamRev = 0;
 	GpuLoadOp lastLoadOp = GpuLoadOp.Clear;
-	f32x4 lastClearRgba = f32x4(0.0, 0.0, 0.0, 1.0);
-	i64 visibleCount = 0;
-	i64 culledCount = 0;
-	i64 slotRebuilds = 0;
-	i64 visRebuilds = 0;
-	i64 cmdRebuilds = 0;
-	i64 cacheHits = 0;
-	i64 uploads = 0;
+	f32x4 lastClearColor = f32x4(0.0, 0.0, 0.0, 1.0);
+
+	/// How many of the entities with a `Renderable` the last culling had in view, and how many it hadn't.
+	public i64 visibleSlotCount { get; private set; } = 0;
+	public i64 culledSlotCount { get; private set; } = 0;
+
+	/// How often the entities were read again.
+	public i64 slotRebuildCount { get; private set; } = 0;
+
+	/// How often the visibility of the entities was read again.
+	public i64 visibilityRebuildCount { get; private set; } = 0;
+
+	/// How often a command buffer was recorded.
+	public i64 commandRebuildCount { get; private set; } = 0;
+
+	/// How often the last one could be used again.
+	public i64 cacheHitCount { get; private set; } = 0;
+
+	/// How often the visible entities' world matrices were written to the GPU.
+	public i64 instanceUploadCount { get; private set; } = 0;
 
 	public SceneRenderer() {
 		MemoryRange<SceneCamera> camera = MemoryRange.allocate<SceneCamera>(1);
@@ -218,27 +230,8 @@ public class SceneRenderer {
 	/// How many entities have a `Renderable`.
 	@inline @realtime @range(min = 0) public i64 retainedSlotCount { get => self.slots.length; }
 
-	/// How many of them the last culling had in view, and how many it hadn't.
-	@inline @realtime public i64 visibleSlotCount { get => self.visibleCount; }
-	@inline @realtime public i64 culledSlotCount { get => self.culledCount; }
-
 	/// How many draws the last command buffer has.
 	@inline @realtime @range(min = 0) public i64 batchedDrawCount { get => self.batches.length; }
-
-	/// How often the entities were read again.
-	@inline @realtime public i64 slotRebuildCount { get => self.slotRebuilds; }
-
-	/// How often their visibility was read again.
-	@inline @realtime public i64 visibilityRebuildCount { get => self.visRebuilds; }
-
-	/// How often a command buffer was recorded.
-	@inline @realtime public i64 commandRebuildCount { get => self.cmdRebuilds; }
-
-	/// How often the last one could be used again.
-	@inline @realtime public i64 cacheHitCount { get => self.cacheHits; }
-
-	/// How often the visible entities' world matrices were written to the GPU.
-	@inline @realtime public i64 instanceUploadCount { get => self.uploads; }
 
 	/// Instance buffers that exist: one for each set of world matrices that a view still needs.
 	@inline @realtime @range(min = 0) public i64 instanceBufferCount { get => self.instanceBlocks.length; }
@@ -258,8 +251,8 @@ public class SceneRenderer {
 		self.lastVisRev = 0;
 		self.lastXformRev = 0;
 		self.lastCamRev = 0;
-		self.visibleCount = 0;
-		self.culledCount = 0;
+		self.visibleSlotCount = 0;
+		self.culledSlotCount = 0;
 	}
 
 	private static i64 compareSlots(RenderSlot a, RenderSlot b) {
@@ -339,7 +332,7 @@ public class SceneRenderer {
 				self.states[i].isShown = scene.isRowVisible(self.slots[i].row);
 			}
 			self.lastVisRev = scene.visibilityRevision;
-			self.visRebuilds += 1;
+			self.visibilityRebuildCount += 1;
 		}
 		if (xformDirty) {
 			for (i64 i = 0; i < self.slots.length; i += 1) {
@@ -370,7 +363,7 @@ public class SceneRenderer {
 		self.states.resize(self.slots.length, SlotState());
 		self.boundScene = scene;
 		self.lastRenderRev = scene.renderRevision;
-		self.slotRebuilds += 1;
+		self.slotRebuildCount += 1;
 	}
 
 	/// Finds out which slots `camera` sees, and returns how many.
@@ -388,8 +381,8 @@ public class SceneRenderer {
 			}
 			visible += isInView ? 1 : 0;
 		}
-		self.visibleCount = visible;
-		self.culledCount = states.length - visible;
+		self.visibleSlotCount = visible;
+		self.culledSlotCount = states.length - visible;
 		return visible;
 	}
 
@@ -472,7 +465,7 @@ public class SceneRenderer {
 
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
 	private void uploadInstances(Scene scene, GpuDevice device) {
-		i64 count = self.visibleCount;
+		i64 count = self.visibleSlotCount;
 		if (!self.instancesStale || count == 0) {
 			return;
 		}
@@ -492,7 +485,7 @@ public class SceneRenderer {
 		}
 		self.instances = block;
 		self.instancesStale = false;
-		self.uploads += 1;
+		self.instanceUploadCount += 1;
 	}
 
 	/// A command buffer that no caller still has to submit.
@@ -544,7 +537,7 @@ public class SceneRenderer {
 	/// The commands that draw what `camera` sees of `scene` to `colorTarget`: those of the last call if nothing has changed, and
 	/// new ones otherwise. The world matrices go to the GPU only when a transform or the set of visible entities changed.
 	/// A device or target that is closed, or a target of another device, is a `StateError`.
-	public GpuCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+	public GpuCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, GpuLoadOp loadOp = GpuLoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
 		if (device.isClosed) {
 			throw StateError("cannot build command buffer on closed GpuDevice");
 		}
@@ -554,10 +547,6 @@ public class SceneRenderer {
 		if (!device.ownsTexture(colorTarget)) {
 			throw StateError("colorTarget texture does not belong to this GpuDevice");
 		}
-		if (!Math.isFinite(f64(clearR)) || !Math.isFinite(f64(clearG)) || !Math.isFinite(f64(clearB)) || !Math.isFinite(f64(clearA))) {
-			throw InvalidArgumentError("SceneRenderer clear color components must be finite");
-		}
-		f32x4 clearVec = f32x4(clearR, clearG, clearB, clearA);
 		self.useDevice(device);
 		device.queue.poll();
 		self.reclaim(device);
@@ -567,9 +556,9 @@ public class SceneRenderer {
 		GpuTexture? prevTarget = self.boundTarget;
 		bool sameScene = prevScene === scene && self.lastRenderRev == scene.renderRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
 		bool sameCam = prevCam === camera && self.lastCamRev == camera.revision;
-		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
+		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearColor == clearColor;
 		if (cached != null && sameScene && sameCam && sameTarget) {
-			self.cacheHits += 1;
+			self.cacheHitCount += 1;
 			cached.giveOut(self.instances);
 			return cached.commands;
 		}
@@ -582,7 +571,7 @@ public class SceneRenderer {
 		self.cameraBlock[0] = SceneCamera(camera.viewProjectionMatrix, f32x4(eye.x, eye.y, eye.z, 1.0));
 		GpuCommandEncoder enc = self.encoder;
 		enc.reset();
-		enc.beginRenderPass(colorTarget.id, loadOp, GpuStoreOp.Store, clearR, clearG, clearB, clearA);
+		enc.beginRenderPass(ColorAttachmentDesc(colorTarget.id, loadOp, clearColor = clearColor));
 		Rect whole = Rect(0.0, 0.0, f64(colorTarget.width), f64(colorTarget.height));
 		enc.setViewport(whole);
 		enc.setScissor(whole);
@@ -611,7 +600,7 @@ public class SceneRenderer {
 			}
 			if (look.isIndexed) {
 				if (look.indexBufferId != boundIb) {
-					enc.setIndexBuffer(look.indexBufferId, 0, true);
+					enc.setIndexBuffer(look.indexBufferId);
 					boundIb = look.indexBufferId;
 				}
 				enc.drawIndexed(look.indexCount, batch.instanceCount, 0, 0, batch.firstInstance);
@@ -628,19 +617,19 @@ public class SceneRenderer {
 		self.boundTarget = colorTarget;
 		self.lastCamRev = camera.revision;
 		self.lastLoadOp = loadOp;
-		self.lastClearRgba = clearVec;
-		self.cmdRebuilds += 1;
+		self.lastClearColor = clearColor;
+		self.commandRebuildCount += 1;
 		return view.commands;
 	}
 
 	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
 	/// null if every slot of the stream is still in flight. A frame that ends with an error or with null holds nothing:
 	/// the stream has its slot and the renderer the memory of the view.
-	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("SceneRenderer: the time of a frame must not be negative");
 		}
-		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearR, clearG, clearB, clearA);
+		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearColor);
 		i64 startNs = nowNs || Clock.monotonicNanos();
 		i64 completed = device.queue.completedFence;
 		i64 fence = 0;

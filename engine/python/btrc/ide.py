@@ -1,4 +1,4 @@
-"""Incremental IDE query engine and stdio language server.
+"""What an editor asks the engine, each question and each answer a line of JSON. tools/btrc-editor is the server that asks.
 
 Reuses the build's query engine with in-memory buffer overlays and `recovery.parse_recovering`,
 caching position-independent per-declaration type, definition, and scope facts under declaration
@@ -7,18 +7,18 @@ cache keys.
 
 import json
 import os
-import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import bounds, ownership, rules, symbol_table
 from .build import LANGUAGE, Inputs
+from .formatter import format_source
 from .lexer import Tokens, location
 from .lowering import located
 from .program import Program
 from .queries import Engine
 from .recovery import (
-    collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, read_utf8, tok_span,
-    write_frame,
+    collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
 from .scheduler import Job, Pool
 from .store import digest, key
@@ -112,12 +112,12 @@ class IdeWorkspace:
         else:
             self.overlays[real] = text
             d = digest(text.encode())
-            listing = self.prog.listing.get(self.package)
-            if (listing is not None and real.startswith(self.package + os.sep)
-                    and real.endswith(f".{self.prog.language.name}") and real not in listing):
-                listing = sorted([*listing, real])
-                self.prog.listing[self.package] = listing
-                eng.change(("files", self.package), listing)
+        listing = self.prog.listing.get(self.package)
+        if (listing is not None and real.startswith(self.package + os.sep)
+                and real.endswith(f".{self.prog.language.name}") and (real in listing) == (d is None)):
+            listing = sorted({*listing, real} - ({real} if d is None else set()))
+            self.prog.listing[self.package] = listing
+            eng.change(("files", self.package), listing)
         self.prog.digests[real] = d
         eng.change(("file", real), d)
         return real
@@ -139,7 +139,10 @@ class IdeWorkspace:
         if parsed is None:
             return []
         raw = list(self.query(("diagnostics", real)))
-        if parsed["diagnostics"] and self.query(("module", real)) is not None:
+        used = self.query(("module", real)) is not None  # a file for another system isn't
+        if used and not raw:  # what a GPU can't do in the file's shaders
+            raw += self.query(("compiled errors", real))
+        if used and parsed["diagnostics"]:
             source = self.prog.read(real)
             tokens = self.prog.tokens_by_path.get(real)
             starts = tokens.starts if tokens else []
@@ -198,7 +201,7 @@ class IdeWorkspace:
                 rules.check(checker, checked)
                 ownership.check(checker, checked)
                 bounds.check(checker, checked)
-                facts = collect_facts(self.prog.language, checker, checked)
+                facts = collect_facts(self.prog.language, checker, checked, self.labels)
             except symbol_table.CheckError as error:  # the facts are those of what has no error
                 tries -= 1
                 if not tries or not left_out(self.prog.language, tree, located(error)[0]):
@@ -207,6 +210,15 @@ class IdeWorkspace:
         if ck is not None:
             self.facts_cache[ck] = facts
         return facts
+
+    def labels(self, function: dict) -> Iterable[str]:
+        """The names of a function's parameters. A checked declaration knows them only where it uses them."""
+        path = self.query(("table",))["names"].get(function.get("module"))
+        found = self.query(("signatures", path)) if path else None
+        named = [one["functions"].get(function["name"].rpartition(".")[2], ())
+                 for one in (found, *found["types"].values())] if found else []
+        return next((each.get("labels", ()) for row in named for each in row if all(
+            each.get(part) == function.get(part) for part in ("name", "n"))), function.get("labels", ()))
 
     def enclosing_decl(self, real: str, off: int) -> tuple[dict | None, Tokens | None]:
         parsed = self.query(("module", real)) and self.query(("parse", real))  # no module: a file for another system
@@ -305,6 +317,10 @@ class IdeWorkspace:
                 seen.add(label)
                 items.append({"label": label, "kind": kind, "detail": detail})
 
+        def add_function(label: str, function: dict) -> None:
+            add(label, "Function", fmt_sig(self.prog.language, label, function["parameters"], function["result"],
+                                           self.labels(function)))
+
         if dot_pos >= 0 and prefix_s[dot_pos + 1:] == typed:
             recv_s = prefix_s[:dot_pos].rstrip()
             r_start = len(recv_s)
@@ -322,7 +338,7 @@ class IdeWorkspace:
                         if "." not in fn:
                             add(fn, "Field", self.prog.language.spell(ft))
                     for mn, mlist in sorted(each.functions.items()):
-                        add(mn, "Function", fmt_sig(self.prog.language, mn, mlist[0]["parameters"], mlist[0]["result"]))
+                        add_function(mn, mlist[0])
                 return items
         for lo, ln, ty, _ in loc_list:
             if lo <= off:
@@ -332,7 +348,7 @@ class IdeWorkspace:
         scope = self.query(("scope", real)) or {"visible": []}
         for mod_p in [real, *scope["visible"]]:
             for fn, flist in sorted((self.query(("signatures", mod_p)) or {"functions": {}})["functions"].items()):
-                add(fn, "Function", fmt_sig(self.prog.language, fn, flist[0]["parameters"], flist[0]["result"]))
+                add_function(fn, flist[0])
             for word in sorted(self.query(("annotations", mod_p)) or ()):
                 add(word, "Annotation", f"@{word}")
         for tn in sorted(self.query(("types", real)) or ()):
@@ -352,9 +368,18 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
         if q in ("open", "change"):
             ws.set_buffer(params["path"], params["text"])
             return {"id": req_id, "result": ws.diagnostics(params["path"])}, False
-        if q == "close":
-            ws.close(params["path"])
+        if q in ("text", "close"):  # a new text without a check, or the text on the disk again
+            ws.set_buffer(params["path"], params.get("text"))
             return {"id": req_id, "result": True}, False
+        if q == "files":
+            ending = f".{ws.prog.language.name}"
+            return {"id": req_id, "result": [p for p in ws.prog.listing[ws.package] if p.endswith(ending)]}, False
+        if q == "words":  # for the colors of a text before it's checked
+            return {"id": req_id, "result": {"keywords": sorted(ws.prog.language.keywords),
+                                             "types": sorted(ws.prog.language.types)}}, False
+        if q == "format":
+            text = ws.prog.read(ws.norm(params["path"]))
+            return {"id": req_id, "result": format_source(text, ws.prog.language)}, False
         if q in ("diagnostics", "symbols"):
             fn = ws.diagnostics if q == "diagnostics" else ws.symbols
             return {"id": req_id, "result": fn(params["path"])}, False
@@ -367,37 +392,19 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
 
 
 def serve(ws: IdeWorkspace, stdin=None, stdout=None) -> int:
-    """Runs the stdio language server supporting both Content-Length framing and NDJSON."""
-    inp = sys.stdin.buffer if stdin is None else stdin
-    out = sys.stdout.buffer if stdout is None else stdout
-    out_bytes = stdout is None
-    while True:
-        raw_line = inp.readline()
-        if not raw_line:
-            return 0
-        is_bytes = isinstance(raw_line, bytes)
-        if stdin is not None and stdout is not None:
-            out_bytes = is_bytes
-        line = raw_line.decode("utf-8", errors="replace") if is_bytes else raw_line
-        stripped = line.strip()
-        if not stripped:
+    """Answers each question on the input, a line of JSON, with a line, until `shutdown` or the end of the input."""
+    out = stdout or open(1, "w", encoding="utf-8", errors="replace", newline="\n", closefd=False)
+    for line in stdin or open(0, encoding="utf-8", errors="replace", closefd=False):
+        if not line.strip():
             continue
-        framed = stripped.lower().startswith("content-length:")
         try:
-            if framed:
-                size = int(stripped.split(":", 1)[1].strip())
-                while (hdr := inp.readline()):
-                    if not (hdr.decode("utf-8", errors="replace") if is_bytes else hdr).strip():
-                        break
-                raw = read_utf8(inp, size, is_bytes)
-            else:
-                raw = stripped
-            obj = json.loads(raw)
-            if not isinstance(obj, dict):
+            if not isinstance(asked := json.loads(line), dict):
                 raise ValueError("request must be a JSON object")
-            resp, stop = dispatch(ws, obj)
-        except (ValueError, json.JSONDecodeError) as err:
-            resp, stop = {"id": None, "error": f"invalid request: {err}"}, False
-        write_frame(out, json.dumps(resp, separators=(",", ":"), ensure_ascii=False), framed, out_bytes)
+            answer, stop = dispatch(ws, asked)
+        except ValueError as error:
+            answer, stop = {"id": None, "error": f"invalid request: {error}"}, False
+        out.write(json.dumps(answer, separators=(",", ":"), ensure_ascii=False) + "\n")
+        out.flush()
         if stop:
-            return 0
+            break
+    return 0

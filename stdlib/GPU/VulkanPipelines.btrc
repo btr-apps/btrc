@@ -24,8 +24,8 @@ struct VkStageSource {
 	string entryPoint;
 	SpirvInterface declared;
 
-	/// Reads `shader`'s SPIR-V for a device with `limits`. `entry` replaces the module's own entry point unless it is empty.
-	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string entry, string what) {
+	/// Reads `shader`'s SPIR-V for a device with `limits`.
+	VkStageSource(VkDeviceLimits limits, ShaderModule shader, string what) {
 		if (shader.format != ShaderFormat.Spirv) {
 			throw InvalidArgumentError(f"Vulkan {what} requires a ShaderFormat.Spirv ShaderModule");
 		}
@@ -33,11 +33,10 @@ struct VkStageSource {
 		if (bytes == null) {
 			throw InvalidArgumentError(f"Vulkan {what} has no SPIR-V bytes");
 		}
-		string name = entry.isEmpty ? shader.entryPoint : entry;
 		self.code = bytes;
-		self.entryPoint = name;
-		SpirvInterface declared = reflectSpirv(bytes, name);
-		requireFloatModes(declared.floatModes, limits.floatModes, name);
+		self.entryPoint = shader.entryPoint;
+		SpirvInterface declared = reflectSpirv(bytes, shader.entryPoint);
+		requireFloatModes(declared.floatModes, limits.floatModes, shader.entryPoint);
 		self.declared = declared;
 	}
 
@@ -89,7 +88,7 @@ VkSpecializationInfo? buildVkSpecInfo(Vector<ShaderSpecConstant> specs) {
 			case ShaderSpecKind.Int32:
 				Bytes.writeI32LE(data, i * 4, sc.asI32);
 			case ShaderSpecKind.Uint32:
-				Bytes.writeU32LE(data, i * 4, sc.asU32);
+				Bytes.writeU32LE(data, i * 4, sc.bits);
 			case ShaderSpecKind.Float32:
 				Bytes.writeF32LE(data, i * 4, sc.asF32);
 		}
@@ -295,13 +294,13 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	VkDevice dev = gpu.device;
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
-		throw InvalidArgumentError("Vulkan createRenderPipeline requires a SPIR-V vertexShader");
+		throw missingVertexShader();
 	}
-	VkStageSource vertex = VkStageSource(gpu.limits, vMod, desc.vertexEntry, "vertex shader");
+	VkStageSource vertex = VkStageSource(gpu.limits, vMod, "vertex shader");
 	VkStageSource? pixel = null;
 	ShaderModule? pMod = desc.pixelShader;
 	if (pMod != null) {
-		pixel = VkStageSource(gpu.limits, pMod, desc.pixelEntry, "pixel shader");
+		pixel = VkStageSource(gpu.limits, pMod, "pixel shader");
 	}
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	vertex.addNeeds(found, STAGE_FIRST);
@@ -395,27 +394,27 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 
 		VkPipelineDepthStencilStateCreateInfo ds = VkPipelineDepthStencilStateCreateInfo();
 		ds.setSType(VK_STYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
-		GpuFormat? dFmt = desc.depthFormat;
-		if (dFmt != null) {
+		DepthStencilState? depth = desc.depthStencil;
+		if (depth != null) {
 			ds.setDepthTestEnable(1);
-			ds.setDepthWriteEnable(desc.depthWrite ? 1 : 0);
-			ds.setDepthCompareOp(vulkanCompareOp(desc.depthCompare));
-			StencilFaceState? f = desc.stencilFront;
-			StencilFaceState? b = desc.stencilBack;
-			if (f != null && b != null) {
+			ds.setDepthWriteEnable(depth.depthWrite ? 1 : 0);
+			ds.setDepthCompareOp(vulkanCompareOp(depth.depthCompare));
+			if (depth.testsStencil) {
+				StencilFaceState f = depth.frontFace;
+				StencilFaceState b = depth.backFace;
 				ds.setStencilTestEnable(1);
 				ds.setFrontFailOp(vulkanStencilOp(f.failOp));
 				ds.setFrontPassOp(vulkanStencilOp(f.passOp));
 				ds.setFrontDepthFailOp(vulkanStencilOp(f.depthFailOp));
 				ds.setFrontCompareOp(vulkanCompareOp(f.compareOp));
-				ds.setFrontCompareMask(desc.stencilReadMask);
-				ds.setFrontWriteMask(desc.stencilWriteMask);
+				ds.setFrontCompareMask(depth.stencilReadMask);
+				ds.setFrontWriteMask(depth.stencilWriteMask);
 				ds.setBackFailOp(vulkanStencilOp(b.failOp));
 				ds.setBackPassOp(vulkanStencilOp(b.passOp));
 				ds.setBackDepthFailOp(vulkanStencilOp(b.depthFailOp));
 				ds.setBackCompareOp(vulkanCompareOp(b.compareOp));
-				ds.setBackCompareMask(desc.stencilReadMask);
-				ds.setBackWriteMask(desc.stencilWriteMask);
+				ds.setBackCompareMask(depth.stencilReadMask);
+				ds.setBackWriteMask(depth.stencilWriteMask);
 			}
 		}
 
@@ -445,10 +444,10 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 			pr.setColorAttachmentCount(u32(colorCount));
 			pr.setPColorAttachmentFormats(colorFmtBytes);
 		}
-		if (dFmt != null) {
-			pr.setDepthAttachmentFormat(u32(vulkanFormat(dFmt)));
-			if (hasStencil(dFmt)) {
-				pr.setStencilAttachmentFormat(u32(vulkanFormat(dFmt)));
+		if (depth != null) {
+			pr.setDepthAttachmentFormat(u32(vulkanFormat(depth.format)));
+			if (hasStencil(depth.format)) {
+				pr.setStencilAttachmentFormat(u32(vulkanFormat(depth.format)));
 			}
 		}
 
@@ -496,7 +495,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 /// Compiles a SPIR-V compute `ShaderModule` into a `VkPipeline`. `facts` gets the shader's bindings.
 VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> specConstants, GpuPipelineFacts facts, GpuLimits limits, GpuFeatures features) {
 	VkDevice dev = gpu.device;
-	VkStageSource source = VkStageSource(gpu.limits, shader, "", "compute shader");
+	VkStageSource source = VkStageSource(gpu.limits, shader, "compute shader");
 	Vector<GpuBindingNeed> found = Vector<GpuBindingNeed>();
 	source.addNeeds(found, STAGE_FIRST);
 	facts.compiled(found);

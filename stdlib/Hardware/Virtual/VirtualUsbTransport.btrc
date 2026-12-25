@@ -20,7 +20,7 @@ public class VirtualUsbTransport implements IUsbTransport {
 
 	/// Returns a defensive copy of captured OUT payload at `index`.
 	public MemoryRange<u8> sentOutAt(i64 index) {
-		return copyBytes(self.sentOutPayloads[index]);
+		return self.sentOutPayloads[index].clone();
 	}
 
 	private void requireOpen() {
@@ -40,7 +40,7 @@ public class VirtualUsbTransport implements IUsbTransport {
 			q = Deque<MemoryRange<u8>>();
 			self.bulkInQueues[endpointAddress] = q;
 		}
-		q.pushBack(copyBytes(payload));
+		q.pushBack(payload.clone());
 	}
 
 	public void setConfiguration(u8 configValue) {
@@ -73,7 +73,7 @@ public class VirtualUsbTransport implements IUsbTransport {
 
 	public i64 bulkTransferOut(u8 endpointAddress, const MemoryRange<u8> payload) {
 		self.requireOpen();
-		self.sentOutPayloads.push(copyBytes(payload));
+		self.sentOutPayloads.push(payload.clone());
 		return payload.length;
 	}
 

@@ -578,7 +578,7 @@ void main() {
         lines = _run("""
 import Library.Core.Concurrency.JobQueue;
 import Library.Core.Concurrency.Atomic;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	BlockingQueue<i64> started = BlockingQueue<i64>();
@@ -601,7 +601,7 @@ void main() {
 	jobs.add(3, JobPriority.Visible, 200, 0, now);
 	jobs.add(1, JobPriority.Visible, 50, 0, now);
 	jobs.add(2, JobPriority.Visible, 100, 0, now);
-	bool wasStaleTaken = jobs.add(-2, JobPriority.Critical, 0, 0, old);
+	bool wasStaleTaken = !jobs.add(-2, JobPriority.Critical, 0, 0, old).isNone;
 	gate.push(1);
 	Console.print(f"{order.pop() || 0} {order.pop() || 0} {order.pop() || 0} {order.pop() || 0}");
 	Console.print(f"{wasStaleTaken}, {staleRan.get()} ran, {group.droppedCount} dropped");

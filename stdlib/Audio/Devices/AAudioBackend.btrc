@@ -194,7 +194,7 @@ struct AAudioKnownDevice {
 }
 
 /// Native Android backend.
-public class AAudioBackend implements IAudioDeviceBackend {
+class AAudioBackend implements IAudioDeviceBackend {
 	Atomic<i64> losses = Atomic<i64>(0);
 	i64 changes = 0;
 	Vector<AAudioKnownDevice> known = [];

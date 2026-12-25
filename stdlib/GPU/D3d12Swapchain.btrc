@@ -86,7 +86,6 @@ class D3d12SwapchainState {
 	private D3d12Objects? objects;
 	// Null for offscreen textures.
 	DxgiChain? chain = null;
-	SwapchainDesc desc;
 	FrameRing ring;
 	// By frame: whether a submission has put the back buffer in the state for presenting.
 	Vector<bool> handedOver;
@@ -96,34 +95,28 @@ class D3d12SwapchainState {
 	// What the GPU has to finish before the buffers can have a new size.
 	i64 resizeAfter = 0;
 
-	private D3d12SwapchainState(D3d12Objects d3d, SwapchainDesc desc, FrameRing ring) {
+	private D3d12SwapchainState(D3d12Objects d3d, FrameRing ring) {
 		self.objects = d3d;
-		self.desc = desc;
 		self.ring = ring;
-		self.width = desc.width;
-		self.height = desc.height;
+		self.width = ring.width;
+		self.height = ring.height;
 		Vector<bool> handed = Vector<bool>();
 		handed.resize(ring.frames.length, false);
 		self.handedOver = handed;
 	}
 
 	/// Opens a swapchain for `window`, an `HWND`, or on offscreen textures when it is zero.
-	static D3d12SwapchainState open(D3d12Objects d3d, GpuResourceTable resources, SwapchainDesc wanted, u64 window) {
-		SwapchainDesc desc = wanted;
-		DxgiChain? chain = null;
-		if (window != 0) {
-			GpuPresentMode mode = chooseD3d12PresentMode(d3d.gpu.factory, wanted.presentMode);
-			chain = createDxgiChain(d3d, wanted, mode, window);
-			desc = SwapchainDesc(wanted.width, wanted.height, wanted.refreshRateHz, wanted.format, wanted.bufferCount, mode, wanted.colorSpace, wanted.framebufferOnly, wanted.opaque, wanted.label);
-		}
-		f64 rateHz = wanted.rateOrDisplay(window != 0 ? desktopRefreshRate() : null);
+	static D3d12SwapchainState open(D3d12Objects d3d, GpuResourceTable resources, SwapchainDesc desc, u64 window) {
+		GpuPresentMode mode = window != 0 ? chooseD3d12PresentMode(d3d.gpu.factory, desc.presentMode) : desc.presentMode;
+		DxgiChain? chain = window != 0 ? createDxgiChain(d3d, desc, mode, window) : null;
+		f64 rateHz = desc.rateOrDisplay(window != 0 ? desktopRefreshRate() : null);
 		// Shaders can't read the buffers of a window.
-		FrameRing ring = FrameRing(resources, desc, rateHz, d3d.submits.finishTimes, window == 0 ? SWAPCHAIN_TEXTURE_USAGE : GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_RENDER_TARGET);
-		D3d12SwapchainState state = D3d12SwapchainState(d3d, desc, ring);
+		FrameRing ring = FrameRing(resources, desc, rateHz, d3d.submits.finishTimes, window == 0 ? SWAPCHAIN_TEXTURE_USAGE : GPU_TEXTURE_USAGE_COPY_SRC | GPU_TEXTURE_USAGE_RENDER_TARGET, presentMode = mode);
+		D3d12SwapchainState state = D3d12SwapchainState(d3d, ring);
 		state.chain = chain;
 		try {
 			for frame in ring.frames {
-				d3d.entries.swapchains.put(frame.textureId, state);
+				d3d.entries.swapchains[frame.textureId] = state;
 			}
 			if (chain == null) {
 				state.makeOffscreen(d3d, desc.width, desc.height);
@@ -149,8 +142,8 @@ class D3d12SwapchainState {
 
 	/// Makes offscreen textures. Those of the size before go when the GPU has finished with them.
 	private void makeOffscreen(D3d12Objects d3d, i32 width, i32 height) {
-		GpuTextureDesc texture = GpuTextureDesc(width, height, self.desc.format, SWAPCHAIN_TEXTURE_USAGE);
-		var (mips, _) = buildMipChain(width, height, 1, 1, self.desc.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
+		GpuTextureDesc texture = GpuTextureDesc(width, height, self.ring.format, SWAPCHAIN_TEXTURE_USAGE);
+		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
 		Vector<D3d12TextureEntry> made = Vector<D3d12TextureEntry>();
 		try {
 			for frame in self.ring.frames {
@@ -164,15 +157,15 @@ class D3d12SwapchainState {
 		}
 		self.dropEntries(d3d);
 		for (i64 i = 0; i < made.length; i += 1) {
-			d3d.entries.textures.put(self.ring.frames[i].textureId, made[i]);
+			d3d.entries.textures[self.ring.frames[i].textureId] = made[i];
 		}
 	}
 
 	/// Forgets the frames' textures. Offscreen ones go when the GPU has finished with them.
 	private void dropEntries(D3d12Objects d3d) {
 		for frame in self.ring.frames {
-			D3d12TextureEntry? entry = d3d.entries.textures.at(frame.textureId);
-			d3d.entries.textures.drop(frame.textureId);
+			D3d12TextureEntry? entry = d3d.entries.textures[frame.textureId];
+			d3d.entries.textures.remove(frame.textureId);
 			if (entry != null && self.chain == null) {
 				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
 				entry.release(d3d.heaps);
@@ -183,10 +176,10 @@ class D3d12SwapchainState {
 	/// Gets the back buffers, and makes the frames' textures at their size. Each gets its buffer when the frame is
 	/// acquired.
 	private void loadBuffers(D3d12Objects d3d, DxgiChain chain) {
-		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
-		var (mips, _) = buildMipChain(self.width, self.height, 1, 1, self.desc.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
+		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.ring.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
+		var (mips, _) = buildMipChain(self.width, self.height, 1, 1, self.ring.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			d3d.entries.textures.put(frame.textureId, D3d12TextureEntry(null, null, texture, mips));
+			d3d.entries.textures[frame.textureId] = D3d12TextureEntry(null, null, texture, mips);
 		}
 		D3d12TextureEntry shape = D3d12TextureEntry(null, null, texture, mips);
 		for (i64 i = 0; i < self.ring.frames.length; i += 1) {
@@ -218,7 +211,7 @@ class D3d12SwapchainState {
 		chain.tracks.clear();
 		d3d.encoder.forget();
 		try {
-			DXGISwapChain3_resizeBuffers(chain.handle, u32(self.ring.frames.length), u32(self.ring.width), u32(self.ring.height), dxgiFormat(linearFormat(self.desc.format)), chain.flags);
+			DXGISwapChain3_resizeBuffers(chain.handle, u32(self.ring.frames.length), u32(self.ring.width), u32(self.ring.height), dxgiFormat(linearFormat(self.ring.format)), chain.flags);
 			self.width = self.ring.width;
 			self.height = self.ring.height;
 		} finally {
@@ -323,10 +316,9 @@ class D3d12SwapchainState {
 
 	void cancel(SwapchainFrame frame) {
 		D3d12Objects? d3d = self.objects;
-		if (d3d == null || !frame.isAcquired) {
+		if (d3d == null || !self.ring.isAcquired(frame)) {
 			return;
 		}
-		self.ring.required(frame);
 		self.forget(d3d, frame);
 		self.ring.cancel(frame);
 	}
@@ -376,7 +368,7 @@ class D3d12SwapchainState {
 		} catch (IError ignored) {}
 		self.chain = null;
 		for frame in self.ring.frames {
-			d3d.entries.swapchains.drop(frame.textureId);
+			d3d.entries.swapchains.remove(frame.textureId);
 		}
 		self.ring.close();
 		self.objects = null;

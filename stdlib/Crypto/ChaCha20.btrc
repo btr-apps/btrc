@@ -1,6 +1,5 @@
 //! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
 
-import Library.Core.Concurrency.Atomic;
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
@@ -34,17 +33,15 @@ class ChaCha20Blocks {
 	private u32[CHACHA_BATCH_WORDS] rows = [0; CHACHA_BATCH_WORDS];
 	/// The number of the block in lane 0, negative while there is none.
 	private i64 first = -1;
-	private Atomic<u64> wipeFence = Atomic<u64>(0);
 
 	~ChaCha20Blocks() {
 		self.wipe();
 	}
 
 	@noThrow void wipe() {
-		self.state = [0; CHACHA_STATE_WORDS];
-		self.rows = [0; CHACHA_BATCH_WORDS];
+		@wipe(self.state);
+		@wipe(self.rows);
 		self.first = -1;
-		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Takes the key and the last four words of the state: a counter and a nonce, or HChaCha20's nonce of 16 bytes.
@@ -396,7 +393,7 @@ public class ChaCha20Poly1305 {
 		}
 		MemoryRange<u8> text = out.sliceTo(length);
 		if (!scratch.verifyTag(ciphertextAndTag, aad)) {
-			ConstantTime.wipe(text);
+			text.wipe();
 			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
 		}
 		text.copyFrom(ciphertextAndTag);
