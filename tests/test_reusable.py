@@ -98,8 +98,8 @@ class ReusableObjects(Case):
 
     def test_it_is_used_as_long_as_somebody_has_it(self):
         self.lines(
-            ["new true", "variable false 8", "argument false 8", "after it true", "field false true", "list false true", "structure false true",
-             "lambda false true", "call 8", "after the call true"],
+            ["new true", "variable false 8", "argument false 8", "after it true", "field false true", "list false true",
+             "structure false true", "lambda false true", "call 8", "after the call true"],
             "Reusable<Page> kept = Reusable(Page());",
             'Console.print(f"new {kept.isUnused}");',
             "{",
@@ -125,9 +125,8 @@ class ReusableObjects(Case):
             "bool inStructure = kept.isUnused;",
             "mark = null;",
             'Console.print(f"structure {inStructure} {kept.isUnused}");',
-            "Page held = kept.value;",
-            "Function<i64()>? later = () => held.number;",
-            "held = Page();",
+            "Function<i64()>? later = null;",
+            "{ Page held = kept.value; later = () => held.number; }",
             "bool inLambda = kept.isUnused;",
             "later = null;",
             'Console.print(f"lambda {inLambda} {kept.isUnused}");',

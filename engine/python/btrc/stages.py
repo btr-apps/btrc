@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader, releases
+from . import captures, effect_graph, interface as decls, jobs, layout, manifest, ownership, packages, reader, releases
 from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants
@@ -319,7 +319,7 @@ class Stages(Annotations, Constants, Run):
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
         priv_rc = releases.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
-        made = ownership.build_shape(type, ctors, module, package, word, visible, named, own,
+        made = layout.build_shape(type, ctors, module, package, word, visible, named, own,
                                      table["native"][table["owner"][path]], priv_rc, full, qualified)
         made["_d"] = key("shape", made)
         return made
