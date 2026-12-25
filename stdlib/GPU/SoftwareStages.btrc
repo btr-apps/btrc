@@ -13,7 +13,11 @@ import Library.GPU.SoftwareTexOps;
 @send void bindSoftwareMemory(CpuRun run, Vector<ShaderBindingInfo> bindings, SoftwareResourceTable resources) {
 	for binding in bindings {
 		if (binding.kind == ShaderBindingKind.StorageBuffer || binding.kind == ShaderBindingKind.Buffer) {
-			run.setMemory(binding.slot, resources.requireBytes(binding.slot, binding.byteSize));
+			MemoryRange<u8> bytes = resources.requireBound(binding.slot);
+			if (bytes.length < binding.byteSize) {
+				throw RangeError(0, binding.byteSize, bytes.length);
+			}
+			run.setMemory(binding.slot, bytes);
 		}
 	}
 	run.clearConstants();

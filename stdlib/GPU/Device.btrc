@@ -473,8 +473,8 @@ public class GpuDevice {
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		self.requireOpen();
 		i64 at = i64(format);
-		while (self.formats.length <= at) {
-			self.formats.push(null);
+		if (at >= self.formats.length) {
+			self.formats.resize(at + 1, null);
 		}
 		GpuFormatSupport? known = self.formats[at];
 		if (known != null) {

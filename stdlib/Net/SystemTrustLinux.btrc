@@ -1,4 +1,4 @@
-//! SystemTrustLinux: Linux and Android have their roots in files (see `TrustFilesPosix`), and nothing that judges a chain.
+//! SystemTrustLinux: Linux and Android have their roots in files (see `TrustFiles`), and nothing that judges a chain.
 
 import Library.Net.TLSKeySchedule;
 

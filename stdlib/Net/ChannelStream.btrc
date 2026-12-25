@@ -98,7 +98,7 @@ public class ChannelStream {
 		MemoryRange<u8> message = MemoryRange.allocate<u8>(count);
 		i64 have = 0;
 		while (have < count) {
-			i64 got = transport.readBefore(message.slice(have, count - have), deadlineNs);
+			i64 got = transport.readBefore(message.subrange(have, count - have), deadlineNs);
 			if (got <= 0) {
 				throw PlatformError("ChannelStream handshake", kind = ErrorKind.BrokenPipe, detail = "the peer ended the connection during the handshake");
 			}

@@ -188,19 +188,18 @@ public struct URL implements IFormattable {
 		if (p != null) {
 			return p;
 		}
-		if (self.scheme == "http" || self.scheme == "ws") {
-			return DEFAULT_HTTP_PORT;
+		switch (self.scheme) {
+			case "http", "ws":
+				return DEFAULT_HTTP_PORT;
+			case "https", "wss":
+				return DEFAULT_HTTPS_PORT;
+			case "ftp":
+				return DEFAULT_FTP_PORT;
+			case "ssh":
+				return DEFAULT_SSH_PORT;
+			default:
+				return null;
 		}
-		if (self.scheme == "https" || self.scheme == "wss") {
-			return DEFAULT_HTTPS_PORT;
-		}
-		if (self.scheme == "ftp") {
-			return DEFAULT_FTP_PORT;
-		}
-		if (self.scheme == "ssh") {
-			return DEFAULT_SSH_PORT;
-		}
-		return null;
 	} }
 
 	/// Serializes this URL back into canonical RFC 3986 string form.

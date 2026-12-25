@@ -340,11 +340,14 @@ public class CommandLine {
 				f64? number = word.parseF64();
 				return number == null || !Math.isFinite(number) ? null : JSONValue.Number(number);
 			case ParameterKind.Flag:
-				string answer = word.trim().toLowerASCII();
-				if (answer == "yes" || answer == "true" || answer == "on" || answer == "1") {
-					return JSONValue.Bool(true);
+				switch (word.trim().toLowerASCII()) {
+					case "yes", "true", "on", "1":
+						return JSONValue.Bool(true);
+					case "no", "false", "off", "0":
+						return JSONValue.Bool(false);
+					default:
+						return null;
 				}
-				return answer == "no" || answer == "false" || answer == "off" || answer == "0" ? JSONValue.Bool(false) : null;
 			case ParameterKind.Object:
 				try {
 					JSONValue parsed = JSON.parse(word);
