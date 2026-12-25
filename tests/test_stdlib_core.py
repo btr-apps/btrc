@@ -564,14 +564,14 @@ void main() {
 	nulNameBytes[0] = 'a';
 	nulNameBytes[1] = 0;
 	nulNameBytes[2] = 'b';
-	bool gzNulErr = false;
+	bool gzNULErr = false;
 	try {
 		Gzip.compress("hi".toBytes(), string.fromBytes(nulNameBytes, 3));
 	} catch (InvalidArgumentError e) {
-		gzNulErr = true;
+		gzNULErr = true;
 	}
 	bool jsonNullOk = JSON.isNull(JSONValue.Null) && !JSON.isNull(JSONValue.Int(0)) && !JSON.isNull(JSONValue.Bool(false));
-	Console.print(f"polish:{brFmtErr && defCompErr && brCompErr && gzNulErr && jsonNullOk}");
+	Console.print(f"polish:{brFmtErr && defCompErr && brCompErr && gzNULErr && jsonNullOk}");
 }
 """)
         self.assertEqual(lines, ["polish:true"])

@@ -21,7 +21,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 SIZE = 50_000_000
 
 PROGRAM = """import Library.Core.Memory.Runtime;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming};
 import Library.Core.Time.Clock;
 import Library.System.{File, Process};

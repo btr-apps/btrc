@@ -6,27 +6,27 @@
 import Library.Core.Collections.Handle;
 import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.GPU.FrameClock;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
-import Library.GPU.Resources;
+import Library.GPU.ResourceTable;
 
 /// What every backend can do with a swapchain's texture, if the description doesn't ask for `framebufferOnly`.
 const u32 SWAPCHAIN_TEXTURE_USAGE = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
 
 /// The frames that a swapchain hands out, one for each of its buffers, each with a texture ID of its own.
 class FrameRing {
-	GpuResourceTable resources;
+	GPUResourceTable resources;
 	FrameStream stream;
 	Vector<SwapchainFrame> frames;
 	// The slot of each frame that the program has.
 	Vector<FrameSlot?> slots;
-	GpuFormat format;
-	GpuPresentMode presentMode;
-	GpuColorSpace colorSpace;
+	GPUFormat format;
+	GPUPresentMode presentMode;
+	GPUColorSpace colorSpace;
 	i32 width;
 	i32 height;
 	i64 presentedFrames = 0;
@@ -34,7 +34,7 @@ class FrameRing {
 
 	/// `usage` is what the backend can do with the textures. `format` and `presentMode` are the ones that the display took
 	/// instead of the description's.
-	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64? displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GpuFormat? format = null, GpuPresentMode? presentMode = null) {
+	FrameRing(GPUResourceTable resources, SwapchainDesc desc, f64? displayRateHz, IFrameClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GPUFormat? format = null, GPUPresentMode? presentMode = null) {
 		self.resources = resources;
 		self.stream = FrameStream.forDisplay(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
 		self.frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
@@ -44,9 +44,9 @@ class FrameRing {
 		self.colorSpace = desc.colorSpace;
 		self.width = desc.width;
 		self.height = desc.height;
-		GpuTextureDesc texture = GpuTextureDesc(desc.width, desc.height, self.format, desc.framebufferOnly ? TEXTURE_USAGE_RENDER_TARGET : usage);
+		GPUTextureDesc texture = GPUTextureDesc(desc.width, desc.height, self.format, desc.framebufferOnly ? TEXTURE_USAGE_RENDER_TARGET : usage);
 		for (i32 i = 0; i < desc.bufferCount; i += 1) {
-			Handle<GpuTexture> id = resources.addTexture(texture);
+			Handle<GPUTexture> id = resources.addTexture(texture);
 			resources.setAcquired(id, false);
 			self.frames.push(SwapchainFrame(0, i, id, desc.width, desc.height, self.format, 0));
 			self.slots.push(null);

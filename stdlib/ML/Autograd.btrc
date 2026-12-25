@@ -146,19 +146,19 @@ public class AutogradTape {
 	/// Differentiable ReLU activation.
 	public VarNode relu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.relu(), TapeOp.Relu, x);
+		return self.pushOp(x.value.relu(), TapeOp.ReLU, x);
 	}
 
 	/// Differentiable GELU activation (tanh approximation).
 	public VarNode gelu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.gelu(), TapeOp.Gelu, x);
+		return self.pushOp(x.value.gelu(), TapeOp.GELU, x);
 	}
 
 	/// Differentiable SiLU activation `x * sigmoid(x)`.
 	public VarNode silu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.silu(), TapeOp.Silu, x);
+		return self.pushOp(x.value.silu(), TapeOp.SiLU, x);
 	}
 
 	/// Differentiable softmax along the last dimension.
@@ -176,7 +176,7 @@ public class AutogradTape {
 	/// Differentiable root-mean-square normalization along the last dimension.
 	public VarNode rmsNorm(VarNode x, f32 eps = 1e-5) {
 		self.checkNode(x);
-		return self.pushOp(x.value.rmsNorm(null, eps), TapeOp.RmsNorm, x, null, eps);
+		return self.pushOp(x.value.rmsNorm(null, eps), TapeOp.RMSNorm, x, null, eps);
 	}
 
 	/// Differentiable reduction summing all elements into a `[1]` scalar tensor.
@@ -336,7 +336,7 @@ public class AutogradTape {
 					if (b.requiresGrad) {
 						AutogradTape.accumSameOrBroadcast(b.grad, a.value.transpose().matMul(dy), 1.0);
 					}
-				case TapeOp.Relu:
+				case TapeOp.ReLU:
 					if (a.requiresGrad) {
 						MemoryRange<f32> aGrad = a.grad.data;
 						MemoryRange<f32> x = a.value.data;
@@ -346,7 +346,7 @@ public class AutogradTape {
 							}
 						}
 					}
-				case TapeOp.Gelu:
+				case TapeOp.GELU:
 					if (a.requiresGrad) {
 						MemoryRange<f32> aGrad = a.grad.data;
 						MemoryRange<f32> x = a.value.data;
@@ -354,7 +354,7 @@ public class AutogradTape {
 							aGrad[i] += dy.data[i] * f32(geluSlope(f64(x[i])));
 						}
 					}
-				case TapeOp.Silu:
+				case TapeOp.SiLU:
 					if (a.requiresGrad) {
 						MemoryRange<f32> aGrad = a.grad.data;
 						MemoryRange<f32> x = a.value.data;
@@ -417,7 +417,7 @@ public class AutogradTape {
 							}
 						}
 					}
-				case TapeOp.RmsNorm:
+				case TapeOp.RMSNorm:
 					if (a.requiresGrad) {
 						MemoryRange<f32> aGrad = a.grad.data;
 						i64 cols = a.value.dim(a.value.rank - 1);
@@ -432,11 +432,11 @@ public class AutogradTape {
 								sq += x * x;
 								dotDyX += f64(dy.data[base + c]) * x;
 							}
-							f64 invRms = 1.0 / Math.sqrt(sq / f64(cols) + eps64);
-							f64 coeff = (invRms * invRms * invRms / f64(cols)) * dotDyX;
+							f64 invRMS = 1.0 / Math.sqrt(sq / f64(cols) + eps64);
+							f64 coeff = (invRMS * invRMS * invRMS / f64(cols)) * dotDyX;
 							for (i64 c = 0; c < cols; c += 1) {
 								i64 idx = base + c;
-								f64 dxc = f64(dy.data[idx]) * invRms - f64(a.value.data[idx]) * coeff;
+								f64 dxc = f64(dy.data[idx]) * invRMS - f64(a.value.data[idx]) * coeff;
 								aGrad[idx] += f32(dxc);
 							}
 						}
@@ -504,3 +504,6 @@ public class AutogradTape {
 		}
 	}
 }
+
+/// Recorded operations on `AutogradTape`.
+public enum TapeOp : u8 { Add = 0, Sub = 1, Mul = 2, MatMul = 3, ReLU = 4, GELU = 5, SiLU = 6, Softmax = 7, LayerNorm = 8, RMSNorm = 9, Sum = 10, Mean = 11, CrossEntropy = 12, Reshape = 13, Transpose = 14 }

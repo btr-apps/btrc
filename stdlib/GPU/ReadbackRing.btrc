@@ -2,7 +2,7 @@
 //! after the constructor, and nothing in it waits for the GPU.
 
 import Library.GPU.CommandEncoder;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.Queue;
 import Library.GPU.TransientMemory;
@@ -17,7 +17,7 @@ public enum ReadbackPollResult { Ready(i64 byteLength), Pending, Unknown }
 
 /// One slot, with GPU memory of its own, so that reading it never waits for a copy into another.
 class ReadbackSlot {
-	const GpuBuffer memory;
+	const GPUBuffer memory;
 	ReadbackSlotState state = ReadbackSlotState.Free;
 	// 0 if nobody wants the data any more. The slot is free once the GPU can't write to it.
 	i64 ticket = 0;
@@ -25,7 +25,7 @@ class ReadbackSlot {
 	i64 byteLength = 0;
 	i64 tag = 0;
 
-	ReadbackSlot(@closes GpuBuffer memory) {
+	ReadbackSlot(@closes GPUBuffer memory) {
 		self.memory = memory;
 	}
 }
@@ -46,7 +46,7 @@ public class ReadbackRing extends TransientMemory {
 	public const i64 capacity;
 	/// How many bytes fit in a slot.
 	public const i64 slotCapacityBytes;
-	const GpuQueue queue;
+	const GPUQueue queue;
 	Vector<ReadbackSlot> slots;
 	// Counts the tickets. A ticket is its count times `MAX_SLOTS`, plus its slot.
 	i64 ticketCount = 0;
@@ -56,7 +56,7 @@ public class ReadbackRing extends TransientMemory {
 	@realtime public i64 activeCount { get; private set; } = 0;
 
 	/// Takes `slotCount` buffers of `slotCapacityBytes` each from `device`.
-	public ReadbackRing(GpuDevice device, i64 slotCount, i64 slotCapacityBytes) {
+	public ReadbackRing(GPUDevice device, i64 slotCount, i64 slotCapacityBytes) {
 		super();
 		if (slotCount < 1 || slotCount > MAX_SLOTS || slotCapacityBytes < 1) {
 			throw InvalidArgumentError(f"a ReadbackRing has 1 to {MAX_SLOTS} slots of 1 byte or more");
@@ -93,7 +93,7 @@ public class ReadbackRing extends TransientMemory {
 
 	/// Records a copy of `byteCount` bytes of `src` into a free slot, both multiples of 4, and returns a ticket to
 	/// poll with, or null if every slot is busy: try again in a later frame. `pollNextReady` returns `tag` with the data.
-	public i64? requestCopy(GpuCommandEncoder enc, GpuBuffer src, i64 srcOffset, i64 byteCount, i64 tag = 0) {
+	public i64? requestCopy(GPUCommandEncoder enc, GPUBuffer src, i64 srcOffset, i64 byteCount, i64 tag = 0) {
 		if (byteCount <= 0 || byteCount > self.slotCapacityBytes) {
 			throw InvalidArgumentError(f"a slot of this ReadbackRing takes from 1 to {self.slotCapacityBytes} bytes, not {byteCount}");
 		}

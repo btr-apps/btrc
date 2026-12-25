@@ -26,7 +26,7 @@ string devicePath(SetupDevInfo devices, SpDeviceInterfaceData entry) {
 }
 
 /// Paths of the attached devices that offer the interface `kind`.
-Vector<string> presentDevicePaths(WinGuid kind) {
+Vector<string> presentDevicePaths(WinGUID kind) {
 	Vector<string> paths = Vector<string>();
 	SetupDevInfo devices = SetupDiGetClassDevsW(kind, null, null, u32(DIGCF_PRESENT() | DIGCF_DEVICEINTERFACE()));
 	try {

@@ -7,7 +7,7 @@
 //! `camera.viewProjection * (world * f32x4(local, 1.0))`.
 //! ```btrc
 //! import Library.GPU.Device;
-//! import Library.GPU.Formats;
+//! import Library.GPU.Format;
 //! import Library.GPU.FrameStream;
 //! import Library.Game.Scene;
 //! import Library.Game.SceneRenderer;
@@ -24,7 +24,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.Game.Scene;
 import Library.Geometry.{Bounds, Camera3D, Frustum, Rect};
@@ -53,12 +53,12 @@ public struct SceneCamera {
 
 /// World matrices of the visible entities, in draw order. Several views can draw from the same ones.
 class InstanceBlock {
-	const GpuBuffer buffer;
-	const GpuDevice device;
+	const GPUBuffer buffer;
+	const GPUDevice device;
 	/// Whether a view that is still needed draws from it, as of the latest `reclaim`.
 	bool isDrawn = false;
 
-	InstanceBlock(GpuDevice device, i64 bytes) {
+	InstanceBlock(GPUDevice device, i64 bytes) {
 		self.device = device;
 		self.buffer = device.createBuffer(bytes, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, 256, "SceneRenderer instances");
 	}
@@ -66,12 +66,12 @@ class InstanceBlock {
 
 /// The commands of a view, which are recorded again for another view once nobody needs them.
 class ViewBlock {
-	const Reusable<GpuCommandBuffer> commands = Reusable(GpuCommandBuffer.empty("SceneRenderer"));
-	const GpuDevice device;
+	const Reusable<GPUCommandBuffer> commands = Reusable(GPUCommandBuffer.empty("SceneRenderer"));
+	const GPUDevice device;
 	/// What the commands draw from, until they aren't needed any more.
 	InstanceBlock? instances = null;
 
-	ViewBlock(GpuDevice device) {
+	ViewBlock(GPUDevice device) {
 		self.device = device;
 	}
 
@@ -131,7 +131,7 @@ public class SceneRenderer {
 	/// One for each of `slots`.
 	private Vector<SlotState> states = Vector<SlotState>();
 	private Vector<DrawBatch> batches = Vector<DrawBatch>();
-	private GpuCommandEncoder encoder = GpuCommandEncoder("SceneRenderer");
+	private GPUCommandEncoder encoder = GPUCommandEncoder("SceneRenderer");
 	private Vector<ViewBlock> viewBlocks = Vector<ViewBlock>();
 	private Vector<InstanceBlock> instanceBlocks = Vector<InstanceBlock>();
 	private ViewBlock? cached = null;
@@ -142,13 +142,13 @@ public class SceneRenderer {
 	private bool instancesStale = true;
 	Scene? boundScene = null;
 	Camera3D? boundCamera = null;
-	GpuDevice? boundDevice = null;
-	GpuTexture? boundTarget = null;
+	GPUDevice? boundDevice = null;
+	GPUTexture? boundTarget = null;
 	u64 lastRenderRev = 0;
 	u64 lastVisRev = 0;
 	u64 lastXformRev = 0;
 	u64 lastCamRev = 0;
-	GpuLoadOp lastLoadOp = GpuLoadOp.Clear;
+	GPULoadOp lastLoadOp = GPULoadOp.Clear;
 	f32x4 lastClearColor = f32x4(0.0, 0.0, 0.0, 1.0);
 
 	/// How many of the entities with a `Renderable` the last culling had in view, and how many it hadn't.
@@ -371,7 +371,7 @@ public class SceneRenderer {
 	}
 
 	/// Takes back the matrices that no view needs any more, and lets go of what belongs to a device that isn't in use.
-	private void reclaim(GpuDevice device) {
+	private void reclaim(GPUDevice device) {
 		for block in self.instanceBlocks {
 			block.isDrawn = false;
 		}
@@ -406,7 +406,7 @@ public class SceneRenderer {
 	}
 
 	/// An instance buffer for all of `matrices` that no view needs any more.
-	private InstanceBlock freeInstanceBlock(GpuDevice device) {
+	private InstanceBlock freeInstanceBlock(GPUDevice device) {
 		i64 bytes = self.matrices.length * SCENE_INSTANCE_BYTES;
 		i64 i = 0;
 		while (i < self.instanceBlocks.length) {
@@ -426,7 +426,7 @@ public class SceneRenderer {
 	}
 
 	/// Writes the visible entities' world matrices in draw order, unless they are what the last build wrote.
-	private void uploadInstances(Scene scene, GpuDevice device) {
+	private void uploadInstances(Scene scene, GPUDevice device) {
 		i64 count = self.visibleSlotCount;
 		if (!self.instancesStale || count == 0) {
 			return;
@@ -449,7 +449,7 @@ public class SceneRenderer {
 	}
 
 	/// A command buffer that nobody needs any more.
-	private ViewBlock freeViewBlock(GpuDevice device) {
+	private ViewBlock freeViewBlock(GPUDevice device) {
 		for block in self.viewBlocks {
 			if (block.isFree) {
 				return block;
@@ -464,8 +464,8 @@ public class SceneRenderer {
 	}
 
 	/// Starts over with the world matrices when the device changes.
-	private void useDevice(GpuDevice device) {
-		GpuDevice? previous = self.boundDevice;
+	private void useDevice(GPUDevice device) {
+		GPUDevice? previous = self.boundDevice;
 		if (previous !== device) {
 			self.instances = null;
 			self.cached = null;
@@ -477,15 +477,15 @@ public class SceneRenderer {
 	/// The commands that draw what `camera` sees of `scene` to `colorTarget`: those of the last call if nothing has changed, and
 	/// new ones otherwise. The world matrices go to the GPU only when a transform or the set of visible entities changed.
 	/// A device or target that is closed, or a target of another device, is a `StateError`.
-	public GpuCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, GpuLoadOp loadOp = GpuLoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
+	public GPUCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, GPULoadOp loadOp = GPULoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
 		if (device.isClosed) {
-			throw StateError("cannot build command buffer on closed GpuDevice");
+			throw StateError("cannot build command buffer on closed GPUDevice");
 		}
 		if (colorTarget.isClosed) {
-			throw StateError("cannot render to closed GpuTexture");
+			throw StateError("cannot render to closed GPUTexture");
 		}
 		if (!device.ownsTexture(colorTarget)) {
-			throw StateError("colorTarget texture does not belong to this GpuDevice");
+			throw StateError("colorTarget texture does not belong to this GPUDevice");
 		}
 		self.useDevice(device);
 		device.queue.poll();
@@ -493,7 +493,7 @@ public class SceneRenderer {
 		ViewBlock? cached = self.cached;
 		Scene? prevScene = self.boundScene;
 		Camera3D? prevCam = self.boundCamera;
-		GpuTexture? prevTarget = self.boundTarget;
+		GPUTexture? prevTarget = self.boundTarget;
 		bool sameScene = prevScene === scene && self.lastRenderRev == scene.renderRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
 		bool sameCam = prevCam === camera && self.lastCamRev == camera.revision;
 		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearColor == clearColor;
@@ -509,16 +509,16 @@ public class SceneRenderer {
 		self.uploadInstances(scene, device);
 		f32x3 eye = camera.position;
 		self.cameraBlock[0] = SceneCamera(camera.viewProjectionMatrix, f32x4(eye.x, eye.y, eye.z, 1.0));
-		GpuCommandEncoder enc = self.encoder;
+		GPUCommandEncoder enc = self.encoder;
 		enc.reset();
 		enc.beginRenderPass(ColorAttachmentDesc(colorTarget.id, loadOp, clearColor = clearColor));
 		Rect whole = Rect(0.0, 0.0, f64(colorTarget.width), f64(colorTarget.height));
 		enc.setViewport(whole);
 		enc.setScissor(whole);
-		Handle<GpuRenderPipeline> boundPipe = Handle<GpuRenderPipeline>();
-		Handle<GpuBuffer> boundVb = Handle<GpuBuffer>();
-		Handle<GpuBuffer> boundIb = Handle<GpuBuffer>();
-		Handle<GpuBuffer> boundSlot = Handle<GpuBuffer>();
+		Handle<GPURenderPipeline> boundPipe = Handle<GPURenderPipeline>();
+		Handle<GPUBuffer> boundVb = Handle<GPUBuffer>();
+		Handle<GPUBuffer> boundIb = Handle<GPUBuffer>();
+		Handle<GPUBuffer> boundSlot = Handle<GPUBuffer>();
 		InstanceBlock? block = self.instances;
 		if (block != null && !self.batches.isEmpty) {
 			enc.setPushConstants(SCENE_CAMERA_SLOT, SHADER_STAGE_VERTEX | SHADER_STAGE_PIXEL, self.cameraBytes);
@@ -565,11 +565,11 @@ public class SceneRenderer {
 	/// Draws `scene` as the next frame of `stream`, and returns the frame's timing with the commands that drew it, or
 	/// null if every slot of the stream is still in flight. A frame that ends with an error or with null holds nothing:
 	/// the stream has its slot and the renderer the memory of the view.
-	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
+	public (FrameTiming, GPUCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GPUDevice device, GPUTexture colorTarget, FrameStream stream, i64? nowNs = null, GPULoadOp loadOp = GPULoadOp.Clear, f32x4 clearColor = f32x4(0.0, 0.0, 0.0, 1.0)) {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("SceneRenderer: the time of a frame must not be negative");
 		}
-		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearColor);
+		GPUCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearColor);
 		i64 startNs = nowNs || Clock.monotonicNanos();
 		i64 completed = device.queue.completedFence;
 		i64 fence = 0;

@@ -102,7 +102,7 @@ int64_t gpu_test_bytes(void) {
 """
 METAL_DECLARED = "extern uint8_t *gpu_test_device; uint8_t *gpu_test_error(void); void gpu_test_take(uint8_t *); void gpu_test_give_up(uint8_t *); int gpu_test_gave_up(uint8_t *);"
 # The program's objects that each hold one of Metal's.
-METAL_HANDLES = ["MtlObject", "MTLTextureDescriptor", "NSError", "NSInvocation", "NSMethodSignature", "NSString"]
+METAL_HANDLES = ["MTLObject", "MTLTextureDescriptor", "NSError", "NSInvocation", "NSMethodSignature", "NSString"]
 
 # What a program is told, by operation and by the function that failed.
 METAL_ERRORS = {
@@ -144,7 +144,7 @@ class MetalFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             with library_for_tests(tmp):
-                app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(GpuBackendKind.Metal)", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
+                app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(GPUBackendKind.Metal)", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
             built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
@@ -188,7 +188,7 @@ class MetalFailureTests(unittest.TestCase):
 # What each format can do on a GPU of Apple's family 3 that can neither filter 32-bit floats nor sample 32 bits several
 # times: its sample counts added up, whether it filters, and whether it resolves.
 OLDER_SRC = """
-void show(GpuDevice dev, string name, GpuFormat format) {
+void show(GPUDevice dev, string name, GPUFormat format) {
 	var can = dev.formatSupport(format);
 	Console.print(f"{name}: {can.sampleCounts}, {can.canFilter}, {can.canResolve}");
 }
@@ -201,20 +201,20 @@ void refuse(Function<void()> run) {
 }
 
 /// A pipeline with three targets of 16 bytes.
-void pipeline(GpuDevice dev, Kernels k) {
-	ColorTargetState wide = ColorTargetState(GpuFormat.RGBA32Float);
+void pipeline(GPUDevice dev, Kernels k) {
+	ColorTargetState wide = ColorTargetState(GPUFormat.RGBA32Float);
 	dev.createRenderPipeline(RenderPipelineDesc(k.placed, k.shaded, colorTargets = [wide, wide, wide], label = "older")).close();
 }
 
-void older(GpuDevice dev) {
+void older(GPUDevice dev) {
 	SHOWN
-	refuse(() => dev.createTextureWithDesc(GpuTextureDesc(8, 8, GpuFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)).close());
+	refuse(() => dev.createTextureWithDesc(GPUTextureDesc(8, 8, GPUFormat.RG32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)).close());
 	refuse(() => pipeline(dev, kernels()));
 	Console.print(f"shaders write when drawing: {dev.features.vertexStorageWrites}, {dev.features.pixelStorageWrites}");
 }
 
 void main() {
-	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Metal); try {
 		older(dev);
 	} finally { dev.close(); }
 }
@@ -231,14 +231,14 @@ OLDER_REFUSALS = [
 
 # One triangle whose column and shade are the same for all three vertices, from buffers that hold more values.
 ONE_VALUE_SRC = """
-void oneValue(string name, GpuDevice dev, Kernels k) {
+void oneValue(string name, GPUDevice dev, Kernels k) {
 	Canvas c = Canvas(dev); try {
-	GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded,
+	GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded,
 		vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 0, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0)],
 		vertexAttributes = [attribute(0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 8, VertexFormat.Float), VertexAttributeDesc(2, 2, 4, VertexFormat.Float)],
 		label = "one value"
 	)); try {
-		GpuCommandEncoder enc = c.begin();
+		GPUCommandEncoder enc = c.begin();
 		enc.setRenderPipeline(pipe.id);
 		c.bind(enc);
 		enc.draw(3, 2);
@@ -248,8 +248,8 @@ void oneValue(string name, GpuDevice dev, Kernels k) {
 }
 
 void main() {
-	GpuDevice metal = createForBackend(GpuBackendKind.Metal); try {
-	GpuDevice software = openSoftware(); try {
+	GPUDevice metal = createForBackend(GPUBackendKind.Metal); try {
+	GPUDevice software = openSoftware(); try {
 		oneValue("software", software, softwareKernels());
 		oneValue("metal", metal, kernels());
 	} finally { software.close(); } } finally { metal.close(); }
@@ -269,25 +269,25 @@ fragment float4 sampled(texture2d<float> picture [[texture(1)]], sampler s [[sam
 kernel void add(device float *to [[buffer(0)]], constant float &more [[buffer(1)]]) { to[0] += more; }
 """
 BINDINGS_SRC = f"""
-ShaderModule own(string name, GpuShaderStage stage) {{
-	return ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage), {json.dumps(BINDINGS_MSL)});
+ShaderModule own(string name, GPUShaderStage stage) {{
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), {json.dumps(BINDINGS_MSL)});
 }}
 
-GpuRenderPipeline drawing(GpuDevice dev, string pixel) {{
-	return dev.createRenderPipeline(RenderPipelineDesc(own("column", GpuShaderStage.Vertex), own(pixel, GpuShaderStage.Pixel), label = pixel));
+GPURenderPipeline drawing(GPUDevice dev, string pixel) {{
+	return dev.createRenderPipeline(RenderPipelineDesc(own("column", GPUShaderStage.Vertex), own(pixel, GPUShaderStage.Pixel), label = pixel));
 }}
 
 MemoryRange<u8> shade(f32 digit) {{
 	return floats([digit / 15.0, 0.0, 0.0, 1.0]);
 }}
 
-void drawAt(GpuCommandEncoder enc, f32 column) {{
+void drawAt(GPUCommandEncoder enc, f32 column) {{
 	enc.setPushConstants(0, SHADER_STAGE_VERTEX, floats([column]));
 	enc.draw(6);
 }}
 
-void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRenderPipeline sampled, GpuBuffer shades, GpuTexture four, GpuTexture six, GpuSampler sampler) {{
-	GpuCommandEncoder enc = c.dev.createCommandEncoder();
+void drawAll(Canvas c, GPURenderPipeline white, GPURenderPipeline filled, GPURenderPipeline sampled, GPUBuffer shades, GPUTexture four, GPUTexture six, GPUSampler sampler) {{
+	GPUCommandEncoder enc = c.dev.createCommandEncoder();
 	for (i32 i = 0; i < 3; i += 1) {{
 		shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
 	}}
@@ -321,7 +321,7 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	drawAt(enc, 7.0);
 	enc.endRenderPass();
 	// A new pass has no bindings, also none that are equal to the last ones.
-	enc.beginRenderPass(ColorAttachmentDesc(c.color.id, GpuLoadOp.Load));
+	enc.beginRenderPass(ColorAttachmentDesc(c.color.id, GPULoadOp.Load));
 	enc.setRenderPipeline(filled.id);
 	enc.bindBuffer(1, shades.id, 512);
 	drawAt(enc, 0.0);
@@ -333,10 +333,10 @@ void drawAll(Canvas c, GpuRenderPipeline white, GpuRenderPipeline filled, GpuRen
 	Console.print(picture(c.color).split("/")[0]);
 }}
 
-void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
+void addAll(GPUDevice dev, GPUComputePipeline add, GPUBuffer sums) {{
 	sums.writeBytes(0, floats([0.0]));
 	sums.writeBytes(256, floats([0.0]));
-	GpuCommandEncoder enc = dev.createCommandEncoder();
+	GPUCommandEncoder enc = dev.createCommandEncoder();
 	enc.beginComputePass();
 	enc.setComputePipeline(add.id);
 	enc.bindBuffer(0, sums.id);
@@ -360,17 +360,17 @@ void addAll(GpuDevice dev, GpuComputePipeline add, GpuBuffer sums) {{
 }}
 
 void main() {{
-	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {{
+	GPUDevice dev = createForBackend(GPUBackendKind.Metal); try {{
 	Canvas c = Canvas(dev); try {{
-	GpuRenderPipeline white = drawing(dev, "white"); try {{
-	GpuRenderPipeline filled = drawing(dev, "filled"); try {{
-	GpuRenderPipeline sampled = drawing(dev, "sampled"); try {{
-	GpuComputePipeline add = dev.createComputePipeline(own("add", GpuShaderStage.Compute)); try {{
-	GpuBuffer shades = dev.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST); try {{
-	GpuBuffer sums = dev.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {{
-	GpuTexture four = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
-	GpuTexture six = dev.createTexture(1, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
-	GpuSampler sampler = dev.createSampler(); try {{
+	GPURenderPipeline white = drawing(dev, "white"); try {{
+	GPURenderPipeline filled = drawing(dev, "filled"); try {{
+	GPURenderPipeline sampled = drawing(dev, "sampled"); try {{
+	GPUComputePipeline add = dev.createComputePipeline(own("add", GPUShaderStage.Compute)); try {{
+	GPUBuffer shades = dev.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST); try {{
+	GPUBuffer sums = dev.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST); try {{
+	GPUTexture four = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
+	GPUTexture six = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {{
+	GPUSampler sampler = dev.createSampler(); try {{
 		drawAll(c, white, filled, sampled, shades, four, six, sampler);
 		addAll(dev, add, sums);
 	}} finally {{ sampler.close(); }} }} finally {{ six.close(); }} }} finally {{ four.close(); }} }} finally {{ sums.close(); }} }} finally {{ shades.close(); }}
@@ -405,29 +405,29 @@ string readers() {{
 """ + """
 const u32 SHOWN = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
 
-Vector<(string, GpuTextureDesc)> textures() {
+Vector<(string, GPUTextureDesc)> textures() {
 	return [
-		("line", GpuTextureDesc(8, 1, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D1)),
-		("plain", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)),
-		("wide", GpuTextureDesc(8, 8, GpuFormat.RGBA32Float, TEXTURE_USAGE_SAMPLED)),
-		("ints", GpuTextureDesc(8, 8, GpuFormat.R32Sint, TEXTURE_USAGE_SAMPLED)),
-		("uints", GpuTextureDesc(8, 8, GpuFormat.R32Uint, TEXTURE_USAGE_SAMPLED)),
-		("short uints", GpuTextureDesc(8, 8, GpuFormat.R16Uint, TEXTURE_USAGE_SAMPLED)),
-		("depth", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN)),
-		("depth and stencil", GpuTextureDesc(8, 8, GpuFormat.D32FloatStencil8, SHOWN)),
-		("layers", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D2Array, depthOrArrayLayers = 2)),
-		("cube", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.Cube, depthOrArrayLayers = 6)),
-		("volume", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GpuTextureDimension.D3, depthOrArrayLayers = 2)),
-		("samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, sampleCount = 4)),
-		("layered samples", GpuTextureDesc(8, 8, GpuFormat.RGBA8Unorm, SHOWN, GpuTextureDimension.D2Array, depthOrArrayLayers = 2, sampleCount = 4)),
-		("depth samples", GpuTextureDesc(8, 8, GpuFormat.D32Float, SHOWN, sampleCount = 4))
+		("line", GPUTextureDesc(8, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1)),
+		("plain", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)),
+		("wide", GPUTextureDesc(8, 8, GPUFormat.RGBA32Float, TEXTURE_USAGE_SAMPLED)),
+		("ints", GPUTextureDesc(8, 8, GPUFormat.R32Sint, TEXTURE_USAGE_SAMPLED)),
+		("uints", GPUTextureDesc(8, 8, GPUFormat.R32Uint, TEXTURE_USAGE_SAMPLED)),
+		("short uints", GPUTextureDesc(8, 8, GPUFormat.R16Uint, TEXTURE_USAGE_SAMPLED)),
+		("depth", GPUTextureDesc(8, 8, GPUFormat.D32Float, SHOWN)),
+		("depth and stencil", GPUTextureDesc(8, 8, GPUFormat.D32FloatStencil8, SHOWN)),
+		("layers", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D2Array, depthOrArrayLayers = 2)),
+		("cube", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)),
+		("volume", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = 2)),
+		("samples", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, SHOWN, sampleCount = 4)),
+		("layered samples", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, SHOWN, GPUTextureDimension.D2Array, depthOrArrayLayers = 2, sampleCount = 4)),
+		("depth samples", GPUTextureDesc(8, 8, GPUFormat.D32Float, SHOWN, sampleCount = 4))
 	];
 }
 
 /// Whether the pipeline may read a texture like `from`.
-bool reads(GpuDevice dev, GpuComputePipeline pipe, GpuBuffer to, GpuTextureDesc from) {
-	GpuTexture texture = dev.createTextureWithDesc(from); try {
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+bool reads(GPUDevice dev, GPUComputePipeline pipe, GPUBuffer to, GPUTextureDesc from) {
+	GPUTexture texture = dev.createTextureWithDesc(from); try {
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		enc.beginComputePass();
 		enc.setComputePipeline(pipe.id);
 		enc.bindTexture(0, texture.id);
@@ -441,9 +441,9 @@ bool reads(GpuDevice dev, GpuComputePipeline pipe, GpuBuffer to, GpuTextureDesc 
 	} finally { texture.close(); }
 }
 
-void readWith(GpuDevice dev, GpuBuffer to, string name) {
-	ShaderModule shader = ShaderModule(ShaderFormat.Msl, ShaderReflection("read_" + name.replace(" ", "_"), GpuShaderStage.Compute), readers());
-	GpuComputePipeline pipe = dev.createComputePipeline(shader); try {
+void readWith(GPUDevice dev, GPUBuffer to, string name) {
+	ShaderModule shader = ShaderModule(ShaderFormat.MSL, ShaderReflection("read_" + name.replace(" ", "_"), GPUShaderStage.Compute), readers());
+	GPUComputePipeline pipe = dev.createComputePipeline(shader); try {
 		Vector<string> read = Vector<string>();
 		for each in textures() {
 			var (kind, desc) = each;
@@ -456,9 +456,9 @@ void readWith(GpuDevice dev, GpuBuffer to, string name) {
 }
 
 /// Pipelines with the function `pulled`, which reads three attributes and declares none.
-void pullWith(GpuDevice dev, string name, Vector<VertexAttributeDesc> attributes) {
+void pullWith(GPUDevice dev, string name, Vector<VertexAttributeDesc> attributes) {
 	Kernels k = kernels();
-	ShaderModule pulled = ShaderModule(ShaderFormat.Msl, ShaderReflection("pulled", GpuShaderStage.Vertex), mslSource());
+	ShaderModule pulled = ShaderModule(ShaderFormat.MSL, ShaderReflection("pulled", GPUShaderStage.Vertex), mslSource());
 	try {
 		dev.createRenderPipeline(RenderPipelineDesc(pulled, k.shaded, vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4), VertexBufferLayoutDesc(2, 4)], vertexAttributes = attributes, label = "told")).close();
 		Console.print(f"{name}: ok");
@@ -466,8 +466,8 @@ void pullWith(GpuDevice dev, string name, Vector<VertexAttributeDesc> attributes
 }
 
 void main() {
-	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
-		GpuBuffer to = dev.createBuffer(16, BUFFER_USAGE_STORAGE); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Metal); try {
+		GPUBuffer to = dev.createBuffer(16, BUFFER_USAGE_STORAGE); try {
 			for name in [NAMES] {
 				readWith(dev, to, name);
 			}
@@ -507,7 +507,7 @@ class MetalDescriptionTests(unittest.TestCase):
 
     def test_an_older_gpu_refuses_what_it_cannot_do(self):
         with tempfile.TemporaryDirectory() as td:
-            shown = "\n\t".join(f'show(dev, "{name}", GpuFormat.{name});' for name in OLDER_FORMATS)
+            shown = "\n\t".join(f'show(dev, "{name}", GPUFormat.{name});' for name in OLDER_FORMATS)
             app = self.program(Path(td), "OlderMetal", OLDER_SRC.replace("SHOWN", shown))
             older = Changed("Library.GPU.RawMetal", {
                 "raw_MTLDevice_supportsFamily": "return gpuFamily <= 1003;",
@@ -547,11 +547,11 @@ import Library.Core.Bytes.Bytes;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
+import Library.GPU.Format;
 import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
-import Library.GPU.PipelineState;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
@@ -566,7 +566,7 @@ string source() {
 	return "#include <metal_stdlib>\\nusing namespace metal;\\nstruct V { float4 at [[position]]; float2 uv; };\\nstruct P { float2 at [[attribute(0)]]; };\\nstruct Place { float2 at; float2 size; };\\nvertex V place(P p [[stage_in]], constant Place &q [[buffer(0)]]) { V v; v.at = float4(q.at + p.at * q.size, 0, 1); v.uv = p.at; return v; }\\nfragment float4 shade(V v [[stage_in]], texture2d<float> t [[texture(1)]], sampler s [[sampler(2)]]) { return t.sample(s, v.uv); }";
 }
 
-void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
+void recordDraws(GPUCommandEncoder enc, Handle<GPUTexture> target, i32 draws, GPURenderPipeline pipe, GPUBuffer corners, GPUBuffer order, GPUBuffer places, GPUTexture image, GPUSampler sampler) {
 	enc.reset();
 	enc.beginRenderPass(ColorAttachmentDesc(target));
 	for (i32 i = 0; i < draws; i += 1) {
@@ -582,9 +582,9 @@ void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, Gp
 }
 
 /// Metal calls and allocations of one frame, once the rings are full.
-void countDraws(GpuDevice dev, IGpuSwapchain chain, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
-	GpuCommandEncoder enc = dev.createCommandEncoder();
-	GpuCommandBuffer cmd = GpuCommandBuffer.empty("draws");
+void countDraws(GPUDevice dev, IGPUSwapchain chain, i32 draws, GPURenderPipeline pipe, GPUBuffer corners, GPUBuffer order, GPUBuffer places, GPUTexture image, GPUSampler sampler) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	GPUCommandBuffer cmd = GPUCommandBuffer.empty("draws");
 	i64 called = 0;
 	i64 allocated = 0;
 	for (i32 f = 0; f < 20; f += 1) {
@@ -605,16 +605,16 @@ void countDraws(GpuDevice dev, IGpuSwapchain chain, i32 draws, GpuRenderPipeline
 }
 
 void main() {
-	GpuDevice dev = createForBackend(GpuBackendKind.Metal); try {
-	ShaderModule vert = ShaderModule(ShaderFormat.Msl, ShaderReflection("place", GpuShaderStage.Vertex), source());
-	ShaderModule frag = ShaderModule(ShaderFormat.Msl, ShaderReflection("shade", GpuShaderStage.Pixel), source());
-	GpuRenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GpuFormat.BGRA8Unorm)], vertexLayouts = [VertexBufferLayoutDesc(0, 8)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2)], label = "draws")); try {
-	GpuBuffer corners = dev.createBuffer(32, BUFFER_USAGE_VERTEX); try {
-	GpuBuffer order = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
-	GpuBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {
-	GpuTexture image = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
-	GpuSampler sampler = dev.createSampler(); try {
-	IGpuSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE)); try {
+	GPUDevice dev = createForBackend(GPUBackendKind.Metal); try {
+	ShaderModule vert = ShaderModule(ShaderFormat.MSL, ShaderReflection("place", GPUShaderStage.Vertex), source());
+	ShaderModule frag = ShaderModule(ShaderFormat.MSL, ShaderReflection("shade", GPUShaderStage.Pixel), source());
+	GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GPUFormat.BGRA8Unorm)], vertexLayouts = [VertexBufferLayoutDesc(0, 8)], vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2)], label = "draws")); try {
+	GPUBuffer corners = dev.createBuffer(32, BUFFER_USAGE_VERTEX); try {
+	GPUBuffer order = dev.createBuffer(24, BUFFER_USAGE_INDEX); try {
+	GPUBuffer places = dev.createBuffer(1000 * 256, BUFFER_USAGE_UNIFORM); try {
+	GPUTexture image = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
+	GPUSampler sampler = dev.createSampler(); try {
+	IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(SIDE, SIDE)); try {
 		countDraws(dev, chain, 1, pipe, corners, order, places, image, sampler);
 		countDraws(dev, chain, 1000, pipe, corners, order, places, image, sampler);
 	} finally { chain.close(); } } finally { sampler.close(); } } finally { image.close(); } } finally { places.close(); }
@@ -664,11 +664,11 @@ kernel void fill(device uint *words [[buffer(0)]]) { words[0] += 1; }
 def metal_benchmark() -> str:
     """The program of `benchmark_gpu`, with these shaders and on Metal."""
     # Metal reads the clock once for each command buffer, when the GPU has finished it.
-    program = benchmark_gpu.PROGRAM.replace("2 * clockAllocations()", "clockAllocations()").replace("GpuBackendKind.Vulkan", "GpuBackendKind.Metal")
+    program = benchmark_gpu.PROGRAM.replace("2 * clockAllocations()", "clockAllocations()").replace("GPUBackendKind.Vulkan", "GPUBackendKind.Metal")
     head, _, rest = program.partition("ShaderModule spirv(")
     main = rest.partition("\n}\n")[2]
-    shader = f"ShaderModule(ShaderFormat.Msl, ShaderReflection(name, stage), {json.dumps(BENCHMARK_MSL)})"
-    return f"{head}ShaderModule spirv(string name, GpuShaderStage stage) {{\n\treturn {shader};\n}}\n{main}"
+    shader = f"ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), {json.dumps(BENCHMARK_MSL)})"
+    return f"{head}ShaderModule spirv(string name, GPUShaderStage stage) {{\n\treturn {shader};\n}}\n{main}"
 
 
 def counted_loops(tmp: Path, sizes: list[int], textures: int) -> dict[int, dict[str, list[dict[str, int]]]]:

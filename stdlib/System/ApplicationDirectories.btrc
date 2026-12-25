@@ -1,0 +1,99 @@
+//! ApplicationDirectories: cross-platform standard user application directories (`config`, `cache`, `data`, `state`).
+
+import Library.System.CurrentTarget;
+import Library.System.HostEnvBackend;
+import Library.System.Path;
+import Library.System.TargetOS;
+
+const u8 ASCII_CONTROL_LIMIT = 0x20;
+const u8 ASCII_DEL = 0x7F;
+
+/// Cross-platform application directory resolver honoring Apple, XDG (Linux/Android), Windows, and Web conventions.
+public class ApplicationDirectories {
+	static void validateAppName(string appName) {
+		if (appName.isEmpty || appName == "." || appName == "..") {
+			throw InvalidArgumentError("application name must be a single non-empty path component");
+		}
+		if (appName.contains("..")) {
+			throw InvalidArgumentError("application name must not contain traversal sequence '..'");
+		}
+		for (i64 i = 0; i < appName.length; i += 1) {
+			u8 ch = appName.byteAt(i);
+			if (ch < ASCII_CONTROL_LIMIT || ch == ASCII_DEL || ch == '/' || ch == '\\' || ch == ':') {
+				throw InvalidArgumentError("application name contains forbidden path or control characters");
+			}
+		}
+	}
+
+	static string? envValue(string key, Map<string, string>? env) {
+		string? raw = env != null ? env[key] : lookupHostEnv(key);
+		if (raw == null || raw.isEmpty) {
+			return null;
+		}
+		return raw;
+	}
+
+	static string requireHome(Map<string, string>? env) {
+		string? home = ApplicationDirectories.envValue("HOME", env);
+		if (home == null) {
+			throw StateError("HOME environment variable is not set");
+		}
+		return home;
+	}
+
+	static string resolveXDG(string xdgVar, string homeSuffix, string appName, Map<string, string>? env) {
+		string? xdg = ApplicationDirectories.envValue(xdgVar, env);
+		if (xdg != null && Path.isAbsolute(xdg, PathStyle.Posix)) {
+			return Path.join(xdg, appName, PathStyle.Posix);
+		}
+		string home = ApplicationDirectories.requireHome(env);
+		return Path.joinAll([home, homeSuffix, appName], PathStyle.Posix);
+	}
+
+	static string resolveWindows(string primaryVar, string profileSuffix, string appName, Map<string, string>? env) {
+		string? primary = ApplicationDirectories.envValue(primaryVar, env);
+		if (primary != null) {
+			return Path.join(primary, appName, PathStyle.Windows);
+		}
+		string? profile = ApplicationDirectories.envValue("USERPROFILE", env);
+		if (profile == null) {
+			throw StateError(f"{primaryVar} and USERPROFILE environment variables are not set");
+		}
+		return Path.joinAll([profile, profileSuffix, appName], PathStyle.Windows);
+	}
+
+	static string resolveDir(string appName, TargetOS? targetOS, Map<string, string>? env, string appleSuffix, string xdgVar, string xdgSuffix, string winVar, string winSuffix, string webRoot) {
+		ApplicationDirectories.validateAppName(appName);
+		TargetOS os = targetOS || currentTargetOS();
+		switch (os) {
+			case TargetOS.MacOS, TargetOS.IOS, TargetOS.IPadOS:
+				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
+			case TargetOS.Linux, TargetOS.Android:
+				return ApplicationDirectories.resolveXDG(xdgVar, xdgSuffix, appName, env);
+			case TargetOS.Windows:
+				return ApplicationDirectories.resolveWindows(winVar, winSuffix, appName, env);
+			case TargetOS.Web:
+				return Path.join(webRoot, appName, PathStyle.Posix);
+		}
+	}
+
+	/// User configuration directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_CONFIG_HOME` / `~/.config/{app}` on Linux, `%APPDATA%\{app}` on Windows).
+	public static string configDir(string appName, TargetOS? targetOS = null, Map<string, string>? env = null) {
+		return ApplicationDirectories.resolveDir(appName, targetOS, env, "Library/Application Support", "XDG_CONFIG_HOME", ".config", "APPDATA", "AppData\\Roaming", "/config");
+	}
+
+	/// User cache directory for `appName` (`~/Library/Caches/{app}` on Apple, `XDG_CACHE_HOME` / `~/.cache/{app}` on Linux, `%LOCALAPPDATA%\{app}` on Windows).
+	public static string cacheDir(string appName, TargetOS? targetOS = null, Map<string, string>? env = null) {
+		return ApplicationDirectories.resolveDir(appName, targetOS, env, "Library/Caches", "XDG_CACHE_HOME", ".cache", "LOCALAPPDATA", "AppData\\Local", "/cache");
+	}
+
+	/// User persistent data directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_DATA_HOME` / `~/.local/share/{app}` on Linux, `%APPDATA%\{app}` on Windows).
+	public static string dataDir(string appName, TargetOS? targetOS = null, Map<string, string>? env = null) {
+		return ApplicationDirectories.resolveDir(appName, targetOS, env, "Library/Application Support", "XDG_DATA_HOME", ".local/share", "APPDATA", "AppData\\Roaming", "/data");
+	}
+
+	/// User state directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_STATE_HOME` / `~/.local/state/{app}` on Linux, `%LOCALAPPDATA%\{app}` on Windows).
+	public static string stateDir(string appName, TargetOS? targetOS = null, Map<string, string>? env = null) {
+		return ApplicationDirectories.resolveDir(appName, targetOS, env, "Library/Application Support", "XDG_STATE_HOME", ".local/state", "LOCALAPPDATA", "AppData\\Local", "/state");
+	}
+}

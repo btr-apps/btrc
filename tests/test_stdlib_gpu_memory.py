@@ -18,8 +18,8 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Math.Random;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.ReadbackRing;
 import Library.GPU.SoftwareBackend;
 import Library.GPU.PipelineDesc;
@@ -30,13 +30,13 @@ import Library.GPU.UploadRing;
 import Library.Core.Time.Clock;
 import Library.Core.Concurrency.BlockingQueue;
 
-class SlowGpu extends SoftwareGpuBackend {
+class SlowGPU extends SoftwareBackend {
 	public i64 done = 0;
 	public i64 submitAllocations = 0;
 	public bool refuses = false;
 
-	public SlowGpu() { super(); }
-	public override void submitCommandBuffer(GpuCommandBuffer cmd, i64 ticket, SwapchainFrame? frame) {
+	public SlowGPU() { super(); }
+	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame) {
 		if (self.refuses) { throw StateError("the GPU refuses it"); }
 		super.submitCommandBuffer(cmd, ticket, frame);
 	}
@@ -44,14 +44,14 @@ class SlowGpu extends SoftwareGpuBackend {
 	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
 
 	/// Makes the GPU `behind` submissions late, but never undoes what it has finished.
-	void follow(GpuDevice dev, i64 behind) {
+	void follow(GPUDevice dev, i64 behind) {
 		self.done = Math.max(self.done, dev.queue.fence.submittedValue - behind);
 		dev.queue.poll();
 	}
 
 	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. The queue allocates for that, which is
 	/// counted here.
-	i64 submit(GpuDevice dev, GpuCommandEncoder enc, GpuCommandBuffer cmd) {
+	i64 submit(GPUDevice dev, GPUCommandEncoder enc, GPUCommandBuffer cmd) {
 		enc.finishInto(cmd);
 		i64 before = Runtime.allocationCount();
 		i64 ticket = 0;
@@ -60,8 +60,8 @@ class SlowGpu extends SoftwareGpuBackend {
 		return ticket;
 	}
 
-	GpuDevice open() {
-		return GpuDevice.create(self, GpuLimits());
+	GPUDevice open() {
+		return GPUDevice.create(self, GPULimits());
 	}
 }
 
@@ -79,7 +79,7 @@ TILE_SRC = """
 }
 
 /// Texels of 16 x 16 tiles: each has the colour of the picture at the middle of the area that it stands for.
-@send void paint(TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) {
+@send void paint(TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) {
 	i32 mip = tileMipLevel(stage);
 	i64 side = i64(16) >> mip;
 	i64 step = i64(1) << (tile.level + mip);
@@ -91,8 +91,8 @@ TILE_SRC = """
 }
 
 /// One frame of a picture on `w` x `h` screen pixels.
-void frame(GpuDevice dev, TileStore store, TilePyramid pic, f64 x, f64 y, f64 w, f64 h, f64 scale) {
-	GpuCommandEncoder enc = dev.createCommandEncoder("picture");
+void frame(GPUDevice dev, TileStore store, TilePyramid pic, f64 x, f64 y, f64 w, f64 h, f64 scale) {
+	GPUCommandEncoder enc = dev.createCommandEncoder("picture");
 	pic.show(enc, x, y, w, h, scale);
 	dev.queue.submit(enc.finish());
 	Clock.sleepMillis(1);
@@ -132,14 +132,14 @@ i64 wrongParts(TilePyramid pic, TileStore store, f64 x, f64 y, f64 w, f64 h, f64
 UPLOAD_MODEL_SRC = SLOW_GPU_SRC + """
 import Library.Core.Memory.Runtime;
 void main() {
-	SlowGpu gpu = SlowGpu();
-	GpuDevice dev = gpu.open(); try {
-	GpuBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST); try {
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open(); try {
+	GPUBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST); try {
 		UploadRing ring = UploadRing(dev, 65536, 24576);
 		Random random = Random(7);
 		// Two encoders record at the same time, so their bytes lie between each other's in the ring.
-		Vector<GpuCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
-		Vector<GpuCommandBuffer> buffers = [GpuCommandBuffer.empty(), GpuCommandBuffer.empty()];
+		Vector<GPUCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
+		Vector<GPUCommandBuffer> buffers = [GPUCommandBuffer.empty(), GPUCommandBuffer.empty()];
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(24576);
 		// The GPU reads the bytes of the ring between `from` and `to` until it has finished `until`.
 		Vector<i64> from = Vector<i64>(100000);
@@ -211,30 +211,30 @@ void main() {
 
 RING_CASES_SRC = "import Library.GPU.NativeDevice;\n" + SLOW_GPU_SRC + TILE_SRC + """
 import Library.Core.Concurrency.{Atomic, JobQueue};
-i64 submitEmpty(GpuDevice dev) {
+i64 submitEmpty(GPUDevice dev) {
 	return dev.queue.submit(dev.createCommandEncoder().finish());
 }
 
 void uploads() {
-	SlowGpu gpu = SlowGpu();
-	GpuDevice dev = gpu.open(); try {
-	GpuBuffer dst = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open(); try {
+	GPUBuffer dst = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
 		UploadRing ring = UploadRing(dev, 2048, 1024);
 		MemoryRange<u8> half = filled(512, 1);
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		try { ring.uploadToBuffer(enc, dst, 0, filled(1028, 1)); Console.print("too much: accepted"); } catch (IError e) { Console.print(f"too much: {e.message()}"); }
 		Console.print(f"{ring.uploadToBuffer(enc, dst, 0, half)} {ring.uploadToBuffer(enc, dst, 512, half)} {ring.uploadToBuffer(enc, dst, 0, half)}");
 		submitEmpty(dev);
-		GpuCommandBuffer once = enc.finish();
+		GPUCommandBuffer once = enc.finish();
 		i64 ticket = dev.queue.submit(once);
 		Console.print(f"{ring.usedBytes} in use");
 		// Its bytes are for the next one, so the same commands can't run again before they are recorded again.
 		try { dev.queue.submit(once); Console.print("twice: accepted"); } catch (IError e) { Console.print(f"twice: {e.message()}"); }
 		// The next frame takes the other half, and the one after it finds nothing until the GPU has read the first.
-		GpuCommandEncoder second = dev.createCommandEncoder();
+		GPUCommandEncoder second = dev.createCommandEncoder();
 		bool fits = ring.uploadToBuffer(second, dst, 0, half) && ring.uploadToBuffer(second, dst, 512, half);
 		dev.queue.submit(second.finish());
-		GpuCommandEncoder third = dev.createCommandEncoder();
+		GPUCommandEncoder third = dev.createCommandEncoder();
 		bool early = ring.uploadToBuffer(third, dst, 0, half);
 		gpu.done = ticket;
 		Console.print(f"{fits} {early} {ring.uploadToBuffer(third, dst, 0, half)}, {ring.usedBytes} in use");
@@ -252,7 +252,7 @@ void uploads() {
 		gpu.refuses = false;
 		third.reset();
 		ring.uploadToBuffer(third, dst, 0, half);
-		GpuCommandBuffer unused = third.finish();
+		GPUCommandBuffer unused = third.finish();
 		i64 waiting = ring.usedBytes;
 		unused.clear();
 		Console.print(f"{waiting} and {ring.usedBytes} in use");
@@ -260,14 +260,14 @@ void uploads() {
 }
 
 void readbacks() {
-	SlowGpu gpu = SlowGpu();
-	GpuDevice dev = gpu.open(); try {
-	GpuBuffer src = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open(); try {
+	GPUBuffer src = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
 		src.writeBytes(0, filled(64, 9));
 		ReadbackRing ring = ReadbackRing(dev, 2, 64);
 		MemoryRange<u8> got = MemoryRange.allocate<u8>(64);
 		// A dropped encoder: the ticket never becomes ready, and its slot is free again.
-		GpuCommandEncoder unused = dev.createCommandEncoder();
+		GPUCommandEncoder unused = dev.createCommandEncoder();
 		i64 dropped = ring.requestCopy(unused, src, 0, 64) || 0;
 		i64 waiting = ring.activeCount;
 		unused.reset();
@@ -275,12 +275,12 @@ void readbacks() {
 		Console.print(f"{ring.isReady(dropped)} {ring.cancel(dropped)}, {waiting} and {ring.activeCount} active");
 		// Submitted, but cancelled: the GPU may write to the slot until it is done.
 		gpu.follow(dev, 0);
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		i64 first = ring.requestCopy(enc, src, 0, 64) || 0;
 		i64 second = ring.requestCopy(enc, src, 0, 32) || 0;
 		dev.queue.submit(enc.finish());
 		Console.print(f"{ring.isReady(first)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
-		GpuCommandEncoder next = dev.createCommandEncoder();
+		GPUCommandEncoder next = dev.createCommandEncoder();
 		Console.print(ring.requestCopy(next, src, 0, 4) == null);
 		gpu.follow(dev, 0);
 		Console.print(f"{ring.isReady(first)} {ring.isReady(second)} {ring.requestCopy(next, src, 0, 4) != null}");
@@ -290,11 +290,11 @@ void readbacks() {
 }
 
 /// Rows of upload memory that are written one at a time arrive as a picture.
-void rows(GpuDevice dev) {
-	GpuTexture tex = dev.createTexture(70, 40, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC); try {
+void rows(GPUDevice dev) {
+	GPUTexture tex = dev.createTexture(70, 40, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC); try {
 		UploadRing ring = UploadRing(dev, 65536, 32768);
-		GpuCommandEncoder enc = dev.createCommandEncoder("rows");
-		UploadSlice? to = ring.textureSlice(enc, GpuFormat.RGBA8Unorm, 64, 32);
+		GPUCommandEncoder enc = dev.createCommandEncoder("rows");
+		UploadSlice? to = ring.textureSlice(enc, GPUFormat.RGBA8Unorm, 64, 32);
 		if (to != null) {
 			MemoryRange<u8> row = MemoryRange.allocate<u8>(256);
 			for (i64 y = 0; y < 32; y += 1) {
@@ -321,10 +321,10 @@ void rows(GpuDevice dev) {
 
 /// Jumps from place to place in a large picture, the last time to its corner, with two slots more than the view needs. A
 /// tile that is sharp stays so while it is in view, and no tile is made twice.
-void picture(GpuDevice dev) {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 26, 16384, JobGroup(2, 1)); try {
+void picture(GPUDevice dev) {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 26, 16384, JobGroup(2, 1)); try {
 	Atomic<i64> made = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 99990, 99990, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+	TilePyramid pic = TilePyramid(store, 99990, 99990, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		made.add(tile.level == 0 ? 1 : 0);
 		paint(tile, stage, into, rowPitch);
 	}); try {
@@ -361,12 +361,12 @@ class Writer {
 	public Writer() {}
 
 	/// Returns when the worker has the memory.
-	public void start(GpuDevice dev, TileStore store) {
+	public void start(GPUDevice dev, TileStore store) {
 		BlockingQueue<i64> gate = self.gate;
 		BlockingQueue<i64> started = self.started;
 		BlockingQueue<i64> written = self.written;
 		Atomic<i64> isFirst = Atomic<i64>(1);
-		TilePyramid made = TilePyramid(store, 1000, 600, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+		TilePyramid made = TilePyramid(store, 1000, 600, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 			if (isFirst.trySet(1, 0)) {
 				started.push(1);
 				gate.pop();
@@ -394,18 +394,18 @@ class Writer {
 
 /// A buffer that closes with it.
 class Other {
-	public GpuBuffer buffer;
-	public Other(@closes GpuBuffer buffer) { self.buffer = buffer; }
+	public GPUBuffer buffer;
+	public Other(@closes GPUBuffer buffer) { self.buffer = buffer; }
 	~Other() { self.buffer.close(); }
 }
 
 /// Closes the store, and the device too if `all`, while a worker still has the memory of a tile and writes it afterwards.
 /// That memory stays its own: buffers made after the store has closed don't get it.
-void closes(Function<GpuDevice()> open, bool all) {
+void closes(Function<GPUDevice()> open, bool all) {
 	Writer writer = Writer();
 	i64 wrong = 0;
-	GpuDevice dev = open(); try {
-		TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, JobGroup(1, 4), 2); try {
+	GPUDevice dev = open(); try {
+		TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, JobGroup(1, 4), 2); try {
 			writer.start(dev, store);
 		} finally { store.close(); }
 		if (!all) {
@@ -431,11 +431,11 @@ void closes(Function<GpuDevice()> open, bool all) {
 void main() {
 	uploads();
 	readbacks();
-	GpuDevice cpu = GpuDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
-	closes(() => GpuDevice.createSoftware(), false);
-	closes(() => GpuDevice.createSoftware(), true);
+	GPUDevice cpu = GPUDevice.createSoftware(); try { rows(cpu); picture(cpu); } finally { cpu.close(); }
+	closes(() => GPUDevice.createSoftware(), false);
+	closes(() => GPUDevice.createSoftware(), true);
 	if (isBackendAvailable(nativeBackendKind())) {
-		GpuDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
+		GPUDevice native = openNativeDevice(); try { rows(native); picture(native); } finally { native.close(); }
 		closes(() => openNativeDevice(), false);
 		closes(() => openNativeDevice(), true);
 	}
@@ -485,8 +485,8 @@ i64 oldest(Vector<Held> held, i64 stage) {
 	return best;
 }
 
-TileLodState stageOf(i64 rank) {
-	return rank == 1 ? TileLodState.LowRes : (rank == 2 ? TileLodState.MidRes : TileLodState.FullRes);
+TileLODState stageOf(i64 rank) {
+	return rank == 1 ? TileLODState.LowRes : (rank == 2 ? TileLODState.MidRes : TileLODState.FullRes);
 }
 
 /// A tile of one colour in `stage`.
@@ -497,11 +497,11 @@ MemoryRange<u8> made(TileStore store, i64 stage, i64 colour) {
 /// 30,000 random steps on a store, beside a plain list of what it should have.
 void slotModel(JobGroup jobs) {
 	i64 slots = 12;
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 4, 4, GpuFormat.R8Unorm, i32(slots), 65536, jobs); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 4, 4, GPUFormat.R8Unorm, i32(slots), 65536, jobs); try {
 		Random random = Random(99);
-		GpuCommandEncoder enc = dev.createCommandEncoder();
-		GpuCommandBuffer cmd = GpuCommandBuffer.empty("tiles");
+		GPUCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandBuffer cmd = GPUCommandBuffer.empty("tiles");
 		Vector<Held> held = Vector<Held>();
 		held.resize(100, Held());
 		i64 different = 0;
@@ -538,7 +538,7 @@ void slotModel(JobGroup jobs) {
 			}
 			i64 count = 0;
 			for (i64 i = 0; i < 100; i += 1) {
-				different += i64(tileLodRank(store.lodOf(TileKey(1, i32(i), 0)))) == held[i].stage ? 0 : 1;
+				different += i64(tileLODRank(store.lodOf(TileKey(1, i32(i), 0)))) == held[i].stage ? 0 : 1;
 				count += held[i].stage > 0 ? 1 : 0;
 			}
 			different += store.residentCount == count ? 0 : 1;
@@ -578,10 +578,10 @@ void slotModel(JobGroup jobs) {
 }
 
 void storeCases(JobGroup jobs) {
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 8, 8, GpuFormat.R8Unorm, 4, 16384, jobs, 1, 4, 2); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 8, 8, GPUFormat.R8Unorm, 4, 16384, jobs, 1, 4, 2); try {
 		// Each stage has slots of its own.
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		for (i64 i = 0; i < 12; i += 1) {
 			store.put(enc, TileKey(0, i32(i), 0), stageOf(i / 4 + 1), made(store, i / 4 + 1, i));
 		}
@@ -595,25 +595,25 @@ void storeCases(JobGroup jobs) {
 		// The encoder is dropped: the tile isn't there, and the next frame can bring it. Until then no other one can add to it.
 		TileKey late = TileKey(0, 0, 9);
 		store.beginView();
-		GpuCommandEncoder unused = dev.createCommandEncoder();
-		store.put(unused, late, TileLodState.LowRes, made(store, 1, 77));
-		try { store.put(enc, TileKey(0, 1, 9), TileLodState.LowRes, made(store, 1, 1)); Console.print("accepted"); } catch (StateError e) { Console.print("not with other commands"); }
+		GPUCommandEncoder unused = dev.createCommandEncoder();
+		store.put(unused, late, TileLODState.LowRes, made(store, 1, 77));
+		try { store.put(enc, TileKey(0, 1, 9), TileLODState.LowRes, made(store, 1, 1)); Console.print("accepted"); } catch (StateError e) { Console.print("not with other commands"); }
 		unused.reset();
-		GpuCommandEncoder next = dev.createCommandEncoder();
-		Console.print(f"{store.lodOf(late) == TileLodState.Empty} {store.put(next, late, TileLodState.LowRes, made(store, 1, 78))}");
+		GPUCommandEncoder next = dev.createCommandEncoder();
+		Console.print(f"{store.lodOf(late) == TileLODState.Empty} {store.put(next, late, TileLODState.LowRes, made(store, 1, 78))}");
 		dev.queue.submit(next.finish());
 		TileEntry? got = store.tile(late);
 		Console.print(got == null ? 0 : i32(store.texture.readMipBytes(2, got.layer)[0]));
 		// The wrong size is an error for the caller. What a worker can't make is remembered, and not asked for again.
-		GpuCommandEncoder last = dev.createCommandEncoder();
-		try { store.put(last, TileKey(1, 0, 0), TileLodState.FullRes, filled(5, 0)); } catch (InvalidArgumentError e) { Console.print(e.message()); }
-		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> fails = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { throw StateError("unreadable"); };
-		store.request(TileKey(1, 1, 0), TileLodState.FullRes, fails);
+		GPUCommandEncoder last = dev.createCommandEncoder();
+		try { store.put(last, TileKey(1, 0, 0), TileLODState.FullRes, filled(5, 0)); } catch (InvalidArgumentError e) { Console.print(e.message()); }
+		@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fails = (TileKey key, TileLODState lod, MemoryRange<u8> into, i64 rowPitch) => { throw StateError("unreadable"); };
+		store.request(TileKey(1, 1, 0), TileLODState.FullRes, fails);
 		for (i64 i = 0; i < 2000 && store.failedCount == 0; i += 1) {
 			store.upload(last);
 			Clock.sleepMillis(1);
 		}
-		Console.print(f"{store.failedCount} failed: {store.lastFailure}, again {store.request(TileKey(1, 1, 0), TileLodState.FullRes, fails)}");
+		Console.print(f"{store.failedCount} failed: {store.lastFailure}, again {store.request(TileKey(1, 1, 0), TileLODState.FullRes, fails)}");
 		// The more urgent ones get the four requests. A new view keeps the one that it repeats, and drops the others.
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
 		BlockingQueue<i64> started = BlockingQueue<i64>();
@@ -623,19 +623,19 @@ void storeCases(JobGroup jobs) {
 		});
 		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
-		@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> make = (TileKey key, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fillRange(u8(key.x), 0, into.length); };
+		@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> make = (TileKey key, TileLODState lod, MemoryRange<u8> into, i64 rowPitch) => { into.fillRange(u8(key.x), 0, into.length); };
 		i64 taken = 0;
 		for (i32 i = 0; i < 6; i += 1) {
-			taken += store.request(TileKey(2, i, 0), TileLodState.LowRes, make, 10 - i64(i)) ? 1 : 0;
+			taken += store.request(TileKey(2, i, 0), TileLODState.LowRes, make, 10 - i64(i)) ? 1 : 0;
 		}
-		bool far = store.request(TileKey(2, 9, 0), TileLodState.LowRes, make, 100) || store.request(TileKey(2, 9, 0), TileLodState.LowRes, make, 0, false);
+		bool far = store.request(TileKey(2, 9, 0), TileLODState.LowRes, make, 100) || store.request(TileKey(2, 9, 0), TileLODState.LowRes, make, 0, false);
 		i64 before = store.droppedCount;
 		store.beginView();
-		bool again = store.request(TileKey(2, 5, 0), TileLodState.LowRes, make, 1);
+		bool again = store.request(TileKey(2, 5, 0), TileLODState.LowRes, make, 1);
 		store.upload(last);
 		Console.print(f"{taken} taken, {far} {again}, {before} and {store.droppedCount - before} dropped");
 		gate.push(1);
-		for (i64 i = 0; i < 2000 && store.lodOf(TileKey(2, 5, 0)) == TileLodState.Empty; i += 1) {
+		for (i64 i = 0; i < 2000 && store.lodOf(TileKey(2, 5, 0)) == TileLODState.Empty; i += 1) {
 			store.upload(last);
 			Clock.sleepMillis(1);
 		}
@@ -657,10 +657,10 @@ import Library.Core.Concurrency.{Atomic, JobQueue};
 import Library.Core.Memory.Runtime;
 /// Shows pictures of different sizes along the same path, and counts what a frame costs.
 i64 costs(JobGroup jobs, i64 side) {
-	SlowGpu gpu = SlowGpu();
-	GpuDevice dev = gpu.open(); try {
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open(); try {
 	i64 start = Runtime.allocationCount();
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, jobs, 2); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 96, 4096, jobs, 2); try {
 	TilePyramid pic = TilePyramid(store, side, side, paint); try {
 		i64 taken = Runtime.allocationCount() - start;
 		i64 mostLookups = 0;
@@ -683,7 +683,7 @@ i64 costs(JobGroup jobs, i64 side) {
 
 /// When a tile should be made for the last view of `order`, which starts at 5114, 7000 and moves to the right: lower numbers
 /// first, and from 3000000 not at all.
-@send i64 turnOf(TileKey tile, TileLodState stage) {
+@send i64 turnOf(TileKey tile, TileLODState stage) {
 	if (tile.level == 13 || tile.level == 2) {
 		return tile.level == 13 ? 0 : 1;
 	}
@@ -693,16 +693,16 @@ i64 costs(JobGroup jobs, i64 side) {
 	i64 far = (dx * dx + dy * dy) / 16;
 	// In seven frames the view starts at 5156. What has left it by then is made in half resolution only, and what is still
 	// to the right of it in a quarter.
-	bool inView = left + 16 > 5114 && left < 5210 && stage == (left < 5152 ? TileLodState.MidRes : TileLodState.FullRes);
-	return far + (inView ? 1000000 : (stage == TileLodState.LowRes && left >= 5210 ? 2000000 : 3000000));
+	bool inView = left + 16 > 5114 && left < 5210 && stage == (left < 5152 ? TileLODState.MidRes : TileLODState.FullRes);
+	return far + (inView ? 1000000 : (stage == TileLODState.LowRes && left >= 5210 ? 2000000 : 3000000));
 }
 
 /// Which tiles are made, and in which order, when the workers were busy while the view moved.
 void order(JobGroup jobs) {
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 96, 4096, jobs, 2, 128); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 96, 4096, jobs, 2, 128); try {
 	BlockingQueue<i64> made = BlockingQueue<i64>();
-	TilePyramid pic = TilePyramid(store, 100000, 100000, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+	TilePyramid pic = TilePyramid(store, 100000, 100000, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		made.push(turnOf(tile, stage));
 	}); try {
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
@@ -713,7 +713,7 @@ void order(JobGroup jobs) {
 		});
 		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
-		GpuCommandEncoder enc = dev.createCommandEncoder();
+		GPUCommandEncoder enc = dev.createCommandEncoder();
 		for (i64 f = 0; f < 20; f += 1) {
 			pic.show(enc, 5000.0 + 6.0 * f64(f), 7000.0, 96.0, 64.0, 1.0);
 		}
@@ -736,10 +736,10 @@ void order(JobGroup jobs) {
 
 /// A small picture with a tile that can't be made at first: it is asked for once. Standing still and moving allocate nothing.
 void quiet(JobGroup jobs) {
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, jobs, 2); try {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, jobs, 2); try {
 	Atomic<i64> tries = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 100, 60, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+	TilePyramid pic = TilePyramid(store, 100, 60, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		if (tile.level == 0 && tile.x == 1 && tile.y == 1 && tries.add(1) == 0) {
 			throw StateError("unreadable");
 		}
@@ -749,7 +749,7 @@ void quiet(JobGroup jobs) {
 			for (i64 f = 0; f < 3000 && (f < 100 || pic.missingCount > 1 - round); f += 1) {
 				frame(dev, store, pic, 0.0, 0.0, 120.0, 80.0, 1.0);
 			}
-			GpuCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandEncoder enc = dev.createCommandEncoder();
 			i64 looked = 0;
 			i64 before = Runtime.allocationCount();
 			for (i64 f = 0; f < 100; f += 1) {
@@ -771,9 +771,9 @@ void quiet(JobGroup jobs) {
 
 /// A random walk over a picture whose every texel is known, on a GPU that is behind, with frames that are lost.
 void walk(JobGroup jobs) {
-	SlowGpu gpu = SlowGpu();
-	GpuDevice dev = gpu.open(); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 64, 8192, jobs, 2, 16); try {
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 64, 8192, jobs, 2, 16); try {
 	f64 side = 20000.0;
 	TilePyramid pic = TilePyramid(store, 20000, 20000, paint); try {
 		Random random = Random(5);
@@ -797,7 +797,7 @@ void walk(JobGroup jobs) {
 			x = Math.clamp(x + dx, -50.0, 20050.0);
 			y = Math.clamp(y + dy, -50.0, 20050.0);
 			scale = Math.clamp(scale * zoom, 0.002, 4.0);
-			GpuCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandEncoder enc = dev.createCommandEncoder();
 			pic.show(enc, x, y, 100.0, 60.0, scale);
 			// Some frames never get to the GPU, and it refuses others. Their tiles come again.
 			i64 outcome = random.nextRange(0, 16);
@@ -834,9 +834,9 @@ void staleLane(JobGroup jobs) {
 	BlockingQueue<i64> gate = BlockingQueue<i64>();
 	BlockingQueue<i64> started = BlockingQueue<i64>();
 	Atomic<i64> isFirst = Atomic<i64>(1);
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, jobs, 2); try {
-	TilePyramid pic = TilePyramid(store, 1000, 600, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, jobs, 2); try {
+	TilePyramid pic = TilePyramid(store, 1000, 600, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		if (isFirst.trySet(1, 0)) {
 			started.push(1);
 			gate.pop();
@@ -861,9 +861,9 @@ void another(JobGroup jobs) {
 	BlockingQueue<i64> started = BlockingQueue<i64>();
 	BlockingQueue<i64> ended = BlockingQueue<i64>();
 	Atomic<i64> isFirst = Atomic<i64>(1);
-	GpuDevice dev = GpuDevice.createSoftware(); try {
-	TileStore store = TileStore(dev, 16, 16, GpuFormat.R8Unorm, 80, 4096, jobs, 2); try {
-	TilePyramid first = TilePyramid(store, 1000, 600, (TileKey tile, TileLodState stage, MemoryRange<u8> into, i64 rowPitch) => {
+	GPUDevice dev = GPUDevice.createSoftware(); try {
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, jobs, 2); try {
+	TilePyramid first = TilePyramid(store, 1000, 600, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
 		if (isFirst.trySet(1, 0)) {
 			started.push(1);
 			gate.pop();

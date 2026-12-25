@@ -1,9 +1,9 @@
 //! TokenTable: the tokens of the scripting language, how they are written, and how strongly operators bind.
 
-import Library.Scripting.OpcodeTable;
+import Library.Scripting.Opcode;
 
 /// Lexical token kinds for the scripting language.
-enum ScriptTokenKind : i32 { Eof = 0, IntLit = 1, FloatLit = 2, StringLit = 3, Ident = 4, KwLet = 10, KwVar = 11, KwFn = 12, KwIf = 13, KwElse = 14, KwWhile = 15, KwFor = 16, KwIn = 17, KwReturn = 18, KwBreak = 19, KwContinue = 20, KwTry = 21, KwCatch = 22, KwThrow = 23, KwTrue = 24, KwFalse = 25, KwNull = 26, LParen = 30, RParen = 31, LBrace = 32, RBrace = 33, LBracket = 34, RBracket = 35, Comma = 36, Dot = 37, Colon = 38, Semicolon = 39, Question = 40, Arrow = 41, Assign = 50, PlusAssign = 51, MinusAssign = 52, StarAssign = 53, SlashAssign = 54, Or = 60, And = 61, EqEq = 62, BangEq = 63, Lt = 64, LtEq = 65, Gt = 66, GtEq = 67, Plus = 68, Minus = 69, Star = 70, Slash = 71, Percent = 72, Bang = 73 }
+enum ScriptTokenKind : i32 { EOF = 0, IntLit = 1, FloatLit = 2, StringLit = 3, Ident = 4, KwLet = 10, KwVar = 11, KwFn = 12, KwIf = 13, KwElse = 14, KwWhile = 15, KwFor = 16, KwIn = 17, KwReturn = 18, KwBreak = 19, KwContinue = 20, KwTry = 21, KwCatch = 22, KwThrow = 23, KwTrue = 24, KwFalse = 25, KwNull = 26, LParen = 30, RParen = 31, LBrace = 32, RBrace = 33, LBracket = 34, RBracket = 35, Comma = 36, Dot = 37, Colon = 38, Semicolon = 39, Question = 40, Arrow = 41, Assign = 50, PlusAssign = 51, MinusAssign = 52, StarAssign = 53, SlashAssign = 54, Or = 60, And = 61, EqEq = 62, BangEq = 63, Lt = 64, LtEq = 65, Gt = 66, GtEq = 67, Plus = 68, Minus = 69, Star = 70, Slash = 71, Percent = 72, Bang = 73 }
 
 /// The keyword that `word` is, or an identifier.
 @noThrow ScriptTokenKind wordKind(string word) {
@@ -102,7 +102,7 @@ enum ScriptTokenKind : i32 { Eof = 0, IntLit = 1, FloatLit = 2, StringLit = 3, I
 /// How a token is written. One that can be any number, text or name has a word for errors.
 @noThrow string tokenLabel(ScriptTokenKind kind) {
 	switch (kind) {
-		case ScriptTokenKind.Eof:
+		case ScriptTokenKind.EOF:
 			return "EOF";
 		case ScriptTokenKind.IntLit:
 			return "INT";

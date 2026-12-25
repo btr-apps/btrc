@@ -69,8 +69,8 @@ irreducible staticConstant;
 @emit("const device {T}*") type ReadBuffer;
 @emit("device {T}*") type ReadWriteBuffer;
 @emit("device {T}*") type WriteBuffer;
-@when(T, i32) @emit("atomic_int") type GpuAtomic;
-@when(T, u32) @emit("atomic_uint") type GpuAtomic;
+@when(T, i32) @emit("atomic_int") type GPUAtomic;
+@when(T, u32) @emit("atomic_uint") type GPUAtomic;
 
 @emit("btrc_qvout", layouts = "struct btrc_qvout {{\n\tfloat4 pos [[position]];\n}};")
 helper vout;

@@ -201,7 +201,7 @@ public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo
 ///
 /// Who gets a key, first to last: Escape, Tab and Shift+Tab, the app's own bindings, undo and redo, and then the control
 /// with the focus, which Space and Return click. So in an app that binds Space to play and pause, Space does that also when
-/// a button has the focus, and Return still clicks the button. In an app that binds neither, both click it. `UiSession`
+/// a button has the focus, and Return still clicks the button. In an app that binds neither, both click it. `UISession`
 /// keeps a character that is typed into a field from all of them.
 public class Keymap {
 	Vector<KeyBinding> bindings;

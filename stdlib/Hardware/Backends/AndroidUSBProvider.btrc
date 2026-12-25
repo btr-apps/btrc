@@ -1,0 +1,41 @@
+//! Android USB devices. Only the Java `UsbManager` lists them and asks the user for permission; it then hands the app a
+//! usbfs descriptor, which `AndroidUSBProvider.openFileDescriptor` turns into a `USBDevice`.
+
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Backends.UsbfsTransport;
+import Library.Hardware.USB;
+
+/// Opens the USB devices that Android's `UsbManager` granted the app.
+class AndroidUSBProvider implements IUSBProvider {
+	public AndroidUSBProvider() {}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.AndroidNDK; }
+	public string name { get => "Android usbfs"; }
+
+	/// Opens the device behind `fd`, the result of `UsbDeviceConnection.getFileDescriptor()`, which stays open on close.
+	/// Java's `USBDevice` has the names.
+	public static USBDevice openFileDescriptor(i32 fd, string manufacturer = "", string product = "", string serialNumber = "") {
+		UsbfsTransport transport = UsbfsTransport.fromFileDescriptor(fd);
+		USBDeviceInfo info = USBDeviceInfo.fromDescriptor(USBDescriptorParser.parseDeviceDescriptor(transport.readDescriptors()), 0, 0, transport.readSpeed(), manufacturer, product, serialNumber);
+		return openUsbfsDevice(info, transport);
+	}
+
+	private static HardwareUnsupportedError needsDescriptor() {
+		return HardwareUnsupportedError("Android gives an app USB devices only through UsbManager; pass its descriptor to AndroidUSBProvider.openFileDescriptor");
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public Vector<USBDeviceInfo> enumerateDevices() {
+		throw AndroidUSBProvider.needsDescriptor();
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public IUSBTransport openTransport(USBDeviceInfo info) {
+		throw AndroidUSBProvider.needsDescriptor();
+	}
+
+	/// Always throws `HardwareUnsupportedError`.
+	public USBDevice openDevice(USBDeviceInfo info) {
+		throw AndroidUSBProvider.needsDescriptor();
+	}
+}
