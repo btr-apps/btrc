@@ -7,7 +7,7 @@ import unittest
 
 from test_weak import WeakCase
 
-BUTTON = """
+BUTTON_CLASS = """
 class Button {
 	public Function<void()>? onClick = null;
 	public Button() {}
@@ -17,7 +17,8 @@ class Button {
 	}
 	~Button() { Console.print("button ends"); }
 }
-
+"""
+BUTTON = BUTTON_CLASS + """
 class View {
 	public i64 clicks = 0;
 	public Button button = Button();
@@ -270,6 +271,16 @@ class Download {
                     before="import Gallery.Requests;\n" + download, Requests=request % "\t\tself.onDone = null;\n")
         self.reports_code("E0140", *lines, before="import Gallery.Requests;\n" + download, Requests=request % "",
                           contains=KEEPS("self", "onDone"))
+        # A third file can end the cycle too. One that gives the field another lambda says nothing about this object.
+        lines = "View view = View();", "view.more();", "Done.end(view.button);"
+        view = "import Gallery.Buttons;\nimport Gallery.Done;\n" + self.view(
+            "self.button.onClick = () => self.count();", "self.count();").replace(BUTTON_CLASS, "")
+        files = {"Buttons": f"public {BUTTON_CLASS.strip()}\n",
+                 "Done": "import Gallery.Buttons;\npublic class Done { public static void end(Button button) "
+                         "{ button.onClick = null; } }\n"}
+        self.prints(["1", "view ends", "button ends"], *lines, before=view, **files)
+        files["Done"] = files["Done"].replace("null", "() => {}")
+        self.reports_code("E0140", *lines, before=view, contains=KEEPS("self", "onClick"), **files)
 
     def test_what_builds(self):
         # A lambda that nothing keeps, one that an object keeps that it doesn't name, one that a variable has only for a
