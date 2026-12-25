@@ -95,7 +95,9 @@ public class DocFile {
 /// Adds the files of a folder in the order of their names.
 void addFiles(Vector<string> files, string folder, string language) {
 	for each in Directory.list(folder) {
-		if (each.name == "build") {
+		// The schema of the btrd files describes no language, and has a form of its own.
+		const bool isSchema = each.name == "schema.btrd" || each.name == "schema" && File.exists(f"{each.path}.btrd");
+		if (isSchema || each.name == "build") {
 			continue;
 		}
 		if (each.isDirectory) {
@@ -104,8 +106,7 @@ void addFiles(Vector<string> files, string folder, string language) {
 			}
 			continue;
 		}
-		// The schema of these files describes no language, and has a form of its own.
-		if (each.name.endsWith(f".{language}") || each.name.endsWith(".btrd") && each.name != "schema.btrd") {
+		if (each.name.endsWith(f".{language}") || each.name.endsWith(".btrd")) {
 			files.push(each.path);
 		}
 	}

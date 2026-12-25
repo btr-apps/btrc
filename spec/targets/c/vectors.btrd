@@ -290,14 +290,14 @@ irreducible numberAs;
 
 @when(T, f16)
 @emit("btrc__print__f16__({value})",
-	helpers = "static inline void btrc__print__f16__(uint16_t raw__) {{\n\tfloat v__ = {helper.f16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\tputs(\"nan\");\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 3;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 5 && {helper.f32ToF16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\t{helper.putNumber}(text__);\n}}")
-@include("stdint.h", "stdio.h", "stdlib.h")
+	helpers = "static inline void btrc__print__f16__(uint16_t raw__) {{\n\tfloat v__ = {helper.f16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\t{helper.line}((const uint8_t *)\"nan\", 3, false);\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 3;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 5 && {helper.f32ToF16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\t{helper.putNumber}(text__);\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
 
 @when(T, bf16)
 @emit("btrc__print__bf16__({value})",
-	helpers = "static inline void btrc__print__bf16__(uint16_t raw__) {{\n\tfloat v__ = {helper.bf16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\tputs(\"nan\");\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 2;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 4 && {helper.f32ToBf16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\t{helper.putNumber}(text__);\n}}")
-@include("stdint.h", "stdio.h", "stdlib.h")
+	helpers = "static inline void btrc__print__bf16__(uint16_t raw__) {{\n\tfloat v__ = {helper.bf16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\t{helper.line}((const uint8_t *)\"nan\", 3, false);\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 2;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 4 && {helper.f32ToBf16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\t{helper.putNumber}(text__);\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h", "stdlib.h")
 irreducible print;
 
 @when(T, vector, matrix)
