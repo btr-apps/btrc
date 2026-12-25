@@ -48,7 +48,7 @@ type Runtime;
 /// The UTF-8 bytes of a string in static storage. Only a package with `native = true` and the language's
 /// own reducible features can use it.
 @irreducible("@bytes(text)")
-Address<u8> stringBytes(String text);
+Address<u8> stringBytes(String text, @count(text) Number length);
 
 /// Where the program starts and returns a process exit status code.
 @irreducible("result main() { body ... }") @entry

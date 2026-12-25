@@ -519,6 +519,12 @@ irreducible stringLiteral;
 @emit("({To}){value}")
 irreducible widen;
 @emit("({To}){value}")
+// A C compiler has to take only 4,095 characters in quotes, and Microsoft's takes no more than 65,535, so a longer text
+// is an array of bytes.
+@when(length, 4096)
+@emit("(uint8_t *)bytes__{text.id}", helpers = "static const uint8_t bytes__{text.id}[] = {{{text:, }, 0}};")
+@include("stdint.h")
+irreducible stringBytes;
 irreducible upcast;
 @emit("({Optional<To>}){value}")
 irreducible upcastOptional;
@@ -528,6 +534,12 @@ irreducible widenFunction;
 irreducible widenFunctionOptional;
 @emit("({To}){helper.cast}({value}, {To.id})")
 irreducible tryCast;
+@when(length, 4096)
+@emit("({result})&string__{text.id}",
+	init = "",
+	helpers = "static const uint8_t text__{text.id}[] = {{{text:, }, 0}};\nstatic const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)text__{text.id}, {length}\n}};")
+@include("stddef.h", "stdint.h")
+irreducible stringLiteral;
 @emit("({To}){helper.cast}({value}, {To.id})")
 irreducible tryCastOptional;
 @emit("({T}){value}")
