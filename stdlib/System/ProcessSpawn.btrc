@@ -5,6 +5,7 @@ import Library.System.ProcessRun;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
 import Library.System.RawSpawn;
+import Library.System.SpawnFolder;
 import Library.System.SpawnTarget;
 
 /// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.

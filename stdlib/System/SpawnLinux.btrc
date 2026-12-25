@@ -12,10 +12,6 @@ import Library.System.RawSpawn;
 /// Nothing to do: the child gets what isn't marked.
 @inline void shareDescriptor(posix_spawn_file_actions_t actions, i32 fd) {}
 
-void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
-	posix_spawn_file_actions_addchdir_np(actions, cwd);
-}
-
 /// Closes every other descriptor in the child.
 ///
 /// glibc refuses one that is above the limit this program has now, which can have been higher when it was opened. Such a one is

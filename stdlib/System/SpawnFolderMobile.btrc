@@ -1,0 +1,10 @@
+//! Starting a child in a folder of its own, where the system has no call for it.
+
+import Library.System.ProcessRun;
+import Library.System.RawPosix;
+import Library.System.RawSpawn;
+
+/// iOS and iPadOS have no such call. Android has one since version 14, and this package runs from version 9.
+void startInFolder(posix_spawn_file_actions_t actions, string cwd) {
+	throw noChildFolder(i32(EOPNOTSUPP()), cwd);
+}
