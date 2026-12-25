@@ -113,8 +113,8 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
 def rename(writer, core: Core, local: Local) -> tuple[str, int, str] | None:
     """The declaration of a large variable that is never changed, as another name for the place that it is set to. Where
     something in the program can change that place while the variable is used, the name is for a copy."""
-    large, rest = writer.target.by_address(writer.types, local.type), writer.following.get(core)
-    if large is None or rest is None or local in assigned_locals(rest, writer.types) or not (
+    large, (block, after) = writer.target.by_address(writer.types, local.type), writer.following.get(core, (None, 0))
+    if large is None or block is None or local in assigned_locals(rest := block[after:], writer.types) or not (
             stays := writer.stays(rest, core.values[-1])):
         return None
     place = writer.emit(core.values[-1])[0]

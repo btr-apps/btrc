@@ -69,7 +69,7 @@ class Writer(Control):
         self.preconditions, self.postconditions, self.pre_done = [], [], False
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.renamed: set[Local] = set()  # variables that are another name for a place
-        self.following: dict[Core, list] = {}  # what comes after a statement in its block
+        self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
         self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
         self.fn_entered, self.failing, self.copies, self.held, self.moved = False, False, {}, {}, None
 
@@ -346,7 +346,7 @@ class Writer(Control):
         for item_idx, each in enumerate(value):
             if is_stmt:
                 self.statements.append(([], []))
-                self.following[each] = value[item_idx + 1:]
+                self.following[each] = value, item_idx + 1
             # One of a node's named templates, or one of a written type's.
             prev_num = self.item_number
             self.item_number = str(item_idx)

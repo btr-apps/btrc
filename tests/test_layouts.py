@@ -348,7 +348,8 @@ void main() {
 
     def test_a_variable_that_never_changes_is_another_name(self):
         """It has no copy of the field, unless something changes the field while the variable is used."""
-        self.prints("""struct Matrix { public f32[16] at = [0.0; 16]; public f32 first() { return self.at[0]; } }
+        self.prints("""import Library.Core.MemoryRange;
+struct Matrix { public f32[16] at = [0.0; 16]; public f32 first() { return self.at[0]; } }
 class Scene {
 	public Matrix camera = Matrix();
 	public i32[64] marks = [1; 64];
@@ -359,10 +360,21 @@ class Scene {
 	void spoil() { self.marks[1] += 100; self.camera.at[0] += 50.0; }
 	public i64 quiet() { for each in self.marks { self.note(each); } return self.seen; }
 	public i64 noisy() { i64 sum = 0; for each in self.marks { self.spoil(); sum += i64(each); } return sum; }
+	void swap() { self.marks = [9; 64]; }
+	void write() { MemoryRange<i32> range = @memoryRange(self.marks); range[1] = 8; }
+	i64 second(i32[64] marks, i32 way) {
+		if (way == 0) { self.swap(); }
+		if (way == 1) { self.write(); }
+		if (way == 2) { self.spoil(); }
+		return i64(marks[1] + self.marks[1]);
+	}
+	public i64 swapped() { i64 sum = 0; for each in self.marks { self.swap(); sum += i64(each); } return sum; }
+	public string ways() { return f"{self.second(self.marks, 0)} {self.second(self.marks, 1)} {self.second(self.marks, 2)} {self.second(self.marks, 3)}"; }
 	public i64 row(i32 y) { i64 sum = 0; for each in self.rows[y & 7] { self.note(each); sum += i64(each); } return sum; }
 	public f32 kept() { Matrix was = self.camera; self.note(1); return was.first(); }
 	public f32 before() { Matrix was = self.camera; self.spoil(); return was.first() + self.camera.first(); }
 	public f32 changed() { Matrix was = self.camera; was.at[0] += 1.0; return was.first() + self.camera.first(); }
+	public f32 head() { f32 sum = 0.0; for (Matrix was = self.camera; sum < 5.0; sum += was.first()) { self.spoil(); } return sum; }
 	public Function<f32()> later() { Matrix was = self.camera; return () => was.first(); }
 }
 f32 local(Matrix m) { Matrix was = m; Matrix other = was; other.at[0] = 9.0; return was.first() + other.first(); }
@@ -370,9 +382,9 @@ void main() {
 	Scene scene = Scene();
 	Console.print(f"{scene.quiet()} {scene.row(3)} {scene.kept()} {scene.changed()} {local(scene.camera)}");
 	Function<f32()> later = scene.later();
-	Console.print(f"{scene.noisy()} {scene.before()} {later()}");
+	Console.print(f"{scene.head()} {scene.noisy()} {scene.before()} {later()} {scene.swapped()} {scene.ways()}");
 }
-""", ["68 16 3 7 12", "68 6456 3"])
+""", ["68 16 3 7 12", "6 268 6656 3 6869 18 17 116 216"])
 
     def test_members_that_generated_code_calls(self):
         self.prints("""import Library.Core.Collections.Array;
