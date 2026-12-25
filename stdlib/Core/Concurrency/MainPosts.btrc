@@ -1,7 +1,6 @@
 //! MainPosts: what other threads have for the main thread, for all queues of the program. `MainQueue` uses it.
 
 import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex};
-import Library.Core.Map;
 
 /// How the main thread is woken while it sleeps in the event loop of the system.
 class MainWake {
@@ -17,22 +16,14 @@ class MainWake {
 	}
 }
 
-/// The end of a queue where the main thread is.
-interface IMainReceiver {
-	/// Gives the oldest value to the queue's function. Returns false if there is none.
-	bool takeOne();
-}
-
-/// The queues of the main thread, and which of them have something. The program has one of these, in its pool.
+/// Which queues of the main thread have something. The program has one of these, in its pool, and every thread can use all
+/// of it. The queues themselves aren't here: only the main thread has those, in `MainReceivers`.
 class MainPosts {
 	/// The number of a queue for each value that was sent, in the order in which they came.
 	private BlockingQueue<i64> numbers = BlockingQueue<i64>();
 	/// How many values were sent since the main thread last looked. The first of them wakes it, and that is enough.
 	private Atomic<i64> sent = Atomic<i64>(0);
 	private Mutex<MainWake> wake = Mutex<MainWake>(MainWake());
-	/// The queues that haven't ended, by their numbers. Only the main thread uses these two.
-	private Map<i64, IMainReceiver> receivers = Map<i64, IMainReceiver>();
-	private i64 made = 0;
 
 	MainPosts() {}
 
@@ -48,19 +39,8 @@ class MainPosts {
 		self.wake.lock().value.wake = wake;
 	}
 
-	/// Adds a queue, and returns its number.
-	i64 add(IMainReceiver receiver) {
-		self.made += 1;
-		self.receivers[self.made] = receiver;
-		return self.made;
-	}
-
-	void remove(i64 number) {
-		self.receivers.remove(number);
-	}
-
 	/// How many values wait. One that is sent after this wakes the main thread again.
-	i64 look() {
+	@send i64 look() {
 		i64 sent = self.sent.get();
 		// It has to be a change, also from 0 to 0: so a value whose sender found another number here is in the queue below.
 		while (!self.sent.trySet(sent, 0, MemoryOrder.AcquireRelease)) {
@@ -70,17 +50,12 @@ class MainPosts {
 	}
 
 	/// Waits until a value comes, but not longer than `nanos`.
-	void wait(i64 nanos) {
+	@send void wait(i64 nanos) {
 		self.numbers.waitForItem(nanos);
 	}
 
-	/// Gives the value that came first to the function of its queue. Returns false if there is none.
-	bool takeOne() {
-		i64? number = self.numbers.tryPop();
-		if (number == null) {
-			return false;
-		}
-		self.receivers[number]?.takeOne();
-		return true;
+	/// The number of the queue whose value came first, or null if none waits.
+	@send i64? take() {
+		return self.numbers.tryPop();
 	}
 }
