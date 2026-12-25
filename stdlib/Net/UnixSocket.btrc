@@ -1,4 +1,4 @@
-//! UnixSocket: cross-platform `@closes` `UnixListener` and `UnixStream` facade with `@send`-safe line and length-prefixed framing.
+//! UnixSocket: connections between programs of one computer over a socket file, and the lines and frames that they send each other.
 //!
 //! Only POSIX systems have it: elsewhere connecting and binding throw a `PlatformError` of kind `Unsupported`. Windows has `AF_UNIX` stream
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
@@ -10,7 +10,7 @@ import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketBackend;
 
-/// Maximum `AF_UNIX` filesystem socket path length in UTF-8 bytes (104-byte `sun_path` minus NUL terminator).
+/// The longest path of a socket file, in bytes of UTF-8: `sun_path` has 104 bytes on macOS, and the last one is a NUL.
 public const i64 UNIX_SOCKET_MAX_PATH_BYTES = 103;
 
 const i64 UNIX_READ_CHUNK_BYTES = 4096;
@@ -18,7 +18,7 @@ const i64 UNIX_FRAME_LENGTH_BYTES = 4;
 const i64 UNIX_DEFAULT_MAX_LINE_BYTES = 65536;
 const i64 UNIX_DEFAULT_MAX_FRAME_BYTES = 16777216;
 
-/// Validates an `AF_UNIX` filesystem socket path against empty input, embedded NUL bytes, and the 103-byte limit.
+/// Throws an `InvalidArgumentError` if `path` can't be that of a socket file: it is empty, too long or has a NUL byte in it.
 public void validateUnixSocketPath(string path) {
 	if (path.isEmpty) {
 		throw InvalidArgumentError("Unix socket path must not be empty");
@@ -33,7 +33,7 @@ public void validateUnixSocketPath(string path) {
 	}
 }
 
-/// Owned, deterministically closed `AF_UNIX` stream transport (`@closes`) with buffered `@send`-safe line and frame protocols.
+/// A connection over a socket file, whose bytes can be read and written as they are, as lines of text or as frames with their length in front.
 public class UnixStream extends ByteStream {
 	private PlatformUnixStream backend;
 	private ReceiveBuffer incoming = ReceiveBuffer(UNIX_READ_CHUNK_BYTES);
@@ -60,17 +60,13 @@ public class UnixStream extends ByteStream {
 		return self.incoming.length > 0 || self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
-	/// Writes up to `data.length` bytes to the peer (`@send`).
+	/// Writes as much of `data` as there is room for, and returns how many bytes that was.
 	@send public override i64 write(MemoryRange<u8> data) {
 		return self.backend.write(data);
 	}
 
-	/// Writes every byte in `data` to the peer (`@send`).
+	/// Writes every byte in `data`.
 	@send public override void writeAll(MemoryRange<u8> data) {
-		self.sendAll(data);
-	}
-
-	@send private void sendAll(MemoryRange<u8> data) {
 		i64 done = 0;
 		while (done < data.length) {
 			i64 wrote = self.backend.write(data.sliceFrom(done));
@@ -81,7 +77,7 @@ public class UnixStream extends ByteStream {
 		}
 	}
 
-	/// Reads up to `buffer.length` bytes, first those that a line or frame has left, and waits for the first as long as it takes (`@send`).
+	/// Reads up to `buffer.length` bytes, first those that a line or frame has left, and waits for the first as long as it takes.
 	/// Returns 0 at the end.
 	@send public override i64 read(MemoryRange<u8> buffer) {
 		return self.readBefore(buffer, null);
@@ -93,7 +89,7 @@ public class UnixStream extends ByteStream {
 		return taken > 0 ? taken : self.backend.read(buffer, deadlineNs);
 	}
 
-	/// Sends one newline-terminated UTF-8 message line (rejects embedded CR/LF to preserve framing, `@send`).
+	/// Sends `line` and a line break. One that has a line break in it is an `InvalidArgumentError`.
 	@send public void sendLine(string line) {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(line.length + 1);
 		for (i64 i = 0; i < line.length; i += 1) {
@@ -104,7 +100,7 @@ public class UnixStream extends ByteStream {
 			out[i] = ch;
 		}
 		out[line.length] = '\n';
-		self.sendAll(out);
+		self.writeAll(out);
 	}
 
 	/// Takes in what a read brings by `deadlineNs`. Returns whether anything came before the end.
@@ -164,7 +160,7 @@ public class UnixStream extends ByteStream {
 		return payload;
 	}
 
-	/// Receives one line of UTF-8, without the line break at its end (`@send`). Returns `null` when the peer ends the stream before a line,
+	/// Receives one line of UTF-8, without the line break at its end. Returns `null` when the peer ends the stream before a line,
 	/// and throws once `timeoutMs` have passed (never for a negative number). After that, call it again: what has arrived of a line is kept.
 	@send public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
 		i64? deadlineNs = SocketDeadline.after(timeoutMs);
@@ -179,7 +175,7 @@ public class UnixStream extends ByteStream {
 		return line;
 	}
 
-	/// Sends one length-prefixed binary frame (`u32` big-endian length header followed by `payload`, `@send`).
+	/// Sends `payload` as one frame: its length in four bytes, the highest first, and then its bytes.
 	@send public void sendFrame(MemoryRange<u8> payload) {
 		if (payload.length > i64(U32_MAX)) {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
@@ -187,10 +183,10 @@ public class UnixStream extends ByteStream {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(UNIX_FRAME_LENGTH_BYTES + payload.length);
 		Bytes.writeU32BE(out, 0, u32(payload.length));
 		out.sliceFrom(UNIX_FRAME_LENGTH_BYTES).copyFrom(payload);
-		self.sendAll(out);
+		self.writeAll(out);
 	}
 
-	/// Receives one frame that the peer sent with `sendFrame` (`@send`). It ends and times out like `recvLine`.
+	/// Receives one frame that the peer sent with `sendFrame`. It ends and times out like `recvLine`.
 	@send public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
 		i64? deadlineNs = SocketDeadline.after(timeoutMs);
 		MemoryRange<u8>? frame = self.takeFrame(maxBytes);
@@ -204,13 +200,13 @@ public class UnixStream extends ByteStream {
 		return frame;
 	}
 
-	/// Closes the stream socket. Safe to call more than once (`@send`).
+	/// Closes the connection. Safe to call more than once.
 	@closes @noThrow @send public void close() {
 		self.backend.close();
 	}
 }
 
-/// Owned, deterministically closed `AF_UNIX` listening socket (`@closes`) with auto-unlink cleanup.
+/// Listens on a socket file, which it removes when it is closed.
 public class UnixListener {
 	private PlatformUnixListener backend;
 
