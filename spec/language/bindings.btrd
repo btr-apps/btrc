@@ -831,7 +831,6 @@ surface thread;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
-	cField = "->{name}",
 	cConstCharPtr = "const char *",
 	cConstVoidPtr = "const void *",
 	cStrArrPtr = "const char * const *",

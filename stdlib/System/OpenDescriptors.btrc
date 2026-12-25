@@ -19,7 +19,7 @@ Vector<i32> inheritedDescriptors() {
 			MemoryRange<u8> list = MemoryRange.allocate<u8>(LIST_BYTES);
 			i64 length = syscall(i64(SYS_getdents64()), folder, list);
 			while (length > 0) {
-				addInherited(list.slice(0, length), found);
+				addInherited(list.sliceTo(length), found);
 				length = syscall(i64(SYS_getdents64()), folder, list);
 			}
 		} finally {

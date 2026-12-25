@@ -2,7 +2,6 @@
 
 import Library.Core.Collections.Deque;
 import Library.Hardware.Hid;
-import Library.Hardware.PacketHeaders;
 
 /// A HID device in memory, for tests.
 public class VirtualHidTransport implements IHidTransport {

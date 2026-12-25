@@ -1,6 +1,7 @@
 //! SpirvReflect: reads the resource bindings of one entry point out of a SPIR-V module, so a pipeline
 //! layout matches what the shader declares, and moves them to another descriptor set.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.GPU.ContainerHeaders;
 import Library.GPU.Formats;
@@ -102,41 +103,66 @@ const u32 SPV_R32UI = 33;
 const u32 SPV_RG32UI = 35;
 const u32 SPV_R16UI = 38;
 
+/// One instruction of a module. `instruction[1]` is its first operand: word 0 has its operation and how many words it has.
+struct SpirvInstruction {
+	const MemoryRange<u8> code;
+	/// The byte offset of word 0.
+	const i64 at;
+	const u32 op;
+	const i64 length;
+
+	SpirvInstruction(MemoryRange<u8> code, i64 at) {
+		u32 head = Bytes.readU32LE(code, at);
+		self.code = code;
+		self.at = at;
+		self.op = head & 0xFFFF;
+		self.length = i64(head >> 16);
+	}
+
+	/// The byte offset of the next instruction.
+	@inline i64 end { get => self.at + self.length * 4; }
+
+	@inline u32 operator [](i64 word) {
+		return Bytes.readU32LE(self.code, self.at + word * 4);
+	}
+}
+
 /// The resources that one entry point of a SPIR-V module uses.
 class SpirvInterface {
-	Vector<ShaderBindingInfo> bindings;
+	Vector<ShaderBindingInfo> bindings = [];
 	// The numbered inputs and outputs of the entry point, or null if one of them has a type that isn't a number or a vector.
 	Vector<ShaderVariable>? inputs = null;
 	Vector<ShaderVariable>? outputs = null;
 	// Byte offset of every descriptor set number in the module.
-	Vector<i64> setNumbers;
+	Vector<i64> setNumbers = [];
 	// The binding that stands for the push constant block, or -1 without one.
 	i32 pushSlot = -1;
 	// The module's push constant variables, and the byte offset of every storage class that says push constant.
-	Vector<u32> pushVariables;
-	Vector<i64> pushClasses;
+	Vector<u32> pushVariables = [];
+	Vector<i64> pushClasses = [];
 	// Byte offset of the first decoration.
 	i64 decorations = 0;
 	// The ways of computing with floats that the entry point asks for, one bit for each `floatModeBit`.
 	u32 floatModes = 0;
 
-	SpirvInterface() {
-		self.bindings = Vector<ShaderBindingInfo>();
-		self.setNumbers = Vector<i64>();
-		self.pushVariables = Vector<u32>();
-		self.pushClasses = Vector<i64>();
-	}
+	SpirvInterface() {}
 
 	/// The first slot that none of the bindings has.
 	i32 freeSlot() {
 		i32 slot = 0;
-		for (i64 i = 0; i < self.bindings.length; i += 1) {
-			if (self.bindings[i].slot == slot) {
-				slot += 1;
-				i = -1;
-			}
+		while (self.hasSlot(slot)) {
+			slot += 1;
 		}
 		return slot;
+	}
+
+	private bool hasSlot(i32 slot) {
+		for binding in self.bindings {
+			if (binding.slot == slot) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// A copy of `code`, the module this was read from, with every binding in descriptor set `number`.
@@ -206,40 +232,34 @@ class SpirvIds {
 	MemoryRange<i32> location;
 	// Byte offset of an image type.
 	MemoryRange<i64> image;
-	MemoryRange<u8> readOnly;
-	MemoryRange<u8> bufferBlock;
+	MemoryRange<bool> readOnly;
+	MemoryRange<bool> bufferBlock;
 	// Bytes of a type up to the end of its last value, or 0 for one without a fixed size. For a constant its value.
 	MemoryRange<i64> bytes;
 	// Bytes from one element of an array type to the next.
 	MemoryRange<u32> stride;
-	Vector<SpirvMember> members;
+	Vector<SpirvMember> members = [];
 	// Whether the entry point reaches this function or variable.
-	MemoryRange<u8> reached;
+	MemoryRange<bool> reached;
 	// Pairs of a function and an id that its body names.
-	Vector<i64> users;
-	Vector<i64> used;
+	Vector<(i64, i64)> uses = [];
 
 	SpirvIds(i64 bound) {
 		self.bound = bound;
-		self.op = zeroedRange<u32>(bound);
-		self.target = zeroedRange<u32>(bound);
-		self.detail = zeroedRange<u32>(bound);
-		MemoryRange<i32> b = MemoryRange.allocate<i32>(bound);
-		b.fill(-1);
-		self.binding = b;
-		self.descriptorSet = zeroedRange<i32>(bound);
-		MemoryRange<i32> l = MemoryRange.allocate<i32>(bound);
-		l.fill(-1);
-		self.location = l;
-		self.image = zeroedRange<i64>(bound);
-		self.readOnly = zeroedRange<u8>(bound);
-		self.bufferBlock = zeroedRange<u8>(bound);
-		self.bytes = zeroedRange<i64>(bound);
-		self.stride = zeroedRange<u32>(bound);
-		self.members = Vector<SpirvMember>();
-		self.reached = zeroedRange<u8>(bound);
-		self.users = Vector<i64>();
-		self.used = Vector<i64>();
+		self.op = MemoryRange.allocate<u32>(bound);
+		self.target = MemoryRange.allocate<u32>(bound);
+		self.detail = MemoryRange.allocate<u32>(bound);
+		self.binding = MemoryRange.allocate<i32>(bound);
+		self.descriptorSet = MemoryRange.allocate<i32>(bound);
+		self.location = MemoryRange.allocate<i32>(bound);
+		self.image = MemoryRange.allocate<i64>(bound);
+		self.readOnly = MemoryRange.allocate<bool>(bound);
+		self.bufferBlock = MemoryRange.allocate<bool>(bound);
+		self.bytes = MemoryRange.allocate<i64>(bound);
+		self.stride = MemoryRange.allocate<u32>(bound);
+		self.reached = MemoryRange.allocate<bool>(bound);
+		self.binding.fill(-1);
+		self.location.fill(-1);
 	}
 
 	/// Checks that an operand names an id of this module.
@@ -259,24 +279,25 @@ class SpirvIds {
 		return null;
 	}
 
-	/// Works out the size of the type or constant that the instruction at `at` declares. The ones that it is made of
-	/// come before it in the module.
-	void measure(MemoryRange<u8> code, i64 at, u32 op, i64 words) {
-		if (words < 3) {
+	/// Works out the size of the type or constant that an instruction declares. The ones that it is made of come before it in
+	/// the module.
+	void measure(SpirvInstruction words) {
+		if (words.length < 3) {
 			return;
 		}
-		i64 id = self.id(Bytes.readU32LE(code, at + 4));
-		u32 first = Bytes.readU32LE(code, at + 8);
+		u32 op = words.op;
+		i64 id = self.id(words[1]);
+		u32 first = words[2];
 		if (op != SPV_OP_CONSTANT) {
 			self.op[id] = op;
 		}
 		if (op == SPV_OP_TYPE_INT || op == SPV_OP_TYPE_FLOAT) {
 			self.bytes[id] = i64(first) / 8;
 			// Whether an integer has a sign.
-			self.detail[id] = op == SPV_OP_TYPE_INT && words >= 4 ? Bytes.readU32LE(code, at + 12) : 0;
+			self.detail[id] = op == SPV_OP_TYPE_INT && words.length >= 4 ? words[3] : 0;
 		} else if (op == SPV_OP_TYPE_STRUCT) {
-			for (i64 i = 0; i < words - 2; i += 1) {
-				i64 type = self.id(Bytes.readU32LE(code, at + 8 + i * 4));
+			for (i64 i = 0; i < words.length - 2; i += 1) {
+				i64 type = self.id(words[2 + i]);
 				i64 size = self.bytes[type];
 				u32? step = self.member(id, u32(i), SPV_MATRIX_STRIDE);
 				if (step != null && self.op[type] == SPV_OP_TYPE_MATRIX) {
@@ -289,8 +310,8 @@ class SpirvIds {
 				}
 				self.bytes[id] = Math.max(self.bytes[id], i64(self.member(id, u32(i), SPV_OFFSET) || 0) + size);
 			}
-		} else if (words >= 4) {
-			u32 second = Bytes.readU32LE(code, at + 12);
+		} else if (words.length >= 4) {
+			u32 second = words[3];
 			if (op == SPV_OP_CONSTANT) {
 				// Its result comes after its type.
 				self.bytes[self.id(first)] = i64(second);
@@ -348,9 +369,9 @@ class SpirvIds {
 
 	/// What the shader takes a texture of image type `type` for.
 	ShaderTextureShape shape(MemoryRange<u8> code, i64 type, string entryPoint) {
-		i64 at = self.image[type];
-		u32 dimension = Bytes.readU32LE(code, at + 12);
-		bool layered = Bytes.readU32LE(code, at + 20) != 0;
+		SpirvInstruction image = SpirvInstruction(code, self.image[type]);
+		u32 dimension = image[3];
+		bool layered = image[5] != 0;
 		GpuTextureDimension known = layered ? GpuTextureDimension.D2Array : GpuTextureDimension.D2;
 		if (dimension != SPV_DIM_2D) {
 			known = dimension == SPV_DIM_1D ? GpuTextureDimension.D1 : (dimension == SPV_DIM_3D ? GpuTextureDimension.D3 : GpuTextureDimension.Cube);
@@ -358,29 +379,29 @@ class SpirvIds {
 				throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses a kind of image that btrc has no texture for");
 			}
 		}
-		bool depth = Bytes.readU32LE(code, at + 16) == 1;
-		ShaderNumberKind? kind = depth ? ShaderNumberKind.Depth : self.numbers(self.id(Bytes.readU32LE(code, at + 8)));
-		return ShaderTextureShape(known, kind, Bytes.readU32LE(code, at + 24) != 0, spirvFormat(Bytes.readU32LE(code, at + 32)));
+		bool depth = image[4] == 1;
+		ShaderNumberKind? kind = depth ? ShaderNumberKind.Depth : self.numbers(self.id(image[2]));
+		return ShaderTextureShape(known, kind, image[6] != 0, spirvFormat(image[8]));
 	}
 
 	/// Notes the functions and variables that an instruction in the body of `function` names.
-	void noteUses(MemoryRange<u8> code, i64 at, u32 op, i64 words, i64 function) {
-		var (first, last) = spirvPointerWords(op, words);
+	void noteUses(SpirvInstruction words, i64 function) {
+		var (first, last) = spirvPointerWords(words.op, words.length);
 		for (i64 word = first; word < last; word += 1) {
-			self.users.push(function);
-			self.used.push(self.id(Bytes.readU32LE(code, at + word * 4)));
+			self.uses.push((function, self.id(words[word])));
 		}
 	}
 
 	/// Marks everything that `function` uses, directly or through the functions it calls.
 	void reachFrom(i64 function) {
-		self.reached[function] = 1;
+		self.reached[function] = true;
 		bool grew = true;
 		while (grew) {
 			grew = false;
-			for (i64 i = 0; i < self.users.length; i += 1) {
-				if (self.reached[self.users[i]] != 0 && self.reached[self.used[i]] == 0) {
-					self.reached[self.used[i]] = 1;
+			for use in self.uses {
+				var (user, used) = use;
+				if (self.reached[user] && !self.reached[used]) {
+					self.reached[used] = true;
 					grew = true;
 				}
 			}
@@ -390,14 +411,44 @@ class SpirvIds {
 
 /// The format with SPIR-V's number `code`, or null for one that btrc doesn't have and for 0, which names none.
 GpuFormat? spirvFormat(u32 code) {
-	Vector<(u32, GpuFormat)> known = [(SPV_RGBA32F, GpuFormat.RGBA32Float), (SPV_RGBA16F, GpuFormat.RGBA16Float), (SPV_R32F, GpuFormat.R32Float), (SPV_RGBA8, GpuFormat.RGBA8Unorm), (SPV_RG32F, GpuFormat.RG32Float), (SPV_RG16F, GpuFormat.RG16Float), (SPV_R16F, GpuFormat.R16Float), (SPV_RGBA16, GpuFormat.RGBA16Unorm), (SPV_RGB10A2, GpuFormat.RGB10A2Unorm), (SPV_RG8, GpuFormat.RG8Unorm), (SPV_R16, GpuFormat.R16Unorm), (SPV_R8, GpuFormat.R8Unorm), (SPV_R32I, GpuFormat.R32Sint), (SPV_RGBA32UI, GpuFormat.RGBA32Uint), (SPV_R32UI, GpuFormat.R32Uint), (SPV_RG32UI, GpuFormat.RG32Uint), (SPV_R16UI, GpuFormat.R16Uint)];
-	for pair in known {
-		var (number, format) = pair;
-		if (number == code) {
-			return format;
-		}
+	switch (code) {
+		case SPV_RGBA32F:
+			return GpuFormat.RGBA32Float;
+		case SPV_RGBA16F:
+			return GpuFormat.RGBA16Float;
+		case SPV_R32F:
+			return GpuFormat.R32Float;
+		case SPV_RGBA8:
+			return GpuFormat.RGBA8Unorm;
+		case SPV_RG32F:
+			return GpuFormat.RG32Float;
+		case SPV_RG16F:
+			return GpuFormat.RG16Float;
+		case SPV_R16F:
+			return GpuFormat.R16Float;
+		case SPV_RGBA16:
+			return GpuFormat.RGBA16Unorm;
+		case SPV_RGB10A2:
+			return GpuFormat.RGB10A2Unorm;
+		case SPV_RG8:
+			return GpuFormat.RG8Unorm;
+		case SPV_R16:
+			return GpuFormat.R16Unorm;
+		case SPV_R8:
+			return GpuFormat.R8Unorm;
+		case SPV_R32I:
+			return GpuFormat.R32Sint;
+		case SPV_RGBA32UI:
+			return GpuFormat.RGBA32Uint;
+		case SPV_R32UI:
+			return GpuFormat.R32Uint;
+		case SPV_RG32UI:
+			return GpuFormat.RG32Uint;
+		case SPV_R16UI:
+			return GpuFormat.R16Uint;
+		default:
+			return null;
 	}
-	return null;
 }
 
 /// The words of an instruction that can name a function or a variable: the first one, and the one after the last.
@@ -421,12 +472,6 @@ GpuFormat? spirvFormat(u32 code) {
 		return (3, Math.min(words, 4));
 	}
 	return (0, 0);
-}
-
-MemoryRange<T> zeroedRange<T : bitwise>(i64 count) {
-	MemoryRange<T> r = MemoryRange.allocate<T>(count);
-	r.asBytes().fill(0);
-	return r;
 }
 
 /// The literal string at the start of `words`, which a zero ends.
@@ -456,10 +501,7 @@ void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
 		return;
 	}
 	Vector<string> modes = ["DenormPreserve", "DenormFlushToZero", "SignedZeroInfNanPreserve", "RoundingModeRTE", "RoundingModeRTZ"];
-	i64 bit = 0;
-	while (((missing >> u32(bit)) & 1) == 0) {
-		bit += 1;
-	}
+	i64 bit = i64(Bits.ctz32(missing));
 	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{modes[bit / 3]}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
 }
 
@@ -481,98 +523,96 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 	}
 	SpirvIds ids = SpirvIds(bound);
 	SpirvInterface out = SpirvInterface();
-	Vector<i64> variables = Vector<i64>();
+	Vector<i64> variables = [];
 	// The inputs and outputs that the entry point lists.
-	Vector<i64> interfaces = Vector<i64>();
+	Vector<i64> interfaces = [];
 	i64 entry = 0;
 	i64 function = 0;
 	i64 at = headerBytes;
 	while (at < code.length) {
-		u32 head = Bytes.readU32LE(code, at);
-		u32 op = head & 0xFFFF;
-		i64 words = i64(head >> 16);
-		i64 end = at + words * 4;
-		if (words == 0 || end > code.length) {
+		SpirvInstruction words = SpirvInstruction(code, at);
+		u32 op = words.op;
+		if (words.length == 0 || words.end > code.length) {
 			throw InvalidArgumentError("SPIR-V module has a truncated instruction");
 		}
-		if (op == SPV_OP_FUNCTION && words >= 5) {
-			function = ids.id(Bytes.readU32LE(code, at + 8));
+		if (op == SPV_OP_FUNCTION && words.length >= 5) {
+			function = ids.id(words[2]);
 		} else if (function != 0) {
-			ids.noteUses(code, at, op, words, function);
-		} else if (op == SPV_OP_ENTRY_POINT && words > 3) {
-			string name = readSpirvString(code.slice(at + 12, end - at - 12));
+			ids.noteUses(words, function);
+		} else if (op == SPV_OP_ENTRY_POINT && words.length > 3) {
+			string name = readSpirvString(code.subrange(at + 12, words.end - at - 12));
 			if (name == entryPoint) {
-				entry = ids.id(Bytes.readU32LE(code, at + 8));
+				entry = ids.id(words[2]);
 				// The name ends with at least one zero byte, and fills whole words.
-				for (i64 listed = at + 12 + (name.length / 4 + 1) * 4; listed < end; listed += 4) {
-					interfaces.push(ids.id(Bytes.readU32LE(code, listed)));
+				for (i64 listed = 3 + name.length / 4 + 1; listed < words.length; listed += 1) {
+					interfaces.push(ids.id(words[listed]));
 				}
 			}
-		} else if (op == SPV_OP_EXECUTION_MODE && words >= 4) {
-			u32 mode = Bytes.readU32LE(code, at + 8);
-			if (mode >= SPV_MODE_DENORM_PRESERVE && mode <= SPV_MODE_ROUNDING_RTZ && ids.id(Bytes.readU32LE(code, at + 4)) == entry) {
-				out.floatModes |= floatModeBit(mode, Bytes.readU32LE(code, at + 12));
+		} else if (op == SPV_OP_EXECUTION_MODE && words.length >= 4) {
+			u32 mode = words[2];
+			if (mode >= SPV_MODE_DENORM_PRESERVE && mode <= SPV_MODE_ROUNDING_RTZ && ids.id(words[1]) == entry) {
+				out.floatModes |= floatModeBit(mode, words[3]);
 			}
-		} else if (op == SPV_OP_DECORATE && words >= 3) {
+		} else if (op == SPV_OP_DECORATE && words.length >= 3) {
 			if (out.decorations == 0) {
 				out.decorations = at;
 			}
-			i64 id = ids.id(Bytes.readU32LE(code, at + 4));
-			u32 what = Bytes.readU32LE(code, at + 8);
+			i64 id = ids.id(words[1]);
+			u32 what = words[2];
 			if (what == SPV_NON_WRITABLE) {
-				ids.readOnly[id] = 1;
+				ids.readOnly[id] = true;
 			} else if (what == SPV_BUFFER_BLOCK) {
-				ids.bufferBlock[id] = 1;
-			} else if (what == SPV_ARRAY_STRIDE && words >= 4) {
-				ids.stride[id] = Bytes.readU32LE(code, at + 12);
-			} else if (what == SPV_LOCATION && words >= 4) {
-				ids.location[id] = Bytes.readI32LE(code, at + 12);
-			} else if (what == SPV_BINDING && words >= 4) {
-				ids.binding[id] = Bytes.readI32LE(code, at + 12);
-			} else if (what == SPV_DESCRIPTOR_SET && words >= 4) {
-				ids.descriptorSet[id] = Bytes.readI32LE(code, at + 12);
+				ids.bufferBlock[id] = true;
+			} else if (what == SPV_ARRAY_STRIDE && words.length >= 4) {
+				ids.stride[id] = words[3];
+			} else if (what == SPV_LOCATION && words.length >= 4) {
+				ids.location[id] = i32(words[3]);
+			} else if (what == SPV_BINDING && words.length >= 4) {
+				ids.binding[id] = i32(words[3]);
+			} else if (what == SPV_DESCRIPTOR_SET && words.length >= 4) {
+				ids.descriptorSet[id] = i32(words[3]);
 				out.setNumbers.push(at + 12);
 			}
-		} else if (op == SPV_OP_MEMBER_DECORATE && words >= 4) {
+		} else if (op == SPV_OP_MEMBER_DECORATE && words.length >= 4) {
 			if (out.decorations == 0) {
 				out.decorations = at;
 			}
-			i64 block = ids.id(Bytes.readU32LE(code, at + 4));
-			u32 what = Bytes.readU32LE(code, at + 12);
+			i64 block = ids.id(words[1]);
+			u32 what = words[3];
 			// glslang marks the members of a read-only block instead of the variable.
 			if (what == SPV_NON_WRITABLE) {
-				ids.readOnly[block] = 1;
-			} else if (what == SPV_ROW_MAJOR || (words >= 5 && (what == SPV_OFFSET || what == SPV_MATRIX_STRIDE || what == SPV_LOCATION))) {
-				ids.members.push(SpirvMember(block, Bytes.readU32LE(code, at + 8), what, words >= 5 ? Bytes.readU32LE(code, at + 16) : 1));
+				ids.readOnly[block] = true;
+			} else if (what == SPV_ROW_MAJOR || (words.length >= 5 && (what == SPV_OFFSET || what == SPV_MATRIX_STRIDE || what == SPV_LOCATION))) {
+				ids.members.push(SpirvMember(block, words[2], what, words.length >= 5 ? words[4] : 1));
 			}
 		} else if (op == SPV_OP_TYPE_INT || op == SPV_OP_TYPE_FLOAT || op == SPV_OP_TYPE_VECTOR || op == SPV_OP_TYPE_MATRIX || op == SPV_OP_TYPE_ARRAY || op == SPV_OP_TYPE_STRUCT || op == SPV_OP_CONSTANT) {
-			ids.measure(code, at, op, words);
-		} else if (op == SPV_OP_TYPE_POINTER && words >= 4) {
-			i64 id = ids.id(Bytes.readU32LE(code, at + 4));
+			ids.measure(words);
+		} else if (op == SPV_OP_TYPE_POINTER && words.length >= 4) {
+			i64 id = ids.id(words[1]);
 			ids.op[id] = op;
-			ids.target[id] = Bytes.readU32LE(code, at + 12);
-			if (Bytes.readU32LE(code, at + 8) == SPV_PUSH_CONSTANT) {
+			ids.target[id] = words[3];
+			if (words[2] == SPV_PUSH_CONSTANT) {
 				out.pushClasses.push(at + 8);
 			}
-		} else if (op == SPV_OP_TYPE_IMAGE && words >= 9) {
-			i64 id = ids.id(Bytes.readU32LE(code, at + 4));
+		} else if (op == SPV_OP_TYPE_IMAGE && words.length >= 9) {
+			i64 id = ids.id(words[1]);
 			ids.op[id] = op;
-			ids.detail[id] = Bytes.readU32LE(code, at + 28);
+			ids.detail[id] = words[7];
 			ids.image[id] = at;
-		} else if ((op == SPV_OP_TYPE_SAMPLER || op == SPV_OP_TYPE_SAMPLED_IMAGE) && words >= 2) {
-			ids.op[ids.id(Bytes.readU32LE(code, at + 4))] = op;
-		} else if (op == SPV_OP_VARIABLE && words >= 4) {
-			i64 id = ids.id(Bytes.readU32LE(code, at + 8));
+		} else if ((op == SPV_OP_TYPE_SAMPLER || op == SPV_OP_TYPE_SAMPLED_IMAGE) && words.length >= 2) {
+			ids.op[ids.id(words[1])] = op;
+		} else if (op == SPV_OP_VARIABLE && words.length >= 4) {
+			i64 id = ids.id(words[2]);
 			ids.op[id] = op;
-			ids.target[id] = Bytes.readU32LE(code, at + 4);
-			ids.detail[id] = Bytes.readU32LE(code, at + 12);
+			ids.target[id] = words[1];
+			ids.detail[id] = words[3];
 			variables.push(id);
 			if (ids.detail[id] == SPV_PUSH_CONSTANT) {
 				out.pushVariables.push(u32(id));
 				out.pushClasses.push(at + 12);
 			}
 		}
-		at = end;
+		at = words.end;
 	}
 	if (entry == 0) {
 		throw InvalidArgumentError(f"SPIR-V module has no entry point '{entryPoint}'");
@@ -580,9 +620,9 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 	ids.reachFrom(entry);
 	out.inputs = ids.numbered(interfaces, SPV_INPUT);
 	out.outputs = ids.numbered(interfaces, SPV_OUTPUT);
-	i64 pushed = -1;
+	i64? pushed = null;
 	for v in variables {
-		if (ids.reached[v] == 0) {
+		if (!ids.reached[v]) {
 			continue;
 		}
 		if (ids.detail[v] == SPV_PUSH_CONSTANT) {
@@ -596,9 +636,9 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 		}
 		i64 pointee = ids.id(ids.target[ids.id(ids.target[v])]);
 		u32 storage = ids.detail[v];
-		bool readOnly = ids.readOnly[v] != 0 || ids.readOnly[pointee] != 0;
+		bool readOnly = ids.readOnly[v] || ids.readOnly[pointee];
 		bool isBlock = ids.op[pointee] == SPV_OP_TYPE_STRUCT;
-		if (isBlock && (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && ids.bufferBlock[pointee] != 0))) {
+		if (isBlock && (storage == SPV_STORAGE_BUFFER || (storage == SPV_UNIFORM && ids.bufferBlock[pointee]))) {
 			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.StorageBuffer, readOnly = readOnly, byteSize = ids.bytes[pointee]));
 		} else if (isBlock && storage == SPV_UNIFORM) {
 			out.bindings.push(ShaderBindingInfo(ids.binding[v], ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = ids.bytes[pointee]));
@@ -612,7 +652,7 @@ SpirvInterface reflectSpirv(MemoryRange<u8> code, string entryPoint) {
 			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {ids.binding[v]}: combined image samplers and descriptor arrays are not bound");
 		}
 	}
-	if (pushed >= 0) {
+	if (pushed != null) {
 		out.pushSlot = out.freeSlot();
 		out.bindings.push(ShaderBindingInfo(out.pushSlot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.bytes[pushed]));
 	}
