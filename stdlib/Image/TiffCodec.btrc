@@ -380,6 +380,17 @@ class TiffDecoder {
 /// in strips or tiles, uncompressed or with LZW, Deflate or PackBits. A TIFF without a color profile doesn't say what its
 /// colors are, so the image's `colorSpace` is `null`: `tagged` says what to take them for.
 public class TiffCodec {
+	/// Whether `bytes` start like a TIFF: with `II` or `MM`, and then 42 in that order of bytes. A BigTIFF has 43, and `decode` says
+	/// that it isn't supported.
+	static bool matches(MemoryRange<u8> bytes) {
+		switch (Bytes.tryReadU32BE(bytes, 0) || 0) {
+			case 0x49492A00, 0x4D4D002A, 0x49492B00, 0x4D4D002B:
+				return true;
+			default:
+				return false;
+		}
+	}
+
 	/// Reads the size, colors and EXIF of a TIFF. Its directory can be anywhere, so this needs the whole file, which can be mapped.
 	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		return TiffDecoder(bytes).info();

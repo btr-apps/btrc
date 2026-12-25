@@ -116,6 +116,11 @@ public class QoiCodec {
 		return null;
 	}
 
+	/// Whether `bytes` start like a QOI file.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == QOI_START;
+	}
+
 	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `Image` of at most `maxBytes` bytes. If the file was cut
 	/// off, the image has what was there: its `problem` says so, its first `completeRows` rows are whole, and those after them
 	/// are empty. QOI has no checksum, but a file with an end marker and too few or too many bytes before it is damaged, and then

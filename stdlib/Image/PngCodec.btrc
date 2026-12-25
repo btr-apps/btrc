@@ -117,6 +117,12 @@ public class PngCodec {
 		return out.toMemoryRange();
 	}
 
+	/// Whether `bytes` start like a PNG. The rest of its signature shows whether the file was changed on the way, as text is, and
+	/// `decode` says so.
+	static bool matches(MemoryRange<u8> bytes) {
+		return Bytes.tryReadU32BE(bytes, 0) == PNG_START;
+	}
+
 	/// Reads the size, colors and EXIF of a PNG. The start of the file is enough, up to its first image data chunk.
 	public static ImageInfo readInfo(MemoryRange<u8> bytes) {
 		return PngDecoder(bytes).info();
