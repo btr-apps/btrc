@@ -316,6 +316,10 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             "\tld_info hints = ld_info();\n\thints.family = 9;\n\tvar (_, none) = ld_find(hints.view);\n"
             '\tConsole.print(f"{none == null}");\n}\n')
 
+        self.refuses(
+            "'family' has no setter", LENT_MANIFEST, LENT,
+            "void change(ld_infoView info) { info.family = 9; }\nvoid main() {}\n")
+
     def test_a_handle_has_no_view(self):
         """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""
         self.refuses(

@@ -566,6 +566,13 @@ void main() {
 		i32 left = counted == null ? -1 : rc_refs(counted);
 		string? title = r.title;
 		Console.print(f"{verified} {same} {refs} {left} {title || ""} {r.argc} {r.mBuffers[1].mByteSize}");
+		sub_rec_t? sub = r.sub;
+		const MemoryRange<u8>? blob = r.blob;
+		r.sub = null;
+		r.blob = null;
+		if (sub != null && blob != null) {
+			Console.print(f"{sub.code} {blob[2]} {r.blob_len}");
+		}
 	} finally {
 		unique?.close();
 	}
@@ -576,7 +583,7 @@ void main() {
             pkg = _make_pkg(tmp, "RecApp", {"rec.h": hdr, "rconv.btrd": conv, "btrc.toml": toml, "Main.btrc": main_src})
             res, out = _run_pkg(pkg, store)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "8 true 1 1 hello 2 4")
+            self.assertEqual(out.splitlines(), ["8 true 1 1 hello 2 4", "88 9 0"])
 
     def test_methods_of_an_object(self):
         """Pillar 5: methods (all param roles, out_handle leak guard, results that are views and handles, realtime guard)."""
