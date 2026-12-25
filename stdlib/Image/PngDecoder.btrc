@@ -357,9 +357,9 @@ class PngDecoder {
 		if (self.isCut) {
 			self.known.noteAround("PNG: the file ends without an end chunk (IEND)");
 		}
-		image = self.known.finish(image);
+		self.known.finish(image);
 		ColorProfile? colors = self.color.colors();
-		image = image.oriented(ExifReader.orientationOf(self.exifPayload));
+		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 

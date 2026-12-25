@@ -294,7 +294,7 @@ public class JpegWriter {
 			self.isGray = gray;
 			self.profileBytes = icc;
 			self.orientation = rows.orientation;
-			self.exifPayload = self.exifFor(rows.facts.orientation);
+			self.exifPayload = self.exifFor(rows.statedOrientation);
 			self.mcuDim = gray || !self.isSubsampled ? JPEG_BLOCK_DIM : (JPEG_BLOCK_DIM * 2);
 			self.band = MemoryRange.allocate<u8>(self.width * self.mcuDim * (gray ? 1 : 4));
 			self.writeHeader();

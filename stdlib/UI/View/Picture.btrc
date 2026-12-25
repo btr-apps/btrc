@@ -1,0 +1,45 @@
+//! The view that `UI.image` makes. It shows a picture in `RGBA8` and sRGB at once, and converts any other in the background.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Background;
+import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.ImageFit;
+import Library.UI.View.View;
+
+View pictureView(Function<Image?()> picture, ImageFit fit) {
+	Background<MemoryRange<u8>?> converted = Background<MemoryRange<u8>?>(null);
+	return View(ControlKind.Image).with((host, node) => {
+		host.tree.setImageFit(node, fit);
+	}).bind<Image?>(picture, (host, node, now) => {
+		if (now == null || ViewTree.canShow(now)) {
+			converted.cancel();
+			host.tree.setImage(node, now);
+		} else {
+			convertPicture(converted, host, node, now);
+		}
+	});
+}
+
+/// Converts `picture` on another thread, and shows it then. Throws in the frame after that if its colors can't be converted.
+void convertPicture(Background<MemoryRange<u8>?> converted, ControlHost host, Handle<View> node, Image picture) {
+	// Other code can change what the picture has, but not these parts of it.
+	i64 width = picture.width;
+	i64 height = picture.height;
+	PixelFormat format = picture.format;
+	MemoryRange<u8> bytes = picture.bytes;
+	ColorSpace? space = picture.colorSpace;
+	ColorProfile? profile = picture.profile;
+	converted.run(() => Image(width, height, format, bytes, space, profile).toColorSpace(ColorSpace.SRGB, PixelFormat.RGBA8).bytes, (pixels) => {
+		ControlHost? live = @weak(host);
+		if (pixels != null && live != null && live.tree.isValid(node)) {
+			live.tree.setImage(node, Image(width, height, PixelFormat.RGBA8, pixels));
+		}
+	}).whenDone((run) => {
+		if (run.error != "" && !run.isCanceled) {
+			throw FormatError(f"this picture can't be shown: {run.error}");
+		}
+	});
+}

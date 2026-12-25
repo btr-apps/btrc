@@ -199,9 +199,9 @@ public class ColorProfile {
 	/// The color space that this profile describes, or `null` if it is none of them.
 	public const ColorSpace? colorSpace;
 	/// The profile's table, which gives XYZ. The matrix only goes to daylight then, and the curves aren't used.
-	const IccTable? table;
+	IccTable? table = null;
 	/// Why the profile's table can't be used, if its matrix and curves are used instead, or `null`.
-	const string? tableProblem;
+	string? tableProblem = null;
 	const ToneCurve red;
 	const ToneCurve green;
 	const ToneCurve blue;
@@ -209,7 +209,7 @@ public class ColorProfile {
 	const MemoryRange<u8> fileBytes;
 	const bool fileIsGray;
 
-	private ColorProfile(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> fileBytes, bool fileIsGray, string? reason, ColorSpace? space, IccTable? table = null, string? tableProblem = null) {
+	private ColorProfile(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> fileBytes, bool fileIsGray, string? reason, ColorSpace? space) {
 		self.name = name;
 		self.red = red;
 		self.green = green;
@@ -219,8 +219,6 @@ public class ColorProfile {
 		self.fileIsGray = fileIsGray;
 		self.problem = reason;
 		self.colorSpace = space;
-		self.table = table;
-		self.tableProblem = tableProblem;
 	}
 
 	/// Reads an ICC profile of any version. One that can't be read or applied is returned with its `problem`.
@@ -342,28 +340,32 @@ public class ColorProfile {
 			IccTable? table = IccTable.of(icc, isGray ? 1 : 3, hasCurves);
 			if (table != null) {
 				ToneCurve none = ToneCurve(TransferFunction.Linear);
-				return ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null, table);
+				ColorProfile out = ColorProfile(icc.description, none, none, none, iccToDaylight(), bytes, isGray, null, null);
+				out.table = table;
+				return out;
 			}
 		} catch (FormatError error) {
 			if (!hasCurves) {
 				throw error;
 			}
-			return ColorProfile.fromCurves(icc, isGray, isLab, bytes, f"the table of the profile can't be used: {error.message()}");
+			ColorProfile out = ColorProfile.fromCurves(icc, isGray, isLab, bytes);
+			out.tableProblem = f"the table of the profile can't be used: {error.message()}";
+			return out;
 		}
 		return ColorProfile.fromCurves(icc, isGray, isLab, bytes);
 	}
 
 	/// The profile as its curves and, unless it is for gray, its matrix say.
-	private static ColorProfile fromCurves(IccProfile icc, bool isGray, bool isLab, MemoryRange<u8> bytes, string? tableProblem = null) {
+	private static ColorProfile fromCurves(IccProfile icc, bool isGray, bool isLab, MemoryRange<u8> bytes) {
 		if (isGray) {
 			// A gray profile without a table only has a curve: every gray is a shade of white, which is the same with any primaries.
 			ToneCurve stated = ColorProfile.curve(icc, ICC_TAG_GRAY_CURVE);
 			ToneCurve gray = isLab ? stated.fromLightness() : stated;
-			return ColorProfile.matched(icc.description, gray, gray, gray, Gamut.SRGB.toXyz, bytes, true, tableProblem);
+			return ColorProfile.matched(icc.description, gray, gray, gray, Gamut.SRGB.toXyz, bytes, true);
 		}
 		f32x3x3 toIcc = f32x3x3(ColorProfile.colorant(icc, ICC_TAG_RED), ColorProfile.colorant(icc, ICC_TAG_GREEN), ColorProfile.colorant(icc, ICC_TAG_BLUE));
 		f32x3x3 matrix = iccToDaylight() * toIcc;
-		return ColorProfile.matched(icc.description, ColorProfile.curve(icc, ICC_TAG_RED_CURVE), ColorProfile.curve(icc, ICC_TAG_GREEN_CURVE), ColorProfile.curve(icc, ICC_TAG_BLUE_CURVE), matrix, bytes, false, tableProblem);
+		return ColorProfile.matched(icc.description, ColorProfile.curve(icc, ICC_TAG_RED_CURVE), ColorProfile.curve(icc, ICC_TAG_GREEN_CURVE), ColorProfile.curve(icc, ICC_TAG_BLUE_CURVE), matrix, bytes, false);
 	}
 
 	@realtime private static bool closeTo(f32x3 a, f32x3 b) {
@@ -372,7 +374,7 @@ public class ColorProfile {
 	}
 
 	/// The profile, with the color space it equals if there is one.
-	private static ColorProfile matched(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> bytes, bool isGray, string? tableProblem = null) {
+	private static ColorProfile matched(string name, ToneCurve red, ToneCurve green, ToneCurve blue, f32x3x3 matrix, MemoryRange<u8> bytes, bool isGray) {
 		Vector<ColorSpace> named = [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3, ColorSpace.Rec2020, ColorSpace.AdobeRGB, ColorSpace.ProPhotoRGB];
 		ColorSpace? found = null;
 		for candidate in named {
@@ -384,7 +386,7 @@ public class ColorProfile {
 				break;
 			}
 		}
-		return ColorProfile(name, red, green, blue, matrix, bytes, isGray, null, found, null, tableProblem);
+		return ColorProfile(name, red, green, blue, matrix, bytes, isGray, null, found);
 	}
 
 	/// The linear light of stored values, relative to the profile's own primaries, or as XYZ if it has a table. `matrix` takes it

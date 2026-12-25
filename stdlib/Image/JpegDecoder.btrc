@@ -476,9 +476,9 @@ class JpegDecoder {
 		}
 		known.add(bands.wholeLines, RowCheck.Unchecked);
 		known.add(bands.shownLines - bands.wholeLines, RowCheck.Unchecked, false);
-		image = known.finish(image);
+		known.finish(image);
 		ColorProfile? colors = self.colors(frame);
-		image = image.oriented(ExifReader.orientationOf(self.exifPayload));
+		image.oriented(ExifReader.orientationOf(self.exifPayload));
 		return colors == null ? image : image.tagged(colors);
 	}
 
