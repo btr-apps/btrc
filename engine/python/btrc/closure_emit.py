@@ -124,14 +124,7 @@ def emit_boxed_bind(writer, core: Core, name: str, template) -> str | None:
     local = next((each for each in flow_analysis.declared(core) if each.boxed), None)
     if local is None:
         return None
-    raw = boxed_name(writer, local)
-    emit = writer.target.emit(core, writer.types)
-    has_index = any(s.name in core.feature.by_name and core.feature.parameters[core.feature.by_name[s.name]].takes
-                    == "Number" for s in template.slots)
-    if has_index and "payloadExpr" in emit.named:
-        expr = emit.named["payloadExpr"].fill(lambda s: writer.slot(core, s)[0])
-        return fill_cell(writer, local.type, "makeParam", name=raw, expr=expr)
-    return fill_cell(writer, local.type, "declareBox", name=raw)
+    return fill_cell(writer, local.type, "declareBox", name=boxed_name(writer, local))
 
 
 def chosen(writer, core: Core, emit, name: str = ""):
