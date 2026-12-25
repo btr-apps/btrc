@@ -153,7 +153,7 @@ class Control(TypeWriter):
             self.fails = {(function.get("declared_in", function["name"]), function["n"])}
         self.fails |= fails
         self.statements[-1][0].append(self.fill(
-            h_emit.named[("hoist" if throws else "call") + ("Void" if void else "Value")], expr=text, n=num,
+            h_emit.named[("hoist" if throws else "quiet") + ("Void" if void else "Value")], expr=text, n=num,
             ret="" if void else self.type(core.type, None), unwind=unwind, check=check,
             before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
         return self.hoisted_value(core, h_emit, n=num)
