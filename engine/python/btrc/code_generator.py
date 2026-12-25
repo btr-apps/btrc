@@ -19,9 +19,7 @@ import contextlib
 import hashlib
 
 from . import closure_emit, flow_analysis, layout, loop_reads, ownership, workgroups
-from .effects import path
 from .inference import Core
-from .intervals import assigned_locals, lasts
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE
 from .reader import Parameter
@@ -57,6 +55,7 @@ class Writer(Control):
         self.lent: dict[Core, str] = {}  # what says for a lambda whether it can stay in this frame
         self.reached: dict[Core, set[tuple]] | None = None  # what each node calls, if that can't change while it runs
         self.asks: set[str] = set()
+        self.lasting: dict[Core, str] = {}  # the value of a temporary, and what says whether it needs no reference
         # What makes it throw: functions of its file, or ("", 0). A build with lines can be a live patch, which can.
         self.fails: set[tuple[str, int]] = {("", 0)} if emit_lines or profile_tpl else set()
         self.begin()
@@ -219,7 +218,8 @@ class Writer(Control):
             return lit, 0, ""
         if core.feature.otherwise and not core.checked:
             raise AssertionError(f"nothing checked the index of '{core.feature.name}'")
-        emit = self.target.emit(core, self.types)
+        emit = self.target.emits[core.feature.name][-1] if not self.lasting.keys().isdisjoint(
+            each for each in core.values if isinstance(each, Core)) else self.target.emit(core, self.types)
         template = closure_emit.chosen(self, core, emit)
         throws, function = self.throws(core), called_function(core)
         if flags := throws and "failing" in emit.named and function.get("inline") and not (
@@ -439,13 +439,14 @@ class Writer(Control):
                 source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values)
                 and loop_reads.loses(self, core, source))))
-            if stored:  # what takes nothing, like `null`, has no reference
+            if value in self.lasting:
+                text, precedence, operator = self.hold_temp(type.name, text, True, self.lasting[value]), 1, ""
+            elif stored:  # what takes nothing, like `null`, has no reference
                 if not new and source.feature.parameters and not ownership.moves(self, core, parameter, source):
                     text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif new or from_field:
-                stays = self.stays([core], path(self.types, source)) if from_field and lasts(
-                    self, source, assigned_locals(core), set()) else ""
-                text, precedence, operator = self.hold_temp(type.name, text, from_field, stays), 1, ""
+                text, precedence, operator = self.hold_temp(
+                    type.name, text, from_field, self.stays(core, source) if from_field else ""), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)

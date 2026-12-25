@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, effect_graph, effects, flow_analysis, layout, ownership, releases, workgroups
+from . import closure_emit, effect_graph, effects, flow_analysis, intervals, layout, ownership, releases, workgroups
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -70,12 +70,15 @@ class Control(TypeWriter):
             return (slot.separator.join(v for v in val if v) if isinstance(val, list) else val) or slot.empty
         return tpl.fill(sub)
 
-    def stays(self, calls: list[Core], names: set[str]) -> str:
-        """The text that is 1 in the program's code if some fields keep what they have while some nodes run, and 0 if
-        they may not: any object can have such a field. "" if it can't be 1. The fields are those of `effects.path`."""
+    def stays(self, core: Core, place: Core) -> str:
+        """The text that is 1 in the program's code if a place, a variable or a field that is read through one, keeps
+        what it has while a node runs, and 0 if it may not. "" if it can't be 1."""
         found: set[tuple] = set()
-        for node in flow_analysis.every(calls):
-            made = None if self.reached is None else effects.sets(self, node)
+        if self.reached is None or not intervals.lasts(self, place, intervals.assigned_locals(core, self.types), set()):
+            return ""
+        names = effects.path(self.types, place)
+        for node in flow_analysis.every(core):
+            made = effects.sets(self, node)
             if made is None or made & names:
                 return ""
             found |= self.reached.get(node, set())
