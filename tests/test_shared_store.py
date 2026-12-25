@@ -61,7 +61,7 @@ class SharedStore(unittest.TestCase):
     def checkout(self, *folders: str) -> Path:
         """A copy of btrc in a folder of its own."""
         made = self.root.joinpath(*folders)
-        for part in ("engine", "spec", "stdlib/Core"):
+        for part in ("engine", "spec", "tools", "stdlib/Core"):
             shutil.copytree(ROOT / part, made / part, ignore=shutil.ignore_patterns("build", "__pycache__"))
         return made
 

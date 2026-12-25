@@ -1058,6 +1058,7 @@ class AStore(unittest.TestCase):
             if not checkout.exists():
                 shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
                 shutil.copytree(ROOT / "spec", checkout / "spec")
+                shutil.copytree(ROOT / "tools", checkout / "tools", ignore=shutil.ignore_patterns("build"))
                 shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
                                 ignore=shutil.ignore_patterns("build"))
             ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
@@ -1072,6 +1073,7 @@ class AStore(unittest.TestCase):
             workspace.add(name, manifest("Library.Number"), Number=f"public i64 number() {{ return {number}; }}\n")
         (workspace.package / "btrc.toml").write_text(
             manifest("Hello", folders={"Library.Core": "../Core", "Library.Number": "../link"}))
+        workspace.core()
         workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
         for name, number in (("first", "1"), ("second", "2")):
             (workspace.root / "link").unlink(missing_ok=True)

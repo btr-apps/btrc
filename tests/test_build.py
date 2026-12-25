@@ -53,10 +53,14 @@ class Workspace:
         self.root = Path(directory.name)
         self.package = self.root / corpus
         shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True)
-        shutil.copytree(ROOT / "stdlib" / "Core", self.root / "Core",
-                        ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
+        if "../Core" in (self.package / "btrc.toml").read_text():
+            self.core()
         self.store = store or self.root / "store"
         self.language, self.target = ROOT / "spec", ""
+
+    def core(self) -> None:
+        """Puts a copy of Library.Core beside the package, for one that uses the Core in this folder."""
+        shutil.copytree(ROOT / "stdlib" / "Core", self.root / "Core", ignore=shutil.ignore_patterns("build"))
 
     def own_language(self) -> Path:
         """Gives the workspace its own copy of the language, which a test can then change, and builds for plain C."""
