@@ -21,7 +21,7 @@ i64? elementCountOf(Vector<i64> shape) {
 
 /// The bytes of one model file. Of a mapped file, only the parts that are asked for are copied into memory.
 struct ModelBytes {
-	const MemoryRange<u8> memory;
+	MemoryRange<u8> memory { get; private set; }
 	const MappedFile? file;
 	const i64 byteLength;
 
