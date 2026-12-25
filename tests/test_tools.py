@@ -124,9 +124,9 @@ class Tools(unittest.TestCase):
         newer = tools.tool(self.store, "greet")
         for program, days in ((used, 40), (newer, 1)):
             home = Path(program).relative_to(self.store / "tools").parts[0]
-            os.utime(self.store / "tools" / home, times=2 * [time.time() - days * day])
+            os.utime(self.store / "tools" / home, times=2 * (time.time() - days * day,))
         for each in (self.store / "live").glob("*"):
-            os.utime(each, times=2 * [time.time() - 40 * day])
+            os.utime(each, times=2 * (time.time() - 40 * day,))
         store = Store(self.store)
         store.swept = 0
         self.assertGreater(store.sweep(30 * day, set()), 0)
