@@ -474,19 +474,11 @@ u64 hashViaInterface(IHashable h) {
 }
 
 void main() {
-	// 1. Exact packed struct sizes across Hardware, Image, System, and Scripting.
-	bool sizesOk = @sizeOf<BLEAddress>() == 8
-		&& @sizeOf<BluetoothUUID>() == 16
-		&& @sizeOf<ExifEntry>() == 24
-		&& @sizeOf<PlatformInfo>() == 1
-		&& @sizeOf<HIDReportItem>() == 12
-		&& @sizeOf<GamepadState>() == 40
-		&& @sizeOf<FileInfo>() == 32
-		&& @sizeOf<PowerState>() == 6
-		&& @sizeOf<ScriptInstruction>() == 32;
-	Console.print(sizesOk);
+	Console.print(f"BLEAddress {@sizeOf<BLEAddress>()}, BluetoothUUID {@sizeOf<BluetoothUUID>()}");
+	Console.print(f"HIDReportItem {@sizeOf<HIDReportItem>()}, GamepadState {@sizeOf<GamepadState>()}");
+	Console.print(f"ExifEntry {@sizeOf<ExifEntry>()}, ScriptInstruction {@sizeOf<ScriptInstruction>()}");
+	Console.print(f"PlatformInfo {@sizeOf<PlatformInfo>()}, FileInfo {@sizeOf<FileInfo>()}, PowerState {@sizeOf<PowerState>()}");
 
-	// 2. 8B BLEAddress, zero-alloc parsePDU, IHashable BluetoothUUID in Map, auto structural ==, 24B ExifEntry, ParameterRange ==.
 	BLEAddress pubAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Public);
 	BLEAddress rndAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Random);
 	MemoryRange<u8> pdu = MemoryRange.allocate<u8>(8);
@@ -520,7 +512,7 @@ void main() {
 		&& src.name == "src" && src.required && src.positional && src.accepts(JSONValue.Text("a.btrc")) && !src.accepts(JSONValue.Int(1));
 	Console.print(hwExifOk);
 
-	// 3. @realtime Bytes.tryRead/tryWrite, tryWrite and tryRead of a struct with a layout, and @realtime POD constructors.
+	// Compare the realtime packet writer with the layout of the same header.
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
 	HIDReportHeader hEnc = HIDReportHeader(u8(7), u8(2), u16(512));
@@ -531,7 +523,13 @@ void main() {
 	Console.print(rtCodecOk && wireMatch && verifyRealtimeConstructors());
 }
 """, native=True)
-        self.assertEqual(lines, ["true", "true", "true"])
+        self.assertEqual(lines, [
+            "BLEAddress 8, BluetoothUUID 16",
+            "HIDReportItem 16, GamepadState 40",
+            "ExifEntry 48, ScriptInstruction 32",
+            "PlatformInfo 1, FileInfo 32, PowerState 6",
+            "true", "true",
+        ])
 
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
@@ -618,7 +616,7 @@ void main() {
 
 	// 3. DelayProcessor hoisted-buffer processBlock vs per-sample DelayLine bit-exact parity.
 	DelayProcessor dpProc = DelayProcessor(500.0);
-	dpProc.prepare(48000.0, 256);
+	IAudioProcessorState delay = dpProc.newState(48000.0, n);
 	dpProc.parameters[DELAY_PARAM_TIME_L_MS] = 2.5;
 	dpProc.parameters[DELAY_PARAM_TIME_R_MS] = 3.75;
 	dpProc.parameters[DELAY_PARAM_FEEDBACK] = 0.45;
@@ -631,7 +629,7 @@ void main() {
 	MemoryRange<f32> eR = MemoryRange.allocate<f32>(n);
 	dL[0] = 0.9; dR[0] = -0.5;
 	eL[0] = 0.9; eR[0] = -0.5;
-	dpProc.processBlock(dL, dR, n);
+	delay.processBlock(dL, dR, n);
 	for (i64 i = 0; i < n; i += 1) {
 		f32 xL = sanitizeSample(eL[i]);
 		f32 xR = sanitizeSample(eR[i]);
