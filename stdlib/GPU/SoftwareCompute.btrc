@@ -27,22 +27,6 @@ SamplerDesc plainSampler() {
 	return SamplerDesc(GpuFilterMode.Nearest, GpuFilterMode.Nearest, GpuFilterMode.Nearest);
 }
 
-/// Merges reflection default specialization constants with pipeline overrides (overrides win on duplicate IDs).
-Vector<ShaderSpecConstant> mergeSoftwareSpecConstants(Vector<ShaderSpecConstant>? defaults, Vector<ShaderSpecConstant>? overrides) {
-	Vector<ShaderSpecConstant> merged = Vector<ShaderSpecConstant>();
-	if (defaults != null) {
-		for sc in defaults {
-			merged.push(sc);
-		}
-	}
-	if (overrides != null) {
-		for sc in overrides {
-			merged.push(sc);
-		}
-	}
-	return merged;
-}
-
 /// `n`, or the largest `i32` if it's larger.
 @inline @realtime i32 nearestIndex(u32 n) {
 	return n > 2147483647 ? 2147483647 : i32(n);
@@ -588,9 +572,9 @@ struct SoftwareComputePipelineData {
 }
 
 /// Executes software compute pipelines over `(groupsX, groupsY, groupsZ) x (wgX, wgY, wgZ)` with zero per-dispatch allocations.
-class SoftwareComputeRunner {
-	SoftwareComputeContext ctx;
-	private CpuRun cpuRun;
+struct SoftwareComputeRunner {
+	private const SoftwareComputeContext ctx;
+	private const CpuRun cpuRun;
 
 	SoftwareComputeRunner(SoftwareResourceTable resources) {
 		self.cpuRun = CpuRun(resources);

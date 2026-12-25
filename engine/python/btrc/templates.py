@@ -27,7 +27,8 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
-            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "line", "name",
+            *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
@@ -47,6 +48,11 @@ class Slot:
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
         self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
+
+    def joined(self, items) -> str:
+        """These items as the slot writes them, or its text for none."""
+        text = self.separator.join(items)
+        return (self.separator + text if self.prefix and items else text) or self.empty
 
 
 class Template:
@@ -184,10 +190,9 @@ class Target:
         entries = optional_only(declaration, "entries")
         self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
-        self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
-        if raw_ext and not isinstance(raw_ext, str):
+        self.probe, self.probe_ext = ("", "") if probe is None else (probe.text(), probe.named.get("extension") or "")
+        if not isinstance(self.probe_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
-        self.probe_ext = raw_ext or ""
         self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
         self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
@@ -222,11 +227,9 @@ class Target:
         hdr = optional_only(declaration, "header")
         self.header = Template(hdr.text(), self) if hdr is not None else None
         if self.header is None:
-            for group in file.templates.values():
-                for decls in group.values():
-                    for each in decls:
-                        if includes(each):
-                            raise LanguageError(f"{each.where}: {name} uses @include without @header")
+            for each in (each for group in file.templates.values() for written in group.values() for each in written):
+                if includes(each):
+                    raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         all_profs = {profile for _, profile in self.stages}
         self.profile_templates = frozenset(
@@ -291,11 +294,6 @@ class Target:
         else:
             self.emits = {name: self.templates(*spec) for name, spec in raw_emits.items()}
             self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
-            # A function that the target supplies is compiled when a program first calls it. Its words are reserved from
-            # the start, so that the name of a variable doesn't depend on which was called before.
-            for emit in (each for written in self.natives.values() for one in written for each in one.all("emit")):
-                for text in (emit.text(), *emit.named.values()):
-                    Template(text, self)
         self.escaped = byte_escapes(declaration, name, raw_emits)
 
     def flags_for(self, profile: str = "") -> list[str] | None:
@@ -397,25 +395,21 @@ class Target:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made
 
+    def first(self, emits, takes, word: Word, what: Callable[[], str]) -> Emit:
+        """The first template that takes a node or a type. The target doesn't support either if that one is @partial."""
+        found = next(filter(takes, emits), None)
+        if found is None or found.partial:
+            raise CheckError(word, "E0143", f"target '{self.name}' doesn't support {what()}")
+        return found
+
     def emit(self, core: Core, types: dict[str, Type]) -> Emit:
         """The template to write a node with: the first that is for the node's types."""
-        emits = self.emits.get(core.feature.name)
-        if emits is None:
-            raise CheckError(core.word, "E0143", f"target '{self.name}' doesn't support '{core.feature.label}'")
+        emits = self.emits.get(core.feature.name) or ()
         if len(emits) == 1 and not emits[0].when and not emits[0].mutating and not emits[0].partial:
             return emits[0]
-        is_mut = None
-        for emit in emits:
-            if emit.mutating:
-                is_mut = layout.is_mutating(core) if is_mut is None else is_mut
-            if (emit.mutating and not is_mut) or (
-                    emit.when and not all(emit.takes(g, types.get(core.resolve(g)[1])) for g in emit.when)):
-                continue
-            if emit.partial:
-                break
-            return emit
-        raise CheckError(core.word, "E0143",
-                         f"target '{self.name}' doesn't support '{core.feature.label}' for these types")
+        return self.first(emits, lambda emit: (not emit.mutating or layout.is_mutating(core)) and all(
+            emit.takes(each, types.get(core.resolve(each)[1])) for each in emit.when),
+            core.word, lambda: f"'{core.feature.label}'" + " for these types" * bool(emits))
 
     def type_emit(self, type: Type, types: dict[str, Type], word: Word) -> Emit:
         """Resolves the Emit template for a user-declared or generic type, raising E0143 if unsupported."""
@@ -429,13 +423,7 @@ class Target:
             emits = self.generic[type.instance_of]
             check = lambda e: all(e.takes(g, tuple(types[x] for x in a) if isinstance(a, tuple) else types[a])
                                   for g in e.when for a in [type.arguments[g]])
-        for emit in emits:
-            if not emit.when or check(emit):
-                if emit.partial:
-                    break
-                return emit
-        raise CheckError(word, "E0143",
-                         f"target '{self.name}' doesn't support type '{self.language.spell(type.name)}'")
+        return self.first(emits, check, word, lambda: f"type '{self.language.spell(type.name)}'")
 
     def scan(self, tokens: list) -> tuple[int, str]:
         """Scans a template the way the target parses an expression, far enough to find the

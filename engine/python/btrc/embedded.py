@@ -18,11 +18,20 @@ Only what the entry can reach is compiled. Elsewhere the bytes are `empty`, or o
 import copy
 import re
 
-from . import expansion, jobs
+from . import jobs, tools
 from .loader import COMPILED
 from .run import BuildError
+from .scheduler import Job
 
 MARKER = re.compile(r"\x00C(\w+)\x00([^\x00]*)\x00([^\x00]*)\x00")
+
+
+def files_of(job: dict) -> list[bytes] | tools.Refused:
+    """What the shader writer answers. A refusal is a value, because an error in a job ends the build."""
+    try:
+        return tools.ask(job["store"], "shader-writer", *job["parts"])
+    except tools.Refused as refused:
+        return refused
 
 
 class Embedded:
@@ -36,14 +45,22 @@ class Embedded:
             self.others[target] = other.rules()
         return (yield from self.others[target][query](*rest))
 
-    def encoded(self, text: str) -> dict[str, bytes]:
-        """The files of a text for this target, by what comes after the module's name."""
-        try:
-            return expansion.encode(self.target, text) if self.target.format else {"": text.encode()}
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
-            raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
+    def encoded(self, text: str):
+        """The files of a text for this target, by what comes after the module's name. tools/shader-writer makes them if
+        the target has a `@format`. It refuses with two words if an entry point does what the target can't: its name,
+        and what it does."""
+        if not self.target.format:
+            return {"": text.encode()}
+        parts = [each.encode() for each in (self.target.format, self.target.separator, text)]
+        answer = yield Job("compile", f"{self.target.name} files", files_of,
+                           {"store": self.store.root, "parts": parts}, process=True, cache=False)
+        if isinstance(answer, tools.Refused):
+            if len(answer.args) == 2:
+                raise answer
+            raise BuildError("E0900", f"{self.target.name} encoder failed: {answer}")
+        return {name.decode(): data for name, data in zip(answer[::2], answer[1::2])}
 
-    def unsupported(self, path: str, declarations: list, err: expansion.Unsupported):
+    def unsupported(self, path: str, declarations: list, err: tools.Refused):
         """The errors at the entry point that does what its target can't."""
         [parsed], [entry, what] = (yield [("parse", path)]), err.args
         return self.format_diags(path, parsed, [
@@ -54,8 +71,8 @@ class Embedded:
         whole = [{**jobs.NOTHING, "uses": [[module, label, n]]}]
         text, errors, elsewhere = yield from self.bundled(module, whole, set())
         try:
-            data = b"" if text is None else b"".join(self.encoded(text).values())
-        except expansion.Unsupported as err:
+            data = b"" if text is None else b"".join((yield from self.encoded(text)).values())
+        except tools.Refused as err:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 

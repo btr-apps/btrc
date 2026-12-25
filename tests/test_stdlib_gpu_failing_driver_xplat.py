@@ -47,9 +47,9 @@ class VulkanStage implements IStage {
 	GpuDevice dev;
 
 	VulkanStage() {
-		VulkanGpuBackend backend = VulkanGpuBackend.create();
+		VulkanGpuBackend backend = VulkanGpuBackend.open();
 		self.vulkan = backend;
-		self.dev = GpuDevice.create(backend, GpuAdapterInfo(backend.deviceName, backend.vendorName, GpuBackendKind.Vulkan, true, true, GpuLimits()));
+		self.dev = GpuDevice.create(backend, GpuLimits());
 	}
 
 	public GpuDevice device() {
@@ -97,13 +97,13 @@ class VulkanFailureTests(unittest.TestCase):
             source = "import Library.GPU.VulkanBackend;\nimport Library.GPU.VulkanHeadless;\nimport Library.GPU.RawVulkan;\nimport Library.System.Env;\nimport Library.System.File;\n" + failing_source(VULKAN_MAIN, "VulkanStage()", "FAIL_ONE, LOSE", VULKAN_STAGE)
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingVulkan", source)
-            with cross_target_sdkroot("linux", tmp) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
+            with cross_target_sdkroot("linux", tmp):
                 built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
                 if built.diagnostics:
                     raise AssertionError("\n".join(map(str, built.diagnostics)))
                 own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
                 cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"]
-                program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread", "-lvulkan"])
+                program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread"])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader), **vulkan_layer(tmp)}
             cls.output, _ = run_tool([str(program)], timeout=600, env=env)
             log = tmp / "layer.txt"

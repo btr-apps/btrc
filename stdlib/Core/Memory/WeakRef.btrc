@@ -1,36 +1,21 @@
-//! WeakRef: a weak reference as an object of its own, for a list or a map of objects that it doesn't keep alive.
+//! WeakRef: an object in a list or a map that doesn't keep it alive.
 
-/// Generic box holding a `@weak` reference to a heap object `T`.
+/// An object that something else keeps, for a list or a map of such objects. It's a structure, so an entry takes no object
+/// of its own. A field is `@weak` by itself, and a lambda writes `@weak(object)`.
 ///
-/// `value` is the object, or null once it has ended. A lambda needs no `WeakRef`: it writes `@weak(object)`.
-public class WeakRef<T : object> {
-	@weak private T? target = null;
-
-	/// Creates a weak-reference box pointing to `target` (or empty when `null`).
-	public WeakRef(T? target = null) {
-		self.target = target;
-	}
-
-	/// Promotes the weak target to a strong reference, or returns `null` if expired or cleared.
-	@get @inline @realtime public T? value() {
-		return self.target;
-	}
-
-	/// Replaces the weak target with `target` (or clears it when `null`).
-	@set @inline @noThrow public void value(T? target) {
-		self.target = target;
-	}
-
-	/// Whether the referenced object is still alive.
-	@inline @realtime public bool isAlive { get => self.target != null; }
-
-	/// Updates the weak target to `target` (or clears it when `null`).
-	@inline @noThrow public void set(T? target) {
-		self.target = target;
-	}
-
-	/// Clears the weak reference.
-	@inline @noThrow public void clear() {
-		self.target = null;
-	}
+/// ```btrc
+/// import Library.Core.Memory.WeakRef;
+///
+/// class Player { public i64 n = 7; }
+///
+/// void main() {
+/// 	Player here = Player();
+/// 	Vector<WeakRef<Player>> all = [WeakRef(here), WeakRef(Player())];
+/// 	Console.print(all[0].value.n || 0); // => 7
+/// 	Console.print(all[1].value == null); // => true
+/// }
+/// ```
+public struct WeakRef<T : object> {
+	/// The object, or null once it's gone.
+	@weak public const T? value;
 }

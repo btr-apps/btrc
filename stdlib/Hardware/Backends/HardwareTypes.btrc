@@ -57,15 +57,14 @@ public interface IUsbProvider {
 
 /// HID provider of a system that gives an app no HID devices: every operation throws `HardwareUnsupportedError`.
 public class UnsupportedHidProvider implements IHidProvider {
-	const HardwareBackendKind system;
+	public const HardwareBackendKind kind;
 	const string reason;
 
 	public UnsupportedHidProvider(HardwareBackendKind system, string reason) {
-		self.system = system;
+		self.kind = system;
 		self.reason = reason;
 	}
 
-	@inline @realtime public HardwareBackendKind kind { get => self.system; }
 	public string name { get => "HID (not supported)"; }
 
 	/// Always throws `HardwareUnsupportedError`.
@@ -86,15 +85,14 @@ public class UnsupportedHidProvider implements IHidProvider {
 
 /// USB provider of a system that gives an app no USB devices: every operation throws `HardwareUnsupportedError`.
 public class UnsupportedUsbProvider implements IUsbProvider {
-	const HardwareBackendKind system;
+	public const HardwareBackendKind kind;
 	const string reason;
 
 	public UnsupportedUsbProvider(HardwareBackendKind system, string reason) {
-		self.system = system;
+		self.kind = system;
 		self.reason = reason;
 	}
 
-	@inline @realtime public HardwareBackendKind kind { get => self.system; }
 	public string name { get => "USB (not supported)"; }
 
 	/// Always throws `HardwareUnsupportedError`.

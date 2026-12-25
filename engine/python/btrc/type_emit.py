@@ -80,8 +80,7 @@ class TypeWriter:
             arg = type.arguments[slot.name]
             if isinstance(arg, tuple):
                 items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
-                joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-                return joined or slot.empty
+                return slot.joined(items)
             return self.type_helper(slot.named, arg)
         if "<" in slot.name:
             flat = self.target.language.flat(renamed(slot.name, type.arguments))
@@ -111,7 +110,8 @@ class TypeWriter:
                     self.types, type_name))
             if slot.name == "count":
                 return str(layout.length(self.types, type_name))
-            return {"size": str(layout.size_of(self.types, type_name)), "offset": str(offset)}.get(slot.name, number)
+            sizes = {"size": layout.type_layout(self.types, type_name, True)[0], "offset": offset}
+            return str(sizes.get(slot.name, number))
 
         for section, needed in emit.needs:
             self.needs[section, needed.fill(fill)] = None

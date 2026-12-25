@@ -2,16 +2,27 @@
 
 import Library.Core.Memory.Memory;
 import Library.Core.String;
+import Library.Core.Text.LineWriter;
 
 /// Writes text to the standard streams, for the language's two forms.
 public class ConsoleOutput {
-	/// Writes text on a line of its own.
+	private static bool hasThread = false;
+
+	/// Prints text on a line of its own.
 	public static void writeLine(string value) {
-		Memory.writeLine(value.start, value.bytes, false);
+		Memory.printLine(value.start, value.bytes, false);
 	}
 
-	/// Writes text to standard error on a line of its own.
+	/// Prints text to standard error on a line of its own.
 	public static void writeError(string value) {
-		Memory.writeLine(value.start, value.bytes, true);
+		Memory.printLine(value.start, value.bytes, true);
+	}
+
+	/// From now on a thread writes what the program prints, so that the calling thread never waits for a terminal or a pipe.
+	/// `UiSession` calls it for the thread of the window. It does nothing on a system without threads.
+	public static void useThread() {
+		if (!ConsoleOutput.hasThread) {
+			ConsoleOutput.hasThread = LineWriter.start();
+		}
 	}
 }

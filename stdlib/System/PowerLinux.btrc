@@ -1,11 +1,11 @@
 //! Linux/Android sysfs battery provider (`/sys/class/power_supply/BAT0`, `BAT1`) for `Library.System.Power`.
 
 import Library.System.File;
-import Library.System.PowerTypes;
+import Library.System.Power;
 
 const i64 POWER_MAX_BATTERY_PERCENT = 100;
 
-(BatteryStatus, u8?, bool, bool, bool)? readLinuxBatterySupply(string supplyDir) {
+PowerState? readLinuxBatterySupply(string supplyDir) {
 	string capPath = f"{supplyDir}/capacity";
 	string statPath = f"{supplyDir}/status";
 	if (!File.exists(capPath) || !File.exists(statPath)) {
@@ -30,21 +30,13 @@ const i64 POWER_MAX_BATTERY_PERCENT = 100;
 			st = BatteryStatus.Full;
 			chg = true;
 		}
-		return (st, pct, chg, false, true);
+		return PowerState(st, pct, chg, false, true);
 	} catch (IError ignored) {
 		return null;
 	}
 }
 
 /// Reads Linux/Android sysfs battery telemetry when present; reports `isSupported = false` otherwise.
-(BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {
-	(BatteryStatus, u8?, bool, bool, bool)? bat0 = readLinuxBatterySupply("/sys/class/power_supply/BAT0");
-	if (bat0 != null) {
-		return bat0;
-	}
-	(BatteryStatus, u8?, bool, bool, bool)? bat1 = readLinuxBatterySupply("/sys/class/power_supply/BAT1");
-	if (bat1 != null) {
-		return bat1;
-	}
-	return (BatteryStatus.Unknown, null, false, false, false);
+PowerState platformPowerState() {
+	return readLinuxBatterySupply("/sys/class/power_supply/BAT0") || readLinuxBatterySupply("/sys/class/power_supply/BAT1") || PowerState(BatteryStatus.Unknown, null, false, false);
 }

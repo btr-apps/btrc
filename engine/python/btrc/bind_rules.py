@@ -7,15 +7,10 @@ constant validation from the `Classifier` orchestration pass.
 import re
 
 from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_report import (  # noqa: F401
-    STATUS,
-    check_bind,
-    compute_emitted_result,
-    consumes_result,
-    has_multi_closes,
-)
+from .bind_report import STATUS, check_bind
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
+OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
 SYNTH_SUFFIXES = ("raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h")
 

@@ -14,12 +14,6 @@ struct DigitCursor {
 	i64 at;
 	i64 end;
 
-	@noThrow DigitCursor(string text, i64 at, i64 end) {
-		self.text = text;
-		self.at = at;
-		self.end = end;
-	}
-
 	/// The next digit, or 0 after the last one.
 	@mut @noThrow u64 next() {
 		if (self.at < self.end && self.text.byteAtUnchecked(self.at) == '.') {

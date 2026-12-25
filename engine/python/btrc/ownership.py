@@ -7,10 +7,11 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, exclusive, layout, releases
-from .changes import runs_other_code
+from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
-from .loader import HELPER, VALUE
+from .intervals import lasts
+from .loader import VALUE
 from .lowering import repeatable
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Types, UserType, Word
@@ -23,15 +24,16 @@ def closes_label(language) -> str:
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
-    """Verifies `@closes` function and parameter agreement on overrides and interface impls (`E0141`)."""
-    tag = closes_label(language)
-    if bool(own.get("closes")) != bool(base.get("closes")):
-        msg = (f"'{word.text}' must keep '{tag}' from '{base_word}'" if base.get("closes")
-               else f"'{word.text}' adds '{tag}', which '{base_word}' doesn't have")
-        raise CheckError(word, "E0141", msg)
-    if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
-        raise CheckError(word, "E0141", f"'{word.text}' must match '{tag}' parameters of '{base_word}'")
-    exclusive.check_override(word, own, base, base_word)
+    """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives
+    with `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
+    for key, code, tag in (("closes", "E0141", f"'{closes_label(language)}'"),
+                           ("exclusive", exclusive.CODE, exclusive.MARK)):
+        for name, where in (key, ""), (f"{key}_params", " on a parameter"):
+            mine, theirs = ({*has} if isinstance(has := each.get(name) or [], list) else {has} for each in (own, base))
+            if theirs - mine and (key == "closes" or not where):
+                raise CheckError(word, code, f"'{word.text}' must keep {tag}{where}, from '{base_word}'")
+            if mine - theirs and (key == "closes" or where):
+                raise CheckError(word, code, f"'{word.text}' adds {tag}{where}, which '{base_word}' doesn't have")
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
@@ -170,8 +172,6 @@ def check(checker, declaration: Core) -> None:
             if inner is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, "
                                                      f"or in a lambda, on a variable from outside it")
-            if checker.owner and not checker.types[checker.owner].heap:
-                raise CheckError(node.word, "E0140", f"'{feat.label}' fields are only allowed on heap types")
             type_name = inner.resolve(next(p.of for p in inner.feature.parameters if p.takes == "Field"))[1]
         check_weak_type(checker, type_name, feat.weak_category, feat.label, node.word)
     tag, parameters = closes_label(checker.language), []
@@ -197,13 +197,16 @@ def is_rc_passthrough(writer, core: Core, parameter) -> bool:
 
 
 def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
-    """Identifies non-reassigned, non-weak, non-boxed RC locals initialized directly from a borrowed
-    parameter or non-reassigned outer local so codegen skips redundant retain and release."""
+    """The variables that need no reference of their own, since what they start with stays in its place until they end:
+    another variable that nothing assigns, or a field that no code after the declaration can change."""
     if not checker.table.has_rc:
         return frozenset()
-    nodes = every(declaration)
-    assigned = layout.mutated_locals(checker.types, declaration, every, variable)
+    nodes, types = every(declaration), checker.types
+    assigned = layout.mutated_locals(types, declaration, every)
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
+    after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
+             for at, each in enumerate(block) if isinstance(each, Core) and each.values
+             and not any(isinstance(value, list) for value in each.values)}
     borrowed: set[Local] = set()
     for node in nodes:
         feat = node.feature
@@ -211,24 +214,23 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
             continue
         loc = next(iter(declared(node)), None)
         if (loc is None or loc.borrowed or loc.module is not None or loc.weak or loc.boxed
-                or loc in assigned or loc in captured or not checker.types[loc.type].reference_counted):
+                or loc in assigned or loc in captured or not types[loc.type].reference_counted):
             continue
         inits = [v for p, v in zip(feat.parameters, node.values)
                  if p.takes == "value" and p.has("retains") and isinstance(v, Core)]
         if len(inits) != 1:
             continue
         cur = inits[0]
-        while isinstance(cur, Core) and cur.values:
-            if cur.feature.cast and not cur.feature.owns_result:
-                cur = cur.values[0]
-            elif (cur.feature in checker.language.narrowed and isinstance(cur.values[0], Core)
-                  and checker.types[cur.values[0].type].heap):
-                cur = cur.values[0]
-            else:
-                break
-        src = variable(cur)
-        if (src is not None and src.module is None and not src.boxed and not src.weak
-                and src not in assigned and checker.types[src.type].reference_counted):
+        while cur.values and isinstance(cur.values[0], Core) and (
+                cur.feature.cast and not cur.feature.owns_result
+                or cur.feature in checker.language.narrowed and types[cur.values[0].type].heap):
+            cur = cur.values[0]
+        if not cur.type or not types[cur.type].reference_counted:
+            continue
+        if not (stays := lasts(checker, cur, assigned)) and id(node) in after and lasts(checker, cur, assigned, set()):
+            names = changes(types, after[id(node)])
+            stays = names is not None and not names & named(types, loc.type) and lasts(checker, cur, assigned, names)
+        if stays:
             borrowed.add(loc)
     return frozenset(borrowed)
 
@@ -250,7 +252,8 @@ def place(writer, core: Core, emit) -> None:
     An array of equal elements would be on the stack twice before it is stored."""
     where = emit.named.get("place")
     value = writer.source(core.values[-1]) if where and where.slots and isinstance(core.values[-1], Core) else None
-    if value is not None and value not in writer.held and "into" in writer.target.emit(value, writer.types).named and all(
+    if value is not None and value not in writer.held and (
+            "into" in writer.target.emit(value, writer.types).named) and all(
             repeatable(writer.types, each) for each in core.values[:-1] if isinstance(each, Core)):
         writer.places[id(value)] = where.fill(lambda slot: writer.slot(core, slot)[0])
 
@@ -308,26 +311,29 @@ def owner_slot(writer, core: Core, slot: Slot) -> str:
     if core.feature.assigns:
         return place_owner(writer, core.values[core.feature.assigns[0][0]])
     declares = "Function" in core.feature.declares
-    place = marked(core, "self") if declares else core.values[layout._mut_recv_idx(core)]
+    place = marked(core, "self") if declares else core.values[layout.receiver(core)]
     if not releases.counted(writer.types, place.type):
         return ""
     return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
                              else place_owner(writer, place) or beside(writer, "nobody"))
 
 
-def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
+def changeable(writer, core: Core, mutated: set[Local]) -> bool:
     """Whether an operand reads something that other code can change, or calls a function."""
+    types = writer.types
+
     def part(node: Core) -> bool:
         """Whether a node is a variable, or a field of a value, which changes with the variable that has the value."""
         value = node.values[0]
         return isinstance(value, Local) or isinstance(value, Core) and not types[value.type].heap and any(
             parameter.takes == "Field" for parameter in node.feature.parameters)
 
-    return any(releases.called(node) or node.feature.callable == "apply"
-               or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
-                   value.boxed or value.weak or value.by_ref or value.module is not None or value in mutated)
-                   for value in node.values)
-               for node in every(core))
+    return not lasts(writer, core, mutated) and any(
+        releases.called(node) or node.feature.callable == "apply"
+        or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
+            value.boxed or value.weak or value.by_ref or value.module is not None or value in mutated)
+            for value in node.values)
+        for node in every(core))
 
 
 def named_twice(types: Types, core: Core, owner: Core) -> bool:
@@ -338,9 +344,9 @@ def named_twice(types: Types, core: Core, owner: Core) -> bool:
 
 
 def in_place(types: Types, core: Core, parameter: Parameter, value: Core) -> bool:
-    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes its
-    address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as `cross(a, b).y`,
-    is read from a copy."""
+    """Whether a node uses an operand where it is stored, so that a copy would be another one: it writes to it, takes
+    its address or reads a part of it, or the operand is a cell. A part of what no variable or object has, as
+    `cross(a, b).y`, is read from a copy."""
     return (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter) or releases.is_place(types, value)
             or value is layout.projected(types, core) and value.feature.annotation("lvalue") is not None)
 
@@ -364,7 +370,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
         return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
-    changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
+    changed = [layout.receiver(core)] if itself or feature.setter_for is not None else ()
     owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
         releases.owner(types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in owners if each and each[1] not in writer.held), None)
@@ -379,8 +385,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
-    reads = [any(ran) and changeable(types, each, mutated) for _, each in written]
+    mutated = layout.mutated_locals(types, [each for _, each in written], every) if any(ran) else ()
+    reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
     while found and in_order(core) == operands(core) and writer.throws(writer.source(found[-1])):
@@ -444,16 +450,8 @@ def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str
         raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{label}'")
     emit = writer.target.emits[feat.name][-1]
     writer.includes.update(emit.includes)
-    tpl = emit.named[named]
-
-    def sub(slot: Slot) -> str:
-        if slot.name == HELPER:
-            return writer.helper(slot.named)
-        if slot.name in vals:
-            return vals[slot.name]
-        return writer.type(type_name, slot.named)
-
-    return tpl.fill(sub), tpl.precedence, tpl.operator
+    tpl, types = emit.named[named], dict.fromkeys(feat.generics, type_name)
+    return writer.fill(tpl, types=types, **vals), tpl.precedence, tpl.operator
 
 
 def maybe_weak_load(writer, core: Core, result: tuple[str, int, str]) -> tuple[str, int, str]:
@@ -484,7 +482,8 @@ def build_shape(type_raw: dict, ctors: list, module: str, package: str, word: st
     generic = {name: f"${name}" for name, _ in type_raw["generics"]}
     consts, fixed = type_raw.get("consts", {}), type_raw.get("fixed", {})
     if not own:  # who can't see a private field
-        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"] if name in consts and access != "private"}
+        consts = {name: consts[name] for name, _, access, *_ in type_raw["fields"]
+                  if name in consts and access != "private"}
         fixed = {name: fixed[name] for name in consts if name in fixed}
     return {"module": module, "package": package, "word": word, "access": type_raw["access"],
             **{name: type_raw[name] for name in ("categories", "reference_counted", "feature", "abstract")},
@@ -513,8 +512,10 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
         **{k: iface.get(k, []) for k in ("labels", "defaults", "closes_params", "exclusive_params", "constraints",
                                          "param_ranges", "proven", "effects", "forbids", "promises", "consts")},
-        **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived")},
+        **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
+                                          "test")},
         "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),
         "result_range": iface.get("result_range"),
         **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
+        **({"exported": iface["exported"]} if "exported" in iface else {}),
     }

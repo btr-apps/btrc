@@ -209,9 +209,7 @@ public class RSA {
 				return Hex.decode("3041300d060960864801650304020205000430");
 			case HashAlgorithm.SHA512:
 				return Hex.decode("3051300d060960864801650304020305000440");
-			case HashAlgorithm.BLAKE2b256:
-				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
-			case HashAlgorithm.BLAKE2b512:
+			case HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512:
 				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
 		}
 	}

@@ -1,0 +1,308 @@
+//! BitstreamWriter: a file as bytes and bitstreams, for the format `bitstream`.
+
+import Library.Core.Bytes.{BitStream, ByteWriter};
+import Library.Crypto.Legacy;
+import ShaderWriter.Literals;
+import ShaderWriter.Nodes;
+import ShaderWriter.Settings;
+
+/// A symbol's table, and its number there.
+struct Numbered {
+	const string table;
+	const i64 number;
+}
+
+/// The distance between two marks, as a word at `at`.
+struct Span {
+	const i64 at;
+	const string end;
+	const string start;
+	const i64 unit;
+}
+
+/// A word that is known after what comes behind it.
+struct Late {
+	const i64 at;
+	const u32 word;
+}
+
+/// Turns nodes into bytes. Every width and code of the bitstream is a setting: `(bit_cfg width enter leave record id-width
+/// inner-width operand-width)`, `(relative table)`, whose symbols an instruction counts backwards, and `(base table)`,
+/// whose symbols count from 1.
+class BitstreamWriter {
+	private const i64 width;
+	private const u64 enter;
+	private const u64 leave;
+	private const u64 record;
+	private const i64 idWidth;
+	private const i64 innerWidth;
+	private const i64 operandWidth;
+	private const string relative;
+	private const string base;
+	private const Map<string, Numbered> symbols = Map<string, Numbered>();
+	private const Map<string, i64> counts = Map<string, i64>();
+	/// How many symbols of the relative table there are up to here.
+	private i64 here = 0;
+
+	private const ByteWriter out = ByteWriter();
+	private const Map<string, i64> marks = Map<string, i64>();
+	private const Vector<Span> spans = [];
+	/// Where the digest is, and how it is made.
+	private i64 seal = -1;
+	private string digest = "";
+
+	private BitstreamWriter(Settings settings) {
+		Vector<u64> widths = settings.all("bit_cfg").map((string each) => integer(each));
+		self.width = i64(widths[0]);
+		self.enter = widths[1];
+		self.leave = widths[2];
+		self.record = widths[3];
+		self.idWidth = i64(widths[4]);
+		self.innerWidth = i64(widths[5]);
+		self.operandWidth = i64(widths[6]);
+		self.relative = settings.word("relative");
+		self.base = settings.word("base");
+	}
+
+	static MemoryRange<u8> write(Settings settings, Vector<Node> nodes) {
+		BitstreamWriter writer = BitstreamWriter(settings);
+		writer.add(nodes);
+		return writer.finished();
+	}
+
+	private void add(Vector<Node> nodes) {
+		for node in nodes {
+			switch (node.kind) {
+				case NodeKind.List:
+					self.add(node.nodes);
+				case NodeKind.Atom:
+					for word in numbersOf(node.words[0]) {
+						self.out.writeU32LE(u32(word & 0xFFFFFFFF));
+					}
+				case NodeKind.Bytes:
+					self.bytes(node.nodes);
+				case NodeKind.Mark:
+					self.marks[node.words[0]] = self.out.length;
+				case NodeKind.Bits:
+					self.number(node.nodes);
+					self.bits(node.nodes);
+				case NodeKind.Span:
+					i64 unit = node.words.length > 2 ? i64(integer(node.words[2])) : 1;
+					self.spans.push(Span(self.out.length, node.words[0], node.words[1], unit));
+					self.out.writeU32LE(0);
+				case NodeKind.Digest:
+					self.seal = self.out.length;
+					self.digest = node.words[0];
+					self.out.writeU64LE(0);
+					self.out.writeU64LE(0);
+				case NodeKind.Record, NodeKind.Block, NodeKind.Definition, NodeKind.Instruction:
+					throw FormatError("a record, a block and a definition are in a bitstream");
+			}
+		}
+	}
+
+	private void bytes(Vector<Node> nodes) {
+		for each in Node.atoms(nodes) {
+			for number in numbersOf(each) {
+				if (number > 255) {
+					throw FormatError(f"'{each}' isn't a byte");
+				}
+				self.out.writeU8(u8(number));
+			}
+		}
+	}
+
+	// A bitstream.
+
+	/// Gives each symbol the next number of its table.
+	private void number(Vector<Node> nodes) {
+		for node in nodes {
+			if (node.kind == NodeKind.List || node.kind == NodeKind.Block) {
+				self.number(node.nodes);
+			} else if ((node.kind == NodeKind.Definition || node.kind == NodeKind.Instruction) && !node.words[0].isEmpty) {
+				i64 count = self.counts.get(node.words[1]) || 0;
+				self.symbols[node.words[0]] = Numbered(node.words[1], count);
+				self.counts[node.words[1]] = count + 1;
+			}
+		}
+	}
+
+	private void bits(Vector<Node> nodes) {
+		BitWriter bits = BitWriter();
+		Vector<Late> late = [];
+		self.block(bits, late, nodes, self.width);
+		BitstreamWriter.align(bits);
+		i64 start = self.out.length;
+		self.out.writeBytes(bits.finishLSB());
+		for each in late {
+			self.patch(start + each.at, each.word);
+		}
+	}
+
+	/// Writes the nodes of a block whose abbreviations have `width` bits.
+	private void block(BitWriter bits, Vector<Late> late, Vector<Node> nodes, i64 width) {
+		for node in nodes {
+			switch (node.kind) {
+				case NodeKind.List:
+					self.block(bits, late, node.nodes, width);
+				case NodeKind.Block:
+					i64 inner = i64(integer(node.words[1]));
+					bits.writeBitsLSB(self.enter, width);
+					BitstreamWriter.variable(bits, integer(node.words[0]), self.idWidth);
+					BitstreamWriter.variable(bits, u64(inner), self.innerWidth);
+					BitstreamWriter.align(bits);
+					i64 at = bits.byteLength;
+					bits.writeBitsLSB(0, 32);
+					self.block(bits, late, node.nodes, inner);
+					bits.writeBitsLSB(self.leave, inner);
+					BitstreamWriter.align(bits);
+					late.push(Late(at, u32((bits.byteLength - at) / 4 - 1)));
+				case NodeKind.Definition:
+					self.block(bits, late, node.nodes, width);
+					self.count(node);
+				case NodeKind.Record:
+					self.recordOf(bits, width, node.words[0], self.operands(Node.atoms(node.nodes), false));
+				case NodeKind.Instruction:
+					self.recordOf(bits, width, node.words[2], self.operands(node.words.slice(3, node.words.length), true));
+					self.count(node);
+				case NodeKind.Atom, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest:
+					throw FormatError("a bitstream has records, blocks and definitions");
+			}
+		}
+	}
+
+	private void count(Node node) {
+		if (!node.words[0].isEmpty && node.words[1] == self.relative) {
+			self.here += 1;
+		}
+	}
+
+	private void recordOf(BitWriter bits, i64 width, string code, Vector<u64> operands) {
+		bits.writeBitsLSB(self.record, width);
+		BitstreamWriter.variable(bits, integer(code), self.operandWidth);
+		BitstreamWriter.variable(bits, u64(operands.length), self.operandWidth);
+		for each in operands {
+			BitstreamWriter.variable(bits, each, self.operandWidth);
+		}
+	}
+
+	private Vector<u64> operands(Vector<string> atoms, bool inInstruction) {
+		Vector<u64> found = [];
+		for each in atoms {
+			if (isSymbol(each) || each.startsWith("count:")) {
+				found.push(u64(self.numberOf(each, inInstruction)));
+			} else {
+				found.extend(numbersOf(each));
+			}
+		}
+		return found;
+	}
+
+	/// `table:%symbol` is a symbol's number, `after:%symbol` the next one, and `count:table` how many a table has. `%symbol`
+	/// alone is how the format refers to it: in an instruction how far back a value is, and else its number from the
+	/// table's base.
+	private i64 numberOf(string atom, bool inInstruction) {
+		i64 colon = atom.startsWith("%") ? -1 : atom.indexOf(":");
+		string tag = colon < 0 ? "" : atom.slice(0, colon);
+		if (tag == "count") {
+			return self.counts.get(atom.slice(colon + 1, atom.length)) || 0;
+		}
+		Numbered? found = self.symbols.get(atom.slice(colon + 1, atom.length));
+		if (found == null) {
+			throw FormatError(f"undefined symbol '{atom}'");
+		}
+		if (!tag.isEmpty) {
+			return found.number + (tag == "after" ? 1 : 0);
+		}
+		if (!inInstruction || found.table != self.relative) {
+			return found.number + (found.table == self.base ? 1 : 0);
+		}
+		if (found.number > self.here) {
+			throw FormatError(f"'{atom}' is used before it is made");
+		}
+		return self.here - found.number;
+	}
+
+	/// A number in pieces of `width` bits, whose highest one says that another piece follows.
+	private static void variable(BitWriter bits, u64 value, i64 width) {
+		u64 more = u64(1) << u64(width - 1);
+		u64 rest = value;
+		while (rest >= more) {
+			bits.writeBitsLSB(rest | more, width);
+			rest >>= u64(width - 1);
+		}
+		bits.writeBitsLSB(rest, width);
+	}
+
+	/// Goes to the next word of 32 bits.
+	private static void align(BitWriter bits) {
+		bits.alignLSB();
+		while (bits.byteLength % 4 != 0) {
+			bits.writeBitsLSB(0, 8);
+		}
+	}
+
+	// The container.
+
+	private MemoryRange<u8> finished() {
+		for each in self.spans {
+			self.patch(each.at, u32((self.mark(each.end) - self.mark(each.start)) / each.unit));
+		}
+		if (self.seal >= 0) {
+			MemoryRange<u8> digest = digestOf(self.out.toMemoryRange().sliceFrom(self.seal + 16), self.digest);
+			for (i64 i = 0; i < 16; i += 1) {
+				self.out[self.seal + i] = digest[i];
+			}
+		}
+		return self.out.toMemoryRange();
+	}
+
+	private i64 mark(string name) {
+		i64? found = self.marks.get(name);
+		if (found == null) {
+			throw FormatError(f"there's no mark '{name}'");
+		}
+		return found;
+	}
+
+	private void patch(i64 at, u32 word) {
+		for (i64 i = 0; i < 4; i += 1) {
+			self.out[at + i] = u8(word >> u32(8 * i) & 0xFF);
+		}
+	}
+}
+
+/// The MD5 digest of `data`: `rfc` pads it as RFC 1321 says, and `framed` has the number of its bits before the last block and
+/// after it, as a container of Direct3D wants it.
+MemoryRange<u8> digestOf(MemoryRange<u8> data, string mode) {
+	MD5 digest = MD5();
+	if (mode == "rfc") {
+		digest.update(data);
+		return digest.finish();
+	}
+	if (mode != "framed") {
+		throw FormatError(f"unknown digest mode '{mode}'");
+	}
+	u32 bits = u32(u64(data.length) * 8 & 0xFFFFFFFF);
+	ByteWriter all = ByteWriter(data.length + 128);
+	i64 whole = data.length / 64 * 64;
+	bool fits = data.length - whole < 56;
+	all.writeBytes(data.sliceTo(whole));
+	if (fits) {
+		all.writeU32LE(bits);
+	}
+	all.writeBytes(data.sliceFrom(whole));
+	all.writeU8(0x80);
+	if (!fits) {
+		while (all.length % 64 != 0) {
+			all.writeU8(0);
+		}
+		all.writeU32LE(bits);
+	}
+	while (all.length % 64 != 60) {
+		all.writeU8(0);
+	}
+	all.writeU32LE(bits >> 2 | 1);
+	digest.update(all.toMemoryRange());
+	return digest.finishPadded();
+}

@@ -9,7 +9,7 @@ from .inference import Core, Inference, wrap_implicit
 from .loader import TYPE, VALUE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter, qualify_type
-from .symbol_table import CheckError, UserType, Word
+from .symbol_table import CheckError, UserType, Word, resolved
 from .type_text import plural
 
 
@@ -377,7 +377,7 @@ class Members(Inference):
         else:
             fn = core.values[core.feature.by_name[target]]
             bound_types = [core.resolve(each)[1] for each in fn["parameters"]]
-        child, expansion = value
+        child, expansion = resolved(*value)
         saved = self.binding
         try:
             if child[0] == MANY:

@@ -128,10 +128,10 @@ class Programs(Case):
         self.assertIn("\tif ((a && b) || x < y) {\n", program)
         self.assertIn("\tif ((a || b) && !(x == y)) {\n", program)
         self.assertIn("\tif (x < y == y < x) {\n", program)
-        self.assertIn('puts((a && b) || !a ? "true" : "false");', program)
-        self.assertIn('puts(x < 3 && x < 4 && x < 5 && x < 6 ? "true" : "false");', program)
+        self.assertIn('((a && b) || !a);', program)
+        self.assertIn('(x < 3 && x < 4 && x < 5 && x < 6);', program)
         # An operator right before itself gets parentheses too, so the two can't be read as one symbol.
-        self.assertIn('puts(!(x < 1) && !(!a) ? "true" : "false");', program)
+        self.assertIn('(!(x < 1) && !(!a));', program)
 
     def test_a_program_that_a_c_compiler_finds_suspicious_builds(self):
         # A C compiler warns about each of these lines and about the function. None is wrong, so none is an error.
@@ -216,6 +216,12 @@ class Numbers(Case):
                     "Console.print(c);", "u8 d = 'a';", "Console.print(d);", "u8 e = '\\n';", "Console.print(e);",
                     "u8 f = '\\'';", "Console.print(f);", "f64 g = 1.5e3;", "Console.print(g);", "f64 h = 1e-3;",
                     "Console.print(h);", "u64 i = 0xFFFFFFFFFFFFFFFF;", "Console.print(i);")
+        self.prints(["2", "1000000", "65535", "15", "1000.25", "1000"],
+                    "Console.print(FLAGS);", "Console.print(i64(1_000_000));", "Console.print(i32(0xFF_FF));",
+                    "Console.print(i32(0o1_7));", "f64 a = 1_000.2_5;", "Console.print(a);", "f64 b = 1_000;",
+                    "Console.print(b);", before="const i64 FLAGS = 0b1_0;\n\n")
+        for wrong in ("1__0", "1_", "0x_F", "0b1_"):
+            self.reports(f"Program.btrc:2:10: error E0001: '{wrong}' isn't a number", f"i64 a = {wrong};", before="")
 
     def test_a_floating_point_number_prints_with_the_fewest_digits_that_read_back(self):
         self.prints(["0.1", "0.30000000000000004", "0.1", "0.3", "3", "1e+300", "inf", "-inf", "nan",
@@ -297,7 +303,7 @@ class Numbers(Case):
                                 "Console.print(1 | 2 ^ 6 & b + a - a);", "Console.print(a | 1 & 3 + a - a);",
                                 "Console.print(a >> 1 < b || a == b && a < b);", "Console.print(-1 - 1 - 1 + a - a);")
         program = workspace.c("Hello.Program")
-        self.assertIn('puts((a & b) == 8 ? "true" : "false");', program)
+        self.assertIn('((a & b) == 8);', program)
 
     def test_compound_assignment(self):
         self.prints(["13", "2.5"], "i32 a = 12;", "a <<= 1;", "a |= 1;", "a &= 0xFF;", "a ^= 3;", "a >>= 1;",

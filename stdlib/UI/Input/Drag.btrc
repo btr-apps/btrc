@@ -4,12 +4,13 @@ import Library.Geometry.Point;
 
 /// How far a drag is, of a slider or of another view.
 public enum DragPhase {
-/// The pointer was moved, and the drag goes on.
-Move,
-/// The drag ended here.
-End,
-/// The drag was cancelled, and all is as it was before.
-Cancel }
+	/// The pointer was moved, and the drag goes on.
+	Move,
+	/// The drag ended here.
+	End,
+	/// The drag was cancelled, and all is as it was before.
+	Cancel,
+}
 
 /// A pointer that moves while it is pressed. The view that it was pressed on gets all of the drag, wherever it goes.
 ///
@@ -20,12 +21,6 @@ public struct Drag {
 	public const Point start;
 	/// Where it is now.
 	public const Point at;
-
-	@realtime public Drag(DragPhase phase, Point start, Point at) {
-		self.phase = phase;
-		self.start = start;
-		self.at = at;
-	}
 
 	/// How far to the right the pointer is from where it was pressed.
 	@inline @realtime public f64 x { get => self.at.x - self.start.x; }

@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import docs  # noqa: E402
+import tool_commands  # noqa: E402
 from btrc.build import build  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
@@ -106,7 +106,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
+	bool countsOk = ControlKind.of(19) != null && ControlKind.of(20) == null && UiBackendKind.of(8) != null && UiBackendKind.of(9) == null && MaterialKind.of(6) != null && MaterialKind.of(7) == null && IconKind.of(24) != null && IconKind.of(25) == null;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
@@ -873,7 +873,7 @@ void main() {
             ("Library.Image", ROOT / "stdlib" / "Image"),
             ("Library.UI", UI_STDLIB),
         ]
-        results = docs.run_samples([UI_STDLIB], self._store, deps=deps, parallel=4)
+        results = tool_commands.run_samples([UI_STDLIB], deps=deps)
         self.assertGreaterEqual(len(results), 2)
         for item in results:
             self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")

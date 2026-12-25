@@ -54,10 +54,6 @@ struct ActionState {
 
 	/// From -1 to 1.
 	f32 axis = 0.0;
-
-	ActionState(u32 id) {
-		self.id = id;
-	}
 }
 
 /// The actions of a game and what they are bound to. `tick` reads the devices once in a frame and allocates nothing.

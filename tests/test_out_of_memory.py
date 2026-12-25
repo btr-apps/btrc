@@ -490,46 +490,61 @@ void main() {
 """)
 
     def test_a_tile_that_has_no_room(self):
-        # A tile gets finer in place without an allocation, so there is none that could fail.
-        self.prints(["failed 0, wrong 0"], "GPU System", "GPU.TilePyramid", """
+        # The slots need no memory, but the encoder that the upload is recorded in may: then the tile isn't there.
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
+/// A store with an encoder for its uploads.
 class Tiles {
-	public TilePyramidCache cache;
-	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
-	~Tiles() { self.cache.close(); }
+	public TileStore store;
+	public GpuCommandEncoder encoder;
+	public Tiles(GpuDevice device, i64 slots, JobGroup jobs) {
+		self.store = TileStore(device, 4, 4, GpuFormat.R8Unorm, i32(slots), 1 << 20, jobs);
+		self.encoder = device.createCommandEncoder();
+	}
+	public bool put(i64 index, TileLodState lod, MemoryRange<u8> pixels) {
+		return self.store.put(self.encoder, TileKey(1, i32(index), 0), lod, pixels);
+	}
+	~Tiles() { self.store.close(); }
 }
-/// Whether every tile in the cache is in a slot of its own, and no other slot is taken.
-bool isWhole(TilePyramidCache cache, i64 tiles) {
+/// Whether every tile in the store is in a slot of its own, and no other slot is taken.
+bool isWhole(TileStore store, i64 tiles) {
 	Set<i64> used = Set<i64>();
 	i64 found = 0;
 	for (i64 index = 0; index < tiles; index += 1) {
-		TileEntry? entry = cache.tile(TileKey(1, i32(index), 0));
+		TileEntry? entry = store.tile(TileKey(1, i32(index), 0));
 		if (entry == null) { continue; }
 		found += 1;
-		if (!used.add(entry.slotIndex) || entry.key.x != i32(index)) { return false; }
+		if (!used.add(i64(entry.layer) * 3 + i64(entry.mipLevel)) || entry.key.x != i32(index)) { return false; }
 	}
-	return found == cache.residentCount && found == cache.activeSlotCount;
+	return found == store.residentCount;
 }
-/// One tile more for a cache with `size` of them, or more detail of the last one that `isThere`.
-bool isFailing(JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, jobs));
-	TilePyramidCache cache = tiles.cache;
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(4);
-	for (i64 index = 0; index < size; index += 1) { cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.LowRes, pixels); }
-	i32 next = i32(isThere ? size - 1 : size);
+/// One tile more for a store with `size` of them, or more detail of the last one that `isThere`.
+bool isFailing(GpuDevice device, JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+	Tiles tiles = Tiles(device, slots, jobs);
+	TileStore store = tiles.store;
+	MemoryRange<u8> low = MemoryRange.allocate<u8>(1);
+	MemoryRange<u8> middle = MemoryRange.allocate<u8>(4);
+	MemoryRange<u8> full = MemoryRange.allocate<u8>(16);
+	for (i64 index = 0; index < size; index += 1) {
+		store.beginView();
+		tiles.put(index, TileLodState.LowRes, low);
+	}
+	i64 next = isThere ? size - 1 : size;
+	store.beginView();
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		cache.refineTileSync(TileKey(1, next, 0), TileLodState.MidRes, pixels);
+		tiles.put(next, TileLodState.MidRes, middle);
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	bool isRight = isWhole(cache, size + 1) && (cache.lodOf(TileKey(1, next, 0)) == TileLodState.MidRes) != hasFailed;
+	bool isRight = isWhole(store, size + 1) && (store.lodOf(TileKey(1, i32(next), 0)) == TileLodState.MidRes) != hasFailed;
 	for (i64 index = size; index < size + 4; index += 1) {
-		cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.FullRes, pixels);
-		isRight = isRight && isWhole(cache, size + 4) && cache.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
+		store.beginView();
+		tiles.put(index, TileLodState.FullRes, full);
+		isRight = isRight && isWhole(store, size + 4) && store.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
 	}
 	wrong.count += isRight ? 0 : 1;
 	return hasFailed;
@@ -538,39 +553,55 @@ void main() {
 	Count wrong = Count();
 	i64 failures = 0;
 	JobGroup jobs = JobGroup(1, 1);
+	GpuDevice device = GpuDevice.createSoftware(); try {
 	for (i64 slots = 1; slots < 20; slots += 1) {
 		for (i64 size = 0; size < 24; size += 1) {
 			for (i64 again = 0; again < 3; again += 1) {
 				i64 at = 1;
-				while (isFailing(jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
+				while (isFailing(device, jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
 				at = 1;
-				while (size > 0 && isFailing(jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
+				while (size > 0 && isFailing(device, jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
 			}
 		}
 	}
-	Console.print(f"failed {failures}, wrong {wrong.count}");
+	} finally { device.close(); }
+	Console.print(f"failed {failures > 0}, wrong {wrong.count}");
 }
 """)
 
     @(live_session if sys.platform == "darwin" else lambda test: test)
     def test_a_menu_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "UI", "UI.Services.Menu", """
+        self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Command Commands.Commands UI.Services.Menu", """
 class Count { public i64 count = 0; }
 class Holder {
+	public Commands commands;
+	public Vector<string> chosen = [];
 	public Menu menu;
-	public Vector<string> chosen;
-	public Holder(Vector<MenuItemSpec> items) {
-		Vector<string> chosen = Vector<string>();
-		self.chosen = chosen;
-		self.menu = Menu("File", items, null, (string id) => { chosen.push(id); });
+	public Holder(i64 size) {
+		Commands commands = Commands();
+		self.commands = commands;
+		self.menu = Menu("File", [], commands);
+		self.menu.setCommands(self.of("old", size));
 	}
 	~Holder() { self.menu.close(); }
-	/// Whether the menu has the items of `itemsOf(name, size)` and no others.
+	/// Two commands in each of `size` sections.
+	public Vector<Command> of(string name, i64 size) {
+		Vector<string> chosen = self.chosen;
+		Vector<Command> made = [];
+		for (i64 index = 0; index < size; index += 1) {
+			for kind in ["item", "other"] {
+				string id = f"{name} {kind} {index}";
+				made.push(self.commands.action(id, "Item", () => { chosen.push(id); }, kind == "item" ? "Cmd+K" : "", section = f"{index}"));
+			}
+		}
+		return made;
+	}
+	/// Whether the menu has the commands of `of(name, size)` and no others, and the lines between their sections.
 	public bool has(string name, i64 size) {
-		bool isRight = self.menu.itemCount == size * 3;
+		bool isRight = self.menu.itemCount == Math.max(0, size * 3 - 1);
 		for other in ["old", "new"] {
 			for (i64 index = 0; index < 4; index += 1) {
-				for kind in ["item", "under"] {
+				for kind in ["item", "other"] {
 					string id = f"{other} {kind} {index}";
 					self.chosen.clear();
 					bool isThere = self.menu.triggerItem(id);
@@ -581,29 +612,84 @@ class Holder {
 		return isRight;
 	}
 }
-Vector<MenuItemSpec> itemsOf(string name, i64 size) {
-	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
-	for (i64 index = 0; index < size; index += 1) {
-		items.push(MenuItemSpec.item(f"{name} item {index}", "Item", "Cmd+K"));
-		items.push(MenuItemSpec.separator());
-		items.push(MenuItemSpec.submenuItem(f"{name} more {index}", "More", [MenuItemSpec.item(f"{name} under {index}", "Under")]));
-	}
-	return items;
-}
 bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
-	Holder holder = Holder(itemsOf("old", size));
-	Vector<MenuItemSpec> items = itemsOf("new", size + 1);
+	Holder holder = Holder(size);
+	Vector<Command> commands = holder.of("new", size + 1);
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		holder.menu.setItems(items);
+		holder.menu.setCommands(commands);
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
 	bool isRight = hasFailed ? holder.has("old", size) : holder.has("new", size + 1);
-	holder.menu.setItems(items);
+	holder.menu.setCommands(commands);
 	wrong.count += isRight && holder.has("new", size + 1) ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 size = 0; size < 3; size += 1) {
+		for (i64 again = 0; again < 2; again += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    @(live_session if sys.platform == "darwin" else lambda test: test)
+    def test_a_menu_bar_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "Commands UI", "Commands.Commands UI.Services.Menu", """
+class Count { public i64 count = 0; }
+class Holder {
+	public Commands commands;
+	public Vector<string> chosen = [];
+	public MenuBar bar;
+	public Holder(i64 size) {
+		Commands commands = Commands();
+		self.commands = commands;
+		self.bar = MenuBar(commands);
+		for (i64 index = 0; index < size; index += 1) { self.add(index); }
+		self.bar.update();
+	}
+	~Holder() { self.bar.close(); }
+	/// Adds a menu with a command in it, and one in a menu in it.
+	public void add(i64 index) {
+		Vector<string> chosen = self.chosen;
+		for path in [f"Menu {index}", f"Menu {index}/More"] {
+			self.commands.action(path, "Item", () => { chosen.push(path); }, "Cmd+K", path);
+		}
+	}
+	/// Whether the bar has `size` menus, and all their commands can be chosen.
+	public bool has(i64 size) {
+		bool isRight = self.bar.menuCount == size;
+		for (i64 index = 0; index < size; index += 1) {
+			for path in [f"Menu {index}", f"Menu {index}/More"] {
+				self.chosen.clear();
+				isRight = isRight && self.bar.triggerItem(path) && self.chosen.length == 1;
+			}
+		}
+		return isRight;
+	}
+}
+bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
+	Holder holder = Holder(size);
+	holder.add(size);
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		holder.bar.update();
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
+	holder.bar.update();
+	wrong.count += isRight && holder.has(size + 1) ? 0 : 1;
 	return hasFailed;
 }
 void main() {

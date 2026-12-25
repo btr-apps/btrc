@@ -106,10 +106,13 @@ public struct ShaderReflection {
 	public const Vector<ShaderVariable>? outputs = null;
 }
 
-MemoryRange<u8> copiedBytes(MemoryRange<u8> bytes) {
-	MemoryRange<u8> copy = MemoryRange.allocate<u8>(bytes.length);
-	copy.copyRange(0, bytes, 0, bytes.length);
-	return copy;
+/// The constants of a shader with the values that a pipeline gives them, which win.
+Vector<ShaderSpecConstant> mergeSpecConstants(Vector<ShaderSpecConstant> defaults, Vector<ShaderSpecConstant>? overrides) {
+	Vector<ShaderSpecConstant> merged = defaults.clone();
+	for constant in overrides || [] {
+		merged.push(constant);
+	}
+	return merged;
 }
 
 /// A function of a shader, as text or compiled, with what is known of it. One without text and bytes is the function of
@@ -135,28 +138,10 @@ public struct ShaderModule {
 		return ShaderModule(ShaderFormat.Msl, r, mslSource, label = label);
 	}
 
-	/// The function `entryPoint` of the libraries that the program loaded into a Metal device.
-	public static ShaderModule fromLibrary(string entryPoint, GpuShaderStage stage, string label = "") {
-		return ShaderModule(ShaderFormat.Msl, ShaderReflection(entryPoint, stage), label = label);
-	}
-
-	/// Creates a WGSL (`ShaderFormat.Wgsl`) shader module from source text.
-	public static ShaderModule fromWgsl(string entryPoint, GpuShaderStage stage, string wgslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
-		if (wgslSource.isEmpty) {
-			throw InvalidArgumentError("WGSL shader source must not be empty");
-		}
-		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Wgsl, r, wgslSource, label = label);
-	}
-
-	/// Creates a CUDA (`ShaderFormat.Cuda`) shader module from PTX, the text that NVIDIA's driver compiles. It doesn't
-	/// compile CUDA C. For a cubin, use `fromEmbedded`.
-	public static ShaderModule fromCuda(string entryPoint, string ptx, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
-		if (ptx.isEmpty) {
-			throw InvalidArgumentError("PTX must not be empty");
-		}
-		ShaderReflection r = ShaderReflection(entryPoint, GpuShaderStage.Compute, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Cuda, r, ptx, label = label);
+	/// The function `entryPoint` of the libraries that the program loaded into a Metal device. A compute function also has
+	/// the size of its workgroups, which Metal doesn't tell.
+	public static ShaderModule fromLibrary(string entryPoint, GpuShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {
+		return ShaderModule(ShaderFormat.Msl, ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ), label = label);
 	}
 
 	/// Creates a SPIR-V (`ShaderFormat.Spirv`) shader module from embedded binary words.
@@ -168,7 +153,7 @@ public struct ShaderModule {
 			throw InvalidArgumentError("SPIR-V binary payload must be a non-empty multiple of 4 bytes");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Spirv, r, binaryBytes = copiedBytes(spirvBytes), label = label);
+		return ShaderModule(ShaderFormat.Spirv, r, binaryBytes = spirvBytes.clone(), label = label);
 	}
 
 	/// Creates a DXIL (`ShaderFormat.Dxil`) shader module from a DXIL or DXBC container. It copies the bytes.
@@ -177,7 +162,7 @@ public struct ShaderModule {
 			throw InvalidArgumentError("DXIL binary payload must not be empty");
 		}
 		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ);
-		return ShaderModule(ShaderFormat.Dxil, r, binaryBytes = copiedBytes(dxilBytes), label = label);
+		return ShaderModule(ShaderFormat.Dxil, r, binaryBytes = dxilBytes.clone(), label = label);
 	}
 
 	/// Creates a software-oracle (`ShaderFormat.Software`) shader module referencing a registered CPU entry point.

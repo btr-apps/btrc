@@ -1,0 +1,135 @@
+//! Declarations: what a binding wants from the files, and what a reader found in them. The names are those of the dataclasses
+//! `RawUnit`, `RawFunc` and so on in conventions.py, which the binder makes of the answer.
+
+import Library.Core.Data.{JSON, JSONNode};
+
+/// What a binding wants, and what its convention says of the files.
+public class Wanted {
+	/// Which reader the convention names.
+	public const string reader;
+	/// The foreign types that the convention gives a type of btrc.
+	public const Set<string> types;
+	/// The binding's names, each `Owner.member`.
+	public const Set<string> names;
+	/// The owners among these names.
+	public const Set<string> owners;
+	/// The thread that a function of Web IDL needs, by where its interface is exposed.
+	public const Map<string, string> threads;
+	const Map<string, Set<string>> syntax;
+
+	public Wanted(string text) {
+		JSONNode said = JSON.read(text);
+		Map<string, Set<string>> syntax = {};
+		for role in said["syntax"].fields {
+			syntax[role.key] = textsOf(role.value);
+		}
+		Map<string, string> threads = {};
+		for rule in said["threads"].items {
+			if (rule["exposure"].exists && rule["effect"].exists) {
+				threads[rule["exposure"].text] = rule["effect"].text;
+			}
+		}
+		Set<string> owners = Set<string>();
+		Set<string> names = textsOf(said["names"]);
+		for name in names {
+			owners.add(name.split(".")[0]);
+		}
+		self.reader = said["reader"].text;
+		self.types = textsOf(said["types"]);
+		self.names = names;
+		self.owners = owners;
+		self.threads = threads;
+		self.syntax = syntax;
+	}
+
+	/// The words that the convention has for a role, such as `java_nullable`.
+	public Set<string> words(string role) {
+		return self.syntax.getOr(role, Set<string>());
+	}
+}
+
+Set<string> textsOf(JSONNode list) {
+	Set<string> texts = Set<string>();
+	for each in list.items {
+		texts.add(each.text);
+	}
+	return texts;
+}
+
+/// Every declaration that a reader found, by its name.
+public class Found {
+	public Map<string, JSONValue> types = {};
+	public Map<string, JSONValue> functions = {};
+	public Map<string, JSONValue> constants = {};
+
+	/// The answer. Each name is beside its declaration and no key, since a key says of which kind an object is.
+	public string text() {
+		return JSON.stringify(JSONValue.Object({
+			"types": listed(self.types),
+			"functions": listed(self.functions),
+			"consts": listed(self.constants),
+		}));
+	}
+}
+
+JSONValue listed(Map<string, JSONValue> declarations) {
+	Vector<JSONValue> rows = [];
+	for name in declarations.keys() {
+		JSONValue? each = declarations[name];
+		if (each != null) {
+			rows.push(JSONValue.Array([JSONValue.Text(name), each]));
+		}
+	}
+	return JSONValue.Array(rows);
+}
+
+/// A type as a file writes it.
+public class TypeName {
+	public string raw;
+	public string base;
+	/// Whether it can be null, if the file says that.
+	public bool? nullable = null;
+	/// Whether the result comes later, in a `Promise`.
+	public bool isPromise = false;
+	/// The type of the elements of a sequence.
+	public string element = "";
+	/// `retained` for an object that the caller has to release.
+	public string ownership = "";
+
+	public TypeName(string raw, string? base = null) {
+		self.raw = raw;
+		self.base = base || raw;
+	}
+
+	public JSONValue value() {
+		bool? nullable = self.nullable;
+		return declaration("RawTypeRef", {
+			"raw": JSONValue.Text(self.raw),
+			"base": JSONValue.Text(self.base),
+			"nullable": nullable == null ? JSONValue.Null : JSONValue.Bool(nullable),
+			"is_promise": JSONValue.Bool(self.isPromise),
+			"seq_elem": JSONValue.Text(self.element),
+			"ownership_attr": JSONValue.Text(self.ownership),
+		});
+	}
+}
+
+/// A parameter of a function.
+public JSONValue parameterOf(string name, TypeName type, bool optional = false) {
+	return declaration("RawParam", {
+		"name": JSONValue.Text(name),
+		"type": type.value(),
+		"optional": JSONValue.Bool(optional),
+	});
+}
+
+/// An object of the answer, which says of which kind it is.
+public JSONValue declaration(string kind, Map<string, JSONValue> parts) {
+	parts["is"] = JSONValue.Text(kind);
+	return JSONValue.Object(parts);
+}
+
+/// The last part of a path.
+public string fileName(string path) {
+	return path.slice(path.lastIndexOf("/") + 1, path.length);
+}

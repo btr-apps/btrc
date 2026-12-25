@@ -131,46 +131,28 @@ class VkBlocks implements IGpuBlockSource {
 	}
 }
 
-/// Memory that is freed with its device, the last piece first. Nothing changes it, so that a task can keep it.
-class VkLeftMemory {
-	private VkDevice device;
-	private VkDeviceMemory memory;
-	private VkLeftMemory? before;
+/// The blocks of a device that has closed. They end with the last range over them, and so do the device and its instance.
+class VkLeftMemory extends LeftMemory {
+	VkDevice device;
+	VkInstance? instance = null;
+	Vector<VkDeviceMemory> blocks;
 
-	VkLeftMemory(VkDevice device, VkDeviceMemory memory, VkLeftMemory? before) {
+	VkLeftMemory(VkDevice device) {
+		super();
 		self.device = device;
-		self.memory = memory;
-		self.before = before;
+		self.blocks = Vector<VkDeviceMemory>();
 	}
 
-	/// Frees this piece and those before it.
-	@send void free() {
-		VkLeftMemory? at = self;
-		while (at != null) {
-			vkFreeMemory(at.device, at.memory, null);
-			at = at.before;
-		}
-	}
-}
-
-/// What is left of a device that has closed. Nothing changes it either.
-class VkLeftDevice {
-	private VkInstance instance;
-	private VkDevice device;
-	private VkLeftMemory? memory;
-
-	VkLeftDevice(VkInstance instance, VkDevice device, VkLeftMemory? memory) {
-		self.instance = instance;
-		self.device = device;
-		self.memory = memory;
-	}
-
-	/// Frees all of it. Any thread can do that, once nothing uses the device any more.
-	@send void free() {
+	~VkLeftMemory() {
 		try {
-			self.memory?.free();
+			for memory in self.blocks {
+				vkFreeMemory(self.device, memory, null);
+			}
 			vkDestroyDevice(self.device, null);
-			vkDestroyInstance(self.instance, null);
+			VkInstance? last = self.instance;
+			if (last != null) {
+				vkDestroyInstance(last, null);
+			}
 		} catch (IError ignored) {}
 	}
 }
@@ -182,8 +164,7 @@ class VkMemory {
 	GpuMemoryAllocator allocator;
 	// Whether every image has memory of its own.
 	bool imagesAlone;
-	// What `leaveTo` got: the ranges, and the memory that belongs to one resource alone.
-	private LeftRanges? openRanges = null;
+	// Set while the backend closes, if a range is open.
 	private VkLeftMemory? left = null;
 
 	VkMemory(VkDevice device, VkPhysicalDeviceMemoryProperties told, VkPhysicalDeviceProperties2 props) {
@@ -298,25 +279,28 @@ class VkMemory {
 		}
 	}
 
-	/// Keeps the memory of a closed buffer until the last range over it has ended, because the backend closes.
+	/// Leaves the memory of a buffer to the ranges that are open over it, because the backend closes.
 	void leaveTo(OpenRanges ranges, VkPlace at) {
-		self.openRanges = LeftRanges(ranges, self.openRanges);
+		VkLeftMemory left = self.left || VkLeftMemory(self.device);
+		self.left = left;
+		ranges.left = left;
 		if (at.placement.isAlone) {
-			self.left = VkLeftMemory(self.device, at.block.memory, self.left);
+			left.blocks.push(at.block.memory);
 		}
 	}
 
-	/// Frees the blocks and the device, now or after the last range that is open. Every resource has been destroyed.
+	/// Frees the blocks, the device and the instance, or leaves them to the last range that is open. Every resource has been
+	/// destroyed.
 	void close(VkInstance instance) {
+		VkLeftMemory left = self.left || VkLeftMemory(self.device);
+		self.left = null;
+		left.instance = instance;
 		self.allocator.trim();
 		for block in self.blocks.blocks {
 			if (block != null) {
-				self.left = VkLeftMemory(self.device, block.memory, self.left);
+				left.blocks.push(block.memory);
 			}
 		}
 		self.blocks.blocks.clear();
-		VkLeftDevice left = VkLeftDevice(instance, self.device, self.left);
-		self.left = null;
-		freeAfter(self.openRanges, () => left.free());
 	}
 }

@@ -1,7 +1,6 @@
 //! ChainVerifierWindows: asks Windows whether it trusts a certificate chain.
 
 import Library.Core.Bytes.{ByteWriter, Hex};
-import Library.Core.Errors.ErrorCodes;
 import Library.Crypto.X509;
 import Library.Crypto.X509OIDs;
 import Library.Net.RawWinCrypt;
@@ -106,8 +105,7 @@ class WindowsChainVerifier implements ICertificateVerifier {
 				others.close();
 			}
 		} catch (PlatformError e) {
-			string text = errorFacts(ErrorPlatform.Windows, e.code).text;
-			throw TLSCertificateError(f"{e.operation} failed for the peer's certificate chain: {text} (code {e.code})", X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
+			throw TLSCertificateError(f"can't check the peer's certificate chain: {e.message()}", X509VerifyStatus.UntrustedRoot, TLSAlertDescription.InternalError);
 		}
 		if (errors != 0) {
 			ByteWriter shown = ByteWriter(4);

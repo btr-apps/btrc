@@ -20,7 +20,7 @@ from .loader import TYPE_NAME, VALUE, Language, a, renamed, split
 from .parser import MANY
 from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, SymbolTable, Types, Word
-from .type_names import TypeCode
+from .type_names import TypeCode, both_ways
 from .type_text import given
 
 
@@ -289,8 +289,8 @@ class Inference(TypeCode):
         converts = len(core.converted) + sum(
             type is not None and category not in type.categories for category, type in later)
         generics = core.feature.generics.values()
-        return converts or core.widened, core.feature.derived, len(generics), core.feature.kind != VALUE and sum(
-            category is None for category in generics)
+        return core.feature.last, converts or core.widened, core.feature.derived, len(generics), (
+            core.feature.kind != VALUE and sum(category is None for category in generics))
 
     def makers(self, type: str, word: Word):
         """Each @coercion feature that makes a type, with the types of its type parameters, and what is known
@@ -445,7 +445,8 @@ class Inference(TypeCode):
                 where, others = (value, []) if isinstance(value, Word) else (value.word, value.others)
                 missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
                 raise next(filter(None, missing), None) or CheckError(
-                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
+                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
+                    + both_ways(self.language, value))
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
                 if name not in core.types and name not in core.feature.generics:
@@ -507,8 +508,8 @@ class Inference(TypeCode):
             fits = fits and (value >> ((value & -value).bit_length() - 1)).bit_length() <= type.mantissa
         if not fits:
             raise CheckError(word, "E0105", f"{'-' if negative else ''}{word.text} doesn't fit in {type.described}")
-        if isinstance(value, int):
-            word.text = f"{value}.0" if type.mantissa is not None else str(value)
+        word.text = word.text.replace("_", "") if isinstance(value, float) else (
+            f"{value}.0" if type.mantissa is not None else str(value))
 
     def setup_variadic(self, core: Core) -> None:
         """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""

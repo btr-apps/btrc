@@ -1,0 +1,17 @@
+//! TestCase: one test of a program. `@tests()` lists them, and `Library.Testing.TestRunner` runs them.
+
+import Library.Core.SourceLocation;
+import Library.Core.String;
+
+/// A test: the code that checks something, the names of the test and of its suite, and where it stands.
+public struct TestCase {
+	public const string suite;
+	public const string name;
+	public const Function<void()> body;
+	/// How long the test may take, in milliseconds, or 0 when it has no limit of its own. `TestSuite.run` ends no test.
+	public const i64 timeoutMs;
+	public const SourceLocation at;
+
+	/// The name that a filter and a report use: `StoreTest.addsANote`.
+	public string fullName { get => f"{self.suite}.{self.name}"; }
+}

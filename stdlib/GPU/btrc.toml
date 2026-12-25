@@ -27,7 +27,7 @@ file = "NativeBackendWeb.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalDriver.btrc", "MetalBackend.btrc"]
+modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalBackend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android", "windows"]
@@ -88,7 +88,7 @@ symbols = [
 	"MTLDevice.newSamplerStateWithDescriptor:", "MTLDevice.newTextureWithDescriptor:", "MTLCompileOptions.setFastMathEnabled:", "MTLCompileOptions.new", "MTLFunctionConstantValues.new", "MTLSamplerDescriptor.new", "MTLStencilDescriptor.new", "MTLRenderPipelineDescriptor.new",
 	"MTLDepthStencilDescriptor.new", "CAMetalLayer.new", "MTLFunctionConstantValues.setConstantValue:type:atIndex:", "MTLLibrary.newFunctionWithName:", "MTLLibrary.newFunctionWithName:constantValues:error:",
 	"MTLRenderPipelineReflection.vertexBindings", "MTLRenderPipelineReflection.fragmentBindings", "MTLComputePipelineReflection.bindings", "NSArray.count", "NSArray.objectAtIndex:",
-	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.used", "MTLBufferBinding.bufferDataSize",
+	"MTLBinding.type", "MTLBinding.access", "MTLBinding.index", "MTLBinding.isUsed", "MTLBufferBinding.bufferDataSize",
 	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup", "MTLBuffer.contents", "MTLBuffer.length", "MTLCommandQueue.commandBuffer", "MTLCommandBuffer.computeCommandEncoder", "MTLCommandBuffer.renderCommandEncoderWithDescriptor:", "MTLCommandBuffer.blitCommandEncoder",
 	"MTLCommandBuffer.presentDrawable:", "MTLCommandBuffer.commit", "MTLCommandBuffer.waitUntilCompleted", "MTLCommandBuffer.status", "MTLCommandBuffer.GPUEndTime", "MTLCommandBuffer.error", "MTLCommandEncoder.endEncoding",
 	"MTLComputeCommandEncoder.setComputePipelineState:", "MTLComputeCommandEncoder.setBuffer:offset:atIndex:", "MTLComputeCommandEncoder.setBytes:length:atIndex:", "MTLComputeCommandEncoder.setTexture:atIndex:", "MTLComputeCommandEncoder.setSamplerState:atIndex:",
@@ -118,8 +118,8 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture",
-	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.depthTexture", "MTLTextureBinding.arrayLength",
-	"MTLFunction.vertexAttributes", "MTLVertexAttribute.active", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.isDepthTexture", "MTLTextureBinding.arrayLength",
+	"MTLFunction.vertexAttributes", "MTLVertexAttribute.isActive", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
 
@@ -130,15 +130,9 @@ MtlObject = { types = [
 RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
 
 [native.bindings.overrides]
-"NSURL.fileURLWithPath:".blocking = "io"
-MTLCreateSystemDefaultDevice.blocking = "io"
-"MTLDevice.newLibraryWithSource:options:error:".blocking = "compute"
-"MTLDevice.newLibraryWithURL:error:".blocking = "io"
-"MTLCommandBuffer.waitUntilCompleted".blocking = "gpuWait"
-"CAMetalLayer.nextDrawable".blocking = "gpuWait"
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
-"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
-"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
+"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
 "MTLFunctionConstantValues.setConstantValue:type:atIndex:" = { parameters = { value = "raw_buffer" } }
 "NSInvocation.setArgument:atIndex:" = { parameters = { argumentLocation = "raw_buffer" } }
 "NSInvocation.getReturnValue:" = { parameters = { retLoc = "raw_buffer" } }
@@ -146,49 +140,19 @@ MTLCreateSystemDefaultDevice.blocking = "io"
 "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 "MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:" = { parameters = { bytes = "raw_buffer" } }
 
-[[native.bindings.records]]
-name = "MtlOrigin"
-c-type = "MTLOrigin"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "z", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlSize"
-c-type = "MTLSize"
-by-value = true
-fields = [{ name = "width", type = "u64" }, { name = "height", type = "u64" }, { name = "depth", type = "u64" }]
-[[native.bindings.records]]
-name = "MtlViewport"
-c-type = "MTLViewport"
-by-value = true
-fields = [{ name = "originX", type = "f64" }, { name = "originY", type = "f64" }, { name = "width", type = "f64" }, { name = "height", type = "f64" }, { name = "znear", type = "f64" }, { name = "zfar", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlScissorRect"
-c-type = "MTLScissorRect"
-by-value = true
-fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "width", type = "u64" }, { name = "height", type = "u64" }]
-[[native.bindings.records]]
-name = "CgSize"
-c-type = "CGSize"
-by-value = true
-fields = [{ name = "width", type = "f64" }, { name = "height", type = "f64" }]
-[[native.bindings.records]]
-name = "MtlClearColor"
-c-type = "MTLClearColor"
-by-value = true
-fields = [{ name = "red", type = "f64" }, { name = "green", type = "f64" }, { name = "blue", type = "f64" }, { name = "alpha", type = "f64" }]
-
 [[native.libraries]]
 os = ["linux", "android", "windows"]
 modules = ["Library.GPU.RawVulkan"]
-system = "vulkan"
+load = ["libvulkan.so.1", "libvulkan.so"]
 
 [native.libraries.on.windows]
-system = "vulkan-1"
+load = ["vulkan-1.dll"]
 
 [[native.bindings]]
 module = "Library.GPU.RawVulkan"
 os = ["linux", "android", "windows"]
 sdk-header = ["vulkan/vulkan_core.h"]
+declarations = ["vulkan.toml"]
 symbols = [
 	"vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices", "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceFeatures2", "vkGetPhysicalDeviceFormatProperties", "vkGetPhysicalDeviceImageFormatProperties", "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceMemoryProperties", "vkEnumerateDeviceExtensionProperties", "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceQueue", "vkQueueSubmit", "vkDeviceWaitIdle",
 	"vkAllocateMemory", "vkFreeMemory", "vkMapMemory", "vkCreateBuffer", "vkDestroyBuffer", "vkGetBufferMemoryRequirements", "vkBindBufferMemory", "vkCreateImage", "vkDestroyImage", "vkGetImageMemoryRequirements2", "vkBindImageMemory",
@@ -244,6 +208,11 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
+# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
+vkFreeMemory = { realtime = true }
+vkDestroyDevice = { realtime = true }
+vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
@@ -740,9 +709,9 @@ WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullab
 
 [native.bindings.overrides]
 IDXGISwapChain3_Present.blocking = "gpuWait"
-D3D12CreateDevice = { blocking = "io", parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
+D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
-CreateDXGIFactory2 = { blocking = "io", parameters = { factory = "out_handle:IDXGIFactory4" } }
+CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
 WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
 # In a method, arg0 is the object.
@@ -979,12 +948,16 @@ fields = [{ name = "cbSize", type = "u32", c-type = "UINT32" }, { name = "rateRe
 [[native.libraries]]
 os = ["linux", "windows"]
 modules = ["Library.GPU.RawCuda"]
-system = "cuda"
+load = ["libcuda.so.1"]
+
+[native.libraries.on.windows]
+load = ["nvcuda.dll"]
 
 [[native.bindings]]
 module = "Library.GPU.RawCuda"
 os = ["linux", "windows"]
 sdk-header = ["cuda.h"]
+declarations = ["cuda.toml"]
 symbols = [
 	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
 	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",

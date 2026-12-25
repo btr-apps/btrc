@@ -28,11 +28,6 @@ struct GpuPassUse {
 	u64 id;
 	u32 how;
 
-	@inline @noThrow GpuPassUse(u64 id, u32 how) {
-		self.id = id;
-		self.how = how;
-	}
-
 	@inline @realtime bool isTexture { get => (self.how & USED_TEXTURE) != 0; }
 
 	/// The buffer, if it isn't a texture.

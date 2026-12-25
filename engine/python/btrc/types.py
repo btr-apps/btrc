@@ -16,7 +16,7 @@ inference.py infers the types: those of each overload's type parameters, and tho
 expressions that have none by themselves.
 """
 
-from . import arguments, closures, effects, layout, lengths, lowering
+from . import arguments, closures, effects, layout, lengths, lowering, parts
 from .flow_analysis import Flow, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -249,6 +249,8 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, retry, index = core.feature, [], [], 0
+        if function is not None and function.get("test") and core.word.expansion.feature is None:
+            raise CheckError(core.word, "E0115", f"'{function['name']}' is a test, so no code can call it")
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
@@ -271,6 +273,10 @@ class Checker(Flow):
                         core.values[index] = lengths.count_of(core, parameter)
                     elif parameter.has("place"):
                         core.values[index] = arguments.place_of(self, core, parameter)
+                    elif parameter.has("typeName") or parameter.has("parts"):
+                        core.values[index] = parts.filled(self, core, parameter)
+                    elif parameter.has("tests"):
+                        value = core.values[index] = parts.listed(self, core, parameter)
                     elif parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
@@ -278,8 +284,8 @@ class Checker(Flow):
                         self.fit_bind_number(core, index)
                     elif parameter.has("variant") and parameter.takes == "Number":
                         self.fit_case_tag(core, index)
-                    if parameter.has("declares") or index in feature.unwritten and not (
-                            parameter.has("overload") or parameter.has("super")):  # these are functions to look up
+                    if parameter.has("declares") or index in feature.unwritten and not any(  # but these still have
+                            parameter.has(each) for each in ("overload", "super", "tests")):  # a type to check
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -441,8 +447,7 @@ class Checker(Flow):
             self.join(core.values[feature.order[feature.condition]], sides)
         for place, kept in feature.assigns:  # a variable that gets a new value
             direct = core.values[place] if isinstance(core.values[place], Local) else variable(core.values[place])
-            local = direct or layout.root_value_local(types, core.values[place])
-            if local is not None:
+            if (local := direct or layout.root(types, core.values[place])) is not None:
                 self.store(local, None if kept is None or direct is None else core.values[kept])
         return core
 

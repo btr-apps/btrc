@@ -230,14 +230,6 @@ class FrameTally {
 
 	public FrameTally() {}
 
-	@realtime public void clear() {
-		self.frames = 0;
-		self.slowestNanos = null;
-		self.mostAllocs = null;
-		self.peakRssBytes = null;
-		self.hitches = 0;
-	}
-
 	@realtime public void record(i64? frameNanos, i64? allocs, i64? rssBytes, QaBudget? budget) {
 		bool first = self.frames == 0;
 		self.frames += 1;
@@ -361,11 +353,6 @@ public class QaSuite {
 		self.recorded.record(frameNanos > 0 ? frameNanos : null, allocDelta, rssBytes, self.budget);
 	}
 
-	/// Forgets every recorded frame.
-	@inline @realtime public void resetMetrics() {
-		self.recorded.clear();
-	}
-
 	private (Set<string>, Map<string, QaEdge>) bfsFrom(string startState) {
 		Set<string> seen = Set<string>();
 		Map<string, QaEdge> prevEdge = Map<string, QaEdge>();
@@ -395,21 +382,18 @@ public class QaSuite {
 	}
 
 	private Vector<QaEdge> reconstructPath(string startState, string targetState, Map<string, QaEdge> prevEdge) {
-		Vector<QaEdge> rev = Vector<QaEdge>();
+		Vector<QaEdge> path = Vector<QaEdge>();
 		string cur = targetState;
 		while (cur != startState) {
-			QaEdge? e = prevEdge[cur];
-			if (e == null) {
+			QaEdge? edge = prevEdge[cur];
+			if (edge == null) {
 				break;
 			}
-			rev.push(e);
-			cur = e.fromState;
+			path.push(edge);
+			cur = edge.fromState;
 		}
-		Vector<QaEdge> forward = Vector<QaEdge>(rev.length);
-		for (i64 i = rev.length - 1; i >= 0; i -= 1) {
-			forward.push(rev[i]);
-		}
-		return forward;
+		path.reverse();
+		return path;
 	}
 
 	/// Computes the BFS shortest path of edges from `fromState` to `toState`, or `null` if unreachable.
