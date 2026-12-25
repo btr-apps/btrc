@@ -300,6 +300,10 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
     for feature in language.features:
         feature.categories = [str(v) for a in feature.annotations if a.name == "is" for v in a.values]
+    # What a type can be that not every value of its bits belongs to, as an enum, and what it is if zero belongs to it.
+    language.limited = next(((feature.categories, str(said.named["zeroCategory"]))
+                             for feature in language.features for parameter in feature.parameters
+                             if (said := parameter.annotation("variant")) and "zeroCategory" in said.named), ([], ""))
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]

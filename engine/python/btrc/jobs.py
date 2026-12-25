@@ -316,6 +316,10 @@ class Declarations:
                                  else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
                     added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
+                    said = declared.get("consts", {})  # the range that each value given for a const field has to be in
+                    added["declares"]["param_ranges"] = [
+                        [at, *said[name]] for at, (_, _, name, *_) in enumerate(synthesized.stored(
+                            loaded, whole, declared["name"])) if said.get(name)] * added["declares"]["memberwise"]
                     added.update({"implicit": True, "end": added["first"]} if end else {})
                 for each, known in synthesized.derived_members(loaded, declared, whole, [each["name"] for each in has]):
                     added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)

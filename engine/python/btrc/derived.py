@@ -86,6 +86,13 @@ def lacks(types, name: str, category: str | None) -> str:
     return ""
 
 
+def holds(types, found, category: str) -> bool:
+    """Whether a type's const fields keep the ranges that they promise if it has a category: memory could make a value
+    of it from any bytes, or from zeros. An enum has the same limits."""
+    limits, (kept, zero) = (found.shape or {}).get("limits", ()), types.language.limited
+    return not limits or category in kept or category == zero and all(low <= 0 <= (high or 0) for low, high in limits)
+
+
 def resolve_derived(types, found) -> None:
     """Adds the categories that a type gets from its operators and from the values in it. That can ask for those of any
     other type first, which are worked out then. A type that is asked for its own while that goes on has none yet."""
@@ -112,7 +119,8 @@ def resolve_derived(types, found) -> None:
         return c in t.categories
 
     for reqs, gr, mf, makes in derives:
-        if gr not in custom_ops and len(parts) >= mf and all(all(has_cat(p, r) for r in reqs) for p in parts):
+        if gr not in custom_ops and len(parts) >= mf and holds(types, found, gr) and all(
+                has_cat(p, r) for p in parts for r in reqs):
             found.categories |= {gr}
         elif makes:
             found.functions = {op: each for op, each in found.functions.items()
