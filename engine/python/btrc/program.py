@@ -235,7 +235,7 @@ class Program(Embedded, Stages):
         effects = yield [("module effects", path) for path in modules]
         made = [(path, each) for path, each in zip(modules, effects) if each]
         return effect_graph.keeps([(path, each["module"], each) for path, each in made if each["module"]],
-                                  {text for _, each in made for text in each.get("asks", ())})
+                                  {text for _, each in made for text in each.get("asks", ())}, self.language)
 
     def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
         forward.sort(key=lambda each: each.get("inline", False))

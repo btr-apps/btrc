@@ -24,6 +24,9 @@ def forward(path: str, made: dict):
                                             for name, text in made["forward"]["sections"].items()}}
 
 
+LEFT = ("", "what was left#", 0)  # the release of any object that waits for a place where objects end
+
+
 def graph(modules: list[tuple[str, str, dict]]):
     """Each function, closure and release of the program with its summary, every call, and what finds one by a call."""
     nodes: dict[tuple, dict] = {VALUE: {}}
@@ -55,17 +58,35 @@ def graph(modules: list[tuple[str, str, dict]]):
     return nodes, rows, pairs, known
 
 
-def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str]) -> list[str]:
+def ends(key: tuple) -> bool:
+    """Whether a node is the release of an object, and not the methods that a call can run."""
+    return key[1].endswith("#") and not (key[0] and "." in key[1])
+
+
+def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) -> list[str]:
     """Which of the questions that `asking` wrote have the answer yes: nothing that the calls reach assigns one of the
-    fields, in any object."""
+    fields, in any object. What code with @endsLater lets go of, on any thread, can end wherever an object ends."""
     nodes, rows, _, known = graph(modules)
     asks = {text: json.loads(text) for text in asked}
     bits = {name: 1 << at for at, name in enumerate(sorted({name for names, _ in asks.values() for name in names}))}
     starts = {text: (sum(bits[name] for name in {*names}), [known([*call[:3], 0, 0, *call[3:]])[0] for call in calls])
               for text, (names, calls) in asks.items()}
+    late = {known(row)[0]: None for *_, summary in modules for *_, info in summary["items"] for calls in (
+        info.get("calls", ()) if info.get("late") else (),
+        *(calls for forbids, calls, *_ in info.get("inner", ()) if ends_later(language, forbids))) for row in calls}
     callers: dict[tuple, list[tuple]] = {}
+    calling: dict[tuple, list[tuple]] = {}
     for key, row in rows:
         callers.setdefault(known(row)[0], []).append(key)
+        calling.setdefault(key, []).append(known(row)[0])
+    reached = [*late]
+    for key in reached:
+        more = [each for each in calling.get(key, ()) if each not in late]
+        late.update(dict.fromkeys(more))
+        reached += dict.fromkeys(more)
+    for key in filter(ends, reached):
+        callers.setdefault(key, []).append(LEFT)
+    callers[LEFT] = [*filter(ends, nodes)]
     found = {key: -1 if "" in (named := info.get("sets", ())) else sum(bits.get(name, 0) for name in named)
              for key, info in nodes.items()}
     todo = sorted((key for key, mask in found.items() if mask), key=lambda key: found[key] > 0)
@@ -149,10 +170,6 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     for key, row in rows:
         to, caught, made = known(row)
         back.setdefault(to, []).append((key, caught, made))
-
-    def ends(key: tuple) -> bool:
-        """Whether a node is the release of an object, and not the methods that a call can run."""
-        return key[1].endswith("#") and not (key[0] and "." in key[1])
 
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls")]
 
