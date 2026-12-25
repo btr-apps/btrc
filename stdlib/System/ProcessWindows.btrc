@@ -286,13 +286,13 @@ class WinChildAttributes {
 		}
 		self.isMade = true;
 		u32 inherit = u32(HANDLE_FLAG_INHERIT());
-		for (i64 i = 0; i < handles.length(); i += 1) {
+		for (i64 i = 0; i < handles.length; i += 1) {
 			WinProcHandle? handle = handles.at(i);
 			if (handle != null) {
 				SetHandleInformation(handle, inherit, inherit);
 			}
 		}
-		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length() * slotBytes, null, null);
+		UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_HANDLE_LIST()), handles, handles.length * slotBytes, null, null);
 		if (job != null) {
 			self.jobs.set(0, job);
 			UpdateProcThreadAttribute(self.attributes, 0, u64(PROC_THREAD_ATTRIBUTE_JOB_LIST()), self.jobs, slotBytes, null, null);
