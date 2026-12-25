@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 
-from test_bindings_tags import Bindings
+from test_bindings_tags import Bindings, binding
 from test_build import ROOT, Workspace
 from test_language import Case
 
