@@ -30,6 +30,7 @@ from test_gpu import build, find_oracle, in_sandbox, verify_dxil_files
 from manifests import manifest
 
 PIXELS = 256  # of a picture of 16 by 16
+ROW = struct.Struct("<4f 2f2i 2f2i 3HxxI4x")
 TABLES = {"products": shared.PRODUCTS, "small": {**shared.SMALL, **shared.WHOLE}, "functions": shared.SHARED}
 UNITS = {"sqrt": 1, "quotient": 2, "length": 2, "smoothstep": 8}  # in the last place, where Direct3D 12 doesn't promise the bits
 
@@ -82,6 +83,10 @@ class Work:
 
     def kernel(self, name: str, kernel: shaders.Kernel) -> None:
         slot, result = len(kernel.inputs), self.cpu[f"{name}.output"]
+        if kernel.output == "Row":
+            # Struct assignment on the CPU leaves padding unspecified. The shader writes the fields
+            # into a zeroed buffer, so expect zero in both gaps and still check every output byte.
+            result = b"".join(ROW.pack(*row) for row in ROW.iter_unpack(result))
         bindings = [self.bound("t", i, f"{name}.{word}") for i, word in zip(range(slot), "abc")]
         bindings += [self.bound("b", slot + 1 + i, f"{name}.{word}") for i, word in zip(range(len(kernel.values)), "kl")]
         self.dispatch(name, kernel.count // 64, result, bytes(len(result)), slot, *bindings)
@@ -102,7 +107,7 @@ class Work:
         late = struct.pack("<256I", *(x + 5 if i % 2 else twisted(x) + 14 for i, x in enumerate(twice)))
         self.dispatch("late", 4, late, bytes(1024), 0, self.bound("b", 1, "late.k", struct.pack("<I", 5)),
                       self.bound("b", 2, "late.tint", struct.pack("<8f", 1, 2, 3, 4, 9, 0, 0, 0)))
-        row = lambda i, weights, counts: struct.pack("<4f 2f2i 2f2i 3HxxI4x", *weights, 1, 2, counts[0], 4, 5, 6, counts[1], 8, 9, 10, 11, i)
+        row = lambda i, weights, counts: ROW.pack(*weights, 1, 2, counts[0], 4, 5, 6, counts[1], 8, 9, 10, 11, i)
         given, placed = [.5, 1.5, 2.5, 3.5], []
         for i in range(256):
             weights, counts = [1, 2, 3, 4], [3, 7]
