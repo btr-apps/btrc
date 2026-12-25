@@ -245,8 +245,9 @@ class Properties(Case):
 
     def test_a_public_field_answers_for_a_property_of_an_interface(self):
         interfaces = ("public interface INamed { i64 name { get; } }\n"
+                      "public interface ITitled { @realtime string title { get; } }\n"
                       "public interface ICounted { i64 count { get; set; } i64 name { get; } }\n"
-                      "public interface ISized { @range(min = 0) i64 length { get; } }\n"
+                      "public interface ISized { @realtime @range(min = 0) i64 length { get; } }\n"
                       "public interface IBoxed<T> { T item { get; } }\n")
         types = '''import Hello.Mod;
 
@@ -259,16 +260,19 @@ class Both implements ICounted, ISized {
 	public Both(@range(min = 0) i64 length) { self.length = length; }
 }
 class Sub extends Thing { public Sub() { super(8); } }
+class Track implements ITitled { public string title = "Low"; public Track() {} }
 struct Spot implements INamed, IBoxed<i64> { public const i64 name; public const i64 item; }
 class Box<T> implements IBoxed<T> { public const T item; public Box(T item) { self.item = item; } }
 
 i64 named(INamed one) { return one.name; }
 i64 add(ICounted one) { one.count += 2; one.count = one.count * 3; return one.count; }
-i64 sized(ISized one) { return one.length; }
+@realtime i64 sized(ISized one) { return one.length; }
+string titled(ITitled one) { return one.title; }
 T boxed<T>(IBoxed<T> one) { return one.item; }
 
 '''
-        self.prints(["1", "8", "8", "9", "9", "4", "7", "6", "2", "3", "5"], "Both both = Both(4);", "both.count = 1;",
+        self.prints(["Low", "1", "8", "8", "9", "9", "4", "7", "6", "2", "3", "5"],
+                    "Console.print(titled(Track()));", "Both both = Both(4);", "both.count = 1;",
                     "Console.print(named(Thing(1)));", "Console.print(named(Sub()));", "Console.print(Sub().name);",
                     "Console.print(add(both));", "Console.print(both.count);", "Console.print(sized(both));",
                     "ICounted counted = both;", "Console.print(counted.name);", "both.name = 6;",

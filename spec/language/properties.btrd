@@ -165,7 +165,7 @@ Signature interfacePropertyWrite<T>(Type<T> type, Name name) {
 /// `track.name` still reads the field. Only code that has the track as an `INamed` calls the getter.
 @reducible("@fieldGetter(type, name)") @fieldAccessor(get)
 Member fieldGetter<T>(Type<T> type, Name name) {
-	@get public type name() { return self.name; }
+	@get @realtime public type name() { return self.name; }
 }
 
 /// The setter of a public field of a class that isn't `const`, for a property with `set`.
