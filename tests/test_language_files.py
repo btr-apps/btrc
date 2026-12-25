@@ -9,7 +9,7 @@ From the repository root:
 import re
 import unittest
 
-from test_build import HELLO, ROOT, Workspace
+from test_build import HELLO, ROOT, Workspace, build
 from test_language import COUNTERS, GEOMETRY, Case
 from manifests import manifest, tables
 
@@ -852,20 +852,24 @@ class LanguageFiles(Case):
                          ["error E0003: btrc: unknown target 'missing'"])
 
     def test_a_target_says_which_macros_its_c_compiler_defines(self):
+        # The binder uses @predefined when checking a foreign target without its compiler.
+        file = "targets/web.btrd"
+        target = (ROOT / "spec" / file).read_text()
+        line = target.splitlines().index("@extends(c)") + 1
         for macros, expected in (
                 ('"WIDTH=2", "TWICE(x)=((x) * 2)"', []),
                 ('"WIDTH"', ["btrc.toml: error E0144: Hello.Raw: symbol 'LIMIT' not found in declared headers/sources"]),
-                ('"2=WIDTH"', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
-                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: targets/c.btrd:{TARGET}: @predefined takes macros as `-D` does, not '4'"])):
+                ('"2=WIDTH"', [f"btrc.toml: error E0144: {file}:{line}: @predefined takes macros as `-D` does, not '2=WIDTH'"]),
+                ('"WIDTH=2", 4', [f"btrc.toml: error E0144: {file}:{line}: @predefined takes macros as `-D` does, not '4'"])):
             workspace = self.language()
-            path = workspace.language / "targets" / "c.btrd"
-            path.write_text(path.read_text().replace("@flags(", f"@predefined({macros})\n@flags(", 1))
+            (workspace.language / file).write_text(target.replace("@extends(c)", f"@predefined({macros})\n@extends(c)", 1))
             tables(workspace.package, '[[native.bindings]]\nmodule = "Hello.Raw"\nconventions = "c"\nheader = ["raw.h"]\n'
                                       'symbols = ["LIMIT"]\n')
             # The machine's own compiler doesn't have these macros, so it takes the second LIMIT, which no binding can have.
             workspace.write("raw.h", "#if defined(TWICE) && WIDTH == 2\n#define LIMIT 40\n#else\n#define LIMIT 40.5\n#endif\n")
             workspace.main("i64 limit = LIMIT();", before="import Hello.Raw;\n\n")
-            self.assertEqual(expected, [line for line in workspace.build().diagnostics if "E0112" not in line])
+            result = build(workspace.package, workspace.store, language=workspace.language, target="web", check_only=True)
+            self.assertEqual([d for d in result.diagnostics if not expected or "E0112" not in d], expected)
 
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression
