@@ -1,6 +1,6 @@
 //! Transfers over usbfs, apart from `UsbfsTransport` because its `ioctl` takes a record where the other requests take bytes.
 
-import Library.Hardware.Backends.HardwareTypes;
+import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.RawUsbfsBulk;
 
 /// Moves up to `data.length` bytes over a bulk or interrupt endpoint of the claimed device `fd`, into `data` when the address

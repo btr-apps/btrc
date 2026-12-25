@@ -50,7 +50,7 @@ type Mat3;
 type Mat4;
 @emit("array<{T}, {N}>", fill = "btrc_qfill_{name}")
 type FixedArray;
-@when(T, i32, u32) @emit("atomic<{T}>") type GpuAtomic;
+@when(T, i32, u32) @emit("atomic<{T}>") type GPUAtomic;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 
 @emit("btrc_qgid", declarations = "var<private> btrc_qgid: vec3<u32>;") helper gid;

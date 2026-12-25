@@ -16,8 +16,8 @@
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Thread;
 import Library.GPU.FormatMath;
-import Library.GPU.Formats;
-import Library.GPU.PipelineState;
+import Library.GPU.Format;
+import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
@@ -116,7 +116,7 @@ class SoftwareDepthSlot {
 	bool active = false;
 	bool writes = false;
 	bool stencil = false;
-	GpuCompareOp compare = GpuCompareOp.Always;
+	GPUCompareOp compare = GPUCompareOp.Always;
 	StencilFaceState front = StencilFaceState();
 	StencilFaceState back = StencilFaceState();
 	u32 frontReference = 0;
@@ -144,10 +144,10 @@ class SoftwareDepthSlot {
 	}
 
 	/// Whether a test can keep a pixel from being stored.
-	@inline @realtime bool drops { get => self.active && (self.stencil || self.compare != GpuCompareOp.Always); }
+	@inline @realtime bool drops { get => self.active && (self.stencil || self.compare != GPUCompareOp.Always); }
 
-	@send private SoftwareDepthResult update(SoftwareTextureData tex, i64 at, GpuStencilOp op, u8 old, u32 reference, bool stores) {
-		if (op == GpuStencilOp.Keep || self.writeMask == 0) {
+	@send private SoftwareDepthResult update(SoftwareTextureData tex, i64 at, GPUStencilOp op, u8 old, u32 reference, bool stores) {
+		if (op == GPUStencilOp.Keep || self.writeMask == 0) {
 			return SoftwareDepthResult.Dropped;
 		}
 		if (stores) {

@@ -2,7 +2,7 @@
 //! pool, fence and push constant memory until the GPU has finished with them.
 
 import Library.Core.Bytes.Bytes;
-import Library.GPU.Commands;
+import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;

@@ -1,4 +1,4 @@
-//! AppKitBackend: live macOS AppKit UI backend implementing `IUiBackend` and `IFrameCapture`.
+//! AppKitBackend: live macOS AppKit UI backend implementing `IUIBackend` and `IFrameCapture`.
 //!
 //! Mounts real native AppKit controls (`NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`,
 //! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
@@ -15,7 +15,7 @@ import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.Backends.AppKitWake;
 import Library.UI.ControlCatalog;
-import Library.UI.PixelSurface;
+import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -50,23 +50,23 @@ public (f64, f64?) queryMainDisplayMetrics() {
 	return (validScale, refreshHz);
 }
 
-/// Owned macOS `NSWindow` + `UiViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
+/// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
 	private NSView? win;
-	private UiViewController? controller;
+	private HostViewController? controller;
 	/// The view that holds all others.
 	NSView? rootView;
 	private bool bgMode;
 	public bool isClosed { get; private set; } = false;
 
-	private AppKitWindow(NSView window, @closes UiViewController controller, NSView rootView, bool backgroundMode) {
+	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
 		self.win = window;
 		self.controller = controller;
 		self.rootView = rootView;
 		self.bgMode = backgroundMode;
 	}
 
-	/// Creates a titled macOS AppKit window backed by a `UiViewController` and top-left-origin `BtrcUiFlippedView`.
+	/// Creates a titled macOS AppKit window backed by a `HostViewController` and top-left-origin `BtrcUiFlippedView`.
 	public static AppKitWindow create(string title, ThemeMode theme = ThemeMode.Dark) {
 		ensureAppKitApplication();
 		ensureFlippedViewClass();
@@ -80,7 +80,7 @@ public class AppKitWindow {
 		if (app != null) {
 			NSAppearanceCustomization_setAppearance(rootView, app);
 		}
-		UiViewController vc = UiViewController(() => {}, () => {});
+		HostViewController vc = HostViewController(() => {}, () => {});
 		NSView? w = null;
 		try {
 			NSViewController_setView(vc, rootView);
@@ -188,7 +188,7 @@ public class AppKitWindow {
 				NSWindow_close(w);
 			} catch (IError ignored) {}
 		}
-		UiViewController? vc = self.controller;
+		HostViewController? vc = self.controller;
 		self.controller = null;
 		if (vc != null) {
 			vc.close();
@@ -204,9 +204,9 @@ public class AppKitWindow {
 	}
 }
 
-/// Live macOS AppKit `IUiBackend` and `IFrameCapture` with native interactive controls,
+/// Live macOS AppKit `IUIBackend` and `IFrameCapture` with native interactive controls,
 /// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
-public class AppKitBackend implements IUiBackend, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IFrameCapture {
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	const ObjcSel action = actionSelector();
@@ -253,7 +253,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.eventHost = host;
 	}
 
-	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.AppKit; }
+	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.AppKit; }
 
 	/// Active backing scale factor (`scaleOverride` when set, else the attached window's scale or `1.0`).
 	public f64 backingScale { get {
@@ -604,7 +604,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			self.windowNodeHandle = kind == ControlKind.Window ? handle : self.windowNodeHandle;
 			return;
 		}
-		ActionTarget called = ActionTarget(UiActionTarget((u64 _sender) => {
+		ActionTarget called = ActionTarget(UIActionTarget((u64 _sender) => {
 			try {
 				@weak(self)?.handleNativeAction(handle);
 			} catch (IError ignored) {}

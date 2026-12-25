@@ -1,9 +1,9 @@
 //! X509Chain: bounded DFS backtracking X.509 v3 chain builder and RFC 5280 path verifier.
 
 import Library.Crypto.ConstantTime;
-import Library.Crypto.X509;
+import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Name;
-import Library.Crypto.X509Policy;
+import Library.Crypto.X509Policies;
 
 const i64 X509_MAX_CHAIN_DEPTH = 16;
 const i64 X509_MAX_SIG_VERIFIES = 64;
@@ -38,7 +38,7 @@ public class X509Chain {
 		return null;
 	}
 
-	static X509VerifyResult? checkPurposeEku(X509Certificate cert, bool requireServerAuth, bool requireClientAuth) {
+	static X509VerifyResult? checkPurposeEKU(X509Certificate cert, bool requireServerAuth, bool requireClientAuth) {
 		if (requireServerAuth && !cert.allowsServerAuth()) {
 			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "certificate EKU does not permit serverAuth");
 		}
@@ -64,7 +64,7 @@ public class X509Chain {
 		if (host != null && !leaf.isFor(host)) {
 			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate does not match host '{x509HostText(host)}'");
 		}
-		return X509Chain.checkPurposeEku(leaf, requireServerAuth, requireClientAuth);
+		return X509Chain.checkPurposeEKU(leaf, requireServerAuth, requireClientAuth);
 	}
 
 	/// Verifies `chain` (`chain[0]` = leaf, `chain[1..]` = untrusted intermediates) against `trustedRoots` for `host` at `nowUnixSeconds`.
@@ -90,9 +90,9 @@ public class X509Chain {
 				if (!root.unsupportedCriticalOID.isEmpty) {
 					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
 				}
-				X509VerifyResult? pinEkuErr = X509Chain.checkPurposeEku(root, requireServerAuth, requireClientAuth);
-				if (pinEkuErr != null) {
-					return pinEkuErr;
+				X509VerifyResult? pinEKUErr = X509Chain.checkPurposeEKU(root, requireServerAuth, requireClientAuth);
+				if (pinEKUErr != null) {
+					return pinEKUErr;
 				}
 				return X509VerifyResult.ok();
 			}
@@ -228,7 +228,7 @@ class X509PathSearch {
 		if (issuer.hasKeyUsage && !issuer.keyUsageKeyCertSign) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "issuing CA missing keyCertSign KeyUsage bit");
 		}
-		X509VerifyResult? ekuErr = X509Chain.checkPurposeEku(issuer, self.requireServerAuth, self.requireClientAuth);
+		X509VerifyResult? ekuErr = X509Chain.checkPurposeEKU(issuer, self.requireServerAuth, self.requireClientAuth);
 		if (ekuErr != null) {
 			return ekuErr;
 		}
@@ -368,3 +368,6 @@ class X509PathSearch {
 		return bestErr || X509VerifyResult(X509VerifyStatus.UntrustedRoot, "certificate chain does not terminate at a trusted root CA");
 	}
 }
+
+/// Outcome status of X.509 certificate chain verification.
+public enum X509VerifyStatus : u8 { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCA, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded, Revoked, PolicyViolation }

@@ -3,7 +3,7 @@
 
 /// The three corners of a triangle that covers the whole target. It takes no vertex buffer.
 @gpu(vertex) public f32x4 fullscreenQuadVert() {
-	u32 vid = Gpu.vertexIndex();
+	u32 vid = GPU.vertexIndex();
 	return f32x4(vid == 1 ? f32(3.0) : f32(-1.0), vid == 2 ? f32(3.0) : f32(-1.0), 0.0, 1.0);
 }
 
@@ -16,7 +16,7 @@ public struct PictureCorner {
 /// The corners of the two triangles that show a picture, for a draw of 6 vertices with `pictureColor`. `place` says where:
 /// the left, the top, the right and the bottom edge, from 0 to 1 of the pass from its top left corner on.
 @gpu(vertex) public PictureCorner pictureCorner(f32x4 place) {
-	u32 vertex = Gpu.vertexIndex();
+	u32 vertex = GPU.vertexIndex();
 	bool isRight = vertex == 1 || vertex == 2 || vertex == 4;
 	bool isLower = vertex == 2 || vertex == 4 || vertex == 5;
 	f32 x = isRight ? place.z : place.x;
@@ -31,7 +31,7 @@ public struct PictureCorner {
 
 /// Multiplies the color of `count` pixels by their alpha, which is brought into its range from 0 to 1.
 @gpu(compute) public void premultiplyAlphaCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count) {
-	u32 idx = Gpu.globalId().x;
+	u32 idx = GPU.globalId().x;
 	if (idx >= count) {
 		return;
 	}

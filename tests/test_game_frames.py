@@ -15,7 +15,7 @@ FRAMES = SCENE + LATE_DEVICE + """
 /// Renders one frame and says how it ended.
 string frame(Stage stage, Scene scene, Camera3D cam, FrameStream stream, i64? nowNs) {
 	try {
-		(FrameTiming, GpuCommandBuffer)? shown = stage.renderer.renderFrame(scene, cam, stage.dev, stage.target, stream, nowNs);
+		(FrameTiming, GPUCommandBuffer)? shown = stage.renderer.renderFrame(scene, cam, stage.dev, stage.target, stream, nowNs);
 		if (shown == null) {
 			return "dropped";
 		}
@@ -43,7 +43,7 @@ void check(LateBackend late, Stage stage) {
 	Camera3D cam = front();
 	FrameStream stream = FrameStream(60, 3);
 	Handle<Entity> bad = scene.spawn("no such pipeline");
-	scene.setRenderable(bad, Renderable(Handle<GpuRenderPipeline>(987654), 6, sortKey = 1));
+	scene.setRenderable(bad, Renderable(Handle<GPURenderPipeline>(987654), 6, sortKey = 1));
 	i64 failed = 0;
 	for (i64 i = 0; i < 300; i += 1) {
 		scene.setPosition(good, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
@@ -105,7 +105,7 @@ void check(Stage stage) {
 	Scene scene = Scene();
 	Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
 	Camera3D cam = front();
-	IGpuSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64));
+	IGPUSwapchain window = stage.dev.createSwapchain(SwapchainDesc(64, 64));
 	try {
 		for (i64 i = 0; i < 300; i += 1) {
 			scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
@@ -114,7 +114,7 @@ void check(Stage stage) {
 				Console.print(f"no drawable for frame {i}");
 				return;
 			}
-			GpuCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+			GPUCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
 			i64 ticket = stage.dev.queue.submitAndPresent(commands, window, shown, i * 2 + 2);
 			if (commands.submittedTicket != ticket || commands.submissionCount != 1) {
 				Console.print(f"frame {i}: ticket {commands.submittedTicket} and not {ticket}, submitted {commands.submissionCount} times");
@@ -132,8 +132,8 @@ void main() { onStage(check); }
     def test_commands_that_are_recorded_again_have_not_been_submitted(self):
         lines = _run_game_prog(FRAMES + """
 void check(Stage stage) {
-	GpuCommandBuffer commands = GpuCommandBuffer.empty("twice");
-	GpuCommandEncoder encoder = stage.dev.createCommandEncoder("twice");
+	GPUCommandBuffer commands = GPUCommandBuffer.empty("twice");
+	GPUCommandEncoder encoder = stage.dev.createCommandEncoder("twice");
 	for (i64 i = 0; i < 2; i += 1) {
 		encoder.reset();
 		encoder.beginRenderPass(ColorAttachmentDesc(stage.target.id));
@@ -157,11 +157,11 @@ import Library.Core.Memory.Runtime;
 const i64 SQUARES = 300;
 
 /// The vertex counts of the draws in `commands`, which name the squares here.
-string drawn(GpuCommandBuffer commands) {
+string drawn(GPUCommandBuffer commands) {
 	StringBuilder all = StringBuilder();
 	for (i64 i = 0; i < commands.length; i += 1) {
 		switch (commands[i]) {
-			case GpuCommand.Draw(vertices, instances, _, first):
+			case GPUCommand.Draw(vertices, instances, _, first):
 				all.append(f"{vertices}x{instances}@{first} ");
 			default:
 				break;
@@ -176,7 +176,7 @@ i64 allocations(Stage stage, Scene scene, Camera3D cam, Function<void(i64)> chan
 	for (i64 i = 0; i < 48; i += 1) {
 		change(i);
 		i64 before = Runtime.allocationCount();
-		GpuCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
+		GPUCommandBuffer commands = stage.renderer.buildCommandBuffer(scene, cam, stage.dev, stage.target);
 		if (i >= 8) {
 			most = Math.max(most, Runtime.allocationCount() - before);
 		}

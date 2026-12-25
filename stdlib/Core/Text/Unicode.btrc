@@ -197,15 +197,15 @@ public class Unicode {
 		i64 n = cps.length;
 		for (i64 i = 1; i < n; i += 1) {
 			i32 cur = cps[i];
-			i64 curCcc = Unicode.combiningClass(cur);
-			if (curCcc == 0) {
+			i64 curCCC = Unicode.combiningClass(cur);
+			if (curCCC == 0) {
 				continue;
 			}
 			i64 j = i - 1;
 			while (j >= 0) {
 				i32 prev = cps[j];
-				i64 prevCcc = Unicode.combiningClass(prev);
-				if (prevCcc == 0 || prevCcc <= curCcc) {
+				i64 prevCCC = Unicode.combiningClass(prev);
+				if (prevCCC == 0 || prevCCC <= curCCC) {
 					break;
 				}
 				cps[j + 1] = prev;
@@ -250,10 +250,10 @@ public class Unicode {
 		}
 		Vector<i32> out = Vector<i32>(cps.length);
 		i64 starterIdx = -1;
-		i64 lastCcc = -1;
+		i64 lastCCC = -1;
 		for ch in cps {
 			i64 ccc = Unicode.combiningClass(ch);
-			if (starterIdx >= 0 && (lastCcc < ccc || lastCcc == 0)) {
+			if (starterIdx >= 0 && (lastCCC < ccc || lastCCC == 0)) {
 				i32 composed = Unicode.composeTwo(out[starterIdx], ch);
 				if (composed != 0) {
 					out[starterIdx] = composed;
@@ -262,9 +262,9 @@ public class Unicode {
 			}
 			if (ccc == 0) {
 				starterIdx = out.length;
-				lastCcc = 0;
+				lastCCC = 0;
 			} else {
-				lastCcc = ccc;
+				lastCCC = ccc;
 			}
 			out.push(ch);
 		}

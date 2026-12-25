@@ -1,0 +1,77 @@
+//! Linux USB devices: listed from sysfs, which needs no device permission, and opened through usbfs.
+
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.Backends.KernelDevices;
+import Library.Hardware.Backends.UsbfsTransport;
+import Library.Hardware.PacketHeaders;
+import Library.Hardware.USB;
+
+string threeDigits(u8 value) {
+	return value < 10 ? f"00{value}" : value < 100 ? f"0{value}" : f"{value}";
+}
+
+/// Reads a sysfs attribute that holds one decimal byte, such as `busnum`.
+u8? readSysfsU8(string path) {
+	i64? value = readSysfsText(path).parseI64();
+	return value != null && value >= 0 && value <= 255 ? u8(value) : null;
+}
+
+/// Maps the megabits per second in the sysfs `speed` attribute, or `unknown`, to a `USBSpeed`.
+USBSpeed usbSpeedFromMegabits(string text) {
+	f64? megabits = text.parseF64();
+	if (megabits == null || megabits < 1.5) {
+		return USBSpeed.Unknown;
+	}
+	return megabits < 12.0 ? USBSpeed.Low : megabits < 480.0 ? USBSpeed.Full : megabits < 5000.0 ? USBSpeed.High : megabits < 10000.0 ? USBSpeed.Super : USBSpeed.SuperPlus;
+}
+
+/// Lists and opens the USB devices of a Linux system.
+public class LinuxUSBProvider implements IUSBProvider {
+	string devices;
+
+	/// `devices` is the folder in which the kernel describes each device in a folder of its own.
+	public LinuxUSBProvider(string devices = "/sys/bus/usb/devices") {
+		self.devices = devices;
+	}
+
+	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
+	public string name { get => "Linux usbfs"; }
+
+	/// Describes the device in `directory`, or returns `null` when it was unplugged while being read or its descriptor is broken.
+	private static USBDeviceInfo? describe(string directory) {
+		u8? bus = readSysfsU8(f"{directory}/busnum");
+		u8? address = readSysfsU8(f"{directory}/devnum");
+		USBSpeed speed = usbSpeedFromMegabits(readSysfsText(f"{directory}/speed"));
+		if (bus == null || address == null) {
+			return null;
+		}
+		try {
+			USBDeviceDescriptor descriptor = USBDescriptorParser.parseDeviceDescriptor(readKernelPath(f"{directory}/descriptors"));
+			return USBDeviceInfo.fromDescriptor(descriptor, bus, address, speed, readSysfsText(f"{directory}/manufacturer"), readSysfsText(f"{directory}/product"), readSysfsText(f"{directory}/serial"), f"/dev/bus/usb/{threeDigits(bus)}/{threeDigits(address)}");
+		} catch (PlatformError unplugged) {
+			return null;
+		} catch (FormatError broken) {
+			return null;
+		}
+	}
+
+	public Vector<USBDeviceInfo> enumerateDevices() {
+		Vector<USBDeviceInfo> found = Vector<USBDeviceInfo>();
+		for name in sysfsEntries(self.devices) {
+			// Names with a colon are interfaces of a device that has its own entry.
+			USBDeviceInfo? info = name.contains(":") ? null : LinuxUSBProvider.describe(f"{self.devices}/{name}");
+			if (info != null) {
+				found.push(info);
+			}
+		}
+		return found;
+	}
+
+	public IUSBTransport openTransport(USBDeviceInfo info) {
+		return UsbfsTransport.openNode(info.path);
+	}
+
+	public USBDevice openDevice(USBDeviceInfo info) {
+		return openUsbfsDevice(info, UsbfsTransport.openNode(info.path));
+	}
+}

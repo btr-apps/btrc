@@ -182,7 +182,7 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 	}
 
 	/// Processes 4 parallel channels simultaneously using `f32x4` SIMD lanes (`@dsp`).
-	@mut @inline @dsp public f32x4 processSimd4(f32x4 x) {
+	@mut @inline @dsp public f32x4 processSIMD4(f32x4 x) {
 		f32x4 sx = sanitizeSample4(x);
 		f32x4 y = sanitizeSample4(sx * self.b0 + self.vz1);
 		self.vz1 = sanitizeSample4(sx * self.b1 - y * self.a1 + self.vz2);
@@ -204,7 +204,7 @@ public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3
 			i64 i3 = i0 + 3;
 			if (i0 >= 0 && i0 < samples.length && i1 >= 0 && i1 < samples.length && i2 >= 0 && i2 < samples.length && i3 >= 0 && i3 < samples.length) {
 				f32x4 inVec = f32x4(samples[i0], samples[i1], samples[i2], samples[i3]);
-				f32x4 outVec = self.processSimd4(inVec);
+				f32x4 outVec = self.processSIMD4(inVec);
 				samples[i0] = outVec.x;
 				samples[i1] = outVec.y;
 				samples[i2] = outVec.z;

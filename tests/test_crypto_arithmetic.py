@@ -13,7 +13,7 @@ from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
-TABLE = Path(__file__).resolve().parents[1] / "stdlib" / "Crypto" / "NistPoints.btrc"
+TABLE = Path(__file__).resolve().parents[1] / "stdlib" / "Crypto" / "NISTPoints.btrc"
 
 Point = tuple[int, int] | None
 
@@ -81,17 +81,17 @@ def x25519(k: int, u: int) -> int:
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{BigInt, Errors, NistCurve, X25519};
+import Library.Crypto.{BigInt, Errors, NISTCurve, X25519};
 
 string answer(string what, string a, string b, string c) {
 	switch (what.length == 0 ? 0 : i64(what.toBytes()[0])) {
 		case 107: // k: the public key of a
-			return Hex.encode(b == "p256" ? NistCurve.p256().publicKey(Hex.decode(a)) : NistCurve.p384().publicKey(Hex.decode(a)));
+			return Hex.encode(b == "p256" ? NISTCurve.p256().publicKey(Hex.decode(a)) : NISTCurve.p384().publicKey(Hex.decode(a)));
 		case 115: // s: the shared secret of a and the point c
-			return Hex.encode(b == "p256" ? NistCurve.p256().sharedSecret(Hex.decode(a), Hex.decode(c)) : NistCurve.p384().sharedSecret(Hex.decode(a), Hex.decode(c)));
+			return Hex.encode(b == "p256" ? NISTCurve.p256().sharedSecret(Hex.decode(a), Hex.decode(c)) : NISTCurve.p384().sharedSecret(Hex.decode(a), Hex.decode(c)));
 		case 118: // v: whether c is a signature of the digest b under the key a
 			MemoryRange<u8> key = Hex.decode(a);
-			bool good = key.length == 65 ? NistCurve.p256().verifyDigest(key, Hex.decode(b), Hex.decode(c)) : NistCurve.p384().verifyDigest(key, Hex.decode(b), Hex.decode(c));
+			bool good = key.length == 65 ? NISTCurve.p256().verifyDigest(key, Hex.decode(b), Hex.decode(c)) : NISTCurve.p384().verifyDigest(key, Hex.decode(b), Hex.decode(c));
 			return f"{good}";
 		case 120: // x: X25519
 			return Hex.encode(X25519.scalarMult(Hex.decode(a), Hex.decode(b)));
@@ -159,7 +159,7 @@ class TestArithmetic(LimitsTestCase):
                 found = re.search(rf"const \S+ {curve.name.upper()}_{name} = [^\[]*\[(.*?)\]", TABLE.read_text())
                 assert found is not None
                 self.assertEqual([int(limb, 16) for limb in found[1].split(",")], [value >> at & 2**64 - 1 for at in range(0, bits, 64)], (curve.name, name))
-            made = re.search(rf"{curve.name.upper()}_R2, (\w+)\)", TABLE.with_name("NistCurve.btrc").read_text())
+            made = re.search(rf"{curve.name.upper()}_R2, (\w+)\)", TABLE.with_name("NISTCurve.btrc").read_text())
             assert made is not None
             self.assertEqual(int(made[1], 0), -pow(p, -1, 2**64) % 2**64, curve.name)
 

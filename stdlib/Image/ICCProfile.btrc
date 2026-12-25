@@ -1,0 +1,170 @@
+//! ICCProfile: reads the header and the tags of an ICC profile. `ColorProfile` applies them.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Text.UTF8;
+import Library.Image.{ColorProfile, ColorSpace, ImageHeaders};
+
+/// The most tags that a profile may have. Real ones have less than 100.
+const i64 ICC_MAX_TAGS = 4096;
+const u32 ICC_TAG_DESC = 0x64657363;
+const u32 ICC_SPACE_LAB = 0x4C616220;
+
+/// Parsed ICC.1 profile header and validated tag table.
+public class ICCProfile {
+	public const ICCProfileHeader header;
+	private const Vector<ICCTagRecord> tags;
+	const MemoryRange<u8> fileBytes;
+	/// What the profile calls itself, or an empty text.
+	public const string description;
+
+	ICCProfile(ICCProfileHeader header, Vector<ICCTagRecord> tags, MemoryRange<u8> bytes) {
+		self.header = header;
+		self.tags = tags;
+		self.fileBytes = bytes;
+		self.description = "";
+		MemoryRange<u8>? text = self.tagBytes(ICC_TAG_DESC);
+		if (text != null && text.length >= 12) {
+			self.description = ICCProfile.descriptionOf(text);
+		}
+	}
+
+	private static string fourCC(u32 v) {
+		ByteWriter buf = ByteWriter(4);
+		buf.writeU32BE(v);
+		return buf.toString();
+	}
+
+	/// Number of parsed tag records in this ICC profile.
+	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tags.length; }
+
+	/// Returns tag record at `index`.
+	public ICCTagRecord tagAt(i64 index) {
+		return self.tags[index];
+	}
+
+	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
+	public string colorSpaceTag { get => ICCProfile.fourCC(self.header.colorSpace); }
+
+	/// Whether the profile's colors are L*a*b*, or XYZ. Throws `FormatError` if they are neither.
+	bool connectsThroughLab { get {
+		u32 space = self.header.pcs;
+		if (space != ICC_SPACE_LAB && space != ICC_TYPE_XYZ) {
+			throw FormatError(f"it connects through {ICCProfile.fourCC(space).trim()}, not XYZ or Lab");
+		}
+		return space == ICC_SPACE_LAB;
+	} }
+
+	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
+	public static ICCProfile parse(MemoryRange<u8> bytes) {
+		i64 tagsAt = Bytes.sizeOf<ICCProfileHeader>();
+		if (bytes.length < tagsAt) {
+			throw FormatError("ICC profile shorter than 132 bytes");
+		}
+		ICCProfileHeader hdr = bytes.read<ICCProfileHeader>();
+		if (!hdr.isValid) {
+			throw FormatError("ICC: the profile doesn't have the signature acsp");
+		}
+		i64 profSize = i64(hdr.profileSize);
+		if (profSize < tagsAt || profSize > bytes.length) {
+			throw FormatError("ICC profile size mismatch or truncated");
+		}
+		i64 tagCount = i64(hdr.tagCount);
+		if (tagCount > ICC_MAX_TAGS) {
+			throw FormatError("ICC profile tag count exceeds safe limit");
+		}
+		i64 recSize = Bytes.sizeOf<ICCTagRecord>();
+		if (tagCount > (profSize - tagsAt) / recSize) {
+			throw FormatError("ICC profile tag table truncated");
+		}
+		i64 tagDataMin = tagsAt + tagCount * recSize;
+		Vector<ICCTagRecord> tags = Vector<ICCTagRecord>(tagCount);
+		for (i64 i = 0; i < tagCount; i += 1) {
+			ICCTagRecord rec = bytes.read<ICCTagRecord>(tagsAt + i * recSize);
+			i64 o64 = i64(rec.offset);
+			i64 s64 = i64(rec.size);
+			if (o64 < tagDataMin || o64 > profSize || s64 > profSize - o64) {
+				throw FormatError("ICC tag offset/size overlaps header/tag table or exceeds profile bounds");
+			}
+			tags.push(rec);
+		}
+		return ICCProfile(hdr, tags, bytes);
+	}
+
+	/// The text of a version 2 description, or the English or else the first text of a version 4 one.
+	private static string descriptionOf(MemoryRange<u8> tag) {
+		u32 type = Bytes.readU32BE(tag, 0);
+		i64 count = i64(Bytes.readU32BE(tag, 8));
+		if (type == ICC_TAG_DESC && count > 0 && count <= tag.length - 12) {
+			i64 trimmed = tag[12 + count - 1] == 0 ? (count - 1) : count;
+			return UTF8.decodeLossy(tag.subrange(12, trimmed));
+		}
+		if (type != ICC_TYPE_TEXTS || tag.length < 16) {
+			return "";
+		}
+		i64 recordSize = i64(Bytes.readU32BE(tag, 12));
+		if (recordSize < 12 || count > (tag.length - 16) / recordSize) {
+			return "";
+		}
+		string found = "";
+		for (i64 i = 0; i < count; i += 1) {
+			i64 record = 16 + i * recordSize;
+			bool english = tag[record] == 'e' && tag[record + 1] == 'n';
+			i64 length = i64(Bytes.readU32BE(tag, record + 4));
+			i64 offset = i64(Bytes.readU32BE(tag, record + 8));
+			if ((i == 0 || english) && offset <= tag.length && length <= tag.length - offset) {
+				MemoryRange<u8> units = MemoryRange.allocate<u8>(length / 2 * 2);
+				for (i64 k = 0; k + 1 < length; k += 2) {
+					units[k] = tag[offset + k + 1];
+					units[k + 1] = tag[offset + k];
+				}
+				found = UTF8.decodeUTF16LE(units, true);
+				if (english) {
+					break;
+				}
+			}
+		}
+		return found;
+	}
+
+	/// The bytes of the tag with a 32-bit big-endian FourCC `signature`, or `null` if the profile has none.
+	public MemoryRange<u8>? tagBytes(u32 signature) {
+		ICCTagRecord? tag = self.findTag(signature);
+		return tag == null ? null : self.fileBytes.subrange(i64(tag.offset), i64(tag.size));
+	}
+
+	/// Looks up a tag record by 32-bit big-endian FourCC signature.
+	@noThrow public ICCTagRecord? findTag(u32 signature) {
+		for e in self.tags {
+			if (e.signature == signature) {
+				return e;
+			}
+		}
+		return null;
+	}
+
+	/// The `ColorSpace` that the profile's curves and matrix describe, or `null` if they are none of them. A profile without
+	/// curves and a matrix is judged by its description. `ColorProfile.fromICC` never judges by the description.
+	public ColorSpace? inferColorSpace() {
+		ColorProfile measured = ColorProfile.fromICC(self.fileBytes);
+		if (measured.problem == null) {
+			return measured.colorSpace;
+		}
+		string low = self.description.toLowerASCII();
+		if (low.contains("display p3")) {
+			return ColorSpace.DisplayP3;
+		}
+		if (low.contains("2020")) {
+			return ColorSpace.Rec2020;
+		}
+		if (low.contains("adobe")) {
+			return ColorSpace.AdobeRGB;
+		}
+		if (low.contains("prophoto") || low.contains("romm")) {
+			return ColorSpace.ProPhotoRGB;
+		}
+		if (low.contains("srgb")) {
+			return ColorSpace.SRGB;
+		}
+		return null;
+	}
+}
