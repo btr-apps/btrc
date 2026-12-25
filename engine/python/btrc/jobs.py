@@ -441,7 +441,8 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})
-        writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
+        writer.owned, writer.taken = checker.owned, checker.taken
+        writer.borrowed_locals = ownership.borrowed_locals(checker, checked, writer.taken)
         if not job.get("profile_tpl"):  # another version of the function can come while the program runs
             writer.only_called, writer.reached = closure_emit.only_called(checker, checked), checker.reached
         definition, forward, needs, runs = writer.declaration(checked)

@@ -62,12 +62,12 @@ class SinePlayer extends NodePlayer {
 
 /// The samples of a buffer input. Nothing changes them any more, so any thread can read them.
 class StereoSamples {
-	private MemoryRange<f32> left;
-	private MemoryRange<f32> right;
+	private const MemoryRange<f32> left;
+	private const MemoryRange<f32> right;
 	/// How many samples both sides have.
 	private const i64 count;
 
-	StereoSamples(@exclusive MemoryRange<f32> left, @exclusive MemoryRange<f32> right) {
+	StereoSamples(@exclusive const MemoryRange<f32> left, @exclusive const MemoryRange<f32> right) {
 		self.count = Math.min(left.length, right.length);
 		self.left = left;
 		self.right = right;
@@ -364,7 +364,7 @@ class GraphReader {
 }
 
 /// Adds the first `count` samples of `source` to those of `target`.
-@dsp void addScaled(MemoryRange<f32> target, MemoryRange<f32> source, i64 count, f32 gain) {
+@dsp void addScaled(MemoryRange<f32> target, const MemoryRange<f32> source, i64 count, f32 gain) {
 	for (i64 i = 0; i < count && i < target.length && i < source.length; i += 1) {
 		target[i] = sanitizeSample(target[i] + sanitizeSample(source[i]) * gain);
 	}
