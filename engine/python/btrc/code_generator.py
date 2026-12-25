@@ -261,9 +261,7 @@ class Writer(Control):
             if core.feature.exits:
                 if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
                     return left
-                err = self.target.language.error_effect
-                if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
-                        and (ret := self.emit_return(core, emit)) is not None):
+                if flow_analysis.returns(core) and (ret := self.emit_return(core, emit)) is not None:
                     return ret
             if cleanup is not None:
                 return self.emit_exit(core, template, emit)
