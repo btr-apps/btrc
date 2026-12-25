@@ -161,6 +161,17 @@ def among(names: set[str] | None) -> Callable[[object], bool]:
     return one
 
 
+def lasts(checker, value, assigned: set[Local], names: set[str] | None = None) -> bool:
+    """Whether a value stays where it is read from, a variable or a field that is read through one, while code runs that
+    assigns these variables and changes the fields of these names. Without names that is any field that isn't fixed. An
+    object in such a place needs no reference of its own: the variable keeps the object that has the field."""
+    key = root = expr_key(value, checker)
+    while isinstance(root, tuple):
+        root = root[1]
+    return isinstance(root, Local) and not root.by_ref and root not in assigned and not among(names)(key) and not any(
+        map(releases.called, every(value)))  # what a getter gives can be a new object, if another class overrides it
+
+
 def forget(env: Env, names: set[str] | None) -> None:
     """Forgets what fields of these names can change, or all that is read through a variable."""
     if names is None or names:

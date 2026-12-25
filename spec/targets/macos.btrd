@@ -11,6 +11,7 @@
 @flags("lib{name}.dylib", stage = name, profile = shared, replace)
 @flags("-framework", "{name}", stage = framework)
 @flags("-Wl,-rpath,@executable_path", stage = beside)
+@flags("@rpath/{name}", "cffaedfe", "cafebabe", stage = library)
 // What clang's questions about the target get from another compiler.
 @predefined("__is_target_os(os)=__is_target_os_##os", "__is_target_os_macos", "__is_target_vendor(name)=__is_target_vendor_##name",
 	"__is_target_vendor_apple", "__is_target_environment(name)=0")

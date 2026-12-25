@@ -215,3 +215,23 @@ rule c_sdk_of_web;
 rule c_sdk_of_windows;
 @map(kind = "sdk_of", header = "features.h", systems = "linux")
 rule c_sdk_of_linux;
+
+// The functions that can wait: the calling thread can stand still until something outside it is done, so `@ui` and
+// `@realtime` code can't call them. `to` is the kind of work, as spec/language/effects.btrd describes the kinds. What
+// a function can do counts, whatever a program gives it: `poll` can wait, so it's here, though its time may be 0. The
+// names count with each of the `endings` too.
+//
+// Each convention lists what the headers of its system's SDK declare. A package says the same of another library's
+// functions in its manifest, with `blocking`, which also corrects a list. What ends a handle isn't here, even if it
+// writes out what is left (`close`, `fclose`), because an object can end anywhere. It's here if it waits for a thread
+// or a process (`pclose`). Only some commands of `fcntl` and `syscall` wait, so the caller says it with `@blocking`.
+@map(kind = "blocking", to = "io", symbols = "fopen,freopen,fflush,fread,fwrite,fgetc,fgets,fputc,fputs,getc,getchar,putc,putchar,puts,fseek,fsetpos,rewind,remove,rename,tmpfile,perror")
+rule c_io_stdio;
+@map(kind = "blocking", to = "io", symbols = "printf,fprintf,vprintf,vfprintf,scanf,fscanf,vscanf,vfscanf")
+rule c_io_formatted;
+@map(kind = "blocking", to = "io", symbols = "fgetwc,fgetws,fputwc,fputws,getwc,getwchar,putwc,putwchar,wprintf,fwprintf,vwprintf,vfwprintf,wscanf,fwscanf,vwscanf,vfwscanf")
+rule c_io_wide;
+@map(kind = "blocking", to = "spawn", symbols = "system,thrd_create")
+rule c_starts_threads;
+@map(kind = "blocking", to = "threadWait", symbols = "thrd_join,thrd_sleep,mtx_lock,mtx_timedlock,cnd_wait,cnd_timedwait,call_once")
+rule c_waits_for_threads;

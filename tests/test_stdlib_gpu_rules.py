@@ -177,7 +177,7 @@ import Library.System.File;
 void run(GpuDevice dev, GpuBuffer numbers, string mode) {
 	MemoryRange<u8> code = File.readBytes(f"{Env.get("RULES_SPIRV") || "."}/{mode}.spv");
 	try {
-		GpuComputePipeline pipe = dev.createComputePipelineFromShader(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
+		GpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSpirv("main", GpuShaderStage.Compute, code, 4)); try {
 			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
 			Bytes.writeF32LE(given, 0, f32(Math.nan()));
 			Bytes.writeF32LE(given, 4, -5.0);

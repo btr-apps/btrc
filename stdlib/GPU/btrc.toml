@@ -27,7 +27,7 @@ file = "NativeBackendWeb.btrc"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalDriver.btrc", "MetalBackend.btrc"]
+modules = ["MetalFoundation.btrc", "MetalLayer.btrc", "MetalResources.btrc", "MetalQueue.btrc", "MetalTransfer.btrc", "MetalShaderCache.btrc", "MetalRender.btrc", "MetalSwapchain.btrc", "MetalEncoder.btrc", "MetalBackend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android", "windows"]
@@ -130,15 +130,9 @@ MtlObject = { types = [
 RawVoidPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
 
 [native.bindings.overrides]
-"NSURL.fileURLWithPath:".blocking = "io"
-MTLCreateSystemDefaultDevice.blocking = "io"
-"MTLDevice.newLibraryWithSource:options:error:".blocking = "compute"
-"MTLDevice.newLibraryWithURL:error:".blocking = "io"
-"MTLCommandBuffer.waitUntilCompleted".blocking = "gpuWait"
-"CAMetalLayer.nextDrawable".blocking = "gpuWait"
 "MTLBuffer.contents" = { length = "MTLBuffer.length" }
-"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
-"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { blocking = "compute", parameters = { reflection = "out" } }
+"MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:" = { parameters = { reflection = "out" } }
+"MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:" = { parameters = { reflection = "out" } }
 "MTLFunctionConstantValues.setConstantValue:type:atIndex:" = { parameters = { value = "raw_buffer" } }
 "NSInvocation.setArgument:atIndex:" = { parameters = { argumentLocation = "raw_buffer" } }
 "NSInvocation.getReturnValue:" = { parameters = { retLoc = "raw_buffer" } }
@@ -244,6 +238,11 @@ VkCopyDescSetPtr = { types = ["VkCopyDescriptorSet"], ownership = "borrowed", nu
 VkBufferMemoryBarrierPtr = { types = ["VkBufferMemoryBarrier"], ownership = "borrowed", nullable = true }
 
 [native.bindings.overrides]
+# ~VkLeftMemory calls these three. Realtime code may let go of the last range over mapped memory, and what ends then waits
+# for ordinary code. But the compiler looks at a destructor as if it ran at once, so it has to see calls that never throw.
+vkFreeMemory = { realtime = true }
+vkDestroyDevice = { realtime = true }
+vkDestroyInstance = { realtime = true }
 vkDeviceWaitIdle.blocking = "gpuWait"
 vkCreateGraphicsPipelines.blocking = "compute"
 vkCreateComputePipelines.blocking = "compute"
@@ -740,9 +739,9 @@ WinSecAttr = { types = ["LPSECURITY_ATTRIBUTES"], ownership = "borrowed", nullab
 
 [native.bindings.overrides]
 IDXGISwapChain3_Present.blocking = "gpuWait"
-D3D12CreateDevice = { blocking = "io", parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
+D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12SerializeRootSignature = { parameters = { blob = "out", error_blob = "out" } }
-CreateDXGIFactory2 = { blocking = "io", parameters = { factory = "out_handle:IDXGIFactory4" } }
+CreateDXGIFactory2 = { parameters = { factory = "out_handle:IDXGIFactory4" } }
 WaitForSingleObjectEx = { blocking = "gpuWait", status = "none" }
 DwmGetCompositionTimingInfo = { status = "none", parameters = { hwnd = "nullable" } }
 # In a method, arg0 is the object.
