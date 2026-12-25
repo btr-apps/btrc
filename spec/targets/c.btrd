@@ -451,9 +451,16 @@ irreducible switchDataEnum;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
 	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
 irreducible switchPlainEnum;
+// `case__` is the number of the branch. A C compiler makes one jump by the length out of this chain, and then compares
+// only with the texts of that length.
+@when(T, referenceCounted)
+@emit("{{\n\t{T} switch__ = {value};\n\tint32_t case__;\n\t{cases.choose:\n}\n\t{{\n\t\tcase__ = -1;\n\t}}\n\tswitch (case__) {{\n\t\t{cases:\n}\n\t}}\n}}",
+	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
+@include("stdint.h", "string.h")
+irreducible switchValue;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}",
 	hoisted = "{T} chosen__{n} = {value};\n{value.after:\n}", hoistRef = "chosen__{n}")
-irreducible switchInteger;
+irreducible switchValue;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible casePayload;
 @when(O, discrete)
@@ -461,9 +468,14 @@ irreducible casePayload;
 irreducible labelVariant;
 @emit("case {tag}:")
 irreducible labelVariant;
+@when(T, referenceCounted)
+@emit("", number = "case {n}:",
+	differs = "(switch__->bytes != {value}->bytes || memcmp(switch__->start, {value}->start, (size_t)switch__->bytes) != 0)")
+irreducible labelValue;
 @emit("case {value}:")
 irreducible labelValue;
-@emit("{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+@emit("{first.number}\n{first}\n{rest:\n}\n{{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}",
+	choose = "if (!({first.differs}{rest.differs+: && })) {{\n\tcase__ = {n};\n}} else")
 irreducible caseLabels;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 irreducible caseDefault;
@@ -507,6 +519,12 @@ irreducible negativeLiteral;
 irreducible characterLiteral;
 @emit("(uint8_t *)\"{text}\"") @include("stdint.h")
 irreducible stringBytes;
+// A C compiler has to take only 4,095 characters in quotes, and Microsoft's takes no more than 65,535, so a longer text
+// is an array of bytes.
+@when(length, 4096)
+@emit("(uint8_t *)bytes__{text.id}", helpers = "static const uint8_t bytes__{text.id}[] = {{{text:, }, 0}};")
+@include("stdint.h")
+irreducible stringBytes;
 @emit("INT64_C({line})") @include("stdint.h")
 irreducible sourceLine;
 // A literal's object: the fields of Library.Core.String.string, in order. Its reference count is below 0, so nothing counts
@@ -514,6 +532,12 @@ irreducible sourceLine;
 @emit("({result})&string__{text.id}",
 	init = "",
 	helpers = "static const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)\"{text}\", {length}\n}};")
+@include("stddef.h", "stdint.h")
+irreducible stringLiteral;
+@when(length, 4096)
+@emit("({result})&string__{text.id}",
+	init = "",
+	helpers = "static const uint8_t text__{text.id}[] = {{{text:, }, 0}};\nstatic const {result.symbol} string__{text.id} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)text__{text.id}, {length}\n}};")
 @include("stddef.h", "stdint.h")
 irreducible stringLiteral;
 @emit("({To}){value}")
