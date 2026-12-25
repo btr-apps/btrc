@@ -110,7 +110,8 @@ def runs_other_code(types: Types, node: Core) -> bool:
         return False
     if "names" in fn:
         return bool(fn.get("effects")) or any(
-            releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
+            releases.counted(types, each) for each in (*given, *releases.flat(node.types.values()))
+            if kind is None or each != kind.name)  # a static function's own class
     if native and fn.get("constructor") and kind.heap:
         return not all(each in language.texts or number(types, each) for each in (
             *given, *(releases.arguments(types[node.type]) if node.type else ())))
@@ -136,6 +137,13 @@ def elements(types: Types, name: str) -> bool:
     type = types[types[name].base_type or name]
     return isinstance(type, UserType) and not type.heap and bool(type.shape.get("native") and type.arguments) and all(
         number(types, each) for each in releases.arguments(type))
+
+
+def lends(types: Types, node: Core) -> bool:
+    """Whether a node gives a function memory that the function can write numbers to: elements, or an address."""
+    _, fn, _, given = call_parts(node) or (0, {"names": ()}, None, ())
+    return not ("names" in fn or "tag" in fn or fn.get("memberwise")) and any(
+        elements(types, each.type) or types[each.type].native for each in given if isinstance(each, (Core, Local)))
 
 
 def replaces(types: Types, code: Core | list) -> bool:
@@ -222,8 +230,8 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
     list as `self`, so a list that is given a structure changes the fields of one."""
     _, fn, own, given = call_parts(node) or (0, {}, None, ())
     changed = [each for each in (*given, *([own] if fn.get("mutating") else ())) if isinstance(each, (Core, Local))]
-    if any(types[each.type].native for each in changed) and not ("names" in fn or "tag" in fn or fn.get("memberwise")):
-        return None  # it can write at the address
+    if lends(types, node) and any(types[each.type].native for each in changed):
+        return None  # it can write to a field at the address
     names = ({""} if fn.get("mutating") else set()).union(*(
         named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:

@@ -39,8 +39,8 @@ def uses(language: Language, tree: list, found: dict[str, set]) -> None:
             "constructor" if first.annotation("constructor") is not None else "")
         children = [(first.parameters[index], each) for index, child in zip(first.order, node[4])
                     for each in (child[1] if child[0] == MANY else [child])]
-        if first.callable or not {each.takes for each in first.parameters} <= PLAIN or not {
-                *first.effects} <= {language.error_effect}:
+        if first.callable or not {*first.effects} <= {language.error_effect} or any(
+                each.takes not in PLAIN or each.has("context") for each in first.parameters):  # that is a variable
             found.setdefault("Other", set()).add("")
         name = next((each[2] for parameter, each in children if each[0] == LEAF and parameter.has("memberOf")), "")
         direct = bool(me) and any(word_of(each) == me for _, each in children)
@@ -92,12 +92,13 @@ def imported(path: str, kind: str = "alone"):
 
 def plain(language: Language) -> tuple[set[str], set[str]]:
     """The types of numbers and nothing, of what has only these in it, and the words that limit a type parameter to such
-    a type. And the types of addresses."""
+    a type, or to one without operators of its own. And the types of addresses."""
     kinds = [(name, each.categories, not (each.reference_counted or each.heap or each.native or each.abstract))
              for name, each in language.types.items()]
     return {name for name, _, number in kinds if number} | {
         word for _, words, number in kinds if number for word in words} - {
-        word for _, words, number in kinds if not number for word in words} | {
+        word for _, words, number in kinds if not number for word in words} - {
+        *language.operator_categories.values(), *(key for key, *_ in language.keys.values())} | {
         name for name, each in language.generic.items() if not (each.heap or each.native or each.abstract)}, {
         name for name, each in language.generic.items() if each.native}
 

@@ -704,8 +704,8 @@ class Rows {
 
 
 class Lent(Changes):
-    """A MemoryRange in a field that a call gets. The call needs no reference of its own if nothing in it can replace the
-    field, and must have one otherwise: the object that the memory is in then ends after the call, and not inside."""
+    """A MemoryRange in a field that a call gets. The call needs no reference of its own if nothing in it can replace
+    the field, and must have one otherwise: the object that the memory is in then ends after the call, not inside."""
     BEFORE = """
 import Library.Core.Bytes.Bytes;
 import Library.Core.Math;
@@ -721,10 +721,12 @@ class Frame {
     public Frame() { self.now = Room().range(); }
     public i64 swap() { self.now = MemoryRange.allocate<f64>(4); Console.print("swapped"); return 0; }
 }
-class Shared { public Frame? frame = null; public Shared() {} }
-const Shared SHARED = Shared();
-struct Pair { public f64 a = 1.0; public bool operator ==(Pair other) { SHARED.frame?.swap(); return self.a == other.a; } }
-class Pairs { public MemoryRange<Pair> all = MemoryRange.allocate<Pair>(2); public Pairs() {} }
+struct Pair {
+    public Frame frame;
+    public bool operator ==(Pair other) { self.frame.swap(); return true; }
+    public void change() { self.frame.swap(); }
+}
+class World { public Frame fr = Frame(); public World() {} }
 """
 
     def test_a_function_that_only_reads_or_writes_the_elements(self):
@@ -732,7 +734,7 @@ class Pairs { public MemoryRange<Pair> all = MemoryRange.allocate<Pair>(2); publ
         functions = {
             "plain": ("differs(fr.now, fr.now, i)", "true"), "throwing": ("half(fr.now, i, 2)", "1.5"),
             "calling": ("far(fr.now, i)", "true"), "other": ("Bytes.readU32LE(fr.data, i)", "0"),
-            "written": ("put(fr.now, i)", "7.0"), "swapped": ("Bytes.readU16BE(fr.data, i)", "0"),
+            "written": ("put(fr.now, i)", "7"), "swapped": ("Bytes.readU16BE(fr.data, i)", "0"),
             "getter": ("fr.now.isEmpty", "false")}
         types = "bool", "f64", "bool", "u32", "f64", "u16", "bool"
         workspace = self.prints(
@@ -740,7 +742,7 @@ class Pairs { public MemoryRange<Pair> all = MemoryRange.allocate<Pair>(2); publ
             *(f"Console.print({name}(fr, 2));" for name in functions),
             'try { Console.print(plain(fr, 9)); } catch (IndexError e) { Console.print(f"index {e.index}"); }',
             before=self.BEFORE + """
-@inline bool differs(MemoryRange<f64> now, MemoryRange<f64> before, i64 at) { return Math.abs(now[at] - before[0]) > 0.5; }
+@inline bool differs(MemoryRange<f64> a, MemoryRange<f64> b, i64 at) { return Math.abs(a[at] - b[0]) > 0.5; }
 f64 half(MemoryRange<f64> of, i64 at, i64 by) { return of[at] / f64(4 / by); }
 bool far(MemoryRange<f64> of, i64 at) { return at < of.length && differs(of, of, at); }
 f64 put(MemoryRange<f64> into, i64 at) { into[at] = 7.0; return into[at]; }
@@ -750,33 +752,54 @@ f64 put(MemoryRange<f64> into, i64 at) { into[at] = 7.0; return into[at]; }
         code = workspace.c("Gallery.Program")
         self.assertEqual([], [name for name in functions if "retain" in fn_body(code, name)])
 
+    def test_the_order_of_two_calls_that_get_the_same_elements(self):
+        """The first one writes what the other reads, so it runs first, as it is written."""
+        self.prints(["107", "71", "8", "9", "ended"], "Frame fr = Frame();", "MemoryRange<f64> all = fr.now;",
+                    "Console.print(i64(all[0]) * 100 + i64(put(all, 0, 7.0)));",
+                    "Console.print(two(put(all, 1, 7.0), all[1] / 7.0));",
+                    "Console.print(i64(put(fr.now, 2, 5.0)) + i64(fr.now[2]) - 2);",
+                    "Console.print(take(all) + i64(all[3]));",
+                    before=self.BEFORE + """
+f64 put(MemoryRange<f64> into, i64 at, f64 value) { into[at] = value; return value; }
+i64 take(MemoryRange<f64> from) { i64 had = i64(from[3]); from[3] = 5.0; return had; }
+i64 two(f64 a, f64 b) { return i64(a) * 10 + i64(b); }
+""", corpus="Gallery")
+
     def test_a_call_in_which_something_replaces_the_field(self):
         """The object ends after `read` has its result, so after "swapped" and the number."""
         functions = {
-            "operand": "f64 read(MemoryRange<f64> of, i64 at) { Console.print(of[1]); return of[at]; }",
-            "global": "f64 read(MemoryRange<f64> of, i64 at) { SHARED.frame?.swap(); Console.print(of[1]); return of[at]; }",
-            "closure": "f64 read(MemoryRange<f64> of, i64 at) { Function<void()> f = () => { SHARED.frame?.swap(); }; f(); "
-                       "Console.print(of[1]); return of[at]; }",
-            "other": "void change() { SHARED.frame?.swap(); }\n"
-                     "f64 read(MemoryRange<f64> of, i64 at) { change(); Console.print(of[1]); return of[at]; }",
-            "operator": "f64 read(MemoryRange<f64> of, i64 at) { Pair p = Pair(); bool same = p == p; Console.print(of[1]); "
-                        "return of[at]; }",
-            "elements": "bool same(MemoryRange<Pair> all) { return all[0] == all[1]; }\n"
-                        "f64 read(MemoryRange<f64> of, i64 at) { same(Pairs().all); Console.print(of[1]); return of[at]; }",
-            "error": "class Changed extends Error { public Changed() { super(\"\"); SHARED.frame?.swap(); } }\n"
-                     "void fail() { throw Changed(); }\n"
-                     "f64 read(MemoryRange<f64> of, i64 at) { try { fail(); } catch (Changed e) { } Console.print(of[1]); "
-                     "return of[at]; }"}
-        for name, function in functions.items():
+            "operand": ("i64 by", "", "fr.swap()"),
+            "object": ("Frame by", "by.swap();", "fr"),
+            "closure": ("Function<void()> by", "by();", "() => { fr.swap(); }"),
+            "structure": ("Pair by", "by.change();", "Pair(fr)"),
+            "operator": ("Pair by", "bool same = by == by;", "Pair(fr)"),
+            "elements": ("MemoryRange<Pair> by", "bool same = by[0] == by[0];", "pairs(fr)"),
+            "generic": ("Pair by", "bool same = alike(by, by);", "Pair(fr)"),
+            "error": ("Frame by", "try { throw Changed(by); } catch (Changed e) { }", "fr"),
+            "ended": ("i64 by", "", "0")}
+        for name, (parameter, does, given) in functions.items():
             with self.subTest(name):
-                self.prints(["swapped", "2.0", "ended", "1.0"], "Frame fr = Frame();", "SHARED.frame = fr;",
-                            f"f64 found = read(fr.now, {'fr.swap()' if name == 'operand' else 0});", "Console.print(found);",
-                            before=self.BEFORE + function + "\n", corpus="Gallery")
+                self.prints(["swapped", "2", "ended", "1"] if does or "swap" in given else ["2", "1", "ended"],
+                            "Frame fr = Frame();", f"f64 found = read(fr.now, {given});", "Console.print(found);",
+                            corpus="Gallery", before=self.BEFORE + f"""
+class Changed extends Error {{ public Changed(Frame by) {{ super(""); by.swap(); }} }}
+bool alike<T : IEquatable>(T a, T b) {{ return a == b; }}
+MemoryRange<Pair> pairs(Frame fr) {{ Vector<Pair> all = [Pair(fr)]; return all.memoryRange(); }}
+f64 read(MemoryRange<f64> of, {parameter}) {{ {does} Console.print(of[1]); return of[0]; }}
+""")
+
+    def test_a_field_of_an_object_in_a_field(self):
+        """The other operand replaces the object that has the field, so the caller has nothing else that keeps the range."""
+        self.prints(["2", "ended", "ended"], "World w = World();", "Console.print(sum(w.fr.now, change(w)));",
+                    before=self.BEFORE + """
+f64 sum(MemoryRange<f64> of, i64 by) { return of[1]; }
+i64 change(World w) { w.fr = Frame(); return 0; }
+""", corpus="Gallery")
 
     def test_a_function_that_keeps_or_gives_the_range(self):
         """`keep` has it after the call, and `same` gives it back."""
-        self.prints(["swapped", "1.0", "swapped", "2.0", "ended", "ended"], "Frame fr = Frame();", "Frame kept = Frame();",
-                    "keep(fr.now, kept);", "fr.swap();", "Console.print(kept.now[0]);",
+        self.prints(["ended", "swapped", "1", "swapped", "2", "ended"], "Frame fr = Frame();",
+                    "Frame kept = Frame();", "keep(fr.now, kept);", "fr.swap();", "Console.print(kept.now[0]);",
                     "MemoryRange<f64> one = same(kept.now);", "kept.swap();", "Console.print(one[1]);",
                     before=self.BEFORE + """
 void keep(MemoryRange<f64> of, Frame into) { into.now = of; }

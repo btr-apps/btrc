@@ -55,11 +55,13 @@ const i32 AWAITED = 2;
 /// mutex when the second one asks for it. Give the guard a name, as above.
 public class Mutex<T> {
 	private AtomicCell<i32> state = @cell(FREE);
-	T held;
+	T[1] stored;  // an array, for its address
 
 	public Mutex(@exclusive T value) {
-		self.held = value;
+		self.stored = [value];
 	}
+
+	@inline @realtime T held { get => self.stored[0]; set { self.stored[0] = value; } }
 
 	/// Waits until no other guard holds the mutex, and returns one that does.
 	@noThrow @blocking(threadWait) @allocates @send public MutexGuard<T> lock() {
@@ -129,7 +131,7 @@ public class MutexGuard<T> {
 		}
 	}
 
-	/// The value in the mutex. A struct is a copy: to change one field, change the copy and store it here. An object is the
+	/// The value in the mutex. A struct is a copy, but `guard.value.x = 5` changes the one in the mutex. An object is the
 	/// mutex's own, for as long as nothing else is done with the guard: after a `wait`, get it from the guard again.
 	@inline @send @exclusive(self) public T value { get {
 		self.check();
@@ -138,6 +140,12 @@ public class MutexGuard<T> {
 		self.check();
 		self.mutex.held = value;
 	} }
+
+	/// Where the value is, for a change to a part of it.
+	@inline @send Address<T> place() {
+		self.check();
+		return @arrayStart(self.mutex.stored);
+	}
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {

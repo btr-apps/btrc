@@ -167,5 +167,12 @@ Optional<T> readThroughProperty<O : composite, T>(Optional<O> object, @memberOf(
 }
 
 /// Assigns a property of an object or value struct: `track.plays = 5`.
-@assignTarget(readProperty) @accessor(set)
+@assignTarget(readProperty, part = propertyPlace) @accessor(set)
 void writeProperty<O : composite, T>(O object, @memberOf(object) Function<void> field, T value);
+
+/// A property's value where it is stored, to change a part of it: `guard.value.x = 5`. The method `place` of the
+/// object's class says where that is, for each property of the class. The value from any other class is a copy.
+@reducible("@propertyPlace(object)")
+T propertyPlace<O : object, T>(O object) {
+	@valueAt(object.place())
+}
