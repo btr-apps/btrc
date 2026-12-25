@@ -440,7 +440,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("BAD_CF1", r_uc.unit.consts)
         self.assertNotIn("BAD_CF2", r_uc.unit.consts)
         self.assertNotIn("BadE", r_uce.unit.tags)
-        self.assertNotEqual(r_uc.unit.tags["BadU"].kind, "ptr_union")
+        self.assertNotIn("BadU", r_uc.unit.tags)
         self.assertNotIn("Stolen", r_uc.unit.tags)
         self.assertNotIn("BadCF", r_uc2.unit.types)
         self.assertEqual(r_init.unit.tags["RealE"].variants, [("X", 10), ("Y", 20)])
