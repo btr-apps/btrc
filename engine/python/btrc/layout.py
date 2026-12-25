@@ -298,17 +298,12 @@ def is_mut_receiver(core: Core, param) -> bool:
 def shape_extras(type_raw: dict, visible: dict, generic: dict, own: bool, full_fn) -> dict:
     """Computes `align`, `layout_fields`, and visible `static_fields` for `stages.shape`."""
     skip = type_raw.get("variants") or ()
-    out = {}
-    out.update({key: type_raw[key] for key in ("align", "layout") if type_raw.get(key)})
-    if type_raw["reference_counted"] is not True:
-        lf = [[n, full_fn(visible, w, generic)] for n, w, *_ in type_raw["fields"] if n not in skip]
-        if lf:
-            out["layout_fields"] = lf
-    sf = {n: [full_fn(visible, w, generic), a, c]
-          for n, w, a, c in type_raw.get("static_fields", ()) if own or a != ACCESS[1]}
-    if sf:
-        out["static_fields"] = sf
-    return out
+    found = {"align": type_raw.get("align"), "layout": type_raw.get("layout"),
+             "layout_fields": [[n, full_fn(visible, w, generic)] for n, w, *_ in type_raw["fields"]
+                               if n not in skip and type_raw["reference_counted"] is not True],
+             "static_fields": {n: [full_fn(visible, w, generic), a, c]
+                               for n, w, a, c in type_raw.get("static_fields", ()) if own or a != ACCESS[1]}}
+    return {key: value for key, value in found.items() if value}
 
 
 def mutated_locals(types, node, every) -> set[Local]:
