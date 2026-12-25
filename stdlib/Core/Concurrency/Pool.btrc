@@ -224,9 +224,13 @@ class Pool {
 		return Memory.read(place, 0);
 	}
 
-	/// Starts the pool's own threads, unless they run already. They look for work first, so a job can be there before them.
+	/// Starts the pool's own threads, unless they run already or there was no queue so far. They look for work first, so a job
+	/// can be there before them.
 	@noThrow @blocking(spawn) @allocates @send void begin() {
 		LineCells shared = LineCells(self.shared.start);
+		if (shared.get(PLACES_END, MemoryOrder.Relaxed) == 0) {
+			return;
+		}
 		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
 			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
 		}
