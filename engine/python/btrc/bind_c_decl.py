@@ -309,7 +309,8 @@ class Grammar:
             each = Named(name, shape, own, (start, self.pos))
             if self.toks[self.pos] == ":":
                 self.pos += 1
-                each.bits = self.value(self.until(",", ";")) or 0
+                width = self.value(self.until(",", ";"))
+                each.bits = -1 if width is None else width
             if self.toks[self.pos] == "=":
                 self.pos += 1
                 each.value = self.until(",", ";")

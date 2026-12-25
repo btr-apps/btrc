@@ -39,7 +39,8 @@ def in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str
         under = known.underlying or conv.syntax["enum_types"][enum_underlying_kind(known.variants)]
         return in_c(conv, unit, RawTypeRef(under, under), blocks, part)
     name = format_c_abi(ref.base, ref.c_tag, "")
-    check_bind(known.kind != "aggregate" or any(not each.name and each.bits is None for each in known.fields),
+    check_bind(known.kind != "aggregate" or any(
+        each.bits == -1 or not each.name and each.bits is None for each in known.fields),
                f"'{name}' is declared in Objective-C, and is no structure that C can have too")
     if name not in blocks:
         fields = [part("recordCopyField").format(
