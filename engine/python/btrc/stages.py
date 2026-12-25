@@ -31,7 +31,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 import json
 import os
 
-from . import captures, effect_graph, interface as decls, jobs, manifest, ownership, packages, reader, releases
+from . import captures, descriptions, effect_graph, interface as decls, jobs, manifest, packages, reader, releases
 from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants
@@ -319,7 +319,7 @@ class Stages(Annotations, Constants, Run):
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
         priv_rc = releases.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
-        made = ownership.build_shape(type, ctors, module, package, word, visible, named, own,
+        made = descriptions.build_shape(type, ctors, module, package, word, visible, named, own,
                                      table["native"][table["owner"][path]], priv_rc, full, qualified)
         made["_d"] = key("shape", made)
         return made
@@ -394,7 +394,7 @@ class Stages(Annotations, Constants, Run):
         asked_priv = [(each, name) for each in ancestors[1:] for name in sorted(own_members)]
         if asked_priv:
             yield from self.mark_private(table, shapes, asked_priv)
-        own = ownership.build_own(module, table["packages"][table["owner"][path]], label, n, types, declaration)
+        own = descriptions.build_own(module, table["packages"][table["owner"][path]], label, n, types, declaration)
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native, gen = table["native"][table["owner"][path]], table["generated"].get(path)
         tree = self.trees.get(path, {}).get((label, n))
