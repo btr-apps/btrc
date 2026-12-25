@@ -167,8 +167,8 @@ public class Gate {
             self.assertEqual(len(result.diagnostics), 1, (method, result.diagnostics))
             self.assertRegex(result.diagnostics[0], rf"Gate.btrc:({line}|{line + 1}):\d+: error E0108: {copied}")
         # A generic function that copies its `T` can't have one either, and the error is where it gets it.
-        two = f"{gate}\tstatic T same<T>(Storage<T> all) {{ return Memory.read(all.start, 0); }}\n\tMETHOD\n}}\n"
-        for method, errors in (("i32 given(Storage<i32> all) { return Gate.same(all); }", []),
+        two = f"{gate}\tstatic void same<T>(Storage<T> all) {{ T first = Memory.read(all.start, 0); }}\n\tMETHOD\n}}\n"
+        for method, errors in (("void given(Storage<i32> all) { Gate.same(all); }", []),
                                ("void given() { Gate.same(self.many); }", [
                                    f"E0108: 'Gate.same' can't be used with 'AtomicCell<i32>': {copied}: use it where it is"])):
             result = self.gallery("Console.print(true);", Gate=two.replace("METHOD", method)).build()
