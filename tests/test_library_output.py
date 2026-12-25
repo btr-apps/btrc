@@ -33,11 +33,11 @@ GAIN = """alias Level = f64;
 @exported("dsp_nothing") public @noThrow void nothing() {
 }
 
-@exported("dsp_half") public i64 half(i64 number) {
-	if (number % 2 != 0) {
+@exported("dsp_half") public i64 half(i64 dividend) {
+	if (dividend % 2 != 0) {
 		throw Error("odd");
 	}
-	return number / 2;
+	return dividend / 2;
 }
 
 @exported("dsp_reset") public void reset(bool fails) {
@@ -195,7 +195,7 @@ class LibraryOutput(unittest.TestCase):
             "double dsp_gain(double level, float factor);",
             "bool dsp_loud(double level);",
             "void dsp_nothing(void);",
-            "int32_t dsp_half(int64_t number, int64_t *result);  /* 0, or 1 for an error */",
+            "int32_t dsp_half(int64_t dividend, int64_t *result);  /* 0, or 1 for an error */",
             "int32_t dsp_reset(bool fails);  /* 0, or 1 for an error */",
             "",
             "/* The text of the last error in this thread, until it calls the library again. */",
