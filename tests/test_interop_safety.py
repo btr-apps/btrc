@@ -628,14 +628,18 @@ class Lengths(Interop):
             for name, fast, more in (("numbers", "true", 'result = "view:ForeignReadView"\n'), ("pools", "true", ""), (
                 "letters", "false", 'result = "view:ForeignReadView"\nparameters = { count = "out" }\n')))
         self.prints(
-            ["12: 3 0", "0: 0 0", "abcd 0", "3 7", "0 0"],
+            ["12: 3 0", "0: 0 0", "abcd 0", "3 7 true true", "0 0 true true"],
             f'symbols = ["numbers", "letters", "pools"]\n{overrides}', SAMPLES,
             "@realtime @noThrow i32 at(u64 count, i64 offset) {\n\treturn numbers(count).readI32At(offset);\n}\n\n"
             'void show(u64 count) {\n\tConsole.print(f"{numbers(count).length()}: {at(count, 8)} {at(count, 12)}");\n}\n\n'
+            "bool refused(PoolView all, i64 index) {\n\ttry {\n\t\tPoolView item = all[index];\n"
+            '\t} catch (PlatformError error) {\n\t\treturn error.operation == "PoolView" && error.code == -1;\n\t}\n'
+            "\treturn false;\n}\n\n"
             "void main() {\n\tshow(3);\n\tshow(4611686018427387905);\n\tvar (text, count) = letters();\n"
             '\tConsole.print(f"{text.readCStringAt(0, 100)} {text.readCStringAt(5, 100).length}");\n'
             "\tfor (i32 given = 3; given > -4; given -= 6) {\n\t\tPoolView? all = pools(given);\n\t\tif (all == null) { return; }\n"
-            '\t\tConsole.print(f"{all.length} {all.length > 2 ? all[2].length_p : 0}");\n'
+            '\t\tConsole.print(f"{all.length} {all.length > 2 ? all[2].length_p : 0} '
+            '{refused(all, -1)} {refused(all, all.length)}");\n'
             "\t}\n}\n")
 
     def test_length_from_another_method_of_an_object(self):
