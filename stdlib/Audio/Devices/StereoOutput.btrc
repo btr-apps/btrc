@@ -1,0 +1,49 @@
+//! StereoOutput: the callback that plays a stereo source on any device.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.Devices.AudioBlock;
+
+/// Frames that a mono output is mixed in at a time.
+const i64 MONO_FRAMES = 256;
+
+/// Plays a stereo source through a stream of any channel count: on the two channels that the block names for stereo sound,
+/// while the others stay silent. A mono output gets the mean of both sides.
+public class StereoOutput implements IAudioCallback {
+	IStereoSource source;
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(MONO_FRAMES);
+
+	public StereoOutput(IStereoSource source) {
+		self.source = source;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		i64 left = block.stereoLeft;
+		i64 right = block.stereoRight;
+		i64 frames = block.frames;
+		if (left < 0 || left >= outputs.length || right < 0 || right >= outputs.length) {
+			return;
+		}
+		if (left == right) {
+			self.mix(outputs[left], frames);
+		} else {
+			self.source.processBlock(outputs[left], outputs[right], frames);
+		}
+	}
+
+	@dsp private void mix(MemoryRange<f32> mono, i64 frames) {
+		MemoryRange<f32> l = self.left;
+		MemoryRange<f32> r = self.right;
+		for (i64 done = 0; done < frames; done += MONO_FRAMES) {
+			i64 count = Math.min(frames - done, MONO_FRAMES);
+			self.source.processBlock(l, r, count);
+			for (i64 i = 0; i < count && i < l.length && i < r.length; i += 1) {
+				i64 at = done + i;
+				if (at >= 0 && at < mono.length) {
+					mono[at] = (l[i] + r[i]) * 0.5;
+				}
+			}
+		}
+	}
+}
