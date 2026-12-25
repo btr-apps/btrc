@@ -85,6 +85,8 @@ ErrorFacts linuxError(i32 code) {
 			return ErrorFacts(ErrorKind.InvalidPath, "EADDRNOTAVAIL", "address not available");
 		case 101:
 			return ErrorFacts(ErrorKind.Other, "ENETUNREACH", "network unreachable");
+		case 103:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNABORTED", "connection aborted");
 		case 104:
 			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNRESET", "connection reset by peer");
 		case 107:
@@ -95,6 +97,8 @@ ErrorFacts linuxError(i32 code) {
 			return ErrorFacts(ErrorKind.ConnectionRefused, "ECONNREFUSED", "connection refused");
 		case 113:
 			return ErrorFacts(ErrorKind.Other, "EHOSTUNREACH", "no route to host");
+		case 114:
+			return ErrorFacts(ErrorKind.WouldBlock, "EALREADY", "operation already in progress");
 		case 115:
 			return ErrorFacts(ErrorKind.WouldBlock, "EINPROGRESS", "operation now in progress");
 		default:
@@ -145,6 +149,8 @@ ErrorFacts appleError(i32 code) {
 			return ErrorFacts(ErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
 		case 36:
 			return ErrorFacts(ErrorKind.WouldBlock, "EINPROGRESS", "operation now in progress");
+		case 37:
+			return ErrorFacts(ErrorKind.WouldBlock, "EALREADY", "operation already in progress");
 		case 39:
 			return ErrorFacts(ErrorKind.InvalidPath, "EDESTADDRREQ", "destination address required");
 		case 40:
@@ -157,6 +163,8 @@ ErrorFacts appleError(i32 code) {
 			return ErrorFacts(ErrorKind.InvalidPath, "EADDRNOTAVAIL", "address not available");
 		case 51:
 			return ErrorFacts(ErrorKind.Other, "ENETUNREACH", "network unreachable");
+		case 53:
+			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNABORTED", "connection aborted");
 		case 54:
 			return ErrorFacts(ErrorKind.BrokenPipe, "ECONNRESET", "connection reset by peer");
 		case 57:
@@ -247,12 +255,18 @@ ErrorFacts windowsError(i32 code) {
 			return ErrorFacts(ErrorKind.InvalidPath, "WSAEINVAL", "invalid socket argument");
 		case 10035:
 			return ErrorFacts(ErrorKind.WouldBlock, "WSAEWOULDBLOCK", "socket operation would block");
+		case 10036:
+			return ErrorFacts(ErrorKind.WouldBlock, "WSAEINPROGRESS", "a blocking socket call is in progress");
+		case 10037:
+			return ErrorFacts(ErrorKind.WouldBlock, "WSAEALREADY", "socket operation already in progress");
 		case 10048:
 			return ErrorFacts(ErrorKind.AlreadyExists, "WSAEADDRINUSE", "socket address already in use");
 		case 10049:
 			return ErrorFacts(ErrorKind.InvalidPath, "WSAEADDRNOTAVAIL", "cannot assign requested address");
 		case 10051:
 			return ErrorFacts(ErrorKind.Other, "WSAENETUNREACH", "network unreachable");
+		case 10053:
+			return ErrorFacts(ErrorKind.BrokenPipe, "WSAECONNABORTED", "connection aborted");
 		case 10054:
 			return ErrorFacts(ErrorKind.BrokenPipe, "WSAECONNRESET", "connection reset by peer");
 		case 10057:

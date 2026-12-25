@@ -230,20 +230,24 @@ class RawUnit:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
         return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
 
+    def family(self, name: str) -> list[str]:
+        """A class, then its protocols and superclasses, in the order in which it takes a method from them."""
+        ask, found = [name], {}
+        while ask:
+            if (each := ask.pop()) not in found:
+                found[each] = None
+                ask += reversed(self.extends.get(each, ()))
+        return list(found)
+
     def message(self, name: str) -> RawFunc | None:
         """The method `Class.selector` as that class has it: its own, or the one of a protocol or a superclass. A class
         and its objects can each have one by the same name, which are `+Class.selector` and `-Class.selector`."""
         kind = name[:1] if name[:1] in ("+", "-") else ""
         owner, _, selector = name.removeprefix(kind).partition(".")
-        ask, seen = [owner], set()
-        while ask:
-            if (each := ask.pop()) in seen:
-                continue
-            seen.add(each)
+        for each in self.family(owner):
             key = f"{each}.{selector}"
             fn = self.functions.get(kind + key) or self.functions.get(key)
             if fn is None or kind and fn.is_static != (kind == "+"):
-                ask += reversed(self.extends.get(each, ()))
                 continue
             if not kind and f"+{key}" in self.functions:
                 raise BindingError("E0144", f"the class and its objects both have a method '{name}': "
