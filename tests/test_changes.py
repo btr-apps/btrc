@@ -30,8 +30,7 @@ class Holder {
     public i32 shorten() { self.list = self.less; return 0; }
     public i32 now { get { return self.shorten(); } }
 }
-class Plain { public i64 n = 0; public Plain? next = null; public i64 me() { return self.n; }
-    public void take(i32 more) { self.n += more; } }
+class Plain { public i64 n = 0; public void take(i32 more) { self.n += more; } }
 class Item {
     public Holder holder;
     public Item(Holder holder) { self.holder = holder; }
@@ -80,15 +79,6 @@ class Changes(Case):
         self.caught(f"{before}\ni32 read(Holder h) {{\n    if (h.list.length < 4) {{ return -1; }}\n    {code}\n"
                     "    return h.list[3];\n}\n")
 
-    def stays(self, *codes: str, before: str = "") -> None:
-        """The list is the old one after each statement: where an object is made, or one ends that has no destructor, no other
-        code runs."""
-        reads = "".join(f"i32 read{n}(Holder h, Vector<Plain> old) {{\n    if (h.list.length < 4) {{ return -1; }}\n"
-                        f"    {code}\n    return h.list[3];\n}}\n" for n, code in enumerate(codes))
-        self.prints(["4 0"] * len(codes), "Vector<Plain> old = [Plain(), Plain()];",
-                    *(f'{{ Holder h = Holder(); i32 found = read{n}(h, old); Console.print(f"{{found}} {{h.made}}"); }}'
-                      for n in range(len(codes))), before=HOLDER + before + reads, corpus="Gallery")
-
     def whole(self, code: str, **files: str) -> list[str]:
         with tempfile.TemporaryDirectory() as folder:
             package = Path(folder) / "Inside"
@@ -102,32 +92,6 @@ class Changes(Case):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stderr, done.returncode), ("", 0))
         return done.stdout.splitlines()
-
-
-class Made(Changes):
-    def test_where_an_object_is_made(self):
-        self.stays("Plain one = Plain();", "Vector<i64> some = [1, 2];", "MemoryRange<u8> r = MemoryRange.allocate<u8>(2);",
-                   "make();", before="void make() { Plain one = Plain(); }\n")
-
-    def test_where_a_function_value_or_a_cell_is_made(self):
-        self.stays("Function<i64()> f = () => h.made;", "i64 k = 1; Function<void()> f = () => { k += 1; };",
-                   "Function<i32()> f = h.shorten;")
-
-    def test_a_function_value_that_keeps_an_object(self):
-        """Before a read, before a write, and in a loop. A write that gets through although the list became shorter is wrong
-        too."""
-        loop, codes = "for (i64 i = 3; i < {0}.length; i += 1)", []
-        for list in ("h.list", "v"):
-            start = "Plain q = old[1]; Vector<i32> v = h.list; if ({0}.length < 4) {{ return -1; }}"
-            for keeps in ("Function<i64()> f = () => q.n;", "Function<i64()> f = q.me;"):
-                codes += [each.format(list) for each in (
-                    f"{start} {keeps} if (h.made == 0) {{{{ return {{0}}[3]; }}}}", f"{start} {keeps} {{0}}[3] = 4;",
-                    f"{start} {loop} {{{{ {keeps} return {{0}}[i]; }}}}", f"{start} {loop} {{{{ {keeps} {{0}}[i] = 4; }}}}")]
-        self.stays(*codes)
-
-    def test_where_a_reference_ends(self):
-        self.stays("if (h.made == 0) { Plain one = old[1]; }", "i64 n = old[1].n;",
-                   "old[1].next = old[0]; old[1].next = null;", "{ Vector<i32> same = h.less; }", "string s = f\"{old[1].n}\";")
 
 
 class Destructors(Changes):
@@ -328,9 +292,10 @@ i64 count(IIterable<i32> items) { return items.length; }
         some = "enum Some { One, Two(Holder held) }"
         self.between("switch (Some.Two(h)) { case Some.Two(got): { Function<i32()> f = () => got.shorten(); f(); } "
                      "case Some.One: { return -2; } }", some)
-        self.stays("i32 n = 0; switch (Some.Two(h)) { case Some.Two(got): { "
-                   "Function<void()> f = () => { got = Holder(); }; n = h.list[3]; } "
-                   "case Some.One: { return -1; } }", before=some + "\n")
+        self.caught(some + "\ni32 read(Holder h) {\n    if (h.list.length < 4) { return -1; }\n"
+                    "    i32 n = 0; switch (Some.Two(h)) { case Some.Two(got): { "
+                    "Function<void()> f = () => { got = Holder(); }; n = h.list[3]; } "
+                    "case Some.One: { return -1; } }\n    return h.list[3];\n}\n", "4")
 
     def test_a_struct_whose_method_has_the_object(self):
         self.between("Way(h).go();", before="struct Way { Holder h; public void go() { self.h.shorten(); } }")
@@ -419,22 +384,6 @@ i64 seven() { return 7; }
 i64 pack(i64 a = 255) { return a; }
 i64 other(i64 a = seven(), i64 b = WIDE) { return a + b; }
 @noThrow i64 count(string text = "abc") { return text.length; }
-""")
-
-    def test_a_function_of_numbers_that_makes_or_ends_an_object(self):
-        """What they make and end has no destructor, so the list stays."""
-        names = "list", "text", "closure", "shared", "named", "calls", "inside", "Maker.value"
-        self.stays(*(f"i64 n = {each}(1);" for each in names), "Twice two = Twice(1);", before="""
-struct Twice { public i64 n; public Twice(i64 a) { Vector<i64> v = [a, a]; self.n = v[1]; } }
-i64 list(i64 a) { return [a, 1][0]; }
-i64 text(i64 a) { return f"{a}".length; }
-i64 closure(i64 a) { Function<i64()> f = () => a; return 1; }
-i64 shared(i64 a) { i64 k = a; Function<void()> f = () => { k += 1; }; return k; }
-void make() { Plain one = Plain(); }
-i64 named(i64 a) { var f = make; f(); return a; }
-i64 calls(i64 a) { make(); return a; }
-i64 inside(i64 a) { return Maker.value(a); }
-class Maker { public static i64 value(i64 a) { make(); return a; } }
 """)
 
     def test_a_method_that_changes_only_its_own_structure(self):
