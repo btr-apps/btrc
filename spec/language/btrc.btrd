@@ -190,7 +190,7 @@ Declaration exportedDeclaration(String name, Declaration declaration);
 Declaration inlineDeclaration(Declaration declaration);
 
 /// Where the program starts.
-@irreducible("result main() { body ... }") @entry
+@irreducible("result main() { body ... }") @entry @forbids(gpuComputeOnly, gpuVertexOnly, gpuPixelOnly)
 Declaration main(Type<void> result, @body Statement body);
 
 /// One parameter of a function.

@@ -193,6 +193,7 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     nodes, rows, pairs, known = graph(modules)
     run(nodes, rows, known)
     roots: list[tuple] = []
+    entry: set[str] = set()
     facts: list[list] = []
     found: dict[tuple, tuple] = {}  # an error in a generic declaration is one error, not one for each instance
     makers: dict[tuple, tuple] = {}  # each constructor, with the type that it makes an object of
@@ -220,7 +221,10 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                     opening = (f"{who} forbids '{plain(forbid)}', reached" if closure is True or risk is None
                                else f"{who} reaches")
                     state = LATER if late else PLAIN
-                    if forbid in shared:
+                    if risk is None and forbid in info.get("entry", ()):
+                        entry.add(forbid)
+                        state = OWNED  # every closure the program can call is made on the way from its entry
+                    elif forbid in shared:
                         state = GIVEN if risk else SENT if risk is None else PLAIN
                     roots.append((what, forbid, state, (path, lbl, n), (opening, risk or "", forbids), calls))
 
@@ -263,8 +267,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         return [("a write to an object" if effect == WRITE else f"'{plain(effect)}'", []) for effect, _ in info.get(
             "direct", ()) if matching_forbid((forbid,), effect) or state is GIVEN and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'")]) for name, forbids, caught, _, lent in info.get("vcalls", ())
-            if not (covers(forbids, (forbid,)) or caught and forbid == err_eff or forbid == STATIC
-                    or (state is OWNED if forbid in shared else lent))]
+            if not (state is OWNED or covers(forbids, (forbid,)) or caught and forbid == err_eff
+                    or forbid not in shared and lent)]
 
     changes: dict[tuple, str] = {}  # each static field whose object the program changes, and what does so
 
@@ -273,6 +277,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         """Every node that reaches one that breaks a restriction, with what is known there, and the next
         one on its way there."""
         states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED,) if forbid == STATIC else (PLAIN, LATER)
+        if forbid in entry and OWNED not in states:
+            states += (OWNED,)
         todo = [(key, state) for state in states for key in suspects if broken(key, state, forbid, changed)]
         ahead: dict[tuple, tuple | None] = dict.fromkeys(todo)
         for at in todo:
