@@ -6,7 +6,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +16,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_build import run_program  # noqa: E402
 
 
 class _SharedStoreTestCase(unittest.TestCase):
