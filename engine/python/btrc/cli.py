@@ -126,30 +126,10 @@ def built(pkg: str, vals: dict, check_only: bool = False):
 
 
 def cmd_fmt(paths: list[str], vals: dict) -> int:
-    from pathlib import Path
-    from . import formatter, jobs
-    loaded = jobs.language({"language": str(Path(vals["--language"]).resolve()), "identity": "fmt"})
-    suffix = f".{loaded.name}"
-    check_only = "--check" in vals["_flags"]
-    files: list[Path] = []
-    for raw in paths:
-        p = Path(raw)
-        if p.is_dir():
-            files += [c for c in sorted(p.rglob(f"*{suffix}")) if "build" not in c.relative_to(p).parts]
-        else:
-            files.append(p)
-    dirty = 0
-    for f in files:
-        try:
-            _, changed = formatter.format_file(f, vals["--language"], write=not check_only)
-        except formatter.FormatError as err:
-            print(f"{f}:{err}", file=sys.stderr)
-            return 1
-        if changed:
-            dirty += 1
-            if check_only:
-                print(f"needs formatting: {f}", file=sys.stderr)
-    return 1 if (check_only and dirty) else 0
+    import subprocess
+    from . import formatter
+    flags = [each for each in vals["_flags"] if each == "--check"]
+    return subprocess.run([*formatter.command(vals["--store"], vals["--language"]), *flags, *paths]).returncode
 
 
 def cmd_bind(pkg: str, vals: dict) -> int:

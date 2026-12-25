@@ -58,7 +58,7 @@ class VulkanStage implements IStage {
 
 	public void withChain(Function<void(IGpuSwapchain)> use) {
 		VkSurfaceKHR surface = createHeadlessSurface(self.vulkan); try {
-		IGpuSwapchain chain = self.vulkan.createSurfaceSwapchain(SwapchainDesc(N, N, 60.0), surface); try {
+		IGpuSwapchain chain = self.vulkan.createSurfaceSwapchain(SwapchainDesc(N, N), surface); try {
 			use(chain);
 		} finally { chain.close(); } } finally { destroySurface(self.vulkan, surface); }
 	}

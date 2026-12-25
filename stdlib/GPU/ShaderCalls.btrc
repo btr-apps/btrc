@@ -6,8 +6,10 @@ import Library.Core.Gpu.GpuArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
+import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.Resources;
 import Library.GPU.ShaderModule;
 
 /// The pipeline of a function, which ends with this object.
@@ -23,33 +25,63 @@ class ReadyPipeline {
 	}
 }
 
+/// The render pipeline of two functions, which ends with this object.
+class ReadyDraw {
+	GpuRenderPipeline pipeline;
+
+	ReadyDraw(@closes GpuRenderPipeline pipeline) {
+		self.pipeline = pipeline;
+	}
+
+	@noThrow void close() {
+		self.pipeline.close();
+	}
+}
+
+/// What a render pipeline of `ShaderCalls` is for.
+struct DrawKey {
+	/// The numbers of the two functions.
+	const u64 vertex;
+	const u64 pixel;
+	/// The formats of the pass's textures: a byte for each color and one for the depth, which is 0 if there is none.
+	const u64 colors;
+	const u64 depth;
+	const i32 sampleCount;
+	const bool isBlended;
+}
+
 /// Runs `@gpu` functions with the buffers, textures and values that an app passes to them:
 ///
 ///     ShaderCalls shaders = ShaderCalls(device);
 ///     encoder.beginComputePass();
 ///     shaders.dispatch(encoder, Gpu.call(brighten, input.argument(), output.argument(), 1.5), width, height);
 ///     encoder.endComputePass();
+///     encoder.beginRenderPass(ColorAttachmentDesc(target.id));
+///     shaders.draw(encoder, Gpu.call(corner, corners.argument(), place), Gpu.call(shade, picture.argument(), smooth.argument()), 3);
+///     encoder.endRenderPass();
 ///
-/// The program has each function compiled for the GPUs of its system. The first dispatch of one makes its pipeline, which
-/// takes long: `prepare` does it ahead of time.
+/// The program has each function compiled for the GPUs of its system. The first dispatch of one makes its pipeline, and so
+/// does the first draw of two in a pass with textures of other formats. That takes long: `prepare` does it ahead of time for
+/// a dispatch.
 ///
-/// An app makes the pipeline of a draw itself, since it says more than two functions do. `module` has the functions for
-/// it, and `bind` passes the arguments of each:
+/// A draw that needs more than `draw` can say, such as vertex buffers, indexes or a stencil test, has a pipeline that the
+/// app makes. `module` has the functions for it, and `bind` passes the arguments of each:
 ///
 ///     GpuRenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(corner), shaders.module(shade)));
 ///     encoder.setRenderPipeline(pipeline.id);
 ///     shaders.bind(encoder, Gpu.call(corner, corners.argument(), place));
-///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument(), 0.5));
-///     encoder.draw(3);
+///     shaders.bind(encoder, Gpu.call(shade, picture.argument(), smooth.argument()));
+///     encoder.drawIndexed(36);
 ///
 /// `constants` are the values of `@specialize` constants, for all functions that this object runs. A variant of them needs
-/// an object of its own, and has its own pipelines. A render pipeline takes them in its description.
+/// an object of its own, and has its own pipelines. A pipeline that the app makes takes them in its description.
 ///
 ///     ShaderCalls fast = ShaderCalls(device, [ShaderSpecConstant.fromU32(0, 5)]);
 public class ShaderCalls {
 	GpuDevice device;
 	// By the number of the function.
 	Map<u64, ReadyPipeline> ready;
+	Map<DrawKey, ReadyDraw> readyDraws;
 	// The value of one parameter, on its way to the encoder.
 	MemoryRange<u8> value;
 	Vector<ShaderSpecConstant> constants;
@@ -58,6 +90,7 @@ public class ShaderCalls {
 		self.device = device;
 		self.constants = constants;
 		self.ready = Map<u64, ReadyPipeline>();
+		self.readyDraws = Map<DrawKey, ReadyDraw>();
 		self.value = MemoryRange.allocate<u8>(4096);
 	}
 
@@ -116,6 +149,52 @@ public class ShaderCalls {
 		encoder.dispatch(groups(width, ready.pipeline.workgroupX), groups(height, ready.pipeline.workgroupY), groups(depth, ready.pipeline.workgroupZ));
 	}
 
+	/// Records a draw of `vertices` vertices, three for each triangle, in the encoder's render pass. `vertex` says where they
+	/// are, and `pixel` what color the pixels in between get.
+	///
+	/// It draws over what is there. With `isBlended`, a color covers it only as far as its alpha says. In a pass with a depth
+	/// texture, only pixels that are nearer than what is there are drawn, and their depth is kept.
+	public void draw(GpuCommandEncoder encoder, GpuCall vertex, GpuCall pixel, i32 vertices, i32 instances = 1, bool isBlended = false) {
+		RenderPassDesc pass = encoder.openRenderPass("ShaderCalls.draw");
+		encoder.setRenderPipeline(self.drawPipelineOf(pass, vertex, pixel, isBlended).pipeline.id);
+		self.bind(encoder, vertex);
+		self.bind(encoder, pixel);
+		encoder.draw(vertices, instances);
+	}
+
+	private ReadyDraw drawPipelineOf(RenderPassDesc pass, GpuCall vertex, GpuCall pixel, bool isBlended) {
+		GpuResourceTable open = self.device.gpuImpl.resources;
+		Vector<ColorAttachmentDesc> colors = pass.colorAttachments;
+		u64 colorFormats = 0;
+		i32 sampleCount = 1;
+		for (i64 i = 0; i < colors.length; i += 1) {
+			GpuTextureFacts facts = open.textureFacts(colors[i].textureId, "the render pass's color texture");
+			colorFormats |= u64(facts.format) << u64(i * 8);
+			sampleCount = facts.sampleCount;
+		}
+		DepthStencilAttachmentDesc? depth = pass.depthStencilAttachment;
+		GpuFormat? depthFormat = null;
+		if (depth != null) {
+			GpuTextureFacts facts = open.textureFacts(depth.textureId, "the render pass's depth texture");
+			depthFormat = facts.format;
+			sampleCount = facts.sampleCount;
+		}
+		DrawKey key = DrawKey(GpuArguments.key(vertex), GpuArguments.key(pixel), colorFormats, depthFormat == null ? 0 : u64(depthFormat), sampleCount, isBlended);
+		ReadyDraw? found = self.readyDraws[key];
+		if (found != null) {
+			return found;
+		}
+		Vector<ColorTargetState> targets = Vector<ColorTargetState>(colors.length);
+		for color in colors {
+			targets.push(ColorTargetState(open.textureFacts(color.textureId, "the render pass's color texture").format, isBlended));
+		}
+		DepthStencilState? depthTest = depthFormat == null ? null : DepthStencilState(depthFormat, depthWrite = true);
+		RenderPipelineDesc drawing = RenderPipelineDesc(self.module(vertex), self.module(pixel), targets, depthTest, sampleCount = sampleCount, specializationConstants = self.constants, label = GpuArguments.name(pixel));
+		ReadyDraw made = ReadyDraw(self.device.createRenderPipeline(drawing));
+		self.readyDraws[key] = made;
+		return made;
+	}
+
 	/// Passes the call's arguments to the function in the encoder's pass, for the draws or dispatches that follow. The
 	/// other function of a draw keeps what it has.
 	public void bind(GpuCommandEncoder encoder, GpuCall call) {
@@ -134,7 +213,7 @@ public class ShaderCalls {
 				case GpuArgument.Value(size):
 					{
 						GpuArguments.copyValue(call, n, self.value);
-						encoder.setPushConstants(slot, stage, self.value.slice(0, i64(size)));
+						encoder.setPushConstants(slot, stage, self.value.subrange(0, i64(size)));
 					}
 				case GpuArgument.None:
 					{}
@@ -149,6 +228,10 @@ public class ShaderCalls {
 				made.close();
 			}
 			self.ready.clear();
+			for made in self.readyDraws.values() {
+				made.close();
+			}
+			self.readyDraws.clear();
 		} catch (IError ignored) {}
 	}
 }

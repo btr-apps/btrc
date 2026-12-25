@@ -125,9 +125,6 @@ void requireSwapchainDesc(SwapchainDesc desc, GpuLimits limits) {
 	if (desc.bufferCount < 2 || desc.bufferCount > 3) {
 		throw InvalidArgumentError(f"a swapchain has 2 or 3 images, and not {desc.bufferCount}");
 	}
-	if (desc.refreshRateHz != 0.0) {
-		requireRefreshRate(desc.refreshRateHz);
-	}
 }
 
 /// `side` is the most that the device allows.
