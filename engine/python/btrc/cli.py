@@ -124,13 +124,6 @@ def built(pkg: str, vals: dict, check_only: bool = False):
     return res
 
 
-def cmd_fmt(paths: list[str], vals: dict) -> int:
-    import subprocess
-    from . import formatter
-    flags = [each for each in vals["_flags"] if each == "--check"]
-    return subprocess.run([*formatter.command(vals["--store"], vals["--language"]), *flags, *paths]).returncode
-
-
 def cmd_bind(pkg: str, vals: dict) -> int:
     from . import declarations, ide, tools
     workspace = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
@@ -219,7 +212,9 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
     if cmd == "check" and len(rest) == 1:
         return int(bool(built(rest[0], vals, check_only=True).diagnostics))
     if cmd == "fmt" and rest:
-        return cmd_fmt(rest, vals)
+        from . import formatter
+        command = formatter.command(vals["--store"], vals["--language"])
+        return start([*command, *vals["_flags"] & {"--check"}, *rest], own)
     if cmd == "bind" and len(rest) == 1:
         return cmd_bind(rest[0], vals)
     if cmd == "queries" and len(rest) < 2:
