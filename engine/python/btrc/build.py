@@ -63,9 +63,12 @@ class Inputs:
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml"))
                       if p != os.path.join(language, "schema.btrd"))
-        self.engine = python + [META] + btrd
+        # What writes a target's files belongs to the engine, although it's a program in btrc.
+        writer = sorted(file for name in ("shader-writer", "tool-requests")
+                        for folder in [os.path.join(ROOT, "tools", name)] for file in sources(folder, folder, ("",)))
+        self.engine = python + writer + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
-        self.labels = {**{p: os.path.relpath(p, ENGINE) for p in python},
+        self.labels = {**{p: os.path.relpath(p, ENGINE) for p in (*python, *writer)},
                        **{p: os.path.relpath(p, language) for p in btrd}, META: os.path.basename(META)}
         self.suffixes: tuple = ()
         self.packages: list[tuple] = []

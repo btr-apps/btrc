@@ -1,0 +1,486 @@
+//! ClassFile: the public methods and the constants in a class file, which chapter 4 of the specification of the JVM describes.
+
+import DeclarationReaders.Declarations;
+import Library.Core.Bytes.{ASCII, ByteReader};
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+
+const u32 CLASS_FILE = 0xCAFEBABE;
+/// What a declaration is, in the bits of its access.
+const i64 IS_PUBLIC = 0x0001;
+const i64 IS_STATIC = 0x0008;
+const i64 IS_CONSTANT = 0x0019;
+/// How deep the values of an annotation can be in each other.
+const i64 DEEPEST = 32;
+
+/// An entry of a class's pool of constants. `TextAt` is a string and `ClassAt` a class, by the entry with the text or the name.
+/// `Unused` are those that no declaration needs.
+enum PoolEntry { Unused, Text(MemoryRange<u8> bytes), Int(i64 value), Long(i64 value), TextAt(i64 entry), ClassAt(i64 entry) }
+
+/// Something more that a file says of a class, a field or a method.
+struct Attribute {
+	const string name;
+	const ByteReader bytes;
+
+	Attribute(string name, ByteReader bytes) {
+		self.name = name;
+		self.bytes = bytes;
+	}
+}
+
+/// An annotation by the last part of its name, with the whole numbers that it's given.
+class Annotation {
+	const string name;
+	Map<string, i64> numbers = {};
+
+	Annotation(string name) {
+		self.name = name;
+	}
+}
+
+public class ClassFile {
+	/// The whole name of the class: `android/os/PowerManager$WakeLock`.
+	public string name = "";
+	const string origin;
+	const Wanted wanted;
+	const ByteReader bytes;
+	Vector<PoolEntry> pool = [PoolEntry.Unused];
+	bool closeable = false;
+
+	/// Reads the pool, and what the class is. `origin` is the file's name for errors.
+	public ClassFile(MemoryRange<u8> data, string origin, Wanted wanted) {
+		self.origin = origin;
+		self.wanted = wanted;
+		self.bytes = ByteReader(data, f"{origin}: the class file ends too early");
+		if (self.bytes.readU32BE() != CLASS_FILE) {
+			throw self.wrong("this is no class file of the JVM");
+		}
+		self.bytes.skip(4);
+		self.readPool();
+		self.bytes.skip(2);
+		self.name = self.classAt(self.count());
+		if (!isClassName(self.name)) {
+			throw self.wrong(f"'{self.name}' can't be the name of a class");
+		}
+		self.bytes.skip(2);
+		Set<string> closeable = wanted.words("java_closeable");
+		for (i64 left = self.count(); left > 0; left -= 1) {
+			self.closeable = closeable.has(self.classAt(self.count())) || self.closeable;
+		}
+	}
+
+	FormatError wrong(string what) {
+		return FormatError(f"{self.origin}: {what}");
+	}
+
+	/// The next number of 16 bits, which is how a class file counts.
+	i64 count() {
+		return i64(self.bytes.readU16BE());
+	}
+
+	void readPool() {
+		i64 length = self.count();
+		while (self.pool.length < length) {
+			u8 tag = self.bytes.readU8();
+			switch (tag) {
+				case 1:
+					self.pool.push(PoolEntry.Text(self.bytes.readBytes(self.count())));
+				case 3:
+					self.pool.push(PoolEntry.Int(i64(self.bytes.readI32BE())));
+				case 5:
+					self.pool.push(PoolEntry.Long(self.bytes.readI64BE()));
+					self.pool.push(PoolEntry.Unused); // one of 64 bits has two numbers in the pool
+				case 6:
+					self.bytes.skip(8);
+					self.pool.push(PoolEntry.Unused);
+					self.pool.push(PoolEntry.Unused);
+				case 7:
+					self.pool.push(PoolEntry.ClassAt(self.count()));
+				case 8:
+					self.pool.push(PoolEntry.TextAt(self.count()));
+				case 16, 19, 20:
+					self.bytes.skip(2);
+					self.pool.push(PoolEntry.Unused);
+				case 15:
+					self.bytes.skip(3);
+					self.pool.push(PoolEntry.Unused);
+				case 4, 9, 10, 11, 12, 17, 18:
+					self.bytes.skip(4);
+					self.pool.push(PoolEntry.Unused);
+				default:
+					throw self.wrong(f"the pool of constants has an entry of the unknown kind {tag}");
+			}
+		}
+	}
+
+	PoolEntry entry(i64 at) {
+		if (at <= 0 || at >= self.pool.length) {
+			throw self.wrong(f"the pool of constants has no entry {at}");
+		}
+		return self.pool[at];
+	}
+
+	string textAt(i64 at) {
+		switch (self.entry(at)) {
+			case PoolEntry.Text(bytes):
+				return UTF8.decodeLossy(bytes);
+			default:
+				throw self.wrong(f"entry {at} of the pool of constants is no text");
+		}
+	}
+
+	string classAt(i64 at) {
+		switch (self.entry(at)) {
+			case PoolEntry.ClassAt(name):
+				return self.textAt(name);
+			default:
+				throw self.wrong(f"entry {at} of the pool of constants is no class");
+		}
+	}
+
+	Vector<Attribute> attributes() {
+		Vector<Attribute> all = [];
+		for (i64 left = self.count(); left > 0; left -= 1) {
+			string name = self.textAt(self.count());
+			MemoryRange<u8> bytes = self.bytes.readBytes(i64(self.bytes.readU32BE()));
+			all.push(Attribute(name, ByteReader(bytes, f"{self.origin}: the attribute {name} ends too early")));
+		}
+		return all;
+	}
+
+	/// Adds the class itself, under its short name and as a descriptor writes it.
+	public void typeInto(Found found) {
+		for name in [shortName(self.name), f"L{self.name};"] {
+			if (!found.types.has(name)) {
+				found.types[name] = declaration("RawType", {
+					"name": JSONValue.Text(shortName(self.name)),
+					"kind": JSONValue.Text("contract"),
+					"closeable": JSONValue.Bool(self.closeable),
+					"header": JSONValue.Text(self.origin),
+				});
+			}
+		}
+	}
+
+	/// Adds the fields and methods that the binding wants, and notes the classes that they mention. It comes once, after which
+	/// the file is read.
+	public void membersInto(Found found, Set<string> mentioned) {
+		for (i64 left = self.count(); left > 0; left -= 1) {
+			i64 access = self.count();
+			string name = self.textAt(self.count());
+			string type = self.textAt(self.count());
+			for attribute in self.attributes() {
+				if (attribute.name == "ConstantValue" && (access & IS_CONSTANT) == IS_CONSTANT) {
+					self.addConstant(found, name, type, i64(attribute.bytes.readU16BE()));
+				}
+			}
+		}
+		for (i64 left = self.count(); left > 0; left -= 1) {
+			i64 access = self.count();
+			string name = self.textAt(self.count());
+			string type = self.textAt(self.count());
+			Vector<Attribute> attributes = self.attributes();
+			if ((access & IS_PUBLIC) != 0 && name != "<clinit>") {
+				self.addMethod(found, mentioned, name, type, (access & IS_STATIC) != 0, attributes);
+			}
+		}
+	}
+
+	/// Adds a declaration under those of its names that the binding wants. The first one with a name counts.
+	void add(Map<string, JSONValue> all, string member, string type, JSONValue made) {
+		for owner in [shortName(self.name), self.name] {
+			for name in [f"{owner}.{member}", f"{owner}.{member}{type}"] {
+				if (self.wanted.names.has(name) && !all.has(name)) {
+					all[name] = made;
+				}
+			}
+		}
+	}
+
+	void addConstant(Found found, string name, string type, i64 at) {
+		if (!isMemberName(name)) {
+			throw self.wrong(f"'{name}' can't be the name of a field");
+		}
+		bool isText = self.wanted.words("java_string_desc").has(type);
+		string? value = null;
+		string kind = "";
+		switch (self.entry(at)) {
+			case PoolEntry.TextAt(text):
+				if (!isText) {
+					throw self.wrong(f"{name} has the type {type}, and its value is a text");
+				}
+				value = literal(self.textAt(text));
+			case PoolEntry.Int(number):
+				value = f"{number}";
+				kind = "int";
+			case PoolEntry.Long(number):
+				value = f"{number}";
+				kind = "long";
+			case PoolEntry.Unused:
+				return; // a number with a fraction, which a binding can't have yet
+			default:
+				throw self.wrong(f"{name} has a value that is no constant");
+		}
+		if (kind != "" && (isText || !self.wanted.types.has(type))) {
+			throw self.wrong(f"{name} has the type {type}, and its value is a whole number");
+		}
+		if (value != null) {
+			self.add(found.constants, name, "", declaration("RawConst", {
+				"name": JSONValue.Text(name),
+				"value": JSONValue.Text(value),
+				"type_hint": JSONValue.Text(isText ? "<cstr>" : type),
+				"header": JSONValue.Text(self.origin),
+				"nullable": JSONValue.Bool(false),
+				"is_macro": JSONValue.Bool(true),
+				"c_tag": JSONValue.Text(kind),
+			}));
+		}
+	}
+
+	void addMethod(Found found, Set<string> mentioned, string name, string type, bool isStatic, Vector<Attribute> attributes) {
+		if (!isMemberName(name)) {
+			throw self.wrong(f"'{name}' can't be the name of a method");
+		}
+		Vector<string> types = typesOf(type);
+		Vector<Annotation> annotations = [];
+		Vector<Vector<Annotation>> ofParameters = [];
+		Vector<string> names = [];
+		for attribute in attributes {
+			ByteReader bytes = attribute.bytes;
+			if (attribute.name == "MethodParameters") {
+				for (i64 left = i64(bytes.readU8()); left > 0; left -= 1) {
+					i64 at = i64(bytes.readU16BE());
+					names.push(at == 0 ? "" : self.textAt(at));
+					bytes.skip(2);
+				}
+			} else if (attribute.name == "RuntimeVisibleAnnotations" || attribute.name == "RuntimeInvisibleAnnotations") {
+				annotations.extend(self.annotationsIn(bytes));
+			} else if (attribute.name == "RuntimeVisibleParameterAnnotations" || attribute.name == "RuntimeInvisibleParameterAnnotations") {
+				i64 count = i64(bytes.readU8());
+				for (i64 i = 0; i < count; i += 1) {
+					if (i == ofParameters.length) {
+						ofParameters.push([]);
+					}
+					ofParameters[i].extend(self.annotationsIn(bytes));
+				}
+			}
+		}
+		bool makes = name == "<init>";
+		TypeName result = TypeName(makes ? f"L{self.name};" : types[types.length - 1]);
+		result.nullable = makes ? false : self.nullable(annotations);
+		result.ownership = result.raw.startsWith("L") ? "retained" : "";
+		Vector<JSONValue> parameters = [];
+		for (i64 i = 0; i < types.length - 1; i += 1) {
+			TypeName each = TypeName(types[i]);
+			each.nullable = i < ofParameters.length ? self.nullable(ofParameters[i]) : null;
+			parameters.push(parameterOf(i < names.length && names[i] != "" ? names[i] : f"arg{i}", each));
+		}
+		i64 before = found.functions.length;
+		self.add(found.functions, makes ? "new" : name, type, declaration("RawFunc", {
+			"name": JSONValue.Text(name),
+			"result": result.value(),
+			"params": JSONValue.Array(parameters),
+			"kind": JSONValue.Text("jvm_fn"),
+			"owner": JSONValue.Text(self.name),
+			"is_static": JSONValue.Bool(makes || isStatic),
+			"jni_sig": JSONValue.Text(type),
+			"thread": JSONValue.Text(self.thread(annotations)),
+			"availability": JSONValue.Text(self.availability(annotations)),
+			"header": JSONValue.Text(self.origin),
+		}));
+		if (found.functions.length > before) {
+			for each in types {
+				string item = each.slice(each.lastIndexOf("[") + 1, each.length);
+				if (item.startsWith("L")) {
+					mentioned.add(item.slice(1, item.length - 1));
+				}
+			}
+		}
+	}
+
+	/// Whether something can be null, by the first annotation that says it.
+	bool? nullable(Vector<Annotation> annotations) {
+		for each in annotations {
+			if (self.wanted.words("java_nullable").has(each.name)) {
+				return true;
+			}
+			if (self.wanted.words("java_nonnull").has(each.name)) {
+				return false;
+			}
+		}
+		return null;
+	}
+
+	string thread(Vector<Annotation> annotations) {
+		for each in annotations {
+			if (self.wanted.words("java_ui_thread").has(each.name)) {
+				return "ui";
+			}
+			if (self.wanted.words("java_worker_thread").has(each.name)) {
+				return "worker";
+			}
+		}
+		return "";
+	}
+
+	/// The version of the system that a method needs: `@RequiresApi(29)` or `@RequiresApi(api = 29)`.
+	string availability(Vector<Annotation> annotations) {
+		for each in annotations {
+			if (self.wanted.words("java_availability").has(each.name)) {
+				i64? version = each.numbers["api"] || each.numbers["value"];
+				return version == null ? "api " : f"api {version}";
+			}
+		}
+		return "";
+	}
+
+	Vector<Annotation> annotationsIn(ByteReader bytes) {
+		Vector<Annotation> all = [];
+		for (i64 left = i64(bytes.readU16BE()); left > 0; left -= 1) {
+			all.push(self.annotationIn(bytes, 0));
+		}
+		return all;
+	}
+
+	Annotation annotationIn(ByteReader bytes, i64 depth) {
+		string type = self.textAt(i64(bytes.readU16BE()));
+		string name = type.slice(0, Math.max(type.length - 1, 0));
+		Annotation made = Annotation(name.slice(Math.max(0, Math.max(name.lastIndexOf("/"), name.lastIndexOf("$"))) + 1, name.length));
+		for (i64 left = i64(bytes.readU16BE()); left > 0; left -= 1) {
+			string key = self.textAt(i64(bytes.readU16BE()));
+			i64? number = self.valueIn(bytes, depth);
+			if (number != null) {
+				made.numbers[key] = number;
+			}
+		}
+		return made;
+	}
+
+	/// Passes over a value of an annotation, and returns it if it's an `int`.
+	i64? valueIn(ByteReader bytes, i64 depth) {
+		if (depth > DEEPEST) {
+			throw self.wrong("the values of an annotation are too deep in each other");
+		}
+		u8 kind = bytes.readU8();
+		switch (kind) {
+			case 'I':
+				switch (self.entry(i64(bytes.readU16BE()))) {
+					case PoolEntry.Int(number):
+						return number;
+					default:
+						throw self.wrong("an annotation has an `int` that is no number");
+				}
+			case 'B', 'C', 'D', 'F', 'J', 'S', 'Z', 's', 'c':
+				bytes.skip(2);
+			case 'e':
+				bytes.skip(4);
+			case '@':
+				self.annotationIn(bytes, depth + 1);
+			case '[':
+				for (i64 left = i64(bytes.readU16BE()); left > 0; left -= 1) {
+					self.valueIn(bytes, depth + 1);
+				}
+			default:
+				throw self.wrong(f"an annotation has a value of the unknown kind {kind}");
+		}
+		return null;
+	}
+}
+
+/// The types in a method's descriptor, with the one of the result at the end: `(I[J)V` has `I`, `[J` and `V`.
+public Vector<string> typesOf(string descriptor) {
+	Vector<string> types = [];
+	i64 close = descriptor.indexOf(")");
+	if (!descriptor.startsWith("(") || close < 0) {
+		throw FormatError(f"'{descriptor}' describes no method");
+	}
+	i64 at = 1;
+	while (at < close) {
+		i64 end = typeEnd(descriptor, at, false);
+		types.push(descriptor.slice(at, end));
+		at = end;
+	}
+	if (at != close || typeEnd(descriptor, close + 1, true) != descriptor.length) {
+		throw FormatError(f"'{descriptor}' describes no method");
+	}
+	types.push(descriptor.slice(close + 1, descriptor.length));
+	return types;
+}
+
+/// Where the type ends that begins at `start`.
+i64 typeEnd(string descriptor, i64 start, bool canBeVoid) {
+	i64 at = start;
+	while (at < descriptor.length && descriptor.byteAt(at) == '[') {
+		at += 1;
+	}
+	if (at < descriptor.length) {
+		u8 kind = descriptor.byteAt(at);
+		if ("BCDFIJSZ".contains(string.fromByte(kind)) || (kind == 'V' && canBeVoid && at == start)) {
+			return at + 1;
+		}
+		i64 end = descriptor.indexOf(";", at);
+		if (kind == 'L' && end > 0 && isClassName(descriptor.slice(at + 1, end))) {
+			return end + 1;
+		}
+	}
+	throw FormatError(f"'{descriptor}' has something at {at} that is no type");
+}
+
+/// Whether a text is the whole name of a class. It gets into the binding's source, so nothing else can be in it.
+bool isClassName(string text) {
+	for part in text.split("/") {
+		if (part == "" || !isName(part, "$_")) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool isMemberName(string text) {
+	return text != "" && isName(text, "$_<>");
+}
+
+bool isName(string text, string others) {
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 letter = text.byteAt(i);
+		if (!ASCII.isAlphaNum(letter) && !others.contains(string.fromByte(letter))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// The name of a class in btrc: `PowerManager_WakeLock` for `android/os/PowerManager$WakeLock`.
+public string shortName(string type) {
+	return fileName(type).replace("$", "_");
+}
+
+/// A text as a literal of btrc, or null if it has a byte that a literal can't have.
+string? literal(string text) {
+	StringBuilder made = StringBuilder();
+	made.append("\"");
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 byte = text.byteAt(i);
+		switch (byte) {
+			case '\\':
+				made.append("\\\\");
+			case '"':
+				made.append("\\\"");
+			case '\n':
+				made.append("\\n");
+			case '\r':
+				made.append("\\r");
+			case '\t':
+				made.append("\\t");
+			case '\0':
+				made.append("\\0");
+			default:
+				if (byte < 0x20) {
+					return null;
+				}
+				made.appendByte(byte);
+		}
+	}
+	made.append("\"");
+	return made.toString();
+}

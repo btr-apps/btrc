@@ -490,46 +490,61 @@ void main() {
 """)
 
     def test_a_tile_that_has_no_room(self):
-        # A tile gets finer in place without an allocation, so there is none that could fail.
-        self.prints(["failed 0, wrong 0"], "GPU System", "GPU.TilePyramid", """
+        # The slots need no memory, but the encoder that the upload is recorded in may: then the tile isn't there.
+        self.prints(["failed true, wrong 0"], "GPU System", "GPU.CommandEncoder GPU.Device GPU.Formats GPU.Tile GPU.TileStore", """
 import Library.Core.Concurrency.JobQueue;
 class Count { public i64 count = 0; }
+/// A store with an encoder for its uploads.
 class Tiles {
-	public TilePyramidCache cache;
-	public Tiles(@closes TilePyramidCache cache) { self.cache = cache; }
-	~Tiles() { self.cache.close(); }
+	public TileStore store;
+	public GpuCommandEncoder encoder;
+	public Tiles(GpuDevice device, i64 slots, JobGroup jobs) {
+		self.store = TileStore(device, 4, 4, GpuFormat.R8Unorm, i32(slots), 1 << 20, jobs);
+		self.encoder = device.createCommandEncoder();
+	}
+	public bool put(i64 index, TileLodState lod, MemoryRange<u8> pixels) {
+		return self.store.put(self.encoder, TileKey(1, i32(index), 0), lod, pixels);
+	}
+	~Tiles() { self.store.close(); }
 }
-/// Whether every tile in the cache is in a slot of its own, and no other slot is taken.
-bool isWhole(TilePyramidCache cache, i64 tiles) {
+/// Whether every tile in the store is in a slot of its own, and no other slot is taken.
+bool isWhole(TileStore store, i64 tiles) {
 	Set<i64> used = Set<i64>();
 	i64 found = 0;
 	for (i64 index = 0; index < tiles; index += 1) {
-		TileEntry? entry = cache.tile(TileKey(1, i32(index), 0));
+		TileEntry? entry = store.tile(TileKey(1, i32(index), 0));
 		if (entry == null) { continue; }
 		found += 1;
-		if (!used.add(entry.slotIndex) || entry.key.x != i32(index)) { return false; }
+		if (!used.add(i64(entry.layer) * 3 + i64(entry.mipLevel)) || entry.key.x != i32(index)) { return false; }
 	}
-	return found == cache.residentCount && found == cache.activeSlotCount;
+	return found == store.residentCount;
 }
-/// One tile more for a cache with `size` of them, or more detail of the last one that `isThere`.
-bool isFailing(JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
-	Tiles tiles = Tiles(TilePyramidCache(slots, 40, 100000, jobs));
-	TilePyramidCache cache = tiles.cache;
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(4);
-	for (i64 index = 0; index < size; index += 1) { cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.LowRes, pixels); }
-	i32 next = i32(isThere ? size - 1 : size);
+/// One tile more for a store with `size` of them, or more detail of the last one that `isThere`.
+bool isFailing(GpuDevice device, JobGroup jobs, i64 slots, i64 size, bool isThere, i64 at, i64 again, Count wrong) {
+	Tiles tiles = Tiles(device, slots, jobs);
+	TileStore store = tiles.store;
+	MemoryRange<u8> low = MemoryRange.allocate<u8>(1);
+	MemoryRange<u8> middle = MemoryRange.allocate<u8>(4);
+	MemoryRange<u8> full = MemoryRange.allocate<u8>(16);
+	for (i64 index = 0; index < size; index += 1) {
+		store.beginView();
+		tiles.put(index, TileLodState.LowRes, low);
+	}
+	i64 next = isThere ? size - 1 : size;
+	store.beginView();
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		cache.refineTileSync(TileKey(1, next, 0), TileLodState.MidRes, pixels);
+		tiles.put(next, TileLodState.MidRes, middle);
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	bool isRight = isWhole(cache, size + 1) && (cache.lodOf(TileKey(1, next, 0)) == TileLodState.MidRes) != hasFailed;
+	bool isRight = isWhole(store, size + 1) && (store.lodOf(TileKey(1, i32(next), 0)) == TileLodState.MidRes) != hasFailed;
 	for (i64 index = size; index < size + 4; index += 1) {
-		cache.refineTileSync(TileKey(1, i32(index), 0), TileLodState.FullRes, pixels);
-		isRight = isRight && isWhole(cache, size + 4) && cache.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
+		store.beginView();
+		tiles.put(index, TileLodState.FullRes, full);
+		isRight = isRight && isWhole(store, size + 4) && store.lodOf(TileKey(1, i32(index), 0)) == TileLodState.FullRes;
 	}
 	wrong.count += isRight ? 0 : 1;
 	return hasFailed;
@@ -538,17 +553,19 @@ void main() {
 	Count wrong = Count();
 	i64 failures = 0;
 	JobGroup jobs = JobGroup(1, 1);
+	GpuDevice device = GpuDevice.createSoftware(); try {
 	for (i64 slots = 1; slots < 20; slots += 1) {
 		for (i64 size = 0; size < 24; size += 1) {
 			for (i64 again = 0; again < 3; again += 1) {
 				i64 at = 1;
-				while (isFailing(jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
+				while (isFailing(device, jobs, slots, size, false, at, again, wrong)) { at += 1; failures += 1; }
 				at = 1;
-				while (size > 0 && isFailing(jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
+				while (size > 0 && isFailing(device, jobs, slots, size, true, at, again, wrong)) { at += 1; failures += 1; }
 			}
 		}
 	}
-	Console.print(f"failed {failures}, wrong {wrong.count}");
+	} finally { device.close(); }
+	Console.print(f"failed {failures > 0}, wrong {wrong.count}");
 }
 """)
 
@@ -753,80 +770,45 @@ void main() {
 }
 """)
 
-    def test_a_viewport_that_has_no_room(self):
-        self.prints(["failed true, wrong 0"], "Geometry UI", """Core.Collections.Handle Geometry.Rect UI.Backends.GpuSdfBackend UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.View.View
-                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.ViewportMode UI.Virtual.VirtualIndex""", """
+    def test_views_that_are_scrolled_and_have_no_room(self):
+        self.prints(["failed true, wrong 0"], "Geometry UI", VIEW_IMPORTS, VIEWS + """
 class Count { public i64 count = 0; }
-class Shown {
-	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
-	public ElementPool pool;
-	public Viewport view;
-	public Handle<View> root = Handle();
-	public string prefix = "old";
-	public Shown(bool isUniform) {
-		ElementPool pool = ElementPool();
-		pool.registerTemplate(1, ControlKind.Label, "row", (ControlHost _host, PoolSlot _slot) => {}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
-		VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
-		self.pool = pool;
-		self.view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
-		self.root = self.host.createNode(ControlKind.Viewport, "root");
-	}
-	public void show(ICellBinder cells, bool scrolled) { self.view.showCells(self.host, self.root, 1000, cells, scrolled); }
-	/// Whether all cells of the window are there with their own text.
-	public bool isRight(i64 first) {
-		i64 next = first;
-		for cell in self.view.visibleCells() {
-			if (cell.itemIndex != next || cell.slot.boundItemKey != next || self.host.tree.textOf(cell.slot.rootHandle) != f"{self.prefix} {next}") { return false; }
-			next += 1;
-		}
-		return next == self.view.visibleEnd && self.pool.activeSlotCount == next - first;
-	}
-	/// Whether each slot is either free or an item's.
-	public bool isWhole { get => self.pool.freeSlotCount + self.pool.activeSlotCount == self.pool.totalSlotCount; }
-	/// Whether there are nodes that are no slot's.
-	public bool hasLostNodes { get => self.host.tree.nodeCount != 1 + self.pool.totalSlotCount; }
-}
-class Rows implements ICellBinder {
-	@weak Shown? shown;
-	public Rows(Shown shown) { self.shown = shown; }
-	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at) {
-		Shown? shown = self.shown;
-		if (shown != null) { host.tree.setText(slot.rootHandle, f"{shown.prefix} {item}"); }
-	}
-}
-/// Shows the rows for the first time, or after a scroll, a change of what they show, or both.
-bool isFailing(bool isUniform, i64 what, i64 at, i64 again, Count wrong) {
-	Shown shown = Shown(isUniform);
-	Rows rows = Rows(shown);
-	if (what > 0) { shown.show(rows, false); }
-	if ((what & 1) != 0) { shown.view.scrollTo(0.0, 96.0); }
-	if (what > 1) {
-		shown.prefix = "new";
-		shown.view.markChanged();
-	}
+/// Shows the items for the first time, or after a scroll, a change of what they show, or both.
+bool isFailing(i64 kind, i64 what, i64 at, i64 again, Count wrong) {
+	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	Shown shown = makeView(host, host.createNode(ControlKind.Window, "root"), kind, () => {}, () => {});
+	// A log gets one more entry each time, so it needs some before it can be scrolled.
+	for (i64 i = 0; what > 0 && i < (kind == 4 ? 10 : 1); i += 1) { shown.set(60); }
+	Function<void()> items = what == 0 || what > 1 ? shown.prepare(55) : () => {};
 	bool hasFailed = false;
 	failAt(at, again);
 	try {
-		shown.show(rows, true);
+		if ((what & 1) != 0) { shown.scrollTo(5); }
+		items();
+		shown.show();
 	} catch (OutOfMemory error) {
 		hasFailed = true;
 	}
 	failAt(0);
-	i64 first = (what & 1) != 0 ? 2 : 0;
-	bool isRight = shown.isWhole && (hasFailed || shown.isRight(first)) && !shown.hasLostNodes;
-	shown.show(rows, true);
-	wrong.count += isRight && shown.isWhole && shown.isRight(first) ? 0 : 1;
+	if (hasFailed) { shown.showAgain(); }
+	string now = what == 0 && hasFailed ? shown.wrong() : shown.incomplete();
+	shown.set(55);
+	string then = shown.incomplete();
+	if (!now.isEmpty || !then.isEmpty) {
+		wrong.count += 1;
+		Console.print(f"view {kind}, change {what}, storage {at}: {now}, then {then}");
+	}
 	return hasFailed;
 }
 void main() {
 	Count wrong = Count();
 	i64 failures = 0;
 	for (i64 again = 0; again < 3; again += 1) {
-		for (i64 what = 0; what < 4; what += 1) {
-			i64 at = 1;
-			while (isFailing(true, what, at, again, wrong)) { at += 1; failures += 1; }
-			at = 1;
-			while (isFailing(false, what, at, again, wrong)) { at += 1; failures += 1; }
+		for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
+			for (i64 what = 0; what < 4; what += 1) {
+				i64 at = 1;
+				while (isFailing(kind, what, at, again, wrong)) { at += 1; failures += 1; }
+			}
 		}
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");

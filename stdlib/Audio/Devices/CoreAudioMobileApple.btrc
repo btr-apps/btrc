@@ -268,7 +268,7 @@ bool coreAudioStreamLost(AudioUnitHandle unit, CoreAudioEndpoint endpoint, bool 
 	return Bytes.readU32LE(raw, 0) == 0;
 }
 
-/// iOS has no notification for late blocks: `CoreAudioRenderState` sees them in the sample time, which jumps.
+/// iOS has no notification for late blocks: `CoreAudioRun` sees them in the sample time, which jumps.
 class CoreAudioLateBlocks {
 	CoreAudioLateBlocks(u32 deviceId) {}
 

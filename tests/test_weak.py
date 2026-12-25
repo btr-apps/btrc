@@ -57,6 +57,52 @@ class Track {
             before=before,
         )
 
+    def test_a_structure_with_a_weak_field_keeps_nothing_alive(self):
+        # In a list, a map, a field, an array, a closure and on other threads, copied and replaced.
+        self.prints(
+            ["ends 2", "alive 3 of 5", "true 1", "1 51", "ends 4", "true", "ends 5", "1 1 1 1", "6", "ends 6", "true",
+             "1000", "ends 1"], """Owner own = Owner(1);
+	Vector<Weak> all = [Weak(own), Weak(Owner(2)), Weak(null)];
+	all.push(given(own));
+	all.push(all[0]);
+	i64 alive = 0;
+	for each in all { if (each.value != null) { alive += 1; } }
+	Console.print(f"alive {alive} of {all.length}");
+	all[1] = Weak(own);
+	all[0].value = null;
+	Console.print(f"{all[0].value == null} {all[1].value.n || -1}");
+	Vector<Private> many = [];
+	for (i64 i = 0; i < 100; i += 1) { many.push(Private(own, i)); }
+	many.removeAt(3);
+	Console.print(f"{many[50].get().n || -1} {many[50].at}");
+	Map<i64, Generic<Owner>> byNumber = {1: Generic<Owner>(own)};
+	Both both = Both(own);
+	both.take(Owner(4));
+	Console.print(f"{both.weak == null}");
+	both.take(own);
+	Both copy = both;
+	Holder holder = Holder(own);
+	holder.both[0].take(Owner(5));
+	holder.both[0].take(own);
+	Function<i64()> read = () => copy.weak.n || -1;
+	Console.print(f"{read()} {holder.weak.value.n || -1} {holder.both[0].weak.n || -1} {byNumber[1].value.n || -1}");
+	Weak last = Weak(null);
+	{ Owner short = Owner(6); last = Weak(short); Console.print(last.value.n || -1); }
+	Console.print(last.value == null);
+	Atomic<i64> sum = Atomic<i64>(0);
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < 1000; i += 1) { numbers.push(i); }
+	parallel for i in numbers { Weak mine = Weak(own); Weak other = mine; if (other.value != null) { sum.add(1); } }
+	Console.print(sum.get());""", before="""import Library.Core.Concurrency.Atomic;
+class Owner { public i64 n = 3; public Owner(i64 n) { self.n = n; } ~Owner() { try { Console.print(f"ends {self.n}"); } catch (IError e) {} } }
+struct Weak { @weak public Owner? value; }
+struct Private { @weak private const Owner? value; public i64 at; public Private(Owner? value, i64 at) { self.value = value; self.at = at; } public Owner? get() { return self.value; } }
+struct Both { public Owner strong; @weak public Owner? weak = null; @mut public void take(Owner? other) { self.weak = other; } }
+struct Generic<T : object> { @weak public const T? value; }
+class Holder { public Weak weak; public Both[2] both; public Holder(Owner a) { self.weak = Weak(a); self.both = [Both(a), Both(a, a)]; } }
+Weak given(Owner one) { Weak made = Weak(one); Weak same = made; return same; }
+""")
+
     def test_weak_local_promotion_optional_chain_and_temporary_expiry(self):
         before = """
 class Node {

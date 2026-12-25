@@ -95,7 +95,7 @@ void main() {
 	Console.print("TABLES_OK");
 
 	SoftwareGpuBackend sw = SoftwareGpuBackend();
-	GpuDevice dev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(sw, GpuLimits());
 	try {
 		// 2. The rules for descriptions, which the device checks.
 		ShaderModule vert = ShaderModule.fromSoftware("v", GpuShaderStage.Vertex);
@@ -164,9 +164,9 @@ void main() {
 		try {
 		GpuBuffer stg = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
 		try {
-		GpuSampler sampBorder = dev.createSamplerFromDesc(SamplerDesc(minFilter = GpuFilterMode.Nearest, magFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, compareOp = GpuCompareOp.Less, lodMinClamp = 0.5, lodMaxClamp = 1.0, borderColor = GpuBorderColor.OpaqueWhite));
+		GpuSampler sampBorder = dev.createSampler(SamplerDesc(minFilter = GpuFilterMode.Nearest, magFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, compareOp = GpuCompareOp.Less, lodMinClamp = 0.5, lodMaxClamp = 1.0, borderColor = GpuBorderColor.OpaqueWhite));
 		try {
-		GpuSampler sampLin = dev.createSamplerFromDesc(SamplerDesc(mipFilter = GpuFilterMode.Nearest));
+		GpuSampler sampLin = dev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest));
 		try {
 			MemoryRange<u8> d1 = MemoryRange.allocate<u8>(16);
 			for (i32 x = 0; x < 4; x += 1) {
@@ -710,7 +710,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	try {{
 	GpuBuffer cOut = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
 	try {{
-	GpuSampler sampBordLin = dev.createSamplerFromDesc(SamplerDesc(mipFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, lodMaxClamp = 32.0));
+	GpuSampler sampBordLin = dev.createSampler(SamplerDesc(mipFilter = GpuFilterMode.Nearest, addressU = GpuAddressMode.ClampToBorder, addressV = GpuAddressMode.ClampToBorder, addressW = GpuAddressMode.ClampToBorder, lodMaxClamp = 32.0));
 	try {{
 	GpuRenderPipeline pipeBord = dev.createRenderPipeline(RenderPipelineDesc(vMod, pBord, label = "bord"));
 	try {{
@@ -718,7 +718,7 @@ Vector<MemoryRange<u8>> runRound2Suite(GpuDevice dev, string msl, bool isMetal) 
 	try {{
 	GpuRenderPipeline pipeSpecOvr = dev.createRenderPipeline(RenderPipelineDesc(vSpec, pSpec, specializationConstants = [ShaderSpecConstant.fromF32(0, 0.75)], label = "specOvr"));
 	try {{
-	GpuComputePipeline compSpecOvr = dev.createComputePipelineFromShader(cSpec, "compOvr", [ShaderSpecConstant.fromF32(0, 3.0)]);
+	GpuComputePipeline compSpecOvr = dev.createComputePipeline(cSpec, "compOvr", [ShaderSpecConstant.fromF32(0, 3.0)]);
 	try {{
 		MemoryRange<u8> white = MemoryRange.allocate<u8>(16);
 		white.fill(255);
@@ -844,10 +844,10 @@ void main() {{
 		ctx.writeBufferF32(0, i64(ctx.globalIdX) * 4, s * f32(ctx.globalIdX + 1));
 	}});
 
-	GpuDevice swDev = GpuDevice.create(sw, GpuAdapterInfo("sw-r2", "btrc", GpuBackendKind.Software, true, true, GpuLimits(textureRowPitchAlignment = 16)));
+	GpuDevice swDev = GpuDevice.create(sw, GpuLimits(textureRowPitchAlignment = 16));
 	try {{
-		MetalGpuBackend mtl = MetalGpuBackend.create();
-		GpuDevice mtlDev = GpuDevice.create(mtl, mtl.adapterInfo());
+		MetalGpuBackend mtl = MetalGpuBackend.open();
+		GpuDevice mtlDev = GpuDevice.create(mtl);
 		try {{
 		Vector<MemoryRange<u8>> swImgs = runRound2Suite(swDev, msl, false);
 		Vector<MemoryRange<u8>> mtlImgs = runRound2Suite(mtlDev, msl, true);
