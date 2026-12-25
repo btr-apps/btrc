@@ -98,7 +98,7 @@ def simple(types: Types, core) -> bool:
 def changed(node: Core) -> list[int]:
     """The values of a node that are places which it changes itself: what it assigns to, and a struct whose method it
     calls to change it."""
-    receiver = layout._mut_recv_idx(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
+    receiver = layout.receiver(node) if node.feature.kind == VALUE and layout.is_mutating(node) else None
     return [place for place, _ in node.feature.assigns] + [receiver] * (receiver is not None)
 
 
@@ -145,7 +145,7 @@ def throws(types, node: Core) -> bool:
         return err not in types[applied(node).type].forbids
     if runs_methods(node.feature):
         return any(err not in function.get("forbids", ()) for _, function in methods(types, node))
-    if layout.made_field(types, node):
+    if (field := layout.static_field(types, node)) and field.made:
         return True
     function = called(node)
     if not function or "tag" in function and not node.feature.default_argument:

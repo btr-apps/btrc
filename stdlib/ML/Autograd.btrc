@@ -49,10 +49,9 @@ public class AutogradTape {
 
 	/// Registers a trainable parameter node (`requiresGrad = true`), deduplicating shared/tied `Tensor` instances by `===`.
 	public VarNode param(Tensor data) {
-		for existing in self.registeredParams {
-			if (existing.value === data) {
-				return existing;
-			}
+		VarNode? existing = self.paramNode(data);
+		if (existing != null) {
+			return existing;
 		}
 		VarNode node = VarNode(self.nodes.length, data, true);
 		// With room in the second list, only the first can fail, and then the tape is as it was.

@@ -169,7 +169,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.remove(bufferId);
 			self.resources.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.openRanges());
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null, null, entry.ranges);
 			}
 		} catch (IError ignored) {}
 	}
@@ -401,14 +401,14 @@ public class D3d12GpuBackend implements IGpuBackend {
 			// A removed device has no work left to wait for.
 		}
 		try {
-			D3d12LeftBuffers? open = d3d.submits.leftBuffers();
+			d3d.submits.leaveOpen();
 			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {
 				D3d12BufferEntry? entry = d3d.entries.buffers.valueAt(slot);
-				if (entry != null) {
-					open = D3d12LeftBuffers.add(open, entry.placed, entry.openRanges());
+				OpenRanges? open = entry == null ? null : entry.ranges;
+				if (entry != null && open != null) {
+					open.left = D3d12LeftMemory(entry.placed);
 				}
 			}
-			open?.keep();
 		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
 		self.readback = null;

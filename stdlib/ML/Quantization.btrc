@@ -58,7 +58,7 @@ public class Quantization {
 
 	/// Dequantizes GGUF `Q8_0` blocks into a dense `f32` `Tensor` of `shape`.
 	public static Tensor dequantizeQ8_0(MemoryRange<u8> bytes, Vector<i64> shape) {
-		var (n, st) = Tensor.checkedLayout(shape);
+		var (n, _) = Tensor.checkedLayout(shape);
 		i64 expectedBytes = dtypeStorageBytes(DType.Q8_0, n);
 		if (bytes.length < expectedBytes) {
 			throw FormatError("Q8_0 buffer truncated");
@@ -74,7 +74,7 @@ public class Quantization {
 				out[dstOff + i] = f32(q) * d;
 			}
 		}
-		return Tensor(shape, st, out, n);
+		return Tensor(shape, out);
 	}
 
 	/// Quantizes `t` into GGUF `Q4_0` blocks (32 elements -> 2B f16 scale + 16B packed nibbles = 18B/block). The element
@@ -102,7 +102,7 @@ public class Quantization {
 
 	/// Dequantizes GGUF `Q4_0` blocks into a dense `f32` `Tensor` of `shape`.
 	public static Tensor dequantizeQ4_0(MemoryRange<u8> bytes, Vector<i64> shape) {
-		var (n, st) = Tensor.checkedLayout(shape);
+		var (n, _) = Tensor.checkedLayout(shape);
 		i64 expectedBytes = dtypeStorageBytes(DType.Q4_0, n);
 		if (bytes.length < expectedBytes) {
 			throw FormatError("Q4_0 buffer truncated");
@@ -121,6 +121,6 @@ public class Quantization {
 				out[dstOff + i + 16] = f32(qHi) * d;
 			}
 		}
-		return Tensor(shape, st, out, n);
+		return Tensor(shape, out);
 	}
 }

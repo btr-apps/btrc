@@ -24,15 +24,16 @@ def closes_label(language) -> str:
 
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
-    """Verifies `@closes` function and parameter agreement on overrides and interface impls (`E0141`)."""
-    tag = closes_label(language)
-    if bool(own.get("closes")) != bool(base.get("closes")):
-        msg = (f"'{word.text}' must keep '{tag}' from '{base_word}'" if base.get("closes")
-               else f"'{word.text}' adds '{tag}', which '{base_word}' doesn't have")
-        raise CheckError(word, "E0141", msg)
-    if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
-        raise CheckError(word, "E0141", f"'{word.text}' must match '{tag}' parameters of '{base_word}'")
-    exclusive.check_override(word, own, base, base_word)
+    """A method that replaces another one says `@closes` (`E0141`) where that one does. It gives what that one gives
+    with `@exclusive` (`E0148`), and takes nothing over that it doesn't."""
+    for key, code, tag in (("closes", "E0141", f"'{closes_label(language)}'"),
+                           ("exclusive", exclusive.CODE, exclusive.MARK)):
+        for name, where in (key, ""), (f"{key}_params", " on a parameter"):
+            mine, theirs = ({*has} if isinstance(has := each.get(name) or [], list) else {has} for each in (own, base))
+            if theirs - mine and (key == "closes" or not where):
+                raise CheckError(word, code, f"'{word.text}' must keep {tag}{where}, from '{base_word}'")
+            if mine - theirs and (key == "closes" or where):
+                raise CheckError(word, code, f"'{word.text}' adds {tag}{where}, which '{base_word}' doesn't have")
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
@@ -201,7 +202,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
     if not checker.table.has_rc:
         return frozenset()
     nodes, types = every(declaration), checker.types
-    assigned = layout.mutated_locals(types, declaration, every, variable)
+    assigned = layout.mutated_locals(types, declaration, every)
     captured = {each for node in nodes for each in (node.closure or {}).get("captures", ())}
     after = {id(each): block[at + 1:] for node in nodes for block in node.values if isinstance(block, list)
              for at, each in enumerate(block) if isinstance(each, Core) and each.values
@@ -309,7 +310,7 @@ def owner_slot(writer, core: Core, slot: Slot) -> str:
     if core.feature.assigns:
         return place_owner(writer, core.values[core.feature.assigns[0][0]])
     declares = "Function" in core.feature.declares
-    place = marked(core, "self") if declares else core.values[layout._mut_recv_idx(core)]
+    place = marked(core, "self") if declares else core.values[layout.receiver(core)]
     if not releases.counted(writer.types, place.type):
         return ""
     return slot.separator + (beside(writer, "inside" if slot.named else "insideParameter") if declares
@@ -368,7 +369,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
         return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
-    changed = [layout._mut_recv_idx(core)] if itself or feature.setter_for is not None else ()
+    changed = [layout.receiver(core)] if itself or feature.setter_for is not None else ()
     owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
         releases.owner(types, core, place, False) for place, _ in feature.assigns]
     kept = next((each for each in owners if each and each[1] not in writer.held), None)
@@ -383,7 +384,7 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     if len(written) < 2 or feature.condition is not None or feature.loops or feature.generated:
         return None
     ran = [runs(each) for _, each in written]
-    mutated = layout.mutated_locals(types, [each for _, each in written], every, variable) if any(ran) else ()
+    mutated = layout.mutated_locals(types, [each for _, each in written], every) if any(ran) else ()
     reads = [any(ran) and changeable(writer, each, mutated) for _, each in written]
     found = [each for at, (_, each) in enumerate(written)
              if ran[at] and any(reads[at + 1:]) or reads[at] and any(ran[at + 1:])]
@@ -521,4 +522,5 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
         "accessor": iface.get("accessor", ""), "result": iface.get("result"), "exclusive": iface.get("exclusive", ""),
         "result_range": iface.get("result_range"),
         **({"contracts": declaration["contracts"]} if "contracts" in declaration else {}),
+        **({"exported": iface["exported"]} if "exported" in iface else {}),
     }

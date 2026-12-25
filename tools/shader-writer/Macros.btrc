@@ -1,0 +1,100 @@
+//! Macros: forms that a name stands for, with places for arguments.
+
+import ShaderWriter.Form;
+
+/// A parameter's name, and what it is without an argument.
+struct Parameter {
+	const string name;
+	const Form? otherwise;
+}
+
+/// `(macro name ($a ($b default) *more) forms ...)`
+class Macro {
+	private const string name;
+	private const Vector<Parameter> parameters;
+	private const Vector<Form> body;
+
+	Macro(Form form) {
+		self.name = form.word(1);
+		self.parameters = form.item(2).items.map((Form each) => each.isList ? Parameter(each.word(0), each.item(1)) : Parameter(each.text, null));
+		self.body = form.items.slice(3, form.items.length);
+	}
+
+	/// The forms that a use of the macro stands for. Each argument is what `value` makes of it, and the ones that a parameter
+	/// with a `*` stands for are copied as they are.
+	Vector<Form> filled(Form use, Function<Form(Form)> value) {
+		Vector<Vector<Form>> given = [];
+		for (i64 i = 0; i < self.parameters.length; i += 1) {
+			Parameter parameter = self.parameters[i];
+			if (parameter.name.startsWith("*")) {
+				given.push(i + 1 < use.items.length ? use.items.slice(i + 1, use.items.length) : []);
+				continue;
+			}
+			Form? otherwise = parameter.otherwise;
+			if (i + 1 < use.items.length) {
+				given.push([value(use.items[i + 1])]);
+			} else if (otherwise != null) {
+				given.push([value(self.copied(otherwise, given))]);
+			} else {
+				throw FormatError(f"'{self.name}' needs an argument for {parameter.name}");
+			}
+		}
+		Vector<Form> made = [];
+		self.copy(made, self.body, given);
+		return made;
+	}
+
+	private void copy(Vector<Form> made, Vector<Form> forms, Vector<Vector<Form>> given) {
+		for each in forms {
+			Vector<Form>? found = each.isAtom && each.isOpen ? self.argument(each.text, given) : null;
+			if (found == null) {
+				made.push(self.copied(each, given));
+			} else {
+				made.extend(found);
+			}
+		}
+	}
+
+	private Form copied(Form form, Vector<Vector<Form>> given) {
+		if (!form.isOpen) {
+			return form;
+		}
+		if (form.isAtom) {
+			return Form.atom(self.named(form.text, given));
+		}
+		Vector<Form> made = [];
+		self.copy(made, form.items, given);
+		return Form.list(made);
+	}
+
+	private Vector<Form>? argument(string name, Vector<Vector<Form>> given) {
+		for (i64 i = 0; i < given.length; i += 1) {
+			if (self.parameters[i].name == name) {
+				return given[i];
+			}
+		}
+		return null;
+	}
+
+	/// An atom with its arguments in the places of their names, as `%t.$type`.
+	private string named(string text, Vector<Vector<Form>> given) {
+		StringBuilder made = StringBuilder();
+		i64 at = 0;
+		while (at < text.length) {
+			i64 end = at + 1;
+			if (text.byteAt(at) == '$') {
+				while (end < text.length && isNamePart(text.byteAt(end))) {
+					end += 1;
+				}
+			}
+			string part = text.slice(at, end);
+			Vector<Form>? found = end > at + 1 ? self.argument(part, given) : null;
+			if (found != null && !found[0].isAtom) {
+				throw FormatError(f"'{self.name}': {part} has several parts, and '{text}' takes a word");
+			}
+			made.append(found == null ? part : found[0].text);
+			at = end;
+		}
+		return made.toString();
+	}
+}

@@ -1,0 +1,102 @@
+//! Tile: how a tile is named, how fine it is, and where its pixels are.
+
+import Library.Core.Bytes.Hash;
+import Library.GPU.FormatMath;
+import Library.GPU.Formats;
+
+/// How fine the pixels of a tile are: in full, half or quarter size, or not there.
+public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
+
+/// The number of a stage, from 0 for `Empty` to 3 for `FullRes`.
+@inline @realtime @range(min = 0) public i32 tileLodRank(TileLodState state) {
+	return u8(state);
+}
+
+/// The mip level that a `TileStore` keeps the pixels of `lod` in: full, half or quarter size.
+@inline @realtime public i32 tileMipLevel(TileLodState lod) {
+	switch (lod) {
+		case TileLodState.Empty, TileLodState.LowRes:
+			return 2;
+		case TileLodState.MidRes:
+			return 1;
+		case TileLodState.FullRes:
+			return 0;
+	}
+}
+
+/// Which tile it is: the tile at `x`, `y` of one level. `layer` tells pictures apart that have their tiles in one store.
+public struct TileKey implements IHashable {
+	public const i32 level;
+	public const i32 x;
+	public const i32 y;
+	public const i32 layer;
+
+	public TileKey(i32 level, i32 x, i32 y, i32 layer = 0) {
+		if (level < 0 || level > 31 || x < 0 || x > 65535 || y < 0 || y > 65535 || layer < 0 || layer > 255) {
+			throw InvalidArgumentError("TileKey requires level in 0..31, x/y in 0..65535, layer in 0..255");
+		}
+		self.level = level;
+		self.x = x;
+		self.y = y;
+		self.layer = layer;
+	}
+
+	/// A number of 45 bits that no other tile has.
+	@inline @realtime public i64 packedKey { get => (i64(self.layer) << 37) | (i64(self.level) << 32) | (i64(self.y) << 16) | i64(self.x); }
+
+	/// 64-bit SplitMix-avalanched hash consistent with structural equality.
+	@inline @realtime public u64 hashCode() {
+		return Hash.mix(u64(self.layer) << 48 ^ u64(self.level) << 40 ^ u64(self.y) << 20 ^ u64(self.x));
+	}
+}
+
+/// A tile that is in a `TileStore`, in the finest stage that has arrived. A shader samples layer `layer` of
+/// `TileStore.texture` at mip level `mipLevel`.
+public struct TileEntry {
+	public const TileKey key;
+	public const TileLodState lod;
+	public const i32 layer;
+	public const i32 mipLevel;
+	/// Counts how often the slot got another tile.
+	public const i64 slotGeneration;
+
+	@inline @noThrow TileEntry(TileKey key, TileLodState lod, i32 layer, i64 slotGeneration) {
+		self.key = key;
+		self.lod = lod;
+		self.layer = layer;
+		self.mipLevel = tileMipLevel(lod);
+		self.slotGeneration = slotGeneration;
+	}
+}
+
+/// The size of the tiles of a store, and of their rows in upload memory, at each mip level.
+struct TileShape {
+	public const i32 width;
+	public const i32 height;
+	public const GpuFormat format;
+	/// Rows in upload memory start at a multiple of this.
+	public const i64 rowAlignment;
+
+	@inline i32 widthAt(i32 mipLevel) {
+		return textureMipExtent(self.width, mipLevel);
+	}
+
+	@inline i32 heightAt(i32 mipLevel) {
+		return textureMipExtent(self.height, mipLevel);
+	}
+
+	/// How many bytes the texels of a row have.
+	@inline i64 rowBytes(i32 mipLevel) {
+		return bytesPerPixel(self.format) * i64(self.widthAt(mipLevel));
+	}
+
+	/// How many bytes it is from one row to the next in upload memory, which some devices want to be a multiple of 256.
+	i64 rowPitch(i32 mipLevel) {
+		return checkedAlignUp(self.rowBytes(mipLevel), self.rowAlignment);
+	}
+
+	/// How many bytes of upload memory a tile takes, with the padding of its rows.
+	i64 uploadBytes(i32 mipLevel) {
+		return self.rowPitch(mipLevel) * i64(self.heightAt(mipLevel));
+	}
+}

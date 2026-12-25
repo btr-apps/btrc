@@ -206,13 +206,6 @@ struct VkUse {
 	u32 stages;
 	bool writes;
 
-	@inline @noThrow VkUse(u32 layout, u32 access, u32 stages, bool writes) {
-		self.layout = layout;
-		self.access = access;
-		self.stages = stages;
-		self.writes = writes;
-	}
-
 	@inline @realtime @noThrow static VkUse copySource() {
 		return VkUse(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_STAGE_TRANSFER_BIT, false);
 	}
@@ -322,12 +315,10 @@ struct VkUse {
 	switch (dim) {
 		case GpuTextureDimension.D1:
 			return 0;
-		case GpuTextureDimension.D2, GpuTextureDimension.D2Array:
+		case GpuTextureDimension.D2, GpuTextureDimension.D2Array, GpuTextureDimension.Cube:
 			return 1;
 		case GpuTextureDimension.D3:
 			return 2;
-		case GpuTextureDimension.Cube:
-			return 1;
 	}
 }
 
