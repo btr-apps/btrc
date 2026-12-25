@@ -1,6 +1,7 @@
 //! View: one node of a screen. An app builds its views once, with the functions of `UI`, and mounts them. After that only
 //! what read a state that has changed is read again.
 
+import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Text.TextBuffer;
 import Library.UI.ControlCatalog;
@@ -144,6 +145,26 @@ public class View {
 	public View opacity(@lazy Function<f64()> amount) {
 		return self.bind<f64>(amount, (host, node, now) => {
 			host.tree.setOpacity(node, now);
+		});
+	}
+
+	/// The commands that a person gets in a menu at the pointer, with a right click or in the way that the system has for it.
+	/// The menu of an inner view goes first. `shown` is read each time before the menu opens, and an empty list opens none.
+	///
+	/// On a cell of `UI.items`, the item under the pointer is selected first, so the commands act on the selection. Where
+	/// several items are selected and it's one of them, all of them stay selected.
+	///
+	/// ```btrc
+	/// import Library.Commands.Commands;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View photoCell(string name, Commands commands) {
+	/// 	return UI.label(name).menu([commands["photo.open"], commands["photo.trash"]]);
+	/// }
+	/// ```
+	public View menu(@lazy Function<Vector<Command>()> shown) {
+		return self.with((host, node) => {
+			host.setMenu(node, shown);
 		});
 	}
 
