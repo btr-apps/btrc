@@ -836,7 +836,7 @@ node Number;
 node Character;
 
 /// Text in double quotes, or a piece of text inside an interpolated string. The target gets its
-/// UTF-8 bytes escaped as the target's `@escape` says.
+/// UTF-8 bytes escaped as the target's `@escape` says, or as decimal numbers in a slot with a separator: `{text:, }`.
 node String;
 
 /// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one. The name of
