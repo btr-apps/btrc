@@ -242,7 +242,7 @@ struct MetalRenderPipelineEntry {
 /// which Metal wants with each dispatch.
 struct MetalKernelFacts {
 	const u64 reads;
-	const MtlSize workgroup;
+	const MTLSize workgroup;
 }
 
 /// A compute pipeline.
@@ -252,7 +252,7 @@ struct MetalComputePipelineEntry {
 
 	MetalComputePipelineEntry(MtlObject pso, GpuPipelineFacts facts, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.pso = pso;
-		self.kernel = MetalKernelFacts(metalReads(facts, STAGE_FIRST), MtlSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
+		self.kernel = MetalKernelFacts(metalReads(facts, STAGE_FIRST), MTLSize(u64(workgroupX), u64(workgroupY), u64(workgroupZ)));
 	}
 }
 
