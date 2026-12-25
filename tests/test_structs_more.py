@@ -467,14 +467,23 @@ void main() {
             c_text = main_source(tmp / "R2Core")
             self.assertIn("static inline R2Core__Main__InlPt R2Core__Main__InlPt__InlPt", c_text)
 
-            # Soundness #6: f16/bf16 rejected in static fields (direct, nested, and subexpression).
-            for tag, body in (
-                ("static_f16", "struct S { public static f16 h = f16(1.0); } void main() {}"),
-                ("static_f16_struct", "struct H { public f16 h = f16(1.0); public static H g = H(f16(1.0)); } void main() {}"),
-                ("static_f16_cast", "struct S { public static f32 x = f32(f16(1.0)); } void main() {}"),
-            ):
-                with self.subTest(static_init=tag):
-                    _check_error(tmp, f"R2_{tag}", {"Main.btrc": body + "\n"}, "E01")
+            # A field of a non-static type is made on first use, including one inside another struct.
+            halves = """struct Half {
+	public f16 value;
+	public static f16 one = f16(1.0);
+	public static Half two = Half(f16(2.0));
+}
+void main() {
+	Console.print(f"{f32(Half.one)} {f32(Half.two.value)}");
+}
+"""
+            made, output = _build_and_run(tmp, "Halves", {"Main.btrc": halves})
+            self.assertEqual(made.diagnostics, [])
+            self.assertEqual(output, "1 2")
+            # A static f32 still needs a constant initializer.
+            _check_error(tmp, "HalfCast", {
+                "Main.btrc": "struct S { public static f32 x = f32(f16(1.0)); } void main() {}\n",
+            }, "E0118")
             # Compare #1: `@inline` on heap class constructor rejected with E0122.
             _check_error(tmp, "R2InlineClassCtor", {
                 "Main.btrc": "class C { @inline public C() {} } void main() { C c = C(); }\n",
