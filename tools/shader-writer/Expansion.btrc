@@ -6,7 +6,8 @@
 //!
 //! - `(macro name ($a ($b default) *more) forms...)`: `(name x y)` stands for the forms. An argument is evaluated first, `$b` is
 //!   `default` without one, and what `*more` stands for is copied as it is. Any other `$name` stays, so the forms can be macros too.
-//! - `(def %symbol table list nodes...)`: a definition, which goes into the list when something first refers to it.
+//! - `(def %symbol table list nodes...)`: a definition, which goes into the list when something first refers to it. In the table that
+//!   the setting `unique` names, two symbols with the same nodes are one.
 //! - `(size %type bytes lane)`: a scalar's size in memory, and the bytes of the lane that it is loaded in.
 //! - `(type %type (%part offset)...)`: a type with parts.
 //! - `(array %type %element count bytes)`: a type whose parts are all alike. `(item %type array index)` is one of them,
@@ -63,6 +64,9 @@ class Expansion extends Flow {
 	private const string name;
 	/// What isn't in a list yet. A symbol that is has no forms any more.
 	private const Map<string, Vector<Form>> definitions = Map<string, Vector<Form>>();
+	/// The nodes of the table `unique` as text, with their symbol, and what stands for a symbol whose nodes another one has.
+	private const Map<string, string> uniques = Map<string, string>();
+	private const Map<string, string> replaced = Map<string, string>();
 	private const Map<string, Form> lazies = Map<string, Form>();
 	private Names<Form> names = Names<Form>();
 	/// The functions that are being written in place, and where the last one goes on after a return.
@@ -186,16 +190,28 @@ class Expansion extends Flow {
 		return Node(kind, words, self.plan(form.itemsFrom(1 + count)));
 	}
 
-	/// Defines the symbol in an operand.
+	/// Defines the symbol in an operand, and gives the operand with the symbol that stands for it.
 	private string needed(string atom) {
-		string symbol = atom.startsWith("%") ? atom : atom.sliceFrom(atom.indexOf(":") + 1);
+		i64 start = atom.startsWith("%") ? 0 : atom.indexOf(":") + 1;
+		string symbol = atom.sliceFrom(start);
 		Vector<Form> forms = self.definitions[symbol] || [];
 		if (!forms.isEmpty) {
 			self.definitions[symbol] = [];
 			Vector<Node> planned = self.plan(forms.sliceFrom(2));
-			self.list(forms[1].text).push(Node(NodeKind.Definition, [symbol, forms[0].text], planned));
+			string table = forms[0].text;
+			string text = table == self.settings.word("unique") ? Node.text(planned) : "";
+			string? same = text.isEmpty ? null : self.uniques[text];
+			if (same != null) {
+				self.replaced[symbol] = same;
+			} else {
+				if (!text.isEmpty) {
+					self.uniques[text] = symbol;
+				}
+				self.list(forms[1].text).push(Node(NodeKind.Definition, [symbol, table], planned));
+			}
 		}
-		return atom;
+		string? other = self.replaced[symbol];
+		return other == null ? atom : atom.slice(0, start) + other;
 	}
 
 	/// The nodes of the blocks that something jumps to.
