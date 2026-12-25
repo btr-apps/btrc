@@ -564,7 +564,7 @@ class TLSRecordEngine {
 	void setNegotiated(TLSCipherSuite suite, TLSNamedGroup group) {
 		self.cipherSuite = suite;
 		self.namedGroup = group;
-		self.negotiatedHashAlgo = tlsCipherUsesSHA384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+		self.negotiatedHashAlgo = tlsCipherHash(suite);
 	}
 
 	/// Encrypts whatever is sent from now on under `secret`. Each side changes this key right after its own Finished, and the other one
