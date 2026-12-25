@@ -58,6 +58,15 @@ class Collections(Case):
             "Console.print(numbers.length);",
             before=before, corpus="Gallery")
 
+    def test_a_list_in_a_call_takes_the_type_of_its_items_from_an_interface(self):
+        self.prints(["3", "0"], "Console.print(sum([1, 2]));", "Console.print(sum([]));",
+                    before="""i32 sum(IIterable<i32> items) {
+    i32 all = 0;
+    for each in items { all += each; }
+    return all;
+}
+""", corpus="Gallery")
+
     def test_vector_literals_stay_expressions_under_short_circuit_and_release_objects(self):
         # Short-circuiting evaluates only the chosen branch, and reference-counted items are released cleanly.
         self.prints(

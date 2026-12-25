@@ -153,6 +153,15 @@ def both_ways(language: Language, value) -> str:
 class TypeCode:
     """Reads the types in the code of a declaration, for a `Checker`."""
 
+    def result_types(self, result, seen=()):
+        """A result and the types it inherits, still written with the feature's type parameters."""
+        yield result
+        head, args = split(result)
+        if head not in seen and (generic := self.types.generic.get(head)) and generic.shape:
+            names = dict(zip(generic.generics, args))
+            for base in filter(None, (generic.extends, *generic.implements)):
+                yield from self.result_types(renamed(base, names), (*seen, head))
+
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
         text = settled(written(self.language, node, self.leaf, expansion, self.length), self.table.annotations)
