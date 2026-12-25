@@ -1,14 +1,7 @@
 //! Web host environment provider. A page has no environment variables. What the browser says about itself is in
 //! `Library.Interop.Web.WebSystem`, and what a page stores is in its `readStorageItem` and `writeStorageItem`.
 
-
 const i64 WASM_LINEAR_PAGE_BYTES = 65536;
-
-void webRequireEnvName(string name) {
-	if (name.isEmpty || name.contains("=") || name.contains("\0")) {
-		throw InvalidArgumentError("an environment variable's name must not be empty and must not contain '=' or a NUL byte");
-	}
-}
 
 /// Always `null`: no variable is ever set.
 @inline string? lookupHostEnv(string name) {
@@ -17,14 +10,11 @@ void webRequireEnvName(string name) {
 
 /// Always throws, because nothing could read the variable.
 void setHostEnv(string name, string value) {
-	webRequireEnvName(name);
 	throw PlatformError("Env.set", kind = ErrorKind.Unsupported, detail = "a web page has no environment variables");
 }
 
 /// Does nothing: no variable is ever set.
-void unsetHostEnv(string name) {
-	webRequireEnvName(name);
-}
+void unsetHostEnv(string name) {}
 
 /// Always empty.
 Vector<string> readHostEnvironment() {
