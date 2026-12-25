@@ -147,7 +147,7 @@ class Scene {
 		}
 		rows.writeBytes(0, texels);
 		GpuCommandEncoder encoder = self.device.createCommandEncoder();
-		encoder.copyBufferToTextureLayer(rows.id, 0, 256, self.pages.id, mip, layer, 0, 0, side, side);
+		encoder.copyBufferToTexture(BufferRows(rows.id, 0, 256), TextureRegion(self.pages.id, 0, 0, side, side, mip, layer));
 		self.device.queue.submit(encoder.finish());
 		self.device.queue.waitIdle();
 	}
@@ -167,7 +167,7 @@ class Scene {
 			GpuRenderPipeline pipeline = self.device.createRenderPipeline(RenderPipelineDesc(self.shaders.module(corner), self.shaders.module(color), [ColorTargetState(format)], topology = GpuTopology.TriangleStrip));
 			try {
 				GpuCommandEncoder encoder = self.device.createCommandEncoder();
-				encoder.beginRenderPass(target.id);
+				encoder.beginRenderPass(ColorAttachmentDesc(target.id));
 				encoder.setRenderPipeline(pipeline.id);
 				self.shaders.bind(encoder, corner);
 				self.shaders.bind(encoder, color);

@@ -114,7 +114,7 @@ struct FormatFacts {
 }
 
 /// Whether shaders read `fmt` as whole numbers that can be negative.
-@inline @realtime public bool isSignedInteger(GpuFormat fmt) {
+@inline @realtime bool isSignedInteger(GpuFormat fmt) {
 	return formatFacts(fmt).isSigned;
 }
 

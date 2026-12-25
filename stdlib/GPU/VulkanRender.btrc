@@ -124,28 +124,10 @@ class VkEncoder {
 		self.pass = 0;
 		VkCommandBuffer cb = slot.commands;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
-			GpuCommand cmd = cmdBuf[i];
+			GpuCommand cmd = cmdBuf.get(i);
 			switch (cmd) {
-				case GpuCommand.BeginRenderPass(targetId, loadOp, storeOp, r, g, b, a):
-					self.startPass();
-					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
-					self.beginPass(cb);
-				case GpuCommand.BeginRenderPassWithDepth(targetId, loadOp, storeOp, r, g, b, a, depthId, depthLoad, depthStore, clearDepth):
-					self.startPass();
-					self.addColor(cb, ColorAttachmentDesc(targetId, loadOp, storeOp, r, g, b, a));
-					self.addDepth(cb, DepthStencilAttachmentDesc(depthId, depthLoad, depthStore, clearDepth, depthLoad, depthStore));
-					self.beginPass(cb);
-				case GpuCommand.BeginRenderPassDesc(descIndex):
-					RenderPassDesc desc = cmdBuf.passDescAt(descIndex);
-					self.startPass();
-					for c in desc.colorAttachments {
-						self.addColor(cb, c);
-					}
-					DepthStencilAttachmentDesc? ds = desc.depthStencilAttachment;
-					if (ds != null) {
-						self.addDepth(cb, ds);
-					}
-					self.beginPass(cb);
+				case GpuCommand.BeginRenderPass(index):
+					self.startPass(cb, cmdBuf.passDescAt(index));
 				case GpuCommand.EndRenderPass:
 					vkCmdEndRendering(cb);
 				case GpuCommand.SetRenderPipeline(pipelineId):
@@ -166,12 +148,12 @@ class VkEncoder {
 					self.setViewport(cb, x, y, width, height, minDepth, maxDepth);
 				case GpuCommand.SetScissor(x, y, width, height):
 					self.setScissor(cb, x, y, width, height);
-				case GpuCommand.SetBlendColor(r, g, b, a):
-					self.setBlend(cb, r, g, b, a);
+				case GpuCommand.SetBlendColor(color):
+					self.setBlend(cb, color);
 				case GpuCommand.SetStencilReference(frontRef, backRef):
 					self.setStencil(cb, frontRef, backRef);
-				case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-					self.setBias(cb, DepthBias(bias, slopeScale, clamp));
+				case GpuCommand.SetDepthBias(bias):
+					self.setBias(cb, bias);
 				case GpuCommand.SetVertexBuffer(slotIndex, bufferId, offset):
 					self.setVertexBuffer(cb, slotIndex, bufferId, offset);
 				case GpuCommand.SetIndexBuffer(bufferId, offset, index32):
@@ -187,7 +169,7 @@ class VkEncoder {
 				case GpuCommand.BeginComputePass:
 					self.resetBindings();
 				case GpuCommand.SetComputePipeline(pipelineId):
-					VkComputePipelineEntry? found = self.objects.computePipelines.at(pipelineId);
+					VkComputePipelineEntry? found = self.objects.computePipelines[pipelineId];
 					if (found != null) {
 						vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, found.pipeline);
 						self.setLayout(found.layout);
@@ -202,20 +184,15 @@ class VkEncoder {
 				case GpuCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 					self.copy.bufferToBuffer(cb, self.objects.buffer(srcId), srcOffset, self.objects.buffer(dstId), dstOffset, count);
 					self.counts.copies += 1;
-				case GpuCommand.CopyBufferToTexture(bufId, offset, rowPitch, texId, mip, x, y, width, height):
-					self.uploadTexture(cb, bufId, offset, rowPitch, texId, TextureRegion(mip, 0, x, y), width, height);
+				case GpuCommand.CopyBufferToTexture(source, target):
+					self.copy.bufferToTexture(cb, self.objects.buffer(source.buffer), source, self.objects.texture(target.texture), target);
 					self.counts.copies += 1;
-				case GpuCommand.CopyBufferToTextureLayer(bufId, offset, rowPitch, texId, mip, layer, x, y, width, height):
-					self.uploadTexture(cb, bufId, offset, rowPitch, texId, TextureRegion(mip, layer, x, y), width, height);
+				case GpuCommand.CopyTextureToBuffer(source, target):
+					VkTextureEntry from = self.objects.texture(source.texture);
+					self.copy.textureToBuffer(cb, from, toVkSingleAspect(from.format), source, self.objects.buffer(target.buffer), target);
 					self.counts.copies += 1;
-				case GpuCommand.CopyTextureToBuffer(texId, mip, x, y, width, height, bufId, offset, rowPitch):
-					self.downloadTexture(cb, texId, TextureRegion(mip, 0, x, y), width, height, bufId, offset, rowPitch);
-					self.counts.copies += 1;
-				case GpuCommand.CopyTextureToBufferLayer(texId, mip, layer, x, y, width, height, bufId, offset, rowPitch):
-					self.downloadTexture(cb, texId, TextureRegion(mip, layer, x, y), width, height, bufId, offset, rowPitch);
-					self.counts.copies += 1;
-				case GpuCommand.CopyTextureToTexture(srcId, srcMip, srcLayer, srcX, srcY, dstId, dstMip, dstLayer, dstX, dstY, width, height):
-					self.copy.textureToTexture(cb, self.objects.texture(srcId), TextureRegion(srcMip, srcLayer, srcX, srcY), self.objects.texture(dstId), TextureRegion(dstMip, dstLayer, dstX, dstY), width, height);
+				case GpuCommand.CopyTextureToTexture(source, target):
+					self.copy.textureToTexture(cb, self.objects.texture(source.texture), source, self.objects.texture(target.texture), target);
 					self.counts.copies += 1;
 				case GpuCommand.GenerateMipmaps(textureId):
 					self.copy.generateMipmaps(cb, self.objects.texture(textureId));
@@ -256,21 +233,19 @@ class VkEncoder {
 		}
 	}
 
-	private void uploadTexture(VkCommandBuffer cb, Handle<GpuBuffer> bufId, i64 offset, i64 rowPitch, Handle<GpuTexture> texId, TextureRegion at, i32 width, i32 height) {
-		self.copy.bufferToTexture(cb, self.objects.buffer(bufId), offset, rowPitch, self.objects.texture(texId), at, width, height);
-	}
-
-	private void downloadTexture(VkCommandBuffer cb, Handle<GpuTexture> texId, TextureRegion at, i32 width, i32 height, Handle<GpuBuffer> bufId, i64 offset, i64 rowPitch) {
-		VkTextureEntry tex = self.objects.texture(texId);
-		self.copy.textureToBuffer(cb, tex, toVkSingleAspect(tex.format), at, width, height, self.objects.buffer(bufId), offset, rowPitch);
-	}
-
-	/// Starts collecting the attachments and barriers of a render pass.
-	private void startPass() {
+	private void startPass(VkCommandBuffer cb, RenderPassDesc desc) {
 		self.passWidth = 0;
 		self.colorCount = 0;
 		self.rendering.setPDepthAttachment(null);
 		self.rendering.setPStencilAttachment(null);
+		for color in desc.colorAttachments {
+			self.addColor(cb, color);
+		}
+		DepthStencilAttachmentDesc? depth = desc.depthStencilAttachment;
+		if (depth != null) {
+			self.addDepth(cb, depth);
+		}
+		self.beginPass(cb);
 	}
 
 	/// Takes the size of the pass from an attachment. They all have the same.
@@ -289,10 +264,11 @@ class VkEncoder {
 		att.setLoadOp(vulkanLoadOp(c.loadOp));
 		att.setStoreOp(vulkanStoreOp(c.storeOp));
 		bool whole = isInteger(tex.format);
-		att.setClearR(whole ? vkIntegerClear(c.clearR, tex.format) : c.clearR);
-		att.setClearG(whole ? vkIntegerClear(c.clearG, tex.format) : c.clearG);
-		att.setClearB(whole ? vkIntegerClear(c.clearB, tex.format) : c.clearB);
-		att.setClearA(whole ? vkIntegerClear(c.clearA, tex.format) : c.clearA);
+		f32x4 clear = c.clearColor;
+		att.setClearR(whole ? vkIntegerClear(clear.x, tex.format) : clear.x);
+		att.setClearG(whole ? vkIntegerClear(clear.y, tex.format) : clear.y);
+		att.setClearB(whole ? vkIntegerClear(clear.z, tex.format) : clear.z);
+		att.setClearA(whole ? vkIntegerClear(clear.w, tex.format) : clear.w);
 		if (!c.resolveTargetId.isNone) {
 			VkTextureEntry target = self.objects.texture(c.resolveTargetId);
 			target.useSlice(self.sync, cb, c.resolveMipLevel, c.resolveArrayLayer, VkUse.attachment(target.format));
@@ -337,7 +313,7 @@ class VkEncoder {
 		vkCmdBeginRendering(cb, self.rendering);
 		self.setViewport(cb, 0.0, 0.0, f32(self.passWidth), f32(self.passHeight), 0.0, 1.0);
 		self.setScissor(cb, 0, 0, self.passWidth, self.passHeight);
-		self.setBlend(cb, 0.0, 0.0, 0.0, 0.0);
+		self.setBlend(cb, f32x4(0.0));
 		self.setStencil(cb, 0, 0);
 		self.setBias(cb, DepthBias());
 	}
@@ -362,11 +338,11 @@ class VkEncoder {
 		vkCmdSetScissor(cb, 0, 1, self.scissor);
 	}
 
-	private void setBlend(VkCommandBuffer cb, f32 r, f32 g, f32 b, f32 a) {
-		self.blend[0] = r;
-		self.blend[1] = g;
-		self.blend[2] = b;
-		self.blend[3] = a;
+	private void setBlend(VkCommandBuffer cb, f32x4 color) {
+		self.blend[0] = color.x;
+		self.blend[1] = color.y;
+		self.blend[2] = color.z;
+		self.blend[3] = color.w;
 		vkCmdSetBlendConstants(cb, self.blend);
 	}
 
@@ -380,7 +356,7 @@ class VkEncoder {
 	}
 
 	private void setRenderPipeline(VkCommandBuffer cb, Handle<GpuRenderPipeline> pipelineId) {
-		VkRenderPipelineEntry? found = self.objects.renderPipelines.at(pipelineId);
+		VkRenderPipelineEntry? found = self.objects.renderPipelines[pipelineId];
 		if (found != null) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, found.pipeline);
 			self.setLayout(found.layout);
@@ -505,7 +481,7 @@ class VkEncoder {
 				self.imageInfos[n].setImageView(self.objects.texture(Handle<GpuTexture>(binds.ids[b])).sampledView);
 				self.imageInfos[n].setImageLayout(type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			} else {
-				self.imageInfos[n].setSampler(self.objects.samplers.at(Handle<GpuSampler>(binds.ids[b])));
+				self.imageInfos[n].setSampler(self.objects.samplers[Handle<GpuSampler>(binds.ids[b])]);
 			}
 			n += 1;
 		}

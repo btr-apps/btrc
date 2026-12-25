@@ -287,7 +287,8 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
-        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
+        can_replace = replaced and (replaced.get("virtual") or replaced.get("stored")) and (
+            replaced.get("accessor", "") == own.get("accessor", ""))
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
@@ -386,6 +387,7 @@ def inherits(checker: Checker, core: Core) -> None:
     static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
+            layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code

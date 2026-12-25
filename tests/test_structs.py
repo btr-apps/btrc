@@ -445,11 +445,11 @@ void main() {
 
 	// Lock-free SPSCRing & MPSCRing carry POD structs directly.
 	SPSCRing<Sample> spsc = SPSCRing<Sample>(8);
-	bool ok1 = spsc.tryPush(Sample(10, 20));
-	Sample? pop1 = spsc.tryPop();
+	bool ok1 = spsc.takeWriter().tryPush(Sample(10, 20));
+	Sample? pop1 = spsc.takeReader().tryPop();
 	MPSCRing<Sample> mpsc = MPSCRing<Sample>(8);
 	bool ok2 = mpsc.tryPush(Sample(30, 40));
-	Sample? pop2 = mpsc.tryPop();
+	Sample? pop2 = mpsc.takeReader().tryPop();
 
 	Console.print(f"{al},{alS}|{v[1].a},{v[1].b}|{raw.length},{asU64[0]},{asU64[1]}|{ok1},{pop1.left || 0},{ok2},{pop2.right || 0}");
 }
@@ -706,7 +706,7 @@ void main() {
                     "\tMemoryRange<Binding> mr = MemoryRange.allocate<Binding>(2);\n"
                     "\tmr[0] = Binding(Mode.On, 7);\n"
                     "\tSPSCRing<Binding> ring = SPSCRing<Binding>(4);\n"
-                    "\tring.tryPush(mr[0]);\n\tBinding? popped = ring.tryPop();\n"
+                    "\tring.takeWriter().tryPush(mr[0]);\n\tBinding? popped = ring.takeReader().tryPop();\n"
                     "\tArray<Binding> z = Array.zeroed<Binding>(2);\n"
                     "\tbool ok = popped != null && popped.mode == Mode.On && z[0].mode == Mode.Off;\n"
                     "\tbool eq = Msg(Code.A) == Msg(Code.A) && Msg(Code.A) != Msg(Code.B);\n"

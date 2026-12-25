@@ -67,9 +67,7 @@ struct VkSetTable {
 			}
 			added.push(set);
 		}
-		for s in added {
-			self.sets.push(s);
-		}
+		self.sets.extend(added);
 		self.table.add(VK_SETS_PER_POOL);
 	}
 

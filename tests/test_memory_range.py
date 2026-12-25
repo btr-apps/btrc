@@ -30,6 +30,62 @@ void show(Function<void()> call) {
 }
 """
 
+ENDING = """
+struct Point {
+	public u64[4] x = [0; 4];
+	public i32 tag = 0;
+}
+
+const i64 WORDS = 16;
+
+class Seen { public u64 sum = 0; }
+
+/// Hands out its state while it ends, so that the program sees what the destructor left.
+class Cipher {
+	public u32[WORDS] state = [0; WORDS];
+	public Point[3] points = [Point(); 3];
+	public Point one = Point();
+	public u64 counter = 0;
+	public bool ready = false;
+	private Seen after;
+
+	public Cipher(u64 seed, Seen after) {
+		self.after = after;
+		for (i64 i = 0; i < WORDS; i += 1) { self.state[i] = u32(seed) + u32(i) + 1; }
+		for (i64 i = 0; i < 3; i += 1) { self.points[i].x[2] = 7; }
+		self.one.x[1] = 5;
+		self.one.tag = 3;
+		self.counter = 9;
+		self.ready = true;
+	}
+
+	@realtime @noThrow public void wipe() {
+		@wipe(self.state);
+		@wipe(self.points);
+		@wipe(self.one);
+		@wipe(self.counter);
+		self.ready = false;
+	}
+
+	@realtime @noThrow public u64 sum() {
+		u64 all = self.counter + self.one.x[1] + u64(self.one.tag) + (self.ready ? 1 : 0);
+		for (i64 i = 0; i < WORDS; i += 1) { all += u64(self.state[i]); }
+		for (i64 i = 0; i < 3; i += 1) { all += self.points[i].x[2]; }
+		return all;
+	}
+
+	~Cipher() {
+		self.wipe();
+		self.after.sum = self.sum() + 100;
+	}
+}
+
+u64 used(u64 seed, Seen after) {
+	Cipher cipher = Cipher(seed, after);
+	return cipher.sum();
+}
+"""
+
 
 class Ranges(Case):
     def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
@@ -113,6 +169,27 @@ class Ranges(Case):
                     'Console.print(f"{other[1]} {other[3]} {other == words} {words.slice(0, 0).clone().length}");',
                     "Vector<u16> list = [1, 2];", "list.memoryRange().wipe();", "MemoryRange.allocate<u8>(0).wipe();",
                     'Console.print(f"{list[0]} {list[1]}");')
+
+    def test_a_place_that_is_wiped_is_zero_also_when_an_object_ends(self):
+        self.prints(["true", "100", "288", "0", "3 0 0 3"], """
+        Seen after = Seen();
+        Console.print(used(3, after) > 100);
+        Console.print(after.sum);
+        u8[32] key = [9; 32];
+        i64 sum = 0;
+        for (i64 i = 0; i < 32; i += 1) { sum += i64(key[i]); }
+        @wipe(key);
+        for (i64 i = 0; i < 32; i += 1) { sum += i64(key[i]) * 1000; }
+        Console.print(sum);
+        f64 value = 2.5;
+        @wipe(value);
+        Console.print(value);
+        MemoryRange<u16> words = MemoryRange.allocate<u16>(6);
+        words.fill(3);
+        words.slice(1, 3).wipe();
+        words.slice(0, 0).wipe();
+        Console.print(f"{words[0]} {words[1]} {words[3]} {words[4]}");
+        """, before=ENDING)
 
     def test_the_error_of_a_fill_names_its_start_and_its_count(self):
         self.prints(["start 3 with count 2 is out of range for length 4",

@@ -16,10 +16,10 @@ import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
 /// ZIP compression method 0 (uncompressed stored bytes).
-public const u16 ZIP_METHOD_STORE = 0;
+const u16 ZIP_METHOD_STORE = 0;
 
 /// ZIP compression method 8 (RFC 1951 raw Deflate).
-public const u16 ZIP_METHOD_DEFLATE = 8;
+const u16 ZIP_METHOD_DEFLATE = 8;
 
 /// How many bytes `ZipDirectoryEnd` has, and so the shortest archive.
 const i64 ZIP_END_LENGTH = 22;

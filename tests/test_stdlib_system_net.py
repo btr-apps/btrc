@@ -361,7 +361,7 @@ void main() {
     def test_sync_jobs_and_process_metrics(self):
         lines = _run_prog("""import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
 import Library.System.ProcessMetrics;
-import Library.System.Sync;
+import Library.Core.Concurrency.BlockingQueue;
 
 void main() {
 	// 1. Mutex, CondVar wakeOne/wakeAll, and a lock, a wait and a wake-up on two threads

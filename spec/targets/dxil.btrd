@@ -13,6 +13,7 @@
 @partial
 @format(bitstream)
 @separator("_q")
+@entries(gpuEntry)
 @file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (term 11 10) (relative val) (base md) (row 16) (rows cb) (lanes 4) (shared 32768) (tpl br (ins 11 $dst)) (tpl cbr (ins 11 $t $f $cond)) (tpl ret_void (ins 10)))\n{helpers:\n}\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{definitions:\n}\n",
 	extension = "dxil")
 target dxil;
@@ -200,6 +201,7 @@ type FixedArray;
 @when(T, array) @emit("", declarations = "(lazy %v_{name} (table {type} {value.init}))") irreducible constant;
 @when(T, array) @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} (table {type} {value.init}))") irreducible staticConstant;
 @emit("", declarations = "(lazy %v_{name} {value})", declarationsCleanup = "(lazy %v_{name} (seq {before:\n} {value}))") irreducible constant;
+@emit("") irreducible typeAlias;
 @emit("", staticDecls = "(lazy %v_{enclosing}_q{name} {value})",
 	staticDeclsCleanup = "(lazy %v_{enclosing}_q{name} (seq {before:\n} {value}))") irreducible staticConstant;
 @partial irreducible staticField;
@@ -412,6 +414,7 @@ irreducible conditional;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec2Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec3Add;
 @emit("({T.fit} (op 2 {a} {b} 0))") irreducible vec4Add;
+@emit("(op 2 {a} {b} 12)") irreducible vec4Xor;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec2Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec3Sub;
 @emit("({T.fit} (op 2 {a} {b} 1))") irreducible vec4Sub;

@@ -1,6 +1,6 @@
 //! Client: runs the tools of an app over the socket of its `UiDriver`.
 
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONRPC};
 import Library.Net.UnixSocket;
 import Library.Testing.UI.{DriverTools, UiDriver};
 
@@ -78,6 +78,27 @@ public class DriverClient {
 		return line;
 	}
 
+	/// Passes on a message of an MCP client, and returns the app's answer. Null is no answer: a notification wants none, and the
+	/// app does nothing with one, so it isn't sent.
+	public string? answer(string message) {
+		JSONValue id = JSONValue.Null;
+		try {
+			RPCRequest request = RPCRequest.parse(message);
+			JSONValue? given = request.id;
+			if (given == null) {
+				return null;
+			}
+			id = given;
+			string line = self.forward(JSONRPC.request(id, request.method, request.parameters));
+			DriverClient.answerTo(id, line);
+			return line;
+		} catch (RPCFailure refused) {
+			return JSONRPC.error(refused.id || JSONValue.Null, refused.number, refused.message());
+		} catch (IError failed) {
+			return JSONRPC.error(id, RPCError.Internal, failed.message());
+		}
+	}
+
 	/// The fields of `line`, which the app sent as its answer to the request with this `id`. Throws a `FormatError` when it is
 	/// something else.
 	static Map<string, JSONValue> answerTo(JSONValue id, string line) {
@@ -98,8 +119,7 @@ public class DriverClient {
 	public JSONValue call(string tool, Map<string, JSONValue>? arguments = null) {
 		i64 id = self.nextReqId;
 		self.nextReqId += 1;
-		JSONValue parameters = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSONValue.Object(arguments || Map<string, JSONValue>())});
-		string line = self.forward(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(id), "method": JSONValue.Text("tools/call"), "params": parameters}), sortKeys = true));
+		string line = self.forward(JSONRPC.request(JSONValue.Int(id), "tools/call", {"name": JSONValue.Text(tool), "arguments": JSONValue.Object(arguments || Map<string, JSONValue>())}));
 		Map<string, JSONValue> answer = DriverClient.answerTo(JSONValue.Int(id), line);
 		Map<string, JSONValue>? refused = JSON.asObject(answer["error"]);
 		if (refused != null) {

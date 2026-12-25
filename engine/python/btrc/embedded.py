@@ -6,7 +6,8 @@ each byte as a decimal number, with the separator between them. The code generat
 there, and the rules here fill it in when a module's file is put together:
 
     embedded(path, ...)          the definitions of a module with the bytes in them
-    reached()                    the declarations with such a marker that the program's entry can reach
+    in_use()                     what the entry points of the target use, directly or through others
+    reached()                    the declarations with such a marker among those
     compiled_errors(path)        what the other target can't do in those, or in all of a file's, which the IDE asks for
     on(target, query, ...)       another query, with the templates of that target
     compiled(path, label, n)     asked through `on`: the file's bytes, and its errors
@@ -58,21 +59,27 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
-    def reached(self):
+    def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
+        if self.target.entries:  # only the package's own: a library's are for the packages that use them
+            modules = [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
         listed = yield [("declarations", path) for path in modules]
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]
         # The entry point, or everything in a library, which has none.
-        found, seen, wanted = [], set(), {key for entry, key in every if entry} or {key for _, key in every}
+        seen, wanted = set(), {key for entry, key in every if entry} or {key for _, key in every}
         while wanted:
             seen |= wanted
             batch = sorted(wanted)
             made = [each or {} for each in (yield [("check", table["names"][name], *rest) for name, *rest in batch])]
-            found += [list(key) for key, each in zip(batch, made) if MARKER.search(each.get("definition", ""))]
             wanted = {tuple(use) for each in made for use in (
                 *each.get("uses", ()), *(entry[1] for entry in each.get("entries", ())))} - seen
-        return found
+        return [list(key) for key in sorted({key[:3] for key in seen})]  # a generic function without its types
+
+    def reached(self):
+        table, used = yield [("table",), ("in use",)]
+        made = yield [("check", table["names"][module], *rest) for module, *rest in used]
+        return [key for key, each in zip(used, made) if each and MARKER.search(each.get("definition", ""))]
 
     def embedded(self, module: str, path: str, keys: list[tuple], made: list[dict]):
         spots = [(at, *spot) for at, each in enumerate(made) for spot in MARKER.findall(each["definition"])]

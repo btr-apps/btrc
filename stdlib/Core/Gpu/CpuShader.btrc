@@ -14,6 +14,9 @@ const i64 FIRST_CPU_SLOT = 2;
 /// Where a run has the addresses that a vertex or a pixel function works with: behind the slots.
 const i64 FIRST_CPU_ADDRESS = FIRST_CPU_SLOT + CPU_SLOTS * 2;
 const i64 CPU_ADDRESSES = 7;
+/// Where a run has the constants that a pipeline sets: behind the addresses, each at its number.
+const i64 FIRST_CPU_CONSTANT = FIRST_CPU_ADDRESS + CPU_ADDRESSES;
+const i64 CPU_CONSTANTS = 256;
 /// What a run returns, beside -1 when it is done. A pixel function that is done gave floats. A fault has its kind in the
 /// bits from 56 on: a slot, or one of the others here.
 const i64 CPU_DISCARDED = -2;
@@ -41,6 +44,8 @@ public interface ICpuTextures {
 	@send f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level);
 	/// The same at the level that fits how far the place moves from pixel to pixel. Only pixel functions ask for it.
 	@send f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer);
+	/// Writes the texel at a column and a row.
+	@send void store(i32 slot, u32x2 at, f32x4 color);
 	/// The width and the height of a level, and its depth or how many layers there are.
 	@send u32x3 size(i32 slot, u32 level);
 }
@@ -77,6 +82,11 @@ class CpuTextureReader {
 			i32 layer = i32(Memory.read(ask, 7));
 			f32x4 color = what == 5 ? self.textures.sampled(slot, sampler, at, layer) : self.textures.filtered(slot, sampler, at, layer, Math.f32FromBits(Memory.read(ask, 6)));
 			return u32x4(Math.f32ToBits(color.x), Math.f32ToBits(color.y), Math.f32ToBits(color.z), Math.f32ToBits(color.w));
+		}
+		if (what == 6) {
+			f32x4 color = f32x4(Math.f32FromBits(Memory.read(ask, 4)), Math.f32FromBits(Memory.read(ask, 5)), Math.f32FromBits(Memory.read(ask, 6)), Math.f32FromBits(Memory.read(ask, 7)));
+			self.textures.store(slot, u32x2(Memory.read(ask, 2), Memory.read(ask, 3)), color);
+			return u32x4(0);
 		}
 		u32x3 size = self.textures.size(slot, Memory.read(ask, 2));
 		return u32x4(size.x, size.y, size.z, 0);
@@ -120,8 +130,9 @@ public enum CpuColor : u8 { Floats = 0, Integers = 1, Discarded = 2 }
 /// A function that reads or writes outside its memory ends the run with an `IndexError`. A `StateError` ends it when the
 /// threads of a workgroup disagree about a loop in which they wait, or when a `GpuAtomic` isn't at a multiple of its size.
 public class CpuRun implements ILoopItems {
-	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_ADDRESS + CPU_ADDRESSES);
+	private Storage<u64> facts = Storage.zeroed<u64>(FIRST_CPU_CONSTANT + CPU_CONSTANTS);
 	private CpuShader? shader = null;
+	private bool hasConstants = false;
 	private @send Function<void(Address<u32>)> textures;
 
 	public CpuRun(ICpuTextures textures) {
@@ -139,6 +150,25 @@ public class CpuRun implements ILoopItems {
 		i64 at = FIRST_CPU_SLOT + i64(slot) * 2;
 		Memory.initialize(self.facts.start, at, bytes.addressIdentity());
 		Memory.initialize(self.facts.start, at + 1, u64(bytes.length));
+	}
+
+	/// Gives a `@specialize` constant a value, as its bits, until `clearConstants`.
+	@send public void setConstant(u32 id, u32 bits) {
+		if (i64(id) >= CPU_CONSTANTS) {
+			throw IndexError(i64(id), CPU_CONSTANTS);
+		}
+		self.hasConstants = true;
+		Memory.initialize(self.facts.start, FIRST_CPU_CONSTANT + i64(id), u64(bits) | (u64(1) << 32));
+	}
+
+	/// All `@specialize` constants have their own values again.
+	@send public void clearConstants() {
+		if (self.hasConstants) {
+			self.hasConstants = false;
+			for (i64 id = 0; id < CPU_CONSTANTS; id += 1) {
+				Memory.initialize(self.facts.start, FIRST_CPU_CONSTANT + id, 0);
+			}
+		}
 	}
 
 	/// Runs `shader` in `groupsX` by `groupsY` by `groupsZ` groups, and returns when all are done.
