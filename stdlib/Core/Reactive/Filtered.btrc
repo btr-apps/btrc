@@ -304,17 +304,7 @@ public class Filtered<T> implements IItems<T> {
 
 	/// How many rows are of items before this place of the list.
 	private i64 rowsBefore(i64 place) {
-		i64 low = 0;
-		i64 high = self.rows.length;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			if (self.items.find(self.rows.at(middle)) < place) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
-		return low;
+		return Math.lowerBoundBy(0, self.rows.length, (row) => self.items.find(self.rows.at(row)) < place);
 	}
 
 	/// Looks at the next items: below the first row of the view until its rows are found, and then on both sides, as long as there is

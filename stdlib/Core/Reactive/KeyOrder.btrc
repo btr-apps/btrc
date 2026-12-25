@@ -204,18 +204,8 @@ class KeyOrder<T> {
 			}
 			rank += 1;
 		}
-		i64 low = 0;
-		i64 high = last;
-		while (low < high) {
-			i64 middle = (low + high + 1) / 2;
-			if (self.firsts[middle] <= index) {
-				low = middle;
-			} else {
-				high = middle - 1;
-			}
-		}
-		self.near = low;
-		return low;
+		self.near = self.firsts.lowerBound(index + 1) - 1;
+		return self.near;
 	}
 
 	/// Notes the places of the blocks from number `rank` in the order on, after the number of keys in one has changed.

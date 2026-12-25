@@ -158,8 +158,26 @@ class TextSearch {
 		return -1;
 	}
 
+	/// Whether `size` bytes are the same in both. The last eight are compared as one number too, together with some that were before.
+	@noThrow static bool areSame(Address<u8> left, Address<u8> right, i64 size) {
+		if (size < 8) {
+			i64 at = 0;
+			while (at < size && Memory.read(left, at) == Memory.read(right, at)) {
+				at += 1;
+			}
+			return at >= size;
+		}
+		i64 last = size - 8;
+		for (i64 at = 0; at < last; at += 8) {
+			if (Bytes.load<u64>(left, at) != Bytes.load<u64>(right, at)) {
+				return false;
+			}
+		}
+		return Bytes.load<u64>(left, last) == Bytes.load<u64>(right, last);
+	}
+
 	/// How many bytes are the same at the start of both.
-	@noThrow private static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
+	@noThrow static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
 		i64 at = 0;
 		while (size - at >= 8) {
 			u64 differ = Bytes.load<u64>(left, at) ^ Bytes.load<u64>(right, at);

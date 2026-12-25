@@ -460,18 +460,9 @@ public class Outline<T> implements IItems<T> {
 		i64 count = self.countOf(parent);
 		i64 first = count == 0 && parent >= 0 ? self.siblings.length : self.firstOf(parent);
 		i64 place = self.nodes.find(key);
-		i64 low = first;
-		i64 high = first + count;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			if (self.nodes.find(self.siblings.at(middle)) < place) {
-				low = middle + 1;
-			} else {
-				high = middle;
-			}
-		}
+		i64 at = Math.lowerBoundBy(first, first + count, (each) => self.nodes.find(self.siblings.at(each)) < place);
 		self.siblings.reserve(1, self.nodes.slotCount());
-		self.siblings.insert(low, key);
+		self.siblings.insert(at, key);
 		self.tree[slot].parent = parent;
 		if (parent < 0) {
 			self.rootCount += 1;
@@ -479,7 +470,7 @@ public class Outline<T> implements IItems<T> {
 			self.show(key, 0);
 			return;
 		}
-		if (low == first) {
+		if (at == first) {
 			self.tree[i64(parent)].firstChild = i32(slot);
 		}
 		self.tree[i64(parent)].childCount += 1;

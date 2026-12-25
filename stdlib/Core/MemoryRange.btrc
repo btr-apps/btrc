@@ -282,12 +282,73 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 		if (self.length != other.length) {
 			return false;
 		}
-		for (i64 i = 0; i < self.length; i += 1) {
-			if (@loadElement(self.rangeAddr, i) != @loadElement(other.rangeAddr, i)) {
+		i64 at = 0;
+		while (self.length - at >= 16) {
+			u32 different = 0;
+			for (i64 i = 0; i < 16; i += 1) {
+				different |= @loadElement(self.rangeAddr, at + i) != @loadElement(other.rangeAddr, at + i) ? 1 : 0;
+			}
+			if (different != 0) {
 				return false;
 			}
+			at += 16;
+		}
+		while (at < self.length) {
+			if (@loadElement(self.rangeAddr, at) != @loadElement(other.rangeAddr, at)) {
+				return false;
+			}
+			at += 1;
 		}
 		return true;
+	}
+
+	/// Where the first element from `from` on is that equals `value`, or -1. For numbers it compares sixteen at once.
+	@when(T : IEquatable) public i64 indexOf(T value, i64 from = 0) {
+		return Memory.firstOf(self.rangeAddr, Math.max(0, from), self.length, value);
+	}
+
+	/// Less than 0 if this range comes before `other`, 0 if they are the same, and more than 0 if it comes after. As in a dictionary, the
+	/// first elements that differ say which it is, and if there are none, the shorter range comes first. So two ranges of bytes are
+	/// in byte order, which is also that of `<` for strings.
+	@when(T : IComparable) public i64 compare(const MemoryRange<T> other) {
+		i64 common = Math.min(self.length, other.length);
+		i64 at = 0;
+		while (common - at >= 16) {
+			u32 different = 0;
+			for (i64 i = 0; i < 16; i += 1) {
+				T mine = @loadElement(self.rangeAddr, at + i);
+				T its = @loadElement(other.rangeAddr, at + i);
+				different |= mine < its || its < mine ? 1 : 0;
+			}
+			if (different != 0) {
+				break;
+			}
+			at += 16;
+		}
+		while (at < common) {
+			T mine = @loadElement(self.rangeAddr, at);
+			T its = @loadElement(other.rangeAddr, at);
+			if (mine < its) {
+				return -1;
+			}
+			if (its < mine) {
+				return 1;
+			}
+			at += 1;
+		}
+		return self.length - other.length;
+	}
+
+	/// This range if it has `length` elements or more. If not, a new one that has them, and at least twice as many as this one: it begins
+	/// with the same elements, and all others are zero. So memory that grows as it fills is moved few times:
+	/// `self.bytes = self.bytes.grown(self.used + count);`.
+	@when(T : plain) public MemoryRange<T> grown(i64 length) {
+		if (length <= self.length) {
+			return MemoryRange<T>(self.owned, self.rangeAddr, self.length);
+		}
+		MemoryRange<T> larger = MemoryRange.allocate<T>(Math.max(length, Math.min(self.length, I64_MAX / 2) * 2));
+		larger.copyFrom(self);
+		return larger;
 	}
 
 	/// The hash of the elements, so that equal ranges have the same one.

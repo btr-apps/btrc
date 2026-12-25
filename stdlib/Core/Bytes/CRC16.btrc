@@ -1,0 +1,40 @@
+//! CRC16: the checksum of a FLAC frame. It finds bytes that changed by accident, in data of a few kilobytes. For more use `CRC32`.
+
+import Library.Core.Bytes.{Bits, Bytes};
+import Library.Core.Bytes.CRC16Tables;
+import Library.Core.MemoryRange;
+
+/// A 16-bit cyclic redundancy check with the polynomial 0x8005, which starts at 0 and takes the highest bit of each byte first.
+public struct CRC16 {
+	u16 state = 0;
+
+	public CRC16() {}
+
+	/// Feeds all bytes of `data` into the checksum. It takes eight at once: each has a table for the number of bytes that come after it.
+	@mut @realtime public void update(const MemoryRange<u8> data) {
+		u16 sum = self.state;
+		i64 at = 0;
+		while (data.length - at >= 8) {
+			u64 word = Bytes.load<u64>(data.address, at) ^ u64(Bits.bswap16(sum));
+			sum = REMAINDERS[7][word & 0xFF] ^ REMAINDERS[6][word >> 8 & 0xFF] ^ REMAINDERS[5][word >> 16 & 0xFF] ^ REMAINDERS[4][word >> 24 & 0xFF] ^ REMAINDERS[3][word >> 32 & 0xFF] ^ REMAINDERS[2][word >> 40 & 0xFF] ^ REMAINDERS[1][word >> 48 & 0xFF] ^ REMAINDERS[0][word >> 56];
+			at += 8;
+		}
+		while (at < data.length) {
+			sum = (sum << 8) ^ REMAINDERS[0][(sum >> 8 ^ u16(data[at])) & 0xFF];
+			at += 1;
+		}
+		self.state = sum;
+	}
+
+	/// The checksum of all bytes so far. More can follow.
+	@inline @realtime public u16 finish() {
+		return self.state;
+	}
+
+	/// The checksum of `data`, all at once.
+	@realtime public static u16 compute(const MemoryRange<u8> data) {
+		CRC16 sum = CRC16();
+		sum.update(data);
+		return sum.finish();
+	}
+}
