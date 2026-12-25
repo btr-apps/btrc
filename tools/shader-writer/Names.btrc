@@ -1,0 +1,38 @@
+//! Names: what each name stands for at one place of a function.
+
+/// Names and what they stand for. What a block sets is taken back at its end: `mark` before it, and `restore` after it.
+class Names<V> {
+	private const Map<string, V> values = Map<string, V>();
+	/// The names that were set, each with what it stood for before.
+	private const Vector<(string, V?)> changes = [];
+
+	Names() {}
+
+	bool has(string name) {
+		return self.values.has(name);
+	}
+
+	V? get(string name) {
+		return self.values.get(name);
+	}
+
+	void set(string name, V value) {
+		self.changes.push((name, self.values.get(name)));
+		self.values[name] = value;
+	}
+
+	i64 mark() {
+		return self.changes.length;
+	}
+
+	void restore(i64 mark) {
+		while (self.changes.length > mark) {
+			var (name, before) = self.changes.removeAt(self.changes.length - 1);
+			if (before == null) {
+				self.values.remove(name);
+			} else {
+				self.values[name] = before;
+			}
+		}
+	}
+}
