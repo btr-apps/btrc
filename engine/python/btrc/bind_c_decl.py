@@ -322,7 +322,7 @@ class Grammar:
 
     def declarator(self, said: dict) -> tuple[str, list[tuple]]:
         """A name, or "" without one, and the shape of its type from the name outwards: `("*", is const, is nullable)`,
-        `("[", length)` and `("(", parameters, is variadic)`."""
+        `("[", length, is nullable)` and `("(", parameters, is variadic)`."""
         name, shape, stars, own = "", [], [], {}
         while True:
             tok = self.toks[self.pos]
@@ -358,11 +358,12 @@ class Grammar:
     def _dimension(self) -> tuple:
         """The length of an array: None if there is none, and 0 if only the C compiler knows it."""
         self.pos, end = self.pos + 1, self.close()
-        while self.says({}) or self.toks[self.pos] in self.kinds:
+        said = {}
+        while self.says(said) or self.toks[self.pos] in self.kinds:
             if self.toks[self.pos] in self.kinds:
                 self.pos += 1
         toks, self.pos = self.toks[self.pos:end - 1], end
-        return "[", max(self.value(toks) or 0, 0) if toks else None
+        return "[", max(self.value(toks) or 0, 0) if toks else None, said.get("nullable")
 
     def _parameters(self) -> tuple[list[RawParam], bool]:
         self.take("(")
