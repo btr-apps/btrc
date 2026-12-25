@@ -211,7 +211,7 @@ class TileQueue {
 
 	/// If a worker makes this tile already, notes that the current view wants it.
 	void keepStarted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TileQueue.requestKey(key, stage), -1);
+		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
 		if (at >= 0 && !self.pool.isIn(at, TileRequestState.Queued)) {
 			self.stillWanted(key, stage, score);
 		}
@@ -219,7 +219,7 @@ class TileQueue {
 
 	/// If this tile was asked for already, notes that the current view wants it too, and returns true.
 	bool stillWanted(TileKey key, TileLodState stage, i64 score) {
-		i64 at = self.asked.getOr(TileQueue.requestKey(key, stage), -1);
+		i64 at = self.asked[TileQueue.requestKey(key, stage)] || -1;
 		if (at < 0) {
 			return false;
 		}
@@ -313,7 +313,7 @@ class TileQueue {
 	/// recorded, it comes back when the GPU is done.
 	private void forget(i64 at, TileKey key, TileLodState stage) {
 		i64 name = TileQueue.requestKey(key, stage);
-		if (self.asked.getOr(name, -1) == at) {
+		if ((self.asked[name] || -1) == at) {
 			self.asked.remove(name);
 		}
 		self.uploads.giveBack(self.parts[at]);

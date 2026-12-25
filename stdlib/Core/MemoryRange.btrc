@@ -1,4 +1,4 @@
-//! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
+//! MemoryRange: a part of a list, an array or a file's bytes, without a copy. A function that reads or fills memory takes one.
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Error;

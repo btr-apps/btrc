@@ -321,8 +321,19 @@ class Containers(Case):
         self.assertIn("uint8_t *", code)
         self.assertNotRegex(code, r"destroy\w*\(uint8_t \*")
 
+    def prints_in_core(self, expected: list[str], code: str):
+        """What this code prints as a function of Core, which alone can use a `TextWriter` by its name."""
+        workspace = self.workspace("Gallery")
+        (workspace.root / "Core" / "Shown.btrc").write_text(
+            "import Library.Core.String;\nimport Library.Core.Text.TextWriter;\n\n"
+            f"public void showInCore() {{\n{code}\n}}\n")
+        workspace.write("Program.btrc", "import Library.Core.Shown;\n\nvoid main() { showInCore(); }\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), expected)
+
     def test_a_finished_text_never_changes(self):
-        self.prints(["hello world", "helloXXXXXX", "hello world", "hello world!", "hello world"], """
+        self.prints_in_core(["hello world", "helloXXXXXX", "hello world", "hello world!", "hello world"], """
         TextWriter one = TextWriter(64);
         one.append("hello");
         TextWriter two = one;
@@ -338,7 +349,7 @@ class Containers(Case):
         """)
 
     def test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished(self):
-        self.prints(["hello", "helloXX", "hello", "helloXX!"], """
+        self.prints_in_core(["hello", "helloXX", "hello", "helloXX!"], """
         TextWriter one = TextWriter(64);
         one.append("hello");
         TextWriter two = one;

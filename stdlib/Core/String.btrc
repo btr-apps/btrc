@@ -212,14 +212,6 @@ public class string implements IFormattable, IHashable {
 		return string(self.whole || self, Memory.offset(self.start, start), end - start);
 	}
 
-	/// Zero-copy slice starting at `start` of `count` bytes.
-	public string substring(i64 start, i64 count) {
-		if (start < 0 || count < 0 || start > self.bytes - count) {
-			return throwOutsideRange<string>(start, count, self.bytes);
-		}
-		return self.slice(start, start + count);
-	}
-
 	/// Whether this string starts with `prefix`.
 	@noThrow public bool startsWith(string prefix) {
 		if (prefix.bytes > self.bytes) {

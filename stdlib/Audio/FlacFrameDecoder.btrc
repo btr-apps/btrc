@@ -2,13 +2,16 @@
 //! prediction subframes, Rice residuals and the three stereo forms, for 4 to 32 bits per sample.
 //! `FlacCodec.decode` reads a file with it.
 
-import Library.Core.Bytes.{Bits, BitStream};
+import Library.Audio.ContainerHeaders;
+import Library.Core.Bytes.{Bits, BitStream, Bytes};
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
 const u64 FLAC_SYNC = 0x3FFE;
 const i64 FLAC_MAX_PREDICTOR_ORDER = 32;
+const i64 FLAC_MAX_SAMPLE_RATE = 655350;
+const i64 FLAC_MD5_SIZE = 16;
 
 /// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
 struct FlacChecksums {
@@ -48,26 +51,55 @@ struct FlacChecksums {
 	}
 }
 
+/// What the STREAMINFO block says about the whole stream.
+struct FlacStreamInfo {
+	const i64 sampleRate;
+	const i64 channels;
+	const i64 bitsPerSample;
+	/// Samples of each channel in the longest frame.
+	const i64 maxBlock;
+	/// Samples of each channel, or 0 when the encoder didn't know.
+	const i64 sampleCount;
+	/// The MD5 sum of the samples, or zeros when the encoder didn't work it out.
+	const MemoryRange<u8> md5;
+
+	FlacStreamInfo(MemoryRange<u8> block) {
+		i64 headerBytes = Bytes.sizeOf<FlacStreamInfoHeader>();
+		if (block.length != headerBytes + FLAC_MD5_SIZE) {
+			throw FormatError("FLAC STREAMINFO block must be 34 bytes");
+		}
+		FlacStreamInfoHeader header = block.read<FlacStreamInfoHeader>();
+		i64 sampleRate = i64(header.streamPacked >> 44);
+		i64 bits = i64((header.streamPacked >> 36) & 0x1F) + 1;
+		i64 maxBlock = i64(header.maxBlockSize);
+		if (sampleRate < 1 || sampleRate > FLAC_MAX_SAMPLE_RATE || bits < 4 || maxBlock < 16) {
+			throw FormatError("FLAC STREAMINFO is not valid");
+		}
+		self.sampleRate = sampleRate;
+		self.channels = i64((header.streamPacked >> 41) & 0x7) + 1;
+		self.bitsPerSample = bits;
+		self.maxBlock = maxBlock;
+		self.sampleCount = i64(header.streamPacked & 0xFFFFFFFFF);
+		self.md5 = block.sliceFrom(headerBytes);
+	}
+}
+
 /// Decodes one frame after another. The blocks it decodes into are allocated once, for the stream's largest block.
 class FlacFrameDecoder {
 	private MemoryRange<u8> data;
 	private BitReader bits;
 	private FlacChecksums checksums = FlacChecksums();
-	private i64 sampleRate;
-	private i64 sampleBits;
-	private i64 maxBlock;
+	private const FlacStreamInfo info;
 	private Vector<MemoryRange<i64>> blocks;
 	private MemoryRange<i64> coefficients = MemoryRange.allocate<i64>(FLAC_MAX_PREDICTOR_ORDER);
 
-	public FlacFrameDecoder(MemoryRange<u8> data, i64 offset, i64 sampleRate, i64 channels, i64 sampleBits, i64 maxBlock) {
+	public FlacFrameDecoder(MemoryRange<u8> data, i64 offset, FlacStreamInfo info) {
 		self.data = data;
 		self.bits = BitReader(data, offset, "FLAC file ends inside a frame");
-		self.sampleRate = sampleRate;
-		self.sampleBits = sampleBits;
-		self.maxBlock = maxBlock;
-		self.blocks = Vector<MemoryRange<i64>>(channels);
-		for (i64 channel = 0; channel < channels; channel += 1) {
-			self.blocks.push(MemoryRange.allocate<i64>(maxBlock));
+		self.info = info;
+		self.blocks = Vector<MemoryRange<i64>>(info.channels);
+		for (i64 channel = 0; channel < info.channels; channel += 1) {
+			self.blocks.push(MemoryRange.allocate<i64>(info.maxBlock));
 		}
 	}
 
@@ -106,17 +138,17 @@ class FlacFrameDecoder {
 		}
 		self.skipCodedNumber();
 		i64 count = self.readBlockSize(blockCode);
-		if (count > self.maxBlock) {
+		if (count > self.info.maxBlock) {
 			throw FormatError("FLAC frame is longer than STREAMINFO allows");
 		}
-		if (self.readRate(rateCode) != self.sampleRate) {
+		if (self.readRate(rateCode) != self.info.sampleRate) {
 			throw FormatError("FLAC frame changes the sample rate");
 		}
-		if (self.sampleBitsOf(sizeCode) != self.sampleBits) {
+		if (self.sampleBitsOf(sizeCode) != self.info.bitsPerSample) {
 			throw FormatError("FLAC frame changes the bits per sample");
 		}
 		i64 headerEnd = self.bits.bytePosition;
-		if (self.read(8) != i64(self.checksums.ofHeader(self.data.slice(start, headerEnd - start)))) {
+		if (self.read(8) != i64(self.checksums.ofHeader(self.data.subrange(start, headerEnd - start)))) {
 			throw FormatError("FLAC frame header CRC-8 mismatch");
 		}
 		// 8: left and difference, 9: difference and right, 10: middle and difference. The difference has one bit more.
@@ -126,11 +158,11 @@ class FlacFrameDecoder {
 		}
 		for (i64 channel = 0; channel < channels; channel += 1) {
 			bool difference = channelCode == 9 ? channel == 0 : channelCode >= 8 && channel == 1;
-			self.decodeSubframe(self.blocks[channel], count, difference ? self.sampleBits + 1 : self.sampleBits);
+			self.decodeSubframe(self.blocks[channel], count, difference ? self.info.bitsPerSample + 1 : self.info.bitsPerSample);
 		}
 		self.bits.alignToByte();
 		i64 end = self.bits.bytePosition;
-		if (self.read(16) != i64(self.checksums.ofFrame(self.data.slice(start, end - start)))) {
+		if (self.read(16) != i64(self.checksums.ofFrame(self.data.subrange(start, end - start)))) {
 			throw FormatError("FLAC frame footer CRC-16 mismatch");
 		}
 		if (channelCode >= 8) {
@@ -141,7 +173,7 @@ class FlacFrameDecoder {
 
 	/// Copies the first `count` samples of `channel` in the last frame to `out` from `offset` on.
 	public void copyTo(MemoryRange<i32> out, i64 offset, i64 channel, i64 count) {
-		i64 limit = 1 << (self.sampleBits - 1);
+		i64 limit = 1 << (self.info.bitsPerSample - 1);
 		MemoryRange<i64> block = self.blocks[channel];
 		for (i64 i = 0; i < count; i += 1) {
 			i64 value = block[i];
@@ -185,7 +217,7 @@ class FlacFrameDecoder {
 	private i64 readRate(i64 code) {
 		switch (code) {
 			case 0:
-				return self.sampleRate;
+				return self.info.sampleRate;
 			case 1:
 				return 88200;
 			case 2:
@@ -222,7 +254,7 @@ class FlacFrameDecoder {
 	private i64 sampleBitsOf(i64 code) {
 		switch (code) {
 			case 0:
-				return self.sampleBits;
+				return self.info.bitsPerSample;
 			case 1:
 				return 8;
 			case 2:
@@ -270,7 +302,7 @@ class FlacFrameDecoder {
 	}
 
 	private void readSamples(MemoryRange<i64> out, i64 count, i64 width) {
-		if (count > self.maxBlock) {
+		if (count > self.info.maxBlock) {
 			throw FormatError("FLAC predictor is longer than its block");
 		}
 		for (i64 i = 0; i < count; i += 1) {

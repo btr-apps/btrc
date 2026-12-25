@@ -22,13 +22,9 @@ What runs no other code, so that everything stays as it is:
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
   type, such as Math.min, since such a package calls no library of the program's.
-- A function that calls nothing but such functions, or others of its file that are like it, has no effect and is given
-  only numbers, if it has no object, or a structure of numbers, and names nothing else of the program's than that
-  one's fields: fields.py. A @mut one changes the fields of those names, in every structure.
-- The same function if it is given a structure of a @native package with elements that are numbers, as a MemoryRange is,
-  and only reads and writes those. So the caller's own reference to the memory is enough while it runs.
-- An object of a @native package's class that is made from numbers and texts, such as the error of an index. And what
-  throws an error: the error's report runs only if nothing catches it, when the program ends.
+- A function that calls nothing but such functions of a @native type, has no effect and is given only numbers, if it
+  has no object, or a structure of numbers, and names nothing else of the program's than that one's fields, and it
+  forbids allocation or can make no object: fields.py. A @mut one changes the fields of those names, in every structure.
 - A function of the target without an effect, whose types have no objects: its template is all of it.
 - A structure or a case of an enum that is made from its parts, and a function value, a shared variable or a weak
   reference that is made: memory is all that they need.
@@ -86,8 +82,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
     if (feature.callable == "apply" or {*feature.effects} - {language.error_effect} - makes
             or releases.methods(types, node)):
         return True
-    if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None or (
-            language.error_effect in feature.effects and feature.annotation("terminates") is not None):
+    if feature.callable in ("reference", "bound", "statements") or (parts := call_parts(node)) is None:
         return False
     _, fn, recv, args = parts
     kind, name, forbids = owner(types, fn), fn["name"].rpartition(".")[2], {*fn.get("forbids", ())}
@@ -104,40 +99,29 @@ def runs_other_code(types: Types, node: Core) -> bool:
         return False
     if "names" in fn:
         return bool(fn.get("effects")) or any(
-            releases.counted(types, each) for each in (*given, *releases.flat(node.types.values()))
-            if kind is None or each != kind.name)  # a static function's own class
-    if native and fn.get("constructor") and kind.heap:
-        return not all(each in language.texts or number(types, each) for each in (
-            *given, *(releases.arguments(types[node.type]) if node.type else ())))
+            releases.counted(types, each) for each in (*given, *releases.flat(node.types.values())))
     own = types[recv.type] if isinstance(recv, (Core, Local)) else None
-    if fn.get("effects") or native and fn.get("mutating") or own is not None and own.heap:
-        return True
-    parts = [*given, *([] if own is None else [recv.type] if elements(types, recv.type) else releases.inside(own))]
-    return not (fn.get("alone") and all(number(types, each) or elements(types, each) for each in parts)
-                or native and makes and makes <= forbids and all(number(types, each) for each in parts))
+    alone = fn.get("alone")
+    return not native and alone is None or bool(fn.get("mutating") and native or fn.get("effects")) or (
+        not (alone or makes and makes <= forbids) or own is not None and own.heap or not all(
+            number(types, each) for each in (*given, *(releases.inside(own) if own is not None else ()))))
+
+
+def makes_error(types: Types, node: Core) -> bool:
+    """Whether a node gives only numbers to a function of a @native package that can throw."""
+    parts = call_parts(node)
+    kind = parts and owner(types, parts[1])
+    return bool(kind and kind.shape and kind.shape.get("native") and releases.throws(types, node) and all(
+        number(types, each.type) for each in parts[3] if isinstance(each, (Core, Local))))
 
 
 def number(types: Types, name: str) -> bool:
-    """Whether a value of this type is a number, some of them or their address, with no methods of the program's: an
-    enum that is stored as a number has none."""
+    """Whether a value of this type is a number, or some of them, with no methods of the program's: an enum that is
+    stored as a number has none."""
     type = types[name]
-    return not (type.reference_counted or type.heap or type.native and not type.arguments or type.abstract
-                or isinstance(type, UserType) and not type.shape.get("underlying")) and all(
-                    number(types, each) for each in releases.inside(type))
-
-
-def elements(types: Types, name: str) -> bool:
-    """Whether a value of this type is a structure of a @native package whose elements are numbers."""
-    type = types[types[name].base_type or name]
-    return isinstance(type, UserType) and not type.heap and bool(type.shape.get("native") and type.arguments) and all(
-        number(types, each) for each in releases.arguments(type))
-
-
-def lends(types: Types, node: Core) -> bool:
-    """Whether a node gives a function memory that the function can write numbers to: elements, or an address."""
-    _, fn, _, given = call_parts(node) or (0, {"names": ()}, None, ())
-    return not ("names" in fn or "tag" in fn or fn.get("memberwise")) and any(
-        elements(types, each.type) or types[each.type].native for each in given if isinstance(each, (Core, Local)))
+    return not (type.reference_counted or type.heap or type.native or type.abstract or isinstance(
+        type, UserType) and not type.shape.get("underlying")) and all(
+            number(types, each) for each in releases.inside(type))
 
 
 def replaces(types: Types, code: Core | list) -> bool:
@@ -224,8 +208,6 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
     list as `self`, so a list that is given a structure changes the fields of one."""
     _, fn, own, given = call_parts(node) or (0, {}, None, ())
     changed = [each for each in (*given, *([own] if fn.get("mutating") else ())) if isinstance(each, (Core, Local))]
-    if lends(types, node) and any(types[each.type].native for each in changed):
-        return None  # it can write to a field at the address
     names = ({""} if fn.get("mutating") else set()).union(*(
         named(types, each.type) | (isinstance(each, Core) and element(types, each) or set()) for each in changed))
     for p_i, _ in node.feature.assigns:
@@ -248,7 +230,9 @@ def assigned_fields(types: Types, node: Core) -> set[str] | None:
 def confirm(checker, declaration: Core) -> None:
     """Asks these rules about a function that fields.py found alone by its text, and about the default values that it
     found to run no code, so that a mistake there ends the build. What a function assigns is its caller's to know:
-    `assigned_fields`. So is the default value of a parameter, which the caller works out."""
+    `assigned_fields`. So is the default value of a parameter, which the caller works out. A function that is alone only
+    because it forbids allocation can still call one of a @native package that makes an error, as `a / b` does: that
+    breaks its promise, and effects.py reports it."""
     own, owner, nodes = checker.table.own, checker.table.owner, every(declaration)
     found = (checker.types[owner] if owner else checker.table).functions.get(own["name"].rpartition(".")[2], ())
     known = next((each for each in found if (each["module"], each["n"]) == (own["module"], own["n"])), {})
@@ -257,10 +241,12 @@ def confirm(checker, declaration: Core) -> None:
             node.values) if {int(word.text) for word in node.values if isinstance(word, Word)
                              and word.text.isdecimal()} <= {*known["settled"]}):
         raise RuntimeError(f"a default value of '{own['name']}' runs code, and it was found to run none")
-    if known.get("alone"):
+    alone, makes = known.get("alone"), checker.language.cell and {*checker.language.cell.effects}
+    if alone or alone is False and makes and makes <= {*own.get("forbids", ())}:
         given = {id(each) for node in values for each in every(node)}
-        if any(id(node) not in given and (runs_other_code(checker.types, node) or ends_one(
-                checker.types, node, node is declaration)) for node in nodes):
+        if any(id(node) not in given and (runs_other_code(checker.types, node) and (
+                alone or not makes_error(checker.types, node)) or ends_one(checker.types, node, node is declaration))
+               for node in nodes):
             raise RuntimeError(f"'{own['name']}' runs other code, and it was found to run none")
 
 

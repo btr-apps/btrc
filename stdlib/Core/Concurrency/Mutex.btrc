@@ -145,10 +145,10 @@ public class MutexGuard<T> {
 	} }
 
 	/// Where the value is, for a change to a part of it.
-	@inline @send Address<T> place() {
+	@inline @send Address<T> place { get {
 		self.check();
 		return @arrayStart(self.mutex.stored);
-	}
+	} }
 
 	/// Unlocks the mutex before the block ends. The guard gives no value after that.
 	@send public void unlock() {

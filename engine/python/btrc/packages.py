@@ -146,14 +146,15 @@ def change(run, command: str, words: list[str]) -> list[str]:
     It finds all packages before it writes btrc.toml, so a version that isn't there changes nothing. Returns what the
     lock says of each package that is new in it."""
     path, known = os.path.join(run.package, MANIFEST), (run.language, run.inputs.language)
-    mine = command == "add" and os.path.isdir(words[0])
-    if command == "add" and not mine and errors("", {"dependencies": {"new": {"git": words[0]}}}, *known):
+    old = command == "update"
+    mine = not old and os.path.isdir(words[0])
+    if not old and not mine and errors("", {"dependencies": {"new": {"git": words[0]}}}, *known):
         raise BuildError("E0004", f"'{words[0]}' isn't a folder or the address of a git repository")
     text, note, *names = (each.decode() for each in asked(run, command, run.package, run.read(path), *words))
     for line, why in errors(text, tomllib.loads(text), *known):
         raise BuildError("E0144", f"{MANIFEST}:{line}: {why}")
     run.loaded[path] = text.encode()
-    graph = Graph(run, {name: words[0] if command == "add" else name for name in names})
+    graph = Graph(run, {name: name if old else words[0] for name in names})
     with open(path, "w") as file:
         file.write(text)
     made = [f"{each['name']} {each['version']}, commit {each['commit']}" for each in graph.used.values()

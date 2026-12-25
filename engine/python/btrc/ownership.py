@@ -7,7 +7,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 """
 
 from . import closes, exclusive, layout, releases
-from .changes import changes, lends, named, runs_other_code
+from .changes import changes, named, runs_other_code
 from .flow_analysis import declared, every, in_order, marked, operands, variable, within
 from .inference import Core
 from .intervals import lasts
@@ -367,9 +367,8 @@ def first(writer, core: Core) -> tuple[str, Core] | None:
     statement."""
     feature, types, itself = core.feature, writer.types, layout.is_mutating(core)
 
-    def runs(code) -> bool:  # what changes only its own structure or elements is no other code, but it changes those
-        return any(runs_other_code(types, each) or layout.is_mutating(each) or lends(types, each)
-                   for each in every(code))
+    def runs(code) -> bool:  # a method that changes only its own structure is no other code, but it changes that
+        return any(runs_other_code(types, node) or layout.is_mutating(node) for node in every(code))
 
     changed = [layout.receiver(core)] if itself or feature.setter_for is not None else ()
     owners = [releases.owner(types, core, place) for place in changed if place is not None] or [
@@ -411,6 +410,8 @@ def hold(writer, core: Core, name: str, owner: Core) -> tuple[str, int, str]:
     """A node inside a temporary for something that it has to find first, which lasts until the statement ends."""
     feature, kept = writer.target.language.temporary, Core(owner.feature, owner.values, owner.word)
     kept.become(owner)
+    if writer.types[owner.type].reference_counted and (lasting := writer.stays(core, owner)):
+        writer.lasting[kept] = lasting
     local = Local(name, owner.type, False, True)
     writer.held[owner] = reading(writer, local, owner.word)
     made = Core(feature, [local, kept, core], core.word)

@@ -1,27 +1,24 @@
-//! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then the path of each file. The
-//! answer has one part, the declarations as JSON. bind_gen.py is the other side.
+//! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then two parts for each file, its
+//! path and its bytes. The answer has one part, the declarations as JSON. bind_gen.py is the other side.
+//!
+//! This opens no file by itself, because Library.System can't be built without a reader of headers.
 
 import DeclarationReaders.{ClassPath, Declarations, WebIDL};
-import Library.System.File;
 import ToolRequests.Requests;
 
 /// What the files of one binding declare.
 MemoryRange<u8> declarations(Vector<MemoryRange<u8>> parts) {
 	Wanted wanted = Wanted(string.fromBytes(parts[0]));
 	Found found = Found();
-	Vector<string> paths = [];
-	for (i64 i = 1; i < parts.length; i += 1) {
-		paths.push(string.fromSystemBytes(parts[i]));
-	}
 	if (wanted.reader == "java") {
 		ClassPath classes = ClassPath(wanted, found);
-		for path in paths {
-			classes.add(path, File.readBytes(path));
+		for (i64 i = 1; i < parts.length; i += 2) {
+			classes.add(string.fromSystemBytes(parts[i]), parts[i + 1]);
 		}
 		classes.read();
 	} else if (wanted.reader == "webidl") {
-		for path in paths {
-			WebIDL(wanted, found, fileName(path), File.readBytes(path)).read();
+		for (i64 i = 1; i < parts.length; i += 2) {
+			WebIDL(wanted, found, fileName(string.fromSystemBytes(parts[i])), parts[i + 1]).read();
 		}
 	} else {
 		throw FormatError(f"nothing here reads files for the reader '{wanted.reader}'");
