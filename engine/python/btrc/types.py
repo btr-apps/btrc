@@ -128,7 +128,8 @@ class Checker(Flow):
                 self.check_native(self.types.get(fits[0].type), word, expansion)
             made = self.commit(fits[0])
             if (head := makes.get(fits[0].feature)) is not None:
-                made.narrowed, again = self.narrowed, made.type and any(isinstance(each, list) for each in given)
+                made.narrowed = self.narrowed
+                again = (made.type or self.types.generic[head].shape) and any(isinstance(each, list) for each in given)
                 made.others = [(f, o, given) for f, o in zip(overloads, orders)  # `again`: a list literal, itself
                                if (f, o) not in over or f is fits[0].feature and again or makes.get(f, head) != head]
                 if made.type and (first, orders[0]) not in over:  # only a context that expects this type gives it

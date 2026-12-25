@@ -215,9 +215,8 @@ class Inference(TypeCode):
             return one or other
         types = [*self.types.values(), *self.types.generic.values()]
         for inner, outer in ((one, other), (other, one)):
-            if inner in self.language.counted and outer not in self.language.counted:
-                continue
-            if all(outer in type.categories for type in types if inner in type.categories):
+            if (inner not in self.language.counted or outer in self.language.counted) and all(
+                    outer in type.categories for type in types if inner in type.categories):
                 return inner
         return None
 
@@ -276,12 +275,16 @@ class Inference(TypeCode):
         it: that overload, and then @coercion features. A list literal is a `Vector`, and a fixed array where
         one is expected. The chosen one fits again if each expression in it converts: `[square]` as `Vector<IShape>`."""
         for feature, order, given in value.others:
-            made = Core(feature, [], value.word)
-            if self.binds(made, feature.result, type, value.word):
+            for result in self.result_types(feature.result):
+                made = Core(feature, [], value.word)
+                if not self.binds(made, result, type, value.word):
+                    continue
                 [found] = self.fit(feature, order, given, value.word, [], made.types)
                 if isinstance(found, Core):
-                    return [found]
-                if split(feature.result)[0] != split(value.type or value.pending)[0]:
+                    steps = [] if result == feature.result else self.conversion(found.type, type, value.word)
+                    if steps is not None:
+                        return [found, *steps]
+                elif split(feature.result)[0] != split(value.type or value.pending)[0]:
                     raise found
         for made, known, source in self.makers(type, value.word) if value.others else ():
             if known and (steps := self.other(value, source)) is not None:
@@ -314,14 +317,13 @@ class Inference(TypeCode):
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
         saved = dict(core.types)
-        sources = [] if subtype_only else [source for *_, source in self.makers(type, value.word)]
-        for source, found in [*((each, value.type) for each in sources),
-                              *((wanted, each.name) for each in self.types.inherited(value.type))]:
-            if self.binds(core, source, found, value.word):
-                conversion = self.conversion(value.type, core.resolve(wanted)[1], value.word)
-                if conversion is not None:
-                    core.converted += ((value, conversion),)
-                    return True
+        pairs = [] if subtype_only else [(source, value.type) for *_, source in self.makers(type, value.word)]
+        pairs.extend((wanted, each.name) for each in self.types.inherited(value.type))
+        for source, found in pairs:
+            if self.binds(core, source, found, value.word) and (
+                    steps := self.conversion(value.type, core.resolve(wanted)[1], value.word)):
+                core.converted += ((value, steps),)
+                return True
             core.types = dict(saved)
         return False
 
@@ -463,11 +465,10 @@ class Inference(TypeCode):
         types = [*self.types.values(), *self.types.generic.values()]
         if any(sum(c in t.categories for c in categories) > 1 for t in types):
             return None
-        cands = [cand for cand in sorted(self.language.categories)
-                 if all(self.narrower(c, cand) == c for c in categories)]
         best = None
-        for cand in cands:
-            best = cand if best is None or self.narrower(cand, best) == cand else best
+        for cand in sorted(self.language.categories):
+            if all(self.narrower(c, cand) == c for c in categories):
+                best = self.narrower(cand, best) or best
         return best
 
     def infer(self, value: Core, type: str) -> None:
@@ -516,15 +517,11 @@ class Inference(TypeCode):
 
     def setup_variadic(self, core: Core) -> None:
         """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
-        feature = core.feature
-        pack = feature.variadic
-        pack_len = next((
-            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
-            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
-            and (p.kind == pack or p.of == pack
-                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
-        ), 0)
-        core.expand(feature, pack_len)
+        pack = core.feature.variadic
+        n = next((len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
+                  for p, v in zip(core.feature.parameters, core.values) if isinstance(v, (list, tuple))
+                  and (pack in (p.kind, p.of) or p.has("binds") and str(p.annotation("binds").values[0]) == pack)), 0)
+        core.expand(core.feature, n)
 
     def provided_for(self, core: Core, parameter: Parameter):
         """The most recent variable declared in an enclosing shorthand body that fits a @context parameter."""
