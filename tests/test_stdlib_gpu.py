@@ -726,7 +726,7 @@ void main() {
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
 			@send Function<void(TileKey, TileLodState, MemoryRange<u8>, i64)> tileMaker = (TileKey tk, TileLodState lod, MemoryRange<u8> into, i64 rowPitch) => {
-				into.fill(u8((tk.x + tk.y + tileLodRank(lod)) & 255));
+				into.fillRange(u8((tk.x + tk.y + tileLodRank(lod)) & 255), 0, into.length);
 			};
 			bool emptyLodSkipped = !store.request(k0, TileLodState.Empty, tileMaker, 100) && store.lodOf(k0) == TileLodState.Empty;
 			store.request(staleA, TileLodState.LowRes, tileMaker, 100);

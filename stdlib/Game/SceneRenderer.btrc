@@ -19,6 +19,7 @@
 //! ```
 
 import Library.Core.Collections.Handle;
+import Library.Core.Memory.Reusable;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
@@ -54,6 +55,8 @@ public struct SceneCamera {
 class InstanceBlock {
 	const GpuBuffer buffer;
 	const GpuDevice device;
+	/// Whether a view that is still needed draws from it, as of the latest `reclaim`.
+	bool isDrawn = false;
 
 	InstanceBlock(GpuDevice device, i64 bytes) {
 		self.device = device;
@@ -63,18 +66,17 @@ class InstanceBlock {
 
 /// The commands of a view, which are recorded again for another view once nobody needs them.
 class ViewBlock {
-	const GpuCommandBuffer commands;
+	const Reusable<GpuCommandBuffer> commands = Reusable(GpuCommandBuffer.empty("SceneRenderer"));
 	const GpuDevice device;
 	/// What the commands draw from, until they aren't needed any more.
 	InstanceBlock? instances = null;
 
 	ViewBlock(GpuDevice device) {
-		self.commands = GpuCommandBuffer.empty("SceneRenderer");
 		self.device = device;
 	}
 
 	/// Whether the program has let go of the commands, and the GPU has drawn them as often as they were submitted.
-	bool isFree { get => @isUnique(self.commands) && self.commands.submittedTicket <= self.device.queue.completedFence; }
+	bool isFree { get => self.commands.isUnused && self.commands.value.submittedTicket <= self.device.queue.completedFence; }
 }
 
 /// An entity that is drawn when it is in view: its row in the scene, and what draws it.
@@ -372,41 +374,37 @@ public class SceneRenderer {
 
 	/// Takes back the matrices that no view needs any more, and lets go of what belongs to a device that isn't in use.
 	private void reclaim(GpuDevice device) {
+		for block in self.instanceBlocks {
+			block.isDrawn = false;
+		}
 		i64 i = 0;
 		while (i < self.viewBlocks.length) {
-			ViewBlock block = self.viewBlocks[i];
-			if (block.device !== device) {
-				block.device.queue.poll();
+			ViewBlock view = self.viewBlocks[i];
+			if (view.device !== device) {
+				view.device.queue.poll();
 			}
-			bool isGone = block.device.isClosed || block.isFree;
-			if (isGone && block.device !== device) {
-				self.viewBlocks.removeAt(i);
-				continue;
+			if (view.device.isClosed || view.isFree) {
+				view.instances = null;
+				if (view.device !== device) {
+					self.viewBlocks.removeAt(i);
+					continue;
+				}
 			}
-			if (isGone) {
-				block.instances = null;
+			InstanceBlock? drawn = view.instances;
+			if (drawn != null) {
+				drawn.isDrawn = true;
 			}
 			i += 1;
 		}
 		i = 0;
 		while (i < self.instanceBlocks.length) {
 			InstanceBlock block = self.instanceBlocks[i];
-			if (block.device !== device && !self.isDrawn(block)) {
+			if (block.device !== device && !block.isDrawn) {
 				self.instanceBlocks.removeAt(i);
 				continue;
 			}
 			i += 1;
 		}
-	}
-
-	/// Whether a view that is still needed draws from `block`.
-	private bool isDrawn(InstanceBlock block) {
-		for view in self.viewBlocks {
-			if (view.instances === block) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	/// An instance buffer for all of `matrices` that no view needs any more.
@@ -415,7 +413,7 @@ public class SceneRenderer {
 		i64 i = 0;
 		while (i < self.instanceBlocks.length) {
 			InstanceBlock block = self.instanceBlocks[i];
-			if (!self.isDrawn(block)) {
+			if (!block.isDrawn) {
 				if (block.buffer.byteLength >= bytes) {
 					return block;
 				}
@@ -517,7 +515,7 @@ public class SceneRenderer {
 		if (cached != null && sameScene && sameCam && sameTarget) {
 			self.cacheHitCount += 1;
 			cached.instances = self.instances;
-			return cached.commands;
+			return cached.commands.value;
 		}
 		self.cached = null;
 		self.syncSlots(scene);
@@ -567,7 +565,7 @@ public class SceneRenderer {
 		}
 		enc.endRenderPass();
 		ViewBlock view = self.freeViewBlock(device);
-		enc.finishInto(view.commands);
+		enc.finishInto(view.commands.value);
 		view.instances = block;
 		self.cached = view;
 		self.boundCamera = camera;
