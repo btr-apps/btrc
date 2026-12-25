@@ -360,10 +360,10 @@ public class LayoutEngine {
 		f64 contentW = 0.0;
 		f64 contentH = 0.0;
 		GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
-		if (cfg != null || (st.kinds[s] == ControlKind.Grid && st.gridCols[s] > 1)) {
-			i64 cols = cfg != null && !cfg.colTracks.isEmpty ? cfg.colTracks.length : Math.max(1, st.gridCols[s]);
-			f64 cGap = cfg != null && cfg.colGap > 0.0 ? cfg.colGap : gap;
-			f64 rGap = cfg != null && cfg.rowGap > 0.0 ? cfg.rowGap : gap;
+		if (cfg != null) {
+			i64 cols = Math.max(1, cfg.colTracks.length);
+			f64 cGap = cfg.colGap > 0.0 ? cfg.colGap : gap;
+			f64 rGap = cfg.rowGap > 0.0 ? cfg.rowGap : gap;
 			f64 maxCellW = 0.0;
 			f64 rowMaxH = 0.0;
 			f64 totalGridH = 0.0;
@@ -455,10 +455,6 @@ public class LayoutEngine {
 						f64 fsz = Math.clamp(tr.value, tr.minPx, tr.maxPx);
 						outSz[i] = fsz;
 						used += fsz;
-					case TrackUnit.Virtual:
-						f64 vsz = Math.clamp(tr.value, tr.minPx, tr.maxPx);
-						outSz[i] = vsz;
-						used += vsz;
 					case TrackUnit.Auto:
 						f64 asz = Math.clamp(autoSizes[i], tr.minPx, tr.maxPx);
 						outSz[i] = asz;
@@ -490,31 +486,31 @@ public class LayoutEngine {
 		}
 	}
 
-	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig? cfg) {
+	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig cfg) {
 		LayoutFrame fr = self.frame;
 		f64 left = st.padL[s];
 		f64 top = st.padT[s];
 		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
 		f64 baseGap = st.gaps[s];
-		f64 cGap = cfg != null && cfg.colGap > 0.0 ? cfg.colGap : baseGap;
-		f64 rGap = cfg != null && cfg.rowGap > 0.0 ? cfg.rowGap : baseGap;
+		f64 cGap = cfg.colGap > 0.0 ? cfg.colGap : baseGap;
+		f64 rGap = cfg.rowGap > 0.0 ? cfg.rowGap : baseGap;
 
-		i64 numCols = Math.max(1, st.gridCols[s]);
-		bool hasBp = cfg != null && !cfg.breakpoints.isEmpty;
-		bool hasColTracks = !hasBp && cfg != null && !cfg.colTracks.isEmpty;
-		if (hasBp && cfg != null) {
+		i64 numCols = 1;
+		bool hasBp = !cfg.breakpoints.isEmpty;
+		bool hasColTracks = !hasBp && !cfg.colTracks.isEmpty;
+		if (hasBp) {
 			var (bpCols, bpGutter) = cfg.resolveBreakpoint(innerW, numCols, cGap);
 			numCols = Math.min(bpCols, MAX_SOLVER_TRACKS);
 			cGap = bpGutter;
-		} else if (hasColTracks && cfg != null) {
+		} else if (hasColTracks) {
 			numCols = Math.min(cfg.colTracks.length, MAX_SOLVER_TRACKS);
 		}
 		numCols = Math.clamp(numCols, 1, MAX_SOLVER_TRACKS);
 
 		// Determine required row count and auto-track sizes.
 		fr.trackAuto.fill(0.0);
-		i64 numRows = cfg != null && !cfg.rowTracks.isEmpty ? Math.min(cfg.rowTracks.length, MAX_SOLVER_TRACKS) : 0;
+		i64 numRows = !cfg.rowTracks.isEmpty ? Math.min(cfg.rowTracks.length, MAX_SOLVER_TRACKS) : 0;
 		i64 autoIdx = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
@@ -533,7 +529,7 @@ public class LayoutEngine {
 		numRows = Math.clamp(numRows, 1, MAX_SOLVER_TRACKS);
 
 		// Solve column tracks.
-		if (hasColTracks && cfg != null) {
+		if (hasColTracks) {
 			self.solveTracks(cfg.colTracks, numCols, innerW, cGap, fr.trackAuto, fr.colOff, fr.colSz);
 		} else {
 			f64 cellW = Math.max(0.0, (innerW - cGap * f64(numCols - 1)) / f64(numCols));
@@ -562,8 +558,8 @@ public class LayoutEngine {
 		}
 
 		// Solve row tracks.
-		bool hasRowTracks = cfg != null && !cfg.rowTracks.isEmpty;
-		if (hasRowTracks && cfg != null) {
+		bool hasRowTracks = !cfg.rowTracks.isEmpty;
+		if (hasRowTracks) {
 			self.solveTracks(cfg.rowTracks, numRows, innerH, rGap, fr.trackAuto, fr.rowOff, fr.rowSz);
 		} else {
 			f64 cy = 0.0;
@@ -762,7 +758,7 @@ public class LayoutEngine {
 			i64 s = fr.topoSlots[i];
 			if (controlIsContainer(st.kinds[s])) {
 				GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
-				if (cfg != null || (st.kinds[s] == ControlKind.Grid && st.gridCols[s] > 1)) {
+				if (cfg != null) {
 					self.layoutUnifiedGrid(st, s, cfg);
 				} else {
 					self.layoutFlexStack(st, s);
