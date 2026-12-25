@@ -151,9 +151,11 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
 
     for at, p in enumerate(fn.params):
         name = p.name or f"arg{at}"
-        if allow_ctx and plain(p.type).raw == pointer and not any("role" in each for each in params):
+        ref = plain(p.type)
+        if allow_ctx and ref.raw == pointer and not ref.is_const and "context" not in [
+                each.get("role") for each in params]:
             params.append({"name": name, "c-type": pointer, "role": "context"})
-        elif (ref := plain(p.type)).pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
+        elif ref.pointers == 1 and ref.fn_ptr is None:  # C lends what it passes by its address
             view = next((h["name"] for h in conv.handles if "_lent" in h and re.match(h["pattern"], ref.raw)), "")
             memory = surf.part("cb", "readViewName" if ref.is_const else "writeViewName")
             params.append({"name": name, "c-type": format_c_abi(ref.raw, ref.c_tag, conv.first_token("const_tok")),
