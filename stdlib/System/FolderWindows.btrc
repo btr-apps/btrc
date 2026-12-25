@@ -464,7 +464,7 @@ bool platformReplaceFile(string path, u32 newMode, u32? mode, bool durable, Func
 			if (old != null) {
 				file.setCreated(old.createdLow, old.createdHigh);
 			}
-			MemoryRange<u8>? chunk = next();
+			Optional<const MemoryRange<u8>> chunk = next();
 			while (chunk != null) {
 				i64 written = 0;
 				while (written < chunk.length) {
