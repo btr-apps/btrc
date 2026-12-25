@@ -567,8 +567,8 @@ MemoryRange<u8> compileHlsl(string name, string profile, string source) {
 \tif (blob == null) {
 \t\tthrow StateError(f"D3DCompile {name}: {status}");
 \t}
-\tMemoryRange<u8> made = MemoryRange.allocate<u8>(Blob_getBufferSize(blob));
-\tBlob_getBufferPointer(blob).copyBytesAt(0, made);
+\tMemoryRange<u8> made = MemoryRange.allocate<u8>(i64(ID3DBlob_GetBufferSize(blob)));
+\tID3DBlob_GetBufferPointer(blob).copyBytesAt(0, made);
 \tif (code == null) {
 \t\tthrow StateError(f"D3DCompile {name}: {string.fromBytes(made)}");
 \t}
@@ -615,14 +615,11 @@ module = "LiveD3d12.RawHlsl"
 conventions = "hlsl"
 conventions-file = "hlsl.btrd"
 sdk-header = ["unknwnbase.h", "d3dcommon.h", "d3dcompiler.h"]
-symbols = ["D3DCompile"]
-com-calls = [
-\t{ name = "Blob_getBufferPointer", handle = "ID3DBlob", slot = 3, c-result = "void *", result-view = "ForeignReadView", params = [] },
-\t{ name = "Blob_getBufferSize", handle = "ID3DBlob", slot = 4, c-result = "SIZE_T", result = "i64", params = [] },
-]
+symbols = ["D3DCompile", "ID3DBlob_GetBufferPointer", "ID3DBlob_GetBufferSize"]
 
 [native.bindings.overrides]
 D3DCompile = { status = "none", parameters = { data = "buffer:data_size", defines = "nullable", include = "nullable", filename = "nullable_text", target = "text", entrypoint = "text", shader = "out", error_messages = "out" } }
+ID3DBlob_GetBufferPointer = { result = "view:ForeignReadView" }
 """
 
 HLSL_CONVENTION = r"""@extends(windows) @reader(c)
