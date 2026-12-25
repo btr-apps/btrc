@@ -78,9 +78,10 @@ class LanguageFiles(Case):
         self.assertEqual(result.diagnostics, [f"error E0003: {expected}"])
 
     def test_a_core_feature_is_a_pattern_and_a_template(self):
-        workspace = self.prints(["1"], "i32 one = 1;", "i32 two = 2;", "if (one <> two) {", "\tConsole.print(one);", "}",
+        workspace = self.prints(["1"], "i32 leftSide = 1;", "i32 rightSide = 2;", "if (leftSide <> rightSide) {",
+                                "\tConsole.print(leftSide);", "}",
                                 language=self.DIFFER, target='\n@emit("{a} != {b}")\nirreducible differ;\n')
-        self.assertIn("\tif (one != two) {\n", workspace.c("Hello.Program"))
+        self.assertIn("\tif (leftSide != rightSide) {\n", workspace.c("Hello.Program"))
 
     def test_a_language_says_how_a_list_of_symbols_starts(self):
         workspace = self.language()
@@ -93,10 +94,10 @@ class LanguageFiles(Case):
 
     def test_a_shorthand_is_a_pattern_and_a_body(self):
         # The body's variable `held` and the program's are different variables.
-        workspace = self.prints(["2", "1"], "i32 held = 1;", "i32 other = 2;", "exchange held, other;",
-                                "exchange held, other;", "exchange held, other;", "Console.print(held);",
-                                "Console.print(other);", language=self.EXCHANGE)
-        self.assertIn("\t{\n\t\tint32_t held__2 = held;\n\t\theld = other;\n\t\tother = held__2;\n\t}\n",
+        workspace = self.prints(["2", "1"], "i32 held = 1;", "i32 partner = 2;", "exchange held, partner;",
+                                "exchange held, partner;", "exchange held, partner;", "Console.print(held);",
+                                "Console.print(partner);", language=self.EXCHANGE)
+        self.assertIn("\t{\n\t\tint32_t held__2 = held;\n\t\theld = partner;\n\t\tpartner = held__2;\n\t}\n",
                       workspace.c("Hello.Program"))
 
     def test_a_shorthand_works_on_objects(self):
@@ -118,15 +119,15 @@ class LanguageFiles(Case):
         # `Pair<T>` is a type for each T, written `pair of T`. A feature that takes a `Pair<T>` gives T its type.
         workspace = self.prints(["3", "5", "true", "3"], "pair of i32 p = pair(3, 4);", "Console.print(first p);",
                                 "pair of i64 q = pair(5, 6);", "Console.print(first q);", "pair of i64? r = pair(7, null);",
-                                "Console.print(first r != null);", "var s = pair(p, p);", "Console.print(first first s);",
-                                language=self.PAIR, target="".join(self.PAIR_C))
+                                "Console.print(first r != null);", "var nestedPair = pair(p, p);",
+                                "Console.print(first first nestedPair);", language=self.PAIR, target="".join(self.PAIR_C))
         # The target's template is filled for each instance, once in a file, after its type arguments.
         c = workspace.c("Hello.Program")
         made = ["Pair__1__i32__0", "Pair__1__i64__0", "Optional__1__i64__0", "Pair__1__Optional__1__i64__0",
                 "Pair__1__Pair__1__i32__0"]
         self.assertEqual([line.split()[2] for line in c.splitlines()
                           if line.startswith("typedef struct ") and not line.startswith("typedef struct btrc__")], made)
-        self.assertIn("\tPair__1__Pair__1__i32__0 s = (Pair__1__Pair__1__i32__0){ p, p };\n", c)
+        self.assertIn("\tPair__1__Pair__1__i32__0 nestedPair = (Pair__1__Pair__1__i32__0){ p, p };\n", c)
         for expected, line in (("18: error E0103: expected pair of i32, found a number", "pair of i32 p = 3;"),
                                ("18: error E0106: no 'pair' takes (a number, bool)", "pair of i32 p = pair(3, true);"),
                                ("10: error E0103: expected i32, found pair of T", "i32 x = pair(3, 4);"),
@@ -287,9 +288,10 @@ class LanguageFiles(Case):
     def test_an_expression_after_code_can_use_what_the_code_declares(self):
         # `after` takes a statement and then a condition, and here the condition uses the
         # statement's variable.
-        workspace = self.prints(["2", "3"], "after i32 a = 2; when (a < 3) {", "\tConsole.print(a);", "}",
-                                "Console.print(a + 1);", language=self.AFTER[0], target=self.AFTER[1])
-        self.assertIn("\tint32_t a = 2;\n\tif (a < 3) {\n", workspace.c("Hello.Program"))
+        workspace = self.prints(["2", "3"], "after i32 startValue = 2; when (startValue < 3) {",
+                                "\tConsole.print(startValue);", "}", "Console.print(startValue + 1);",
+                                language=self.AFTER[0], target=self.AFTER[1])
+        self.assertIn("\tint32_t startValue = 2;\n\tif (startValue < 3) {\n", workspace.c("Hello.Program"))
         for lines, expected in [(("after i32 a = 2; when (a) {", "}"), "2:25: error E0103: expected bool, found i32"),
                                 (("after i32 a = 2; when (b < 3) {", "\ti32 b = 1;", "}"),
                                  "2:25: error E0101: unknown name 'b'")]:
@@ -347,7 +349,7 @@ class LanguageFiles(Case):
                                 before=self.LOUD)
         c = workspace.c("Hello.Program")
         self.assertIn("\tint32_t call__1 = Hello__Program__loud();\n", c)
-        self.assertRegex(c, r"\tint32_t a = call__1;\n\t\w+\(\(int32_t\)\(\(uint32_t\)a \+ \(uint32_t\)a\)\);\n")
+        self.assertRegex(c, r"\tint32_t (a\w*) = call__1;\n\t\w+\(\(int32_t\)\(\(uint32_t\)\1 \+ \(uint32_t\)\1\)\);\n")
         self.assertIn("(int32_t)((uint32_t)x + (uint32_t)x)", c)
         self.assertIn("\tint32_t ten = (int32_t)((uint32_t)5 + (uint32_t)5);\n", c)
         # A number through such a shorthand still gets its type from its context, which must be one the
@@ -562,7 +564,7 @@ class LanguageFiles(Case):
                                 "Console.print(summed(1 plus 2, 3));", "Console.print(pick(1));",
                                 "Console.print(pick(1 or 2));", "Console.print(pick(1 times 4));",
                                 "Console.print(pick(1 or 2 times 4));", language=added[0], target=added[1])
-        self.assertIn("(int32_t)(1 + 2) * 4);\n", workspace.c("Hello.Program"))
+        self.assertIn("\tbtrc__print__int32_t__((1 + 2) * 4);\n", workspace.c("Hello.Program"))
         for line, expected in (("Console.print(pick(1 or 2 or 3));", "28: error E0001: expected ')' or 'times', found 'or'"),
                                ("Console.print(pick(1 times 4 or 2));", "31: error E0001: expected ')', found 'or'"),
                                ("Console.print(pick(1 or true));", "16: error E0106: no 'pick' takes (a number, bool)")):
@@ -645,9 +647,9 @@ class LanguageFiles(Case):
             self.refused(f"language/btrc.btrd:{ADDED}: {expected}", f"\n{language}\n")
 
     ACCESS = ('\n@irreducible("hidden member") @private\nMember hiddenMember(Member member);\n'
-              '\n@irreducible("open member") @public\nMember openMember(Member member);\n',
+              '\n@irreducible("show member") @public\nMember openMember(Member member);\n',
               '\n@emit("{member}")\nirreducible hiddenMember;\n\n@emit("{member}")\nirreducible openMember;\n')
-    OPEN = ("class Open {\n\thidden i32 n = 1;\n\topen i32 m = 2;\n\n\topen i32 sum() {\n\t\treturn self.n + self.m;\n"
+    OPEN = ("class Open {\n\thidden i32 n = 1;\n\tshow i32 m = 2;\n\n\tshow i32 sum() {\n\t\treturn self.n + self.m;\n"
             "\t}\n}\n\n")
 
     def test_a_feature_can_say_who_can_use_what_its_code_declares(self):
@@ -655,7 +657,7 @@ class LanguageFiles(Case):
                                 target=self.ACCESS[1], before=self.OPEN)
         for before, line, expected in (
                 (self.OPEN, "Console.print(Open().n);", "11:23: error E0115: 'n' is private to 'Open'"),
-                (self.OPEN.replace("open i32 m", "open hidden i32 m"), "Console.print(true);",
+                (self.OPEN.replace("show i32 m", "show hidden i32 m"), "Console.print(true);",
                  "3:7: error E0122: a declaration says once who can use it, and 'hidden' says it again")):
             workspace.main(line, before=before)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
@@ -682,20 +684,20 @@ class LanguageFiles(Case):
         # A call is the target's template for the function, and the function itself is no code.
         self.assertIn("(int64_t)((uint64_t)(4 * 2) + (uint64_t)1)", workspace.c("Hello.Program"))
         self.assertNotIn("twice", workspace.c("Hello.Program"))
-        # Only a package that says `@native` can declare one, or name a type that is for such packages.
+        # Only a package with `native = true` can declare one, or name a type that is for such packages.
         only = "error E0123: only a package with `native = true` can"
         workspace.write("btrc.toml", manifest("Hello"))
         self.assertEqual(workspace.build().diagnostics, [
             f"Program.btrc:1:1: {only} declare a function with 'supplied'", f"Program.btrc:4:2: {only} name 'Place'"])
-        one = "a @native feature declares a function, and has no @body"
+        one = "a @native feature declares a function, and has no @body, or wraps a declaration"
         self.refused(f"language/btrc.btrd:{ADDED}: 'supplied': {one}", '\n@irreducible("supplied result name() body") @native\n'
                      "Declaration supplied<R>(Type<R> result, @declares Function<R> name, @body Block body);\n")
         self.refused(f"language/btrc.btrd:{ADDED}: 'supplied': {one}", '\n@irreducible("supplied a;") @native\nStatement supplied(bool a);\n')
         self.refused(f"language/btrc.btrd:{ADDED}: @native takes 0 values, and this has 1",
                      '\n@irreducible("supplied a;") @native(1)\nStatement supplied(bool a);\n')
-        self.refused(f"language/btrc.btrd:{ADDED + 1}: @native goes on `package` or `feature` or `type`, not on `value`",
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @native goes on `feature` or `type`, not on `value`",
                      '\n@irreducible("supplied a;")\nStatement supplied(@native bool a);\n')
-        self.refused(f"targets/c.btrd:{ADDED_C}: @native goes on `package` or `feature` or `type`, not on `template`",
+        self.refused(f"targets/c.btrd:{ADDED_C}: @native goes on `feature` or `type`, not on `template`",
                      target='\n@native @emit("{n} * 2")\nnative Hello.Program.twice;\n')
 
     USE = ('\n@irreducible("use prefix:(modules, ...);")\nDeclaration use(Module prefix, @inside(prefix) Module modules);\n'
@@ -775,10 +777,10 @@ class LanguageFiles(Case):
 
     def test_a_default_feature_is_the_code_that_a_program_leaves_out(self):
         language = ('\n/// What a count ends with.\nnode Tail;\n\n@irreducible("finally(values, ...);") @default\n'
-                    'Tail tail(i64 values);\n\n@irreducible("count { [[tail]] }")\nStatement count(Tail tail);\n')
+                    'Tail tail(i64 values);\n\n@irreducible("tally { [[tail]] }")\nStatement count(Tail tail);\n')
         target = ('\n@emit("printf(\\"%d\\\\n\\", (int)(0{values+: + }));") @include("stdio.h")\nirreducible tail;\n'
                   '\n@emit("{tail}")\nirreducible count;\n')
-        self.prints(["0", "3"], "count { }", "i64 one = 1;", "count { finally(one, 2); }", language=language, target=target)
+        self.prints(["0", "3"], "tally { }", "i64 one = 1;", "tally { finally(one, 2); }", language=language, target=target)
         nothing = "a @default feature is an @irreducible feature that a program can write with nothing in it: each parameter in " \
                   "its pattern repeats"
         self.refused(f"language/btrc.btrd:{ADDED}: 'tail': {nothing}", '\n@irreducible("finally(value);") @default\nStatement tail(i64 value);\n')
@@ -906,12 +908,14 @@ class LanguageFiles(Case):
         # @place is a number or a text, never a value.
         self.refused(f"language/btrc.btrd:{ADDED + 1}: @place goes on `Number` or `String`, not on `value`",
                      '\n@irreducible("bad")\ni64 bad(@place(line) i64 line);\n')
-        # @prelude on a type names Module.Type and takes no other annotations.
+        # A @prelude type can also declare its categories.
+        self.assertEqual(self.language("\n@prelude(A.B) @is(value)\ntype Thing;\n").build().diagnostics, [])
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @prelude takes 1 values, and this has 0",
+                     "\n@prelude\ntype Thing;\n")
         for expected, added in (
-                ("@prelude on a type names its full type, as Module.Type", "\n@prelude\ntype Thing;\n"),
                 ("@prelude on a type names its full type, as Module.Type", "\n@prelude(Plain)\ntype Thing;\n"),
                 ("@prelude on a type names its full type, as Module.Type", '\n@prelude("A.B")\ntype Thing;\n'),
-                ("a @prelude type takes no other annotations", "\n@prelude(A.B) @is(value)\ntype Thing;\n")):
+                ("a @prelude type takes no other annotation than @is", "\n@prelude(A.B) @native\ntype Thing;\n")):
             self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
         self.refused(f"language/btrc.btrd:{ADDED + 2}: 'Thing' is already declared",
                      "\n@prelude(A.B)\ntype Thing;\n@prelude(A.B)\ntype Thing;\n")
@@ -955,11 +959,11 @@ class LanguageFiles(Case):
     def test_lowers_and_given_work_for_custom_builder_kinds(self):
         # A @reducesTo(Expression) kind's shorthands can receive an enclosing body's variable via @context.
         language = ('\n@reducesTo(Expression)\nnode Step;\n'
-                    '\n@reducible("put value")\nStep putStep(@context Vector<i64> list, i64 value) {\n'
+                    '\n@reducible("addStep value")\nStep putStep(@context Vector<i64> list, i64 value) {\n'
                     "\tlist.push(value)\n}\n"
                     '\n@reducible("gather { steps ... }")\nVector<i64> gatherSteps(Step steps) {\n'
                     "\tvar list = Vector<i64>(0);\n\tsteps;\n\treturn list;\n}\n")
-        self.prints(["3", "20"], "var xs = gather { put 10 put 20 put 30 };", "Console.print(xs.length);",
+        self.prints(["3", "20"], "var xs = gather { addStep 10 addStep 20 addStep 30 };", "Console.print(xs.length);",
                     "Console.print(xs.get(1));", language=language, corpus="Gallery")
         # Misuses of @reducesTo and @context are refused.
         self.refused("btrc: @reducesTo on 'Step' names another node", "\n@reducesTo(Missing)\nnode Step;\n")
