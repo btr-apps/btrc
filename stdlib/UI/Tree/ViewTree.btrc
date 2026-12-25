@@ -50,6 +50,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
+	i64 layoutChanges = 0;
 	bool reconciling = false;
 	Map<string, Handle<View>> tagIndex;
 
@@ -128,6 +130,7 @@ public class ViewTree {
 
 	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
+		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
@@ -549,9 +552,11 @@ public class ViewTree {
 		ViewTree.requireNonNeg(w, whatW);
 		ViewTree.requireNonNeg(h, whatH);
 		i64 s = self.requireSlot(handle);
-		arrW[s] = w;
-		arrH[s] = h;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		if (arrW[s] != w || arrH[s] != h) {
+			arrW[s] = w;
+			arrH[s] = h;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
 	}
 
 	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
@@ -905,20 +910,17 @@ public class ViewTree {
 			throw InvalidArgumentError("Viewport zoom must be positive");
 		}
 		i64 s = self.requireSlot(handle);
-		self.storage.scrollX[s] = x;
-		self.storage.scrollY[s] = y;
-		self.storage.zoomVals[s] = zoom;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		if (self.storage.scrollX[s] != x || self.storage.scrollY[s] != y || self.storage.zoomVals[s] != zoom) {
+			self.storage.scrollX[s] = x;
+			self.storage.scrollY[s] = y;
+			self.storage.zoomVals[s] = zoom;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
 	}
 
 	/// Sets logical content dimensions on a `Viewport` node for native scrollbars.
 	public void setViewportContentSize(Handle<View> handle, f64 width, f64 height) {
-		ViewTree.requireNonNeg(width, "contentWidth");
-		ViewTree.requireNonNeg(height, "contentHeight");
-		i64 s = self.requireSlot(handle);
-		self.storage.contentW[s] = width;
-		self.storage.contentH[s] = height;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		self.setNonNegPair(handle, self.storage.contentW, self.storage.contentH, width, height, "contentWidth", "contentHeight");
 	}
 
 	/// Pins `handle` to an explicit parent-relative offset `(x, y)` (used by virtualized `Viewport` slots and canvas handles).

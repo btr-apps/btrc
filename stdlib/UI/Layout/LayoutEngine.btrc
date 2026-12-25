@@ -115,6 +115,8 @@ public class LayoutFrame {
 	public i64 visibleNodeCount { get; private set; } = 0;
 	public i64 dirtyRectCount { get; private set; } = 0;
 	public i64 solveCount { get; private set; } = 0;
+	/// Whether a node has to be told of its place again, though nothing has moved.
+	bool hasInvalid = false;
 
 	public LayoutFrame(i64 initialCapacity = 128) {
 		i64 c = i64(Bits.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
@@ -196,12 +198,19 @@ public class LayoutFrame {
 		self.visibleNodeCount = visible;
 		self.dirtyRectCount = dirty;
 		self.solveCount = Math.satAdd(self.solveCount, 1);
+		self.hasInvalid = false;
+	}
+
+	/// Ends a solve that wasn't needed, because everything is where it was.
+	@inline @ui void keepPlaces() {
+		self.dirtyRectCount = 0;
 	}
 
 	@inline @ui public void invalidateSlot(i64 slot) {
 		if (slot >= 0 && slot < self.capacity) {
 			self.prevHandles[slot] = Handle();
 			self.prevParentSlots[slot] = -1;
+			self.hasInvalid = true;
 		}
 	}
 
@@ -265,6 +274,13 @@ struct GridCell {
 public class LayoutEngine {
 	public const LayoutFrame frame;
 	public const TextMeasureCache textCache;
+	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
+	private ViewTree? solvedTree = null;
+	private i64 solvedChanges = 0;
+	private Handle<View> solvedRoot = Handle();
+	private f64 solvedWidth = 0.0;
+	private f64 solvedHeight = 0.0;
+	private f64 solvedScale = 0.0;
 
 	public LayoutEngine(i64 initialCapacity = 128) {
 		self.frame = LayoutFrame(initialCapacity);
@@ -660,7 +676,8 @@ public class LayoutEngine {
 		}
 	}
 
-	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)` at `backingScale`.
+	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)` at `backingScale`. When
+	/// nothing has changed that could move a node, it runs none. Returns how many nodes have moved.
 	public i64 solve(ViewTree tree, Handle<View> rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		self.frame.ensureCapacity(tree.slotCapacity);
 		return self.solveZeroAlloc(tree, rootHandle, viewportWidth, viewportHeight, backingScale);
@@ -682,6 +699,25 @@ public class LayoutEngine {
 		if (tree.slotCapacity > self.frame.capacity) {
 			throw StateError("LayoutFrame capacity smaller than ViewTree slotCapacity");
 		}
+		i64 changes = tree.layoutChanges;
+		bool isSameTree = self.solvedTree === tree && self.solvedChanges == changes && self.solvedRoot == rootHandle;
+		if (isSameTree && self.solvedWidth == viewportWidth && self.solvedHeight == viewportHeight && self.solvedScale == backingScale && !self.frame.hasInvalid) {
+			self.frame.keepPlaces();
+			return 0;
+		}
+		self.solvedTree = null;
+		i64 dirty = self.solveAll(tree, rootSlot, viewportWidth, viewportHeight, backingScale);
+		self.solvedTree = tree;
+		self.solvedChanges = changes;
+		self.solvedRoot = rootHandle;
+		self.solvedWidth = viewportWidth;
+		self.solvedHeight = viewportHeight;
+		self.solvedScale = backingScale;
+		return dirty;
+	}
+
+	/// Places every visible node from `rootSlot` on, and returns how many have moved.
+	@ui private i64 solveAll(ViewTree tree, i64 rootSlot, f64 viewportWidth, f64 viewportHeight, f64 backingScale) {
 		LayoutFrame fr = self.frame;
 		NodeStorage st = tree.storage;
 
