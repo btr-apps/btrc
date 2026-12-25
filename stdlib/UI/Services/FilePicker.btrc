@@ -116,26 +116,20 @@ public struct FilePickerResult {
 	public string? firstPath { get => self.paths.isEmpty ? null : self.paths[0]; }
 }
 
-/// Gives `chosen` the paths, and ends `run`: with an error if there are none, or if `chosen` fails.
+/// Gives `chosen` the paths, and ends `run`: as canceled if there are none, or with an error if `chosen` fails.
 void endChoice(Run run, Vector<string> paths, Function<void(Vector<string>)> chosen) {
-	string error = "";
 	if (paths.isEmpty) {
-		error = "canceled";
+		run.end("canceled", isCanceled = true);
 	} else {
-		try {
-			chosen(paths);
-		} catch (IError failed) {
-			error = failed.message();
-		}
+		run.end(run.use(() => { chosen(paths); }));
 	}
-	run.end(error);
 }
 
 /// The system's dialogs for files: `NSOpenPanel` and `NSSavePanel` on macOS. Other systems have none yet, and there a
 /// question is a `PlatformError`.
 ///
-/// Nothing waits for the user. A question returns at once with a `Run`, which ends when they have answered, with the error
-/// "canceled" if they chose nothing. A command can return that `Run` as its own.
+/// Nothing waits for the user. A question returns at once with a `Run`, which ends when they have answered. It `isCanceled` if
+/// they chose nothing. A command can return that `Run` as its own, and what `chosen` changes is then a part of the command.
 public class FilePicker {
 	/// Asks for files or folders to open, and calls `chosen` with their paths.
 	public static Run open(FilePickerOptions options, Function<void(Vector<string>)> chosen) {
