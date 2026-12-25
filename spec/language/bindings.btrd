@@ -569,7 +569,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, String cFieldT
 	declared = "@externDeclaration(\"{text}\");",
 	cConstant = "#define {name} {value}",
 	cHeader = "/* The library {name}, which btrc-build wrote. The linker needs: {flags} */\n#ifndef {guard}\n#define {guard}\n\n#include <stdbool.h>\n#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{functions}\n\n/* The text of the last error in this thread, until it calls the library again. */\nconst char *{c_name}_error(void);\n\n#ifdef __cplusplus\n}}\n#endif\n\n#endif\n",
-	cErrorText = "BTRC_EXPORT const char *{c_name}_error(void) {{\n\treturn btrc__text__;\n}}",
+	cErrorText = "BTRC_EXPORT const char *{c_name}_error(void) {{\n\treturn (const char *)(btrc__error_text__ + 1);\n}}",
 	abiPtrParam = "@abiPtr(\"{c_type}\") {raw_type} {name}",
 	abiOutStructParam = "@abiOutStruct(\"{c_type}\") {raw_type} {name}",
 	abiInoutParam = "@abiInout(\"{c_type}\") {raw_type} {name}",
