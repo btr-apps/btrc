@@ -65,7 +65,7 @@ struct WasapiFormat {
 		Vector<WasapiSample> kinds = [WasapiSample.Float32, WasapiSample.Int32, WasapiSample.Int24In32, WasapiSample.Int24, WasapiSample.Int16];
 		for sample in kinds {
 			WasapiFormat format = WasapiFormat(sample, channels, sampleRate, speakers);
-			if (audioClientIsFormatSupported(client, u32(AUDCLNT_SHAREMODE_EXCLUSIVE()), format.wave, null) == 0) {
+			if (IAudioClient_IsFormatSupported(client, i32(AUDCLNT_SHAREMODE_EXCLUSIVE()), format.wave) == 0) {
 				return format;
 			}
 		}
