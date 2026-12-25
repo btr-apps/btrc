@@ -73,10 +73,16 @@ import Library.Core.Concurrency.Atomic;
 
 /// What main reads of the blocks that `Levels` got, and how much work every 40th of them does.
 class Tally {
-	public const Atomic<i64> heard = Atomic<i64>(0);
-	public const Atomic<i64> late = Atomic<i64>(0);
-	public const Atomic<i64> rounds = Atomic<i64>(0);
+	private const Atomic<i64> matched = Atomic<i64>(0);
+	private const Atomic<i64> delayed = Atomic<i64>(0);
+	private const Atomic<i64> work = Atomic<i64>(0);
 	public Tally() {}
+
+	@dsp @send public i64 heard { get => self.matched.get(); }
+	@dsp @send public i64 late { get => self.delayed.get(); }
+	@dsp @send public i64 rounds { get => self.work.get(); set { self.work.set(value); } }
+	@dsp @send public void addHeard() { self.matched.add(1); }
+	@dsp @send public void addLate() { self.delayed.add(1); }
 }
 
 class Levels implements IAudioCallback {
@@ -101,12 +107,12 @@ class Levels implements IAudioCallback {
 			}
 		}
 		if (inputs.length > 0 && right == inputs.length) {
-			self.tally.heard.add(1);
+			self.tally.addHeard();
 		}
 		self.calls += 1;
-		i64 rounds = self.tally.rounds.get();
+		i64 rounds = self.tally.rounds;
 		if (rounds > 0 && self.calls % 40 == 0) {
-			self.tally.late.add(1);
+			self.tally.addLate();
 			self.made += work(rounds);
 		}
 	}
@@ -199,8 +205,8 @@ void main() {
 	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("card-out"), AudioEndpoint("card-in"), bufferFrames = 256), Levels(levels));
 	try {
 		stream.start();
-		bool arrived = waitFor(host, () => levels.heard.get() > 100);
-		Console.print(f"{stream.sampleRate} {stream.bufferFrames} {stream.conversions.length} {arrived} {stream.blockCount - levels.heard.get() < 60}");
+		bool arrived = waitFor(host, () => levels.heard > 100);
+		Console.print(f"{stream.sampleRate} {stream.bufferFrames} {stream.conversions.length} {arrived} {stream.blockCount - levels.heard < 60}");
 	} finally {
 		stream.close();
 	}
@@ -227,11 +233,11 @@ void main() {
 				Clock.sleepMillis(500);
 				i64 without = stream.xrunCount;
 				stream.stop();
-				levels.rounds.set(i64(speed * 4.0 * 256.0 / stream.sampleRate));
+				levels.rounds = i64(speed * 4.0 * 256.0 / stream.sampleRate);
 				stream.start();
 				Clock.sleepMillis(1500);
 				stream.stop();
-				i64 late = levels.late.get();
+				i64 late = levels.late;
 				i64 counted = stream.xrunCount - without;
 				result = without == 0 && late > 3 && counted == late ? "as many" : f"{without} before, {late} late, {counted} counted";
 			} finally {
@@ -334,6 +340,7 @@ void main() {
             shutil.copytree(Path(__file__).parents[1] / "stdlib/Audio/Devices", package)
             (package / "Main.btrc").write_text(IMPORTS + """import Library.Audio.Devices.PipeWireBackend;
 import Library.Audio.Devices.PipeWireGraph;
+import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.System.Process;
 """ + LEVELS + """
 void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
@@ -349,6 +356,9 @@ void flood(PipeWireBackend backend, AudioDeviceHost host, AudioStream stream) {
 }
 
 void main() {
+	if (!RawPipeWireLibrary.isLoaded()) {
+		throw StateError("PipeWire is unavailable");
+	}
 	PipeWireBackend backend = PipeWireBackend();
 	// Room for what the daemon has at the start, but not for a hundred settings more.
 	backend.graph = PipeWireGraph.open(64);
@@ -426,7 +436,7 @@ void main() {
 		PipeWirePod pod = described(64, places);
 		string line = "";
 		for (i64 i = 0; i < pod.count; i += 1) {
-			line += f"{pod.pairs.at(i).size} {pod.pairs.at(i).type} ";
+			line += f"{pod.pairs[i].size} {pod.pairs[i].type} ";
 		}
 		Console.print(line);
 		places.push(u32(count + 3));
@@ -512,7 +522,8 @@ class FileBackend implements IAudioDeviceBackend {
 	public string name { get => self.alsa.name; }
 
 	public Vector<AudioDevice> devices() {
-		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0], 48000.0, 256, 64, 4096, true);
+		// The file device plays at either rate. A device that offers only 48000 Hz would need a conversion.
+		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0, 47952.05], 48000.0, 256, 64, 4096, true);
 		return [AudioDevice("files", "files", pair, pair)];
 	}
 
@@ -531,6 +542,14 @@ class FileBackend implements IAudioDeviceBackend {
 
 void main() {
 	Atomic<i64> frames = Atomic<i64>(0);
+	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
+	AudioStreamConfig odd = AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05);
+	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(odd, Swap(frames));
+	try {
+		Console.print(f"{film.sampleRate} {film.conversions.length}");
+	} finally {
+		film.close();
+	}
 	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256);
 	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(both, Swap(frames));
 	try {
@@ -543,22 +562,14 @@ void main() {
 	} finally {
 		stream.close();
 	}
-	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
-	AudioStreamConfig odd = AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05);
-	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(odd, Swap(frames));
-	try {
-		Console.print(f"{film.sampleRate} {film.conversions.length}");
-	} finally {
-		film.close();
-	}
 }
 """)
             played = array.array("f")
             whole = (folder / "out").read_bytes()
             played.frombytes(whole[:len(whole) // 8 * 8])
-        block, latency, conversions, enough = lines[0].split()
+        self.assertEqual(lines[0], "47952.05 0")
+        block, latency, conversions, enough = lines[1].split()
         self.assertEqual([block, conversions, enough], ["256", "0", "true"])
-        self.assertEqual(lines[1], "47952.05 0")
         # The silence that keeps the output from running dry comes first, then every frame once. A stream fades in, so the
         # first 10 ms are quieter.
         start = 2 * int(latency)

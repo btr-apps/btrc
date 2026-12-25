@@ -32,7 +32,7 @@ class Place {
 	public Place() {}
 }
 class Places {
-	public static const Place now = Place();
+	public static Place now = Place();
 	/// What the program's code does each time that an edit calls it.
 	public static void pass() {
 		Place now = Places.now;
