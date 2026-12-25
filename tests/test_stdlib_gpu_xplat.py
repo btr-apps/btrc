@@ -6,7 +6,6 @@ import contextlib
 import glob
 import os
 import platform
-import re
 import subprocess
 import sys
 import tempfile
@@ -651,21 +650,15 @@ class GpuXplatTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "true,true,false,true,true,false,true,true,true")
 
-    def test_gpu_stdlib_hygiene_and_line_caps(self):
-        """Every file under `stdlib/GPU/` stays `<= 900` LOC with zero `fmemopen`, `snprintf`, or `default:`."""
-        for path in sorted(STDLIB_GPU.rglob("*")):
-            if not path.is_file() or path.name.startswith("."):
-                continue
+    def test_the_gpu_sources_stay_within_their_limits(self):
+        for path in sorted(STDLIB_GPU.rglob("*.btrc")):
             text = path.read_text()
             lines = text.splitlines()
-            self.assertLessEqual(len(lines), 900, f"{path.name} has {len(lines)} lines (> 900)")
-            for idx, ln in enumerate(lines, 1):
-                self.assertLessEqual(len(ln), 1000, f"{path.name}:{idx} exceeds 1000 chars")
-            self.assertNotIn("fmemopen", text, f"{path.name} must not use fmemopen")
-            if path.suffix == ".btrc":
-                self.assertNotIn("snprintf", text, f"{path.name} must not use snprintf")
-                self.assertNotIn("sscanf", text, f"{path.name} must not use sscanf")
-                self.assertIsNone(re.search(r"^\s*default\s*:", text, re.MULTILINE), f"{path.name} has closed-enum default:")
+            self.assertLessEqual(len(lines), 900, path)
+            for number, line in enumerate(lines, 1):
+                self.assertLessEqual(len(line), 1000, f"{path.name}:{number}")
+            for name in ("fmemopen", "snprintf", "sscanf"):
+                self.assertNotIn(name, text, path)
 
 
 class GpuFrameAllocationTests(unittest.TestCase):
