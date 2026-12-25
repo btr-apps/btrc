@@ -1,7 +1,7 @@
 """End-to-end tests for foundation-only `Library.Game`.
 
 Covers `GameTables` (`ColliderShape`, `CameraPreset`) and a `switch` that forgets a preset,
-`FixedTimestepClock` & `GameLoop`, SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives /
+`FixedTimestepClock`, SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives /
 `SpatialHash2D`, `Camera2D` & `Camera3D` projection + frustum culling, `Scene` generational SoA ECS
 with user bitmasks & generic `ComponentStore<T>`, chunked `Tilemap` over user masks, genre-agnostic
 `InputMap` over user `u32` action IDs, `SceneRenderer` over `Library.GPU` with `===`, and `@realtime`
@@ -109,11 +109,10 @@ void main() { Console.print(lensOf(CameraPreset.Orthographic2D)); }
         td.cleanup()
         self.assertTrue(any("Orthographic2D" in each for each in res.diagnostics), res.diagnostics)
 
-    def test_game_loop_fixed_timestep_clamping_and_frame_stream(self):
+    def test_fixed_timestep_clock(self):
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
-import Library.GPU.FrameStream;
-import Library.Game.Loop;
+import Library.Game.FixedTimestepClock;
 
 void main() {
 	bool argErrs = true;
@@ -154,34 +153,18 @@ void main() {
 	clk.paused = false;
 	bool pauseOk = pausedState && !clk.paused && sPaused == 0 && clk.totalSteps == 5;
 
-	// GameLoop integrated with caller/display-supplied refresh rate (e.g. 144 Hz -> 240 Hz, no hardcoded 60/120 Hz).
-	GameLoop loop = GameLoop(120.0, 144, 3, 0.25, 8);
-	loop.start();
-	FrameStream frames = loop.frameStream;
-	FrameSlot? slot0 = frames.acquireNextFrame(0, 1000000000);
-	i64 steps0 = loop.tickAtNanos(1000000000);
-	bool loopOk = false;
-	if (slot0 != null && steps0 == 0 && loop.isRunning && loop.displayRefreshHz == 144) {
-		frames.present(slot0, 1, 1004000000);
-		bool over0 = loop.frameStream.lastFrameOverBudget;
-		FrameSlot? slot1 = frames.acquireNextFrame(1, 1016666667);
-		i64 steps1 = loop.tickAtNanos(1016666667);
-		if (slot1 != null) {
-			frames.present(slot1, 2, 1020000000);
-			FrameTiming? t1 = loop.frameStream.latestTiming();
-			i64 backSteps = loop.tickAtNanos(1000000000);
-			i64 prevPresented = loop.frameStream.presentedCount;
-			loop.reconfigureDisplayRefreshRateHz(240);
-			FrameStream rebound = loop.frameStream;
-			loop.frameStream = rebound;
-			loopOk = !over0 && t1 != null && !t1.overBudget && steps1 == 2 && backSteps == 0
-				&& loop.clock.rejectedDeltas == 1 && prevPresented == 2
-				&& loop.displayRefreshHz == 240 && loop.targetFrameBudgetNs == 4166666;
-		}
-	}
+	// The time of another clock: where it begins, 16.67 ms later, a time before that, and again from the start.
+	FixedTimestepClock timed = FixedTimestepClock(120.0);
+	i64 atStart = timed.advanceTo(1000000000);
+	i64 later = timed.advanceTo(1016666667);
+	i64 back = timed.advanceTo(1000000000);
+	bool timeOk = atStart == 0 && later == 2 && back == 0 && timed.rejectedDeltas == 1 && timed.totalSteps == 2;
+	i64 afterBack = timed.advanceTo(1025000001);
+	timed.reset();
+	timeOk = timeOk && afterBack == 1 && timed.advanceTo(5000000000) == 0 && timed.totalSteps == 0 && timed.rejectedDeltas == 0;
 
 	Console.print(argErrs && halfOk && stepOk && rejectOk);
-	Console.print(clampOk && pauseOk && loopOk);
+	Console.print(clampOk && pauseOk && timeOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
@@ -675,8 +658,8 @@ import Library.GPU.SoftwareRaster;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
+import Library.Game.FixedTimestepClock;
 import Library.Game.InputMap;
-import Library.Game.Loop;
 import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
@@ -684,8 +667,9 @@ import Library.Game.SceneRenderer;
 import Library.Game.Tilemap;
 
 // Compile-time verification that hot game loop paths satisfy @realtime.
-@realtime i64 hotRealtimeFrame(GameLoop loop, Transform tr, Camera3D cam, Scene scene, Tilemap tilemap, Camera2D cam2, MemoryRange<i32> chunkOut, InputMap input, SceneRenderer renderer) {
-	i64 steps = loop.tickDelta(1.0 / 60.0);
+@realtime i64 hotRealtimeFrame(FixedTimestepClock start, Transform tr, Camera3D cam, Scene scene, Tilemap tilemap, Camera2D cam2, MemoryRange<i32> chunkOut, InputMap input, SceneRenderer renderer) {
+	FixedTimestepClock clock = start;
+	i64 steps = clock.advance(1.0 / 60.0);
 	tr.refresh();
 	scene.integrateVelocities(1.0 / 60.0);
 	i64 chunks = tilemap.queryVisibleChunksInto(cam2, chunkOut);
@@ -855,26 +839,19 @@ void main() {
 					FixedTimestepClock clk = FixedTimestepClock(60.0);
 					FixedTimestepClock clkCopy = clk;
 					clkCopy.advance(1.0 / 30.0);
-					GameLoop rtLoop = GameLoop(60.0, 60);
-					rtLoop.paused = true;
-					i64 pausedSteps = rtLoop.tickDelta(1.0 / 30.0);
-					rtLoop.paused = false;
-					rtLoop.fixedHz = 60.0;
-					rtLoop.resetClock();
 					MemoryRange<Handle<Entity>> eidBuf = MemoryRange.allocate<Handle<Entity>>(1);
 					eidBuf[0] = e1;
 					MemoryRange<Renderable> renBuf = MemoryRange.allocate<Renderable>(1);
 					renBuf[0] = Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1);
 					Map<Handle<Entity>, i64> eidMap = Map<Handle<Entity>, i64>();
 					eidMap[e1] = 77;
-					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && pausedSteps == 0 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}" == f"{e1.table}:{e1.slot}:{e1.generation}" && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1);
+					bool valStructOk = clk.totalSteps == 0 && clkCopy.totalSteps == 2 && eidBuf[0] == e1 && eidMap[e1] == 77 && f"{e1}" == f"{e1.table}:{e1.slot}:{e1.generation}" && f"{Quaternion.identity()}".startsWith("Quaternion(") && renBuf[0] == Renderable(pipe.id, 36, vb.id, ib.id, 36, Handle<GPUBuffer>(), 1);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
 					Camera2D c2 = Camera2D();
 					MemoryRange<i32> chOut = MemoryRange.allocate<i32>(4);
 					InputMap inp = InputMap();
-					i64 rtSum = hotRealtimeFrame(rtLoop, tr, cam, scene, tm, c2, chOut, inp, renderer);
-					valStructOk = valStructOk && rtLoop.totalSteps == 1;
+					i64 rtSum = hotRealtimeFrame(clk, tr, cam, scene, tm, c2, chOut, inp, renderer);
 					renderer.invalidate();
 					bool invOk = renderer.retainedSlotCount == 0 && renderer.visibleSlotCount == 0 && renderer.culledSlotCount == 0
 						&& renderer.batchedDrawCount == 0 && renderer.cullVisibleSlots(cam) == 0;
