@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import queue
-import shutil
 import tempfile
 import threading
 import time
@@ -196,8 +195,10 @@ class Store:
             with suppress(OSError):  # another build has just renamed or deleted it
                 limit = cutoff - WRITING if path.name.startswith(".") else cutoff
                 if live.isdisjoint((path.name, str(path))) and path.stat().st_mtime_ns < limit:
-                    # A folder loses its name first, so that no build finds a part of it.
-                    shutil.rmtree(path.rename(path.with_name(f".{path.name}"))) if path.is_dir() else path.unlink()
+                    # A folder loses its name first, so that no build finds a part of it. What is in it goes before it.
+                    gone = path.rename(path.with_name(f".{path.name}")) if path.is_dir() else path
+                    for each in (*sorted(gone.rglob("*"), reverse=True), gone):
+                        each.rmdir() if each.is_dir(follow_symlinks=False) else each.unlink()
                     deleted += 1
                 elif path.parts[-3] == "actions":
                     with open(path, "rb") as file:
