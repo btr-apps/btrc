@@ -67,7 +67,7 @@ class TestStdlibMetal(unittest.TestCase):
                 "void main() {\n"
                 "\tGpuDevice dev = GpuDevice.createSoftware();\n"
                 "\ttry {\n"
-                "\t\tConsole.print(dev.backend.kind == GpuBackendKind.Software && bytesPerPixel(GpuFormat.RGBA8Unorm) == 4);\n"
+                "\t\tConsole.print(dev.adapterInfo.kind == GpuBackendKind.Software && bytesPerPixel(GpuFormat.RGBA8Unorm) == 4);\n"
                 "\t} finally {\n"
                 "\t\tdev.close();\n"
                 "\t}\n"
@@ -138,23 +138,23 @@ import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
 void main() {{
-	MetalGpuBackend metal = MetalGpuBackend.create();
-	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	MetalGpuBackend metal = MetalGpuBackend.open();
+	GpuDevice dev = GpuDevice.create(metal);
 	try {{
 		// 0. Real hardware maxBufferLength exposed truthfully without artificial 256 MiB clamp
-		Console.print(!metal.deviceName.isEmpty && metal.maxBufferLength > 0 && dev.adapterInfo.limits.maxBufferBytes == metal.maxBufferLength && dev.backend.kind == GpuBackendKind.Metal && !dev.adapterInfo.isSoftware);
+		Console.print(!metal.adapterInfo.name.isEmpty && metal.maxBufferLength > 0 && dev.limits.maxBufferBytes == metal.maxBufferLength && dev.adapterInfo.kind == GpuBackendKind.Metal && !dev.adapterInfo.isSoftware);
 
 		// 0b. Truthful compute/render pipeline & draw errors (never silent null-PSO or no-op draw!)
 		bool emptyEntryRejected = false;
 		try {{
-			GpuComputePipeline ep = dev.createComputePipeline("", 16, 1, 1, "empty");
+			GpuComputePipeline ep = dev.createComputePipeline(ShaderModule.fromLibrary("", GpuShaderStage.Compute, 16, 1, 1), "empty");
 			ep.close();
 		}} catch (InvalidArgumentError e) {{
 			emptyEntryRejected = true;
 		}}
 		bool noLibRejected = false;
 		try {{
-			GpuComputePipeline nl = dev.createComputePipeline("LiveShader_qMathKernel_qfmaKernel", 16, 1, 1, "nolib");
+			GpuComputePipeline nl = dev.createComputePipeline(ShaderModule.fromLibrary("LiveShader_qMathKernel_qfmaKernel", GpuShaderStage.Compute, 16, 1, 1), "nolib");
 			nl.close();
 		}} catch (StateError e) {{
 			noLibRejected = true;
@@ -172,12 +172,12 @@ void main() {{
 		metal.loadLibrary({msl_lit});
 		bool missingFnRejected = false;
 		try {{
-			GpuComputePipeline mf = dev.createComputePipeline("no_such_kernel_entry", 16, 1, 1, "missing");
+			GpuComputePipeline mf = dev.createComputePipeline(ShaderModule.fromLibrary("no_such_kernel_entry", GpuShaderStage.Compute, 16, 1, 1), "missing");
 			mf.close();
 		}} catch (StateError e) {{
 			missingFnRejected = true;
 		}}
-		GpuComputePipeline fmaPipe = dev.createComputePipeline("LiveShader_qMathKernel_qfmaKernel", 16, 1, 1, "fma");
+		GpuComputePipeline fmaPipe = dev.createComputePipeline(ShaderModule.fromLibrary("LiveShader_qMathKernel_qfmaKernel", GpuShaderStage.Compute, 16, 1, 1), "fma");
 		try {{
 			i64 count = 64;
 			i64 byteLen = count * 4;
@@ -478,18 +478,19 @@ import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 
 void main() {{
-	MetalGpuBackend metal = MetalGpuBackend.create();
-	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	MetalGpuBackend metal = MetalGpuBackend.open();
+	GpuDevice dev = GpuDevice.create(metal);
 	try {{
-		// Default maxBindGroups raised to 16 while preserving customLimits overrides.
-		GpuLimits customLim = GpuLimits(maxBindGroups = 4);
-		GpuAdapterInfo customInfo = metal.adapterInfo(customLim);
-		bool limitsOk = dev.limits.maxBindGroups == 16 && customInfo.limits.maxBindGroups == 4;
+		// A device has 16 slots, or fewer if the program asks for fewer.
+		GpuDevice fewer = GpuDevice.create(MetalGpuBackend.open(), GpuLimits(maxBindGroups = 4));
+		bool limitsOk = dev.limits.maxBindGroups == 16 && fewer.limits.maxBindGroups == 4;
+		fewer.close();
 
 		metal.loadLibrary({tint_msl});
-		GpuComputePipeline pipe = dev.createComputePipeline("tintCopy", 4, 4, 1, "tint");
+		GpuComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromLibrary("tintCopy", GpuShaderStage.Compute, 4, 4, 1), "tint");
 		try {{
 			GpuTexture srcTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_RENDER_TARGET, 1, 1, "src");
 			try {{
@@ -614,15 +615,16 @@ import Library.Core.Collections.Handle;
 import Library.GPU.MetalBackend;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
+import Library.GPU.ShaderModule;
 
 void main() {{
-	MetalGpuBackend metal = MetalGpuBackend.create();
-	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	MetalGpuBackend metal = MetalGpuBackend.open();
+	GpuDevice dev = GpuDevice.create(metal);
 	try {{
 		metal.loadLibrary({msl});
-		GpuComputePipeline p1 = dev.createComputePipeline("passOne", 4, 1, 1, "p1");
+		GpuComputePipeline p1 = dev.createComputePipeline(ShaderModule.fromLibrary("passOne", GpuShaderStage.Compute, 4, 1, 1), "p1");
 		try {{
-			GpuComputePipeline p2 = dev.createComputePipeline("passTwoProbe", 4, 1, 1, "p2");
+			GpuComputePipeline p2 = dev.createComputePipeline(ShaderModule.fromLibrary("passTwoProbe", GpuShaderStage.Compute, 4, 1, 1), "p2");
 			try {{
 				GpuBuffer inBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, 4, "in0");
 				try {{

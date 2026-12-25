@@ -690,7 +690,7 @@ void main() {
 	SoftwareGpuBackend cpu = SoftwareGpuBackend();
 	cpu.registerVertexShader("sceneVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => { out.position = f32x4(2.0, 2.0, 0.0, 1.0); });
 	cpu.registerPixelShader("sceneFrag", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 1.0, 1.0, 1.0)); });
-	GpuDevice dev = GpuDevice.create(cpu, GpuAdapterInfo("btrc Software Reference GPU", "btrc", GpuBackendKind.Software, true, true, GpuLimits()));
+	GpuDevice dev = GpuDevice.create(cpu, GpuLimits());
 	bool ok = false;
 	try {
 		GpuTexture rt = dev.createTexture(64, 64, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
