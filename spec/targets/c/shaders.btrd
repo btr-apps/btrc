@@ -246,12 +246,16 @@ helper gpuShaders;
 	helpers = "static inline _Noreturn void *btrc__gpu_only__(void) {{\n\tfputs(\"btrc: host code called a function that is for shaders\\n\", stderr);\n\tabort();\n}}")
 @include("stdio.h", "stdlib.h")
 helper gpuOnly;
+// The place of this thread in a run, or null outside one. An entry point has a parameter of this name, which hides it.
+@emit("btrc__gpu_here__",
+	types = "{helper.gpuTypes}struct btrc__gpu_place__ {{\n\tconst btrc__gpu_run__ *run__;\n\tvoid *textures__;\n\tint64_t failed__;\n\tuint32_t global__[3];\n\tuint32_t local__[3];\n\tuint32_t group__[3];\n\tuint32_t first__[3];\n}};",
+	declarations = "extern _Thread_local struct btrc__gpu_place__ *btrc__gpu_here__;")
+@include("stddef.h", "stdint.h")
+helper gpuPlace;
 // Where a function is on the CPU: at which place of which group, and its first fault, or -1: a slot in the bits from 56 on,
 // and below them the place outside its bytes. Instead of a slot there is 62 with the length of shared memory and the index
 // outside it, 61 when threads disagree about a loop, and 60 for an atomic number that isn't at a multiple of its size. What a function reads there is 0, and what it writes there goes nowhere.
-@emit("btrc__gpu_here_of__(btrc__gpu_here__)",
-	types = "{helper.gpuTypes}struct btrc__gpu_place__ {{\n\tconst btrc__gpu_run__ *run__;\n\tvoid *textures__;\n\tint64_t failed__;\n\tuint32_t global__[3];\n\tuint32_t local__[3];\n\tuint32_t group__[3];\n\tuint32_t first__[3];\n}};",
-	declarations = "extern _Thread_local struct btrc__gpu_place__ *btrc__gpu_here__;",
+@emit("btrc__gpu_here_of__({helper.gpuPlace})",
 	helpers = "static inline struct btrc__gpu_place__ *btrc__gpu_here_of__(struct btrc__gpu_place__ *here__) {{\n\tif (here__ == NULL) {{\n\t\t{helper.gpuOnly}();\n\t}}\n\treturn here__;\n}}")
 @include("stddef.h", "stdint.h")
 helper gpuHere;
@@ -297,12 +301,12 @@ helper gpuMove;
 @include("stdbool.h", "stdint.h")
 helper gpuTurn;
 // A constant that a pipeline can set, which a run then has at its number, with bit 32 set. Code of the host is in no run.
-@when(T, f32) @emit("", declarations = "#define {name} (({type}){helper.gpuFloatConstant}(btrc__gpu_here__, {id}U, {value}F))") irreducible specializedNumber;
-@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}(btrc__gpu_here__, {id}U, (uint32_t){value}))") irreducible specializedNumber;
-@when(T, f32) @emit("", declarations = "#define {name} (({type}){helper.gpuFloatConstant}(btrc__gpu_here__, {id}U, -{value}F))") irreducible specializedNegative;
-@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}(btrc__gpu_here__, {id}U, (uint32_t)-{value}))") irreducible specializedNegative;
-@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}(btrc__gpu_here__, {id}U, 1U))") irreducible specializedTrue;
-@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}(btrc__gpu_here__, {id}U, 0U))") irreducible specializedFalse;
+@when(T, f32) @emit("", declarations = "#define {name} (({type}){helper.gpuFloatConstant}({helper.gpuPlace}, {id}U, {value}F))") irreducible specializedNumber;
+@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}({helper.gpuPlace}, {id}U, (uint32_t){value}))") irreducible specializedNumber;
+@when(T, f32) @emit("", declarations = "#define {name} (({type}){helper.gpuFloatConstant}({helper.gpuPlace}, {id}U, -{value}F))") irreducible specializedNegative;
+@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}({helper.gpuPlace}, {id}U, (uint32_t)-{value}))") irreducible specializedNegative;
+@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}({helper.gpuPlace}, {id}U, 1U))") irreducible specializedTrue;
+@emit("", declarations = "#define {name} (({type}){helper.gpuConstant}({helper.gpuPlace}, {id}U, 0U))") irreducible specializedFalse;
 @emit("btrc__gpu_constant__",
 	helpers = "static inline uint32_t btrc__gpu_constant__(const struct btrc__gpu_place__ *here__, uint32_t id__, uint32_t value__) {{\n\tuint64_t given__ = here__ == NULL ? 0U : here__->run__->constants__[id__];\n\treturn given__ == 0U ? value__ : (uint32_t)given__;\n}}")
 @include("stddef.h", "stdint.h")
