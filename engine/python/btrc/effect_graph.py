@@ -7,8 +7,8 @@ from collections.abc import Callable, Iterable
 from functools import cache
 
 from . import sharing
-from .effects import OWN, SELF, STATIC, VALUE, WRITE, advice, matching_forbid, plain
-from .reader import covers, ends_later
+from .effects import OWN, SELF, STATIC, VALUE, WRITE, matching_forbid, plain
+from .reader import advice, covers, ends_later
 
 
 def forward(path: str, made: dict):

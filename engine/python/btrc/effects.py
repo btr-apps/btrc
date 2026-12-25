@@ -13,7 +13,7 @@ from . import changes, groups, layout, releases, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable
 from .inference import Core
 from .loader import split
-from .reader import PLACE, covers, ends_later
+from .reader import PLACE, advice, covers, ends_later
 from .symbol_table import CheckError, Local, TypeParameter, Types, UserType, Word
 
 WRITE = "="  # in a summary, beside the effects of the code: it changes an object
@@ -31,13 +31,6 @@ def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
     """The first of some forbidden effects that `effect` is, or can be: `blocks` forbids `blocks:io`, and code of which
     only `blocks` is known can be `blocks:io`."""
     return next((each for each in forbids if covers((each,), (effect,)) or covers((effect,), (each,))), None)
-
-
-def advice(language, forbids: Iterable[str], effect: str) -> str:
-    """What to do about an effect that some code may not have, if the restriction that forbids it says so. What a
-    restriction says is left out where the code has a wider one."""
-    return next((f": {text}" for tags, text in language.advice if tags <= {*forbids} and covers(tags, (effect,))
-                 and not any(tags < wider <= {*forbids} for wider, _ in language.forbid_labels)), "")
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
@@ -289,7 +282,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             """Notes the closures that a call gives, which count here if the function runs them."""
             for at, value in enumerate(releases.gets(item)):
                 value = releases.itself(checker.language, value)
-                if (type := function_in(value.type)) is None or value in code and not code[value]:
+                if (type := function_in(value.type)) is None:
                     continue
                 names = releases.called(value) if value.feature.callable in ("reference", "bound") else {}
                 function = code.get(value) or names.get("module") and "names" not in names and callee(value, names)
@@ -328,11 +321,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 if lam_forbids and (taken := [*made.get("calls", ()), *read(item)]):
                     inners.append([lam_forbids, taken, "", True])
                 elif not lam_forbids:
-                    code[item] = ()
-                    if made:
-                        nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
-                        code[item] = target(checker.table.module, label, own["n"], own.get("types", ()))
-                        call(item, code[item])
+                    nodes.append([label := f"{own['name']}'{len(nodes)}", own["n"], made])
+                    code[item] = target(checker.table.module, label, own["n"], own.get("types", ()))
+                    call(item, code[item])
                 return
             if (feat.effects and "Variable" in feat.declares and item is not node
                     and any(p.takes == "value" for p in params)):  # a value that is made at its first use
