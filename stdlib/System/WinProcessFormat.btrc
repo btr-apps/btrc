@@ -1,4 +1,5 @@
-//! Pure-btrc Windows command-line quoting (`CommandLineToArgvW`), case-insensitive environment merging, and UTF-16LE `CREATE_UNICODE_ENVIRONMENT` block encoding.
+//! The command line and the variables of a child, in the form that Windows wants them. Nothing here asks Windows, so every system can
+//! test it.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
@@ -8,7 +9,7 @@ import Library.System.ProcessRun;
 
 const i32 ASCII_LIMIT = 0x80;
 
-/// Quotes one argument using standard Windows `CommandLineToArgvW` / MSVCRT rules, rejecting embedded NUL bytes.
+/// Quotes one argument by the rules of `CommandLineToArgvW`, which most programs read their command line with.
 /// `always` puts quotes even around an argument that needs none.
 public string quoteWinArg(string arg, bool always = false) {
 	if (arg.contains("\0")) {
@@ -64,7 +65,7 @@ string quoteWinBatchArg(string arg) {
 	return quoteWinArg(arg, always = true);
 }
 
-/// Builds a Windows command line string from `program` and `args`, rejecting NUL bytes in program or arguments.
+/// The command line for `program` and `args`. NUL bytes in either are an error.
 ///
 /// Windows reads the program name up to its closing quote without backslash escapes, so a name cannot contain `"`.
 ///

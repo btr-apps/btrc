@@ -2,7 +2,7 @@
 
 import json
 
-from . import bind_com, bind_gen, conventions, jobs, tools
+from . import bind_com, bind_gen, bind_structs, conventions, jobs, tools
 from .run import BuildError, describe
 
 
@@ -47,5 +47,6 @@ def bind(workspace) -> list[str]:
             "constants": {name: each.value for name, each in unit.consts.items()},
             "methods": [[[rule["of"], rule["functions"]] for rule in bind_com.method_rules(each)]
                         for each in (entry, whole)],
+            "own": {name: each[0] for name, each in bind_structs.tags_of(unit, entry.get("fields", {})).items()},
             "constant": surface.part("module", "cConstant")})
     return [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]

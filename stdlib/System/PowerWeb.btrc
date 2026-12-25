@@ -1,4 +1,4 @@
-//! Web/WASM battery telemetry provider for `Library.System.PowerState` via W3C `Navigator.battery()` and `BatteryManager`.
+//! The battery as a browser tells it, by its `BatteryManager`.
 
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Web.WebSystem;
@@ -6,7 +6,7 @@ import Library.System.PowerState;
 
 const u8 WEB_BATTERY_FULL_PERCENT = 100;
 
-/// Queries live browser battery state when exposed by the user agent; reports `isSupported = false` otherwise.
+/// Only some browsers tell it: the others give a state with `isSupported = false`.
 PowerState platformPowerState() {
 	WebPowerState? snap = queryBattery();
 	if (snap == null) {
