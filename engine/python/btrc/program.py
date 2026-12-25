@@ -19,7 +19,7 @@ members is a generic function with the class's type parameters before its own.
 import os
 import re
 
-from . import effect_graph, expansion, parts
+from . import effect_graph, parts, tools
 from .build import joined
 from .embedded import Embedded
 from .lexer import lex, location
@@ -159,12 +159,12 @@ class Program(Embedded, Stages):
         text = yield from self.assembled(f"{module} instances", made, [(module, *rest) for rest in mine])
         if text is None:
             return None
-        return self.generate(f"{module} instances", text, "instances", module)
+        return (yield from self.generate(f"{module} instances", text, "instances", module))
 
-    def generate(self, label: str, text: str, *path: str) -> dict:
+    def generate(self, label: str, text: str, *path: str):
         """Writes a generated file in the target's output folder."""
         folder = joined(self.target_name, self.profile)
-        made = self.encoded(text)
+        made = yield from self.encoded(text)
         files = [f"{os.path.join(self.output, folder, *path)}{name}.{self.target.extension}" for name in made]
         for file, data in zip(files, made.values()):
             self.write(file, data)
@@ -317,8 +317,8 @@ class Program(Embedded, Stages):
         if text is None:
             return None
         try:
-            return self.generate(module, text, module)
-        except expansion.Unsupported as err:
+            return (yield from self.generate(module, text, module))
+        except tools.Refused as err:
             told = yield from self.unsupported(path, declarations, err)
             return {"label": module, "path": None, "diagnostics": told}
 
