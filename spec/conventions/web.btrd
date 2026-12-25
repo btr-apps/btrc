@@ -1,7 +1,7 @@
 //! Web convention family: Web IDL declaration reader, DOM/WASM scalar and typed-array mappings,
 //! `Promise<T>` blocking/async handling, and `Exposed=Window` UI thread rules.
 
-@reader(webidl)
+@reader(idl)
 convention web;
 
 // Web IDL lexical tokens and keywords (distinct roles so type prefixes like `unsigned` stay in types).

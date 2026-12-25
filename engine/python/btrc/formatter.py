@@ -53,7 +53,7 @@ def syntax(loaded) -> bytes:
                 for (feature, *_), absent in zip(grammar.patterns, grammar.absent)]
     return json.dumps({"name": loaded.name, "kinds": len(kinds), "tokens": [*parser.EXPECTED.values()],
                        "top": kinds[loaded.top], "value": kinds[parser.VALUE], "argument": kinds["Arguments"],
-                       "function": kinds["Function"], "states": written, "patterns": patterns,
+                       "called": kinds["Function"], "states": written, "patterns": patterns,
                        "symbols": loaded.symbols, "keywords": sorted(loaded.keywords)}).encode()
 
 
