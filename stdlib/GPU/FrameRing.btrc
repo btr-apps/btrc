@@ -34,7 +34,7 @@ class FrameRing {
 
 	/// `usage` is what the backend can do with the textures. `format` and `presentMode` are the ones that the display took
 	/// instead of the description's.
-	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64 displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GpuFormat? format = null, GpuPresentMode? presentMode = null) {
+	FrameRing(GpuResourceTable resources, SwapchainDesc desc, f64? displayRateHz, IGpuClock clock, u32 usage = SWAPCHAIN_TEXTURE_USAGE, GpuFormat? format = null, GpuPresentMode? presentMode = null) {
 		self.resources = resources;
 		self.stream = FrameStream.forDisplay(displayRateHz, desc.bufferCount, FRAMES_TIMED, clock);
 		self.frames = Vector<SwapchainFrame>(i64(desc.bufferCount));
