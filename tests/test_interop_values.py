@@ -94,9 +94,7 @@ class Globals(Interop):
                     "void main() {\n\tConsole.print(own_port());\n\tchange();\n\tConsole.print(own_port());\n}\n")
 
     def test_out_gives_a_record_that_c_need_not_fill(self):
-        self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n'
-                    '[[native.bindings.records]]\nname = "Time"\nc-type = "struct time"\nby-value = true\n'
-                    'fields = [{ name = "seconds", type = "i32", c-type = "int32_t" }]\n', self.HEADER,
+        self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n', self.HEADER,
                     "void main() {\n\tConsole.print(change().seconds);\n}\n")
 
 

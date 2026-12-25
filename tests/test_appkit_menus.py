@@ -36,15 +36,6 @@ NSNumber = { types = ["NSNumber"] }
 
 [native.bindings.overrides]
 "NSMenu.delegate" = { result = "nullable_handle:NSMenuDelegate" }
-
-[[native.bindings.records]]
-name = "CgPoint"
-c-type = "CGPoint"
-by-value = true
-fields = [
-	{ name = "x", btrc = "x", type = "f64", c-type = "CGFloat" },
-	{ name = "y", btrc = "y", type = "f64", c-type = "CGFloat" },
-]
 """
 
 PROGRAM = """import Library.Commands.Commands;
@@ -79,7 +70,7 @@ void main() {
 		NSNumber? seven = NSNumber_numberWithInteger(7);
 		NSString? text = seven != null ? NSNumber_stringValue(seven) : null;
 		NSEvent? key = text == null ? null : NSEvent_keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-			10, CgPoint(0.0, 0.0), 1 << 20, 0.0, 0, null, text, text, false, 26);
+			10, CGPoint(0.0, 0.0), 1 << 20, 0.0, 0, null, text, text, false, 26);
 		if (key == null) { Console.print("no key"); return; }
 		bool early = NSMenu_performKeyEquivalent(shown, key);
 		Console.print(f"{early}, ran {ran}");

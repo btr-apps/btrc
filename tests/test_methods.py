@@ -81,12 +81,6 @@ Lamp_room = { status = "negative", parameters = { arg1 = "out_handle:Room" } }
 Lamp_path = { status = "none", parameters = { arg1 = "raw_buffer" } }
 Lamp_owner = { status = "none", parameters = { arg1 = "as:u64", arg2 = "null" } }
 Lamp_text = { result = "view:ForeignReadView", length = "Lamp_length" }
-
-[[native.bindings.records]]
-name = "Point"
-c-type = "Point"
-by-value = true
-fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]
 """
 
 
@@ -129,8 +123,7 @@ class Methods(Interop):
     def test_the_address_of_a_result_is_no_parameter(self):
         """MinGW's and Microsoft's headers for C have a parameter for the structure that a method returns."""
         built = self.package(
-            'symbols = ["Shape_middle"]\n[[native.bindings.records]]\nname = "Point"\nc-type = "Point"\nby-value = true\n'
-            'fields = [{ name = "x", type = "i32" }, { name = "y", type = "i32" }]\n',
+            'symbols = ["Shape_middle"]\n',
             "#include <stdint.h>\ntypedef struct { int32_t x; int32_t y; } Point;\ntypedef struct Shape Shape;\n"
             "struct Shape { const struct { Point *(*middle)(Shape *This, Point *__ret, int32_t of); } *lpVtbl; };\n",
             "void main() {}\n", RULES.replace("@extends(c)", "@extends(windows)").replace("^Lamp", "^Shape").replace('"Lamp"', '"Shape"'),

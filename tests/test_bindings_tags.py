@@ -15,7 +15,6 @@ from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
 
 from btrc import conventions, loader
 
-PAIR = '{ name = "a", type = "i32", c-type = "int32_t" }, { name = "b", type = "i32", c-type = "int32_t" }'
 
 THING = ('@extends(c) @reader(c)\nconvention thing;\n@map(pattern = "^thing_t\\\\s*\\\\*$", name = "Thing", '
          'ownership = "unique", release = "thing_free", closes = "true")\nhandle thing_handle;\n')
@@ -29,8 +28,6 @@ def binding(module: str, symbols: list[str], conventions: str = "c", extra: str 
             f"symbols = [{names}]\n{extra}")
 
 
-VALUE_PAIR = ('[[native.bindings.records]]\nname = "Pair"\nc-type = "PAIR"\nby-value = true\n'
-              f"fields = [{PAIR}]\n")
 COM_HEADER = (
     "#include <stdint.h>\n#include <stdlib.h>\ntypedef struct pair_ { int32_t a; int32_t b; } PAIR;\n"
     "typedef struct thing thing_t;\ntypedef struct { int32_t (*add)(thing_t *self, const PAIR *p); } table_t;\n"
@@ -40,9 +37,9 @@ COM_HEADER = (
     "static inline thing_t *thing_new(void) {\n"
     "    thing_t *t = (thing_t *)calloc(1, sizeof(thing_t)); if (t) t->table = &TABLE; return t;\n}\n"
     "static inline void thing_free(thing_t *t) { free(t); }\n")
-COM_TABLES = 'conventions-file = "thing.btrd"\n' + VALUE_PAIR
+COM_TABLES = 'conventions-file = "thing.btrd"\n'
 COM_MAIN = ("void main() {\n\tThing? t = thing_new();\n\ttry {\n\t\tif (t != null) {\n"
-            '\t\t\tConsole.print(f"{thing_t_add(t, Pair(3, 4))}");\n\t\t}\n'
+            '\t\t\tConsole.print(f"{thing_t_add(t, PAIR(3, 4))}");\n\t\t}\n'
             "\t} finally {\n\t\tif (t != null) {\n\t\t\tt.close();\n\t\t}\n\t}\n}\n")
 
 
@@ -84,26 +81,22 @@ class Tags(Bindings):
             "#include <stdint.h>\ntypedef struct pair_ { int32_t a; int32_t b; } PAIR;\ntypedef int32_t pair_;\n"
             "static inline int32_t sum(struct pair_ p) { return p.a + p.b; }\n"
             "static inline int32_t next(pair_ n) { return n + 1; }\n"), binding(
-            "TagValue.Raw", ["sum", "next"], extra=VALUE_PAIR),
-            'void main() {\n\tConsole.print(f"{sum(Pair(1, 2))}:{next(8)}");\n}\n')
+            "TagValue.Raw", ["sum", "next"]),
+            'void main() {\n\tConsole.print(f"{sum(PAIR(1, 2))}:{next(8)}");\n}\n')
 
     def test_an_ordinary_name_spelled_like_a_records_tag_is_not_the_record(self):
         self.assert_prints("5", "TagHeap", (
             "#include <stdint.h>\ntypedef struct node_ { int32_t v; } NODE;\ntypedef int32_t node_;\n"
             "static inline void five(node_ *out) { *out = 5; }\n"), binding(
-            "TagHeap.Raw", ["five"], extra=(
-                '[[native.bindings.records]]\nname = "Node"\nc-type = "NODE"\n'
-                'fields = [{ name = "v", type = "i32", c-type = "int32_t" }]\n')),
+            "TagHeap.Raw", ["five", "NODE"]),
             'void main() {\n\ti32 n = five();\n\tConsole.print(f"{n}");\n}\n')
 
     def test_a_value_record_of_a_union_declared_before_its_members(self):
         self.assert_prints("6", "TagUnion", (
             "#include <stdint.h>\n#define BODY { int32_t a; int32_t b; }\ntypedef union word_ WORD_T;\n"
             "union word_ BODY;\nstatic inline int32_t first(union word_ w) { return w.a; }\n"), binding(
-            "TagUnion.Raw", ["first"], extra=(
-                '[[native.bindings.records]]\nname = "Word"\nc-type = "WORD_T"\nby-value = true\n'
-                'fields = [{ name = "a", type = "i32", c-type = "int32_t" }]\n')),
-            'void main() {\n\tConsole.print(f"{first(Word(6))}");\n}\n')
+            "TagUnion.Raw", ["first"], extra='[native.bindings.fields]\nWORD_T = "as:a"\n'),
+            'void main() {\n\tConsole.print(f"{first(6)}");\n}\n')
 
     def test_mingw_signed_int64(self):
         res, _ = self.bind("MwInt", (
@@ -114,11 +107,8 @@ class Tags(Bindings):
     def test_mingw_declare_handle(self):
         res, _ = self.bind("MwWnd", (
             "DECLARE_HANDLE (HWND);\ntypedef struct tagMSGBOX { HWND owner; int kind; } MSGBOX;\n"
-            "int ShowBox(const MSGBOX *box);\n"), binding("MwWnd.Raw", ["ShowBox"], "windows", (
-                '[[native.bindings.records]]\nname = "MsgBox"\nc-type = "MSGBOX"\nfields = ['
-                '{ name = "owner", kind = "handle", handle = "HWND", c-type = "HWND" }, '
-                '{ name = "kind", type = "i32", c-type = "int" }]\n')),
-            "i32 show(MsgBox box, HWND owner) {\n\tbox.setOwner(owner);\n\treturn ShowBox(box);\n}\nvoid main() {}\n",
+            "int ShowBox(const MSGBOX *box);\n"), binding("MwWnd.Raw", ["ShowBox"], "windows"),
+            "i32 show(MSGBOX box, HWND owner) {\n\tbox.owner = owner;\n\treturn ShowBox(box);\n}\nvoid main() {}\n",
             True)
         self.assertEqual(res.diagnostics, [], res.diagnostics)
 
@@ -128,10 +118,8 @@ class Tags(Bindings):
             "STD_TYPE OFFSET_TYPE offset_;\nstruct spot { int32_t a; };\n#define SPOT_ARG const struct spot *\n"
             "static inline offset_ twice(offset_ n) { return n * 2; }\n"
             "static inline int32_t first(SPOT_ARG s) { return s->a; }\n"), binding(
-            "TypeWords.Raw", ["twice", "first"], "posix", (
-                '[[native.bindings.records]]\nname = "Spot"\nc-type = "struct spot"\nby-value = true\n'
-                'fields = [{ name = "a", type = "i32", c-type = "int32_t" }]\n')),
-            'void main() {\n\tConsole.print(f"{twice(21)}:{first(Spot(5))}");\n}\n')
+            "TypeWords.Raw", ["twice", "first"], "posix"),
+            'void main() {\n\tConsole.print(f"{twice(21)}:{first(spot(5))}");\n}\n')
 
 
 class DelegateHandles(Bindings):

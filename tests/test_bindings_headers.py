@@ -33,11 +33,8 @@ class Headers(Bindings):
             "typedef union { const struct addr *a; const struct addr6 *b; } ADDR_ARG\n"
             "    __attribute__ ((__transparent_union__));\n"
             "static inline int32_t port_of(ADDR_ARG to) { return to.a->port; }\n"), binding(
-            "UnionArg.Raw", ["port_of"], "posix", (
-                '[[native.bindings.records]]\nname = "Addr"\nc-type = "struct addr"\n'
-                'handle-pattern = "^ADDR_ARG$"\nhandle-c-type = "const struct addr *"\n'
-                'fields = [{ name = "port", type = "i32" }]\n')),
-            "void main() {\n\tAddr a = Addr();\n\ta.setPort(7);\n\tConsole.print(port_of(a));\n}\n")
+            "UnionArg.Raw", ["port_of"], "posix", '[native.bindings.overrides]\nport_of.parameters = { to = "handle:addr6" }\n'),
+            "void main() {\n\taddr6 a = addr6();\n\ta.port = 7;\n\tConsole.print(port_of(a));\n}\n")
 
     def test_a_mistake_in_the_conventions_is_the_error(self):
         def errors(name: str, convention: str, extra: str = "") -> list[str]:

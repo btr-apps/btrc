@@ -575,21 +575,13 @@ void main() {
             toml = (
                 '[[native.bindings]]\nmodule = "ValRec.Geo"\nconventions = "c"\n'
                 'header = ["geo.h"]\nsymbols = ["rect_inset", "rect_center", "vec_add"]\n'
-                '[[native.bindings.records]]\nname = "CgPoint"\nc-type = "CGPoint"\nby-value = true\n'
-                'fields = [{ name = "x", type = "f64", c-type = "CGFloat" }, { name = "y", type = "f64", c-type = "CGFloat" }]\n'
-                '[[native.bindings.records]]\nname = "CgRect"\nc-type = "CGRect"\nby-value = true\n'
-                'fields = [{ name = "origin", type = "CgPoint", c-type = "CGPoint" }, '
-                '{ name = "size.width", btrc = "width", type = "f64", c-type = "CGFloat" }, '
-                '{ name = "size.height", btrc = "height", type = "f64", c-type = "CGFloat" }]\n'
-                '[[native.bindings.records]]\nname = "Vec2i"\nc-type = "struct Vec2i"\nby-value = true\n'
-                'fields = [{ name = "x", type = "i32", c-type = "int" }, { name = "y", type = "i32", c-type = "int" }]\n'
             )
             main = (
                 "import ValRec.Geo;\nvoid main() {\n"
-                "\tCgRect r2 = rect_inset(CgRect(CgPoint(10.0, 20.0), 100.0, 60.0), 5.0, 10.0);\n"
-                "\tCgPoint c = rect_center(r2);\n\tVec2i v = vec_add(Vec2i(3, 4), Vec2i(7, 8));\n"
-                "\tCgRect z = CgRect();\n"
-                "\tConsole.print(f\"{r2.origin.x},{r2.origin.y},{r2.width},{r2.height}|{c.x},{c.y}|{v.x},{v.y}|{z.width}\");\n}\n"
+                "\tCGRect r2 = rect_inset(CGRect(CGPoint(10.0, 20.0), CGSize(100.0, 60.0)), 5.0, 10.0);\n"
+                "\tCGPoint c = rect_center(r2);\n\tVec2i v = vec_add(Vec2i(3, 4), Vec2i(7, 8));\n"
+                "\tCGRect z = CGRect();\n"
+                "\tConsole.print(f\"{r2.origin.x},{r2.origin.y},{r2.size.width},{r2.size.height}|{c.x},{c.y}|{v.x},{v.y}|{z.size.width}\");\n}\n"
             )
             res, out = _build_and_run(tmp, "ValRec", {"geo.h": geo_h, "btrc.toml": toml, "Main.btrc": main})
             self.assertEqual(res.diagnostics, [], res.diagnostics)
@@ -599,24 +591,17 @@ void main() {
             self.assertIn("btrc__to_c__", geo_c)
             self.assertIn("btrc__from_c__", geo_c)
 
-            # The report names by-value fields.
+            # The report names the fields of a value.
             rep_path = tmp / "ValRec" / "build" / "bindings" / here() / "ValRec.Geo.report.json"
             before = rep_path.read_text()
-            (tmp / "ValRec" / "btrc.toml").write_text(toml.replace('btrc = "width"', 'btrc = "w"'))
+            (tmp / "ValRec" / "geo.h").write_text(geo_h.replace("struct Vec2i { int x; int y; }", "struct Vec2i { int x; int y; int z; }"))
             run_build(tmp / "ValRec", tmp / "store_ValRec", jobs=1)
             self.assertNotEqual(rep_path.read_text(), before)
 
-            # Misuse rejections on by-value records (E0144).
-            for tag, bad_rec in (
-                ("alloc", 'name = "P"\nc-type = "CGPoint"\nby-value = true\nalloc = true\nfields = [{ name = "x", type = "f64" }]\n'),
-                ("cstr", 'name = "P"\nc-type = "CGPoint"\nby-value = true\nfields = [{ name = "x", kind = "cstr" }]\n'),
-                ("empty", 'name = "P"\nc-type = "CGPoint"\nby-value = true\nfields = []\n'),
-                ("nonbool", 'name = "P"\nc-type = "CGPoint"\nby-value = "yes"\nfields = [{ name = "x", type = "f64" }]\n'),
-            ):
-                with self.subTest(valrec_bad=tag):
-                    bt = ('[[native.bindings]]\nmodule = "BadV.Geo"\nconventions = "c"\nheader = ["geo.h"]\n'
-                          f'symbols = []\n[[native.bindings.records]]\n{bad_rec}')
-                    _check_error(tmp, f"BadV_{tag}", {"geo.h": geo_h, "btrc.toml": bt, "Main.btrc": "void main() {}\n"}, "E0144")
+            # The binder makes a struct from the header, so a table with its fields is an error.
+            _check_error(tmp, "ByHand", {"geo.h": geo_h, "Main.btrc": "void main() {}\n", "btrc.toml": (
+                '[[native.bindings]]\nmodule = "ByHand.Geo"\nconventions = "c"\nheader = ["geo.h"]\nsymbols = []\n'
+                '[[native.bindings.records]]\nname = "P"\nc-type = "CGPoint"\n')}, "E0144")
 
             # Live macOS Objective-C NSValue CGRect (32-byte struct arg & return via objc_msgSend).
             if sys.platform == "darwin":
@@ -637,17 +622,12 @@ void main() {
                         '[[native.bindings]]\nmodule = "ObjcRec.RectVal"\nconventions = "apple"\n'
                         'sdk-header = ["Foundation/NSObject.h"]\nheader = ["my_rect.h", "my_nsval.h"]\n'
                         'symbols = ["NSValue.valueWithRect:", "NSValue.rectValue"]\n'
-                        '[[native.bindings.records]]\nname = "CgRect"\nc-type = "CGRect"\nby-value = true\n'
-                        'fields = [{ name = "origin.x", btrc = "x", type = "f64", c-type = "CGFloat" }, '
-                        '{ name = "origin.y", btrc = "y", type = "f64", c-type = "CGFloat" }, '
-                        '{ name = "size.width", btrc = "width", type = "f64", c-type = "CGFloat" }, '
-                        '{ name = "size.height", btrc = "height", type = "f64", c-type = "CGFloat" }]\n'
                     ),
                     "Main.btrc": (
                         "import ObjcRec.RectVal;\nvoid main() {\n"
-                        "\tNSValue? v = NSValue_valueWithRect(CgRect(12.5, 25.0, 800.0, 600.0));\n"
-                        "\tif (v != null) {\n\t\tCgRect got = NSValue_rectValue(v);\n"
-                        "\t\tConsole.print(f\"{got.x},{got.y},{got.width},{got.height}\");\n\t}\n}\n"
+                        "\tNSValue? v = NSValue_valueWithRect(CGRect(CGPoint(12.5, 25.0), CGSize(800.0, 600.0)));\n"
+                        "\tif (v != null) {\n\t\tCGRect got = NSValue_rectValue(v);\n"
+                        "\t\tConsole.print(f\"{got.origin.x},{got.origin.y},{got.size.width},{got.size.height}\");\n\t}\n}\n"
                     ),
                 }
                 res_o, out_o = _build_and_run(tmp, "ObjcRec", objc_files, target="macos")
