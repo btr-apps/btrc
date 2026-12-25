@@ -22,7 +22,7 @@ by the language's @synthesized(temporary) feature, and the body reads that varia
 
 import collections
 
-from . import types
+from . import layout, types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
@@ -241,9 +241,9 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for index in core.feature.repeated:
         value = core.values[index]
         if core.feature.parameters[index].has("lvalue"):
-            if not repeatable(checker.types, checker.place(value)):
-                raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
-                                                      f"be a variable or a field of one")
+            if not repeatable(checker.types, place := checker.place(value)):
+                layout.check_assignable(checker, core.feature, place)
+                core.values[index] = found_once(checker, place, temporaries)
         elif ((var := variable(value)) is None or checker.is_closure_mutated(var)) and not (
                 constant(value) and not (value.type and checker.narrowing(value))):  # only a variable is narrowed
             if value.type is None:
@@ -345,6 +345,23 @@ def constant(core: Core) -> bool:
                or (isinstance(v, Core) and constant(v))
                or (isinstance(v, list) and all(isinstance(e, Core) and constant(e) for e in v))
                for v in core.values)
+
+
+def found_once(checker: types.Checker, place: Core, temporaries: list) -> Core:
+    """A place that is read and written, with the object and the index that it takes to find it in variables."""
+    base, made = layout.projected(checker.types, place), Core(place.feature, [], place.word)
+    made.become(place)
+    made.values = [*place.values]
+    for index in place.feature.order:
+        value = place.values[index]
+        if value is base and base is not None:
+            made.values[index] = found_once(checker, value, temporaries)
+        elif isinstance(value, Core) and value.type and not constant(value) and (
+                (var := variable(value)) is None or checker.is_closure_mutated(var)):
+            local = Local(place.feature.parameters[index].name, value.type, False, True)
+            temporaries.append((local, value))
+            made.values[index] = checker.added(checker.language.reads, [local], value.word)
+    return made
 
 
 def repeatable(types, core: Core, root: bool = True) -> bool:

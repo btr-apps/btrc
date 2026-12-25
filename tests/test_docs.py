@@ -1,5 +1,6 @@
 """Tests for `btrc-build docs` and `docs-test`: the pages of Markdown, and the samples in doc comments, built and run."""
 
+import json
 import re
 import shutil
 import tempfile
@@ -62,6 +63,12 @@ class DocsTests(unittest.TestCase):
             self.assertEqual(results[2]["mode"], "error")
             self.assertEqual(results[3]["mode"], "ignore")
             self.assertEqual(results[4]["output"], ["3"])
+
+    def test_the_samples_in_the_comments_of_the_language_run(self):
+        """They can use Library.Core without a word about it."""
+        done = tool_commands.command("docs-test", ROOT / "spec" / "language", "--json")
+        self.assertGreater(len(json.loads(done.stdout)), 20)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_failing_expected_output_is_reported(self):
         with tempfile.TemporaryDirectory(prefix="btrc-docfail-") as tmp:

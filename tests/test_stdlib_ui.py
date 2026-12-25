@@ -106,7 +106,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 
 void main() {
-	bool countsOk = CONTROL_KIND_COUNT == 20 && UI_BACKEND_COUNT == 9 && MATERIAL_KIND_COUNT == 7 && ICON_KIND_COUNT == 25;
+	bool countsOk = ControlKind.of(19) != null && ControlKind.of(20) == null && UiBackendKind.of(8) != null && UiBackendKind.of(9) == null && MaterialKind.of(6) != null && MaterialKind.of(7) == null && IconKind.of(24) != null && IconKind.of(25) == null;
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.Hud) != materialTint(ThemeMode.Dark, MaterialKind.Hud) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast) && themeMinContrast(ThemeMode.HighContrast) >= 7.0;

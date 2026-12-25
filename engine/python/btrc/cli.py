@@ -24,7 +24,7 @@ Commands:
                     program are left that keep each other, which a debug build lists when it ends
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
-  docs-test <path>  Compile and run fenced doc samples
+  docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
   lsp               Run the language server, which an editor starts
   queries [pkg]     Answer the questions of the language server or another tool, a line of JSON each

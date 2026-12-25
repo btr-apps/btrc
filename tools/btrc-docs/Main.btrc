@@ -58,9 +58,7 @@ bool testPackage(CommandArguments args) {
 		JSONNode known = engine.ask("dependencies");
 		string name = known["name"].text;
 		Map<string, string> uses = {};
-		for each in known["uses"].fields {
-			uses[each.key] = each.value.text;
-		}
+		addAnswered(uses, known["uses"]);
 		bool hasProgram = !built["executable"].isNull;
 		if (!hasProgram) {
 			uses[name] = package;
@@ -75,6 +73,13 @@ bool testPackage(CommandArguments args) {
 		return runSamples(engine, [package], uses, asJSON = false, isNeeded = !hasProgram);
 	} finally {
 		engine.close();
+	}
+}
+
+/// Adds the packages of an answer of the engine, which has the folder of each by its name.
+void addAnswered(Map<string, string> uses, JSONNode answer) {
+	for each in answer.fields {
+		uses[each.key] = each.value.text;
 	}
 }
 
@@ -104,10 +109,11 @@ i32 main(Vector<string> args) {
 		}
 		return JSONValue.Null;
 	});
-	commands.register(Command("docs-test", description = "Builds and runs the samples in doc comments", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
+	commands.register(Command("docs-test", description = "Builds and runs the samples in doc comments, which can use Library.Core", parameters = [paths, dep, CommandParameter("json", ParameterKind.Flag, false, "Prints what came of each sample")]), (given) => {
 		EngineClient engine = EngineClient();
 		try {
 			Map<string, string> uses = {};
+			addAnswered(uses, engine.ask("language")["uses"]);
 			addNamed(uses, given.texts("dep"));
 			failed = !runSamples(engine, given.texts("paths"), uses, given.flag("json", false));
 		} finally {

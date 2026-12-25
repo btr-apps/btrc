@@ -70,9 +70,6 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 
 	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
 
-	/// SDF anti-aliasing feather width in logical units (`1.0 / backingScale`).
-	@inline @realtime public f64 aaFeatherLogical { get => 1.0 / self.backingScale; }
-
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
 		self.boundLayout = layout;

@@ -578,10 +578,80 @@ i64 pick(Vector<i64> numbers, i64 at) {
         self.reports("Program.btrc:2:16: error E0123: only a package with `native = true` can use '@divideUnchecked'",
                      "Console.print(@divideUnchecked(i64(4), i64(2)));", before="", corpus="Gallery")
         # 6. Constructor uninitialized field cannot be satisfied solely inside try/catch.
-        self.reports("Program.btrc:4:9: error E0116: 'self' can't be used until the constructor sets 'item'",
+        self.reports("Program.btrc:4:3: error E0116: the constructor must set 'item' on each way through this 'try' that goes on",
                      "BadInit b = BadInit();",
                      before="class BadInit {\n\tpublic string item;\n\tpublic BadInit() {\n"
                             "\t\ttry { self.item = \"ok\"; } catch (IError e) {}\n\t}\n}\n\n", corpus="Gallery")
+
+    def test_a_constructor_sets_a_field_on_each_way_that_goes_on(self):
+        store = """class Failure extends Error {{
+\tpublic Failure(string message) {{
+\t\tsuper(message);
+\t}}
+}}
+
+string read(string path) {{
+\tif (path == "") {{
+\t\tthrow Failure("no path");
+\t}}
+\treturn f"text of {{path}}";
+}}
+
+class Store {{
+\tpublic string text;
+\tpublic Vector<string> list;
+
+\tpublic Store(string path) {{
+{}
+\t}}
+}}
+
+"""
+        again = store.format("""\t\ttry {
+\t\t\tself.list = [read("a")];
+\t\t\tself.text = read(path);
+\t\t} catch (Failure error) {
+\t\t\tself.text = f"none: {error.message()}";
+\t\t\tself.list = [];
+\t\t}
+\t\tself.list.push(self.text);""")
+        self.leaves([], "Store set = Store(\"p\");", "Console.print(set.list.length);", "Store none = Store(\"\");",
+                    "Console.print(none.list[0]);", printed=["2", "none: no path"], before=again)
+        ends = store.format("""\t\ttry {
+\t\t\tself.text = read(path);
+\t\t} catch (Failure error) {
+\t\t\tthrow Failure(f"store: {error.message()}");
+\t\t} finally {
+\t\t\tself.list = ["a"];
+\t\t}""")
+        self.leaves([], "Console.print(Store(\"p\").text);", "try {", "Store none = Store(\"\");", "Console.print(none.text);",
+                    "} catch (Failure error) {", "Console.print(error.message());", "}",
+                    printed=["text of p", "store: no path"], before=ends)
+        branch = store.format("""\t\tself.list = [];
+\t\tif (path == "a") {
+\t\t\tself.text = f"first {path}";
+\t\t} else if (path == "b") {
+\t\t\tself.text = "second";
+\t\t} else {
+\t\t\tthrow Failure("neither");
+\t\t}""")
+        self.prints(["first a", "second"], "Console.print(Store(\"a\").text);", "Console.print(Store(\"b\").text);",
+                    before=branch, corpus="Gallery")
+        way = "on each way through this 'try' that goes on"
+        for body, expected in (
+                ("\t\tself.list = [];\n\t\ttry {\n\t\t\tself.text = read(path);\n\t\t} catch (Failure error) {\n\t\t}",
+                 f"20:3: error E0116: the constructor must set 'text' {way}"),
+                ("\t\ttry {\n\t\t\tself.text = read(path);\n\t\t} catch (Failure error) {\n\t\t}\n\t\tself.list = [self.text];",
+                 f"23:3: error E0116: 'self' can't be used until the constructor sets 'text' {way}"),
+                ("\t\tself.list = [];\n\t\ttry {\n\t\t\tself.text = read(path);\n\t\t} catch (Failure error) {\n"
+                 "\t\t\tself.text = self.text;\n\t\t}",
+                 "23:4: error E0116: 'self' can't be used until the constructor sets 'text'"),
+                ("\t\tself.list = [];\n\t\tif (path == \"\") {\n\t\t\tself.text = path;\n\t\t} else {\n\t\t}",
+                 "20:3: error E0116: the constructor must set 'text' on each way through this 'if' that goes on"),
+                ("\t\tself.list = [];\n\t\tif (path == \"\") {\n\t\t\treturn;\n\t\t} else {\n\t\t\tself.text = path;\n\t\t}",
+                 "21:4: error E0116: the constructor returns before it sets 'text'")):
+            with self.subTest(body=body):
+                self.reports(f"Program.btrc:{expected}", "Store(\"p\");", before=store.format(body), corpus="Gallery")
 
 
 if __name__ == "__main__":
