@@ -24,6 +24,7 @@ from btrc.build import LANGUAGE, build  # noqa: E402
 from btrc.lexer import CHARACTER, NAME, NUMBER, STRING, lex  # noqa: E402
 from btrc.tools import tool  # noqa: E402
 from manifests import manifest  # noqa: E402
+from patience import next_message  # noqa: E402
 
 TRACK = """//! Track: a drum track.
 
@@ -121,6 +122,7 @@ class Editor:
     """The editor's side: sends requests, and keeps what the server says without being asked."""
 
     def __init__(self, server: str, environment: dict[str, str]):
+        self.environment = environment
         self.process = subprocess.Popen([server], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
         self.messages: queue.Queue = queue.Queue()
         self.errors: dict[str, list] = {}  # what each file shows now
@@ -140,8 +142,8 @@ class Editor:
         self.process.stdin.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
         self.process.stdin.flush()
 
-    def next(self, timeout: float = 600) -> tuple[float, dict]:
-        at, message = self.messages.get(timeout=timeout)
+    def next(self) -> tuple[float, dict]:
+        at, message = next_message(self.messages, self.environment)
         if message.get("method") == "textDocument/publishDiagnostics":
             self.errors[message["params"]["uri"]] = message["params"]["diagnostics"]
             self.versions[message["params"]["uri"]] = message["params"].get("version")

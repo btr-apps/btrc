@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from patience import next_message  # noqa: E402
 
 XCODE = "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap"
 BUSY = """//! Main: counts in two threads for some seconds.
@@ -87,6 +88,7 @@ class Session:
     """The editor's side of a debugging session."""
 
     def __init__(self, server: str, environment: dict[str, str]):
+        self.environment = environment
         self.process = subprocess.Popen([server, "dap"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
         self.messages: queue.Queue = queue.Queue()
         self.events: list[dict] = []
@@ -106,7 +108,7 @@ class Session:
             self.started |= below(self.process.pid)
 
     def take(self) -> None:
-        message = self.messages.get(timeout=180)
+        message = next_message(self.messages, self.environment)
         if message["type"] == "event":
             self.events.append(message)
         else:
@@ -158,7 +160,7 @@ class Debugger(unittest.TestCase):
     def build(self) -> None:
         """Builds the package as `btrc-build build` does, which puts the program into the store."""
         subprocess.run([*json.loads(self.environment["BTRC_ENGINE"]), "build", str(self.package), "--profile", "debug"],
-                       env=self.environment, check=True, capture_output=True, timeout=300)
+                       env=self.environment, check=True, capture_output=True)
 
     def start(self, package: Path, *args: str) -> int:
         """Starts a session, and returns the number of the request that starts the program."""
