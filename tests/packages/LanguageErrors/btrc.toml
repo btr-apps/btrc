@@ -5,4 +5,5 @@ stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System"]
 
 [dependencies]
 Neighbor = { path = "../../corpus/Neighbor" }
+Objects = { path = "../../corpus/Objects" }
 Shapes = { path = "../../corpus/Shapes" }

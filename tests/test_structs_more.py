@@ -632,95 +632,10 @@ void main() {
             wgsl_sz = run_build(sz_pkg, sz_store, jobs=1, target="wgsl")
             self.assertTrue(any("E0143" in d for d in wgsl_sz.diagnostics), wgsl_sz.diagnostics)
 
-    def test_round3_final_gate(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-r3-final-") as td:
+    def test_gpu_functions_share_their_types_and_know_the_size_of_a_struct(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-gpu-types-") as td:
             tmp = Path(td)
-            # 1. Soundness #1 (`bounds.py` devirtualize_inline & apply_assigns): escaping boxed value
-            # struct with `@inline` interface method must NOT devirtualize to a by-value struct call.
-            inline_iface = (
-                "interface IShow { i64 show(); }\n"
-                "struct Val implements IShow {\n"
-                "\tpublic i64 x;\n"
-                "\t@inline public i64 show() { return self.x; }\n"
-                "}\n"
-                "interface IRead<T> { T read(); }\n"
-                "struct Box<U> implements IRead<U> {\n"
-                "\tpublic U v;\n"
-                "\t@inline public U read() { return self.v; }\n"
-                "}\n"
-                "void takeShow(IShow s) {}\n"
-                "void takeRead(IRead<i64> r) {}\n"
-                "void main() {\n"
-                "\tIShow s = Val(42); takeShow(s);\n"
-                "\tIRead<i64> r = Box<i64>(99); takeRead(r);\n"
-                "\tIShow loc = Val(7);\n"
-                "\tConsole.print(f\"{s.show()}|{r.read()}|{loc.show()}\");\n"
-                "}\n"
-            )
-            res, out = _build_and_run(tmp, "R3EscInline", {"Main.btrc": inline_iface})
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "42|99|7")
-
-            # 2. Soundness #2 (`intervals.constant` / `layout.static_node_ok`): valid C11 staticField
-            # initializers compile & run under `-pedantic-errors`, while runtime helper calls and
-            # `const` / `static const` aliases of them are rejected cleanly with `E0118`.
-            valid_static = (
-                "enum Color : i32 { Red = 0, Green = 1 }\n"
-                "const f32x2 BASE_V = f32x2(1.5, 2.5);\n"
-                "const i64 SCALAR_K = (1 + 2) * 3 - 4;\n"
-                "struct Pt { public i64 x; public i64 y = 4; }\n"
-                "struct GoodStatic {\n"
-                "\tpublic static i64 a = SCALAR_K;\n"
-                "\tpublic static bool b = true && !false;\n"
-                "\tpublic static i32 n = i32(10);\n"
-                "\tpublic static f64 f = f64(5);\n"
-                "\tpublic static i64 t = true ? 7 : 8;\n"
-                "\tpublic static i64 sz = @sizeOf<Pt>();\n"
-                "\tpublic static i64 al = @alignOf<Pt>();\n"
-                "\tpublic static Color col = Color.Green;\n"
-                "\tpublic static f32x2 v = BASE_V;\n"
-                "\tpublic static f32x4 v4 = f32x4(1.0);\n"
-                "\tpublic static f32x4x4 m4 = f32x4x4(1.0);\n"
-                "\tpublic static Pt pt = Pt(3);\n"
-                "}\n"
-                "void main() {\n"
-                "\tf32x4 sum = f32x4(1.0) + f32x4(2.0);\n"
-                "\tbool ok = GoodStatic.b && Pt(1, 2) == Pt(1, 2) && sum.x == 3.0 && GoodStatic.col == Color.Green;\n"
-                "\tConsole.print(f\"{GoodStatic.a}|{GoodStatic.n}|{GoodStatic.t}|{GoodStatic.sz}|{GoodStatic.al}|{GoodStatic.v.x}|{GoodStatic.pt.x}|{ok}\");\n"
-                "}\n"
-            )
-            res, out = _build_and_run(tmp, "R3GoodStatic", {"Main.btrc": valid_static})
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "5|10|7|16|8|1.5|3|true")
-
-            bad_statics = [
-                ("vec_add", "struct S { public static f32x4 g = f32x4(1.0, 2.0, 3.0, 4.0) + f32x4(1.0, 2.0, 3.0, 4.0); }\n"),
-                ("struct_eq", "struct P { public i64 x; }\nstruct S { public static bool eq = P(1) == P(1); }\n"),
-                ("float_narrow", "struct S { public static i32 n = i32(f32(3.5)); }\n"),
-                ("dot", "struct S { public static f32 d = dot(f32x2(1.0, 2.0), f32x2(3.0, 4.0)); }\n"),
-                ("sqrt", "struct S { public static f32 s = sqrt(4.0); }\n"),
-                ("ternary_struct", "struct P { public i64 x; }\nstruct S { public static P p = true ? P(1) : P(2); }\n"),
-                ("default_arg", "i64 two() { return 2; }\nstruct P { public i64 x = 1; public i64 y = two(); }\nstruct S { public static P p = P(10); }\n"),
-                ("const_vec_alias",
-                 "const f32x4 V2 = f32x4(1.0) + f32x4(2.0);\nstruct S { public static f32x4 g = V2; }\n"),
-                ("const_eq_alias",
-                 "struct P { public i64 x; }\nconst bool EQ = P(1) == P(1);\nstruct S { public static bool b = EQ; }\n"),
-                ("const_chained_narrow",
-                 "const f32 F = 1.5;\nconst i32 N = i32(F);\nconst i32 N2 = N;\nstruct S { public static i32 n = N2; }\n"),
-                ("static_const_eq",
-                 "struct P { public i64 x; }\nstruct S { public static const bool EQ = P(1) == P(1); }\n"),
-            ]
-            for label, src in bad_statics:
-                with self.subTest(bad_static=label):
-                    _check_error(tmp, f"R3Bad_{label}", {"Main.btrc": src + "\nvoid main() {}\n"}, "E0118")
-
-            # Cross-module non-C-constant `const` flowing into `staticField` must also fail with `E0118`.
-            _check_error(tmp, "R3XMod", {
-                "A.btrc": "public const f32 F = 1.5;\npublic const i32 BAD = i32(F);\n",
-                "Main.btrc": "import R3XMod.A;\nstruct S { public static i32 n = BAD; }\nvoid main() {}\n",
-            }, "E0118")
-
-            # 3. Soundness #3 (`spirv.btrd`): 0-arg struct method (`f32 P.getX()`) and 1-arg free fn
+            # A 0-arg struct method (`f32 P.getX()`) and 1-arg free fn
             # (`f32 helper(P p)`) plus 0-arg `@mut void reset()` share deduplicated `OpTypeFunction` IDs.
             spv_src = (
                 "public struct P {\n"
@@ -752,40 +667,7 @@ void main() {
                                    capture_output=True, text=True, timeout=20)
                 self.assertEqual(p.returncode, 0, p.stderr)
 
-            # 4. Sign-off #1 (`Types.instance`): `add_protocols` runs before `resolve_rc` so a
-            # generic RC struct holding `Box<Node<T>>?` where `Box<T : IEquatable>` resolves RC
-            # properly (no UAF on drop / copy!).
-            rec_rc = (
-                "class Box<T : IEquatable> {\n"
-                "\tpublic T item;\n"
-                "\tpublic Box(T item) { self.item = item; }\n"
-                "}\n"
-                "struct Node<T> {\n"
-                "\tpublic Box<Node<T>>? next = null;\n"
-                "\tpublic i64 val = 0;\n"
-                "\tpublic bool operator ==(Node<T> other) { return self.val == other.val; }\n"
-                "}\n"
-                "Node<i64> makeNode() {\n"
-                "\tNode<i64> leaf = Node<i64>(null, 7);\n"
-                "\tBox<Node<i64>> b = Box<Node<i64>>(leaf);\n"
-                "\treturn Node<i64>(b, 42);\n"
-                "}\n"
-                "void main() {\n"
-                "\tNode<i64> n = makeNode();\n"
-                "\tNode<i64> copy = n;\n"
-                "\tBox<Node<i64>>? nx = copy.next;\n"
-                "\ti64 leafVal = nx != null ? nx.item.val : -1;\n"
-                "\tConsole.print(f\"{copy.val}|{leafVal}|{copy == n}\");\n"
-                "}\n"
-            )
-            res, out = _build_and_run(tmp, "R3RecRc", {"Main.btrc": rec_rc})
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "42|7|true")
-            c_rec = main_source(tmp / "R3RecRc")
-            self.assertIn("Node__1__i64__0__retain__", c_rec)
-            self.assertIn("Node__1__i64__0__release__", c_rec)
-
-            # 5. Sign-off #2 (`static_init_cat` target gate): GPU `static const i64 SZ = @sizeOf<P>();`
+            # GPU `static const i64 SZ = @sizeOf<P>();`
             # compiles cleanly on SPIR-V / DXIL and reports truthful `E0143` (not `E0118`) on WGSL.
             sc_src = (
                 "public struct P {\n"

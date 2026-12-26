@@ -1,0 +1,67 @@
+//! What a struct can't do, and annotations that are only for structs or only for classes.
+
+class Base {}
+
+struct WithADestructor {
+	~WithADestructor() {} // 2: error E0103: expected an object, found WithADestructor
+}
+
+struct S {
+	i64 x;
+}
+
+class KeepsAStructWeakly {
+	@weak S? s; // 2: error E0140: '@weak' requires an optional object type, found S?
+	KeepsAStructWeakly() {
+		self.s = null;
+	}
+}
+
+interface I {
+	void f();
+}
+
+struct ChangesItself implements I { // 8: error E0131: 'f' of 'ChangesItself' mutates its receiver and can't implement 'I'
+	i64 x = 0;
+	@mut public void f() {
+		self.x = 1;
+	}
+}
+
+void comparesIdentity() {
+	S a = S(1);
+	S b = S(1);
+	bool z = (a === b); // 14: error E0106: no '===' takes (S, S)
+}
+
+struct CallsAParent {
+	i64 x;
+	CallsAParent() { // 2: error E0103: expected an object, found CallsAParent
+		super();
+		self.x = 1;
+	}
+}
+
+struct Two {
+	i64 x;
+	i64 y;
+}
+
+void tooFewArguments() {
+	Two s = Two(1); // 10: error E0103: 'Two.Two' takes 2 arguments, not 1
+}
+
+struct Texts<A, B> {
+	A a;
+	B b;
+}
+
+void takesPlain<T : plain>(T x) {}
+
+void aTextIsNotPlain() {
+	takesPlain(Texts<i64, string>(1, "a")); // 13: error E0103: expected a plain, found Texts<i64, string>
+}
+
+struct Unit {}
+
+@gpu(compute) public void anEmptyStructInABuffer(ReadBuffer<Unit> b) {} // 50: error E0102: 'ReadBuffer<Unit>' is no type: it takes a gpuelement, not Unit

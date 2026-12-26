@@ -13,3 +13,11 @@ import Library.Testing.Test;
 	u8 byte = 2;
 	Console.print(larger(byte, small));
 }
+
+@test void aGenericFunctionIsMadeForEachTypeItIsCalledWith() {
+	Test.prints(["7", "3000000000"]);
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(larger(small, 7));
+	Console.print(largest(big, 5, 4));
+}

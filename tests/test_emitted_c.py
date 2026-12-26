@@ -56,8 +56,11 @@ public i64 generics() {
 	Box<i64> whole = Box(5);
 	whole.save(7);
 	IStore<bool> flag = Box(true);
-	return flag.load() ? whole.load() : 0;
+	i32 small = 3;
+	return flag.load() ? largest(whole.load(), 5, 4) + i64(larger(small, 7)) : 0;
 }
+public T larger<T : integer>(T lhs, T rhs) { return lhs > rhs ? lhs : rhs; }
+T largest<T : integer>(T lhs, T rhs, T c) { return larger(larger(lhs, rhs), c); }
 """,
     "Objects": """
 class Counter { public i64 n = 1; }
@@ -88,6 +91,20 @@ public i64 keys() {
 	found[Key(5)] = 6;
 	return found[Key(5)] || 0;
 }
+""",
+    "Stored": """
+import Gallery.Generics;
+
+const f16[2] HALVES = [1, 2.5];
+public i64 stored() { return HALVES[1] > 2 ? i64(larger(i32(4), 1)) : 0; }
+""",
+    "Written": """
+struct Label implements IFormattable {
+	public i64 id = 0;
+	public string toString() { return f"L:{self.id}"; }
+}
+i64 direct(Label label) { return f"{label}".length; }
+public i64 written() { return direct(Label(7)); }
 """,
     "Inlined": """
 @inline public i64 square(i64 x) { return x * x; }
@@ -126,11 +143,11 @@ class EmittedC(unittest.TestCase):
         cls.workspace = workspace = Workspace(SimpleNamespace(addCleanup=cls.addClassCleanup), "Gallery")
         for name, text in MODULES.items():
             workspace.write(f"{name}.btrc", f"//! For test_emitted_c.\n{text}")
-        calls = ("enums()", "throwing()", "closures()", "generics()", "objects()", "tuples()", "keys()", "square(3)", "Gauge().at(4)", "Point(8).x", "lent()")
+        calls = ("enums()", "throwing()", "closures()", "generics()", "objects()", "tuples()", "keys()", "stored()", "written()", "square(3)", "Gauge().at(4)", "Point(8).x", "lent()")
         workspace.main(*(f"Console.print({call});" for call in calls), before="".join(f"import Gallery.{name};\n" for name in MODULES) + "\n")
         result = workspace.build()
         assert not result.diagnostics, result.diagnostics
-        assert (said := workspace.output(result)) == ["1", "24", "42", "7", "1", "9", "6", "9", "6", "8", "50"], said
+        assert (said := workspace.output(result)) == ["1", "24", "42", "14", "1", "9", "6", "4", "3", "9", "6", "8", "50"], said
 
     def c(self, name: str) -> str:
         return self.workspace.c(f"Gallery.{name}")
@@ -188,6 +205,20 @@ class EmittedC(unittest.TestCase):
         self.assertIn("Gallery__Generics__Box__load__1__bool__0__direct__(void *self__", c)
         self.assertNotIn("Gallery__Generics__Box__save__1__bool__0__direct__(void *self__", c)
         self.assertIn("#define Gallery__Generics__Box__save__1__bool__0__direct__ btrc__abstract__\n", c)
+
+    def test_a_generic_function_is_there_once_for_each_type(self):
+        """Two modules call `larger` for an i32. An instance has its types in its name: how many there are, then each one."""
+        instances = self.workspace.c("Gallery.Generics", instances=True)
+        made = [line.split(" ", 1)[1].split("(")[0] for line in instances.splitlines() if re.match(r"int\d+_t Gallery__Generics__large.*\{$", line)]
+        self.assertEqual(sorted(made), ["Gallery__Generics__larger__1__i32__0", "Gallery__Generics__larger__1__i64__0", "Gallery__Generics__largest__1__i64__0"])
+        self.assertNotRegex(self.c("Generics"), r"(?m)^int\d+_t Gallery__Generics__large.*\{$")
+
+    def test_a_stored_number_needs_no_conversion_when_the_program_runs(self):
+        self.assertIn("0x4100", self.c("Stored"))  # 2.5 as an f16
+
+    def test_a_structure_in_a_text_is_never_an_object(self):
+        self.assertIn("Label", self.body("Written", "direct"))
+        self.assertNotIn("Label__box__new__", self.body("Written", "direct"))
 
     def test_an_optional_object_is_the_reference_or_none(self):
         self.assertNotIn("Optional", self.c("Objects"))
