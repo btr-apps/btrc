@@ -49,7 +49,7 @@ class HTTP2ClientStream implements IHeaderReceiver {
 	/// The number of its stream.
 	const i64 stream;
 	private const HTTPLimits limits;
-	private HTTP2Window window = HTTP2Window(H2_CLIENT_WINDOW);
+	private HTTP2Window window = HTTP2Window(H2_WINDOW, H2_CLIENT_WINDOW);
 	i64 sendWindow { get; private set; }
 	/// How many bytes of the request's body went out, if that was there in full.
 	private i64 sent = 0;

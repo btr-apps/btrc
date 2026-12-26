@@ -102,7 +102,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 		if (!self.hasBegun) {
 			self.hasBegun = true;
 			output.push(H2_PREFACE.toBytes());
-			HTTP2Frames.addSettings(output, [(H2_SETTING_PUSH, 0), (H2_SETTING_WINDOW, H2_CLIENT_WINDOW), (H2_SETTING_HEADERS_SIZE, self.limits.maxHeaderBytes)]);
+			HTTP2Frames.addSettings(output, [(H2_SETTING_PUSH, 0), (H2_SETTING_WINDOW, H2_WINDOW), (H2_SETTING_HEADERS_SIZE, self.limits.maxHeaderBytes)]);
 			HTTP2Frames.addWindowUpdate(output, 0, H2_CLIENT_WINDOW - H2_FIRST_WINDOW);
 			HPACKEncoder.begin(self.first);
 		}
