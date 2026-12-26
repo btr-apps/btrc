@@ -886,6 +886,9 @@ public class UIElement extends DependencyObject {
 		return IWinRT_Microsoft_UI_Xaml_IUIElement_Focus(self.iuiElement(), i32(value));
 	}
 
+	/// `FocusState`.
+	public FocusState focusState { get => FocusState(IWinRT_Microsoft_UI_Xaml_IUIElement_get_FocusState(self.iuiElement())); }
+
 	/// `UpdateLayout`.
 	public void updateLayout() {
 		IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout(self.iuiElement());

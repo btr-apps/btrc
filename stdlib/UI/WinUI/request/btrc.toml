@@ -74,6 +74,7 @@ symbols = [
 	"Microsoft.UI.Xaml.UIElement.IsTabStop",
 	"Microsoft.UI.Xaml.UIElement.UseSystemFocusVisuals",
 	"Microsoft.UI.Xaml.UIElement.Focus",
+	"Microsoft.UI.Xaml.UIElement.FocusState",
 	"Microsoft.UI.Xaml.UIElement.UpdateLayout",
 	"Microsoft.UI.Xaml.UIElement.Measure",
 	"Microsoft.UI.Xaml.UIElement.Arrange",

@@ -95,6 +95,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_Shadow",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_Shadow",
+	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_FocusState",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_UseSystemFocusVisuals",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_UseSystemFocusVisuals",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsTabStop",

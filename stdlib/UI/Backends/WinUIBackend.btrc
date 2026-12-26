@@ -258,7 +258,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 				self.focusShown = node;
 				self.isFocusLeft = false;
 				session.host.setFocus(node);
-				self.input.useControl(session, node);
+				self.input.focusControl(session, node, self.peers[node].core);
 			} else if (!hasKeys && session.host.editedNode == node) {
 				session.host.endTextEditing();
 			}
