@@ -8,7 +8,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts};
+import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -72,6 +72,9 @@ class ItemsView<T> {
 	private i64 measurement = 0;
 	/// How high the system makes a row that a person presses.
 	private f64 rowHeight = 0.0;
+	/// How much room the system's scroll bar takes beside the items, and whether it's there, since there are more than the view shows.
+	private f64 barRoom = 0.0;
+	private bool hasBar = false;
 	/// Another number whenever the items get new places without a change of a list or of the size.
 	private State<i64> moved = State(0);
 	/// The item that a person selected last, and the one from which a selection of several goes to it.
@@ -113,6 +116,7 @@ class ItemsView<T> {
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		self.rowHeight = host.look.view.rowHeight;
+		self.barRoom = host.look.view.barRoom;
 		if (self.measurement != host.measurement) {
 			// The rows have another font, so none is as high as it was.
 			self.measurement = host.measurement;
@@ -141,7 +145,9 @@ class ItemsView<T> {
 		}
 		var (bar, barLength) = isRunning && self.places != null ? self.barWhileRunning(places, from, moved) : (from, places.length);
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
-		host.tree.setViewportContentSize(self.node, places.isSideways ? barLength : size.width, places.isSideways ? size.height : barLength);
+		f64 beside = self.hasBar ? self.barRoom : 0.0;
+		setBars(host.tree, self.node, self.hasBar && !places.isSideways, self.hasBar && places.isSideways);
+		host.tree.setViewportContentSize(self.node, places.isSideways ? barLength : Math.max(1.0, size.width - beside), places.isSideways ? Math.max(1.0, size.height - beside) : barLength);
 		host.tree.setViewportCamera(self.node, places.isSideways ? bar : 0.0, places.isSideways ? 0.0 : bar);
 		if (places.mostSeen > self.slots.length) {
 			self.reserve(places.mostSeen);
@@ -228,11 +234,11 @@ class ItemsView<T> {
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
 	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
 	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight);
-		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
 		bool isRunning = filter != null && filter.isRunning;
+		ItemPlaces places = self.placesFor(layout, items, size, isRunning);
+		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		f64 from = Math.clamp(kept, 0.0, isRunning ? Math.max(places.end, kept - Math.max(0.0, wanted - self.bar)) : places.end);
 		f64 bar = Math.clamp(wanted + from - kept, Math.min(self.bar, wanted), Math.max(self.bar, wanted));
 		i64 revealed = items.placeOf(self.revealed);
@@ -241,6 +247,22 @@ class ItemsView<T> {
 		}
 		f64 there = Math.clamp(places.revealing(revealed, from), 0.0, places.end);
 		return (places, there, bar + there - from);
+	}
+
+	/// Where the items are in a view of size `size`: beside the scroll bar, if that takes room and there are more items than the view shows.
+	/// Cells of another width can need fewer lines or more, so without the bar there has to be room for all of them both ways. A bar that
+	/// is there stays while a filter runs, since nobody knows yet how many items it lets through.
+	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
+		VirtualIndex? heights = self.heightsFor(layout, items);
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight);
+		if (self.barRoom <= 0.0 || size.isEmpty) {
+			self.hasBar = false;
+			return whole;
+		}
+		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight);
+		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
+		return self.hasBar ? beside : whole;
 	}
 
 	/// Where the scroll bar is while a filter runs, and how long the content is that it's for: as before, and it moves as far as a
@@ -609,7 +631,7 @@ class ItemsView<T> {
 				return true;
 			}
 			ItemLayout layout = self.layout();
-			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight);
+			places = self.placesFor(layout, items, self.size.peek(), false);
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);
