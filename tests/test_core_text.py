@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import without_sanitizer  # noqa: E402
 
 
 class Text(unittest.TestCase):
@@ -104,6 +105,7 @@ void main() {
         self.assertEqual((lines, (self.package / "a").exists(), (self.package / "c").exists()), (["refused"], True, False))
 
     def test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released(self):
+        without_sanitizer("it keeps freed memory for a while, and this looks at how much the program has")
         lines = self.run_program("NulList", """
 import NulList.Raw;
 
