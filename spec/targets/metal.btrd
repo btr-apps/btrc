@@ -121,9 +121,14 @@ irreducible positionField;
 	helpers = "{next}\nstatic inline float4 {name}_qposition({name} vertex__) {{\n\treturn vertex__.{members.position:};\n}}",
 	position = "{name}_qposition")
 irreducible structDeclaration;
+// Only a struct of plain fields can be in a buffer, where the CPU has to find its fields. One with a buffer or a texture
+// has Metal's own alignment.
+@when(T, plain)
+@emit("", types = "{next}", layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};", declarations = "{next}", helpers = "{next}", type = "{next}", start = "{next}", constInit = "{next}")
+irreducible structDeclaration;
 @emit("",
 	types = "struct {name};",
-	layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};",
+	layouts = "struct {name} {{\n\t{members:\n}\n}};",
 	declarations = "{members.staticDecls:\n}",
 	helpers = "static inline void {name}_qstart(thread {name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}",
 	type = "{name}", start = "{name}_qstart", constInit = "{name}{{ {args:, } }}")
