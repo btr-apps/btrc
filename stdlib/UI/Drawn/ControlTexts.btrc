@@ -51,10 +51,15 @@ bool isBoxed(Appearance appearance, Piece piece, Part part) {
 	return look.ground != null || look.edge != null;
 }
 
-/// How far the text of `node` begins after its padding because of the icon before it.
-f64 roomForSign(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part) {
+/// What is left of `inside` for the text of `node` beside its icon, which stands before it or after it.
+Rect besideSign(Rect inside, ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part) {
 	IconKind icon = piece == Piece.SearchField ? IconKind.Search : piece == Piece.Button ? tree.iconOf(node) : IconKind.None;
-	return icon == IconKind.None ? 0.0 : appearance.glyph(piece, icon, part).size + appearance.room(piece, part).gap;
+	if (icon == IconKind.None) {
+		return inside;
+	}
+	Glyph glyph = appearance.glyph(piece, icon, part);
+	f64 taken = Math.min(inside.width, glyph.size + appearance.room(piece, part).gap);
+	return Rect(glyph.isAtEnd ? inside.x : inside.x + taken, inside.y, inside.width - taken, inside.height);
 }
 
 /// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on.
@@ -67,16 +72,15 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			return [ControlText(tree.textOf(node), all, styleOf(appearance, piece, font, part, scale), textAlignOf(tree, node) || TextAlign.Start)];
 		case ControlKind.Button, ControlKind.Disclosure:
 			string title = tree.titleOf(node);
-			f64 before = roomForSign(tree, node, appearance, Piece.Button, part);
 			// In the middle of what is left beside the icon, so that both together are in the middle of the button.
-			Rect beside = fromStart(Rect(before, 0.0, Math.max(0.0, size.width - before), size.height), size.width, part);
+			Rect beside = fromStart(besideSign(all, tree, node, appearance, Piece.Button, part), size.width, part);
 			return [ControlText(title.isEmpty ? tree.textOf(node) : title, beside, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
 		case ControlKind.TextField, ControlKind.SearchField:
 			Piece field = pieceAt(tree, node, 0, false);
 			f64 padding = appearance.room(field, part).padding;
-			f64 begins = padding + roomForSign(tree, node, appearance, field, part);
 			string typed = tree.textOf(node);
-			Rect inside = fromStart(Rect(begins, 0.0, Math.max(0.0, size.width - begins - padding), size.height), size.width, part);
+			Rect padded = Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height);
+			Rect inside = fromStart(besideSign(padded, tree, node, appearance, field, part), size.width, part);
 			TextAlign align = textAlignOf(tree, node, isBoxed(appearance, field, part)) || TextAlign.Start;
 			return [ControlText(typed.isEmpty ? tree.placeholderOf(node) : typed, inside, styleOf(appearance, field, font, part, scale), align, 0, typed.isEmpty)];
 		case ControlKind.Picker:
@@ -108,10 +112,12 @@ ControlSign? signOf(ViewTree tree, Handle<View> node, Appearance appearance, Par
 			}
 			Glyph glyph = appearance.glyph(Piece.Button, icon, part);
 			f64 both = glyph.size + (words > 0.0 ? appearance.room(Piece.Button, part).gap + words : 0.0);
-			return ControlSign(glyph, fromStart(Rect((size.width - both) / 2.0, 0.0, glyph.size, size.height), size.width, part));
+			f64 begins = (size.width - both) / 2.0;
+			return ControlSign(glyph, fromStart(Rect(glyph.isAtEnd ? begins + both - glyph.size : begins, 0.0, glyph.size, size.height), size.width, part));
 		case ControlKind.SearchField:
 			Glyph glyph = appearance.glyph(Piece.SearchField, IconKind.Search, part);
-			return ControlSign(glyph, fromStart(Rect(appearance.room(Piece.SearchField, part).padding, 0.0, glyph.size, size.height), size.width, part));
+			f64 padding = appearance.room(Piece.SearchField, part).padding;
+			return ControlSign(glyph, fromStart(Rect(glyph.isAtEnd ? size.width - padding - glyph.size : padding, 0.0, glyph.size, size.height), size.width, part));
 		case ControlKind.Picker:
 			Glyph glyph = appearance.glyph(Piece.Picker, IconKind.ChevronDown, part);
 			f64 padding = appearance.room(Piece.Picker, part).padding;
