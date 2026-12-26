@@ -15,7 +15,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{DrawnTheme, SoMa};
+import Library.UI.Themes.{Cupertino, DrawnTheme, SoMa};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
@@ -61,6 +61,8 @@ void tellPlaces(UISession session) {
 
 DrawnTheme themeNamed(string name) {
 	switch (name) {
+		case "Cupertino":
+			return Cupertino();
 		case "SoMa":
 			return SoMa();
 		default:
