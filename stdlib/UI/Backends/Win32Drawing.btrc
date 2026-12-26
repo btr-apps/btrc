@@ -347,7 +347,7 @@ class Win32Surface {
 			at.hwnd = self.window;
 			at.pixelSize = wanted;
 			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
-			known = Win32Painter(ID2D1Factory_CreateHwndRenderTarget(self.factory, how, at));
+			known = Win32Painter(self.targetFor(how, at));
 			self.painter = known;
 		} else if (wanted.width != self.size.width || wanted.height != self.size.height) {
 			ID2D1HwndRenderTarget_Resize(known.target, wanted);
@@ -355,6 +355,17 @@ class Win32Surface {
 		self.size = wanted;
 		known.begin(origin, scale);
 		return known;
+	}
+
+	/// The graphics card draws, or the processor on a computer whose card can't.
+	private D2DTarget targetFor(D2D1_RENDER_TARGET_PROPERTIES how, D2D1_HWND_RENDER_TARGET_PROPERTIES at) {
+		try {
+			return ID2D1Factory_CreateHwndRenderTarget(self.factory, how, at);
+		} catch (PlatformError refused) {
+			D2D1_RENDER_TARGET_PROPERTIES slow = how;
+			slow.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
+			return ID2D1Factory_CreateHwndRenderTarget(self.factory, slow, at);
+		}
 	}
 
 	/// Shows the picture. False if the target was lost, and the picture has to be drawn again.

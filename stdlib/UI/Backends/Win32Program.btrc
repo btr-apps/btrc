@@ -60,6 +60,10 @@ class Win32Program {
 
 	Win32Program() {
 		Win32Program.askForControls();
+		// This opens the library, which has to be after the question for its version.
+		if (!RawCommonControlsLibrary.isLoaded()) {
+			throw PlatformError("comctl32.dll", -1);
+		}
 		SetProcessDpiAwarenessContext(PER_MONITOR_AWARE);
 		INITCOMMONCONTROLSEX controls = INITCOMMONCONTROLSEX();
 		controls.dwICC = ALL_CONTROLS;
