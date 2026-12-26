@@ -107,9 +107,8 @@ string boxRules() {
 		"background-image:linear-gradient(45deg,transparent 42%,currentColor 42% 58%,transparent 58%),linear-gradient(135deg,transparent 42%,currentColor 42% 58%,transparent 58%)}",
 		"}}",
 		// Safari's own button is gray with a white edge, which only fits on a white page. Where it's alone in a section, it is the card.
-		// Its text would be blue then, which few can read on white. The padding is what Safari gives a button in the page. A copy in the ruler
-		// gets less by itself, and the text of the button would be cut.
-		"@supports (font:-apple-system-body){button.n:not(.disclosure){padding:0 1em}@media (forced-colors:none){",
+		// Its text would be blue then, which few can read on white.
+		"@supports (font:-apple-system-body){@media (forced-colors:none){",
 		f"{alone}\{border:1px solid var(--ink7);border-radius:var(--corner);background-color:var(--ink1)\}{alone}:enabled:not(.danger)\{color:var(--ink3)\}",
 		f"{alone}:enabled:active\{background-color:color-mix(in srgb,var(--ink3) 12%,var(--ink1))\}",
 		"}}",
@@ -150,7 +149,8 @@ string domSheet() {
 		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label[data-end]{text-align:end}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
-		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
+		// The layout has given a button its room, so the padding has to be less than that of the ruler. Safari's own is more, and cut the text.
+		"button.n{padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
 		boxRules(),

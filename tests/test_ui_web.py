@@ -244,6 +244,11 @@ OUTSIDE = """(() => { const boxes = [...document.querySelectorAll('#n0 .section'
     return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = each.getBoundingClientRect();
         return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"""
 
+# The labels, buttons and segments whose words need more room than they have. Safari's `scrollWidth` doesn't tell that of a button.
+CUT = """[...document.querySelectorAll('#n0 :is(.label, button, .segments span)')].filter((each) => { const range = document.createRange(), style = getComputedStyle(each);
+    range.selectNodeContents(each); return each.checkVisibility() && range.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) > each.clientWidth + 0.5; })
+    .map((each) => each.innerText)"""
+
 
 class WindowTest(PageTest):
     """Opens windows of Library.UI, and looks for their words and presses them."""
@@ -424,7 +429,7 @@ class UIWebTest(WindowTest):
         browser = self.window("Read", READ, "Library.Image")
         browser.resize(1000, 700, 2.0)
         self.press(browser, "Choose")
-        self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
+        self.assertEqual(browser.ask(CUT), [])
         hard = []
         for look in range(3):
             self.says(browser, f"Look {look}")
