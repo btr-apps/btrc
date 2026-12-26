@@ -50,9 +50,9 @@ FIRST = (*SIGNATURES, ("used",), ("instances used",))
 # file's own queries read. The others say what the file is for the rest of the program.
 EACH = {"file", "home", "module", "declarations", "diagnostics", "text", "object", "instances", "instance objects",
         "harmless", "keeps", "libraries", "bind entry", "is replaced"}
-OWN = {"parse", "declaration", "check", "forward", "used", "used instance"}
+OWN = {"parse", "declaration", "check", "forward", "used instance"}
 WHOLE = {"check uses", "module effects"}  # what the whole program is asked about, which is little beside the checks
-BRIEF = {"scope", "replaces", "used", "instances of"}  # and what a new or another program asks of each of its files
+BRIEF = {"scope", "replaces", "used", "instances of", "has generics", "parsed ok"}  # and what each program asks of all
 
 
 class Graph(dict):
