@@ -24,10 +24,11 @@ const i64 PLAYER_NEWS_ROOM = 64;
 /// ```btrc
 /// import Library.Audio.{SampleFormat, WAVCodec};
 /// import Library.Audio.Devices.{AudioEngine, AudioPlayer, VirtualAudioBackend};
+/// import Library.Core.Concurrency.MainQueue;
 /// import Library.System.{Directory, File};
 ///
 /// void main() {
-/// 	string path = f"{Directory.createTemp()}/silence.wav";
+/// 	string path = f"{Directory.makeTempDir()}/silence.wav";
 /// 	File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [MemoryRange.allocate<f32>(96000)])));
 /// 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128); // An app leaves this out and gets its system's.
 /// 	AudioEngine audio = AudioEngine(connect = () => devices);

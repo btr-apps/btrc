@@ -15,21 +15,20 @@ class AudioValueStep {
 /// A number for a knob of an app that plays. The window follows and changes `value`, and the callback has `heard`, whose `get` gives it
 /// the last value without a wait. A callback that the value would make click, such as a volume, goes there in small steps.
 ///
-/// With `log`, which the app's `Commands` are, each change is taken back with the command that made it:
+/// With `log`, which the app's `Commands` are, each change is taken back with the command that made it. The knob is a parameter of the
+/// commands that reads and writes this one:
+///
+/// `commands.number("pitch", "Pitch", 440.0, 55.0, 1760.0, Unit.Hertz, read = () => pitch.value, write = (hertz) => { pitch.value = hertz; })`
 ///
 /// ```btrc
 /// import Library.Audio.Devices.AudioValue;
-/// import Library.Commands.{Commands, Parameter};
-/// import Library.Core.Math.ParameterRange;
+/// import Library.Core.Reactive.State;
 ///
 /// void main() {
-/// 	Commands commands = Commands();
-/// 	AudioValue pitch = AudioValue(440.0, commands);
-/// 	Parameter knob = commands.number("pitch", "Pitch", 440.0, 55.0, 1760.0, Unit.Hertz, Taper.Logarithmic, read = () => pitch.value, write = (hertz) => { pitch.value = hertz; });
-/// 	knob.set(880.0); // What `UI.slider(knob)` does.
-/// 	Console.print(pitch.heard.get()); // => 880
-/// 	commands.undo();
-/// 	Console.print(pitch.heard.get()); // => 440
+/// 	AudioValue pitch = AudioValue(440.0);
+/// 	Computed<string> label = Computed(() => f"{pitch.value} Hz");
+/// 	pitch.value = 880.0;
+/// 	Console.print(f"{label.value} {pitch.heard.get()}"); // => 880 Hz 880
 /// }
 /// ```
 public class AudioValue implements IValue<f64> {
