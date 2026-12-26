@@ -11,13 +11,15 @@ import test_out_of_memory
 
 class OutOfMemoryCalls(test_out_of_memory.FailingMemory):
     def test_draws_that_have_no_room(self):
-        """The lists of vertices and triangles of the software device grow together, or the next draw writes behind one of them."""
+        """The lists of vertices, triangles and levels of detail of the software device grow together, or the next draw writes behind one."""
         self.prints(["failed true, wrong 0"], "GPU", """GPU.CommandEncoder GPU.Device GPU.Format GPU.PipelineDesc GPU.RenderPassDesc GPU.Settings
 GPU.ShaderModule GPU.SoftwareBackend GPU.SoftwareRaster""", """
 const i32 SIZE = 16;
 /// A device that draws each triangle into a pixel of its own, for as many rows as there are.
 class Drawing {
 	public GPUDevice device;
+	GPUTexture white;
+	GPUSampler sampler;
 	public Drawing() {
 		SoftwareBackend software = SoftwareBackend();
 		software.registerVertexShader("corner", (input, out) => {
@@ -28,8 +30,25 @@ class Drawing {
 			out.position = f32x4(x / f32(SIZE) * 2.0 - 1.0, 1.0 - y / f32(SIZE) * 2.0, 0.5, 1.0);
 			out.setVarying(0, f32x4(f32(pixel % 7 + 1) / 8.0, f32(pixel % 5 + 1) / 8.0, 1.0, 1.0));
 		});
-		software.registerPixelShader("shown", (input) => { input.emit(input.varying(0)); });
-		self.device = GPUDevice.create(software, GPULimits());
+		software.registerPixelShader("shown", (input) => {
+			f32x4 color = input.varying(0);
+			input.emit(color * input.sampleTexture2D(0, 0, color.x, color.y));
+		});
+		GPUDevice device = GPUDevice.create(software, GPULimits());
+		self.device = device;
+		self.white = device.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, 3);
+		self.sampler = device.createSampler();
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		for (i32 level = 0; level < 3; level += 1) {
+			encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(self.white.id, clearColor = f64x4(1.0), mipLevel = level)]));
+			encoder.endRenderPass();
+		}
+		device.queue.submit(encoder.finish());
+	}
+	public void close() {
+		self.white.close();
+		self.sampler.close();
+		self.device.close();
 	}
 	/// The picture, or nothing if there was no memory for the storage `failing` of the draw.
 	public MemoryRange<u8>? draw(i64 failing = 0, i64 again = 0) {
@@ -39,6 +58,8 @@ class Drawing {
 			GPUCommandEncoder encoder = self.device.createCommandEncoder();
 			encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(target.id, clearColor = f64x4(0.0, 0.0, 0.0, 0.0))]));
 			encoder.setRenderPipeline(pipeline.id);
+			encoder.bindTexture(0, self.white.id);
+			encoder.bindSampler(0, self.sampler.id);
 			encoder.draw(SIZE * SIZE * 3);
 			encoder.endRenderPass();
 			GPUCommandBuffer commands = encoder.finish();
@@ -55,7 +76,7 @@ class Drawing {
 void main() {
 	Drawing first = Drawing();
 	MemoryRange<u8>? right = first.draw();
-	first.device.close();
+	first.close();
 	// No byte of a pixel is 0, and those between two rows are.
 	i64 shown = 0;
 	if (right != null) { for value in right { shown += value != 0 ? 1 : 0; } }
@@ -68,7 +89,7 @@ void main() {
 			hasFailed = next.draw(at, again) == null;
 			failed += hasFailed ? 1 : 0;
 			wrong += next.draw() == right ? 0 : 1;
-			next.device.close();
+			next.close();
 		}
 	}
 	Console.print(f"failed {failed > 10}, wrong {wrong}");
