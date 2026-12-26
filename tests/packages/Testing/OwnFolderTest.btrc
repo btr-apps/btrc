@@ -1,0 +1,77 @@
+//! A folder of a test's own: no path leaves it, and it's gone when the test closes it.
+
+import Library.System.File;
+import Library.System.Path;
+import Library.Testing.Expect;
+import Library.Testing.TestRunner;
+import Library.Testing.Test;
+
+@test void aFolderThatNothingLeaves() {
+	Test.needs(TestNeed.POSIX);
+	Expect.throws(() => {
+		TestDir _a = TestDir.create("../bad");
+		_a.close();
+	}, "prefix");
+	Expect.throws(() => {
+		TestDir _b = TestDir.create("a/b");
+		_b.close();
+	}, "prefix");
+	Expect.throws(() => {
+		TestDir _c = TestDir.create("a\\b");
+		_c.close();
+	}, "prefix");
+	string dirRoot = "";
+	TestDir td = TestDir.create("btrc_ut_");
+	try {
+		dirRoot = td.root;
+		string nested = td.writeText("sub/deep/hello.txt", "world");
+		Expect.isTrue(td.exists("sub/deep/hello.txt"));
+		Expect.equal(td.readText("sub/deep/hello.txt"), "world");
+		td.writeBytes("bin/data.bin", "ABC".toBytes());
+		MemoryRange<u8> raw = td.readBytes("bin/data.bin");
+		Expect.equal(raw.length, 3);
+		bool badDotDot = false;
+		try {
+			td.path("../escape.txt");
+		} catch (InvalidArgumentError e) {
+			badDotDot = e.message().contains("safe relative");
+		}
+		bool badAbs = false;
+		try {
+			td.path("/etc/passwd");
+		} catch (InvalidArgumentError e) {
+			badAbs = e.message().contains("safe relative");
+		}
+		bool badDot = false;
+		try {
+			td.path(".");
+		} catch (InvalidArgumentError e) {
+			badDot = e.message().contains("non-root");
+		}
+		bool badSubDot = false;
+		try {
+			td.path("sub/..");
+		} catch (InvalidArgumentError e) {
+			badSubDot = e.message().contains("safe relative");
+		}
+		File.symlink("/tmp", Path.join(dirRoot, "esc_link"));
+		bool badLink = false;
+		try {
+			td.path("esc_link");
+		} catch (InvalidArgumentError e) {
+			badLink = e.message().contains("symlink");
+		}
+		bool badLinkSub = false;
+		try {
+			td.path("esc_link/file.txt");
+		} catch (InvalidArgumentError e) {
+			badLinkSub = e.message().contains("symlink");
+		}
+		Expect.isFalse(nested.isEmpty);
+		Expect.isFalse(td.isClosed);
+		Expect.equalItems([badDotDot, badAbs, badDot, badSubDot, badLink, badLinkSub], [true, true, true, true, true, true]);
+	} finally {
+		td.close();
+	}
+	Expect.isFalse(File.exists(dirRoot));
+}

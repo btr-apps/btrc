@@ -1,0 +1,5 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+@layout(big) class Outer { u16 number = 0; } // 1: error E0122: '@layout' is for a value type declaration
+
+void aFieldWithoutALayoutIsAnError4() { }

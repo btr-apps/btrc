@@ -36,5 +36,6 @@ calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = 
 [[platform.modules]]
 os = ["macos"]
 modules = [
-	"AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFormTest.btrc",
+	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
 ]

@@ -68,10 +68,10 @@
 "test_ui_run.Run.test_a_person_opens_one_more_window" = { digest = "bf2d48cba7d32812", tests = ["UI aPersonOpensOneMoreWindow"] }
 "test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = { digest = "e47ccdd92f674144", tests = ["UI aRowThatChangesTheRowsEndsWithTheNewerText"] }
 "test_ui_scrolling.Scrolling.test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows" = { digest = "542308a5655e8af8", tests = ["UI aScrollInARealWindowAllocatesNothingButTheTextOfNewRows"] }
+"test_background.BackgroundWork.test_a_program_says_that_its_work_never_ran" = { digest = "s52e03d9c5c5cd32", tests = ["UI aProgramSaysThatItsWorkNeverRan", "UI aProgramThatWaitsForItsWorkSaysNothing"] }
+"test_ui_display.Display.test_the_bars_of_appkit_that_take_room" = { digest = "s49adb02ac5dc7b9", tests = ["UI barsThatAreAlwaysShownTakeRoom", "UI barsThatAreShownWhileItScrollsTakeNone"] }
+"test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos" = { digest = "sd05695043aed038", tests = ["UI aFormLooksAsInTheSettingsOfMacos"] }
+"test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests" = { digest = "s1925cd5ed7ae008", tests = ["UI anAppShowsAPictureForEachRefreshAndRests"] }
+"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = { digest = "scad20f0d6f507c5", tests = ["UI nothingIsLeftOfAWindowThatHasEnded"] }
 
 [left]
-"test_ui_display.Display.test_the_bars_of_appkit_that_take_room" = "arguments for a main that takes none"
-"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at WidgetsTest2.btrc:160; '@weak' on Loop.me ends this"
-"test_background.BackgroundWork.test_a_program_says_that_its_work_never_ran" = "aProgramSaysThatItsWorkNeverRan1: on its error output, it prints 6 lines, not 1: \"btrc: these objects are never freed, because they keep each other:\" is too much"
-"test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos" = "aFormLooksAsInTheSettingsOfMacos: open '--records/settings-light.png': no such file or directory (code 2)"
-"test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests" = "anAppShowsAPictureForEachRefreshAndRests: it writes to its error output: 30 pictures, 60.00000004137931 a second on a display of 59.99985120036903, late 0, allocations 0"

@@ -1,0 +1,50 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Testing.Test;
+
+struct Span { public i32 first; public i32 last; public i32 value; }
+
+const Span[3] SPANS = [Span(1, 5, 10), Span(7, 9, 20), Span(12, 30, 40)];
+
+i32 lookup(i32 at) {
+	for span in SPANS {
+		if (at >= span.first && at <= span.last) { return span.value; }
+	}
+	return 0;
+}
+
+class Holder { public i32[3] items = [1, 2, 3]; }
+
+i32[2] made() { Console.print("made"); return [8, 9]; }
+
+@test void aLoopOverAConstantCopiesNothing() {
+	Test.prints(["10 0 40", "made", "74"]);
+	Console.print(f"{lookup(3)} {lookup(6)} {lookup(29)}");
+	i32[3] own = [1, 2, 3];
+	i32 sum = 0;
+	for each in own { own[2] = 10; sum += each; }
+	for each in made() { sum += each; }
+	for each in Holder().items { sum += each; }
+	Holder h = Holder();
+	for each in h.items { for each in own { sum += each; } sum += each; }
+	Console.print(f"{sum}");
+}
+
+class Node {
+	public i32 id;
+	public Node(i32 id) { self.id = id; Console.print(id); }
+	~Node() { Console.print(-self.id); }
+}
+
+class Pair { public Node[2] nodes; public Pair(Node first) { self.nodes = [first; 2]; } }
+
+@test void anArrayThatReplacesObjectsEndsThemAfterItIsMade() {
+	Test.prints(["1", "2", "-1", "2", "3", "4", "-3", "end", "-4", "-2"]);
+	Pair pair = Pair(Node(1));
+	pair.nodes = [Node(2); 2];
+	pair.nodes = [pair.nodes[0]; 2];
+	Console.print(pair.nodes[1].id);
+	Node[2] local = [Node(3); 2];
+	local = [Node(4); 2];
+	Console.print("end");
+}

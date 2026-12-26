@@ -1,0 +1,11 @@
+# What a person says about the Python tests that belong to this package.
+
+# Tests that stay in Python. Each reason begins with what the test needs that a test in btrc hasn't got: a C header, a second
+# language, a sanitizer, zig, the cache of a second build, another profile, a module inside Core, a part of the compiler, or the
+# C that the compiler has written.
+[stays]
+"test_array_elements.Elements.test_a_language_file_that_names_no_shorthand" = "second language: a file with a mistake"
+"test_array_elements.Constants.test_a_new_value_checks_the_functions_that_prove_something_with_it" = "cache: a constant of another module changes"
+"test_fixed_arrays.Arrays.test_a_table_keeps_its_lines" = "profile: a release build"
+"test_fixed_arrays.Arrays.test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu" = "compiler: the layout of a shader's structs"
+"test_layouts.Sizes.test_a_thread_that_runs_out_of_stack_stops_there" = "compiler: the flags of each system"

@@ -1,0 +1,37 @@
+//! What the list of the tests has for a class of them: each test gets an object of its own.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Testing.Expect;
+
+class SavedTest {
+	static Atomic<i64> cleanedUp = Atomic<i64>(0);
+	string folder = "made";
+
+	public SavedTest(i64 _size = 1) {}
+
+	~SavedTest() {
+		SavedTest.cleanedUp.add(1);
+	}
+
+	@test(timeoutMs = 2000) void changesIt() {
+		Expect.equal(self.folder, "made");
+		self.folder = "used";
+	}
+
+	@test void isNew() {
+		Expect.equal(self.folder, "made");
+	}
+}
+
+@test void theListHasEveryTestOfAClass() {
+	Vector<TestCase> own = @tests().filter((each) => each.suite.endsWith("SavedTest"));
+	Expect.equalItems(own.map<string>((each) => f"{each.fullName} {each.timeoutMs} {each.at.module} {each.at.function}"), [
+		"ListedTest.SavedTest.changesIt 2000 TestingTests.ListedTest SavedTest.changesIt", "ListedTest.SavedTest.isNew null TestingTests.ListedTest SavedTest.isNew",
+	]);
+	Expect.equal(own[1].at.line - own[0].at.line, 5);
+	for (i64 i = 0; i < own.length; i += 1) {
+		Function<void()> body = own[i].body;
+		body();
+		Expect.equal(SavedTest.cleanedUp.get(), i + 1);
+	}
+}
