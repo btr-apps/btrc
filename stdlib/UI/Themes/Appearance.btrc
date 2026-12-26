@@ -144,7 +144,7 @@ public class Appearance {
 	public Glyph glyph(Piece piece, IconKind icon, Part part) {
 		Glyph glyph = self.theme.glyph(piece, icon, part);
 		f64 larger = self.person.textSize;
-		return larger == 1.0 ? glyph : Glyph(glyph.icon, glyph.size * larger, glyph.form, glyph.stroke * larger, glyph.cut, glyph.isAtEnd);
+		return larger == 1.0 ? glyph : Glyph(glyph.icon, glyph.size * larger, glyph.form, glyph.stroke * larger, glyph.cut, glyph.isAtEnd, glyph.model);
 	}
 
 	/// `look` as the person wants to see it.

@@ -35,6 +35,8 @@ const Tone CARD_LINE = Tone(0x0D0D0D1F, 0xFFFFFF33);
 const Tone FIELD_LINE = Tone(0x0D0D0D29, 0xFFFFFF40);
 const Tone FIELD_LINE_HOVER = Tone(0x0D0D0D40, 0xFFFFFF4D);
 const Tone FIELD_LINE_FOCUS = Tone(0x0D0D0D80, 0xEDEDED80);
+/// The product leaves the color of what is selected to the browser, so these are those of the browser.
+const Tone SELECTION = Tone(0xB3D7FFFF, 0x3F638BFF);
 const Tone RING = Tone(0x0169CCFF, 0x0285FFFF, 0x339CFFFF);
 const Tone SWITCH_ON = Tone(0x0285FFFF, 0x0285FFFF);
 const Tone SWITCH_OFF = Tone(0x0D0D0D1A, 0xEDEDED1A, 0x5D5D5DFF);
@@ -217,6 +219,10 @@ public class Dogpatch extends DrawnTheme {
 		}
 		Tone line = part.isWrong ? DANGER : part.isFocused ? FIELD_LINE_FOCUS : part.isHovered || part.isTarget ? FIELD_LINE_HOVER : FIELD_LINE;
 		return self.usable(self.plate(part, FIELD, TEXT, 8.0).bordered(self.line(part, line)).withQuiet(self.ink(part, TERTIARY)), part);
+	}
+
+	public override Look selection(Part part) {
+		return Look.on(self.ink(part, SELECTION), self.ink(part, TEXT), 0.0);
 	}
 
 	public override Look searchField(Part part) {

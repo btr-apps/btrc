@@ -132,6 +132,8 @@ public class MountainView extends DrawnTheme {
 				return Room(bySize(part.scale, 22.0, 44.0, 52.0, 68.0), 0.0, width = 4.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
+			case Piece.TrackEnd:
+				return part.isBusy ? Room(0.0, 0.0) : Room(4.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
@@ -284,6 +286,10 @@ public class MountainView extends DrawnTheme {
 		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
 		ColorRole ground = part.scale == Scale.Small ? ColorRole.OutlineVariant : ColorRole.SecondaryContainer;
 		return self.usable(self.on(part, ground, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, outer, outer, 2.0)), part);
+	}
+
+	public override Look trackEnd(Part part) {
+		return self.usable(self.on(part, ColorRole.OnSecondaryContainer, ColorRole.OnSecondaryContainer, 2.0), part);
 	}
 
 	/// While something is playing, a small slider is on, and what is past swings as a wave. It gets flat under the finger.
