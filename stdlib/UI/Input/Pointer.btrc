@@ -38,7 +38,7 @@ public struct Pointer {
 	/// How many clicks one after the other this press makes, by the time that the person has set in the system: 2 for a double click. It's 0
 	/// where the system doesn't count them, and then UI does.
 	public const i64 clicks = 0;
-	/// How hard it's pressed, from 0 to 1. Without a sensor for that it's always 1 while it's pressed.
+	/// How hard it's pressed, from 0 to 1. Without a sensor for that it's always 1 while it's pressed. It's 0 for a pointer that only hovers.
 	public const f64 pressure = 1.0;
 	/// How far a pen leans to the right and towards the person, in degrees from -90 to 90. A pen that stands upright has 0 for both.
 	public const Point tilt = Point();
@@ -50,5 +50,10 @@ public struct Pointer {
 	/// The same pointer, with its place counted from `corner`, such as the top left of a view.
 	@inline public Pointer from(Point corner) {
 		return Pointer(Point(self.at.x - corner.x, self.at.y - corner.y), self.time, self.held, self.kind, self.button, self.clicks, self.pressure, self.tilt, self.isEraser, self.finger);
+	}
+
+	/// The same pointer over the surface, which presses nothing.
+	Pointer lifted() {
+		return Pointer(self.at, self.time, self.held, self.kind, self.button, self.clicks, 0.0, self.tilt, self.isEraser, self.finger);
 	}
 }
