@@ -80,6 +80,8 @@ public class Commands implements IUndoLog {
 	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
 	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
 	public @ui Function<void(Command, string)>? showError = null;
+	/// Asks a person for the arguments of a command that needs some, and calls the function with them if they go on. A window sets it.
+	public @ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = null;
 	/// Whether the system, or the browser that shows the app, keeps these keys for itself, such as Primary+N. The UI sets it.
 	public @ui Function<bool(string)>? isKept = null;
 	/// Whether the window has a dialog open, so that its menu bar runs only the commands with `ofApp`. The UI sets it.
@@ -200,8 +202,8 @@ public class Commands implements IUndoLog {
 		}
 		if (added.value == null && !(command.menu.isEmpty && command.shortcut.isEmpty)) {
 			for parameter in command.parameters {
-				if (parameter.required) {
-					throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}', which a menu and a shortcut can't give");
+				if (parameter.required && (parameter.kind == ParameterKind.List || parameter.kind == ParameterKind.Object)) {
+					throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}', for which nobody can be asked after a click or a shortcut");
 				}
 			}
 		}
@@ -278,21 +280,27 @@ public class Commands implements IUndoLog {
 
 	/// Whether the command called `name` can run now. A binding that reads this follows the states that it depends on.
 	public bool isEnabled(string name) {
-		RegisteredCommand? found = self.registered.value[name];
-		return found != null && found.canRun();
+		return self.registered.value[name]?.canRun() == true;
 	}
 
-	/// Whether the value that the command called `name` sets is on, for the mark in a menu. Null for a command that sets no such
-	/// value. A binding that reads this follows the value.
-	public bool? isOn(string name) {
-		RegisteredCommand? found = self.registered.value[name];
-		return found != null ? found.isOn() : null;
+	/// Whether the value that the command called `name` sets is on, for the mark in a menu. With an `option`, whether that is the
+	/// one that is chosen. Null for a command that sets no such value. A binding that reads this follows the value.
+	public bool? isOn(string name, string option = "") {
+		return self.registered.value[name]?.isOn(option);
+	}
+
+	/// What a menu calls `command`: its label, with three dots if a person is asked for something before it runs, as every system does it.
+	public string menuLabelOf(Command command) {
+		bool asks = self.registered.peek()[command.name].types.files != null || command.needsArguments;
+		return asks && !command.label.endsWith("…") && !command.label.endsWith("...") ? f"{command.label}…" : command.label;
 	}
 
 	/// Does what a click on a button or in a menu and a shortcut do: runs the command, or switches the value that it sets on or
-	/// off. False when it can't run now. Before a command that `needsConfirmation`, `askFirst` asks a person. If the command
-	/// fails, also later in the background, `showError` tells the person.
-	public bool press(string name) {
+	/// off. With an `option`, it chooses that one. False when it can't run now.
+	///
+	/// A command that needs arguments or files asks a person for them, and before one that `needsConfirmation`, `askFirst` asks. If the
+	/// command fails, also later in the background, `showError` tells the person.
+	public bool press(string name, string option = "") {
 		RegisteredCommand found = self.registeredAs(name);
 		if (!found.canRun()) {
 			return false;
@@ -303,7 +311,11 @@ public class Commands implements IUndoLog {
 			return true;
 		}
 		bool? isOn = found.isOn();
-		Map<string, JSONValue>? arguments = isOn != null ? {"value": JSONValue.Bool(!isOn)} : null;
+		if (option.isEmpty && isOn == null && found.command.needsArguments) {
+			self.askThenStart(found.command);
+			return true;
+		}
+		Map<string, JSONValue>? arguments = !option.isEmpty ? {"value": JSONValue.Text(option)} : (isOn != null ? {"value": JSONValue.Bool(!isOn)} : null);
 		self.startAsked(found.command, (commands, confirmed) => commands.start(name, arguments, confirmed));
 		return true;
 	}
@@ -335,6 +347,20 @@ public class Commands implements IUndoLog {
 		self.startFor(command, () => askFiles(command.label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
 			@weak(self)?.give(command.name, Content.ofFiles(chosen));
 		}));
+	}
+
+	/// Asks a person for the arguments of a command, and runs it with them. Whoever gives them has agreed to it.
+	private void askThenStart(Command command) {
+		@ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = self.askArguments;
+		if (askArguments == null) {
+			throw StateError(f"'{command.name}' needs arguments, and nobody can be asked for them here");
+		}
+		askArguments(command, (arguments, secrets) => {
+			Commands? commands = @weak(self);
+			if (commands != null) {
+				commands.startFor(command, () => commands.start(command.name, arguments, true, secrets));
+			}
+		});
 	}
 
 	/// Calls `start` with these commands, after a person has agreed if the command needs that.
@@ -949,9 +975,9 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Declares one of several options of the document. `initial` is the number of the first one, from 0. A call of its command
-	/// gives the option's text.
-	public Choice choice(string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null) {
-		return Choice(self, name, label, options, initial, read, write);
+	/// gives the option's text. In `menu` it's a menu of its own with the options, and a mark at the one that is chosen.
+	public Choice choice(string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null, string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
+		return Choice(self, name, label, options, initial, read, write, menu, section, isEnabled);
 	}
 
 	/// Declares something in the document that is on or off. In a menu it has a mark while it's on, and a click or its shortcut

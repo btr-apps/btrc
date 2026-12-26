@@ -63,9 +63,11 @@ public class UIInspectNode {
 	public const string choice;
 	/// The value as a person reads it, such as "-6 dB", or empty when `value` says it all.
 	public const string valueText;
+	/// Whether a click opens a menu.
+	public const bool opensMenu;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -88,6 +90,7 @@ public class UIInspectNode {
 		self.placeholder = placeholder;
 		self.choice = choice;
 		self.valueText = valueText;
+		self.opensMenu = opensMenu;
 		self.measured = textSize;
 	}
 
@@ -150,6 +153,9 @@ public class UIInspectNode {
 		obj["placeholder"] = JSONValue.Text(self.placeholder);
 		obj["choice"] = JSONValue.Text(self.choice);
 		obj["valueText"] = JSONValue.Text(self.valueText);
+		if (self.opensMenu) {
+			obj["opensMenu"] = JSONValue.Bool(true);
+		}
 		return JSONValue.Object(obj);
 	}
 }
@@ -199,6 +205,9 @@ public enum UISyntheticEvent {
 	Blur(Handle<View> target),
 	/// Gives the question of the window its answer at `place`, also when the system shows it.
 	Answer(i64 place),
+	/// Chooses the row `row` in the menu of `target`, or in that of the view around it that has one, without opening it: the name of a command,
+	/// or `"sort=By Date"` for one of its options.
+	Choose(Handle<View> target, string row),
 	/// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
 	SetTheme(ThemeMode mode),
 	/// Update display backing scale factor.

@@ -11,8 +11,9 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
+import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, FieldParts, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
@@ -22,6 +23,9 @@ const u64 APPKIT_PROGRESS_STYLE_BAR = 0;
 const u64 APPKIT_IMAGE_SCALE_AXES = 1;
 const u64 APPKIT_IMAGE_POS_ONLY = 1;
 const u64 APPKIT_IMAGE_POS_LEADING = 7;
+const u64 APPKIT_IMAGE_POS_TRAILING = 8;
+/// How far below its button a menu opens.
+const f64 MENU_GAP = 4.0;
 const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
 const f64 RGBA_CHANNEL_MAX = 255.0;
@@ -119,6 +123,28 @@ CGColor? cgColorOf(Color color) {
 /// Whether `kind` inherits `NSControl.enabled`.
 @inline @realtime bool isAppKitControlKind(ControlKind kind) {
 	return isInteractiveAppKitControl(kind) || kind == ControlKind.LevelIndicator;
+}
+
+/// Gives `view` a menu, or takes it away for null.
+void showMenu(NSView view, KeptMenu? kept) {
+	AppKitMenu? native = kept.menu.peer as AppKitMenu?;
+	NSView_setMenu(view, native != null ? native.nativeMenu : null);
+}
+
+/// Opens the menu of `view` below it, and returns when it has closed. False when there is nothing in it. A test whose windows stay in the
+/// background sees no menu.
+bool openBelow(NSView view, KeptMenu? kept) {
+	AppKitMenu? menu = kept.menu.peer as AppKitMenu?;
+	if (menu == null) {
+		return false;
+	}
+	if (Env.getBool("BTRC_GUI_BACKGROUND", false)) {
+		NSMenu_update(menu.nativeMenu);
+		return menu.rowCount > 0;
+	}
+	f64 below = NSView_isFlipped(view) ? NSView_frame(view).size.height + MENU_GAP : 0.0 - MENU_GAP;
+	NSMenu_popUpMenuPositioningItem_atLocation_inView(menu.nativeMenu, null, CGPoint(0.0, below), view);
+	return menu.rowCount > 0;
 }
 
 /// What AppKit calls when a control is used, and when a person types into a field. Whoever keeps it closes it.
@@ -421,6 +447,15 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
 		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));
 	}
+	if ((dirtyMask & (PROP_BIT_OPENS_MENU | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button && opensMenu(tree, handle)) {
+		// It opens as soon as it's pressed, so that a person can press, go to a row and release there.
+		NSControl_sendActionOn(v, NSEventMaskLeftMouseDown());
+		if (tree.iconOf(handle) == IconKind.None) {
+			NSButton_setImage(v, NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(IconKind.ChevronDown)), null));
+			NSButton_setImagePosition(v, APPKIT_IMAGE_POS_TRAILING);
+		}
+		NSAccessibility_setAccessibilityRole(v, NSAccessibilityMenuButtonRole());
+	}
 	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
 		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
@@ -464,7 +499,7 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 			} else if (tree.imageOf(handle) == null) {
 				NSImageView_setImage(v, sym);
 			}
-		} else if (kind == ControlKind.Button) {
+		} else if (kind == ControlKind.Button && !opensMenu(tree, handle)) {
 			NSButton_setImage(v, null);
 		}
 	}

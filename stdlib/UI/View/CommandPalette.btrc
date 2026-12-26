@@ -14,41 +14,71 @@ const f64 PALETTE_HEIGHT = 320.0;
 /// The worst place that a command can have among those that are found.
 const i64 LAST_RANK = 3;
 
-/// How well a command fits the text `wanted`, which is in small letters: 0 when its label begins with it, then a word of the label, any part of
+/// A command that the palette offers, and which of its options it chooses.
+class PaletteRow {
+	const Command command;
+	const string option;
+	/// What it's called: `"Sort: By Date"` for an option.
+	const string label;
+
+	PaletteRow(Command command, string option = "") {
+		self.command = command;
+		self.option = option;
+		self.label = option.isEmpty ? command.label : f"{command.label}: {option}";
+	}
+}
+
+/// The rows for `commands`. A choice has one for each of its options.
+Vector<PaletteRow> paletteRows(Vector<Command> commands) {
+	Vector<PaletteRow> rows = [];
+	for command in commands {
+		if (command.options.isEmpty) {
+			rows.push(PaletteRow(command));
+			continue;
+		}
+		for option in command.options {
+			rows.push(PaletteRow(command, option));
+		}
+	}
+	return rows;
+}
+
+/// How well a row fits the text `wanted`, which is in small letters: 0 when its label begins with it, then a word of the label, any part of
 /// it, and last its name and its description. It's -1 when nothing of it fits.
-i64 rankOf(Command command, string wanted) {
-	string label = command.label.toLowerASCII();
+i64 rankOf(PaletteRow row, string wanted) {
+	string label = row.label.toLowerASCII();
 	if (label.contains(wanted)) {
 		return label.startsWith(wanted) ? 0 : label.contains(f" {wanted}") ? 1 : 2;
 	}
-	return command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted) ? LAST_RANK : -1;
+	return row.command.name.toLowerASCII().contains(wanted) || row.command.description.toLowerASCII().contains(wanted) ? LAST_RANK : -1;
 }
 
-/// Those of `commands` that fit what a person has typed, the best first, and otherwise in their own order.
-StateList<Command> fitting(Vector<Command> commands, string typed) {
+/// The rows for those of `commands` that fit what a person has typed, the best first, and otherwise in their own order.
+StateList<PaletteRow> fitting(Vector<Command> commands, string typed) {
 	string wanted = typed.toLowerASCII();
-	Vector<Command> found = [];
+	Vector<PaletteRow> rows = paletteRows(commands);
+	Vector<PaletteRow> found = [];
 	for (i64 rank = 0; rank <= LAST_RANK; rank += 1) {
-		found.extend(commands.filter((command) => rankOf(command, wanted) == rank));
+		found.extend(rows.filter((row) => rankOf(row, wanted) == rank));
 	}
-	return StateList<Command>(found);
+	return StateList<PaletteRow>(found);
 }
 
 /// The commands for which the palette has selected the first one already. After that the selection is the person's.
 class PaletteChoice {
 	const Selection chosen = Selection();
-	private StateList<Command>? known = null;
+	private StateList<PaletteRow>? known = null;
 
 	/// Selects the first of `found` that can run, if they are new.
-	void begin(StateList<Command> found, Commands commands) {
+	void begin(StateList<PaletteRow> found, Commands commands) {
 		if (self.known === found) {
 			return;
 		}
 		self.known = found;
 		self.chosen.clear();
 		for (i64 i = 0; i < found.length; i += 1) {
-			if (commands.isEnabled(found[i].name)) {
-				self.chosen.set<Command>(found.keyAt(i));
+			if (commands.isEnabled(found[i].command.name)) {
+				self.chosen.set<PaletteRow>(found.keyAt(i));
 				return;
 			}
 		}
@@ -59,13 +89,15 @@ class PaletteChoice {
 View paletteView(Commands commands, State<bool> isOpen) {
 	State<string> typed = State("");
 	PaletteChoice choice = PaletteChoice();
-	Computed<StateList<Command>> found = Computed(() => fitting(isOpen.value ? commands.all() : [], typed.value));
-	View list = UI.items<Command>(found.value, (command) => {
+	Computed<StateList<PaletteRow>> found = Computed(() => fitting(isOpen.value ? commands.all() : [], typed.value));
+	View list = UI.items<PaletteRow>(found.value, (row) => {
 		@ui Function<void()> run = () => {
 			isOpen.value = false;
-			commands.press(command.value.name);
+			commands.press(row.value.command.name, row.value.option);
 		};
-		return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
+		View label = UI.label(row.value.option.isEmpty ? commands.menuLabelOf(row.value.command) : row.value.label);
+		View about = UI.label(row.value.command.description).font(Font.Caption).color(Ink.TextSecondary).grow();
+		return UI.row([label, about, keysLabel(() => row.value.option.isEmpty ? commands.keysOf(row.value.command) : "")]).with((host, node) => {
 			host.onClick(node, (_node) => {
 				run();
 			});
@@ -73,7 +105,7 @@ View paletteView(Commands commands, State<bool> isOpen) {
 			host.onDoubleClick(node, (_node) => {
 				run();
 			});
-		}).enabled(commands.isEnabled(command.value.name));
+		}).enabled(commands.isEnabled(row.value.command.name));
 	}, ItemLayout.SystemRows, selection = choice.chosen).labeled("Commands").grow();
 	View field = UI.searchField(typed, "Type a command").picksFrom(list).with((host, node) => {
 		host.bind(node, (live) => {

@@ -143,13 +143,13 @@ class Commands(unittest.TestCase):
 	Console.print(f"{commands.unregister("photo.trash")} {commands.unregister("photo.trash")} {commands.listRevision - before} {commands.isEnabled("photo.trash")}");
 	Console.print(shown.value);
 	Console.print(failure(() => { commands.press("photo.trash"); }));
-	Console.print(failure(() => { commands.register(Command("a", "A", menu = "File", parameters = [CommandParameter("b")]), (args) => JSONValue.Null); }));
+	Console.print(failure(() => { commands.register(Command("a", "A", menu = "File", parameters = [CommandParameter("b", ParameterKind.List)]), (args) => JSONValue.Null); }));
 }
 """), ["count.add, count.reset, count.fail, photo.trash off, view.grid", "false 0 'photo.trash' can't run now",
        "true -1 true true Show Grid", "count.add, count.reset, count.fail, photo.trash, view.grid marked", "true false true true",
        "'count.reset' needs a confirmation -1", "Reset", "true 0", "true false 1 false",
        "count.add, count.reset, count.fail, view.grid marked", "there is no command 'photo.trash'",
-       "'a' needs 'b', which a menu and a shortcut can't give"])
+       "'a' needs 'b', for which nobody can be asked after a click or a shortcut"])
 
     def test_commands_end_with_the_last_that_uses_them(self):
         self.assertEqual(self.lines("""class Seen { @weak public Commands? commands = null; }

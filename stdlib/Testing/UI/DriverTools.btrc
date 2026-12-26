@@ -227,6 +227,12 @@ class DriverTools {
 		made.register(Command("answer", description = "Answers what the window asks, whether the system shows the question or the app", parameters = [
 			CommandParameter("label", description = "The answer, as `inspect` lists it under `questions`"),
 		]), (args) => tools.answer(args.text("label")));
+		made.register(Command("choose", description = "Chooses a row in the menu of a node, or of what is around it, without opening the menu", parameters = [
+			CommandParameter("row", description = "The name of a command, or name=option for one of its options"), handle, tag,
+		]), (args) => {
+			Handle<View> node = tools.namedNode(args);
+			return tools.sendTo(node, UISyntheticEvent.Choose(node, args.text("row")), {"row": JSONValue.Text(args.text("row"))});
+		});
 		Set<string> inputs = Set<string>();
 		for command in made.all() {
 			inputs.add(command.name);
@@ -384,6 +390,10 @@ class DriverTools {
 		Handle<View> named = self.namedNode(args);
 		HeldKeys held = DriverTools.keysIn(args);
 		if (!named.isNone) {
+			if (self.target.inspectNode(named).opensMenu == true) {
+				// While a menu of the system is open, nobody answers a driver.
+				throw InvalidArgumentError("this button opens a menu: 'choose' chooses a row in it");
+			}
 			return self.sendTo(named, UISyntheticEvent.Click(named, held));
 		}
 		f64 x = args.number("x");
@@ -524,7 +534,6 @@ class DriverTools {
 		}
 		return waiting;
 	}
-
 
 	private JSONValue inspect(CommandArguments args) {
 		if (args.has("handle")) {

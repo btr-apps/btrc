@@ -29,7 +29,7 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUIMenuButtons, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
@@ -671,15 +671,12 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	}
 
 	private UIFieldEvents typingIn(Handle<View> handle) {
-		return UIFieldEvents((u64 _changed) => {
+		@ui Function<void(bool)> tell = (isEnd) => {
 			try {
-				@weak(self)?.handleTyping(handle, false);
+				@weak(self)?.handleTyping(handle, isEnd);
 			} catch (IError ignored) {}
-		}, (u64 _ended) => {
-			try {
-				@weak(self)?.handleTyping(handle, true);
-			} catch (IError ignored) {}
-		});
+		};
+		return UIFieldEvents((u64 _changed) => tell(false), (u64 _ended) => tell(true));
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -737,13 +734,17 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			made.menu?.close();
 			throw error;
 		}
-		AppKitMenu? native = made != null ? made.menu.peer as AppKitMenu? : null;
-		NSView_setMenu(peer.view, native != null ? native.nativeMenu : null);
+		showMenu(peer.view, made);
 		peer.menu.menu?.close();
 		if (peer.kind == ControlKind.Label) {
 			self.labelTexts.setHasMenu(handle, shown != null);
 			self.placeAgain(handle);
 		}
+	}
+
+	public bool openMenuOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && openBelow(peer.view, peer.menu);
 	}
 
 	/// Places the view of `handle` where it is, after a change of how much of its place it takes.

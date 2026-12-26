@@ -74,6 +74,8 @@ public const u64 PROP_BIT_DROP_TARGET = u64(1) << 32;
 public const u64 PROP_BIT_GIVES = u64(1) << 33;
 /// What a field is for, which `purposeOf` says, and whether Return runs something in it, as `canSubmit` says.
 public const u64 PROP_BIT_PURPOSE = u64(1) << 34;
+/// Whether a press on a button opens its menu, which `opensMenu` says.
+public const u64 PROP_BIT_OPENS_MENU = u64(1) << 35;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 

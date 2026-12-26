@@ -81,6 +81,10 @@ public struct CommandArguments {
 				if (!parameter.accepts(value)) {
 					throw InvalidArgumentError(f"'{name}' must be of type {CommandParameter.schemaType(parameter.kind)}");
 				}
+				string wanted = parameter.options.isEmpty ? "" : JSON.asString(value) || "";
+				if (!parameter.options.isEmpty && !parameter.options.contains(wanted)) {
+					throw InvalidArgumentError(f"'{command.name}' has no option '{wanted}': it is one of {string.join(parameter.options, ", ")}");
+				}
 				if (parameter.kind == ParameterKind.Secret) {
 					hidden[name] = CommandArguments.hide(value);
 				} else {

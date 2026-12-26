@@ -331,6 +331,16 @@ public interface IUIQuestions {
 	@noThrow void closeQuestion();
 }
 
+/// A backend that opens the menu of a button for a press on it. Without it, such a button does nothing.
+///
+/// `opensMenu(tree, node)` says that a button is one, and `PROP_BIT_OPENS_MENU` when to look. The backend shows the sign that its system has for
+/// that, and a screen reader says it. `setMenu` gives the menu, as for any view.
+public interface IUIMenuButtons {
+	/// Opens the menu of `handle` right below it. The library calls it for a click that the backend tells it of, also one with a key. A backend
+	/// whose control opens its menu by itself tells of no such click. False when nothing is in the menu now.
+	bool openMenuOf(Handle<View> handle);
+}
+
 /// What the menu "Edit" and a driver do with the text of the field in which a person types.
 public enum TextEdit : u8 { Cut, Copy, Paste, SelectAll }
 

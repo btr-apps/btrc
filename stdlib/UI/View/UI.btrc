@@ -17,7 +17,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, RunningApp};
+import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -253,6 +253,31 @@ public class UI {
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
+			});
+		});
+	}
+
+	/// A button that opens a menu with `shown` right below it, and looks as the system shows such a button. `shown` is read each time before the
+	/// menu opens. A choice that is alone in it has its options as rows, with a mark at the one that is chosen.
+	///
+	/// ```btrc
+	/// import Library.Commands.{Command, Parameter};
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View bar(Choice sort, Command duplicate, Command export) {
+	/// 	return UI.row([UI.menuButton(sort.text, [sort.command]), UI.menuButton("More", [duplicate, export])]);
+	/// }
+	/// ```
+	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown) {
+		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+			host.tree.setTitle(node, now);
+		}).with((host, node) => {
+			host.setMenu(node, shown, true);
+			host.onClick(node, (_node) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					NodeMenu.open(live, node);
+				}
 			});
 		});
 	}

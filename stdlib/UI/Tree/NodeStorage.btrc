@@ -57,6 +57,7 @@ const u32 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
 /// A view that takes what a person drags over it now, and one out of which a person can drag something.
 const u32 NODE_FLAG_DROP_TARGET = 536870912;
 const u32 NODE_FLAG_GIVES = 1073741824;
+const u32 NODE_FLAG_OPENS_MENU = 2147483648;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;

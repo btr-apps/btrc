@@ -22,10 +22,13 @@ struct RegisteredCommand {
 		return isEnabled == null || isEnabled();
 	}
 
-	/// Whether the value that it sets is on. Null if that is another kind of value, or none.
-	bool? isOn() {
+	/// Whether the value that it sets is on, or is `option` if one is given. Null if that is another kind of value, or none.
+	bool? isOn(string option = "") {
 		@ui Function<JSONValue()>? value = self.value;
-		return value != null ? JSON.asBool(value()) : null;
+		if (value == null) {
+			return null;
+		}
+		return option.isEmpty ? JSON.asBool(value()) : JSON.asString(value()) == option;
 	}
 }
 
