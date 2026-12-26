@@ -78,7 +78,7 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
         check_bind(raw_t != raw_ptr, f"handle '{hname}' memory = '{mem}' requires pointer rawType")
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
-    closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
+    closes = spec["closes"].startswith("t") if spec.get("closes") else bool(ut and ut.closeable)
     elem = br.pascal_handle(raw[1:], "") if "holds" in spec and "elem" not in spec else ""
     said = {"name": hname, "elem": spec.get("elem", elem), "java": raw[2:-1], "kind": raw[1:],
             "send": surf.part("handle", "sendMark") * spec.get("send", "").startswith("t"),
