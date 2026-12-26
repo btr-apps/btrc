@@ -72,33 +72,14 @@ ChildProcess quietly(string program, Vector<string> arguments, string home) {
 	return Process.spawn("/bin/sh", all, {"HOME": home});
 }
 
-/// The daemon and its session manager. While they run, this program's own PipeWire is this one.
+/// The daemon that a test runs. While it runs, this program's own PipeWire is this one.
 public class PipeWireDaemon {
-	private const string folder;
 	private const string tools;
-	private const ChildProcess daemon;
-	private const ChildProcess session;
+	private const ChildProcess process;
 
-	PipeWireDaemon() {
-		string pipewire = programOf("pipewire", "pipewire-1");
-		string wireplumber = programOf("wireplumber", "wireplumber-0");
-		string folder = Directory.makeTempDir();
-		self.folder = folder;
-		self.tools = pipewire.slice(0, pipewire.lastIndexOf("/"));
-		File.writeText(f"{folder}/test.conf", configuration());
-		Directory.createAll(f"{folder}/wireplumber/wireplumber.conf.d");
-		File.writeText(f"{folder}/wireplumber/wireplumber.conf.d/test.conf", SESSION);
-		string share = f"{wireplumber.slice(0, wireplumber.lastIndexOf("/bin/"))}/share";
-		for name in ["XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
-			Env.set(name, folder);
-		}
-		Env.set("XDG_DATA_DIRS", share);
-		// Neither of them talks to the user's session.
-		Env.unset("DBUS_SESSION_BUS_ADDRESS");
-		self.daemon = quietly(pipewire, ["-c", f"{folder}/test.conf"], folder);
-		Clock.sleepMillis(1000);
-		self.session = quietly(wireplumber, [], folder);
-		Clock.sleepMillis(1000);
+	PipeWireDaemon(string tools, ChildProcess process) {
+		self.tools = tools;
+		self.process = process;
 	}
 
 	/// Runs one of PipeWire's own tools and returns what it says.
@@ -117,14 +98,39 @@ public class PipeWireDaemon {
 
 	/// Ends the daemon at once, as a crash does.
 	public void crash() {
-		self.daemon.kill(Signal.SIGKILL);
+		self.process.kill(Signal.SIGKILL);
 	}
+}
 
-	@closes @noThrow public void close() {
-		self.session.close();
-		self.daemon.close();
+/// Runs `body` with a daemon and its session manager, and ends them.
+public void withDaemon(Function<void(PipeWireDaemon)> body) {
+	string pipewire = programOf("pipewire", "pipewire-1");
+	string wireplumber = programOf("wireplumber", "wireplumber-0");
+	string folder = Directory.makeTempDir();
+	try {
+		File.writeText(f"{folder}/test.conf", configuration());
+		Directory.createAll(f"{folder}/wireplumber/wireplumber.conf.d");
+		File.writeText(f"{folder}/wireplumber/wireplumber.conf.d/test.conf", SESSION);
+		for name in ["XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
+			Env.set(name, folder);
+		}
+		Env.set("XDG_DATA_DIRS", f"{wireplumber.slice(0, wireplumber.lastIndexOf("/bin/"))}/share");
+		// Neither of them talks to the user's session.
+		Env.unset("DBUS_SESSION_BUS_ADDRESS");
+		ChildProcess daemon = quietly(pipewire, ["-c", f"{folder}/test.conf"], folder);
 		try {
-			Directory.removeAll(self.folder);
-		} catch (IError ignored) {}
+			Clock.sleepMillis(1000);
+			ChildProcess session = quietly(wireplumber, [], folder);
+			try {
+				Clock.sleepMillis(1000);
+				body(PipeWireDaemon(pipewire.slice(0, pipewire.lastIndexOf("/")), daemon));
+			} finally {
+				session.close();
+			}
+		} finally {
+			daemon.close();
+		}
+	} finally {
+		Directory.removeAll(folder);
 	}
 }

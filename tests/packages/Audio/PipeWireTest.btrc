@@ -100,15 +100,6 @@ void waitFor(AudioDeviceHost host, string what, Function<bool()> done) {
 	Expect.fail(f"after five seconds it still isn't so: {what}");
 }
 
-void withDaemon(Function<void(PipeWireDaemon)> body) {
-	PipeWireDaemon daemon = PipeWireDaemon();
-	try {
-		body(daemon);
-	} finally {
-		daemon.close();
-	}
-}
-
 @test(timeoutMs = 60000) void aCardThatPlaysAndRecordsRunsInOneCallback() {
 	Test.needs(TestNeed.Linux);
 	Test.needs(TestNeed.ChildProcesses);

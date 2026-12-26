@@ -91,6 +91,10 @@
 "test_stdlib_gpu_failing_driver.MetalDescriptionTests.test_a_vertex_buffer_with_stride_0_gives_every_vertex_the_same" = ["GPUEnds aVertexBufferWithStride0GivesEveryVertexTheSame"]
 "test_stdlib_gpu_failing_driver.MetalDescriptionTests.test_metal_tells_what_a_function_reads" = ["GPUEnds metalTellsWhatAFunctionReads"]
 "test_stdlib_gpu_failing_driver.MetalDescriptionTests.test_a_draw_has_the_newest_bindings" = ["GPUEnds aDrawHasTheNewestBindings"]
+"test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_gpu_agrees_with_the_software_device" = ["GPU aDispatchReadsWhatTheOneBeforeWrote", "GPU trianglesOverOneAnotherAreThoseOfTheSoftwareDevice", "GPU submittingReturnsBeforeTheWorkIsDone", "GPU aFrameThatKeepsTheGPUBusyIsLate", "GPU aFrameThatDrawsAllocatesNothingOnceItRan"]
+"test_stdlib_gpu_vk_d3d12.GpuD3d12LiveTests.test_d3d12_gpu_agrees_with_the_software_device" = ["GPU aDispatchReadsWhatTheOneBeforeWrote", "GPU trianglesOverOneAnotherAreThoseOfTheSoftwareDevice", "GPU submittingReturnsBeforeTheWorkIsDone", "GPU aFrameThatDrawsAllocatesNothingOnceItRan"]
+"test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_cuda_gpu_agrees_with_the_software_device" = ["GPU aDispatchReadsWhatTheOneBeforeWrote", "GPU submittingReturnsBeforeTheWorkIsDone", "GPU aBufferThatIsNotBoundIsAnError", "GPU aFrameThatComputesAllocatesNothingOnceItRan"]
+"test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu" = ["GPUEnds aVulkanDriverForTheCPUSaysThatItIsOne"]
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
@@ -193,3 +197,7 @@
 "test_stdlib_gpu_failing_driver_xplat.D3d12FailureTests.test_a_frame_is_free_when_the_device_is_done" = "changed C: each call of the driver fails in turn in a changed copy of the binding"
 "test_stdlib_gpu_failing_driver_xplat.D3d12FailureTests.test_a_closed_texture_is_gone_after_the_next_frame" = "changed C: each call of the driver fails in turn in a changed copy of the binding"
 "test_stdlib_gpu_failing_driver_xplat.D3d12FailureTests.test_everything_ends_with_the_device" = "changed C: each call of the driver fails in turn in a changed copy of the binding"
+"test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_ptx_of_the_cuda_toolkit_computes_the_same" = "another tool: NVIDIA's CUDA Toolkit compiles the shader"
+"test_stdlib_gpu_commands.GpuCommandTests.test_sets_are_found_again_and_never_written_while_in_use" = "changed package: the table of sets belongs to Library.GPU alone, so the test adds a module to a copy of it"
+"test_stdlib_gpu_commands.GpuCommandTests.test_a_stage_tells_a_new_resource_from_a_new_offset" = "changed package: the bindings of a stage belong to Library.GPU alone, so the test adds a module to a copy of it"
+"test_stdlib_gpu_commands.GpuCommandTests.test_vulkan_writes_no_set_twice_and_asks_once_for_a_barrier" = "changed C: a changed copy counts what the program does in each frame"

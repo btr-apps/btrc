@@ -126,13 +126,21 @@ struct Block {
 	i64 half = tokens * 4096 * 2;
 	MemoryRange<u8> head = header([key("tokenizer.ggml.tokens", KEY_ARRAY, array(KEY_STRING, tokens, words))], 2, [info("embeddings", [4096, tokens], GGML_F16, 0), info("norm", [3], GGML_F32, half)]);
 	TestDir folder = TestDir.create();
-	string path = folder.writeBytes("large.gguf", head);
-	File file = File.openReadWrite(path);
 	try {
-		file.writeAt(head.length + half, joined([f32Bytes([1, 2, 3]), zeros(20)]));
+		string path = folder.writeBytes("large.gguf", head);
+		File file = File.openReadWrite(path);
+		try {
+			file.writeAt(head.length + half, joined([f32Bytes([1, 2, 3]), zeros(20)]));
+		} finally {
+			file.close();
+		}
+		readsTheLargeFile(path, tokens);
 	} finally {
-		file.close();
+		folder.close();
 	}
+}
+
+void readsTheLargeFile(string path, i64 tokens) {
 	MappedFile map = MappedFile.openRead(path);
 	try {
 		GGUFFile model = GGUFCodec.decodeMapped(map);
@@ -150,7 +158,6 @@ struct Block {
 		Expect.equal(model.tensorF32("norm")[2], f32(3));
 	} finally {
 		map.close();
-		folder.close();
 	}
 }
 

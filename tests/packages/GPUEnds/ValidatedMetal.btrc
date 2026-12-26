@@ -149,15 +149,15 @@ MemoryRange<u8> shade(f32 digit) {
 
 /// The pipelines, buffers and textures of the test of bindings.
 class Bound {
-	@closes GPURenderPipeline white;
-	@closes GPURenderPipeline filled;
-	@closes GPURenderPipeline sampled;
-	@closes GPUComputePipeline add;
-	@closes GPUBuffer shades;
-	@closes GPUBuffer sums;
-	@closes GPUTexture four;
-	@closes GPUTexture six;
-	@closes GPUSampler sampler;
+	GPURenderPipeline white;
+	GPURenderPipeline filled;
+	GPURenderPipeline sampled;
+	GPUComputePipeline add;
+	GPUBuffer shades;
+	GPUBuffer sums;
+	GPUTexture four;
+	GPUTexture six;
+	GPUSampler sampler;
 
 	Bound(GPUDevice device) {
 		self.white = Bound.pipeline(device, "white");
@@ -175,7 +175,7 @@ class Bound {
 		return device.createRenderPipeline(RenderPipelineDesc(function(device, "column", GPUShaderStage.Vertex), function(device, pixel, GPUShaderStage.Pixel), label = pixel));
 	}
 
-	@closes @noThrow void close() {
+	void close() {
 		self.sampler.close();
 		self.six.close();
 		self.four.close();

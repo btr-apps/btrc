@@ -2,5 +2,7 @@
 
 /// The variable that says which of the programs it is.
 const string PROGRAM = "BTRC_TEST_PROGRAM";
-/// Its value for the program that breaks its CUDA device. The others are those of `validated`.
+/// Its value for the program that breaks its CUDA device. `validated` has those of Metal.
 const string LOSES_THE_GPU = "lose the GPU";
+/// Its value for the program that says what kind of GPU it finds.
+const string DESCRIBES_THE_GPU = "describe the GPU";

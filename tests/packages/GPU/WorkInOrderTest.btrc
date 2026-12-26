@@ -1,0 +1,416 @@
+//! Work on this computer's GPUs: each piece sees what the one before made, submitting doesn't wait, a frame that the GPU ends late is late, and
+//! a frame that repeats allocates nothing.
+
+import GPUTests.{Devices, OtherGPUs, SoftwareScenes};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
+import Library.Core.Math;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.Geometry.Rect;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, FrameStream, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
+import Library.Testing.{Expect, Test};
+
+const i32 WIDTH = 64;
+const i32 HEIGHT = 48;
+const i64 NUMBERS = 1000;
+/// How many of the numbers the shader changes.
+const u32 CHANGED = 990;
+const u32 COMPUTED = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+
+@gpu(vertex) f32x4 pulled(ReadBuffer<f32x4> corners) {
+	return corners[GPU.vertexIndex()];
+}
+
+@gpu(pixel) f32x4 tinted(f32x4 tint) {
+	f32x4 at = GPU.pixelPosition();
+	return f32x4(tint.x, tint.y, (at.x + at.y) / 128.0, tint.w);
+}
+
+@gpu(compute) void mix(ReadBuffer<u32> from, ReadWriteBuffer<u32> to, u32 count) {
+	u32 i = GPU.globalId().x;
+	if (i < count) {
+		to[i] = from[i] * 3 + i;
+	}
+}
+
+/// Keeps a GPU busy for some hundredths of a second. It uses fewer resources than the other shaders.
+@gpu(compute) void spin(ReadWriteBuffer<u32> to) {
+	u32 i = GPU.globalId().x;
+	u32 x = to[i];
+	for (u32 k = 0; k < 30000000; k += 1) {
+		x = x * 1664525 + 1013904223;
+	}
+	to[i] = x;
+}
+
+/// The shaders as modules for a device.
+class Work {
+	private GPUBuffer any;
+	private ShaderCalls shaders;
+
+	Work(GPUDevice device) {
+		self.any = device.createBuffer(256, BUFFER_USAGE_STORAGE);
+		self.shaders = ShaderCalls(device);
+	}
+
+	ShaderModule mixes { get => self.shaders.module(GPU.call(mix, self.any.argument(), self.any.argument(), 1)); }
+	ShaderModule spins { get => self.shaders.module(GPU.call(spin, self.any.argument())); }
+	ShaderModule pulls { get => self.shaders.module(GPU.call(pulled, self.any.argument())); }
+	ShaderModule tints { get => self.shaders.module(GPU.call(tinted, f32x4(0.0))); }
+
+	void close() {
+		self.any.close();
+	}
+}
+
+void withWork(GPUDevice device, Function<void(Work)> body) {
+	Work work = Work(device);
+	try {
+		body(work);
+	} finally {
+		work.close();
+	}
+}
+
+void withPipeline(GPUDevice device, ShaderModule shader, Function<void(GPUComputePipeline)> body) {
+	GPUComputePipeline pipeline = device.createComputePipeline(shader, "work");
+	try {
+		body(pipeline);
+	} finally {
+		pipeline.close();
+	}
+}
+
+void withBuffer(GPUDevice device, i64 size, u32 usage, Function<void(GPUBuffer)> body) {
+	GPUBuffer buffer = device.createBuffer(size, usage);
+	try {
+		body(buffer);
+	} finally {
+		buffer.close();
+	}
+}
+
+MemoryRange<u8> words(Vector<u32> numbers) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
+	for i, number in numbers {
+		Bytes.writeU32LE(bytes, i * 4, number);
+	}
+	return bytes;
+}
+
+/// Three dispatches in one pass, each of which reads what the one before wrote, then a copy to a buffer that the processor reads.
+void computesInOrder(GPUDevice device) {
+	Vector<u32> seed = [];
+	for (i64 i = 0; i < NUMBERS; i += 1) {
+		seed.push(u32(i * 7 + 1));
+	}
+	Vector<u32> a = seed.clone();
+	Vector<u32> b = seed.clone();
+	for (i64 i = 0; i < i64(CHANGED); i += 1) {
+		b[i] = a[i] * 3 + u32(i);
+		a[i] = b[i] * 3 + u32(i);
+		b[i] = a[i] * 3 + u32(i);
+	}
+	withWork(device, (work) => {
+		withPipeline(device, work.mixes, (pipeline) => {
+			withBuffer(device, NUMBERS * 4, COMPUTED, (first) => {
+				withBuffer(device, NUMBERS * 4, COMPUTED, (second) => {
+					withBuffer(device, NUMBERS * 4, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, (read) => {
+						first.writeBytes(0, words(seed));
+						second.writeBytes(0, words(seed));
+						GPUCommandEncoder encoder = device.createCommandEncoder("compute");
+						encoder.beginComputePass();
+						encoder.setComputePipeline(pipeline.id);
+						encoder.setPushConstants(2, SHADER_STAGE_COMPUTE, words([CHANGED]));
+						for (i32 round = 0; round < 3; round += 1) {
+							encoder.bindBuffer(0, round == 1 ? second.id : first.id);
+							encoder.bindBuffer(1, round == 1 ? first.id : second.id);
+							encoder.dispatch(16);
+						}
+						encoder.endComputePass();
+						encoder.copyBufferToBuffer(second.id, 0, read.id, 0, NUMBERS * 4);
+						device.queue.submit(encoder.finish());
+						MemoryRange<u8> got = read.readBytes(0, NUMBERS * 4);
+						for i, wanted in b {
+							Expect.equal(Bytes.readU32LE(got, i * 4), wanted, f"number {i} on {device.adapterInfo.name}");
+						}
+					});
+				});
+			});
+		});
+	});
+}
+
+@test void aDispatchReadsWhatTheOneBeforeWrote() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU(computesInOrder);
+}
+
+@test void aDispatchReadsWhatTheOneBeforeWroteOnTheSoftwareDevice() {
+	onSoftware(computesInOrder);
+}
+
+/// Two triangles at different depths that lie over one another, as rows of texels without gaps.
+MemoryRange<u8> drawnOver(GPUDevice device) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(i64(WIDTH) * i64(HEIGHT) * 4);
+	withWork(device, (work) => {
+		GPURenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(work.pulls, work.tints, depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "over"));
+		try {
+			GPUTexture color = device.createTexture(WIDTH, HEIGHT, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUTexture depth = device.createTexture(WIDTH, HEIGHT, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET);
+				try {
+					withBuffer(device, 96, BUFFER_USAGE_STORAGE, (corners) => {
+						corners.writeBytes(0, floatBytes([
+							-0.75, -0.75, 0.5, 1.0, 0.75, -0.75, 0.5, 1.0, -0.25, 0.875, 0.5, 1.0,
+							-0.5, -0.5, 0.25, 1.0, 1.0, 0.0, 0.75, 1.0, -0.5, 0.5, 0.25, 1.0,
+						]));
+						GPUCommandEncoder encoder = device.createCommandEncoder("over");
+						encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, clearColor = f64x4(0.125, 0.25, 0.5, 1.0))], DepthStencilAttachmentDesc(depth.id)));
+						encoder.setRenderPipeline(pipeline.id);
+						encoder.bindBuffer(0, corners.id);
+						encoder.setPushConstants(0, SHADER_STAGE_PIXEL, floatBytes([1.0, 0.25, 0.0, 1.0]));
+						encoder.draw(3);
+						encoder.bindBuffer(0, corners.id, 48);
+						encoder.setPushConstants(0, SHADER_STAGE_PIXEL, floatBytes([0.0, 0.75, 0.0, 1.0]));
+						encoder.draw(3);
+						encoder.endRenderPass();
+						device.queue.submit(encoder.finish());
+						made.copyFrom(texelsOf(color));
+					});
+				} finally {
+					depth.close();
+				}
+			} finally {
+				color.close();
+			}
+		} finally {
+			pipeline.close();
+		}
+	});
+	return made;
+}
+
+@test void trianglesOverOneAnotherAreThoseOfTheSoftwareDevice() {
+	Test.needs(TestNeed.GPU);
+	onBoth((device, software) => {
+		MemoryRange<u8> got = drawnOver(device);
+		MemoryRange<u8> wanted = drawnOver(software);
+		for (i64 i = 0; i < wanted.length; i += 1) {
+			// One rounding step.
+			Expect.lessOrEqual(Math.abs(i32(got[i]) - i32(wanted[i])), 1, f"byte {i % 4} of pixel {i / 4 % WIDTH}, {i / 4 / WIDTH}");
+		}
+	});
+}
+
+/// Whether submitting returns before the work is done, a read waits for it, and a write after that arrives.
+void submitsWithoutWaiting(GPUDevice device) {
+	withWork(device, (work) => {
+		withPipeline(device, work.spins, (pipeline) => {
+			withBuffer(device, 256, COMPUTED, (buffer) => {
+				buffer.writeBytes(0, MemoryRange.allocate<u8>(256));
+				bool isEarly = false;
+				for (i32 i = 0; i < 3; i += 1) {
+					GPUCommandEncoder encoder = device.createCommandEncoder("spin");
+					encoder.beginComputePass();
+					encoder.setComputePipeline(pipeline.id);
+					encoder.bindBuffer(0, buffer.id);
+					encoder.dispatch(1);
+					encoder.endComputePass();
+					i64 ticket = device.queue.submit(encoder.finish());
+					isEarly = isEarly || device.queue.poll() < ticket;
+				}
+				Expect.isTrue(isEarly, f"submitting returns before the work is done on {device.adapterInfo.name}");
+				Expect.notEqual(Bytes.readU32LE(buffer.readBytes(0, 4), 0), u32(0), "the shader ran before the read");
+				buffer.writeBytes(4, words([77]));
+				Expect.equal(Bytes.readU32LE(buffer.readBytes(4, 4), 0), u32(77));
+			});
+		});
+	});
+}
+
+@test(timeoutMs = 60000) void submittingReturnsBeforeTheWorkIsDone() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU(submitsWithoutWaiting);
+}
+
+/// The first of three frames keeps the device busy for longer than a refresh period.
+@test(timeoutMs = 60000) void aFrameThatKeepsTheGPUBusyIsLate() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	onOwnGPU((device) => {
+		withWork(device, (work) => {
+			withPipeline(device, work.spins, (pipeline) => {
+				withBuffer(device, 256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, (buffer) => {
+					IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(16, 16));
+					try {
+						chain.frameStream.displayRateHz = 59.94;
+						buffer.writeBytes(0, MemoryRange.allocate<u8>(256));
+						for (i32 i = 0; i < 3; i += 1) {
+							SwapchainFrame frame = Expect.notNull(chain.acquireNextDrawable(device.queue.poll()));
+							GPUCommandEncoder encoder = device.createCommandEncoder("frame");
+							if (i == 0) {
+								encoder.beginComputePass();
+								encoder.setComputePipeline(pipeline.id);
+								encoder.bindBuffer(0, buffer.id);
+								encoder.dispatch(1);
+								encoder.endComputePass();
+							}
+							device.queue.waitFor(device.queue.submitAndPresent(encoder.finish(), chain, frame));
+						}
+						FrameTiming slow = chain.frameStream[0];
+						FrameTiming quick = chain.frameStream[1];
+						Expect.isTrue(slow.overBudget, "the slow frame is late");
+						Expect.greaterThan(slow.finishedNs || 0, slow.presentNs);
+						Expect.isFalse(quick.overBudget, "the quick frame is in time");
+						Expect.greaterThan(quick.acquireNs, 0);
+						Expect.greaterOrEqual(quick.finishedNs || 0, quick.acquireNs);
+					} finally {
+						chain.close();
+					}
+				});
+			});
+		});
+	});
+}
+
+@test void aBufferThatIsNotBoundIsAnError() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU((device) => {
+		withWork(device, (work) => {
+			withPipeline(device, work.mixes, (pipeline) => {
+				withBuffer(device, 256, BUFFER_USAGE_STORAGE, (buffer) => {
+					GPUCommandEncoder encoder = device.createCommandEncoder("missing");
+					encoder.beginComputePass();
+					encoder.setComputePipeline(pipeline.id);
+					encoder.setPushConstants(2, SHADER_STAGE_COMPUTE, MemoryRange.allocate<u8>(4));
+					encoder.bindBuffer(1, buffer.id);
+					encoder.dispatch(1);
+					encoder.endComputePass();
+					Expect.throws(() => {
+						device.queue.submit(encoder.finish());
+					}, "the shader's buffer 0 isn't bound (command 4, dispatch)");
+				});
+			});
+		});
+	});
+}
+
+/// What a frame uses. Nothing draws where there's no pipeline for it.
+class FrameParts {
+	GPUComputePipeline mix;
+	GPURenderPipeline? draw;
+	GPUTexture? depth;
+	GPUBuffer a;
+	GPUBuffer b;
+	MemoryRange<u8> word = MemoryRange.allocate<u8>(4);
+	MemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
+
+	FrameParts(GPUComputePipeline mix, GPURenderPipeline? draw, GPUTexture? depth, GPUBuffer a, GPUBuffer b) {
+		self.mix = mix;
+		self.draw = draw;
+		self.depth = depth;
+		self.a = a;
+		self.b = b;
+	}
+
+	/// Computes, draws if there's something for it, and copies.
+	void record(GPUCommandEncoder encoder, GPUCommandBuffer commands, Handle<GPUTexture> target) {
+		encoder.reset();
+		encoder.beginComputePass();
+		encoder.setComputePipeline(self.mix.id);
+		encoder.setPushConstants(2, SHADER_STAGE_COMPUTE, self.word);
+		for (i32 round = 0; round < 3; round += 1) {
+			encoder.bindBuffer(0, round == 1 ? self.b.id : self.a.id);
+			encoder.bindBuffer(1, round == 1 ? self.a.id : self.b.id);
+			encoder.dispatch(2);
+		}
+		encoder.endComputePass();
+		GPURenderPipeline? draw = self.draw;
+		GPUTexture? depth = self.depth;
+		if (draw != null && depth != null) {
+			encoder.beginRenderPass(ColorAttachmentDesc(target), DepthStencilAttachmentDesc(depth.id));
+			encoder.setRenderPipeline(draw.id);
+			encoder.setViewport(Rect(0.0, 0.0, f64(WIDTH), f64(HEIGHT)));
+			encoder.setScissor(Rect(0.0, 0.0, f64(WIDTH), f64(HEIGHT)));
+			for (i32 t = 0; t < 2; t += 1) {
+				encoder.bindBuffer(0, self.a.id, i64(t) * 48);
+				encoder.setPushConstants(0, SHADER_STAGE_PIXEL, self.tint);
+				encoder.draw(3);
+			}
+			encoder.endRenderPass();
+		}
+		encoder.copyBufferToBuffer(self.b.id, 0, self.a.id, 2048, 64);
+		encoder.finishInto(commands);
+	}
+}
+
+/// How much twenty equal frames allocate after twenty others. Each uploads, computes, draws and presents if there's a `chain`, and copies.
+i64 allocatedByFrames(GPUDevice device, FrameParts parts, IGPUSwapchain? chain) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
+	GPUCommandEncoder encoder = device.createCommandEncoder("frame");
+	GPUCommandBuffer commands = GPUCommandBuffer.empty("frame");
+	i64 before = 0;
+	for (i32 n = 0; n < 40; n += 1) {
+		if (n == 20) {
+			before = Runtime.allocationCount();
+		}
+		SwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(device.queue.poll());
+		parts.a.writeBytes(0, bytes);
+		parts.record(encoder, commands, frame == null ? Handle<GPUTexture>() : frame.textureId);
+		i64 ticket = frame == null || chain == null ? device.queue.submit(commands) : device.queue.submitAndPresent(commands, chain, frame);
+		// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
+		device.queue.waitFor(n < 19 ? Math.max(ticket - 2, 0) : ticket);
+	}
+	return Runtime.allocationCount() - before;
+}
+
+@test void aFrameThatComputesAllocatesNothingOnceItRan() {
+	Test.needs(TestNeed.GPU);
+	onOtherGPUs((device) => {
+		withWork(device, (work) => {
+			withPipeline(device, work.mixes, (pipeline) => {
+				withBuffer(device, 4096, COMPUTED, (a) => {
+					withBuffer(device, 4096, COMPUTED, (b) => {
+						Expect.equal(allocatedByFrames(device, FrameParts(pipeline, null, null, a, b), null), 0);
+					});
+				});
+			});
+		});
+	});
+}
+
+/// Metal's own objects are new in each frame, and `Library.GPU` holds them, so Metal has a test of its own.
+@test void aFrameThatDrawsAllocatesNothingOnceItRan() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		if (device.adapterInfo.kind == GPUBackendKind.Metal) {
+			return;
+		}
+		withWork(device, (work) => {
+			withPipeline(device, work.mixes, (pipeline) => {
+				GPURenderPipeline draw = device.createRenderPipeline(RenderPipelineDesc(work.pulls, work.tints, colorTargets = [ColorTargetState(GPUFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "frame"));
+				try {
+					GPUTexture depth = device.createTexture(WIDTH, HEIGHT, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET);
+					try {
+						IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(WIDTH, HEIGHT));
+						try {
+							withBuffer(device, 4096, COMPUTED, (a) => {
+								withBuffer(device, 4096, COMPUTED, (b) => {
+									Expect.equal(allocatedByFrames(device, FrameParts(pipeline, draw, depth, a, b), chain), 0);
+								});
+							});
+						} finally {
+							chain.close();
+						}
+					} finally {
+						depth.close();
+					}
+				} finally {
+					draw.close();
+				}
+			});
+		});
+	});
+}
