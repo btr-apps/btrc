@@ -334,7 +334,7 @@ class UIWebTest(ChromeTest):
     def test_the_look_of_an_app_s_own(self):
         """Its colors in light and in dark, its corners and its fonts, on what the page paints and on the browser's controls. A person
         who has forced the colors of all pages has those."""
-        chrome = self.window("Themed", THEMED)
+        chrome = self.window("Themed", THEMED, "Library.Image")
         found = lambda words: f"getComputedStyle([...document.querySelectorAll('label')].find((each) => each.innerText == '{words}'))"
         style = lambda path: f"getComputedStyle(document.querySelector('{path}'))"
         look = ("[" + ", ".join([
@@ -511,6 +511,8 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "Ask")
         chrome.wait(0.5)
         self.assertIn("refused here", " ".join(chrome.errors))
+        chrome.key("Escape", number=27)  # a command behind a dialog has no keys
+        chrome.wait(0.5)
         chrome.key("h", "KeyH", 72, modifiers=2)
         self.says(chrome, "said: hello")
 
