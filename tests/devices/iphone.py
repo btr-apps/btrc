@@ -1,5 +1,5 @@
 """An iPhone in Apple's simulator, on a Mac with Xcode. The device is one of its own, `btrc-devices-iphone`. It takes a
-gigabyte or more, so everyone who needs a simulator shares it, and nothing here shuts it down or erases it.
+gigabyte or more, so everyone who needs a simulator shares this one.
 
 Its programs are processes of this Mac, so their folder is an ordinary one. A program that uses UIKit is installed and
 launched as an app, one at a time, because only one is on the screen.
@@ -27,7 +27,8 @@ NAME, MODEL = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType.iPho
 OLDEST = "17.0"  # the version of iOS that spec/targets/ios.btrd is for
 NOTE_EXITSTATUS = 0x04000000  # of sys/event.h: a program that this one didn't start tells its exit status too
 # Runs in the program before its `main`. It goes to the program's folder, and for an app it also takes the file for the
-# output and waits until the exit status is watched. The program's own children get nothing of it.
+# output and waits until the exit status is watched. The program's own children get nothing of it. It's in C because simctl
+# can't name the folder, and because btrc has no function yet that runs when a library is loaded.
 ENTER = """#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -101,6 +102,9 @@ class Simulator(Device):
         if not found():
             xcrun("simctl", "create", NAME, MODEL)
         xcrun("simctl", "bootstatus", found()["udid"], "-b")
+
+    def stop(self) -> None:
+        xcrun("simctl", "shutdown", NAME)
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
         variables = {"SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
