@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum Quality { Draft, Full }
+
+void enumErrors18() {
+	Quality.Draft = Quality.Full; // 9: error E0108: '=' needs an expression that can be assigned to
+}

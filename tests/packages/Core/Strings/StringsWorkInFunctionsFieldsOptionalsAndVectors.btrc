@@ -1,0 +1,30 @@
+//! Moved from test_strings.Strings.
+
+import Library.Testing.Test;
+
+class Label {
+	public string text;
+	public string? note = null;
+
+	public Label(string text) {
+		self.text = text;
+	}
+}
+
+string pick(string? maybe) {
+	return maybe || "untitled";
+}
+
+@test void stringsWorkInFunctionsFieldsOptionalsAndVectors() {
+	Test.prints(["kick", "untitled", "snare", "2", "hat"]);
+	Label label = Label("kick");
+	Console.print(label.text);
+	Console.print(pick(label.note));
+	label.note = "snare";
+	Console.print(pick(label.note));
+	Vector<string> names = Vector<string>(2);
+	names.push("kick");
+	names.push("hat");
+	Console.print(names.length);
+	Console.print(names.get(1));
+}

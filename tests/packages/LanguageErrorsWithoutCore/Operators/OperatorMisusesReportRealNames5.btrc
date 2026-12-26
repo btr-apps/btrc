@@ -1,0 +1,11 @@
+//! Moved from test_operators.Operators.
+
+class A {
+	public i64 operator []=(i64 i, i64 v) { // 13: error E0103: 'operator []=' must give void, found i64
+		return v;
+	}
+}
+
+void operatorMisusesReportRealNames5() {
+	Console.print(true);
+}

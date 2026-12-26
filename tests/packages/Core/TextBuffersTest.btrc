@@ -1,0 +1,112 @@
+//! Moved from test_text_buffer.TextBuffers.
+
+import Library.Core.Memory.Runtime;
+import Library.Core.Text.TextBuffer;
+import Library.Testing.Test;
+
+class Counter { public i64 value = 1; public Counter() {} }
+
+class Label {
+    TextBuffer buffer = TextBuffer();
+    Function<string(TextBuffer)> text;
+    public string shown = "";
+    public Label(@lazy Function<string(TextBuffer)> text) { self.text = text; }
+    public string draw() {
+        self.shown = self.buffer.write(self.text);
+        return self.shown;
+    }
+}
+
+i64 cost(Label label, Counter counter) {
+    label.draw();
+    label.draw();
+    label.draw();
+    i64 before = Runtime.allocationCount();
+    for (i64 i = 0; i < 100; i += 1) {
+        counter.value += 1;
+        label.draw();
+    }
+    return Runtime.allocationCount() - before;
+}
+
+string checked(i64 value) {
+    if (value == 3) { throw StateError("three"); }
+    return "ok";
+}
+
+@test void aLambdaInTheTextHasItsOwnFStrings() {
+	Test.prints(["<1><2> 1", "<1><2> 2", "<1><2> 3"]);
+	Counter counter = Counter();
+	Function<string(i64)> mark = (i64 value) => f"<{value}>";
+	Label label = Label(f"{mark(1)}{((i64 value) => f"<{value}>")(2)} {counter.value}");
+	for (i64 i = 1; i < 4; i += 1) { counter.value = i; Console.print(label.draw()); }
+}
+
+@test void aTextThatChangesAllocatesNothing() {
+	Test.prints(["0 101 clips", "0 201", "0 fixed"]);
+	Counter counter = Counter();
+	Label clips = Label(f"{counter.value} clips");
+	Console.print(f"{cost(clips, counter)} {clips.shown}");
+	Label either = Label(counter.value > 999 ? "many" : f"{counter.value}");
+	Console.print(f"{cost(either, counter)} {either.shown}");
+	Label fixed = Label("fixed");
+	Console.print(f"{cost(fixed, counter)} {fixed.shown}");
+}
+
+@test void aTextThatGrowsGetsNewMemoryAndAnEmptyOneIsEmpty() {
+	Test.prints(["true", "0", "true"]);
+	Counter counter = Counter();
+	string piece = "0123456789";
+	Label label = Label(f"{piece}{piece}{counter.value}");
+	label.draw();
+	for (i64 i = 0; i < 7; i += 1) { piece = piece + piece; label.draw(); }
+	Console.print(label.shown == piece + piece + "1");
+	Label empty = Label(f"{""}");
+	empty.draw();
+	Console.print(f"{empty.draw().length}");
+	piece = "x";
+	Console.print(label.draw() == "xx1");
+}
+
+@test void aTextThatSomebodyKeepsStaysAsItWas() {
+	Test.prints(["1, 2, 3, 4", "4"]);
+	Counter counter = Counter();
+	Label label = Label(f"{counter.value}");
+	Vector<string> kept = [];
+	for (i64 i = 1; i < 5; i += 1) {
+		counter.value = i;
+		kept.push(label.draw());
+	}
+	Console.print(string.join(kept, ", "));
+	Console.print(label.shown);
+}
+
+@test void afterAnErrorTheNextTextIsRight() {
+	Test.prints(["1 ok 1", "2 ok 2", "three", "4 ok 4", "5 ok 5"]);
+	Counter counter = Counter();
+	Label label = Label(f"{counter.value} {checked(counter.value)} {counter.value}");
+	for (i64 i = 1; i < 6; i += 1) {
+		counter.value = i;
+		try { Console.print(label.draw()); } catch (IError error) { Console.print(error.message()); }
+	}
+}
+
+@test void onlyTheFirstFStringUsesTheMemory() {
+	Test.prints(["a 1 b 1", "a 2 b 2", "a 3 b 3", "<3>[3]", "<4>[4]", "<5>[5]"]);
+	Counter counter = Counter();
+	Label inside = Label(f"a {f"{counter.value}"} b {counter.value}");
+	for (i64 i = 1; i < 4; i += 1) { counter.value = i; Console.print(inside.draw()); }
+	Label beside = Label(f"<{counter.value}>" + f"[{counter.value}]");
+	for (i64 i = 3; i < 6; i += 1) { counter.value = i; Console.print(beside.draw()); }
+}
+
+@test void theBufferCanBeNamedAndWrittenToDirectly() {
+	Test.prints(["7 bars", "take 1"]);
+	Counter counter = Counter();
+	Function<string(TextBuffer)> bars = (buffer) => f"{counter.value} bars";
+	counter.value = 7;
+	TextBuffer own = TextBuffer();
+	Console.print(own.write(bars));
+	counter.value = 1;
+	Console.print(own.write(f"take {counter.value}"));
+}

@@ -1,0 +1,9 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	@get public i64 x = 1; // 2: error E0122: '@get' is for an object property getter with no parameters
+}
+
+void propertyMisusesReportRealNames26() {
+	Console.print(true);
+}

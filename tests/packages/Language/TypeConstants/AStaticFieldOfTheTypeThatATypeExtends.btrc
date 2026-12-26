@@ -1,0 +1,21 @@
+//! Moved from test_type_constants.TypeConstants.
+
+import Library.Testing.Test;
+
+class Own {
+	public static i64 count = 77;
+	public static const i64 MOST = 5;
+	public Own() {}
+}
+
+class Heir extends Own {
+	public Heir() { super(); }
+}
+
+@test void aStaticFieldOfTheTypeThatATypeExtends() {
+	Test.prints(["78", "78", "5"]);
+	Heir.count += 1;
+	Console.print(Heir.count);
+	Console.print(Own.count);
+	Console.print(Heir.MOST);
+}

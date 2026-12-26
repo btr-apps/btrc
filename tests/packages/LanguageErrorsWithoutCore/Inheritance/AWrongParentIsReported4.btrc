@@ -1,0 +1,18 @@
+//! Moved from test_inheritance.Inheritance.
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+abstract class A implements Clip { } // 29: error E0103: expected an interface, found Clip
+
+void aWrongParentIsReported4() {
+	Console.print(true);
+}

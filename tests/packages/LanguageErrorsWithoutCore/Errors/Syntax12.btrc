@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+i32 cube(i32 x); // 16: error E0001: expected '{', found ';'
+
+void syntax12() {
+	Console.print(cube(2));
+}

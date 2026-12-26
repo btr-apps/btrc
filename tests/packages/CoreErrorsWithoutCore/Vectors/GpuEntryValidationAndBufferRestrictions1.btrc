@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void gpuEntryValidationAndBufferRestrictions1() {
+	GPU.waitForWorkgroup(); // 2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop there, where every thread of a workgroup comes
+}

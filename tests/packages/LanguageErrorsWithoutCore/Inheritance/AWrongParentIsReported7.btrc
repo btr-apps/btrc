@@ -1,0 +1,20 @@
+//! Moved from test_inheritance.Inheritance.
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+class A extends B { } // 7: error E0129: 'A' can't inherit from itself
+
+class B extends A { } // 7: error E0129: 'B' can't inherit from itself
+
+void aWrongParentIsReported7() {
+	Console.print(true);
+}

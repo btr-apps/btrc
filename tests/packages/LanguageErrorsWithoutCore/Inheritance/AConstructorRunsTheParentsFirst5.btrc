@@ -1,0 +1,18 @@
+//! Moved from test_inheritance.Inheritance.
+
+interface IShape { f64 area(); }
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) { self.plays = plays; }
+	public abstract f64 seconds();
+	public i64 twice() { return self.plays * 2; }
+	private i64 hidden() { return 1; }
+	public T same<T>(T value) { return value; }
+}
+
+class A extends Clip { public i64 n = 1; public A() { super(self.n); } public override f64 seconds() { return 1.0; } } // 61: error E0116: 'self' can't be used before the constructor of the type that its type extends has run
+
+void aConstructorRunsTheParentsFirst5() {
+	Console.print(true);
+}

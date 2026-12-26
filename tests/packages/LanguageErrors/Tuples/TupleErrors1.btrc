@@ -1,0 +1,9 @@
+//! Moved from test_tuples.Tuples.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors1() {
+	var (a, b, c) = pair(); // 18: error E0103: expected 3 elements, found (i64, string)
+}

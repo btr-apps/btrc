@@ -1,0 +1,203 @@
+//! Moved from test_collections.Collections.
+
+import Library.Testing.Test;
+
+i32 sum(IIterable<i32> items) {
+    i32 all = 0;
+    for each in items { all += each; }
+    return all;
+}
+
+@test void aListInACallTakesTheTypeOfItsItemsFromAnInterface() {
+	Test.prints(["3", "0"]);
+	Console.print(sum([1, 2]));
+	Console.print(sum([]));
+}
+
+class Squares implements IIterable<(string, i64)> {
+	public i64 made = 0;
+	public Squares() {}
+	public i64 length { get => 3; }
+	public (string, i64) get(i64 index) {
+		self.made += 1;
+		return (f"n{index}", index * index);
+	}
+}
+
+class Box {
+	public i64 size;
+	public Box(i64 size) { self.size = size; }
+	public ~Box() { Console.print(self.size); }
+}
+
+void showBoxes() {
+	Vector<(Box, string)> boxes = [(Box(1), "one"), (Box(2), "two")];
+	for box, name in boxes { Console.print(f"{name} {box.size}"); }
+}
+
+@test void aLoopOverAnythingThatGivesPairs() {
+	Test.prints(["n0 0", "n2 4", "3", "3", "11", "12", "13", "one 1", "two 2", "1", "2", "c"]);
+	Squares squares = Squares();
+	for name, square in squares {
+		if (square == 1) { continue; }
+		Console.print(f"{name} {square}");
+	}
+	Console.print(squares.made);
+	Vector<(string, i64)> pairs = [("a", 1), ("b", 2), ("c", 3)];
+	i64 total = 0;
+	for key, value in pairs { total += value; if (key == "b") { break; } }
+	Console.print(total);
+	for key, value in pairs { value += 10; Console.print(value); }
+	Function<void()> later = () => {};
+	for key, value in pairs { later = () => { Console.print(key); }; }
+	showBoxes();
+	later();
+}
+
+class Range implements IIterable<i64> {
+	public i64 start;
+	public i64 count;
+
+	public Range(i64 start, i64 count) {
+		self.start = start;
+		self.count = count;
+	}
+
+	public i64 length { get => self.count; }
+
+	public i64 get(i64 index) {
+		return self.start + index;
+	}
+}
+
+i64 countAll<T>(IIterable<T> items) {
+	i64 seen = 0;
+	for item in items {
+		seen += 1;
+	}
+	return seen;
+}
+
+/// Iterates over Vector<T>, inline literals, empty vectors, custom IIterable<T>, nested loops,
+/// generic functions, and keeps its internal variables (`source`, `index`) hygienic.
+@test void forInIteratesVectorsCustomIterablesAndGenerics() {
+	Test.prints(["kick", "snare", "60", "13", "0", "3", "2", "99", "88"]);
+	i64 source = 99;
+	i64 index = 88;
+	for name in ["kick", "snare"] {
+		Console.print(name);
+	}
+	i64 total = 0;
+	for n in [i64(10), 20, 30] {
+		total += n;
+	}
+	Console.print(total);
+	i64 rangeSum = 0;
+	for n in Range(3, 4) {
+		if (n == 5) {
+			continue;
+		}
+		rangeSum += n;
+	}
+	Console.print(rangeSum);
+	Vector<i64> none = [];
+	i64 emptyCount = 0;
+	for x in none {
+		emptyCount += 1;
+	}
+	Console.print(emptyCount);
+	Console.print(countAll([i64(1), 2, 3]));
+	i64 nested = 0;
+	for row in [[i64(1)], [i64(2), 3]] {
+		for cell in row {
+			if (cell == 3) {
+				break;
+			}
+			nested += 1;
+		}
+	}
+	Console.print(nested);
+	Console.print(source);
+	Console.print(index);
+}
+
+class Note {
+	public i64 pitch;
+
+	public Note(i64 pitch) {
+		self.pitch = pitch;
+	}
+
+	~Note() {
+		Console.print(0 - self.pitch);
+	}
+}
+
+i64 findPitch(Vector<Note> notes, i64 wanted) {
+	for note in notes {
+		if (note.pitch == wanted) {
+			return note.pitch;
+		}
+	}
+	return 0;
+}
+
+@test void forInReleasesObjectsOnContinueBreakAndReturn() {
+	Test.prints(["2", "10", "-1", "-2", "-3"]);
+	var notes = [Note(1), Note(2), Note(3)];
+	Console.print(findPitch(notes, 2));
+	Console.print(i64(10));
+}
+
+@test void mapLiteralAndMapLoopErrorsAreReported() {
+	Test.prints(["3", "3"]);
+	Map<string, i64> all = {"a": 3};
+	var one = {"a": i64(3)};
+	Console.print(all["a"] || 0);
+	Console.print(one["a"] || 0);
+}
+
+i64 findByName(Map<string, Note> items) {
+	for name, note in items {
+		if (note.pitch == 2) {
+			return note.pitch;
+		}
+	}
+	return 0;
+}
+
+@test void mapLiteralsAndForInMapWorkWithInferenceAndObjects() {
+	Test.prints(["2", "kick: 3", "snare: 1", "0", "3", "size=1", "2", "b: 1", "10", "-1", "-1", "-2", "-3"]);
+	Map<string, i64> plays = {"kick": 3, "snare": 1};
+	Console.print(plays.length);
+	for name, count in plays {
+		Console.print(f"{name}: {count}");
+	}
+	Map<string, i64> empty = {};
+	Console.print(empty.length);
+	var widened = {"a": i32(1), "b": i64(2)};
+	i64 total = 0;
+	for key, value in widened {
+		total += value;
+	}
+	Console.print(total);
+	Console.print(f"size={ {"x": i64(1)}.length }");
+	var notes = {"one": Note(1), "two": Note(2), "three": Note(3)};
+	Console.print(findByName(notes));
+	bool flag = false;
+	var chosen = flag ? {"a": Note(9)} : {"b": Note(1)};
+	for label, note in chosen {
+		Console.print(f"{label}: {note.pitch}");
+	}
+	Console.print(i64(10));
+}
+
+/// Short-circuiting evaluates only the chosen branch, and reference-counted items are released cleanly.
+@test void vectorLiteralsStayExpressionsUnderShortCircuitAndReleaseObjects() {
+	Test.prints(["1", "2", "-2", "10", "-1"]);
+	bool flag = false;
+	var chosen = flag ? [Note(9)] : [Note(1)];
+	Console.print(chosen.get(0).pitch);
+	Console.print([Note(2)].get(0).pitch);
+	Console.print(i64(10));
+}
