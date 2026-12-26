@@ -198,6 +198,7 @@ class Try {
 				}
 				Checks seen = self.shown.shoot(session, "light");
 				seen.texts();
+				seen.places();
 				seen.expect(seen.ground.luminance > 0.7, f"the window's ground is {written(seen.ground)}");
 				seen.expect(self.sound.volume.text == "80%", f"the volume is {self.sound.volume.text}");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
@@ -205,12 +206,14 @@ class Try {
 			case 1:
 				Checks seen = self.shown.shoot(session, "dark");
 				seen.texts();
+				seen.places();
 				seen.expect(seen.ground.luminance < 0.1, f"the window's ground is {written(seen.ground)}");
 				self.commands.press("sound.change");
 				tell(seen);
 			case 2:
 				Checks seen = self.shown.shoot(session, "changed");
 				seen.texts();
+				seen.places();
 				seen.expect(self.sound.volume.text == "25%" && self.sound.device.text == "Studio Monitors" && self.sound.name.value == "Kitchen", "the three values aren't there");
 				for each in self.parts {
 					var (name, part) = each;
@@ -225,6 +228,7 @@ class Try {
 			case 3:
 				Checks seen = self.shown.shoot(session, "hidden");
 				seen.texts();
+				seen.places();
 				seen.expect(!isShown(session, "Name"), "the row with the name is still there");
 				self.isOpen.value = false;
 				self.commands.press("sound.reset");
@@ -233,6 +237,7 @@ class Try {
 			case 4:
 				Checks seen = self.shown.shoot(session, "again");
 				seen.texts();
+				seen.places();
 				seen.expect(isShown(session, "Name"), "the row with the name isn't there again");
 				for each in self.parts {
 					var (name, part) = each;
@@ -245,6 +250,7 @@ class Try {
 				Checks seen = self.shown.shoot(session, "narrow");
 				seen.bars();
 				seen.texts();
+				seen.places();
 				seen.margin(false);
 				seen.expect(Math.abs(seen.size.width - 360.0) < 1.0, f"the window is {seen.size.width} points wide");
 				for each in self.parts {
@@ -301,6 +307,7 @@ class Lists {
 				Checks seen = self.shown.shoot(session, "list");
 				seen.bars();
 				seen.texts();
+				seen.places();
 				seen.expect(isShown(session, "Song 1") && isShown(session, "Field 1"), "the list doesn't begin with its first row");
 				seen.ends(self.fields[0], "the first field");
 				session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, Clock.monotonicNanos(), HeldKeys()));
@@ -309,24 +316,28 @@ class Lists {
 			case 1:
 				Checks seen = self.shown.shoot(session, "list-chosen");
 				seen.texts();
+				seen.places();
 				seen.chosen(self.shown.shotOf("list"), Rect(place.x, place.y + 48.0, place.width - 24.0, 24.0));
 				session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 1000000.0));
 				tell(seen);
 			case 2:
 				Checks seen = self.shown.shoot(session, "list-far");
 				seen.texts();
+				seen.places();
 				seen.expect(!isShown(session, "Song 1") && isShown(session, "Song 41670"), "the list isn't 1,000,000 points further down");
 				session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 9000000.0));
 				tell(seen);
 			case 3:
 				Checks seen = self.shown.shoot(session, "list-end");
 				seen.texts();
+				seen.places();
 				seen.expect(isShown(session, "Song 100000"), "the last row isn't there at the end");
 				self.count(session);
 				tell(seen);
 			default:
 				Checks seen = self.shown.shoot(session, "list-counted");
 				seen.texts();
+				seen.places();
 				seen.expect(!isShown(session, "Song 100000"), "the list hasn't moved while it was counted");
 				tell(seen);
 		}

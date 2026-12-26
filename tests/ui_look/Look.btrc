@@ -252,6 +252,7 @@ public class LookWindow {
 				Checks seen = self.shoot(session, "contrast");
 				seen.margin(null);
 				seen.texts(HIGH_CONTRAST);
+				seen.places();
 				seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
@@ -302,6 +303,7 @@ public class LookWindow {
 			case 11:
 				Checks seen = self.shoot(session, "moved");
 				seen.texts();
+				seen.places();
 				self.hasMoved(session, seen);
 				self.commands.press("app.louder");
 				self.tell(seen);
@@ -330,6 +332,7 @@ public class LookWindow {
 			seen.expect(session.themeMode == ThemeMode.HighContrast, f"the mode is {session.themeMode} in the person's high contrast");
 			seen.margin(null, session.backend.colorOf(Ink.Canvas));
 			seen.texts(HIGH_CONTRAST);
+			seen.places();
 			seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 			return;
 		}
@@ -338,6 +341,7 @@ public class LookWindow {
 			seen.card(isDark);
 		}
 		seen.texts();
+		seen.places();
 		if (accent != null) {
 			seen.accent(self.slider, accent);
 		}

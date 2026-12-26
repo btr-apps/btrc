@@ -35,6 +35,10 @@ const u32 BREEZE_DARK_BUTTON = 0xFF292C30;
 const u32 BREEZE_ACCENT = 0xFF3DAEE9;
 /// The contrast that a text needs with what is behind it (WCAG 2.2, level AA).
 const f64 LEAST_CONTRAST = 4.5;
+/// The least contrast of the line that shows where a field, a box or a rail is.
+const f64 LEAST_LINE_CONTRAST = 3.0;
+/// In how many steps such a line comes near to the color of the text.
+const i64 LINE_STEPS = 20;
 /// How much white is in the cards on a dark ground of a theme, and on a light one.
 const f64 DARK_CARD_PART = 0.06;
 const f64 LIGHT_CARD_PART = 0.7;
@@ -75,6 +79,8 @@ class QtColors {
 	/// One pixel, on which a brush of Qt shows its color.
 	private const QImage spot;
 	private const Map<Ink, Color> known = {};
+	/// What the controls of each kind have for `Window`, by `lineSourceOf`.
+	private const Map<ControlKind, Color> lineSources = {};
 	/// What is behind the texts of the window and of a button, once a color has been chosen for one.
 	private Vector<Color>? grounds = null;
 	private const Map<u32, QBrush> brushes = {};
@@ -106,6 +112,7 @@ class QtColors {
 	private void forget() {
 		self.known.clear();
 		self.texts.clear();
+		self.lineSources.clear();
 		self.grounds = null;
 	}
 
@@ -223,10 +230,59 @@ class QtColors {
 		QPushButton button = makeQPushButton(self.qt);
 		button.setPalette(self.newPalette());
 		QImage drawn = button.grab(qRectOf(0, 0, 64, 24)).toImage();
-		for eighth in [2, 4, 6] {
+		for (i32 eighth = 2; eighth <= 6; eighth += 2) {
 			found.push(colorIn(drawn.pixel(drawn.width() / 2, drawn.height() * eighth / 8)));
 		}
 		return found;
+	}
+
+	/// What a control of `kind` has for `Window`, from which a style makes the line around a field or a box and that of a rail. A card has
+	/// the ground of a field, so on a card this line is all that shows where a control is. Fusion's can't be seen in the dark, and this comes
+	/// as near to the color of the text as it takes for a line with enough contrast. A style that makes its lines from something else keeps them.
+	Color lineSourceOf(ControlKind kind) {
+		Color? known = self.lineSources[kind];
+		if (known != null) {
+			return known;
+		}
+		Color own = self.role(QPaletteColorRole.Window);
+		Color text = self.role(QPaletteColorRole.WindowText);
+		QWidget card = makeQWidget(self.qt);
+		card.setPalette(self.paletteWith([(QPaletteColorRole.Window, self.of(Ink.Elevated) as Color?)]));
+		QWidget sample = sampleOf(self.qt, kind, card);
+		sample.setGeometry(qRectOf(8, 8, 80, 24));
+		i64 low = 0;
+		i64 high = LINE_STEPS;
+		Color found = own;
+		if (!self.isLineSeen(card, sample, kind, own) && self.isLineSeen(card, sample, kind, text)) {
+			while (high - low > 1) {
+				i64 middle = (low + high) / 2;
+				if (self.isLineSeen(card, sample, kind, mixed(own, text, f64(middle) / f64(LINE_STEPS)))) {
+					high = middle;
+				} else {
+					low = middle;
+				}
+			}
+			found = mixed(own, text, f64(high) / f64(LINE_STEPS));
+		}
+		self.lineSources[kind] = found;
+		return found;
+	}
+
+	/// Whether the style draws a line for `sample` that can be told from the card and from the window, if `window` is its color for `Window`.
+	/// It looks at the pixels: at the middle row of a box, and at a column of a field or a rail.
+	private bool isLineSeen(QWidget card, QWidget sample, ControlKind kind, Color window) {
+		sample.setPalette(self.paletteWith([(QPaletteColorRole.Window, window as Color?)]));
+		QImage drawn = card.grab(qRectOf(0, 0, 96, 40)).toImage();
+		i32 width = drawn.width();
+		i32 height = drawn.height();
+		bool isAcross = kind == ControlKind.Switch;
+		for (i32 i = 0; i < (isAcross ? width : height); i += 1) {
+			Color color = colorIn(isAcross ? drawn.pixel(i, height / 2) : drawn.pixel(width * 2 / 3, i));
+			if (Math.min(color.contrast(self.of(Ink.Elevated)), color.contrast(self.of(Ink.Canvas))) >= LEAST_LINE_CONTRAST) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private Color role(QPaletteColorRole role) {
@@ -286,6 +342,19 @@ class QtColors {
 		}
 		return made;
 	}
+}
+
+/// Whether only a line that the style draws shows where a control of `kind` is.
+bool isInLine(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Switch || kind == ControlKind.Slider;
+}
+
+/// A control of `kind` with nothing in it, inside of `card`.
+QWidget sampleOf(Qt qt, ControlKind kind, QWidget card) {
+	if (kind == ControlKind.Switch) {
+		return makeQCheckBox(qt, card);
+	}
+	return kind == ControlKind.Slider ? makeQSlider(qt, QtOrientation.Horizontal, card) : makeQLineEdit(qt, card);
 }
 
 /// Whether the person wants no animations. A desktop says so itself, and Plasma's switch also sets the time that they take to 0.

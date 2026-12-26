@@ -13,6 +13,8 @@ import Library.UI.View.View;
 /// The least contrast of a text with what is behind it, and the one in a high contrast.
 public const f64 TEXT_CONTRAST = 4.5;
 public const f64 HIGH_CONTRAST = 7.0;
+/// The least contrast of the line or the mark by which a person sees where a control is.
+public const f64 PLACE_CONTRAST = 3.0;
 /// The widest gap between two words of a text in the usual size.
 const f64 WORD_GAP = 7.0;
 
@@ -280,17 +282,9 @@ public class Checks {
 	/// Each label and each button's title can be read: its strongest pixel has at least this contrast with what is behind it. The texts in
 	/// fields, pickers and menus aren't looked at, and neither is one that the edge of a scroll view cuts off.
 	public void texts(f64 least = TEXT_CONTRAST) {
-		Rect whole = Rect(0.0, 0.0, self.size.width, self.size.height);
-		// What can be seen of each node by the scroll views that it's in.
-		HandleMap<View, Rect> shown = HandleMap<View, Rect>();
-		for node in self.session.inspectTree() {
-			Rect around = shown[node.parentHandle] || whole;
-			shown[node.handle] = node.kind == ControlKind.Viewport ? around.intersection(node.frame) || Rect() : around;
-			if (!node.visible || node.shownText.isEmpty || node.kind != ControlKind.Label && node.kind != ControlKind.Button) {
-				continue;
-			}
-			Rect? seen = node.frame.intersection(around);
-			if (seen == null || seen.width < 4.0 || seen.height < Math.min(node.frame.height, around.height)) {
+		for each in self.wholeNodes() {
+			var (node, seen) = each;
+			if (node.shownText.isEmpty || node.kind != ControlKind.Label && node.kind != ControlKind.Button) {
 				continue;
 			}
 			bool isButton = node.kind == ControlKind.Button;
@@ -298,6 +292,52 @@ public class Checks {
 			f64 found = self.shot.contrast(area);
 			self.expect(found >= least, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
 		}
+	}
+
+	/// What can be seen of each node that no scroll view cuts off at its top or its bottom.
+	private Vector<(UIInspectNode, Rect)> wholeNodes() {
+		Rect whole = Rect(0.0, 0.0, self.size.width, self.size.height);
+		HandleMap<View, Rect> shown = HandleMap<View, Rect>();
+		Vector<(UIInspectNode, Rect)> found = [];
+		for node in self.session.inspectTree() {
+			Rect around = shown[node.parentHandle] || whole;
+			shown[node.handle] = node.kind == ControlKind.Viewport ? around.intersection(node.frame) || Rect() : around;
+			Rect? seen = node.frame.intersection(around);
+			if (node.visible && seen != null && seen.width >= 4.0 && seen.height >= Math.min(node.frame.height, around.height)) {
+				found.push((node, seen));
+			}
+		}
+		return found;
+	}
+
+	/// It can be seen where each field, switch and slider is, and whether a switch is on: a pixel of its edge, its rail or its mark has at
+	/// least this contrast with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text.
+	public void places(f64 least = PLACE_CONTRAST) {
+		for each in self.wholeNodes() {
+			var (node, seen) = each;
+			switch (node.kind) {
+				case ControlKind.TextField, ControlKind.SearchField:
+					// The middle of its lower edge, below its text.
+					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0), least);
+				case ControlKind.Switch:
+					self.place(node, "edge", seen, least);
+					if (node.checked) {
+						self.place(node, "mark", seen.insetBy(Insets.uniform(4.0)), least);
+					}
+				case ControlKind.Slider:
+					// Both ends of the rail. No test has the knob there.
+					f64 end = Math.max(10.0, seen.width * 0.1);
+					self.place(node, "rail at its left", Rect(seen.x + 2.0, seen.y, end - 4.0, seen.height), least);
+					self.place(node, "rail at its right", Rect(seen.right - end + 2.0, seen.y, end - 4.0, seen.height), least);
+				default:
+					continue;
+			}
+		}
+	}
+
+	private void place(UIInspectNode node, string part, Rect area, f64 least) {
+		f64 found = self.shot.contrast(area);
+		self.expect(found >= least, f"the {part} of a {node.kind} at {node.frame} has a contrast of {Math.round(found * 100.0) / 100.0} on {written(self.shot.ground(area))}");
 	}
 
 	/// A row that was chosen after the picture `before` has another ground than it had, and its texts can still be read there.
