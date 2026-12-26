@@ -117,10 +117,11 @@ WINDOWS_LOSE = """import LostOnWindows.DebugLayer;
 
 void lose(GPUDevice dev) {
 	GPUBuffer kept = dev.createBuffer(4, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+	GPUBuffer copied = dev.createBuffer(4, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
 	GPUTexture picture = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST); try {
 	IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
 		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.copyBufferToBuffer(kept.id, 0, kept.id, 0, 4);
+		enc.copyBufferToBuffer(kept.id, 0, copied.id, 0, 4);
 		GPUCommandBuffer commands = enc.finish();
 		removeDevice();
 		told("resize", () => chain.resize(32, 32));
@@ -128,7 +129,7 @@ void lose(GPUDevice dev) {
 		told("make a sampler", () => dev.createSampler(SamplerDesc()).close());
 		told("read a texture", () => { picture.readMipBytes(); });
 		told("acquire", () => { chain.acquireNextDrawable(0); });
-	} finally { chain.close(); } } finally { picture.close(); } } finally { kept.close(); }
+	} finally { chain.close(); } } finally { picture.close(); } } finally { copied.close(); } } finally { kept.close(); }
 }
 """
 
