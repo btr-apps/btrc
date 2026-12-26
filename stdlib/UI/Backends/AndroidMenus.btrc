@@ -1,0 +1,107 @@
+//! AndroidMenus: the menu that a long press opens on Android, or the second button of a mouse or a stylus.
+//!
+//! One listener is there for the whole window, which looks for the node under the finger. So a list with many rows has nothing for their
+//! menus until one opens.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Point;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Services.{AndroidMenuPeer, Menu};
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// `HapticFeedbackConstants.LONG_PRESS`.
+const i32 FEELS_LONG_PRESS = 0;
+
+class AndroidMenus {
+	private HandleMap<View, KeptMenu> menus = HandleMap<View, KeptMenu>();
+	private const AndroidMenuMaker maker;
+	/// Where the menu opens that opens next, in the window, or null when a key or TalkBack opens it.
+	private Point? point = null;
+	/// The menu that Android asks for next, or null.
+	private AndroidMenuPeer? next = null;
+
+	/// `nodeOf` says which node a view of Android shows.
+	AndroidMenus(@ui Function<Handle<View>(AndroidView?)> nodeOf) {
+		self.maker = AndroidMenuMaker((into, view, _about) => {
+			try {
+				if (into != null) {
+					@weak(self)?.fill(into, nodeOf(view));
+				}
+			} catch (IError ignored) {}
+		});
+	}
+
+	/// Lets a menu open anywhere in the window with the view `root`.
+	void listen(AndroidView root) {
+		View_setOnCreateContextMenuListener(root, self.maker);
+	}
+
+	/// Gives `handle` a menu, or takes it away. A control of Android looks for a long press itself, so its `control` gets a listener.
+	void set(Handle<View> handle, AndroidView? control, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		KeptMenu? before = self.menus.remove(handle);
+		before.menu?.close();
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			self.menus[handle] = KeptMenu(Menu("", [], commands, () => asked(@weak(self).point)));
+		}
+		if (control != null) {
+			View_setOnCreateContextMenuListener(control, shown != null ? self.maker : null);
+			View_setLongClickable(control, shown != null);
+		}
+	}
+
+	/// Lets go of the menu of `handle`, whose node ends.
+	@noThrow void forget(Handle<View> handle) {
+		KeptMenu? before = self.menus.remove(handle);
+		before.menu?.close();
+	}
+
+	/// The menu of `handle` with its rows as they are now, or null if it has none or no rows.
+	private AndroidMenuPeer? peerOf(Handle<View> handle) {
+		AndroidMenuPeer? peer = self.menus[handle].menu.peer as AndroidMenuPeer?;
+		peer?.update();
+		return peer == null || peer.rowCount == 0 ? null : peer;
+	}
+
+	/// Opens the menu of the innermost node at `at` that has one, in the window with the view `root`. Returns whether one is open.
+	bool openAt(ControlHost host, AndroidView root, Point at, f64 density) {
+		Handle<View> node = host.hitTest(at.x, at.y);
+		while (host.tree.isValid(node) && !self.menus.has(node)) {
+			node = host.tree.parentOf(node);
+		}
+		self.point = at;
+		try {
+			self.next = host.tree.isValid(node) ? self.peerOf(node) : null;
+			if (self.next == null || !View_showContextMenu(root, f32(at.x * density), f32(at.y * density))) {
+				return false;
+			}
+			View_performHapticFeedback(root, FEELS_LONG_PRESS);
+			return true;
+		} finally {
+			self.next = null;
+			self.point = null;
+		}
+	}
+
+	/// Puts the rows into a menu that Android opens. It asks for a control first and then for each view around it.
+	private void fill(AndroidMenu into, Handle<View> node) {
+		AndroidMenuPeer? found = self.next || (self.menus.has(node) ? self.peerOf(node) : null);
+		self.next = null;
+		found?.fill(into);
+	}
+
+	/// Closes the menus of all nodes, whose views end.
+	@noThrow void clear() {
+		for kept in self.menus.slots {
+			kept.menu?.close();
+		}
+		self.menus.clear();
+	}
+
+	@closes @noThrow void close() {
+		self.clear();
+		self.maker.close();
+	}
+}
