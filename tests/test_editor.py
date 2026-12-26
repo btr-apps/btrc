@@ -365,17 +365,37 @@ class EditorServer(unittest.TestCase):
             return said
 
         path = self.package / "Beat.btrc"
-        editor.answer("workspace/executeCommand", {"command": "btrc.live", "arguments": [self.uri("Main")]})
+        editor.send("workspace/executeCommand", {"command": "btrc.live", "arguments": [self.uri("Main")]}, id="live")
         happens("builds", "runs", "beat 2")
-        for old, new, *said in (("return 2", "return 3", "Reloaded Beat", "beat 3"),
+        for old, new, *said in (("return 2", "return 3", "Reloaded count", "beat 3"),
                                 ("return 3", "return true", "Not reloaded: an error"),
-                                ("return true", "return 4", "Reloaded Beat", "beat 4"),
+                                ("return true", "return 4", "Reloaded count", "beat 4"),
                                 ("count() {", "count(i64 more = 1) {", "Restarted: count has changed", "runs", "beat 4")):
-            path.write_text(path.read_text().replace(old, new))
+            path.write_text(path.read_text().replace(old, new, 1))
             editor.send("textDocument/didSave", {"textDocument": {"uri": self.uri("Beat")}})
             happens(*said)
-        editor.answer("workspace/executeCommand", {"command": "btrc.stopLive"})
+        editor.send("workspace/executeCommand", {"command": "btrc.stopLive"}, id="stop")
         happens("stopped")
+
+    def test_mistakes_in_the_manifest(self):
+        """Each shows at its line in the manifest, and is gone when the manifest is right."""
+        path = self.package / "btrc.toml"
+        right = path.read_text()
+        path.write_text(f"{right}\n[broken\n")
+        self.editor.answer("initialize", {"capabilities": {}})
+        self.open("Main", MAIN)
+        for text, line, said in ((None, len(right.splitlines()) + 1, "Expected ']'"),
+                                 (right.replace("Library.Core", "Library.Cor"), 2, "no package 'Library.Cor' comes with btrc")):
+            if text:
+                path.write_text(text)
+                self.editor.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": path.as_uri(), "type": 2}]})
+            _, [error] = self.editor.shown(path.as_uri(), lambda errors: errors and said in errors[0]["message"])
+            self.assertEqual(error["range"]["start"]["line"], line)
+        path.write_text(right)
+        self.editor.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": path.as_uri(), "type": 2}]})
+        self.editor.shown(path.as_uri(), lambda errors: errors == [])
+        self.editor.shown(self.uri("Main"), lambda errors: errors == [])
+        self.assertIn("Track.sum", self.editor.answer("textDocument/hover", self.at("Main", 6, 38))["contents"]["value"])
 
     def test_extension(self):
         """Its files are written here, and the grammar colors each token as what the language has it."""
