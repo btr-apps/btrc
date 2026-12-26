@@ -82,7 +82,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		WinUIControls controls = WinUIControls(views, program, texts, colors);
 		self.controls = controls;
 		self.answers = WinUIAnswers(self.peers, controls);
-		self.reading = WinUIReading(self.peers, views);
+		self.reading = WinUIReading(self.peers, views, controls);
 		self.pictures = WinUIPictures(program, texts, colors);
 		self.scale = window.scale;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);

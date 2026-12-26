@@ -18,6 +18,9 @@ const f32 POPOVER_HEIGHT = 32.0;
 /// Where the controls are that are only asked: left of every window.
 const f64 HIDDEN_PLACE = -30000.0;
 
+/// How many pixels a control gets at most so that WinUI cuts off none of its texts.
+const i64 MOST_PIXELS_MORE = 4;
+
 /// What makes elements. The library of a class is loaded with its first factory, so an app makes one of these before its first window.
 
 class WinUIViews {
@@ -182,6 +185,29 @@ class WinUIViews {
 		control.measure(Size(f32(Math.inf()), f32(Math.inf())));
 		Size wanted = control.desiredSize;
 		return (f64(wanted.Width), f64(wanted.Height));
+	}
+
+	/// The same, but wide enough for its texts where a pixel is `pixel` points.
+	///
+	/// At 125% the paddings of a control aren't whole pixels. WinUI rounds them and the text one by one, and so what is left for the text can
+	/// be less than it needs. Then the last letters aren't seen, or stand in a line of their own. Which texts lack how much depends on their
+	/// widths, and only WinUI can say it. So the control gets the size that it wants, and a pixel more until none of its texts is cut off.
+	(f64, f64) neededSize(Control control, f64 pixel) {
+		var (width, height) = self.wantedSize(control);
+		Vector<TextBlock> texts = [];
+		self.addTexts(control, texts);
+		for text in texts {
+			text.textTrimming = TextTrimming.CharacterEllipsis;
+		}
+		for (i64 more = 0; more < MOST_PIXELS_MORE; more += 1) {
+			control.measure(Size(f32(width), f32(height)));
+			control.arrange(Rect(f32(HIDDEN_PLACE), 0.0, f32(width), f32(height)));
+			if (texts.filter((text) => text.isTextTrimmed).isEmpty) {
+				break;
+			}
+			width += pixel;
+		}
+		return (width, height);
 	}
 
 	/// The room above and below what is in `control`.

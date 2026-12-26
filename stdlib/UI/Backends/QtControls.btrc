@@ -8,6 +8,7 @@ import Library.UI.Backends.{QtLook, QtPeers, QtPictures, QtText};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
@@ -82,9 +83,7 @@ class QtControls {
 				bool isOpen = tree.isChecked(node);
 				QToolButton? arrow = peer.core as QToolButton?;
 				arrow?.setArrowType(isOpen ? QtArrowType.DownArrow : QtArrowType.RightArrow);
-				if (tree.ariaLabelOf(node).isEmpty) {
-					peer.core.setAccessibleName(isOpen ? "Close" : "Open");
-				}
+				self.nameOpener(tree, node, peer);
 			case ControlKind.TextField, ControlKind.SearchField:
 				self.tellField(tree, node, peer, changed);
 			case ControlKind.Slider:
@@ -126,6 +125,11 @@ class QtControls {
 		}
 		QPalette palette = self.colors.paletteWith([(QPaletteColorRole.ButtonText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.WindowText, text), (QPaletteColorRole.Button, ground), (QPaletteColorRole.Base, ground)]);
 		peer.core.setPalette(palette);
+	}
+
+	/// Names the arrow `node` by what a press does and by its row.
+	void nameOpener(ViewTree tree, Handle<View> node, QtPeer peer) {
+		peer.core.setAccessibleName(openerNameOf(tree, node, "Open", "Close"));
 	}
 
 	/// Shows as much of the text of a label as its place has room for.

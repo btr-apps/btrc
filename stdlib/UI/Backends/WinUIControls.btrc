@@ -7,6 +7,7 @@ import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Prog
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -205,8 +206,12 @@ class WinUIControls {
 		} else {
 			sign.glyph = arrow;
 		}
-		string name = tree.ariaLabelOf(node).trim();
-		self.views.setName(button, !name.isEmpty ? name : (tree.isChecked(node) ? self.closeWord : self.openWord));
+		self.nameOpener(tree, node, peer);
+	}
+
+	/// Names the arrow `node` by what a press does and by its row.
+	void nameOpener(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		self.views.setName(peer.core, openerNameOf(tree, node, self.openWord, self.closeWord));
 	}
 
 	private void tellSwitch(ViewTree tree, Handle<View> node, WinUIPeer peer) {

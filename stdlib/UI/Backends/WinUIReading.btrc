@@ -1,7 +1,7 @@
 //! WinUIReading: what a screen reader hears of the views that aren't controls, which are the lists and their items.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.UI.Backends.{WinUIBackend, WinUIPeers, WinUIViews};
+import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIPeers, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.Tree.{Session, ViewTree};
@@ -16,10 +16,12 @@ i32 spokenNumber(i64 number) {
 class WinUIReading {
 	private const HandleMap<View, WinUIPeer> peers;
 	private const WinUIViews views;
+	private const WinUIControls controls;
 
-	WinUIReading(HandleMap<View, WinUIPeer> peers, WinUIViews views) {
+	WinUIReading(HandleMap<View, WinUIPeer> peers, WinUIViews views, WinUIControls controls) {
 		self.peers = peers;
 		self.views = views;
+		self.controls = controls;
 	}
 
 	/// Has a screen reader find `node` and what is in it, or not, since it goes.
@@ -79,7 +81,7 @@ class WinUIReading {
 		}
 	}
 
-	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there.
+	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there, and its arrow with them.
 	void name(ViewTree? tree, Handle<View> node, WinUIPeer peer) {
 		Handle<View> around = node;
 		WinUIPeer? each = peer;
@@ -92,22 +94,10 @@ class WinUIReading {
 			string label = tree.ariaLabelOf(around).trim();
 			self.views.setName(item, label.isEmpty ? string.join(textsIn(tree, around, []), ", ") : label);
 		}
-	}
-}
-
-/// The texts of the labels in `node`, in their order, after the ones in `found`.
-Vector<string> textsIn(ViewTree tree, Handle<View> node, Vector<string> found) {
-	if (tree.kindOf(node) == ControlKind.Label && tree.isVisible(node)) {
-		string text = tree.textOf(node);
-		text = text.isEmpty ? tree.titleOf(node) : text;
-		if (!text.isEmpty) {
-			found.push(text);
+		Handle<View> opener = tree == null ? Handle() : openerOf(tree, node);
+		WinUIPeer? arrow = self.peers[opener];
+		if (tree != null && arrow != null) {
+			self.controls.nameOpener(tree, opener, arrow);
 		}
 	}
-	Handle<View> child = tree.firstChildOf(node);
-	while (tree.isValid(child)) {
-		textsIn(tree, child, found);
-		child = tree.nextSiblingOf(child);
-	}
-	return found;
 }

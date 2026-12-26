@@ -50,12 +50,10 @@ class WinUIMeasures implements ITextMeasurer {
 		self.scale = scale;
 	}
 
-	/// How much wider than WinUI says a control has to be, so that nothing of its text is cut off.
-	///
-	/// At 125% the paddings of a control aren't whole pixels. WinUI rounds the sum of them and of the text to the nearest pixel, and then
-	/// rounds what is left for the text down. When the first loses half a pixel, the text lacks a whole one, and its last letters aren't
-	/// seen. Which texts that happens to depends on their widths.
-	private f64 lost { get => self.scale == Math.round(self.scale) ? 0.0 : 1.0 / self.scale; }
+	/// How large `asked` has to be. Only where a point isn't made of whole pixels can that be more than it wants.
+	private (f64, f64) sizeOf(Control asked) {
+		return self.scale == Math.round(self.scale) ? self.views.wantedSize(asked) : self.views.neededSize(asked, 1.0 / self.scale);
+	}
 
 	@ui public f64 textScale { get => self.texts.textScale; }
 
@@ -96,9 +94,9 @@ class WinUIMeasures implements ITextMeasurer {
 		self.views.setControlFont(asked, font.family, font.size, font.weight);
 		string symbols = self.fonts.symbolsOf(font.size + 2.0).family;
 		self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), symbols, font.size);
-		var (width, height) = self.views.wantedSize(asked);
+		var (width, height) = self.sizeOf(asked);
 		// One with only an icon is as wide as it's high.
-		return Size(title.isEmpty ? height : width + self.lost, height);
+		return Size(title.isEmpty ? height : width, height);
 	}
 
 	private f64 heightOfField(SystemFont font) {
@@ -122,8 +120,8 @@ class WinUIMeasures implements ITextMeasurer {
 		asked.items?.clear();
 		self.views.addOption(asked, option);
 		asked.selectedIndex = 0;
-		var (width, height) = self.views.wantedSize(asked);
-		return Size(width + self.lost, height);
+		var (width, height) = self.sizeOf(asked);
+		return Size(width, height);
 	}
 
 	/// Each segment is as wide as its text wants, and the control around them takes only height.
@@ -138,7 +136,7 @@ class WinUIMeasures implements ITextMeasurer {
 		f64 down = 0.0;
 		for option in options {
 			asked.text = option;
-			var (width, height) = self.views.wantedSize(asked);
+			var (width, height) = self.sizeOf(asked);
 			across += width;
 			down = Math.max(down, height);
 		}
