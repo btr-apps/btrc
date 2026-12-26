@@ -28,11 +28,11 @@ public class MovingRows {
 	private const Vector<i64> starts;
 	private const i64 groups;
 	/// How near to its end each vector has to be for its group to rest.
-	private const MemoryRange<f32> limits;
+	private MemoryRange<f32> limits;
 	public const MoveTable table;
 
 	/// The row that goes somewhere next: whoever wants that writes its ends in here, and then calls `go` for each group, or `put`.
-	public const MemoryRange<f32x4> next;
+	public MemoryRange<f32x4> next;
 	/// What is seen, and where it goes.
 	private MemoryRange<f32x4> shown = MemoryRange.allocate<f32x4>(0);
 	private MemoryRange<f32x4> ends = MemoryRange.allocate<f32x4>(0);
@@ -107,6 +107,11 @@ public class MovingRows {
 
 	/// Lets vector `at` of `row` be `value`, without a move. The others of its group go on.
 	public void set(i64 row, i64 at, f32x4 value) {
+		self.write(row, at, value);
+		self.list(row);
+	}
+
+	private void write(i64 row, i64 at, f32x4 value) {
 		i64 place = row * self.width + at;
 		self.shown[place] = value;
 		self.ends[place] = value;
@@ -115,10 +120,21 @@ public class MovingRows {
 		self.speeds[place] = f32x4(0.0);
 	}
 
-	/// Lets `row` be what `next` has, without a move.
+	/// Lets vector `at` of `row` be `by` more, with all that is on its way there, as when an angle loses a whole turn.
+	public void shift(i64 row, i64 at, f32x4 by) {
+		i64 place = row * self.width + at;
+		self.shown[place] += by;
+		self.ends[place] += by;
+		self.origins[place] += by;
+		if (by != f32x4(0.0)) {
+			self.list(row);
+		}
+	}
+
+	/// Lets `row` be what `next` has, without a move. It isn't among those that move, so whoever puts it draws it.
 	public void put(i64 row) {
 		for (i64 at = 0; at < self.width; at += 1) {
-			self.set(row, at, self.next[at]);
+			self.write(row, at, self.next[at]);
 		}
 		for (i64 group = 0; group < self.groups; group += 1) {
 			self.runs[row * self.groups + group] = Run();
@@ -144,7 +160,8 @@ public class MovingRows {
 		return f64(most);
 	}
 
-	/// Lets `group` of `row` go to what `next` has, on the move with the number `number`, from where it's seen now. With 0 it's there at once.
+	/// Lets `group` of `row` go to what `next` has, on the move with the number `number`, from where it's seen now. With 0 it's there at once, and
+	/// among those that move for one frame.
 	public void go(i64 row, i64 group, u8 number) {
 		i64 first = row * self.width;
 		i64 place = row * self.groups + group;
@@ -198,8 +215,8 @@ public class MovingRows {
 		}
 	}
 
-	/// Takes all rows that move on by `seconds`, after the same `seconds` began in the table. A row that comes to rest with that is still among those that move until `endFrame`, so that
-	/// its last numbers are drawn too.
+	/// Takes all rows that move on by `seconds`, after the same `seconds` began in the table. A row that comes to rest with that is still among
+	/// those that move until `endFrame`, so that its last numbers are drawn too.
 	public void tick(f64 seconds) {
 		for (i64 i = 0; i < self.count; i += 1) {
 			i64 row = self.moving[i];
@@ -249,7 +266,7 @@ public class MovingRows {
 			f64 late = time - move.delay;
 			if (late > 0.0) {
 				// In the frame in which the delay ends, only what is left of it counts.
-				self.swing(row, group, late < seconds ? spring.step(late) : self.table.stepOf(run.move), f32(1.0 / spring.frequency));
+				self.swing(row, group, late < seconds ? spring.step(late) : self.table.stepOf(run.move), f32(spring.seconds / (2.0 * Math.pi())));
 			}
 			return;
 		}
@@ -265,10 +282,11 @@ public class MovingRows {
 
 	/// Moves `group` of `row` by one step of its spring. `pace` is one over the frequency of the spring, which makes a distance of a speed.
 	private void swing(i64 row, i64 group, SpringStep step, f32 pace) {
-		f32 kept = f32(step.kept);
-		f32 carried = f32(step.carried);
-		f32 pulled = f32(step.pulled);
-		f32 slowed = f32(step.slowed);
+		// What the step does to a distance of 1 and to a speed of 1. Everything else is a sum of both.
+		f32 kept = f32(step.away(1.0, 0.0));
+		f32 carried = f32(step.away(0.0, 1.0));
+		f32 pulled = f32(step.speed(1.0, 0.0));
+		f32 slowed = f32(step.speed(0.0, 1.0));
 		bool isThere = true;
 		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
 			i64 i = row * self.width + at;
@@ -289,7 +307,7 @@ public class MovingRows {
 	/// Lets `group` of `row` be at its end.
 	private void land(i64 row, i64 group) {
 		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
-			self.set(row, at, self.ends[row * self.width + at]);
+			self.write(row, at, self.ends[row * self.width + at]);
 		}
 		self.runs[row * self.groups + group] = Run();
 	}

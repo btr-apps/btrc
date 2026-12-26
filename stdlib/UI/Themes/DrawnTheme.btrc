@@ -28,6 +28,11 @@ public class DrawnTheme extends Theme {
 		super();
 	}
 
+	/// Two themes are the same one only if they are one object. So a part can be compared with the one before.
+	public bool operator ==(DrawnTheme other) {
+		return self === other;
+	}
+
 	/// The room of `piece`.
 	public Room room(Piece piece, Part part) {
 		switch (piece) {
@@ -137,6 +142,11 @@ public class DrawnTheme extends Theme {
 	/// The look that `piece` goes to when it leaves.
 	public Look leaving(Piece piece, Part part) {
 		return self.arriving(piece, part);
+	}
+
+	/// How many seconds `piece` keeps a look while it's busy, before it's asked for the next with another `Part.beat`. 0 for one that stays.
+	public f64 beat(Piece piece, Part part) {
+		return 0.0;
 	}
 
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.

@@ -1,0 +1,8 @@
+# The controls that btrc draws itself, one set for all themes. A backend like that of any system (`DrawnBackend`) hears what the views are
+# and what a person does. For each part of a control it asks the theme how it looks (`Library.UI.Themes`), lets that move, and writes rows
+# for the painter (`Library.UI.Painter`). What a control does is the library's, as with the controls of a system.
+[package]
+name = "Library.UI.Drawn"
+stdlib = [
+	"Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.UI", "Library.UI.Painter", "Library.UI.Themes", "Library.UI.Themes.Motion",
+]

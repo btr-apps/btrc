@@ -20,13 +20,15 @@ const f32 PLACE_REST = 0.05;
 /// bool isNextNeeded = places.endFrame();
 /// ```
 public class PlaceRows {
-	private const MoveTable table = MoveTable();
+	private const MoveTable table;
 	private const MovingRows rows;
 
 	public PlaceRows() {
+		MoveTable table = MoveTable();
+		self.table = table;
 		MemoryRange<f32> limits = MemoryRange.allocate<f32>(1);
 		limits[0] = PLACE_REST;
-		self.rows = MovingRows([0, 1], limits, self.table);
+		self.rows = MovingRows([0, 1], limits, table);
 	}
 
 	/// How many rows there are.
@@ -90,6 +92,6 @@ public class PlaceRows {
 	}
 }
 
-private f32x4 vectorOf(Rect place) {
+f32x4 vectorOf(Rect place) {
 	return f32x4(f32(place.x), f32(place.y), f32(place.width), f32(place.height));
 }

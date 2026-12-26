@@ -46,7 +46,7 @@ public struct ShapePoint {
 /// }
 /// ```
 public class Shape {
-	private const MemoryRange<f32x4> distances = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
+	private MemoryRange<f32x4> distances = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
 
 	/// The shape with these distances, which are as many as you like, equally far from each other.
 	public Shape(Vector<f64> distances) {
@@ -142,7 +142,7 @@ public class Shape {
 }
 
 /// `corners` again and again around (0.5, 0.5), which is at (0, 0) then.
-private Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirrored) {
+Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirrored) {
 	Vector<ShapePoint> all = Vector<ShapePoint>(corners.length * repeats * (isMirrored ? 2 : 1));
 	i64 sectors = isMirrored ? 2 * repeats : repeats;
 	f64 sector = 2.0 * Math.pi() / f64(sectors);
@@ -166,7 +166,7 @@ private Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, boo
 }
 
 /// One corner while the outline is made: the directions to the corners before and after it, and how much of its two sides it wants.
-private struct Corner {
+struct Corner {
 	const Point place;
 	const Point before;
 	const Point after;
@@ -178,14 +178,17 @@ private struct Corner {
 
 	Corner(ShapePoint corner, ShapePoint before, ShapePoint after) {
 		self.place = Point(corner.x, corner.y);
-		self.before = unitOf(Point(before.x - corner.x, before.y - corner.y));
-		self.after = unitOf(Point(after.x - corner.x, after.y - corner.y));
+		Point back = unitOf(Point(before.x - corner.x, before.y - corner.y));
+		Point on = unitOf(Point(after.x - corner.x, after.y - corner.y));
+		self.before = back;
+		self.after = on;
 		self.radius = corner.radius;
 		self.smooth = corner.smooth;
-		f64 cosine = self.before.x * self.after.x + self.before.y * self.after.y;
+		f64 cosine = back.x * on.x + back.y * on.y;
 		f64 sine = Math.sqrt(Math.max(0.0, 1.0 - cosine * cosine));
-		self.arc = sine > 1.0e-3 ? corner.radius * (cosine + 1.0) / sine : 0.0;
-		self.whole = self.arc * (1.0 + corner.smooth);
+		f64 arc = sine > 1.0e-3 ? corner.radius * (cosine + 1.0) / sine : 0.0;
+		self.arc = arc;
+		self.whole = arc * (1.0 + corner.smooth);
 	}
 
 	/// How gentle the way from a side into the arc is when the corner gets `room` of that side.
@@ -197,19 +200,19 @@ private struct Corner {
 	}
 }
 
-private Point unitOf(Point vector) {
+Point unitOf(Point vector) {
 	f64 length = Math.hypot(vector.x, vector.y);
 	return length > 0.0 ? Point(vector.x / length, vector.y / length) : Point(0.0, 0.0);
 }
 
 /// The point at `place + direction * distance`.
-private Point along(Point place, Point direction, f64 distance) {
+Point along(Point place, Point direction, f64 distance) {
 	return Point(place.x + direction.x * distance, place.y + direction.y * distance);
 }
 
 /// The outline of a polygon with round corners as many short lines, and how far they are from the middle. The way into a corner is that of
 /// Figma's smooth corners, which Android's shapes have too: a curve that begins further out and meets the arc where both have one direction.
-private class ShapeOutline {
+class ShapeOutline {
 	private Vector<Point> points = [];
 
 	ShapeOutline(Vector<ShapePoint> polygon) {
@@ -220,7 +223,7 @@ private class ShapeOutline {
 		}
 		for (i64 i = 0; i < count; i += 1) {
 			Corner corner = corners[i];
-			self.round(corner, roomOf(corner, corners[(i + count - 1) % count]), roomOf(corner, corners[(i + 1) % count]));
+			self.round(corner, ShapeOutline.roomOf(corner, corners[(i + count - 1) % count]), ShapeOutline.roomOf(corner, corners[(i + 1) % count]));
 		}
 	}
 
@@ -247,7 +250,7 @@ private class ShapeOutline {
 		Point last = along(corner.place, corner.after, cut);
 		Point begin = self.curve(corner, corner.before, first, last, middle, radius, cut, corner.smoothIn(roomBefore), false);
 		f64 from = Math.atan2(begin.y - middle.y, begin.x - middle.x);
-		Point end = arcEnd(last, first, middle, radius, corner.smoothIn(roomAfter));
+		Point end = ShapeOutline.arcEnd(last, first, middle, radius, corner.smoothIn(roomAfter));
 		f64 way = Math.atan2(end.y - middle.y, end.x - middle.x) - from;
 		way -= 2.0 * Math.pi() * Math.round(way / (2.0 * Math.pi()));
 		for (i64 i = 0; i <= ARC_STEPS; i += 1) {
@@ -265,7 +268,7 @@ private class ShapeOutline {
 
 	/// Adds the curve from the side in `direction` into the arc, or with `isBack` the one out of it, and returns where it meets the arc.
 	private Point curve(Corner corner, Point direction, Point near, Point far, Point middle, f64 radius, f64 cut, f64 smooth, bool isBack) {
-		Point end = arcEnd(near, far, middle, radius, smooth);
+		Point end = ShapeOutline.arcEnd(near, far, middle, radius, smooth);
 		if (smooth <= 0.0) {
 			return end;
 		}
@@ -311,7 +314,7 @@ private class ShapeOutline {
 		for (i64 i = 0; i < self.points.length; i += 1) {
 			Point from = self.points[i];
 			Point to = self.points[(i + 1) % self.points.length];
-			cover(all, Point((from.x - middle.x) / half, (from.y - middle.y) / half), Point((to.x - middle.x) / half, (to.y - middle.y) / half));
+			ShapeOutline.cover(all, Point((from.x - middle.x) / half, (from.y - middle.y) / half), Point((to.x - middle.x) / half, (to.y - middle.y) / half));
 		}
 		return all;
 	}

@@ -1,0 +1,79 @@
+//! ChangedRows: which rows of a table were written since a painter last copied them.
+
+import Library.Core.Bytes.Bits;
+
+/// Rows that belong together in one copy when no more than this many untouched ones lie between them. A copy costs more than a few rows.
+const i64 COPIED_BETWEEN = 8;
+
+/// Some rows of a table: from `from` to before `end`.
+struct RowSpan {
+	const i64 from;
+	const i64 end;
+
+	i64 length { get => self.end - self.from; }
+}
+
+/// A bit for each row. Rows far apart are found without a look at every one between them.
+class ChangedRows {
+	private MemoryRange<u64> bits;
+	private i64 from = I64_MAX;
+	private i64 end = 0;
+
+	ChangedRows(i64 rows) {
+		self.bits = MemoryRange.allocate<u64>((rows + 63) / 64);
+	}
+
+	bool isEmpty { get => self.from >= self.end; }
+
+	void add(i64 row) {
+		self.bits[row / 64] |= u64(1) << u64(row % 64);
+		self.from = Math.min(self.from, row);
+		self.end = Math.max(self.end, row + 1);
+	}
+
+	/// The next changed rows, and the untouched ones between them if they are few. They are no longer in the set. Null if there are none.
+	RowSpan? take() {
+		if (self.isEmpty) {
+			return null;
+		}
+		i64 first = self.from;
+		i64 after = first;
+		i64? next = first;
+		while (next != null && next - after <= COPIED_BETWEEN) {
+			after = next;
+			while (after < self.end && self.has(after)) {
+				self.bits[after / 64] &= ~(u64(1) << u64(after % 64));
+				after += 1;
+			}
+			next = self.nextFrom(after);
+		}
+		self.from = next == null ? I64_MAX : next;
+		if (next == null) {
+			self.end = 0;
+		}
+		return RowSpan(first, after);
+	}
+
+	/// Puts rows back that `take` returned.
+	void giveBack(RowSpan rows) {
+		for (i64 row = rows.from; row < rows.end; row += 1) {
+			self.add(row);
+		}
+	}
+
+	private bool has(i64 row) {
+		return (self.bits[row / 64] >> u64(row % 64) & 1) != 0;
+	}
+
+	private i64? nextFrom(i64 row) {
+		i64 at = row;
+		while (at < self.end) {
+			u64 left = self.bits[at / 64] >> u64(at % 64);
+			if (left != 0) {
+				return at + Bits.ctz64(left);
+			}
+			at = (at / 64 + 1) * 64;
+		}
+		return null;
+	}
+}

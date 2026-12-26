@@ -1,0 +1,523 @@
+//! GlyphTable: the outlines of a TrueType file, and how they change with its axes.
+
+import Library.Fonts.{FontPart, FontVariations, GlyphOutline, GlyphPoints};
+
+/// A letter can be made of others, which can be made of others again. Fonts go three deep.
+const i64 MOST_DEPTH = 8;
+/// More points than any real letter has, and more parts, with the parts of its parts. A file can't make one letter cost more than this.
+const i64 MOST_POINTS = 16384;
+const i64 MOST_PARTS = 256;
+
+// What a flag of a point says.
+const i64 ON_OUTLINE = 0x01;
+const i64 SHORT_X = 0x02;
+const i64 SHORT_Y = 0x04;
+const i64 REPEATED = 0x08;
+const i64 SAME_X = 0x10;
+const i64 SAME_Y = 0x20;
+
+// What the flags of a part of a letter say.
+const i64 WIDE_PLACES = 0x0001;
+const i64 IS_DISTANCE = 0x0002;
+const i64 ONE_SCALE = 0x0008;
+const i64 MORE_PARTS = 0x0020;
+const i64 TWO_SCALES = 0x0040;
+const i64 HAS_MATRIX = 0x0080;
+const i64 SCALED_DISTANCE = 0x0800;
+
+// What the table of changes says about one of its lists.
+const i64 SHARED_POINTS = 0x8000;
+const i64 LIST_COUNT = 0x0FFF;
+const i64 OWN_PEAK = 0x8000;
+const i64 OWN_RANGE = 0x4000;
+const i64 OWN_POINTS = 0x2000;
+
+/// A letter has four more points than its outline: its origin, its width, and the same from top to bottom.
+const i64 EXTRA_POINTS = 4;
+
+/// The tables `loca`, `glyf` and `gvar` of a file.
+class GlyphTable {
+	private const FontPart outlines;
+	private const FontPart starts;
+	private const bool isLong;
+	private const FontPart? changes;
+	const i64 count;
+
+	GlyphTable(FontPart outlines, FontPart starts, bool isLong, i64 count, FontPart? changes, i64 axes) {
+		starts.require(0, count + 1, isLong ? 4 : 2);
+		if (changes != null && (changes.u16At(4) != axes || changes.u16At(12) < count)) {
+			throw FormatError("the changes of the letters are for another font");
+		}
+		self.outlines = outlines;
+		self.starts = starts;
+		self.isLong = isLong;
+		self.count = count;
+		self.changes = changes;
+	}
+
+	private i64 startOf(i64 glyph) {
+		return self.isLong ? self.starts.u32At(glyph * 4) : self.starts.u16At(glyph * 2) * 2;
+	}
+
+	/// Fills `outline` with the letter `glyph` where the axes are at `places`. `unit` is one unit of the font as part of the text's size.
+	void outlineOf(i64 glyph, const MemoryRange<f32> places, f32 unit, GlyphPoints points, GlyphOutline outline) {
+		points.clear();
+		if (glyph >= 0 && glyph < self.count) {
+			self.add(glyph, places, points, 0);
+		}
+		i64 first = 0;
+		for last in points.ends {
+			addLine(points, first, last, unit, outline);
+			first = last + 1;
+		}
+		outline.close();
+	}
+
+	/// Adds the points of `glyph`, which has `depth` others around it.
+	private void add(i64 glyph, const MemoryRange<f32> places, GlyphPoints points, i64 depth) {
+		if (glyph < 0 || glyph >= self.count) {
+			throw FormatError("a letter has a part that isn't in the font");
+		}
+		if (depth > MOST_DEPTH) {
+			throw FormatError("a letter is made of itself");
+		}
+		i64 start = self.startOf(glyph);
+		i64 end = self.startOf(glyph + 1);
+		if (end <= start) {
+			return; // nothing to see, as of a space
+		}
+		if (end > self.outlines.length) {
+			throw FormatError("a letter is past the end of its table");
+		}
+		FontPart data = FontPart(self.outlines.bytes.subrange(start, end - start));
+		i64 lines = data.i16At(0);
+		if (lines >= 0) {
+			self.addSimple(glyph, data, lines, places, points);
+		} else {
+			self.addParts(glyph, data, places, points, depth);
+		}
+	}
+
+	/// Adds a letter with an outline of its own, which has `lines` closed lines.
+	private void addSimple(i64 glyph, FontPart data, i64 lines, const MemoryRange<f32> places, GlyphPoints points) {
+		i64 base = points.x.length;
+		i64 firstLine = points.ends.length;
+		i64 count = 0;
+		data.require(10, lines, 2);
+		for (i64 i = 0; i < lines; i += 1) {
+			i64 last = data.u16At(10 + i * 2);
+			if (last < count) {
+				throw FormatError("the lines of a letter aren't in order");
+			}
+			count = last + 1;
+			points.ends.push(base + last);
+		}
+		if (base + count > MOST_POINTS) {
+			throw FormatError("a letter has too many points");
+		}
+		i64 at = 10 + lines * 2;
+		at += 2 + data.u16At(at); // past the program that would fit it to the pixels
+		points.flags.truncate(0);
+		while (points.flags.length < count) {
+			i64 flag = data.u8At(at);
+			at += 1;
+			i64 times = 1;
+			if ((flag & REPEATED) != 0) {
+				times += data.u8At(at);
+				at += 1;
+			}
+			for (i64 i = 0; i < times && points.flags.length < count; i += 1) {
+				points.flags.push(u8(flag));
+			}
+		}
+		i64 place = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 flag = i64(points.flags[i]);
+			if ((flag & SHORT_X) != 0) {
+				place += (flag & SAME_X) != 0 ? data.u8At(at) : -data.u8At(at);
+				at += 1;
+			} else if ((flag & SAME_X) == 0) {
+				place += data.i16At(at);
+				at += 2;
+			}
+			points.x.push(f32(place));
+			points.isOn.push((flag & ON_OUTLINE) != 0);
+		}
+		place = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 flag = i64(points.flags[i]);
+			if ((flag & SHORT_Y) != 0) {
+				place += (flag & SAME_Y) != 0 ? data.u8At(at) : -data.u8At(at);
+				at += 1;
+			} else if ((flag & SAME_Y) == 0) {
+				place += data.i16At(at);
+				at += 2;
+			}
+			points.y.push(f32(place));
+		}
+		if (self.move(glyph, count, places, points, base, firstLine)) {
+			for (i64 i = 0; i < count; i += 1) {
+				points.x[base + i] += points.movedX[i];
+				points.y[base + i] += points.movedY[i];
+			}
+		}
+	}
+
+	/// Adds a letter that is made of others.
+	private void addParts(i64 glyph, FontPart data, const MemoryRange<f32> places, GlyphPoints points, i64 depth) {
+		i64 firstPart = points.parts.length;
+		i64 at = 10;
+		i64 flags = MORE_PARTS;
+		while ((flags & MORE_PARTS) != 0) {
+			points.partsRead += 1;
+			if (points.partsRead > MOST_PARTS) {
+				throw FormatError("a letter has too many parts");
+			}
+			flags = data.u16At(at);
+			GlyphPart part = GlyphPart(data.u16At(at + 2));
+			at += 4;
+			bool isWide = (flags & WIDE_PLACES) != 0;
+			bool isDistance = (flags & IS_DISTANCE) != 0;
+			i64 first = isWide ? (isDistance ? data.i16At(at) : data.u16At(at)) : isDistance ? i64(i8(u8(data.u8At(at)))) : data.u8At(at);
+			i64 second = isWide ? (isDistance ? data.i16At(at + 2) : data.u16At(at + 2)) : isDistance ? i64(i8(u8(data.u8At(at + 1)))) : data.u8At(at + 1);
+			at += isWide ? 4 : 2;
+			if (isDistance) {
+				part.x = f32(first);
+				part.y = f32(second);
+			} else {
+				part.parent = first;
+				part.child = second;
+			}
+			if ((flags & ONE_SCALE) != 0) {
+				part.xx = data.fractionAt(at);
+				part.yy = part.xx;
+				at += 2;
+			} else if ((flags & TWO_SCALES) != 0) {
+				part.xx = data.fractionAt(at);
+				part.yy = data.fractionAt(at + 2);
+				at += 4;
+			} else if ((flags & HAS_MATRIX) != 0) {
+				part.xx = data.fractionAt(at);
+				part.xy = data.fractionAt(at + 2);
+				part.yx = data.fractionAt(at + 4);
+				part.yy = data.fractionAt(at + 6);
+				at += 8;
+			}
+			part.isScaled = (flags & SCALED_DISTANCE) != 0;
+			points.parts.push(part);
+		}
+		i64 count = points.parts.length - firstPart;
+		if (self.move(glyph, count, places, points, -1, 0)) {
+			for (i64 i = 0; i < count; i += 1) {
+				GlyphPart part = points.parts[firstPart + i];
+				if (part.parent < 0) {
+					part.x += points.movedX[i];
+					part.y += points.movedY[i];
+					points.parts[firstPart + i] = part;
+				}
+			}
+		}
+		i64 base = points.x.length;
+		for (i64 i = 0; i < count; i += 1) {
+			GlyphPart part = points.parts[firstPart + i];
+			i64 from = points.x.length;
+			self.add(part.glyph, places, points, depth + 1);
+			putPart(part, points, base, from);
+		}
+		points.parts.truncate(firstPart);
+	}
+
+	/// Fills `movedX` and `movedY` with how far each of `count` points of `glyph` goes with the axes, and says whether any does. `base` is
+	/// where its points are and `firstLine` its first line, or -1 if it's made of parts, which each move by themselves.
+	private bool move(i64 glyph, i64 count, const MemoryRange<f32> places, GlyphPoints points, i64 base, i64 firstLine) {
+		FontPart? table = self.changes;
+		if (table == null) {
+			return false;
+		}
+		bool isUsual = true;
+		for each in places {
+			isUsual = isUsual && each == 0.0;
+		}
+		bool hasLongPlaces = (table.u16At(14) & 1) != 0;
+		i64 start = hasLongPlaces ? table.u32At(20 + glyph * 4) : table.u16At(20 + glyph * 2) * 2;
+		i64 end = hasLongPlaces ? table.u32At(24 + glyph * 4) : table.u16At(22 + glyph * 2) * 2;
+		if (isUsual || end <= start) {
+			return false;
+		}
+		FontPart data = table.from(table.u32At(16) + start);
+		points.rest(count + EXTRA_POINTS);
+		i64 lists = data.u16At(0);
+		PackedNumbers numbers = PackedNumbers(data.from(data.u16At(2)));
+		bool hasShared = (lists & SHARED_POINTS) != 0;
+		if (hasShared) {
+			numbers.readPoints(points.shared, count + EXTRA_POINTS);
+		}
+		i64 next = data.u16At(2) + numbers.at;
+		i64 at = 4;
+		for (i64 list = 0; list < (lists & LIST_COUNT); list += 1) {
+			i64 size = data.u16At(at);
+			i64 kind = data.u16At(at + 2);
+			at += 4;
+			f32 share = self.shareOf(table, data, at, kind, places);
+			at += ((kind & OWN_PEAK) != 0 ? places.length * 2 : 0) + ((kind & OWN_RANGE) != 0 ? places.length * 4 : 0);
+			if (share != 0.0) {
+				PackedNumbers own = PackedNumbers(data.from(next));
+				bool hasOwn = (kind & OWN_POINTS) != 0;
+				if (hasOwn) {
+					own.readPoints(points.own, count + EXTRA_POINTS);
+				}
+				addMoves(own, hasOwn ? points.own : points.shared, !hasOwn && !hasShared, share, count, points, base, firstLine);
+			}
+			next += size;
+		}
+		return true;
+	}
+
+	/// How much a list counts at these places. Its peak is its own at `at`, or one of those that all letters share.
+	private f32 shareOf(FontPart table, FontPart data, i64 at, i64 kind, const MemoryRange<f32> places) {
+		bool hasPeak = (kind & OWN_PEAK) != 0;
+		i64 axes = places.length;
+		FontPart peaks = data;
+		i64 peakAt = at;
+		if (!hasPeak) {
+			if ((kind & LIST_COUNT) >= table.u16At(6)) {
+				throw FormatError("a letter changes toward a place that isn't there");
+			}
+			peaks = table;
+			peakAt = table.u32At(8) + (kind & LIST_COUNT) * axes * 2;
+		}
+		i64 rangeAt = at + (hasPeak ? axes * 2 : 0);
+		f32 share = 1.0;
+		for (i64 axis = 0; axis < axes; axis += 1) {
+			f32 peak = peaks.fractionAt(peakAt + axis * 2);
+			bool hasRange = (kind & OWN_RANGE) != 0;
+			f32 from = hasRange ? data.fractionAt(rangeAt + axis * 2) : Math.min(peak, f32(0.0));
+			f32 to = hasRange ? data.fractionAt(rangeAt + (axes + axis) * 2) : Math.max(peak, f32(0.0));
+			share *= shareAt(places[axis], from, peak, to);
+			if (share == 0.0) {
+				return 0.0;
+			}
+		}
+		return share;
+	}
+}
+
+/// The numbers of the table of changes, which are packed in runs of the same size.
+class PackedNumbers {
+	private const FontPart data;
+	i64 at = 0;
+	private i64 left = 0;
+	private i64 kind = 0;
+
+	PackedNumbers(FontPart data) {
+		self.data = data;
+	}
+
+	/// Fills `into` with the points that a list is for. An empty list stands for all points, and is filled with them.
+	void readPoints(Vector<i64> into, i64 all) {
+		into.truncate(0);
+		i64 count = self.data.u8At(self.at);
+		self.at += 1;
+		if ((count & 0x80) != 0) {
+			count = (count & 0x7F) << 8 | self.data.u8At(self.at);
+			self.at += 1;
+		}
+		if (count == 0) {
+			for (i64 i = 0; i < all; i += 1) {
+				into.push(i);
+			}
+			return;
+		}
+		if (count > all) {
+			throw FormatError("a list is for more points than the letter has");
+		}
+		i64 point = 0;
+		while (into.length < count) {
+			i64 run = self.data.u8At(self.at);
+			self.at += 1;
+			bool isWide = (run & 0x80) != 0;
+			for (i64 i = 0; i <= (run & 0x7F) && into.length < count; i += 1) {
+				point += isWide ? self.data.u16At(self.at) : self.data.u8At(self.at);
+				self.at += isWide ? 2 : 1;
+				if (point >= all) {
+					throw FormatError("a list is for a point that the letter doesn't have");
+				}
+				into.push(point);
+			}
+		}
+	}
+
+	/// The next distance.
+	f32 next() {
+		if (self.left == 0) {
+			self.kind = self.data.u8At(self.at);
+			self.left = (self.kind & 0x3F) + 1;
+			self.at += 1;
+		}
+		self.left -= 1;
+		if ((self.kind & 0xC0) == 0x80) {
+			return 0.0;
+		}
+		if ((self.kind & 0x40) != 0) {
+			self.at += 2;
+			return f32(self.data.i16At(self.at - 2));
+		}
+		self.at += 1;
+		return f32(i8(u8(self.data.u8At(self.at - 1))));
+	}
+}
+
+/// Adds one list of distances, of which `share` counts. If it isn't for every point, the others of a closed line go along with those that it's for.
+void addMoves(PackedNumbers numbers, Vector<i64> given, bool isForAll, f32 share, i64 count, GlyphPoints points, i64 base, i64 firstLine) {
+	i64 all = count + EXTRA_POINTS;
+	if (isForAll || given.length == all) {
+		for (i64 i = 0; i < all; i += 1) {
+			points.movedX[i] += numbers.next() * share;
+		}
+		for (i64 i = 0; i < all; i += 1) {
+			points.movedY[i] += numbers.next() * share;
+		}
+		return;
+	}
+	points.addedX.truncate(0);
+	points.addedY.truncate(0);
+	points.isGiven.truncate(0);
+	points.addedX.resize(all, 0.0);
+	points.addedY.resize(all, 0.0);
+	points.isGiven.resize(all, false);
+	for point in given {
+		points.addedX[point] = numbers.next();
+		points.isGiven[point] = true;
+	}
+	for point in given {
+		points.addedY[point] = numbers.next();
+	}
+	if (base >= 0) {
+		i64 first = 0;
+		for (i64 line = firstLine; line < points.ends.length; line += 1) {
+			i64 last = points.ends[line] - base;
+			fillBetween(points.x, points.addedX, points.isGiven, base, first, last);
+			fillBetween(points.y, points.addedY, points.isGiven, base, first, last);
+			first = last + 1;
+		}
+	}
+	for (i64 i = 0; i < all; i += 1) {
+		points.movedX[i] += points.addedX[i] * share;
+		points.movedY[i] += points.addedY[i] * share;
+	}
+}
+
+/// Gives each point from `first` to `last` that no distance is given for one that lies between those of the two given points beside it.
+void fillBetween(Vector<f32> places, Vector<f32> added, Vector<bool> isGiven, i64 base, i64 first, i64 last) {
+	i64 start = first;
+	while (start <= last && !isGiven[start]) {
+		start += 1;
+	}
+	if (start > last) {
+		return;
+	}
+	i64 before = start;
+	i64 at = start;
+	while (true) {
+		at = at == last ? first : at + 1;
+		if (isGiven[at]) {
+			// The points from the one after `before` up to this one.
+			i64 between = before == last ? first : before + 1;
+			while (between != at) {
+				added[between] = addedBetween(places[base + between], places[base + before], places[base + at], added[before], added[at]);
+				between = between == last ? first : between + 1;
+			}
+			before = at;
+		}
+		if (at == start) {
+			return;
+		}
+	}
+}
+
+/// How far a point at `place` goes, between one at `a` that goes by `addedA` and one at `b` that goes by `addedB`.
+f32 addedBetween(f32 place, f32 a, f32 b, f32 addedA, f32 addedB) {
+	if (a == b) {
+		return addedA == addedB ? addedA : 0.0;
+	}
+	if (place <= Math.min(a, b)) {
+		return a < b ? addedA : addedB;
+	}
+	if (place >= Math.max(a, b)) {
+		return a > b ? addedA : addedB;
+	}
+	return addedA + (addedB - addedA) * (place - a) / (b - a);
+}
+
+/// Turns, scales and moves the points from `from` on, which are those of `part`. The points of the letter around it begin at `base`.
+void putPart(GlyphPart part, GlyphPoints points, i64 base, i64 from) {
+	i64 count = points.x.length;
+	for (i64 i = from; i < count; i += 1) {
+		f32 x = points.x[i];
+		f32 y = points.y[i];
+		points.x[i] = x * part.xx + y * part.yx;
+		points.y[i] = x * part.xy + y * part.yy;
+	}
+	f32 moveX = part.x;
+	f32 moveY = part.y;
+	if (part.parent >= 0) {
+		if (base + part.parent >= from || from + part.child >= count) {
+			throw FormatError("a part of a letter hangs on a point that isn't there");
+		}
+		moveX = points.x[base + part.parent] - points.x[from + part.child];
+		moveY = points.y[base + part.parent] - points.y[from + part.child];
+	} else if (part.isScaled) {
+		moveX *= f32(Math.hypot(f64(part.xx), f64(part.xy)));
+		moveY *= f32(Math.hypot(f64(part.yx), f64(part.yy)));
+	}
+	for (i64 i = from; i < count; i += 1) {
+		points.x[i] += moveX;
+		points.y[i] += moveY;
+	}
+}
+
+/// Adds the closed line with the points from `first` to `last`. Between two points that it only bends toward it goes through their middle.
+void addLine(GlyphPoints points, i64 first, i64 last, f32 unit, GlyphOutline outline) {
+	i64 count = last - first + 1;
+	if (count < 2) {
+		return;
+	}
+	// It starts at a point that it goes through, or at the middle of two others.
+	i64 start = first;
+	while (start <= last && !points.isOn[start]) {
+		start += 1;
+	}
+	bool startsOn = start <= last;
+	if (!startsOn) {
+		start = first;
+	}
+	f32 startX = startsOn ? points.x[start] : (points.x[last] + points.x[first]) * 0.5;
+	f32 startY = startsOn ? points.y[start] : (points.y[last] + points.y[first]) * 0.5;
+	outline.moveTo(startX * unit, -startY * unit);
+	bool hasControl = false;
+	f32 controlX = 0.0;
+	f32 controlY = 0.0;
+	for (i64 i = startsOn ? 1 : 0; i < count; i += 1) {
+		i64 at = start + i > last ? start + i - count : start + i;
+		f32 x = points.x[at];
+		f32 y = points.y[at];
+		if (points.isOn[at]) {
+			if (hasControl) {
+				outline.curveTo(controlX * unit, -controlY * unit, x * unit, -y * unit);
+			} else {
+				outline.lineTo(x * unit, -y * unit);
+			}
+			hasControl = false;
+			continue;
+		}
+		if (hasControl) {
+			outline.curveTo(controlX * unit, -controlY * unit, (controlX + x) * 0.5 * unit, -(controlY + y) * 0.5 * unit);
+		}
+		controlX = x;
+		controlY = y;
+		hasControl = true;
+	}
+	if (hasControl) {
+		outline.curveTo(controlX * unit, -controlY * unit, startX * unit, -startY * unit);
+	}
+}

@@ -14,7 +14,7 @@ import Library.UI.Themes.{Look, Move, Paint, Part};
 const i64 AT_CORNERS = 0;
 /// How much wider and higher the surface is, how near it melts into another, and how smooth its corners are.
 const i64 AT_SIZE = 1;
-/// The size of what's on the surface.
+/// The size of what's on the surface, and the wave in which the surface swings: its height, its length and its speed.
 const i64 AT_CONTENT = 2;
 /// The forms of the edge and the second line: the width, how far the outer side is from the box, how much shorter the line is at its ends, and
 /// its `SPAN_` number.
@@ -38,7 +38,7 @@ const i64 AT_RING = 36;
 /// The shadows, each with its color and then `x, y, blur, spread`. Those outside come first, and in both the first is on top.
 const i64 AT_SHADOWS = 41;
 const i64 AT_INNER_SHADOWS = 65;
-/// How far the whole part is from its place, and in the next vector its size.
+/// How far the whole part is from its place, and by how many degrees it's turned, and in the next vector its size.
 const i64 AT_SHIFT = 73;
 const i64 AT_WHOLE = 74;
 /// The opacity and the blur of the whole part.
@@ -90,11 +90,12 @@ struct LookNumbers {
 		Corners corner = look.corner;
 		row[AT_CORNERS] = self.isRightToLeft ? fourOf(corner.topEnd, corner.topStart, corner.bottomStart, corner.bottomEnd) : fourOf(corner.topStart, corner.topEnd, corner.bottomEnd, corner.bottomStart);
 		row[AT_SIZE] = fourOf(look.wider, look.higher, look.melts, corner.smooth);
-		row[AT_CONTENT] = fourOf(contentOf(look, part), 0.0, 0.0, 0.0);
+		Wave? wave = look.wave;
+		row[AT_CONTENT] = wave != null ? fourOf(LookNumbers.contentOf(look, part), wave.height, wave.length, self.isRightToLeft ? -wave.speed : wave.speed) : fourOf(LookNumbers.contentOf(look, part), 0.0, 40.0, 0.0);
 		self.paint(look.ground, row, AT_GROUND);
-		Material? glass = look.ground?.material;
+		Material? glass = look.ground.material;
 		row[AT_GLASS] = glass != null ? fourOf(glass.blur, glass.saturation, glass.bend, glass.light) : fourOf(0.0, 1.0, 0.0, 0.0);
-		row[AT_NOISE] = fourOf(glass?.noise || 0.0, 0.0, 0.0, 0.0);
+		row[AT_NOISE] = fourOf(glass.noise || 0.0, 0.0, 0.0, 0.0);
 		self.paint(look.over, row, AT_OVER);
 		self.edge(look.edge, row, AT_EDGE, AT_EDGE_FORM);
 		self.edge(look.line, row, AT_LINE, AT_LINE_FORM);
@@ -104,7 +105,7 @@ struct LookNumbers {
 		self.edge(look.ring, row, AT_RING, AT_RING + 4);
 		self.shadows(look.depth, row);
 		f64 x = look.x + look.xOwn * part.width;
-		row[AT_SHIFT] = fourOf(self.isRightToLeft ? -x : x, look.y + look.yOwn * part.height, 0.0, 0.0);
+		row[AT_SHIFT] = fourOf(self.isRightToLeft ? -x : x, look.y + look.yOwn * part.height, look.turn, 0.0);
 		row[AT_WHOLE] = fourOf(look.size, 0.0, 0.0, 0.0);
 		row[AT_FADE] = fourOf(look.opacity, look.blur, 0.0, 0.0);
 	}
@@ -135,7 +136,7 @@ struct LookNumbers {
 	}
 
 	private void edge(Edge? edge, MemoryRange<f32x4> row, i64 paint, i64 form) {
-		self.paint(edge?.paint, row, paint);
+		self.paint(edge.paint, row, paint);
 		if (edge == null) {
 			row[form] = f32x4(0.0);
 			return;

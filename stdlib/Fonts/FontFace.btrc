@@ -1,0 +1,200 @@
+//! FontFace: a font at one weight. It knows how wide its letters are and how they look.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Text.{Unicode, UTF8};
+import Library.Fonts.{FontFile, FontPart, FontVariations, GlyphOutline, Kerning};
+
+/// Numbers for fonts and sets of symbols, each used once.
+public class ShapeNumbers {
+	private static Atomic<u32> last = Atomic<u32>(0);
+
+	/// One that nobody has had.
+	public static u32 next() {
+		return ShapeNumbers.last.add(1) + 1;
+	}
+}
+
+/// A letter in its place in a text.
+public struct PlacedGlyph {
+	/// Which outline of the font it is.
+	public const u16 glyph;
+	/// Its origin on the baseline, in points.
+	public const f32 x;
+	public const f32 y;
+	/// Where the letter starts in the text, in bytes.
+	public const i32 at;
+}
+
+/// How a line of text is set.
+public struct LineSetting {
+	/// In points.
+	public const f64 size;
+	/// Between any two letters, and between words in addition to that, as part of the size.
+	public const f64 tracking = 0.0;
+	public const f64 wordSpace = 0.0;
+	/// Whether all digits are equally wide, for numbers that change in place or stand below each other.
+	public const bool hasEqualDigits = false;
+}
+
+/// A font at one setting of its axes. Nothing in it changes, so all threads can use it. All lengths are parts of the text's size.
+public class FontFace implements IGlyphShapes {
+	public const FontFile file;
+	@send public u32 number { get => self.id; }
+	/// How far the font says that a line goes above and below the baseline. Both are above 0.
+	public const f64 ascent;
+	public const f64 descent;
+	/// How high a capital is, and a small letter such as an x.
+	public const f64 capHeight;
+	public const f64 xHeight;
+
+	private const u32 id = ShapeNumbers.next();
+	private const MemoryRange<f32> places;
+	private const MemoryRange<f32> widths;
+	private const Kerning kerning;
+
+	FontFace(FontFile file, MemoryRange<f32> places) {
+		self.file = file;
+		self.places = places;
+		FontPart lines = file.tables.need("hhea");
+		f64 unit = f64(file.unit);
+		self.ascent = f64(lines.i16At(4)) * unit;
+		self.descent = -f64(lines.i16At(6)) * unit;
+		// The newer versions of the table say how high the letters are. The usual share of the size stands in for an older one.
+		FontPart? heights = file.tables.find("OS/2");
+		f64 capHeight = 0.7;
+		f64 xHeight = 0.5;
+		if (heights != null && heights.length >= 90 && heights.u16At(0) >= 2) {
+			capHeight = f64(heights.i16At(88)) * unit;
+			xHeight = f64(heights.i16At(86)) * unit;
+		}
+		self.capHeight = capHeight;
+		self.xHeight = xHeight;
+		self.widths = widthsOf(file, places);
+		FontPart? kinds = file.tables.find("GDEF");
+		FontVariations? changes = null;
+		if (places.length > 0 && kinds != null && kinds.length >= 18 && kinds.u16At(2) >= 3 && kinds.u32At(14) != 0) {
+			changes = FontVariations(kinds.from(kinds.u32At(14)), places);
+		}
+		self.kerning = Kerning(file.tables.find("GPOS"), file.glyphCount, file.unit, changes);
+	}
+
+	/// The outline for `code`, or 0 if the font doesn't have the letter.
+	@inline @send public i64 glyphOf(i64 code, bool hasEqualDigits = false) {
+		return hasEqualDigits && code >= FIRST_DIGIT && code < FIRST_DIGIT + 10 ? self.file.equalDigits[code - FIRST_DIGIT] : self.file.letters.glyphOf(code);
+	}
+
+	/// How far it is from the origin of `glyph` to that of the next letter.
+	@inline @send public f32 widthOf(i64 glyph) {
+		return self.widths[glyph];
+	}
+
+	/// How much closer or farther than usual `right` stands after `left`.
+	@send public f32 between(i64 left, i64 right) {
+		return self.kerning.between(left, right);
+	}
+
+	@send public void outlineOf(i64 glyph, GlyphSpace space) {
+		try {
+			self.file.glyphs.outlineOf(glyph, self.places, self.file.unit, space.points, space.outline);
+		} catch (FormatError damaged) {
+			space.outline.clear(); // a letter that can't be read isn't seen
+		}
+	}
+
+	/// Sets the bytes of `text` from `start` to before `end` as one line, and returns how long it is in points, without the space after its last
+	/// letter. If there is `into`, each letter is added there, with the line's start at `(x, y)`. The length is the same with and without.
+	@send public f64 setLine(string text, i64 start, i64 end, LineSetting setting, Vector<PlacedGlyph>? into = null, f64 x = 0.0, f64 y = 0.0) {
+		FontPen pen = FontPen(self, setting);
+		i64 at = start;
+		while (at < end) {
+			var (code, size) = UTF8.decodeNextString(text, at);
+			f64 place = pen.add(i64(code));
+			if (into != null && pen.isSeen) {
+				into.push(PlacedGlyph(u16(pen.glyph), f32(x + place), f32(y), i32(at)));
+			}
+			at += Math.max(1, size);
+		}
+		return pen.length;
+	}
+}
+
+/// How wide a letter is without a font, as part of the text's size. The layout of windows without a system's controls counts with the same.
+const f64 PLAIN_WIDTH = 0.62;
+const i64 TAB = 0x09;
+const i64 SPACE = 0x20;
+const i64 NO_BREAK_SPACE = 0xA0;
+
+/// Goes along a line, letter by letter. What measures a text and what sets it both use one, so they never differ. Without a font, all letters
+/// are equally wide.
+public struct FontPen {
+	private const FontFace? face;
+	private const LineSetting setting;
+	/// The last letter's outline, or -1 at the start.
+	public i64 glyph = -1;
+	/// Whether the last code point has something to draw. A space hasn't, and one that only says where a line may end has no width either.
+	public bool isSeen = false;
+	/// How long the line is so far, without the space after its last letter.
+	public f64 length = 0.0;
+	/// The space that comes before the next letter.
+	private f64 after = 0.0;
+
+	public FontPen(FontFace? face, LineSetting setting) {
+		self.face = face;
+		self.setting = setting;
+	}
+
+	/// Goes past the letter `code`, and returns where its origin is.
+	@mut public f64 add(i64 code) {
+		bool isSpace = code == SPACE || code == NO_BREAK_SPACE || code == TAB;
+		self.isSeen = !isSpace && !isOnlySign(code);
+		if (!self.isSeen && !isSpace) {
+			return self.length + self.after;
+		}
+		FontFace? face = self.face;
+		f64 size = self.setting.size;
+		f64 place = self.length + self.after;
+		if (face == null) {
+			self.length = place + PLAIN_WIDTH * f64(Unicode.charWidth(i32(code))) * size;
+		} else {
+			i64 next = face.glyphOf(isSpace ? SPACE : code, self.setting.hasEqualDigits);
+			place += self.glyph < 0 ? 0.0 : f64(face.between(self.glyph, next)) * size;
+			self.length = place + f64(face.widthOf(next)) * size;
+			self.glyph = next;
+		}
+		self.after = (self.setting.tracking + (isSpace ? self.setting.wordSpace : 0.0)) * size;
+		return place;
+	}
+
+	/// Goes past the bytes of `text` from `start` to before `end`.
+	@mut public void addText(string text, i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			var (code, size) = UTF8.decodeNextString(text, at);
+			self.add(i64(code));
+			at += Math.max(1, size);
+		}
+	}
+}
+
+/// Whether `code` only says something about the letters around it: where a line may end, which way they go or which form they have.
+@inline bool isOnlySign(i64 code) {
+	return code < SPACE || code >= 0x7F && code < 0xA0 || code == 0xAD || code >= 0x200B && code <= 0x200F || code >= 0x2028 && code <= 0x202E
+		|| code >= 0x2060 && code <= 0x2069 || code >= 0xFE00 && code <= 0xFE0F || code == 0xFEFF;
+}
+
+/// How wide each outline of `file` is where its axes are at `places`.
+MemoryRange<f32> widthsOf(FontFile file, const MemoryRange<f32> places) {
+	MemoryRange<f32> widths = MemoryRange.allocate<f32>(file.glyphCount);
+	FontPart table = file.tables.need("hmtx");
+	i64 wide = file.tables.need("hhea").u16At(34);
+	FontPart? changing = places.length > 0 ? file.tables.find("HVAR") : null;
+	FontVariations? changes = changing == null ? null : FontVariations(changing.from(changing.u32At(4)), places);
+	for (i64 glyph = 0; glyph < widths.length; glyph += 1) {
+		f32 width = f32(table.u16At(Math.min(glyph, wide - 1) * 4));
+		if (changing != null && changes != null) {
+			width += widthChangeOf(changing, changes, glyph);
+		}
+		widths[glyph] = width * file.unit;
+	}
+	return widths;
+}

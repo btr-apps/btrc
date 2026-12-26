@@ -45,6 +45,11 @@ public class Palette {
 		self.own.resize(i64(Ink.Selection) + 1, null);
 	}
 
+	/// Two palettes are the same one only if they are one object.
+	public bool operator ==(Palette other) {
+		return self === other;
+	}
+
 	public Palette color(Ink ink, Tone tone) {
 		self.own[i64(ink)] = tone;
 		return self;
