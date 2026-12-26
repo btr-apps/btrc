@@ -19,6 +19,7 @@ class AndroidEvents {
 	const AndroidChoices choices;
 	const AndroidSegments segments;
 	const AndroidKeys keys;
+	const AndroidSpeech speech;
 
 	AndroidEvents(AndroidBackend backend) {
 		self.clicks = AndroidClicks((view) => {
@@ -57,17 +58,23 @@ class AndroidEvents {
 			@weak(backend)?.choose(group, i64(id - FIRST_SEGMENT));
 		});
 		self.keys = AndroidKeys((_view, event) => event != null && @weak(backend)?.pressKey(event) == true);
+		self.speech = AndroidSpeech((view, spoken) => {
+			@weak(backend)?.speak(view, spoken);
+		});
 	}
 
 	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.
 	void listen(AndroidView view, ControlKind kind) {
 		switch (kind) {
+			case ControlKind.Canvas, ControlKind.Image:
+				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Button:
 				View_setOnClickListener(view, self.clicks);
 			case ControlKind.TextField, ControlKind.SearchField:
 				TextView_addTextChangedListener(view, self.typing);
 				TextView_setOnEditorActionListener(view, self.returns);
 				View_setOnFocusChangeListener(view, self.focus);
+				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Slider:
 				SeekBar_setOnSeekBarChangeListener(view, self.slides);
 			case ControlKind.Switch:
@@ -94,5 +101,6 @@ class AndroidEvents {
 		self.choices.close();
 		self.segments.close();
 		self.keys.close();
+		self.speech.close();
 	}
 }

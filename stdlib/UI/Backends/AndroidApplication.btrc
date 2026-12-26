@@ -9,7 +9,7 @@ import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidWindow, UIBackend};
 import Library.UI.Services.{FallbackServices, UIServices};
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, Values};
 
 /// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
@@ -75,7 +75,7 @@ class AndroidApplication implements IUIApplication {
 			}
 		} catch (IError error) {
 			// Nobody is there to catch it, and without a window the app shows nothing.
-			sayError(error);
+			tellOfError(error);
 			quietly(() => {
 				Activity_finish(activity);
 			});

@@ -2,7 +2,7 @@
 
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.Interop.Android.RawAndroidApp;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Layout.{FormLook, LayoutAlign};
 import Library.UI.ThemeCatalog;
@@ -12,12 +12,25 @@ const i32 UNIT_POINT = 1;
 const i32 UNIT_TEXT = 2;
 /// A size of text by which the person's choice is known. Since Android 14 large texts grow less than small ones.
 const f32 USUAL_TEXT = 14.0;
+/// The first version of Android that names the colors of its palette for apps, and the one whose settings stand on cards.
+const i32 NAMES_ITS_COLORS = 34;
+const i32 HAS_CARDS = 36;
+/// How large a switch is, by Material 3, in points.
+const f64 SWITCH_WIDTH = 52.0;
+const f64 SWITCH_HEIGHT = 32.0;
+/// The round corners of a group of cards, and those of a card in it.
+const f64 GROUP_CORNER = 20.0;
+const f64 CARD_CORNER = 4.0;
 /// How much of the text's color a hairline has, by Material.
 const u8 HAIRLINE_ALPHA = 0x1F;
 /// How much of the accent color is behind a selected row.
 const u8 SELECTION_ALPHA = 0x33;
 /// What an opaque color has at least against the accent to be read on it.
 const f64 ENOUGH_CONTRAST = 4.5;
+
+bool hasCards() {
+	return android_get_device_api_level() >= HAS_CARDS;
+}
 
 /// `argb` of Android, whose alpha is in front.
 Color colorOfARGB(i32 argb) {
@@ -236,6 +249,52 @@ class AndroidLook {
 		}
 	}
 
+	/// The color of the system's palette that has this name in the light and this one in the dark theme, or null where Android has none.
+	private Color? palette(i32 light, i32 dark) {
+		return android_get_device_api_level() < NAMES_ITS_COLORS ? null : colorOfARGB(Context_getColor(self.context, self.mode == ThemeMode.Light ? light : dark));
+	}
+
+	/// What is behind a row of a form that stands on a card, or null where forms are flat.
+	Color? card { get => hasCards() ? self.palette(system_surface_bright_light(), system_surface_bright_dark()) : null; }
+
+	private Drawable circle(Color color, f64 room) {
+		Drawable made = GradientDrawable_new();
+		i32 size = i32(Math.round((SWITCH_HEIGHT - 2.0 * room) * self.density));
+		GradientDrawable_setColor(made, argbOf(color));
+		GradientDrawable_setCornerRadius(made, f32(size));
+		GradientDrawable_setSize(made, size, size);
+		return InsetDrawable_new(made, i32(Math.round(room * self.density)));
+	}
+
+	private Drawable pill(Color color, Color line) {
+		Drawable made = GradientDrawable_new();
+		GradientDrawable_setColor(made, argbOf(color));
+		GradientDrawable_setStroke(made, i32(Math.round(2.0 * self.density)), argbOf(line));
+		GradientDrawable_setCornerRadius(made, f32(SWITCH_HEIGHT * self.density));
+		GradientDrawable_setSize(made, i32(Math.round(SWITCH_WIDTH * self.density)), i32(Math.round(SWITCH_HEIGHT * self.density)));
+		return made;
+	}
+
+	/// Gives a switch the shape that it has in the settings of Android since Material 3. The one of the theme is still the older one.
+	void dressSwitch(AndroidView view) {
+		Color? on = self.palette(system_primary_light(), system_primary_dark());
+		Color? onIt = self.palette(system_on_primary_light(), system_on_primary_dark());
+		Color? off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark());
+		Color? line = self.palette(system_outline_light(), system_outline_dark());
+		if (on == null || onIt == null || off == null || line == null) {
+			return;
+		}
+		Drawable track = StateListDrawable_new();
+		StateListDrawable_addState(track, intsOf([state_checked()]), self.pill(on, on));
+		StateListDrawable_addState(track, intsOf([]), self.pill(off, line));
+		Drawable thumb = StateListDrawable_new();
+		StateListDrawable_addState(thumb, intsOf([state_checked()]), self.circle(onIt, 4.0));
+		StateListDrawable_addState(thumb, intsOf([]), self.circle(line, 8.0));
+		Switch_setTrackDrawable(view, track);
+		Switch_setThumbDrawable(view, thumb);
+		Switch_setSwitchMinWidth(view, i32(Math.round(SWITCH_WIDTH * self.density)));
+	}
+
 	/// A list of settings, as the theme says its rows are.
 	FormLook form {
 		get {
@@ -244,7 +303,10 @@ class AndroidLook {
 				return known;
 			}
 			f64 side = self.length(listPreferredItemPaddingStart(), 16.0);
-			FormLook made = FormLook(Insets.symmetric(0.0, 8.0), self.length(listPreferredItemHeightSmall(), 48.0), Insets.symmetric(side, 8.0), headingFont = Font.Subheadline, headingInk = Ink.Accent, headingInset = side, headingGap = 0.0);
+			bool hasCards = self.card != null;
+			// A card has a margin at its sides, and a gap to the next one.
+			Insets margin = hasCards ? Insets(side, 16.0, side, 24.0) : Insets.symmetric(0.0, 16.0);
+			FormLook made = FormLook(margin, self.length(listPreferredItemHeight(), 64.0), Insets.symmetric(side, 8.0), sectionGap = 16.0, headingFont = Font.Subheadline, headingInk = Ink.Accent, headingInset = side, headingGap = 8.0, rowGap = hasCards ? 2.0 : 0.0);
 			self.knownForm = made;
 			return made;
 		}

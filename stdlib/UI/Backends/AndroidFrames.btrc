@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.AndroidWindow;
+import Library.UI.Tree.Values;
 
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 
@@ -90,11 +90,7 @@ class AndroidWake {
 		Atomic<bool> isWaiting = Atomic<bool>(false);
 		AndroidMessages messages = AndroidMessages((_message) => {
 			isWaiting.set(false);
-			quietly(() => {
-				MainThread.takeAtOnce();
-			});
-			if (MainThread.hasLeft()) {
-				// Another thread was busy with its queue at that moment.
+			if (!takeValues()) {
 				@weak(self)?.again();
 			}
 			return true;

@@ -9,7 +9,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidPeers, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidPeers, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -38,10 +38,7 @@ public class AndroidBackend implements IUIBackend {
 	private Handle<View> windowNode = Handle();
 	/// The field that has the keyboard, or none.
 	private Handle<View> focusShown = Handle();
-	/// The slider that a person moves, whether a finger is on it, and whether it has moved since the last frame.
-	private Handle<View> slider = Handle();
-	private bool isSliderHeld = false;
-	private bool hasSliderMoved = false;
+	private const AndroidSliders sliders = AndroidSliders();
 	/// Whether a view gets from here what it otherwise tells of a person.
 	private bool isShowing = false;
 	/// Whether all views have to be made again, in another theme.
@@ -147,7 +144,7 @@ public class AndroidBackend implements IUIBackend {
 				self.isRenewalWanted = false;
 				session.renewViews();
 			}
-			self.restSlider(session);
+			self.restSliders(session.host);
 		} catch (IError error) {
 			session.report(error);
 		}
@@ -272,7 +269,7 @@ public class AndroidBackend implements IUIBackend {
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
-		self.slider = self.slider == handle ? Handle() : self.slider;
+		self.sliders.forget(handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -291,7 +288,7 @@ public class AndroidBackend implements IUIBackend {
 		self.peers.clear();
 		self.places.clear();
 		self.focusShown = Handle();
-		self.slider = Handle();
+		self.sliders.clear();
 	}
 
 	private void leaveScroll(Handle<View> parent, Handle<View> child) {
@@ -363,10 +360,10 @@ public class AndroidBackend implements IUIBackend {
 		if (peer == null) {
 			return;
 		}
-		ButtonPlace place = peer.kind == ControlKind.Button ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
+		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
 		self.isShowing = true;
 		try {
-			showProps(tree, handle, peer.kind, peer.view, self.look, place, self.slider == handle, dirtyMask);
+			showProps(tree, handle, peer.kind, peer.view, self.look, place, self.sliders.has(handle), dirtyMask);
 		} finally {
 			self.isShowing = false;
 		}
@@ -575,7 +572,6 @@ public class AndroidBackend implements IUIBackend {
 			if (pressed == null) {
 				return false;
 			}
-			self.stopSlider(session);
 			return session.pressKey(pressed);
 		} catch (IError error) {
 			session.report(error);
@@ -596,9 +592,6 @@ public class AndroidBackend implements IUIBackend {
 			if (peer == null || !host.tree.isValid(handle)) {
 				return;
 			}
-			if (self.slider != handle) {
-				self.stopSlider(session);
-			}
 			switch (peer.kind) {
 				case ControlKind.Button:
 					host.dispatchClick(handle);
@@ -607,9 +600,7 @@ public class AndroidBackend implements IUIBackend {
 						host.dispatchToggle(handle);
 					}
 				case ControlKind.Slider:
-					self.slider = handle;
-					self.hasSliderMoved = true;
-					host.dispatchSlider(handle, valueIn(host.tree, handle, view), false);
+					self.sliders.move(host, handle, valueIn(host.tree, handle, view));
 					self.askForFrame();
 				default:
 					return;
@@ -628,7 +619,6 @@ public class AndroidBackend implements IUIBackend {
 		try {
 			Handle<View> handle = self.nodeOf(view);
 			if (session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
-				self.stopSlider(session);
 				session.host.dispatchSelect(handle, index);
 			}
 		} catch (IError error) {
@@ -644,35 +634,37 @@ public class AndroidBackend implements IUIBackend {
 		}
 		try {
 			Handle<View> handle = self.nodeOf(view);
-			if (self.slider != handle) {
-				self.stopSlider(session);
+			if (session.host.tree.isValid(handle)) {
+				self.sliders.hold(handle, isHeld);
+				self.askForFrame();
 			}
-			self.isSliderHeld = isHeld;
-			self.askForFrame();
 		} catch (IError error) {
 			session.report(error);
 		}
 	}
 
-	/// Ends the drag of the slider in the first frame in which it hasn't moved and no finger is on it. TalkBack and the keys move it
-	/// without a finger.
-	private void restSlider(UISession session) {
-		if (self.slider.isNone) {
-			return;
-		}
-		if (self.hasSliderMoved) {
-			self.hasSliderMoved = false;
+	/// Ends the drags of the sliders that rest. One whose value was changed meanwhile, such as by an undo, shows that now.
+	private void restSliders(ControlHost host) {
+		bool isMoving = self.sliders.showFrame(host, (handle) => {
+			NodePeer? peer = self.peers[handle];
+			if (peer != null) {
+				self.showWithout(() => {
+					showSlider(host.tree, handle, peer.view);
+				});
+			}
+		});
+		if (isMoving) {
 			self.askForFrame();
-		} else if (!self.isSliderHeld) {
-			self.stopSlider(session);
 		}
 	}
 
-	/// Ends the drag of a slider where it is now, because it rests or a person goes on with something else.
-	private void stopSlider(UISession session) {
-		if (!self.slider.isNone) {
-			self.slider = Handle();
-			session.host.commitSlider();
+	/// Does `work`, which changes views, without telling the session of it as if a person had done it.
+	private void showWithout(@ui Function<void()> work) {
+		self.isShowing = true;
+		try {
+			work();
+		} finally {
+			self.isShowing = false;
 		}
 	}
 
@@ -720,7 +712,6 @@ public class AndroidBackend implements IUIBackend {
 		}
 		try {
 			Handle<View> handle = self.nodeOf(view);
-			self.stopSlider(session);
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());
@@ -774,6 +765,23 @@ public class AndroidBackend implements IUIBackend {
 			View_requestFocus(self.window.root);
 		}
 		self.window.showKeyboard(isFocused ? peer.view : null);
+	}
+
+	/// Tells TalkBack what `view` doesn't say itself.
+	@noThrow void speak(AndroidView? view, AccessibilityNodeInfo? spoken) {
+		UISession? session = self.live;
+		if (session == null || spoken == null) {
+			return;
+		}
+		try {
+			Handle<View> handle = self.nodeOf(view);
+			NodePeer? peer = self.peers[handle];
+			if (peer != null && session.host.tree.isValid(handle)) {
+				describe(session.host.tree, handle, peer.kind, spoken);
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
 	}
 
 	/// What TalkBack says for the view of `handle`, or null when it has nothing to say.

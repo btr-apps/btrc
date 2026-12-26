@@ -15,7 +15,7 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
-const i32 FIRST_SEGMENT = 0x1000000;
+const i32 FIRST_SEGMENT = 0x800000;
 /// `Gravity`: in the middle from top to bottom, and at the start of the line, at its end, or in its middle.
 const i32 GRAVITY_START = 0x800013;
 const i32 GRAVITY_END = 0x800015;
@@ -91,7 +91,9 @@ AndroidView makeControl(ControlKind kind, AndroidLook look) {
 			ProgressBar_setMax(slider, SLIDER_STEPS);
 			return slider;
 		case ControlKind.Switch:
-			return Switch_new(context);
+			AndroidView toggle = Switch_new(context);
+			look.dressSwitch(toggle);
+			return toggle;
 		case ControlKind.Picker:
 			return Spinner_new(context);
 		case ControlKind.SegmentedControl:
@@ -108,6 +110,16 @@ AndroidView makeControl(ControlKind kind, AndroidLook look) {
 		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
+			Color? card = kind == ControlKind.Row || kind == ControlKind.Section ? look.card : null;
+			if (card != null) {
+				// The section cuts the corners of its first and its last card, and each card has small ones of its own.
+				bool isRow = kind == ControlKind.Row;
+				Drawable ground = GradientDrawable_new();
+				GradientDrawable_setColor(ground, argbOf(isRow ? card : Color.transparent));
+				GradientDrawable_setCornerRadius(ground, f32((isRow ? CARD_CORNER : GROUP_CORNER) * look.density));
+				View_setBackground(group, ground);
+				View_setClipToOutline(group, !isRow);
+			}
 			return group;
 	}
 }
@@ -125,6 +137,18 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 		case ControlKind.TextField, ControlKind.SearchField:
 			// Without a width it is as wide as what a person has typed.
 			return Size(LONG_FIELD, height);
+		case ControlKind.SegmentedControl:
+			// All segments are as wide as the widest.
+			i32 widest = 0;
+			i32 count = ViewGroup_getChildCount(view);
+			for (i32 i = 0; i < count; i += 1) {
+				AndroidView? segment = ViewGroup_getChildAt(view, i);
+				if (segment != null) {
+					View_measure(segment, 0, 0);
+					widest = Math.max(widest, View_getMeasuredWidth(segment));
+				}
+			}
+			return Size(Math.ceil(f64(widest * count) / density), isInRow ? height : Math.max(FINGER, height));
 		default:
 			return Size(width, isInRow ? height : Math.max(FINGER, height));
 	}
@@ -262,6 +286,10 @@ i32 stepsOf(f64 share) {
 	return i32(Math.round(share * f64(SLIDER_STEPS)));
 }
 
+void showSlider(ViewTree tree, Handle<View> handle, AndroidView view) {
+	ProgressBar_setProgress(view, stepsOf(shareOf(tree, handle, tree.valueOf(handle))));
+}
+
 /// Shows how full a level is, in the color that warns when it's high.
 void showLevel(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look, u64 dirty) {
 	f64 share = shareOf(tree, handle, (dirty & PROP_BIT_VALUE) != 0 ? tree.valueOf(handle) : tree.progressOf(handle));
@@ -282,10 +310,16 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
 	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
-		View_setContentDescription(view, spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle)));
+		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`.
+		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
+			if (isTextControl(kind) && place == ButtonPlace.InRow) {
+				// What a row shows ends at its end.
+				TextView_setGravity(view, GRAVITY_END);
+			}
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
 			if ((dirty & PROP_BIT_CHILDREN) != 0 || (dirty & PROP_BIT_TITLE) != 0) {
@@ -306,7 +340,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			}
 		case ControlKind.Slider:
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE)) != 0 && !isHeld) {
-				ProgressBar_setProgress(view, stepsOf(shareOf(tree, handle, tree.valueOf(handle))));
+				showSlider(tree, handle, view);
 			}
 		case ControlKind.ProgressIndicator:
 			if ((dirty & PROP_BIT_PROGRESS) != 0) {
@@ -321,6 +355,16 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {
 		showBox(tree, handle, kind, view, look);
+	}
+}
+
+/// Tells TalkBack of the node `handle` what its view doesn't say itself.
+void describe(ViewTree tree, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
+	if (isTextControl(kind)) {
+		string name = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		AccessibilityNodeInfo_setHintText(spoken, name.isEmpty ? tree.placeholderOf(handle) : name);
+	} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+		AccessibilityNodeInfo_setClassName(spoken, "android.widget.ImageView");
 	}
 }
 

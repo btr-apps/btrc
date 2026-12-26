@@ -30,7 +30,7 @@ os = ["android"]
 modules = [
 	"Backends/AndroidBackend.btrc", "Backends/AndroidControls.btrc", "Backends/AndroidEvents.btrc", "Backends/AndroidFrames.btrc",
 	"Backends/AndroidInput.btrc", "Backends/AndroidKeyNames.btrc", "Backends/AndroidLook.btrc", "Backends/AndroidPeers.btrc",
-	"Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
+	"Backends/AndroidSliders.btrc", "Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
 ]
 
 [[platform.modules]]
