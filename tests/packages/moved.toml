@@ -2,6 +2,9 @@
 # move.py writes this file.
 
 [moved.Audio]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = ["Audio aBlockLongerThanThePreparedOneIsWhole"]
 "test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = ["Audio aChainKeepsStateUntilTheRateChanges"]
 "test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = ["Audio aFilterTakesAParameterUpWithItsNextBlock"]
@@ -25,10 +28,8 @@
 "test_stdlib_audio.TestLibraryAudio.test_midi_mpe_and_transport" = ["Audio midiMpeAndTransport"]
 "test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = ["Audio realtimeDspEffectEnforcement"]
 "test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = ["Audio wavAndFlacCodecs"]
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = ["Audio aPlanThatIsPublishedWhileAnotherOneIs"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
+"test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = ["AudioErrors anAudioThreadCannotEditAGraph"]
+"test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"]
 
 [moved.Concurrency]
 "test_threads.Threads.test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes" = ["Concurrency aClosureWithAnAtomicCanChangeTheObjectsThatItMakes"]
@@ -668,6 +669,15 @@
 "test_changes.Ranges.test_a_range_over_the_memory_of_a_list" = ["Memory aRangeOverTheMemoryOfAList1", "Memory aRangeOverTheMemoryOfAList2", "Memory aRangeOverTheMemoryOfAList3", "Memory aRangeOverTheMemoryOfAList4", "Memory aRangeOverTheMemoryOfAList5"]
 
 [moved.Net]
+"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = ["Net algorithmsQuicksortTreeAndHashTable"]
+"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = ["Net classesInheritanceGenericsAndFunctions"]
+"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = ["Net coreSinEatingHelpers"]
+"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = ["Net jsonTapeQueriesAndATomlTree"]
+"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = ["Net memoryArcCyclesWeakAndExceptions"]
+"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = ["Net stdlibCrossPackageAllFive"]
+"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = ["Net step16Round2SafetyRegressions"]
+"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = ["Net everyAlertOfTheRfcHasAName"]
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"]
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = ["Net livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits"]
 "test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = ["Net fileAndDirectoryLifecycle"]
 "test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = ["Net syncJobsAndProcessMetrics"]
@@ -676,15 +686,6 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Net liveTcpUdpLoopbackAndDns"]
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["Net liveUnixLoopback"]
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = ["Net urlMimeHttpStatusAndCodec"]
-"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = ["Net everyAlertOfTheRfcHasAName"]
-"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"]
-"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = ["Net algorithmsQuicksortTreeAndHashTable"]
-"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = ["Net classesInheritanceGenericsAndFunctions"]
-"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = ["Net coreSinEatingHelpers"]
-"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = ["Net jsonTapeQueriesAndATomlTree"]
-"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = ["Net memoryArcCyclesWeakAndExceptions"]
-"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = ["Net stdlibCrossPackageAllFive"]
-"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = ["Net step16Round2SafetyRegressions"]
 
 [moved.Scripting]
 "test_scripting_memory.ScriptMemory.test_a_limit_stops_the_search_and_leaves_everything_as_it_was" = ["Scripting aLimitStopsTheSearchAndLeavesEverythingAsItWas"]
@@ -817,6 +818,8 @@
 "test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"]
 
 [left.Audio]
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
+"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = "an error in the line of main"
 
 [left.Concurrency]
 "test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"
@@ -893,8 +896,8 @@
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:36665': connection refused (code 111)"
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:44741': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: line 1 that it prints is \"send: connection reset by peer (code 104) after 241 ms\", not \"timed out in time\""
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: line 1 that it prints is \"send: connection reset by peer (code 104) after 242 ms\", not \"timed out in time\""
 
 [left.Scripting]
 "test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"

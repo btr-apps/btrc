@@ -7,12 +7,13 @@ camera gets made-up ones, which beep and show a clock.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 from tests import real_headers, web_chrome
 
-from . import HOME, Device, Streams, alone
+from . import HOME, ROOT, Device, Streams, alone, script
 from .page import Page
 
 VULKAN = "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE", "--use-angle=vulkan"
@@ -38,6 +39,19 @@ class Web(Device):
                 real_headers._together(real_headers.WASI_PARTS, headers, HOME / "web-headers")
         threads = ["-mcpu=generic+atomics+bulk_memory"] if self.processor == "wasm32_threads" else []
         return [str(program), "cc", "-target", "wasm32-wasi-musl", *threads], HOME / "web-headers"
+
+    def bundled(self, package: Path, out: Path) -> Path:
+        """The program in the folder that `btrc-build bundle` makes of a package for a web server."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        command, headers = self.compiler()
+        given = {"PYTHONPATH": str(ROOT / "engine/python"), "BTRC_CC": script(self.home / "cc", command), "SDKROOT": str(headers),
+                 "ZIG_GLOBAL_CACHE_DIR": str(HOME / "zig"), "ZIG_LOCAL_CACHE_DIR": str(HOME / "zig")}
+        store = os.environ.get("BTRC_DEVICES_STORE") or HOME / "store"
+        done = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "bundle", package, "--target", self.target, "--processor", self.processor,
+                               "--store", store, "--out", out], env={**os.environ, **given}, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"{package.name} makes no bundle for {self.name}:\n{done.stdout}{done.stderr}")
+        return out / "program.wasm"
 
 
 class Browser(Web):
