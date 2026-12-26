@@ -532,6 +532,18 @@ void main() {
             "'family' has no setter", LENT_MANIFEST, LENT,
             "void change(ld_infoView info) { info.family = 9; }\nvoid main() {}\n")
 
+    def test_a_struct_of_windows_in_capital_letters_is_no_interface(self):
+        """INPUT_RECORD, INPUT and ICONINFO begin as the interfaces of COM do, whose names have small letters too."""
+        made = self.package(
+            'symbols = ["WriteRecords", "FirstRecord", "FirstThing"]\n',
+            "#include <stdint.h>\ntypedef int BOOL;\ntypedef uint32_t DWORD;\n"
+            "typedef struct _INPUT_RECORD { uint16_t EventType; DWORD Code; } INPUT_RECORD;\ntypedef struct IThing IThing;\n"
+            "BOOL WriteRecords(const INPUT_RECORD *records, DWORD count);\nINPUT_RECORD *FirstRecord(void);\nIThing *FirstThing(void);\n",
+            "void main() {\n\tINPUT_RECORDView? first = FirstRecord();\n\tif (first != null) {\n\t\tWriteRecords(first, 1);\n\t}\n"
+            "\tIThing? thing = FirstThing();\n}\n",
+            "//! Box rules.\n\n@extends(windows) @reader(c)\nconvention box;\n", "windows", check_only=True)
+        self.assertEqual([], made.diagnostics)
+
     def test_a_handle_has_no_view(self):
         """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""
         self.refuses(
