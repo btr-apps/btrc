@@ -69,6 +69,18 @@ struct GridCell {
 	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
 }
 
+/// Whether the label in slot `s` is all that stands in a box whose size is given, as the text of a row that can be pressed does. It's as large as
+/// that box, whatever its text needs.
+@inline @ui bool fillsBox(NodeStorage st, i64 s) {
+	i64 p = st.parentSlots[s];
+	if (p < 0 || st.kinds[s] != ControlKind.Label || st.prefW[p] <= 0.0 || st.prefH[p] <= 0.0 || st.flexGrows[s] <= 0.0 || st.firstChildren[p] != s || st.nextSiblings[s] >= 0) {
+		return false;
+	}
+	bool isStretched = st.alignments[p] == LayoutAlign.Stretch && (st.flags[s] & NODE_FLAG_HAS_ALIGN_SELF) == 0;
+	bool isLimited = st.minW[s] > 0.0 || st.minH[s] > 0.0 || st.maxW[s] < DEFAULT_MAX_EXTENT || st.maxH[s] < DEFAULT_MAX_EXTENT;
+	return isStretched && !isLimited && st.prefW[s] <= 0.0 && st.prefH[s] <= 0.0 && (st.flags[p] & NODE_FLAG_HORIZONTAL) != 0 && st.gridConfigs[p] == null && st.kinds[p] != ControlKind.Viewport;
+}
+
 /// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
 	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
@@ -287,13 +299,14 @@ public class LayoutEngine {
 		return Rect(place.x, place.y, Math.max(0.0, place.width - (isDown ? self.roomOfBar : 0.0)), Math.max(0.0, place.height - (isAcross ? self.roomOfBar : 0.0)));
 	}
 
-	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
+	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout. The text in a row of
+	/// a list is measured only here, since the row has its size from the list.
 	public Size? textSizeOf(ViewTree tree, Handle<View> label) {
 		i64? slot = tree.slotOf(label);
-		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || !tree.storage.laidTexts[slot].isKnown) {
+		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || self.frame.rectOf(tree, label) == null) {
 			return null;
 		}
-		LaidText laid = tree.storage.laidTexts[slot];
+		LaidText laid = self.laidText(tree.storage, slot);
 		i64 most = tree.storage.mostLines[slot];
 		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
@@ -320,7 +333,7 @@ public class LayoutEngine {
 			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
 			f64 left = snapToBackingScale(x, scale);
 			fr.currX[s] = left;
-			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0) {
+			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0 || fillsBox(st, s)) {
 				continue;
 			}
 			LaidText laid = self.laidText(st, s);
@@ -363,10 +376,18 @@ public class LayoutEngine {
 		if (self.textScale == 0.0) {
 			self.textScale = self.texts.textScale;
 		}
-		// The size that an app gives to a text is meant for the usual text.
-		f64 larger = controlHasText(k) ? self.textScale : 1.0;
+		// The size that an app gives to a text is meant for the usual text. A list gives its cells the room that they have.
+		f64 larger = controlHasText(k) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 ? self.textScale : 1.0;
 		f64 mw = st.prefW[s] * larger;
 		f64 mh = st.prefH[s] * larger;
+		if (fillsBox(st, s)) {
+			// The box has its size already, so no size of the text would change anything.
+			i64 p = st.parentSlots[s];
+			mw = Math.max(0.0, st.prefW[p] - st.padL[p] - st.padR[p]);
+			mh = Math.max(0.0, st.prefH[p] - st.padT[p] - st.padB[p]);
+			self.frame.setMeasured(s, mw, mh, 0.0);
+			return;
+		}
 		// Only a text can be narrower than it likes.
 		f64 least = Math.inf();
 		if (mw <= 0.0 || mh <= 0.0) {

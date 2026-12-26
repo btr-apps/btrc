@@ -114,9 +114,7 @@ class Shown {
 		ViewTree tree = self.host.tree;
 		IItems<Entry> items = self.source.peek();
 		i64 cells = tree.childCountOf(self.view);
-		// A row of a list has its margin around a cell that is only a text. The strip and the grid have none.
-		bool isText = self.kind == 0 || self.kind == 4;
-		i64 nodes = 2 + cells * (self.kind == 3 ? 3 : isText ? 2 : 1);
+		i64 nodes = 2 + cells * (self.kind == 3 ? 3 : 1);
 		if (tree.nodeCount != nodes) { return f"{tree.nodeCount} nodes, not {nodes}"; }
 		Set<i64> seen = Set<i64>();
 		Handle<View> cell = tree.firstChildOf(self.view);
@@ -125,7 +123,7 @@ class Shown {
 			if (at != null) {
 				f64 along = (self.kind == 1 ? at.x : at.y) + self.scrolled;
 				i64 item = i64(Math.round(along / self.line)) * self.columns + (self.kind == 2 ? i64(Math.round(at.x / 40.0)) : 0);
-				string text = tree.textOf(self.kind == 3 ? tree.nextSiblingOf(tree.firstChildOf(cell)) : isText ? tree.firstChildOf(cell) : cell);
+				string text = tree.textOf(self.kind == 3 ? tree.nextSiblingOf(tree.firstChildOf(cell)) : cell);
 				if (item < 0 || item >= items.length) { return f"a cell for item {item} of {items.length}"; }
 				if (text != items.get(item).text) { return f"item {item} of {items.length} shows {text}"; }
 				if (!seen.add(item)) { return f"item {item} is there twice"; }
