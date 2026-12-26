@@ -24,6 +24,8 @@ const Tone ON_PRIMARY = Tone(0xFFFFFFFF, 0x30302EFF, 0x141413FF);
 const Tone CLAY = Tone(0xD97757FF, 0xD97757FF);
 const Tone CLAY_FILL = Tone(0xC6613FFF, 0xC6613FFF);
 const Tone CLAY_HOVER = Tone(0xC86641FF, 0xC86641FF);
+/// Words in white have a contrast of 4.0 on the maker's clay, which is enough only for an icon. On this one, the same color a little darker, it's 4.5.
+const Tone CLAY_FOR_WORDS = Tone(0xBC5938FF, 0xBC5938FF);
 const Tone BLUE = Tone(0x2C84DBFF, 0x2C84DBFF);
 const Tone DANGER = Tone(0x8A2424FF, 0xFE8181FF);
 /// The maker has #DD5353 in the dark, on which white words have a contrast of 3.8. This one is the lightest with 4.5.
@@ -166,7 +168,7 @@ public class SoMa extends DrawnTheme {
 			case Role.Danger:
 				look = Look.on(Paint.flat(part.color(DANGER_FILL)), Paint.flat(Color.white), 8.0);
 			case Role.Send:
-				look = Look.on(Paint.flat(part.color(isActive ? CLAY : CLAY_FILL)), Paint.flat(Color.white), 8.0);
+				look = Look.on(Paint.flat(part.color(!part.hasOnlyIcon ? CLAY_FOR_WORDS : isActive ? CLAY : CLAY_FILL)), Paint.flat(Color.white), 8.0);
 			case Role.Plain:
 				look = isActive ? self.plate(part, TRACK, TEXT, 8.0) : Look.bare(self.ink(part, TEXT)).round(Corners.all(8.0)).bordered(self.line(part, STRONG_LINE));
 			case Role.Quiet:

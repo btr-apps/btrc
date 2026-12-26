@@ -5,14 +5,14 @@ import Library.Core.MemoryRange;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnMenu, DrawnNode, DrawnSurfaces, DrawnThumbs, NodeLetters, RowPool};
+import Library.UI.Drawn.{ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnMenu, DrawnNode, DrawnSurfaces, DrawnThumbs, NodeLetters, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, Siblings, ViewTree};
 import Library.UI.View.View;
 
 /// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
@@ -271,7 +271,12 @@ class DrawnControls {
 		Piece? inMenu = menu?.pieceOf(node);
 		Piece? given = inMenu != null ? inMenu : shownItemOf(host, node) != null ? Piece.Row : null;
 		bool isLabel = tree.kindOf(node) == ControlKind.Label;
-		i64 pieces = pieceCountOf(tree, node, given);
+		// A section of tiles has no box, but each row of it has one.
+		bool isTile = isTiled(host, node, self.appearance, self.touch);
+		i64 pieces = isTile ? (tree.kindOf(node) == ControlKind.Row ? 1 : 0) : pieceCountOf(tree, node, given);
+		if (tree.kindOf(node) == ControlKind.Section) {
+			self.listRowsOf(tree, node);
+		}
 		if (pieces == 0 && !isLabel) {
 			self.fitParts(slot, 0, 0);
 			return;
@@ -298,15 +303,18 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
 		for (i64 at = 0; at < pieces; at += 1) {
-			Piece piece = pieceAt(tree, node, at, given);
+			Piece piece = isTile ? Piece.Row : pieceAt(tree, node, at, given);
 			if (piece == Piece.ScrollThumb) {
 				self.showThumb(tree, node, drawn.firstPart + at, state);
 				continue;
 			}
 			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1, self.touch) : state;
-			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
+			Rect place = isTile ? Rect(0.0, 0.0, size.width, size.height) : placeOfPiece(tree, node, at, size, self.appearance, part);
 			part.width = place.width;
 			part.height = place.height;
+			if (piece == Piece.Button) {
+				place = self.placeInGroup(host, node, size, part);
+			}
 			self.showPlace(drawn.firstPart + at, place, piece, part);
 			self.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 ? own : OwnLook()));
 		}
@@ -319,6 +327,29 @@ class DrawnControls {
 		self.setLetters(tree, node, state, size, texts, sign, isLabel || isQuiet ? pieces : 0);
 		self.writeBoxes(slot);
 		self.isMoved = true;
+	}
+
+	/// Asks the rows of `section` again. One of them can be the first or the last now, and a section has another height whenever that changes.
+	private void listRowsOf(ViewTree tree, Handle<View> section) {
+		Handle<View> row = tree.firstChildOf(section);
+		while (!row.isNone) {
+			self.list(row.slot);
+			row = tree.nextSiblingOf(row);
+		}
+	}
+
+	/// Where the button `node` is seen, counted from its own corner. When it's pressed or no longer pressed, its neighbors are asked too.
+	private Rect placeInGroup(ControlHost host, Handle<View> node, Size size, Part part) {
+		ButtonGroup group = ButtonGroup.of(host, node);
+		Part? before = self.asked[self.nodes[node.slot].firstPart].part;
+		if (before != null && before.isPressed != part.isPressed) {
+			for beside in [group.before, group.after] {
+				if (!beside.isNone) {
+					self.list(beside.slot);
+				}
+			}
+		}
+		return group.placeOf(host.layout.frame, size, part.isPressed, self.touch.pressed, self.appearance.room(Piece.Button, part).pressedWider, part.isRightToLeft);
 	}
 
 	/// The point that the surface `node` opens from, as shares of its size: the middle for a dialog, the corner at its control for a menu, and
@@ -336,13 +367,13 @@ class DrawnControls {
 		return pressed == null ? Point(0.5, 0.0) : Point(Math.clamp01((pressed.x - place.x) / place.width), Math.clamp01((pressed.y - place.y) / place.height));
 	}
 
-	/// Lets the part `row` be at `place` in its control. What says a value glides there, and all else is there at once.
+	/// Lets the part `row` be at `place` in its control. What says a value glides there, and so do the edges of a pressed button and of those
+	/// beside it. All else is there at once. What is on its way stays on it when something else about the control changes.
 	private void showPlace(i64 row, Rect place, Piece piece, Part part) {
 		Part? before = self.asked[row].part;
-		bool isValue = piece == Piece.SwitchThumb || piece == Piece.SliderThumb || piece == Piece.SliderFill || piece == Piece.ProgressFill;
-		if (isValue && before != null && before.isOn != part.isOn || isValue && before != null && before.value != part.value) {
+		if (before != null && isGliding(piece, before, part)) {
 			self.places.go(row, place, self.appearance, piece, part);
-		} else {
+		} else if (before == null || !self.places.isBoundFor(row, place)) {
 			self.places.put(row, place);
 		}
 	}
@@ -866,8 +897,11 @@ class DrawnControls {
 			look = at == 0 ? seen.look : look;
 		}
 		NodeLetters? letters = self.letters[slot];
-		if (letters != null && letters.isOutdated(self.rows, seen.corner.x, seen.corner.y)) {
-			drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, seen.corner.x, seen.corner.y);
+		// The words of a button stay in its middle while it gives way to the one beside it.
+		bool isButton = letters != null && drawn.partCount > 0 && self.asked[drawn.firstPart].piece == Piece.Button;
+		f64 lead = isButton ? (self.places.seenAt(drawn.firstPart).width - drawn.place.width) / 2.0 : 0.0;
+		if (letters != null && letters.isOutdated(self.rows, seen.corner.x, seen.corner.y, lead)) {
+			drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, seen.corner.x, seen.corner.y, lead);
 			self.nodes[slot] = drawn;
 		}
 	}
