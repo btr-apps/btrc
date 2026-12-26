@@ -13,14 +13,9 @@ from . import constant_rules, groups, layout, read_only, releases, replaced, sha
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
+from .restrictions import CALLED, CLASS, CLOSED, KEPT, OWN, SELF, STATIC, VALUE, WRITE
 from .restrictions import advice, covers, ends_later, matching_forbid, plain
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
-
-WRITE = "="  # in a summary, beside the effects of the code: it changes an object
-STATIC = "~"  # what a function does that reaches a static field whose object the program changes
-VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
-OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
-CLASS = ":"  # before the class of the object that a call has, as the last of its type arguments. No type starts so
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
@@ -82,6 +77,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     alone = own["exclusive_params"] and [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]]
     checker.owned, checker.taken = [each for each in alone if types[each.type].reference_counted], set()
     ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.objects(types, each.type))
+    changing = cache(lambda call: sharing.changing(checker, call, ends, conditions))
+    closed: set[Core] = set()  # what gives a variable its first value, where only this code has what the variable has
     code: dict[Core, tuple] = {}  # each closure without a restriction that this makes, with its node
     function_in = cache(lambda name: next((types[each] for each in releases.objects(types, name) if (
         checker.language.closure_category in types[each].categories)), None))  # also of one that can be absent
@@ -132,15 +129,6 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             return [release(name) for name in releases.objects(types, each.type)]
         return [callee(each, function, mark="$")]
 
-    def risk_of(item: Core, given: Iterable[str]) -> str:
-        """Why a closure could change what other threads use: the type of the first such thing that it takes. What gives
-        it a range lets it write to that."""
-        taken = [*releases.taken(item), *(each for each in given if not read_only.writable(types, each))]
-        return next((f": the closure has a '{checker.language.spell(each)}', which another thread can change"
-                     for each in taken if sharing.shares(checker, each)), "") or (
-            ": another thread can get the same error" if any(types[each].reference_counted for each in taken) and any(
-                each.feature.handles for each in every(item)) else "")
-
     def summary(node, enforced: list[str], tokens: bool, risk: str | None = None, gets: Iterable[Local] = ()) -> dict:
         """What some code does by itself, with each fact's first token, or 0 for all without `tokens`.
         `risk` says what a closure takes that other threads could change, and is "" if there is
@@ -158,11 +146,10 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         known = limited or checker.has_exclusive or checker.has_statics or own.get("constructor") or any(
             item.type and types[item.type].reference_counted or sharing.filled(types, item)
             for item in every(node))  # it can have made an object, or write to memory
+        fresh = alone if node is declaration else [each for each in gets if read_only.writable(types, each.type)]
+        gives = node is declaration and own["exclusive"] == "result" and not checker.table.native
         reach = groups.Groups(checker, cache(lambda name: sharing.shares(checker, name) or types[name].native),
-                              cache(lambda name: sharing.shares(checker, name, inside=False)),
-                              gives=node is declaration and own["exclusive"] == "result" and not checker.table.native,
-                              alone=alone if node is declaration else [each for each in gets if read_only.writable(
-                                  types, each.type)], suppose=suppose)
+                              cache(lambda name: sharing.shares(checker, name, inside=False)), fresh, gives, suppose)
         if known:
             shared = sharing.vouches(checker.language, own) if node is declaration else set(box_effs) <= set(enforced)
             if shared:
@@ -170,8 +157,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 reach.borrowed = {p for p in params if read_only.writable(types, read_only.stored(types, p.type))}
             reach.check(node)
             statics.update(reach.changed)
-            when.extend([[[*each, STATIC]], origin(word), "E0136", text]
-                        for call, word, text in reach.later for each in conditions(call))
+            when.extend([[[*each, fact], *also], origin(word), "E0148" if fact == KEPT else "E0136", text]
+                        for (call, fact, text), word in reach.later.items() for each in conditions(call)
+                        for also in (changing(call) if fact == KEPT else [()]))
             if node is declaration:
                 outer.append(reach)
         waiting: dict[str, set[tuple]] = {}  # the calls with what a thread uses, for each text
@@ -192,7 +180,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             ends = key[1][-1] == "$" or key[1][-1] == "#" and not (key[0] and "." in key[1])
             used, last = (next(filter(None, each), "") for each in zip(("", ""), *(
                 reach.ends.get(each, ("", "")) for each in (item, on) if ends)))
-            calls.setdefault((*key[:3], key[3] | OWN * (at(on) == "" and not last), *key[4:]), origin(item.word))
+            mine = OWN * (at(on) == "" and not last) | CLOSED * (item in closed or not changing(item))
+            calls.setdefault((*key[:3], key[3] | mine, *key[4:]), origin(item.word))
             checker.reached.setdefault(item, set()).add((*key[:3], *key[4:]))
             statics.update((*each, (*key[:4], 0, *key[4:])) for each in reach.statics.get(on, ()))
             beside(item, key)
@@ -201,10 +190,15 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 (turns if alone else waiting.setdefault(why, set())).add((*key[:4], origin(item.word), *key[4:]))
 
         def beside(item: Core, key: tuple) -> None:
-            """Notes what a node reaches while a thread runs: that must not change what a static field leads to."""
-            when.extend([[[*each, STATIC], [key, STATIC]], origin(item.word), "E0136", text]
-                        for calls, text in reach.beside.get(item, ())
-                        for each in ([one for call in calls for one in conditions(call)] if calls else [(key,)]))
+            """Notes what a node reaches while a thread runs: that must not change what a static field leads to, nor
+            call a closure that C has, if code that this function doesn't see can have given that closure to C."""
+            for calls, text in reach.beside.get(item, ()):
+                ways = [one for call in calls for one in conditions(call)] if calls else [(key,)]
+                why = f"{text}this can change that through a field that all threads share"
+                when.extend([[[*each, STATIC], [key, STATIC]], origin(item.word), "E0136", why] for each in ways)
+                if not calls:
+                    why = f"{text}a callback that C calls here can change that: join it first, or give it a copy"
+                    when.append([[[key, CALLED]], origin(item.word), "E0148", why])
 
         def read(item: Core) -> list[list]:
             """The static fields that lead to what a closure takes, as what it calls: it uses what they have."""
@@ -275,8 +269,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(cell_effs if item.closure["captures"] else (), item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
                 gets = item.closure["param_locals"]
-                made = summary(marked(item, "body"), lam_forbids, bool(lam_forbids) or checker.table.tokens,
-                               risk_of(item, (each.type for each in gets)) if lam_forbids else None, gets)
+                bad = sharing.risk_of(checker, item, [each.type for each in gets]) if lam_forbids else None
+                made = summary(marked(item, "body"), lam_forbids, bad is not None or checker.table.tokens, bad, gets)
                 if lam_forbids and at(item) != "":  # what the thread changes, this code changes for its caller
                     direct.update((each, origin(item.word)) for each, _ in made.get("direct", ()) if each == WRITE)
                     calls.update(((*row[:4], *row[5:]), origin(item.word)) for row in made.pop("turns", ()))
@@ -325,6 +319,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record((feat.endless,), item.word, feat.label, is_caught, f"nothing shows that this '{feat.label}' ends"
                        f": compare a number that each round moves with a limit, or say why it ends with "
                        f"'{proof}(\"why\")'")
+            if any(each not in checker.moved for each in declared(item)):
+                closed.update(releases.itself(checker.language, each) for each in item.values if isinstance(each, Core))
             if any(each.boxed for each in declared(item)):
                 record(cell_effs, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and not {"Function", "TypeName"} & {*feat.declares} and (
@@ -350,6 +346,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                 record(box_effs, item.word, named.name, is_caught)
             for each, key in [(each, key) for each in ends.get(item, ()) for key in dropped(each)]:
                 call(item, key, each if isinstance(each, Core) else None)
+            if sharing.gives_closure(checker, item):
+                direct.setdefault(CALLED if item is declaration else KEPT, origin(item.word))
             if releases.writes(types, item, new):
                 if at(item) != "":
                     direct.setdefault(WRITE, origin(item.word))
@@ -396,7 +394,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                     if open_ and not forbids:
                         call(item, callee(item, val, mark="'"))
                     if forbids:
-                        key, taken = callee(item, val), risk_of(item, val["parameters"])
+                        key, taken = callee(item, val), sharing.risk_of(checker, item, val["parameters"])
                         references.setdefault(key, origin(item.word) * tokens)
                         row = [*key[:3], key[3] + OWN * (taken == ""), origin(item.word), *key[4:]]
                         inners.append([forbids, [row, *read(item)], taken, True])
@@ -420,10 +418,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         walk(node, False)
         inners.extend([box_effs, sorted(map(list, uses)), why, bool(risk)] for why, uses in waiting.items())
         return {k: v for k, v in (
-            ("direct", sorted([e, t * tokens] for e, t in direct.items())),
-            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("vcalls", vcalls), ("runs", runs),
-            ("references", rows(references)), ("sets", [""] if "" in assigned else sorted(assigned)),
-            ("turns", sorted(turns) if node is not declaration else ())) if v}
+            ("direct", sorted([e, t * tokens] for e, t in direct.items())), ("vcalls", vcalls), ("runs", runs),
+            ("calls", rows({key: token * tokens for key, token in calls.items()})), ("references", rows(references)),
+            ("sets", sorted({""} & assigned or assigned)), ("turns", node is not declaration and sorted(turns))) if v}
 
     def rows(calls: dict[tuple, int]) -> list[list]:
         return sorted(([*key[:4], token, *key[4:]] for key, token in calls.items()), key=lambda row: (len(row), row))
