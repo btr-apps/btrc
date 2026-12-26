@@ -1,0 +1,261 @@
+//! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
+//! second one it opens a second window, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as
+//! VoiceOver does, with "form" it measures the settings in a picture of the display, and with "contrast" it looks at the colors of texts.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Background, Selection, State, StateList};
+import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View, Window};
+import PhoneApp.{Finger, FormPicture, RawFinger, TextColors};
+
+/// How long the app rests before a step, in seconds, and how many frames the display shows meanwhile. A slider comes to rest in them, and
+/// the list shows its rows. A simulator with much to do shows none for a while, so the time alone says nothing.
+const f64 BETWEEN_STEPS = 0.3;
+const i64 FRAMES_BETWEEN_STEPS = 10;
+
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. With `goesOn` something
+/// else ends it later.
+class Steps {
+	private const Vector<@ui Function<void()>> steps;
+	private const bool goesOn;
+	private const RefreshTarget target;
+	private const CADisplayLink link;
+	private i64 next = 0;
+	private i64 frames = 0;
+	/// When the display has shown the first frame after the last step.
+	private f64 since = 0.0;
+
+	Steps(Vector<@ui Function<void()>> steps, bool goesOn = false) {
+		self.steps = steps;
+		self.goesOn = goesOn;
+		RefreshTarget target = RefreshTarget((_link) => {
+			@weak(self)?.follow();
+		});
+		self.target = target;
+		self.link = CADisplayLink_displayLinkWithTarget_selector(target, sel_registerName("onRefresh:"));
+		CADisplayLink_addToRunLoop_forMode(self.link, NSRunLoop_mainRunLoop(), NSRunLoopCommonModes());
+	}
+
+	@noThrow private void follow() {
+		try {
+			f64 now = CADisplayLink_timestamp(self.link);
+			self.since = self.frames == 0 ? now : self.since;
+			self.frames += 1;
+			if (self.next < self.steps.length && self.frames > FRAMES_BETWEEN_STEPS && now - self.since >= BETWEEN_STEPS) {
+				self.frames = 0;
+				self.next += 1;
+				self.steps[self.next - 1]();
+				if (self.next == self.steps.length && !self.goesOn) {
+					exit(0);
+				}
+			}
+		} catch (IError error) {
+			self.fail(error);
+		}
+	}
+
+	@noThrow private void fail(IError error) {
+		try {
+			Console.print(f"> step {self.next}: {error.message()}");
+			exit(1);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Measures the form in a picture of the display, on a thread that can wait for the picture, and ends the app.
+void sayForm(f64 width, f64 middle) {
+	Run _measuring = Run.start<string>(() => {
+		try {
+			return measureForm(takePicture(), width, middle).text;
+		} catch (IError error) {
+			return error.message();
+		}
+	}, (text) => {
+		Console.print(f"> form: {text}");
+		exit(0);
+	});
+}
+
+void main() {
+	Vector<string> words = Runtime.args();
+	i64 count = words[1].parseI64() || 0;
+	bool hasTwo = words.contains("windows");
+	bool hasKeys = words.contains("keys");
+	bool hasReader = words.contains("reader");
+	bool hasPicture = words.contains("form");
+	bool hasColors = words.contains("contrast");
+	/// The element that VoiceOver stands on.
+	UIView? stood = null;
+	State<i64> added = State(0);
+	Steps? steps = null;
+	UI.run((commands) => {
+		Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Text name = commands.text("sound.name", "Name", "Studio");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		});
+		Vector<string> names = Vector<string>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			names.push(f"Row {i + 1}");
+		}
+		StateList<string> rows = StateList<string>(names);
+		@ui Function<void(string)> say = (done) => {
+			Finger finger = Finger();
+			Console.print(f"> {done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
+		};
+		@ui Function<void(string)> sayRows = (done) => {
+			Vector<string> shown = Finger().textsWith("Row ");
+			Console.print(f"> {done}: {shown[0]} to {shown[shown.length - 1]}, {shown.length < 40 ? "only those in the window" : "too many"}");
+		};
+		steps = hasTwo ? Steps([
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Console.print(f"> scenes: {titlesOfScenes()}");
+			},
+		]) : hasColors ? Steps([
+			() => {},
+			() => {
+				Console.print(f"> as usual: {sayColors()}");
+				askForMoreContrast();
+			},
+			() => {},
+			() => {
+				Console.print(f"> with more contrast: {sayColors()}");
+			},
+		]) : hasPicture ? Steps([
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				sayForm(finger.width, finger.middleOf("Output Device"));
+			},
+		], goesOn = true) : hasReader ? Steps([
+			() => {},
+			() => {
+				Vector<UIView> seen = Finger().elements();
+				UIView second = seen[1];
+				stood = second;
+				Console.print(f"> top: {wordsOf(seen[0])}, {wordsOf(second)}");
+				Finger().scroll(0.5);
+			},
+			() => {
+				UIView? kept = stood;
+				Vector<UIView> seen = Finger().elements();
+				Console.print(f"> middle: {seen.length < 40 ? "only those in the window" : "too many"}, all rows {seen.filter((each) => !wordsOf(each).startsWith("Row ")).isEmpty}, the row left behind says {kept != null ? wordsOf(kept) : "?"}");
+				Finger().scroll(0.0);
+			},
+			() => {
+				UIView? kept = stood;
+				UIView second = Finger().elements()[1];
+				Console.print(f"> back: {wordsOf(second)}, the same element {kept != null && isSame(kept, second)}");
+			},
+			() => {
+				// Each place has other rows, so their elements get more than the list keeps, and those that it drops are ended.
+				bool areRows = true;
+				for (i64 place = 1; place <= 40; place += 1) {
+					Finger().scroll(f64(place) / 40.0);
+					for each in Finger().elements() {
+						areRows = areRows && wordsOf(each).startsWith("Row ");
+					}
+				}
+				UIView? kept = stood;
+				Console.print(f"> forty places: all rows {areRows}, the one left behind says {kept != null ? wordsOf(kept) : "?"}");
+			},
+			() => {
+				Finger().scroll(0.0);
+				Console.print(f"> top again: {wordsOf(Finger().elements()[1])}");
+			},
+		]) : hasKeys ? Steps([
+			() => {
+				Finger().focus("Name");
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Console.print(f"> with the keyboard: {Finger().hasKeyboard("Name")}, windows added: {added.value}");
+				Finger().pressTab();
+			},
+			() => {
+				Console.print(f"> Tab: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}");
+				Finger().pressTab();
+			},
+			() => {
+				Console.print(f"> Tab again: {Finger().marked()}");
+				Finger().pressTab(isBack = true);
+			},
+			() => {
+				Console.print(f"> back: {Finger().marked()}");
+				Finger().pressTab(isBack = true);
+			},
+			() => {
+				Console.print(f"> back again: {Finger().marked()}, keyboard {Finger().hasKeyboard("Name")}");
+			},
+		]) : Steps([
+			() => {
+				Finger().flip("Start Muted");
+			},
+			() => {
+				say("switch");
+				Finger().slide("Volume", [0.7, 0.5, 0.3]);
+			},
+			() => {
+				say("slider");
+				Finger().choose("Output Device", "Headphones");
+			},
+			() => {
+				say("picker");
+				Finger().type("Name", " 2");
+			},
+			() => {
+				say(f"field, keyboard {Finger().hasKeyboard("Name")}");
+				Finger().pressReturn("Name");
+			},
+			() => {
+				say(f"return, keyboard {Finger().hasKeyboard("Name")}");
+				// The knob still glides when the button is pressed, and UIKit moves it after that too.
+				Finger().slide("Volume", [0.4, 0.2]);
+				Finger().press("Reset Sound");
+				Finger().slide("Volume", [0.15, 0.1]);
+			},
+			() => {
+				say("reset while the knob glides");
+				Finger().slide("Volume", [0.6]);
+			},
+			() => {
+				say("slider again");
+				commands.undo();
+				commands.undo();
+			},
+			() => {
+				say("undo of both");
+				sayRows("list");
+				Finger().scroll(0.5);
+			},
+			() => {
+				sayRows("middle");
+				Finger().scroll(1.0);
+			},
+			() => {
+				sayRows("end");
+			},
+		]);
+		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column([
+			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
+			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
+		]));
+		if (hasColors) {
+			return [UI.window("Colors", 390.0, 800.0).body(textsInColors())];
+		}
+		return hasTwo ? [phone, UI.window("Second", 390.0, 800.0).body(UI.label("The second window"))] : [phone];
+	}, newWindow = (_commands) => {
+		added.value += 1;
+		return UI.window("Another", 390.0, 800.0).body(UI.label("One more window"));
+	});
+}

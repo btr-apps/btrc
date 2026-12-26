@@ -48,22 +48,33 @@ class SHA512Core {
 	private u64[SHA512_ROUNDS] schedule = [0; SHA512_ROUNDS];
 	/// SHA-512 counts to 2^125 bytes, and nobody gets to the 2^64 of this.
 	private u64 totalBytes = 0;
-	private bool is384;
+	/// What `reset()` goes back to.
+	private u64[8] start;
+	private u64 startBytes = 0;
 
-	SHA512Core(bool is384) {
-		self.is384 = is384;
-		self.state = is384 ? SHA384_START : SHA512_START;
+	SHA512Core(u64[8] start) {
+		self.start = start;
+		self.state = start;
 	}
 
 	@send ~SHA512Core() {
 		@wipe(self.state);
+		@wipe(self.start);
 		@wipe(self.schedule);
 	}
 
 	@realtime void reset() {
-		self.state = self.is384 ? SHA384_START : SHA512_START;
+		self.state = self.start;
 		@wipe(self.schedule);
-		self.totalBytes = 0;
+		self.totalBytes = self.startBytes;
+	}
+
+	void rememberState() {
+		if ((self.totalBytes & 127) != 0) {
+			throw StateError("a digest can only go back to the end of a block");
+		}
+		self.start = self.state;
+		self.startBytes = self.totalBytes;
 	}
 
 	/// Works the block in the first sixteen words of the schedule into the state.
@@ -181,12 +192,17 @@ public class SHA512 implements IDigest {
 
 	/// Creates a new SHA-512 hasher.
 	public SHA512() {
-		self.core = SHA512Core(false);
+		self.core = SHA512Core(SHA512_START);
 	}
 
-	/// Resets the hasher without reallocating internal buffers.
+	/// Goes back to the initial state, or to the one that `rememberState()` kept. Allocates nothing.
 	@realtime public void reset() {
 		self.core.reset();
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	public void rememberState() {
+		self.core.rememberState();
 	}
 
 	/// SHA-512 digest length in bytes (`64`).
@@ -244,12 +260,17 @@ public class SHA384 implements IDigest {
 
 	/// Creates a new SHA-384 hasher.
 	public SHA384() {
-		self.core = SHA512Core(true);
+		self.core = SHA512Core(SHA384_START);
 	}
 
-	/// Resets the hasher without reallocating internal buffers.
+	/// Goes back to the initial state, or to the one that `rememberState()` kept. Allocates nothing.
 	@realtime public void reset() {
 		self.core.reset();
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	public void rememberState() {
+		self.core.rememberState();
 	}
 
 	/// SHA-384 digest length in bytes (`48`).

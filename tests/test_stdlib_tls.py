@@ -19,10 +19,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
 from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
-from tests import real_headers  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
 # `getrandom` and `posix_spawn`.
@@ -96,7 +96,8 @@ def _generate_tls_pki(ossl: str, d: Path) -> dict[str, Path]:
 
     leaf_ext = wext("leaf", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,DNS:*.btrc.test,IP:127.0.0.1,IP:::1\n")
     int_ext = wext("int", "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n")
-    cli_ext = wext("cli", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n")
+    cli_ext = wext("cli", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n"
+                   "subjectAltName=email:ada@example.org,URI:spiffe://example.org/ada\n")
 
     # 1. ECDSA P-256 3-tier chain + mTLS client cert
     root_ec_k, root_ec = d / "root_ec.key", d / "root_ec.pem"
@@ -959,11 +960,10 @@ void main() {
             shutil.copytree(ROOT / "stdlib" / "Net", net_copy, ignore=shutil.ignore_patterns("build"))
             apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
             for tgt in (*apple, "web"):
-                # The sizes in the web's own headers are others than here, and Net reads files on the web.
-                with real_headers.for_target(tgt, self):
-                    for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
+                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
+                    with real_headers.for_target(tgt, self):
                         res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
-                        self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
+                    self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
             win_sdk = native_sysroot("windows", td / "win_sdk")
             if win_sdk is None:
                 self.skipTest("no MinGW-w64 headers in the Nix store")

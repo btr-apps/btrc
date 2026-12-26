@@ -29,18 +29,20 @@ FileInfo webInfo(stat info) {
 
 /// An open file, by its descriptor.
 class PlatformFileHandle {
-	private const i32 fd;
-	private const Atomic<bool> closed = Atomic<bool>(false);
+	/// It's -1 once the file is closed, which any thread can do.
+	private const Atomic<i32> descriptor;
 	private const string path;
 
 	PlatformFileHandle(i32 fd, string path) {
-		self.fd = fd;
+		self.descriptor = Atomic<i32>(fd);
 		self.path = path;
 	}
 
-	~PlatformFileHandle() {
+	@send ~PlatformFileHandle() {
 		self.close();
 	}
+
+	@inline @realtime private i32 fd { get => self.descriptor.get(); }
 
 	private static PlatformFileHandle opened(string operation, string path, i64 flags, u32 mode) {
 		try {
@@ -74,16 +76,11 @@ class PlatformFileHandle {
 		return PlatformFileHandle.opened("File.createNew", path, O_CREAT() | O_EXCL() | O_RDWR(), mode);
 	}
 
-	@inline @realtime @send bool isClosed { get => self.closed.get(); }
-
-	/// The descriptor, or one that no call takes once the file is closed.
-	@send private i32 raw() {
-		return self.closed.get() ? -1 : self.fd;
-	}
+	@inline @realtime bool isClosed { get => self.fd < 0; }
 
 	i64 read(MemoryRange<u8> buffer) {
 		try {
-			return read(self.raw(), buffer);
+			return read(self.fd, buffer);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -91,7 +88,7 @@ class PlatformFileHandle {
 
 	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
 		try {
-			return pread(self.raw(), buffer, offset);
+			return pread(self.fd, buffer, offset);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -99,7 +96,7 @@ class PlatformFileHandle {
 
 	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
 		try {
-			return pwrite(self.raw(), data, offset);
+			return pwrite(self.fd, data, offset);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -107,7 +104,7 @@ class PlatformFileHandle {
 
 	i64 write(const MemoryRange<u8> data) {
 		try {
-			return write(self.raw(), data);
+			return write(self.fd, data);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -115,7 +112,7 @@ class PlatformFileHandle {
 
 	i64 seek(i64 offset, SeekFrom from) {
 		try {
-			return lseek(self.raw(), offset, i32(from == SeekFrom.Start ? SEEK_SET() : from == SeekFrom.Current ? SEEK_CUR() : SEEK_END()));
+			return lseek(self.fd, offset, i32(from == SeekFrom.Start ? SEEK_SET() : from == SeekFrom.Current ? SEEK_CUR() : SEEK_END()));
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -123,7 +120,7 @@ class PlatformFileHandle {
 
 	void sync() {
 		try {
-			fsync(self.raw());
+			fsync(self.fd);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -131,7 +128,7 @@ class PlatformFileHandle {
 
 	void truncate(i64 length) {
 		try {
-			ftruncate(self.raw(), length);
+			ftruncate(self.fd, length);
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -139,7 +136,7 @@ class PlatformFileHandle {
 
 	FileInfo fileInfo() {
 		try {
-			return webInfo(fstat(self.raw()));
+			return webInfo(fstat(self.fd));
 		} catch (PlatformError e) {
 			throw e.at(self.path);
 		}
@@ -150,8 +147,9 @@ class PlatformFileHandle {
 	}
 
 	@closes @noThrow @send void close() {
-		if (self.closed.trySet(false, true)) {
-			close(self.fd);
+		i32 last = self.descriptor.get();
+		if (last >= 0 && self.descriptor.trySet(last, -1)) {
+			close(last);
 		}
 	}
 }

@@ -6,6 +6,7 @@ import Library.Crypto.X509OIDs;
 
 const u8 X509_GN_MAIL_TAG = 0x81;
 const u8 X509_GN_DNS_TAG = 0x82;
+const u8 X509_GN_URI_TAG = 0x86;
 /// X.509 `GeneralName` context-specific tag for `directoryName` (`[4]`).
 const u8 X509_GN_DIRECTORY_NAME_TAG = 0xA4;
 const u8 X509_GN_IP_TAG = 0x87;

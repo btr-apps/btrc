@@ -1,0 +1,317 @@
+//! RecorderJobs: what the jobs of an `AudioRecorder` do with its file, one after the other and never on the main thread.
+
+import Library.Audio.{AudioWriter, SampleFormat};
+import Library.Audio.Devices.AudioFileBytes;
+import Library.Audio.Devices.SoundTape;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue, Mutex};
+import Library.Core.Time.Clock;
+import Library.System.{File, ProgramEnd};
+
+/// How many requests can wait. The audio thread has one at most.
+const i64 RECORDER_REQUEST_ROOM = 16;
+/// The longest that the end of a program waits for the files, in nanoseconds. What isn't written by then is lost, and the rest is whole.
+const i64 LONGEST_LAST_WRITE = 2000000000;
+
+/// What the jobs do.
+enum RecorderRequest {
+	/// Comes first: finds out whether there can be such a file. It has the queue, for the end of the program.
+	Open(UnstartedJobQueue<RecorderRequest> queue),
+	/// The stream is open, and this is the tape.
+	Begin(AtomicSlot<TapeReader> tape),
+	/// There is a part on the tape.
+	WriteOn,
+	/// Writes the rest and closes the file.
+	Finish,
+}
+
+/// What the main thread gets to know.
+enum RecorderReport {
+	/// There is more on the tape or in the file.
+	Written(f64 seconds, i64 gaps),
+	Saved,
+	Failed(string reason),
+}
+
+/// What to record into, and who wants to know. Any thread can use it.
+class RecorderOpening {
+	private const string path;
+	private const SampleFormat format;
+	private const TapeSignals tape;
+	private const MainSender<RecorderReport> reports;
+
+	RecorderOpening(string path, SampleFormat format, TapeSignals signals, MainSender<RecorderReport> reports) {
+		self.path = path;
+		self.format = format;
+		self.tape = signals;
+		self.reports = reports;
+	}
+
+	@noThrow @realtime @send TapeSignals signals { get => self.tape; }
+
+	/// Finds out whether there can be such a file. If not, it's `null`, and the main thread knows why.
+	@exclusive @send RecorderJobs? open(UnstartedJobQueue<RecorderRequest> queue) {
+		try {
+			if (File.exists(self.path)) {
+				throw StateError(f"there is a file '{self.path}' already, and a recording doesn't replace it");
+			}
+			return RecorderJobs(self.path, fileKindOf(self.path), self.format, self.tape, self.reports, queue);
+		} catch (IError broken) {
+			self.fail(broken.message());
+			return null;
+		}
+	}
+
+	@send void fail(string reason) {
+		closeTape(self.tape);
+		self.tape.setDone();
+		self.reports.send(RecorderReport.Failed(reason));
+	}
+}
+
+/// The kind of file that a name stands for.
+AudioFileKind fileKindOf(string path) {
+	string name = path.toLowerASCII();
+	if (name.endsWith(".wav") || name.endsWith(".wave")) {
+		return AudioFileKind.WAV;
+	}
+	if (name.endsWith(".flac")) {
+		return AudioFileKind.FLAC;
+	}
+	throw InvalidArgumentError(f"the name of a recording ends in .wav or .flac, and this one is '{path}'");
+}
+
+/// The file of a recorder, and the end of its tape.
+class RecorderJobs {
+	static JobTable<RecorderJobs> all = JobTable<RecorderJobs>();
+	private const string path;
+	private const AudioFileKind kind;
+	private const SampleFormat format;
+	private const TapeSignals signals;
+	private const MainSender<RecorderReport> reports;
+	private const UnstartedJobQueue<RecorderRequest> requests;
+	private TapeReader? tape = null;
+	private AudioFileStore? store = null;
+	private IAudioWriter? writer = null;
+	private Vector<MemoryRange<f32>> part = [];
+	private MemoryRange<f32> silence = MemoryRange.allocate<f32>(0);
+	/// Frames that came off the tape.
+	private i64 taken = 0;
+
+	RecorderJobs(string path, AudioFileKind kind, SampleFormat format, TapeSignals signals, MainSender<RecorderReport> reports, UnstartedJobQueue<RecorderRequest> requests) {
+		self.path = path;
+		self.kind = kind;
+		self.format = format;
+		self.signals = signals;
+		self.reports = reports;
+		self.requests = requests;
+	}
+
+	/// Does what the main thread, the engine or the audio thread asks for, which one job at a time does.
+	@send static void answer(i64 number, RecorderOpening opening, @exclusive RecorderRequest request) {
+		TapeSignals signals = opening.signals;
+		RecorderJobs? recorder = RecorderJobs.all.tryTake(number);
+		if (signals.isDone) {
+			return;
+		}
+		switch (request) {
+			case RecorderRequest.Open(queue):
+				recorder = opening.open(queue);
+			case RecorderRequest.Begin(slot):
+				TapeReader? tape = slot.tryTake();
+				if (tape != null) {
+					recorder?.begin(tape);
+				}
+			case RecorderRequest.WriteOn:
+				signals.beginWriting();
+				recorder?.writeOn();
+			case RecorderRequest.Finish:
+				if (recorder == null) {
+					opening.fail(NOTHING_RECORDED);
+				}
+				recorder?.finish();
+		}
+		if (recorder != null && !signals.isDone) {
+			RecorderJobs.all.put(number, recorder);
+		}
+	}
+
+	/// Makes the file.
+	void begin(@exclusive TapeReader tape) {
+		try {
+			self.makeFile(tape);
+		} catch (IError broken) {
+			self.fail(broken);
+		}
+	}
+
+	private void makeFile(@exclusive TapeReader tape) {
+		AudioFileStore store = AudioFileStore(self.path);
+		self.store = store;
+		self.writer = createAudio(store, self.kind, tape.sampleRate, tape.channels, self.format);
+		Vector<MemoryRange<f32>> part = [];
+		for (i64 c = 0; c < tape.channels; c += 1) {
+			part.push(MemoryRange.allocate<f32>(tape.partFrames));
+		}
+		self.part = part;
+		self.silence = MemoryRange.allocate<f32>(tape.partFrames);
+		self.tape = tape;
+		OpenRecordings.add(self.signals, self.requests);
+	}
+
+	/// Writes the whole parts on the tape.
+	void writeOn() {
+		try {
+			self.write(false);
+		} catch (IError broken) {
+			self.fail(broken);
+		}
+	}
+
+	/// Writes the whole parts on the tape, or with `isAll` everything.
+	private void write(bool isAll) {
+		TapeReader? tape = self.tape;
+		IAudioWriter? writer = self.writer;
+		if (tape == null || writer == null) {
+			return;
+		}
+		while (true) {
+			// Reads this first: a gap is there before the sound after it.
+			i64 ready = tape.samples.availableRead;
+			TapeGap? gap = tape.gaps.tryPeek();
+			if (gap != null && gap.at == self.taken) {
+				self.writeSilence(writer, gap.frames, tape.partFrames);
+				tape.gaps.tryPop();
+				continue;
+			}
+			i64 most = gap == null ? tape.partFrames : Math.min(gap.at - self.taken, tape.partFrames);
+			if (ready == 0 || ready < most && !isAll) {
+				break;
+			}
+			i64 count = tape.samples.take(self.part, Math.min(ready, most));
+			writer.write(self.part, 0, count);
+			self.taken += count;
+		}
+		self.reports.send(RecorderReport.Written(f64(self.signals.frames) / tape.sampleRate, self.signals.gapCount));
+	}
+
+	/// Silence takes the place of sound that was lost, so that the rest stays where it belongs.
+	private void writeSilence(IAudioWriter writer, i64 frames, i64 partFrames) {
+		Vector<MemoryRange<f32>> nothing = [];
+		for (i64 c = 0; c < writer.channels; c += 1) {
+			nothing.push(self.silence);
+		}
+		for (i64 done = 0; done < frames; done += partFrames) {
+			writer.write(nothing, 0, Math.min(frames - done, partFrames));
+		}
+	}
+
+	/// Writes all that is on the tape, and closes the file.
+	void finish() {
+		closeTape(self.signals);
+		try {
+			self.write(true);
+			IAudioWriter? writer = self.writer;
+			AudioFileStore? store = self.store;
+			if (writer == null || store == null || writer.frameCount == 0) {
+				throw StateError(NOTHING_RECORDED);
+			}
+			writer.finish();
+			self.signals.setDone();
+			store.sync();
+			self.reports.send(RecorderReport.Saved);
+		} catch (IError broken) {
+			self.fail(broken);
+		}
+	}
+
+	private void fail(IError broken) {
+		closeTape(self.signals);
+		self.leave();
+		self.signals.setDone();
+		self.reports.send(RecorderReport.Failed(broken.message()));
+	}
+
+	/// Leaves the file as far as it got, or none if there is nothing in it.
+	@noThrow private void leave() {
+		IAudioWriter? writer = self.writer;
+		bool hasFile = self.store != null;
+		bool isEmpty = true;
+		try {
+			isEmpty = writer == null || writer.frameCount == 0;
+			writer?.finish();
+		} catch (IError stillBroken) {} // The parts before are whole.
+		writer = null;
+		self.writer = null;
+		self.store = null;
+		try {
+			if (hasFile && isEmpty) {
+				File.remove(self.path);
+			}
+		} catch (IError stays) {}
+	}
+}
+
+const string NOTHING_RECORDED = "nothing was recorded, so there is no file";
+
+/// Sees to it that nothing more comes on a tape. The audio thread has it for microseconds at a time.
+@send void closeTape(TapeSignals signals) {
+	signals.stop();
+	while (!signals.tryClose()) {
+		Clock.sleepNanos(20000);
+	}
+}
+
+/// A recording whose file isn't finished.
+struct OpenRecording {
+	TapeSignals signals;
+	UnstartedJobQueue<RecorderRequest> requests;
+}
+
+/// Has the last sound written when the program ends.
+class LastWrite implements IProgramEndWork {
+	LastWrite() {}
+
+	@send public void run() {
+		OpenRecordings.finish();
+	}
+}
+
+/// All recordings of the program that aren't finished.
+class OpenRecordings {
+	private static Mutex<Vector<OpenRecording>> all = Mutex<Vector<OpenRecording>>([]);
+	private static Atomic<bool> isArmed = Atomic<bool>(false);
+	private static Atomic<bool> isOver = Atomic<bool>(false);
+
+	@send static void add(TapeSignals signals, UnstartedJobQueue<RecorderRequest> requests) {
+		if (OpenRecordings.isArmed.trySet(false, true)) {
+			ProgramEnd.call(LastWrite());
+		}
+		MutexGuard<Vector<OpenRecording>> guard = OpenRecordings.all.lock();
+		if (OpenRecordings.isOver.get()) {
+			throw StateError("the program is ending");
+		}
+		guard.value.removeWhere((each) => each.signals.isDone);
+		guard.value.push(OpenRecording(signals, requests));
+	}
+
+	/// Ends all of them, and waits until the files are whole. The jobs go on meanwhile.
+	@send static void finish() {
+		Vector<OpenRecording> open = OpenRecordings.lastOnes();
+		for each in open {
+			each.signals.stop();
+			each.requests.add(RecorderRequest.Finish, JobPriority.Critical);
+		}
+		i64 end = Clock.monotonicNanos() + LONGEST_LAST_WRITE;
+		for each in open {
+			while (!each.signals.isDone && Clock.monotonicNanos() < end) {
+				Clock.sleepMillis(1);
+			}
+		}
+	}
+
+	@send private static Vector<OpenRecording> lastOnes() {
+		MutexGuard<Vector<OpenRecording>> guard = OpenRecordings.all.lock();
+		OpenRecordings.isOver.set(true);
+		return guard.value.clone();
+	}
+}

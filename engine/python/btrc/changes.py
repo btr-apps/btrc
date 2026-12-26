@@ -22,7 +22,8 @@ What runs no other code, so that everything stays as it is:
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught. A division and
   a remainder are the same: all that has a form without its check, which @proven names.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
-  type, such as Math.min, since such a package calls no library of the program's.
+  type, such as Math.min, since such a package calls no library of the program's. `harmless` in fields.py finds those
+  whose types say it by their names.
 - A function that calls nothing but such functions of a @native type, has no effect and is given only numbers, if it
   has no object, or a structure of numbers, and names nothing else of the program's than that one's fields, and it
   forbids allocation or can make no object: fields.py. A @mut one changes the fields of those names, in every structure.
@@ -112,7 +113,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
                 name in (proof[2], each["name"].rpartition(".")[2])
                 for functions in kind.functions.values() for each in functions for proof in each.get("proven", ()))):
         return False
-    if "tag" in fn or fn.get("memberwise"):
+    if "tag" in fn or fn.get("memberwise") or fn.get("harmless"):
         return False
     if "names" in fn:
         return bool(fn.get("effects")) or any(

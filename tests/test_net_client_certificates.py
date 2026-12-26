@@ -26,7 +26,11 @@ void main(Vector<string> args) {
 	routes.always("/health", HTTPResponse.withText(200, "fine"));
 	routes.get("/who", (request) => {
 		HTTPClientCertificate? shown = request.certificate;
-		return HTTPResponse.withText(200, shown == null ? "nobody" : f"{shown.commonName} {string.join(shown.dnsNames(), ",")} {shown.fingerprint}");
+		if (shown == null) {
+			return HTTPResponse.withText(200, "nobody");
+		}
+		string names = f"{shown.dnsNames().length} {string.join(shown.mailAddresses(), ",")} {string.join(shown.uris(), ",")}";
+		return HTTPResponse.withText(200, f"{shown.commonName} {names} {shown.fingerprint}");
 	});
 	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(args[1]), File.readText(args[2]));
 	config.clientTrustStore = TrustStore.fromPEMFile(args[3]);
@@ -102,7 +106,7 @@ class TestClientCertificates(LimitsTestCase):
                     wire.sock.sendall(request("/who"))
                     said = wire.answer().body.decode()
                     if shown:
-                        self.assertEqual((said.split(" ")[0], said.split(" ")[-1]), ("btrc-client", hashlib.sha256(der).hexdigest()))
+                        self.assertEqual(said, f"btrc-client 0 ada@example.org spiffe://example.org/ada {hashlib.sha256(der).hexdigest()}")
                     else:
                         self.assertEqual(said, "nobody")
         with self.assertRaises((ssl.SSLError, ConnectionError)):  # one that another root has signed is refused, not left out

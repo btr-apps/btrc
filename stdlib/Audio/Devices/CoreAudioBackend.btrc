@@ -6,6 +6,7 @@
 import Library.Audio.Devices.AppleAudioClock;
 import Library.Audio.Devices.AppleMicrophone;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.CoreAudioBytes;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
@@ -90,7 +91,7 @@ class CoreAudioRun {
 			self.fetchInput(flags, timeStamp, frames, callback);
 		}
 		callback.process(frames, now, time == 0 ? 0 : time - self.inputNanoseconds, time == 0 ? 0 : time + self.outputNanoseconds);
-		self.fill(ioData, callback.output, frames);
+		self.fill(ioData, callback, frames);
 	}
 
 	/// The time of the slice in nanoseconds, or zero. The sample time jumps over blocks that the device didn't get in time.
@@ -120,8 +121,10 @@ class CoreAudioRun {
 		}
 	}
 
-	/// Spreads the packed samples over the unit's buffers, which hold one or more channels each. What is left is silent.
-	@dsp private void fill(AudioBufferListView? list, const MemoryRange<f32> packed, i64 frames) {
+	/// Gives the unit the samples of the callback. Its one buffer has all channels in the same order, as its format says. Should it have
+	/// several, with some of the channels each, the samples are spread over them. What is left is silent.
+	@dsp private void fill(AudioBufferListView? list, DeviceCallback callback, i64 frames) {
+		const MemoryRange<f32> packed = callback.output;
 		i64 stride = self.format.outputChannels;
 		if (stride == 0 || list == null) {
 			return;
@@ -137,7 +140,11 @@ class CoreAudioRun {
 				continue;
 			}
 			i64 room = i64(buffer.mDataByteSize) / 4;
-			for (i64 i = 0; i < room; i += 1) {
+			i64 copied = channels == stride ? Math.min(room, frames * stride) : 0;
+			if (!data.writeBytesRangeAt(0, callback.outputBytes, 0, copied * 4)) {
+				copied = 0;
+			}
+			for (i64 i = copied; i < room; i += 1) {
 				i64 frame = channels > 0 ? i / channels : 0;
 				i64 at = frame * stride + channel + (i - frame * channels);
 				data.writeF32At(i * 4, frame < frames && at >= 0 && at < packed.length ? packed[at] : 0.0);
@@ -169,17 +176,17 @@ class CoreAudioStream extends DeviceStream {
 		self.lateBlocks = CoreAudioLateBlocks(endpoint.deviceId);
 	}
 
-	~CoreAudioStream() {
+	@send ~CoreAudioStream() {
 		self.close();
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		AudioUnitHandle? unit = self.unit;
-		return unit == null || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
+		return unit == null || self.endpoint.hold.isLost || self.isRefused() || coreAudioStreamLost(unit, self.endpoint, self.isRunning);
 	}
 
 	/// Whether the user said no when the system asked if this program may record.
-	private bool isRefused() {
+	@send private bool isRefused() {
 		if (self.endpoint.mayBeRefused && !AppleMicrophone.isUndecided()) {
 			self.endpoint.mayBeRefused = false;
 			self.wasRefused = AppleMicrophone.isRefused();
@@ -195,6 +202,7 @@ class CoreAudioStream extends DeviceStream {
 		StreamProgress progress = callback.progress;
 		self.slot.tryPut(CoreAudioRun(unit, self.format, self.endpoint.inputNanoseconds, self.endpoint.outputNanoseconds, callback));
 		self.isRunning = true;
+		self.endpoint.hold.prepareStart();
 		if (!self.isInitialized) {
 			AudioUnitInitialize(unit);
 			self.isInitialized = true;
@@ -203,7 +211,7 @@ class CoreAudioStream extends DeviceStream {
 		AudioOutputUnitStart(unit);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		AudioUnitHandle? unit = self.unit;
 		if (unit == null || !self.isRunning) {
 			return null;
@@ -217,7 +225,7 @@ class CoreAudioStream extends DeviceStream {
 		return run.callback;
 	}
 
-	@noThrow private void uninitialize() {
+	@noThrow @send private void uninitialize() {
 		AudioUnitHandle? unit = self.unit;
 		if (unit != null && self.isInitialized) {
 			self.isInitialized = false;
@@ -229,7 +237,7 @@ class CoreAudioStream extends DeviceStream {
 
 	/// Stops the unit and waits for a running slice, then disposes the unit before the callback it calls. After `stop` nothing
 	/// else has the unit.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		if (self.unit == null) {
 			return;
 		}
@@ -292,13 +300,16 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 }
 
 /// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
-public class CoreAudioBackend implements IAudioDeviceBackend {
+public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.CoreAudio;
 	CoreAudioPlatformDevices system;
+	private const AudioSystemNews news;
 
 	/// `records` says that the app also uses inputs, which iOS lists only for such an app.
 	public CoreAudioBackend(bool records = false) {
-		self.system = CoreAudioPlatformDevices(records);
+		AudioSystemNews news = AudioSystemNews();
+		self.news = news;
+		self.system = CoreAudioPlatformDevices(records, news);
 	}
 
 	public string name { get => "CoreAudio"; }
@@ -307,9 +318,21 @@ public class CoreAudioBackend implements IAudioDeviceBackend {
 		return self.system.list();
 	}
 
+	public MicrophoneAccess microphoneAccess { get => AppleMicrophone.access(); }
+
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
+		AppleMicrophone.ask(answered);
+	}
+
 	public i64 deviceVersion() {
 		return self.system.version();
 	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	public bool isListening { get => true; }
 
 	public bool runsTogether(DeviceRequest request) {
 		return self.system.runsTogether(request);

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import random
@@ -81,7 +82,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, ASN1, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, NISTCurve, X25519};
+import Library.Crypto.{AEAD, AESGCM, ASN1, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, Legacy, NISTCurve, SHA256, SHA3, SHA512, X25519};
 import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
@@ -89,6 +90,13 @@ MemoryRange<u8> bytes(i64 index) {
 }
 
 /// Encrypts and decrypts `length` bytes of a pattern as `cipher`, in place and into another buffer, and shows the result.
+AEAD cipherWith(bool aes, MemoryRange<u8> key) {
+	if (aes) {
+		return AESGCM(key);
+	}
+	return ChaCha20Poly1305(key);
+}
+
 void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryRange<u8> nonce) {
 	MemoryRange<u8> plain = MemoryRange.allocate<u8>(length);
 	for (i64 i = 0; i < length; i += 1) {
@@ -100,26 +108,14 @@ void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryR
 	work.copyRange(0, plain, 0, length);
 	MemoryRange<u8> apart = MemoryRange.allocate<u8>(length + 16);
 	MemoryRange<u8> back = MemoryRange.allocate<u8>(length);
-	if (cipher == "chacha") {
-		ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, plain, aad, apart, scratch);
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, work.subrange(0, length), aad, work, scratch);
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, apart, aad, back, scratch);
-		bool alike = ConstantTime.equals(work, apart);
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, work, aad, work.subrange(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
-		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
-	} else {
-		AESGCMKey aes = AESGCMKey(key);
-		AESGCMScratch scratch = AESGCMScratch();
-		AESGCM.sealIntoWithScratch(aes, nonce, plain, aad, apart, scratch);
-		AESGCM.sealIntoWithScratch(aes, nonce, work.subrange(0, length), aad, work, scratch);
-		AESGCM.openIntoWithScratch(aes, nonce, apart, aad, back, scratch);
-		bool alike = ConstantTime.equals(work, apart);
-		AESGCM.openIntoWithScratch(aes, nonce, work, aad, work.subrange(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
-		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
-	}
+	AEAD made = cipherWith(cipher != "chacha", key);
+	made.sealInto(nonce, plain, aad, apart);
+	made.sealInto(nonce, work.subrange(0, length), aad, work);
+	made.openInto(nonce, apart, aad, back);
+	bool alike = ConstantTime.equals(work, apart);
+	made.openInto(nonce, work, aad, work.subrange(0, length));
+	alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
+	Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
 }
 
 /// Hashes and signs the first `n` bytes of `text` for every `n`, with the same objects throughout and in pieces of 1, 2, 3 and more bytes.
@@ -142,6 +138,42 @@ void digest(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> text) {
 			at += length;
 		}
 		Console.print(f"{Hex.encode(hash.finish())} {Hex.encode(mac.finish())}");
+	}
+}
+
+IDigest digestNamed(string name) {
+	switch (name) {
+		case "sha1": return SHA1();
+		case "md5": return MD5();
+		case "blake2s": return BLAKE2s();
+		case "sha256": return SHA256();
+		case "sha384": return SHA384();
+		case "sha512": return SHA512();
+		case "blake2b": return BLAKE2b(64);
+		case "sha3_256": return SHA3_256();
+		default: return SHA3_512();
+	}
+}
+
+/// Has a digest remember its state after two blocks, and hashes texts of several lengths behind them.
+void remember(IDigest hash, MemoryRange<u8> text) {
+	i64 block = hash.blockSize;
+	hash.update(text.subrange(0, 2 * block));
+	hash.rememberState();
+	for each in [0, 1, block - 1, block, block + 1, 3 * block] {
+		hash.update(text.subrange(2 * block, each));
+		Console.print(Hex.encode(hash.finish()));
+	}
+	hash.update(text);
+	hash.reset();
+	Console.print(Hex.encode(hash.finish()));
+	hash.update(text.subrange(0, 1));
+	try {
+		hash.rememberState();
+		hash.update(text.subrange(1, 1));
+		Console.print(Hex.encode(hash.finish()));
+	} catch (StateError e) {
+		Console.print("refused");
 	}
 }
 
@@ -204,10 +236,20 @@ void run(string what) {
 	} else if (what == "digest") {
 		HashAlgorithm algo = Runtime.arg(2) == "sha256" ? HashAlgorithm.SHA256 : Runtime.arg(2) == "sha384" ? HashAlgorithm.SHA384 : HashAlgorithm.SHA512;
 		digest(algo, bytes(3), bytes(4));
+	} else if (what == "remember") {
+		remember(digestNamed(Runtime.arg(2)), bytes(3));
+	} else if (what == "mac") {
+		for each in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512, HashAlgorithm.BLAKE2b256, HashAlgorithm.BLAKE2b512, HashAlgorithm.SHA3_256, HashAlgorithm.SHA3_512] {
+			HMAC mac = HMAC(each, bytes(2));
+			for (i64 round = 0; round < 2; round += 1) {
+				mac.update(bytes(3));
+				Console.print(Hex.encode(mac.finish()));
+			}
+		}
 	} else if (what == "gcm") {
-		MemoryRange<u8> sealed = AESGCM.seal(bytes(2), bytes(3), bytes(4), bytes(5));
+		MemoryRange<u8> sealed = AESGCM(bytes(2)).seal(bytes(3), bytes(4), bytes(5));
 		Console.print(Hex.encode(sealed));
-		Console.print(Hex.encode(AESGCM.open(bytes(2), bytes(3), sealed, bytes(5))));
+		Console.print(Hex.encode(AESGCM(bytes(2)).open(bytes(3), sealed, bytes(5))));
 	} else if (what == "der") {
 		for (i64 i = 2; i < Runtime.args().length; i += 1) {
 			try {
@@ -472,6 +514,25 @@ class TestKnownAnswers(LimitsTestCase):
                 wanted = [f"{hashlib.new(name, text[:n]).hexdigest()} {hmac.new(key, text[:n], name).hexdigest()}" for n in range(len(text) + 1)]
                 self.assertEqual(self.lines("digest", name, key.hex(), text.hex()), wanted, (name, len(key)))
 
+    def test_a_digest_goes_on_from_the_state_that_it_remembers(self) -> None:
+        text = random.Random(2104).randbytes(800)
+        for name in ("sha1", "md5", "blake2s", "sha256", "sha384", "sha512", "blake2b", "sha3_256", "sha3_512"):
+            with self.subTest(name):
+                block = hashlib.new(name).block_size
+                lengths = [2 * block + more for more in (0, 1, block - 1, block, block + 1, 3 * block, 0)]
+                wanted = [hashlib.new(name, text[:length]).hexdigest() for length in lengths]
+                # A sponge can stop at any byte, but the others keep no part of a block.
+                wanted.append(hashlib.new(name, text[:2 * block] + text[:2]).hexdigest() if name.startswith("sha3_") else "refused")
+                self.assertEqual(self.lines("remember", name, text.hex()), wanted)
+
+    def test_macs_with_keys_of_every_kind_of_length(self) -> None:
+        pick, message = random.Random(4231), b"what is signed"
+        digests = ["sha256", "sha384", "sha512", functools.partial(hashlib.blake2b, digest_size=32), hashlib.blake2b, "sha3_256", "sha3_512"]
+        for length in (0, 1, 63, 64, 65, 71, 72, 73, 127, 128, 129, 135, 136, 137, 300):
+            key = pick.randbytes(length)
+            wanted = [hmac.new(key, message, digest).hexdigest() for digest in digests for _ in range(2)]
+            self.assertEqual(self.lines("mac", key.hex(), message.hex()), wanted, length)
+
     def test_gcm_with_nonces_of_other_lengths(self) -> None:
         for key, nonce, sealed in GCM_NONCES:
             self.assertEqual(self.lines("gcm", key, nonce, GCM_PLAIN, GCM_AAD), [sealed, GCM_PLAIN])
@@ -507,26 +568,67 @@ class TestKeysStayInside(LimitsTestCase):
         for number, (module, statement, says) in enumerate((
             ("AESBlocks", "Console.print(AESRoundKeys(key).rounds);", "E0115"),
             ("GHASH", "GHASHKey(key).wipe();", "E0115"),
-            ("AESGCM", "Console.print(AESGCMKey(key).round.rounds);", "E0115"),
-            ("AESGCM", "Console.print(AESGCMKey(key).hash.powers.length);", "E0115"),
+            ("AESGCM", "Console.print(AESGCM(key).key.round.rounds);", "E0115"),
+            ("AESGCM", "Console.print(AESGCM(key).key.hash.powers.length);", "E0115"),
         )):
             with self.subTest(statement), self.assertRaisesRegex(AssertionError, says):
                 self.build(f"Outside{number}", f"import Library.Crypto.{module};\n\nvoid main() {{ {key}{statement} }}\n")
 
 
+NO_SOURCE = """import Library.Crypto.Errors;
+
+void fillPlatformRandom(MemoryRange<u8> out) {
+	throw RandomSourceError("broken for a test");
+}
+"""
+# Says how much it is asked for, and fills it with the numbers that the program's argument lists, one for each call.
+LISTED_SOURCE = """import Library.Core.Memory.Runtime;
+
+class Calls {
+	static i64 made = 0;
+}
+
+void fillPlatformRandom(MemoryRange<u8> out) {
+	Calls.made += 1;
+	Console.print(out.length);
+	out.fill(u8(Runtime.arg(Calls.made).parseI64() || 0));
+}
+"""
+DRAWS_TWICE = """import Library.Crypto.{Errors, SystemRandom};
+
+void main() {
+	for (i64 i = 0; i < 2; i += 1) {
+		try {
+			Console.print(f"made {SystemRandom.bytes(8)[7]}");
+		} catch (RandomSourceError e) {
+			Console.print("refused");
+		}
+	}
+}
+"""
+
+
 class TestBrokenRandomSource(LimitsTestCase):
+    def test_a_source_that_gives_no_random_numbers_is_refused(self) -> None:
+        crypto = Path(shutil.copytree(ROOT / "stdlib" / "Crypto", self.tmp / "Listed" / "Crypto", ignore=shutil.ignore_patterns("build")))
+        for system in ("Apple", "Linux"):
+            (crypto / f"Random{system}.btrc").write_text(LISTED_SOURCE)
+        program = self.build("DrawsTwice", DRAWS_TWICE, {"Library.Crypto": crypto}, uses="Core")
+        # A process looks at its source once, and again only after it was refused.
+        for numbers, expected in (("1 2 3 4", "32 32 8 made 3 8 made 4"), ("0 1 1 0", "32 32 refused 32 32 refused"),
+                                  ("5 5 6 7 8", "32 32 refused 32 32 8 made 8"), ("0 0 0 0", "32 32 refused 32 32 refused")):
+            done = subprocess.run([program, *numbers.split()], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
+            self.assertEqual(done.stdout.split(), expected.split(), numbers)
+
     def test_nothing_goes_on_without_random_numbers(self) -> None:
         copies = {}
         for name in ("Crypto", "Net"):
             copies[f"Library.{name}"] = Path(shutil.copytree(ROOT / "stdlib" / name, self.tmp / name, ignore=shutil.ignore_patterns("build")))
-        for file, old, new in (
-            ("Crypto/SystemRandom.btrc", "fillPlatformRandom(out);", 'throw RandomSourceError("broken for a test");'),
-            ("Crypto/SystemRandom.btrc", "import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;"),
-            ("Net/btrc.toml", '"Library.Crypto", ', ""),
-        ):
-            text = (self.tmp / file).read_text()
-            self.assertEqual(text.count(old), 1, old)
-            (self.tmp / file).write_text(text.replace(old, new))
+        for system in ("Apple", "Linux"):
+            (self.tmp / f"Crypto/Random{system}.btrc").write_text(NO_SOURCE)
+        text = (self.tmp / "Net/btrc.toml").read_text()
+        self.assertEqual(text.count('"Library.Crypto", '), 1)
+        (self.tmp / "Net/btrc.toml").write_text(text.replace('"Library.Crypto", ', ""))
         with (self.tmp / "Net" / "btrc.toml").open("a") as file:
             file.write(f'\n[dependencies]\n"Library.Crypto" = {{ path = "{copies["Library.Crypto"]}" }}\n')
         executable = self.build("Broken", BROKEN_SOURCE, copies)

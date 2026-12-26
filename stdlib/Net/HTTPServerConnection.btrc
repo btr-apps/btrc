@@ -38,7 +38,7 @@ class HTTPServerConnection extends HTTPConnection {
 
 	override IHTTPSession begin(TLSStream? tls, i64 now) {
 		X509Certificate? shown = tls == null ? null : tls.peerCertificate;
-		HTTPPeer client = HTTPPeer(self.address, shown == null ? null : HTTPClientCertificate.of(shown));
+		HTTPPeer client = HTTPPeer(self.address, shown == null ? null : HTTPClientCertificate(shown));
 		if (tls != null && tls.alpnProtocol == "h2") {
 			return HTTP2ServerSession(self.service, self.place, client, now);
 		}

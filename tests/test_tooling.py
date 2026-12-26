@@ -10,12 +10,14 @@ import sys
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
 from btrc import cli  # noqa: E402
+from btrc.build import resolve_cc  # noqa: E402
 from test_build import HELLO, Workspace  # noqa: E402
 
 
@@ -33,6 +35,17 @@ class ToolingTests(unittest.TestCase):
             self.assertEqual(started.stdout.readline(), b"runs\n")
             os.killpg(started.pid, signal.SIGINT)
             self.assertEqual(started.wait(20), 7)
+
+    def test_the_c_compiler_has_the_arguments_that_it_was_given(self):
+        ws, compiler = Workspace(self), resolve_cc()[0]
+        self.assertEqual(ws.build().diagnostics, [])
+        with mock.patch.dict(os.environ, BTRC_CC=f"{compiler} -DANOTHER"):
+            made = ws.build()
+            self.assertEqual((made.diagnostics, bool(made.executable)), ([], True))
+            self.assertTrue([each for each in made.ran() if each.startswith("compile")], "it's another compiler")
+            self.assertEqual(ws.build().ran(), [])
+        with mock.patch.dict(os.environ, BTRC_CC=f"{compiler} --not-an-option"):
+            self.assertIn("--not-an-option", "".join(ws.build().diagnostics))
 
     def test_check_test_fmt_docs_bundle_watch_and_debug_cli(self):
         ws = Workspace(self)

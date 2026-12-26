@@ -12,16 +12,16 @@ import Library.Crypto.X509Certificate;
 public class HTTPClientCertificate {
 	private const string name;
 	private const Vector<string> hosts;
+	private const Vector<string> mails;
+	private const Vector<string> links;
 	private const string hash;
 
-	private HTTPClientCertificate(string name, Vector<string> hosts, string hash) {
-		self.name = name;
-		self.hosts = hosts;
-		self.hash = hash;
-	}
-
-	static HTTPClientCertificate of(X509Certificate certificate) {
-		return HTTPClientCertificate(certificate.subjectCommonName, certificate.sanDNSNames.clone(), SHA256.hashHex(certificate.rawDER));
+	HTTPClientCertificate(X509Certificate certificate) {
+		self.name = certificate.subjectCommonName;
+		self.hosts = certificate.sanDNSNames.clone();
+		self.mails = certificate.sanMailAddresses.clone();
+		self.links = certificate.sanURIs.clone();
+		self.hash = SHA256.hashHex(certificate.rawDER);
 	}
 
 	/// The common name of the subject, or an empty text.
@@ -30,6 +30,16 @@ public class HTTPClientCertificate {
 	/// The DNS names that the certificate is for.
 	@exclusive @send public Vector<string> dnsNames() {
 		return self.hosts.clone();
+	}
+
+	/// The mail addresses that the certificate is for.
+	@exclusive @send public Vector<string> mailAddresses() {
+		return self.mails.clone();
+	}
+
+	/// The URIs that the certificate is for, which is how many services name themselves.
+	@exclusive @send public Vector<string> uris() {
+		return self.links.clone();
 	}
 
 	/// SHA-256 of the certificate, in small hexadecimal digits.
