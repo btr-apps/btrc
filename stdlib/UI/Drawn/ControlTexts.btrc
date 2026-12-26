@@ -1,10 +1,10 @@
-//! ControlTexts: which texts a control shows, how they are set, and where they lie in it.
+//! ControlTexts: which texts and icons a control shows, how they are set, and where they lie in it.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, DrawnTexts};
-import Library.UI.Themes.{Appearance, Look, Part, TextStyle};
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextStyle};
 import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
@@ -20,6 +20,43 @@ struct ControlText {
 	const bool isQuiet = false;
 }
 
+/// An icon of a control, in the middle of `area`. It has the color that the look of the part `at` has for icons.
+struct ControlSign {
+	const Glyph glyph;
+	const Rect area;
+	const i64 at = 0;
+}
+
+/// What the label `node` stands on, for `DrawnTheme.text`: a `Header` for the heading of a form's section, and a `Row` for the label of a row.
+Piece pieceUnder(ViewTree tree, Handle<View> node) {
+	Handle<View> around = tree.parentOf(node);
+	if (around.isNone) {
+		return Piece.Window;
+	}
+	if (tree.kindOf(around) == ControlKind.Row) {
+		return tree.isFirstChild(node) && !tree.titleOf(around).isEmpty ? Piece.Row : Piece.Card;
+	}
+	Handle<View> next = tree.nextSiblingOf(around);
+	return isHeading(tree, node) && !next.isNone && tree.kindOf(next) == ControlKind.Section ? Piece.Header : Piece.Window;
+}
+
+/// `place` in a control `width` wide, for a person who reads from the left or from the right.
+Rect fromStart(Rect place, f64 width, Part part) {
+	return part.isRightToLeft ? Rect(width - place.x - place.width, place.y, place.width, place.height) : place;
+}
+
+/// Whether a person sees a box around the field `piece`.
+bool isBoxed(Appearance appearance, Piece piece, Part part) {
+	Look look = appearance.look(piece, part);
+	return look.ground != null || look.edge != null;
+}
+
+/// How far the text of `node` begins after its padding because of the icon before it.
+f64 roomForSign(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part) {
+	IconKind icon = piece == Piece.SearchField ? IconKind.Search : piece == Piece.Button ? tree.iconOf(node) : IconKind.None;
+	return icon == IconKind.None ? 0.0 : appearance.glyph(piece, icon, part).size + appearance.room(piece, part).gap;
+}
+
 /// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on.
 Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part, Size size) {
 	TextFont font = tree.fontOf(node);
@@ -30,18 +67,25 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			return [ControlText(tree.textOf(node), all, styleOf(appearance, piece, font, part, scale), textAlignOf(tree, node) || TextAlign.Start)];
 		case ControlKind.Button, ControlKind.Disclosure:
 			string title = tree.titleOf(node);
-			return [ControlText(title.isEmpty ? tree.textOf(node) : title, all, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
+			f64 before = roomForSign(tree, node, appearance, Piece.Button, part);
+			// In the middle of what is left beside the icon, so that both together are in the middle of the button.
+			Rect beside = fromStart(Rect(before, 0.0, Math.max(0.0, size.width - before), size.height), size.width, part);
+			return [ControlText(title.isEmpty ? tree.textOf(node) : title, beside, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
 		case ControlKind.TextField, ControlKind.SearchField:
 			Piece field = pieceAt(tree, node, 0, false);
 			f64 padding = appearance.room(field, part).padding;
+			f64 begins = padding + roomForSign(tree, node, appearance, field, part);
 			string typed = tree.textOf(node);
-			Rect inside = Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height);
-			return [ControlText(typed.isEmpty ? tree.placeholderOf(node) : typed, inside, styleOf(appearance, field, font, part, scale), textAlignOf(tree, node) || TextAlign.Start, 0, typed.isEmpty)];
+			Rect inside = fromStart(Rect(begins, 0.0, Math.max(0.0, size.width - begins - padding), size.height), size.width, part);
+			TextAlign align = textAlignOf(tree, node, isBoxed(appearance, field, part)) || TextAlign.Start;
+			return [ControlText(typed.isEmpty ? tree.placeholderOf(node) : typed, inside, styleOf(appearance, field, font, part, scale), align, 0, typed.isEmpty)];
 		case ControlKind.Picker:
 			i64 chosen = tree.selectedIndexOf(node);
-			f64 padding = appearance.room(Piece.Picker, part).padding;
+			Room box = appearance.room(Piece.Picker, part);
+			f64 after = box.padding + box.gap + appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size;
+			Rect inside = fromStart(Rect(box.padding, 0.0, Math.max(0.0, size.width - box.padding - after), size.height), size.width, part);
 			Vector<string> options = tree.optionsOf(node);
-			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height), styleOf(appearance, Piece.Picker, font, part, scale))];
+			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], inside, styleOf(appearance, Piece.Picker, font, part, scale))];
 		case ControlKind.SegmentedControl:
 			Vector<ControlText> choices = [];
 			Vector<string> options = tree.optionsOf(node);
@@ -51,5 +95,28 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			return choices;
 		default:
 			return [];
+	}
+}
+
+/// The icon of `node`, or null for a control without one. `words` is how wide its text is, which decides where the icon of a button stands.
+ControlSign? signOf(ViewTree tree, Handle<View> node, Appearance appearance, Part part, Size size, f64 words) {
+	switch (tree.kindOf(node)) {
+		case ControlKind.Button, ControlKind.Disclosure:
+			IconKind icon = tree.iconOf(node);
+			if (icon == IconKind.None) {
+				return null;
+			}
+			Glyph glyph = appearance.glyph(Piece.Button, icon, part);
+			f64 both = glyph.size + (words > 0.0 ? appearance.room(Piece.Button, part).gap + words : 0.0);
+			return ControlSign(glyph, fromStart(Rect((size.width - both) / 2.0, 0.0, glyph.size, size.height), size.width, part));
+		case ControlKind.SearchField:
+			Glyph glyph = appearance.glyph(Piece.SearchField, IconKind.Search, part);
+			return ControlSign(glyph, fromStart(Rect(appearance.room(Piece.SearchField, part).padding, 0.0, glyph.size, size.height), size.width, part));
+		case ControlKind.Picker:
+			Glyph glyph = appearance.glyph(Piece.Picker, IconKind.ChevronDown, part);
+			f64 padding = appearance.room(Piece.Picker, part).padding;
+			return ControlSign(glyph, fromStart(Rect(size.width - padding - glyph.size, 0.0, glyph.size, size.height), size.width, part));
+		default:
+			return null;
 	}
 }
