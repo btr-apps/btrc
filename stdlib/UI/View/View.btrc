@@ -408,7 +408,7 @@ public class View {
 
 	/// Sets up the node of the view, but not what is in it. The bindings are the node's then, so what they captured goes with the node and
 	/// not with this object.
-	private void fill(ControlHost host, Handle<View> node) {
+	private void setUp(ControlHost host, Handle<View> node) {
 		self.giveSize(host, node);
 		if (self.kind != ControlKind.Label && self.kind != ControlKind.Button) {
 			// What `describe` says comes after it.
@@ -428,7 +428,7 @@ public class View {
 	public Handle<View> mount(ControlHost host, Handle<View> parent) {
 		self.begin();
 		self.handle = host.createChild(parent, self.kind, self.tag, (node) => {
-			self.fill(host, node);
+			self.setUp(host, node);
 			for child in self.children {
 				child.mount(host, node);
 			}
@@ -468,7 +468,7 @@ public class View {
 			host.destroySubtree(each);
 		}
 		refill(host, node, (same) => {
-			self.fill(host, same);
+			self.setUp(host, same);
 		});
 		self.handle = node;
 		for (i64 i = 0; i < taken.length; i += 1) {

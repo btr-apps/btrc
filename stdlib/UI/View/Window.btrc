@@ -113,7 +113,7 @@ public class Window {
 		try {
 			now = newest();
 		} catch (IError error) {
-			Console.printError(f"the window '{self.title}' stays as it was: {error.message}");
+			Console.printError(f"the window '{self.title}' stays as it was: {error.message()}");
 		}
 		if (now !== old) {
 			now.grow().replace(host, old);
