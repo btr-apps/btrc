@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -96,8 +97,14 @@ class Source:
         ends = "".join(f'"{VALUES}:{name}" {name}\n' for name in names)
         header = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n'
         whole = header + (f'#line 1 "{VALUES}"\n{ends}' if ends else "")
-        ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole, cwd="/",
-                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, encoding="utf-8", errors="replace")
+        # Not through a pipe: the compiler prints before it reads. With many open pipes, macOS says that one can take
+        # more when it can't, and then this process and the compiler wait for each other.
+        with tempfile.TemporaryFile() as given:
+            given.write(whole.encode())
+            given.seek(0)
+            ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given, cwd="/",
+                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, encoding="utf-8",
+                                 errors="replace")
         errors = [line for line in ran.stderr.splitlines() if FAILED.search(line)]
         self.error = "" if ran.returncode == 0 else next(
             (line for line in errors if not ends or not line.startswith(VALUES + ":")), "" if errors else ran.stderr)

@@ -1,0 +1,139 @@
+//! Theme: the look of an app that has one of its own: its accent, its colors, its corners and its fonts.
+
+import Library.Image.Color;
+import Library.UI.Layout.ViewLook;
+import Library.UI.ThemeCatalog;
+
+/// One color of an app in each mode. Null for more contrast is the system's.
+struct OwnColor {
+	const Color light;
+	const Color dark;
+	const Color? highContrast;
+
+	Color? inMode(ThemeMode mode) {
+		switch (mode) {
+			case ThemeMode.Light:
+				return self.light;
+			case ThemeMode.Dark:
+				return self.dark;
+			case ThemeMode.HighContrast:
+				return self.highContrast;
+		}
+	}
+}
+
+/// What an app looks like that has a look of its own. All that it doesn't say stays as the system has it, so an app with a color of its
+/// brand needs one line, and an app without a `Theme` looks like the system.
+///
+/// ```btrc ignore
+/// UI.run(open, theme = Theme()
+/// 	.accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF))
+/// 	.corner(Corner.Medium, 14.0)
+/// 	.family("Avenir Next")
+/// 	.font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Didot")));
+/// ```
+///
+/// The views name what something is for, as `Ink.Accent`, `Corner.Medium` or `Font.Title`, and never change for a theme. The controls of
+/// the system take the accent where the system has a call for that.
+///
+/// A person who wants more contrast gets the system's colors for that, unless the app gives some of its own. Larger text for the whole
+/// system makes the fonts of the app larger too.
+///
+/// A text in these colors has to be readable: WCAG's AA asks for a contrast of 4.5 to what is behind it, and AAA for 7 when the person
+/// wants more. `UI.run` fails with the first color that hasn't got that, and names one close to it that has.
+public class Theme {
+	/// The colors by `Ink`. Null is the system's.
+	private Vector<OwnColor?> colors = [];
+	private Vector<f64?> corners = [];
+	/// The fonts by `Font`, for what the app gives a size.
+	private Vector<TextFont?> fonts = [];
+	private string? face = null;
+
+	public Theme() {
+		self.colors.resize(i64(Ink.Selection) + 1, null);
+		self.corners.resize(i64(Corner.Large) + 1, null);
+		self.fonts.resize(i64(Font.LargeTitle) + 1, null);
+	}
+
+	/// The color of what stands out: a link, a slider, the chosen part of a control. The text on it is black or white, whichever can be read
+	/// better, and a selected row has it with less strength, unless the theme gives `Ink.AccentForeground` or `Ink.Selection` as well.
+	public Theme accent(Color light, Color dark, Color? highContrast = null) {
+		return self.color(Ink.Accent, light, dark, highContrast);
+	}
+
+	/// The color for `ink` in a light window, in a dark one, and for a person who wants more contrast.
+	public Theme color(Ink ink, Color light, Color dark, Color? highContrast = null) {
+		self.colors[i64(ink)] = OwnColor(light, dark, highContrast);
+		return self;
+	}
+
+	/// How round `corner` is, in points. `Corner.Full` is always round.
+	public Theme corner(Corner corner, f64 points) {
+		if (corner == Corner.Full) {
+			throw InvalidArgumentError("Corner.Full makes the ends round, whatever their size is");
+		}
+		if (!Math.isFinite(points) || points < 0.0) {
+			throw InvalidArgumentError(f"a corner can't be {points} points large");
+		}
+		self.corners[i64(corner)] = points;
+		return self;
+	}
+
+	/// The family of all fonts, such as `Avenir Next`. The sizes and weights stay the system's. On a system that hasn't got the family, the
+	/// texts have the system's.
+	public Theme family(string name) {
+		self.face = name;
+		return self;
+	}
+
+	/// The font of all texts that are for `role`, with a size and a weight of the app's own.
+	public Theme font(Font role, TextFont font) {
+		self.fonts[i64(role)] = font;
+		return self;
+	}
+
+	/// The theme's color for `ink` in `mode`, or null for the system's. A backend asks it first.
+	public Color? colorOf(Ink ink, ThemeMode mode) {
+		Color? own = self.colors[i64(ink)]?.inMode(mode);
+		if (own != null || (ink != Ink.AccentForeground && ink != Ink.Selection)) {
+			return own;
+		}
+		Color? accent = self.colors[i64(Ink.Accent)]?.inMode(mode);
+		if (accent == null) {
+			return null;
+		}
+		return ink == Ink.Selection ? accent.withAlpha(SELECTION_ALPHA) : mostReadable(accent);
+	}
+
+	/// `look` with the theme's corners.
+	ViewLook over(ViewLook look) {
+		return look.withCorners(self.corners[i64(Corner.Small)] || look.smallCorner, self.corners[i64(Corner.Medium)] || look.mediumCorner, self.corners[i64(Corner.Large)] || look.largeCorner);
+	}
+
+	/// What a text has whose view says `font`.
+	TextFont fontOf(TextFont font) {
+		Font? role = font.role;
+		TextFont own = role != null ? self.fonts[i64(role)] || font : font;
+		string? face = self.face;
+		return own.family != null || face == null ? own : own.withFamily(face);
+	}
+
+	/// Throws an error that names the first text or symbol in the theme's colors that can't be read. A color that the theme hasn't got
+	/// counts as in a window that we draw, which is close to those of the systems.
+	void check() {
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			string? fault = unreadable(mode, (ink) => self.colorOf(ink, mode) || themeColor(mode, ink));
+			if (fault != null) {
+				throw InvalidArgumentError(fault);
+			}
+		}
+	}
+}
+
+/// How strong the accent is behind a selected row.
+const u8 SELECTION_ALPHA = 0x40;
+
+/// Black or white, whichever can be read better on `ground`.
+Color mostReadable(Color ground) {
+	return Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+}

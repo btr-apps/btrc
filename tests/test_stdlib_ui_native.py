@@ -755,7 +755,8 @@ void main() {
 		try {
 			bar.install();
 			bool trigSubParent = bar.triggerItem("Export");
-			bool barOk = bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
+			// "File" of the app, and "Edit".
+			bool barOk = bar.menuCount == 2 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
 
 			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
@@ -771,7 +772,7 @@ void main() {
 			cmds.action("doc.export", "Export PNG", () => { subCount += 1; });
 			cmds.action("doc.share", "Share PNG", () => { shared = true; }, menu = "File/Export");
 			bool replaced = !bar.triggerItem("doc.export") && bar.triggerItem("doc.share") && fileMenu.triggerItem("doc.export");
-			menuOk = menuOk && replaced && shared && bar.menuCount == 1 && subCount == 4;
+			menuOk = menuOk && replaced && shared && bar.menuCount == 2 && subCount == 4;
 		} finally {
 			bar.close();
 		}

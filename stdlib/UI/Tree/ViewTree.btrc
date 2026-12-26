@@ -10,6 +10,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
@@ -185,6 +186,9 @@ public class ViewTree {
 	}
 
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
+	/// The look of the app's own, if it has one.
+	Theme? theme = null;
+
 	public Handle<View> createNode(ControlKind kind, string tag = "") {
 		Handle<View> handle = self.handles.allocate();
 		i64 slot = handle.slot;
@@ -202,7 +206,7 @@ public class ViewTree {
 		// Nothing fails from here on, so an error loses no slot.
 		self.storage.resetSlot(slot, handle, kind, tag);
 		self.nodeCount += 1;
-		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED);
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
 		return handle;
 	}
 
@@ -435,8 +439,10 @@ public class ViewTree {
 	public i64 mostLinesOf(Handle<View> handle) {
 		return self.storage.mostLines[self.requireSlot(handle)];
 	}
+	/// The font of the node's text, with what the app's theme says of it.
 	public TextFont fontOf(Handle<View> handle) {
-		return self.storage.fonts[self.requireSlot(handle)];
+		TextFont said = self.storage.fonts[self.requireSlot(handle)];
+		return self.theme?.fontOf(said) || said;
 	}
 	public i64 selectedIndexOf(Handle<View> handle) {
 		return self.storage.selectedIndices[self.requireSlot(handle)];

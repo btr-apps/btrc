@@ -6,6 +6,7 @@ import Library.Core.Text.ConsoleOutput;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
+import Library.UI.Theme;
 import Library.UI.Tree.{Session, Values};
 import Library.UI.View.Window;
 
@@ -30,17 +31,19 @@ class RunningApp implements IKeptByProgram {
 	private const Function<Vector<Window>(Commands)> make;
 	private const Function<void()>? atEnd;
 	private const Function<Window(Commands)>? newWindow;
+	private const @ui Function<Theme?()> theme;
 	private Vector<OpenSession> windows = [];
 	/// The window that a person used last.
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
 
-	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
 		self.newWindow = newWindow;
+		self.theme = theme;
 	}
 
 	/// Opens all windows, each with its content in the first picture.
@@ -114,6 +117,7 @@ class RunningApp implements IKeptByProgram {
 		self.windows.push(made);
 		session.app = self;
 		window.session = session;
+		session.followTheme(self.theme);
 		window.mount(session.host);
 		session.sync();
 		self.use(session);
@@ -190,9 +194,9 @@ string freeShortcut(Commands commands, Vector<string> shortcuts) {
 }
 
 /// Starts an app on `system`, as `UI.run` says.
-void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null) {
+void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null) {
 	useApplication(system);
-	RunningApp app = RunningApp(system, make, atEnd, newWindow);
+	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();
