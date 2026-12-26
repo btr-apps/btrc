@@ -1,4 +1,5 @@
-//! Moved from test_generic_classes.GenericClasses.
+//! Generic classes and the type arguments that a call writes out, end to end: programs that build and what they print, and the error a
+//! wrong program gets. test_language.py has generic functions and the rest of the language.
 
 class Slot<T : number> {
 	public T value;

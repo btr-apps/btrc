@@ -1,4 +1,4 @@
-//! Moved from test_errors.Errors.
+//! throw, try/catch/finally, checked / and %, Storage/Vector/string errors, and `as Type?`.
 
 i64 badBreak(i64 x) { // 5: error E0109: 'badBreak' returns i64, but it can reach its end without returning
 	switch (x) {

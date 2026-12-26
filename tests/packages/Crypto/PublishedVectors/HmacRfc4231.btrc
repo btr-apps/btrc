@@ -1,4 +1,4 @@
-//! Moved from test_crypto_vectors.TestPublishedVectors.
+//! Published vectors for `Library.Crypto`, and SecureChannel's handshake.
 
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{BigInt, Digest, Ed25519, Errors, KeyPair, PBKDF2, RSA, X509Key};

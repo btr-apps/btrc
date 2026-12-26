@@ -1,4 +1,5 @@
-//! Moved from test_range_arguments.RangeArguments.
+//! An argument has to be proven to be in the range of its parameter wherever a program can write a call, because the function that takes it
+//! uses it without a check.
 
 import Library.Testing.Test;
 
@@ -33,6 +34,7 @@ i64 rounds(Vector<i64> v, i64 i) {
     return n;
 }
 
+/// The conditions before a call, the ranges of the parameters and what holds in each round count as they do elsewhere.
 @test void whatIsKnownThere() {
 	Test.prints(["2", "4", "3", "3"]);
 	Console.print(Next([1, 2, 3], 1).seen);

@@ -1,4 +1,4 @@
-//! Moved from test_language.Errors.
+//! Every error says its file, line, column and code, and says what is wrong in the program's own terms.
 
 i32 cube(i32 x); // 16: error E0001: expected '{', found ';'
 

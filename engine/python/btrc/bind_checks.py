@@ -3,10 +3,12 @@
 from functools import partial
 
 from .bind_const import c_number
-from .bind_emit import _abi_order
 from .bind_shared import c_base_type, check_bind, check_lit, whole
 from .bind_rules import enum_type, format_c_abi, format_declared, resolve_alias
 from .conventions import ANON_TAG, ClassifiedModule, Convention, RawParam, RawTypeRef, RawUnit, Surface
+
+
+PAIRED = ("buffer", "text", "utf16", "inout_buffer", "handle")  # the roles that have a length beside them
 
 
 def _checked_type(conv: Convention, unit: RawUnit, ref: RawTypeRef) -> str:
@@ -104,8 +106,10 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     for fn in mod.functions:
         if fn.kind == "c_fn":
             called |= set() if fn.method else {fn.name}
-            c_types |= {c_type for _, item, c_type, _, _ in _abi_order(fn, unit)
-                        if isinstance(item, str) or item.role != "text"}
+            known = unit.functions.get(fn.sym_key) or unit.functions.get(fn.name)
+            c_types |= {each.c_type for each in fn.params if each.role != "text"}
+            c_types |= {each.len_c_type or known and known.params[each.paired_idx].type.raw for each in fn.params
+                        if each.paired_idx >= 0 and each.role in PAIRED} - {"", None}
             c_types |= {fn.c_result} if fn.ret_role != "text" else set()
     blocks = [*again.values(), *_functions(surf, conv, unit, called - again.keys())]
     for name in sorted({c_base_type(each, conv.first_token("const_tok")) for each in c_types}):

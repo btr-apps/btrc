@@ -13,7 +13,7 @@ from . import constant_rules, groups, layout, read_only, releases, replaced, sha
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
-from .restrictions import CALLED, CLASS, CLOSED, KEPT, OWN, SELF, STATIC, VALUE, WRITE
+from .restrictions import CALLED, CLASS, CLOSED, HAS, KEPT, OWN, SELF, STATIC, VALUE, WRITE
 from .restrictions import advice, covers, ends_later, matching_forbid, plain
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
@@ -202,7 +202,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
 
         def read(item: Core) -> list[list]:
             """The static fields that lead to what a closure takes, as what it calls: it uses what they have."""
-            return [[*each, 0, OWN, origin(item.word)] for each in sorted(reach.statics.get(item, ()))]
+            return [[*each, 0, OWN | HAS, origin(item.word)] for each in sorted(reach.statics.get(item, ()))]
 
         def record(found: Iterable[str], word: Word, label: str, is_caught: bool, hint: str = "") -> None:
             for eff in found:
