@@ -170,5 +170,7 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str]) -> lis
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
     else:
         at_body = cp("harrAtPin")
+    numbers = {key: cp(key).format(c_type=ct) if ct == cp("cVoidPtr") else ""
+               for key in ("harrNumber", "harrNumberAt", "harrNumberSet")}
     return [cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type, zero=zero,
-                                   at_body=at_body)]
+                                   at_body=at_body, **numbers)]
