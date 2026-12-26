@@ -202,6 +202,11 @@ interface Node {
   Element replaceChild(Element node, Element child);
 };
 
+[Exposed=*]
+interface DOMRect {
+  readonly attribute double width;
+};
+
 [Exposed=Window]
 interface Element {
   attribute DOMString id;
@@ -214,6 +219,7 @@ interface Element {
   Element? closest(DOMString selectors);
   Element? querySelector(DOMString selectors);
   boolean matches(DOMString selectors);
+  DOMRect getBoundingClientRect();
   readonly attribute Element? firstElementChild;
   readonly attribute Element? lastElementChild;
   readonly attribute Element? nextElementSibling;

@@ -195,7 +195,7 @@ string domSheet() {
 		".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}",
 		".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}",
 		".ruler>*,.ruler .n{position:absolute}",
-		".ruler .n{width:auto;height:auto}",
+		".ruler .n{width:max-content;height:auto}",
 		".ruler button.n.disclosure{min-width:0;min-height:0;padding:0;width:auto;height:1.5rem}",
 		".ruler button.n{min-width:4rem;padding-inline:.875rem}",
 		".ruler :is(button.n,select.n,input[type=text],input[type=search],.segments){min-height:1.75rem}",
