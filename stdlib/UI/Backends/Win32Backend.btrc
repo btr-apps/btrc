@@ -114,6 +114,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// Handles a message of the window, and tells the session of an error, which Windows can't take. Null leaves the message to Windows.
 	private i64? handle(u64 window, u32 message, u64 first, i64 second) {
 		UISession? session = self.live;
+		if (message == WM_MEASUREITEM || message == WM_DRAWITEM) {
+			// The bar is measured before the window has its content.
+			return self.isClosed ? null : self.program.menus.answer(message, second);
+		}
 		if (session == null) {
 			return null;
 		}
@@ -141,9 +145,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 				// The title bar stays as it is while a popover or a dialog of the window has the keys.
 				HWND? front = GetForegroundWindow();
 				bool isOurs = first == 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == window;
-				return isOurs ? passToWindow(window, message, 1, second) : null;
-			case WM_MEASUREITEM, WM_DRAWITEM:
-				return self.program.menus.answer(message, second);
+				i64 answer = passToWindow(window, message, isOurs ? 1 : first, second);
+				self.coverBarLine();
+				return answer;
+			case WM_NCPAINT:
+				i64 painted = passToWindow(window, message, first, second);
+				self.coverBarLine();
+				return painted;
 			case WM_INITMENUPOPUP:
 				self.bar?.refresh(first);
 				return null;
@@ -296,7 +304,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 				if (message == WM_LBUTTONUP) {
 					self.dragSlider(session, node, peer, second, true);
 				} else {
-					session.host.commitSlider();
+					session.host.commitSlider(node);
 				}
 				self.dragged = Handle();
 				ReleaseCapture();
@@ -495,6 +503,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		}
 		if (now.textScale != before.textScale) {
 			session.measureAgain();
+			if (self.bar != null) {
+				self.showBar(self.barMenu);
+			}
 		} else {
 			session.readColorsAgain();
 		}
@@ -676,13 +687,15 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	private void moveRing(ControlHost host) {
 		Handle<View> node = self.isByKey ? host.focusedHandle : Handle();
 		Win32Peer? peer = node.isNone ? null : self.peers[node];
-		bool hasRing = peer != null && !isWin32Field(peer.kind) && peer.kind != ControlKind.Viewport;
-		Rect rect = hasRing ? peer.rect : Rect();
+		if (peer != null && (isWin32Field(peer.kind) || peer.kind == ControlKind.Viewport)) {
+			peer = null;
+		}
+		Rect rect = peer != null ? peer.rect : Rect();
 		if (rect == self.ring && node == self.ringed) {
 			return;
 		}
 		self.ringArea?.mark(widened(self.ring, RING_REACH));
-		self.ringArea = hasRing ? self.areaOf(host.tree, node) : null;
+		self.ringArea = peer != null ? self.areaOf(host.tree, node) : null;
 		self.ringArea?.mark(widened(rect, RING_REACH));
 		self.ring = rect;
 		self.ringed = node;
@@ -714,6 +727,12 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 				self.areaAt[slot] = i32(self.indexOf(own));
 				self.placeArea(peer, own, self.areas[around], rect);
 			} else {
+				if (peer.kind == ControlKind.Button && isLoneButton(tree, tree.parentOf(node))) {
+					// It has no card around it, so it begins where the cards do.
+					rect = Rect(rect.x - self.formLook.rowInsets.left, rect.y, rect.width, rect.height);
+					self.areas[around].mark(peer.rect.unionWith(rect));
+					peer.rect = rect;
+				}
 				self.placeControl(tree, node, peer, self.areas[around], rect);
 			}
 		}
@@ -1010,6 +1029,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			self.clicked = null;
 		}
 		return true;
+	}
+
+	/// Windows draws a light line between a menu bar and the content, also in a dark window.
+	private void coverBarLine() {
+		if (self.bar != null) {
+			self.window.fillAboveContent(gdiColor(self.colors.of(Ink.Canvas)));
+		}
 	}
 
 	/// Shows `menu` as the bar of the window, or none.

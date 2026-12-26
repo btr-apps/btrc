@@ -214,7 +214,7 @@ class Win32Menus {
 			Size size = self.sizeOf(row);
 			words[MEASURE_SIZE] = u32(Math.ceil(size.width * menu.scale));
 			words[MEASURE_SIZE + 1] = u32(Math.ceil(size.height * menu.scale));
-			WriteProcessMemory(GetCurrentProcess(), u64(second), words.asBytes().subrange(0, MEASURE_WORDS * 4), u64(MEASURE_WORDS * 4));
+			WriteProcessMemory(GetCurrentProcess(), u64(second), words.asBytes().subrange(0, MEASURE_WORDS * 4), MEASURE_WORDS * 4);
 			return 1;
 		}
 		u64 context = u64(words[DRAW_CONTEXT]) | u64(words[DRAW_CONTEXT + 1]) << 32;
@@ -307,7 +307,7 @@ class Win32Menus {
 
 /// Reads the words that a message has the address of. False if nothing can be read there.
 bool readQuestion(i64 address, MemoryRange<u32> into) {
-	return ReadProcessMemory(GetCurrentProcess(), u64(address), into.asBytes(), u64(into.length * 4)) != 0;
+	return ReadProcessMemory(GetCurrentProcess(), u64(address), into.asBytes(), into.length * 4) != 0;
 }
 
 Color groundOfMenu(Win32Palette colors, bool isInBar) {

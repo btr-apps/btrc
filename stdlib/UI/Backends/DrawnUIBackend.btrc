@@ -10,7 +10,7 @@ import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, LayoutEngine, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;

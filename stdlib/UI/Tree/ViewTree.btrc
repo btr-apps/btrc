@@ -678,6 +678,10 @@ public class ViewTree {
 	public void setHorizontal(Handle<View> handle, bool horizontal) {
 		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);
 	}
+	/// Lets a row put its label above its control when it's too narrow for both.
+	void setStacks(Handle<View> handle, bool stacks) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_STACKS, stacks, PROP_BIT_LAYOUT);
+	}
 
 	public void setOpacity(Handle<View> handle, f64 opacity) {
 		ViewTree.requireFinite(opacity, "opacity");

@@ -14,7 +14,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -722,7 +722,11 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			scroll.children.push(child);
 		}
 		if (above.kind == ControlKind.Row) {
-			fitIntoRow(below.kind, below.view);
+			FormPart? part = below.part == null ? FormPart.inRow(below.view, below.kind) : null;
+			if (part != null) {
+				part.show(self.colors);
+				self.peers[child] = below.withPart(part);
+			}
 		}
 		NSView_addSubview(scroll != null ? scroll.document : above.view, below.view);
 	}
@@ -832,7 +836,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
-		peer.part?.place(width, self.rows.rowInsets.left);
+		peer.part?.place(Size(width, height), self.rows.rowInsets.left);
 		PictureLayer? picture = peer.picture;
 		if (picture != null) {
 			picture.place(Size(width, height), self.backingScale);
