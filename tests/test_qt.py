@@ -13,10 +13,12 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
 import unittest
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -213,6 +215,20 @@ ThemeMode.HighContrast, dark, less motion false
 """
 
 
+def write_symbols(data: Path) -> None:
+    """An icon theme with the symbols of `tests/ui_look`, each a gray square. A desktop has one, and this display has no desktop."""
+    def part(kind: bytes, text: bytes) -> bytes:
+        return struct.pack(">I", len(text)) + kind + text + struct.pack(">I", zlib.crc32(kind + text))
+    folder = data / "icons" / "hicolor" / "32x32" / "actions"
+    folder.mkdir(parents=True)
+    (folder.parents[1] / "index.theme").write_text(
+        "[Icon Theme]\nName=Hicolor\nComment=\nDirectories=32x32/actions\n\n[32x32/actions]\nSize=32\nType=Fixed\nContext=Actions\n")
+    picture = (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0))
+               + part(b"IDAT", zlib.compress((b"\0" + b"\x80" * 96) * 32)) + part(b"IEND", b""))
+    for name in ("dialog-information", "user-trash"):
+        (folder / f"{name}.png").write_bytes(picture)
+
+
 def until(there: Callable[[], bool], what: str) -> None:
     """Waits for something that a program of the test makes."""
     end = time.monotonic() + 30
@@ -264,8 +280,9 @@ class Windows(unittest.TestCase):
                 until(lambda: place.read_text().endswith("\n"), "the X server")
                 hidden = ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "QT_STYLE_OVERRIDE", "BTRC_GUI_BACKGROUND")
                 own = {name: value for name, value in os.environ.items() if name not in hidden}
+                write_symbols(Path(root, "data"))
                 yield Path(root), own | {
-                    "DISPLAY": f":{place.read_text().strip()}", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": root,
+                    "DISPLAY": f":{place.read_text().strip()}", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": root, "XDG_DATA_HOME": str(Path(root, "data")),
                     "XDG_CONFIG_HOME": str(Path(root, "config")), "XDG_CACHE_HOME": str(Path(root, "cache")),
                 }
             finally:

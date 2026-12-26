@@ -75,6 +75,8 @@ class QtColors {
 	/// One pixel, on which a brush of Qt shows its color.
 	private const QImage spot;
 	private const Map<Ink, Color> known = {};
+	/// What is behind the texts of the window and of a button, once a color has been chosen for one.
+	private Vector<Color>? grounds = null;
 	private const Map<u32, QBrush> brushes = {};
 	ThemeMode mode { get; private set; }
 	/// Whether the window is dark. Null if that's the desktop's choice, and it doesn't say so.
@@ -104,6 +106,7 @@ class QtColors {
 	private void forget() {
 		self.known.clear();
 		self.texts.clear();
+		self.grounds = null;
 	}
 
 	void use(Theme? theme) {
@@ -198,15 +201,32 @@ class QtColors {
 		if (self.mode == ThemeMode.HighContrast) {
 			return text;
 		}
-		Color ground = self.of(Ink.Canvas);
-		Color button = self.role(QPaletteColorRole.Button);
+		Vector<Color> grounds = self.grounds || self.drawnGrounds();
+		self.grounds = grounds;
 		for (f64 part = 0.0; part < 1.0; part += 0.05) {
 			Color found = mixed(colorIn(argb), text, part);
-			if (found.contrast(ground) >= LEAST_CONTRAST && found.contrast(button) >= LEAST_CONTRAST) {
+			f64 least = 21.0;
+			for ground in grounds {
+				least = Math.min(least, found.contrast(ground));
+			}
+			if (least >= LEAST_CONTRAST) {
 				return found;
 			}
 		}
 		return text;
+	}
+
+	/// What is behind the texts of the window and of a button. A style draws a button as it likes: Fusion's is lighter than the palette
+	/// says, and lighter at its top than at its bottom.
+	private Vector<Color> drawnGrounds() {
+		Vector<Color> found = [self.of(Ink.Canvas), self.role(QPaletteColorRole.Button)];
+		QPushButton button = makeQPushButton(self.qt);
+		button.setPalette(self.newPalette());
+		QImage drawn = button.grab(qRectOf(0, 0, 64, 24)).toImage();
+		for eighth in [2, 4, 6] {
+			found.push(colorIn(drawn.pixel(drawn.width() / 2, drawn.height() * eighth / 8)));
+		}
+		return found;
 	}
 
 	private Color role(QPaletteColorRole role) {

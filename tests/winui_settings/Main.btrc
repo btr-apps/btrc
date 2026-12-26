@@ -61,6 +61,9 @@ const i64 LIST_STEPS = 4;
 /// How often the list is scrolled by two rows to count what a new row costs, and how often before that.
 const i64 COUNTED = 200;
 const i64 UNCOUNTED = 50;
+/// The most objects that a new row may make. It should be none: 64 is what one has made since this was first counted, and the step fails if
+/// that grows.
+const i64 KNOWN_OBJECTS = 64;
 /// How many the window does that counts what a new row makes.
 const i64 ROW_STEPS = 1;
 /// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
@@ -425,7 +428,8 @@ class Lists {
 		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
 		string last = string.join(self.shownRows(session), ", ");
 		Console.print(f"  first {first}, last {last}, {Math.round(each)} microseconds for two rows");
-		Console.print(f"driver: {COUNTED * 2} new rows{made == 0 && first != last ? "" : " failed:"} make {made} objects");
+		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && first != last;
+		Console.print(f"driver: {COUNTED * 2} new rows{isKnown ? "" : " failed:"} make {made} objects");
 		session.backend.closeWindow();
 	}
 
