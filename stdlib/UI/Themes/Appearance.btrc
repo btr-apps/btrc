@@ -38,6 +38,8 @@ public class Appearance {
 	/// Whether the theme has a frame for what has the focus, instead of a ring for each control. It's asked once, so that a control keeps the
 	/// number of its parts.
 	public const bool hasFocusFrame;
+	/// Whether the theme has one mark that glides to the chosen part of a segmented control. It's asked once for the same reason.
+	public const bool hasSegmentThumb;
 	/// The colors by `Ink` that the person has chosen for more contrast, or nothing for those of the theme.
 	private const Vector<Color> chosen = [];
 
@@ -49,8 +51,10 @@ public class Appearance {
 		part.around = Piece.Button;
 		part.isFocused = true;
 		part.isFocusFromKeys = true;
-		Look frame = theme.look(Piece.Focus, part);
-		self.hasFocusFrame = frame.edge != null || frame.line != null || frame.ring != null || frame.innerRing != null || frame.ground != null;
+		self.hasFocusFrame = hasShape(theme.look(Piece.Focus, part));
+		Part chosen = theme.part(Piece.SegmentThumb, 100.0);
+		chosen.isOn = true;
+		self.hasSegmentThumb = hasShape(theme.look(Piece.SegmentThumb, chosen));
 		if (person.moreContrast && system != null) {
 			for (u8 ink = 0; ink <= u8(Ink.Selection); ink += 1) {
 				self.chosen.push(system.colorOf(Ink(ink)));
@@ -193,7 +197,9 @@ public class Appearance {
 		}
 		Ink? ground = colors.ground;
 		Ink? line = colors.line;
-		next.ground = ground == null ? null : self.paint(ground, part);
+		// The chosen part of a segmented control lies on the mark that glides there, if there's one.
+		bool isMarked = piece == Piece.Segment && part.isOn && self.hasSegmentThumb;
+		next.ground = ground == null || isMarked ? null : self.paint(ground, part);
 		next.over = null;
 		next.depth = null;
 		next.blur = 0.0;
@@ -238,6 +244,11 @@ public class Appearance {
 		}
 		return Paint.flat(self.chosen.isEmpty ? part.ink(ink) : self.chosen[i64(ink)]);
 	}
+}
+
+/// Whether `look` shows more than words.
+bool hasShape(Look look) {
+	return look.ground != null || look.edge != null || look.line != null || look.ring != null || look.innerRing != null;
 }
 
 /// `paint` without anything that can be seen through a material.

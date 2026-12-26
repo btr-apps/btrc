@@ -6,10 +6,10 @@ import Library.UI.IconCatalog;
 import Library.UI.Tree.{NodeStorage, ViewTree};
 import Library.UI.View.View;
 
-/// The icon of each option of `node`, in the order of its options, or nothing when the app gives none. An option without one has `None`.
-public Vector<IconKind> optionIconsOf(ViewTree tree, Handle<View> node) {
+/// The icon of the option of `node` at `index`, or `None` when the app gives it none.
+public IconKind optionIconOf(ViewTree tree, Handle<View> node, i64 index) {
 	OptionLook? look = tree.storage.optionLooks[tree.requireSlot(node)];
-	return look != null ? look.icons.clone() : Vector<IconKind>();
+	return look != null && index >= 0 && index < look.icons.length ? look.icons[index] : IconKind.None;
 }
 
 /// Whether the options of `node` are the parts of a window, of which it shows the chosen one.

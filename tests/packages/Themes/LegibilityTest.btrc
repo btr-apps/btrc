@@ -74,5 +74,8 @@ void mustBeReadable(DrawnTheme theme, Vector<Published> published = []) {
 }
 
 @test void sanJoseCanBeRead() {
-	mustBeReadable(SanJose());
+	mustBeReadable(SanJose(), [
+		Published(0x3B63FBFF, 0xE1E1E1FF, 3.68, "the blue check of a menu's row under the pointer, in the light"),
+		Published(0x5681FFFF, 0x323232FF, 3.65, "the blue check of a menu's row under the pointer, in the dark"),
+	]);
 }

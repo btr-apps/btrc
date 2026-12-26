@@ -1,6 +1,6 @@
 //! Moved from test_ui_widgets.Widgets.
 
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Math.Curve;
 import Library.Core.Reactive.State;
@@ -121,8 +121,8 @@ void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> p
 	View tabs = UI.picker(part, PickerStyle.Tabs, [IconKind.Playlist, IconKind.Folder]);
 	tabs.mount(host, root);
 	Expect.isTrue(isTabs(host.tree, tabs.handle));
-	Vector<IconKind> icons = optionIconsOf(host.tree, tabs.handle);
-	Expect.isTrue(icons.length == 2 && icons[0] == IconKind.Playlist && icons[1] == IconKind.Folder);
+	Expect.isTrue(optionIconOf(host.tree, tabs.handle, 0) == IconKind.Playlist && optionIconOf(host.tree, tabs.handle, 1) == IconKind.Folder);
+	Expect.isTrue(optionIconOf(host.tree, tabs.handle, 2) == IconKind.None);
 	UIInspectNode seen = Expect.notNull(host.inspectNode(tabs.handle));
 	Expect.isTrue(seen.kind == ControlKind.SegmentedControl && seen.isTabs);
 	Expect.equal(seen.choice, "Tracks");
@@ -132,6 +132,6 @@ void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> p
 	segments.mount(host, root);
 	Expect.equal(segments.handle.slot, slot, "the new control has the place of the old one");
 	Expect.isFalse(isTabs(host.tree, segments.handle));
-	Expect.isTrue(optionIconsOf(host.tree, segments.handle).isEmpty);
+	Expect.isTrue(optionIconOf(host.tree, segments.handle, 0) == IconKind.None);
 	Expect.throws(() => { UI.picker(part, PickerStyle.Tabs, [IconKind.Folder]); }, "2 options can't have 1 icons");
 }
