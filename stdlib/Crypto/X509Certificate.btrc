@@ -433,7 +433,7 @@ public class X509Certificate {
 				return false;
 			case X509Host.IP(address):
 				for mine in self.sanIPAddresses {
-					if (ConstantTime.equals(mine, address)) {
+					if (mine == address) {
 						return true;
 					}
 				}
