@@ -11,15 +11,25 @@ import Library.UI.RawGtk;
 const string NEW_WINDOW_ACTION = "new-window";
 const string DESKTOP_ENTRY = ".desktop";
 
-/// What a program starts with that has to open one more window.
-const string NEW_WINDOW_ARGUMENT = "--new-window";
-
 /// What the desktop knows of this app.
 struct InstalledApp {
 	/// Such as `org.example.Songs`, which is the name of the desktop entry too.
 	const string identifier;
 	/// Whether the menu of the app's icon has "New Window".
 	const bool hasNewWindow;
+}
+
+/// The actions that a desktop entry has beside its start.
+Vector<string> actionsOf(string entry) {
+	bool isMain = false;
+	for line in entry.split("\n") {
+		if (line.startsWith("[")) {
+			isMain = line.trim() == "[Desktop Entry]";
+		} else if (isMain && line.startsWith("Actions=")) {
+			return line.slice("Actions=".length, line.length).trim().split(";");
+		}
+	}
+	return [];
 }
 
 /// The desktop entry of this app, or null for a program that isn't installed. It's in `share/applications` beside the folder of the
@@ -32,11 +42,7 @@ InstalledApp? installedApp() {
 		for entry in Directory.list(folder) {
 			string identifier = Path.stem(entry.name);
 			if (entry.name.endsWith(DESKTOP_ENTRY) && identifier.toLowerASCII().endsWith(f".{name}") && g_application_id_is_valid(identifier) != 0) {
-				bool hasNewWindow = false;
-				for line in File.readText(Path.join(folder, entry.name)).split("\n") {
-					hasNewWindow = hasNewWindow || line.startsWith("Exec") && line.trim().endsWith(NEW_WINDOW_ARGUMENT);
-				}
-				return InstalledApp(identifier, hasNewWindow);
+				return InstalledApp(identifier, actionsOf(File.readText(Path.join(folder, entry.name))).contains(NEW_WINDOW_ACTION));
 			}
 		}
 	} catch (IError ignored) {}
