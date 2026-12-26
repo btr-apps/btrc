@@ -50,18 +50,28 @@ class ItemBlock<T> {
 		Memory.replace(self.items, self.items.start, at, item);
 	}
 
+	/// For a reader on another thread. Relaxed, because the job that gives the block to that thread brings what this one wrote in it.
 	@inline @realtime @noThrow @send void lend() {
 		self.state.add(1, MemoryOrder.Relaxed);
 	}
 
 	/// A reader is done with it, on whatever thread.
+	///
+	/// Release, because the reader's last looks at the items have to come before what is done to the block afterwards. This pairs with the
+	/// acquire in `isLent`, after which the main thread changes an item here, in `leave`, after which it empties the block, and in the
+	/// `giveBack` of the last reader, which empties it too. That holds for every reader and not only for the last one: each step in
+	/// between only adds to `state`, so whoever reads the number that the last one left comes after all of them.
+	///
+	/// Only one of all empties it. After `leave` nobody lends the block any more, so its number of readers only falls: one `giveBack` finds
+	/// `REPLACED + 1`, or `leave` finds that there is no reader. Both can't be, since the two change the same number in one order.
 	@noThrow @send void giveBack() {
 		if (self.state.sub(1, MemoryOrder.AcquireRelease) == REPLACED + 1) {
 			self.empty();
 		}
 	}
 
-	/// The list has another block in its place now.
+	/// The list has another block in its place now. Release, because the main thread has copied the items just before, and the last reader
+	/// ends them: it pairs with the acquire in `giveBack`.
 	@noThrow void leave() {
 		if (self.state.add(REPLACED, MemoryOrder.AcquireRelease) == 0) {
 			self.empty();
@@ -73,6 +83,7 @@ class ItemBlock<T> {
 		for (i64 i = 0; i < self.items.count; i += 1) {
 			T? _ended = Memory.take(self.items.start, i);
 		}
+		// Release: the items are gone from here before `tryFill` finds the block spare, with an acquire, and writes others in their places.
 		self.state.set(IS_SPARE, MemoryOrder.Release);
 	}
 
@@ -84,10 +95,12 @@ class ItemBlock<T> {
 		for (i64 i = 0; i < before.room; i += 1) {
 			Memory.replace(self.items, self.items.start, i, before.get(i));
 		}
+		// Relaxed: only the main thread knows this block until it lends it.
 		self.state.set(0, MemoryOrder.Relaxed);
 		return true;
 	}
 
+	/// Whether a thread still reads it. If not, all that they read came before this, and the main thread can change the items: see `giveBack`.
 	@inline @realtime @noThrow bool isLent { get => self.state.get(MemoryOrder.Acquire) != 0; }
 }
 
