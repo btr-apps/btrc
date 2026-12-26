@@ -11,7 +11,7 @@ from pathlib import Path
 
 from tests import web_chrome
 
-from . import HOME, Device
+from . import HOME, Device, Streams
 from .page import Page
 
 GPUS = {"chrome": ("--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE", "--use-angle=vulkan"),
@@ -34,13 +34,13 @@ class Browser(Web):
     def missing(self) -> str:
         return "there is no Chrome" if web_chrome.find_chrome() is None else "" if zig() else "a program for the web needs zig"
 
-    def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
+    def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
         gpu = () if self.name == "chrome" and sys.platform == "darwin" else GPUS[self.name]  # Metal needs no words
         with (Page(program, arguments) as page,
               web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu) as chrome):
             chrome.open(page.url)
-            return page.result(timeout, chrome.told)
+            return page.result(timeout, streams, chrome.told)
 
 
 DEVICE = Browser

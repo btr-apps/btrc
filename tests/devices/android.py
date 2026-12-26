@@ -4,7 +4,8 @@ files and its `adb` are ones of their own in `HOME/android`, away from those of 
 
 A plain program runs in adb's shell. An app is a finished `.apk` file in place of the package: it's installed, started,
 and taken off again, one at a time, because only one is on the screen. Its folder is the `files` folder that the system
-gives to the app, and the intent that starts it has the arguments as the extra `arguments`, a list of texts.
+gives to the app, and the intent that starts it has the arguments as the texts `argument0`, `argument1` and so on: `am`
+would leave a backslash before each comma in a list.
 """
 
 from __future__ import annotations
@@ -19,14 +20,14 @@ import time
 import uuid
 from pathlib import Path
 
-from . import HOME, Device, alone
+from . import HOME, Device, Streams, alone, through
 
 STORE = Path("/nix/store")
-SDK = "libexec/android-sdk"
+SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 PHONES = {"android": (36, 5600), "android-10": (29, 5602)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
-# Runs `../program` with the arguments, and meanwhile puts a picture of the screen in place of each .png file that is
-# empty at two looks. {0} is the folder and {1} the command.
+# Runs `../command`, a file because a line for `adb` can't be long, and meanwhile puts a picture of the screen in place of each .png file that is
+# empty at two looks. {0} is the folder.
 LOOK = """look() {{
     for each in $before; do
         [ -f "$each" ] && [ ! -s "$each" ] && screencap -p > "$each.new" && cat "$each.new" > "$each" && rm "$each.new"
@@ -37,7 +38,7 @@ LOOK = """look() {{
 RUN = LOOK + """cd {0}/room || exit 125
 while sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 looking=$!
-{1} 2>&1 < /dev/null
+sh ../command
 status=$?
 kill $looking 2> /dev/null
 exit $status"""
@@ -83,6 +84,7 @@ class Emulator(Device):
                       "platform-tools": newest(f"*-android-sdk-platform-tools-*/{SDK}/platform-tools"),
                       "build-tools": newest(f"*-android-sdk-build-tools-*/{SDK}/build-tools/*"),
                       system: newest(f"*-android-sdk-system-image-{self.level}-google_apis-x86_64*/{SDK}/{system}"),
+                      JAVA: newest(f"*-android-sdk-platforms-36*/{SDK}/{JAVA}"),
                       "ndk": newest(f"*-android-sdk-ndk-*/{SDK}/ndk/*/toolchains/llvm/prebuilt/*")}
         # `adb` has a server of its own, and so no phone that is plugged into this computer.
         self.variables = {**os.environ, "ANDROID_HOME": str(self.sdk), "ANDROID_SDK_ROOT": str(self.sdk), "HOME": str(self.home),
@@ -95,8 +97,15 @@ class Emulator(Device):
         return ", ".join(f"the Nix store has no {name} of Android's SDK" for name, path in self.parts.items() if path is None)
 
     def compiler(self) -> tuple[list[str], Path | None]:
-        ndk = self.parts["ndk"]
-        return [str(ndk / "bin/clang"), f"--target={self.processor}-linux-android{API}", "-D_GNU_SOURCE"], ndk / "sysroot"
+        # The headers of C come from the NDK and those of Java from the platform. A build looks for both in one folder.
+        headers = self.home / "headers"
+        for link, to in ((headers / "usr", self.parts["ndk"] / "sysroot/usr"), (headers / "platforms/android-36", self.parts[JAVA])):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if not link.is_symlink() or link.readlink() != to:
+                new = link.with_name(f"{link.name}.{uuid.uuid4().hex[:8]}")
+                new.symlink_to(to)
+                new.replace(link)
+        return [str(self.parts["ndk"] / "bin/clang"), f"--target={self.processor}-linux-android{API}", "-D_GNU_SOURCE"], headers
 
     def adb(self, *words, check: bool = True, timeout: float = 120) -> str:
         done = subprocess.run([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", *map(str, words)], env=self.variables,
@@ -143,18 +152,21 @@ class Emulator(Device):
     def built(self, package: Path) -> Path:
         return package if package.suffix == ".apk" else super().built(package)
 
-    def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
+    def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         there = f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
         self.adb("shell", "mkdir", "-p", f"{there}/room")  # `adb push` makes no folder that is empty
         try:
             self.adb("push", room, there)
             if program.suffix == ".apk":
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
-                    done = self.app(program, arguments, timeout, there, room.parent / "output")
+                    done = self.app(program, arguments, timeout, there, streams)
             else:
                 self.adb("push", program, f"{there}/program")
-                command = RUN.format(there, shlex.join([f"{there}/program", *arguments]))
-                done = self.shell(command, timeout, there, room.parent / "output")
+                command = room.parent / "command"
+                command.write_text("exec " + shlex.join(["env", *(f"{name}={value}" for name, value in variables.items()), f"{there}/program", *arguments])
+                                   + " 2>&1" * (streams.errors == subprocess.STDOUT))
+                self.adb("push", command, f"{there}/command")
+                done = self.shell(RUN.format(there), timeout, there, streams)
             shutil.rmtree(room)
             room.mkdir()
             self.adb("pull", f"{there}/room/.", room)
@@ -162,37 +174,30 @@ class Emulator(Device):
         finally:
             self.adb("shell", "rm", "-rf", there)
 
-    def app(self, apk: Path, arguments: list[str], timeout: float, there: str, output: Path) -> tuple[int, str]:
+    def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
         name = subprocess.run([self.parts["build-tools"] / "aapt2", "dump", "packagename", apk], check=True, capture_output=True, text=True).stdout.strip()
         self.adb("install", "-r", "-t", "-g", apk)
         try:
             activity = self.adb("shell", f"cmd package resolve-activity --brief {name}").splitlines()[-1]
-            extras = shlex.join(["--esa", "arguments", ",".join(each.replace(",", "\\,") for each in arguments)]) if arguments else ""
-            status, said = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, output)
+            extras = shlex.join(word for at, each in enumerate(arguments) for word in ("--es", f"argument{at}", each))
+            status = self.shell(f"su 0 sh -c {shlex.quote(APP.format(name, activity, extras, there))}", timeout, name, streams)
             ended = self.adb("shell", "cat", f"{there}/ended", check=False)
             if status or not (how := re.search(r"exited (cleanly \(|due to signal )(\d+)", ended)):
-                raise RuntimeError(f"{apk.name} has no exit status. {ended}\n{said}")
-            return int(how[2]) + 128 * how[1].startswith("due"), said
+                raise RuntimeError(f"{apk.name} has no exit status. {ended}")
+            return int(how[2]) + 128 * how[1].startswith("due")
         finally:
             self.adb("uninstall", name, check=False)
 
-    def shell(self, command: str, timeout: float, process: str, output: Path) -> tuple[int, str]:
+    def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
         """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line."""
-        with output.open("wb") as file:
+        with through([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", command], streams, self.variables) as shell:
             try:
-                done = subprocess.run([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", command],
-                                      env=self.variables, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, timeout=timeout)
+                return shell.wait(timeout)
             except subprocess.TimeoutExpired:
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
-                raise TimeoutError(f"it ran longer than {timeout:g} s. It wrote:\n{text(output)}") from None
-        return done.returncode, text(output)
-
-
-def text(file: Path) -> str:
-    # The device's shell says in a line of its own that a signal ended the program, which the exit status says too.
-    return re.sub(r"(?m)^(Aborted|Segmentation fault|Killed|Terminated|Bus error|Illegal instruction)( \(core dumped\))? *\n\Z", "",
-                  file.read_bytes().decode(errors="replace"))
+                shell.kill()
+                raise TimeoutError("It wrote:") from None
 
 
 DEVICE = Emulator

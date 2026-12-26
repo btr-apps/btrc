@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import http.server
 import json
+import struct
 import threading
 from collections.abc import Callable
 from pathlib import Path
+
+from . import Streams
 
 PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>btrc</title></head><body><script type="module">
 const output = [], NOT_SUPPORTED = 58;
 class Ended extends Error { constructor(status) { super("the program has ended"); this.status = status; } }
 const texts = ["btrc", ...await (await fetch("arguments.json")).json()].map((each) => new TextEncoder().encode(each + "\0"));
+// Each piece of output has a head: the number of its file, and its length.
+const write = (file, piece) => output.push(new Uint32Array([file, piece.length]), piece);
 let memory;
 const view = () => new DataView(memory.buffer), bytes = () => new Uint8Array(memory.buffer);
 const nanoseconds = (milliseconds) => BigInt(Math.round(milliseconds * 1000)) * 1000n;
@@ -49,11 +54,11 @@ const system = {
 		view().setBigUint64(to + 8, 0x1fffffffn, true);
 	},
 	fd_read: (_, list, count, done) => view().setUint32(done, 0, true),
-	fd_write: (_, list, count, done) => {
+	fd_write: (file, list, count, done) => {
 		let all = 0;
 		for (const end = list + count * 8; list < end; list += 8) {
 			const start = view().getUint32(list, true), size = view().getUint32(list + 4, true);
-			output.push(bytes().slice(start, start + size));
+			write(file, bytes().slice(start, start + size));
 			all += size;
 		}
 		view().setUint32(done, all, true);
@@ -70,17 +75,24 @@ const system = {
 	},
 };
 
+// What a program without a window uses of the browser.
+const web = { "WebCrypto.getRandomValues": (at, size) => system.random_get(at, size) };
+
 let exit = 0;
 try {
 	const program = await WebAssembly.compileStreaming(fetch("program.wasm")), imports = {};
 	for (const { module, name } of WebAssembly.Module.imports(program))
-		(imports[module] ??= {})[name] = (...words) => (system[name] ? system[name](...words) ?? 0 : NOT_SUPPORTED);
+		(imports[module] ??= {})[name] = (...words) => {
+			if (module === "wasi_snapshot_preview1") return system[name] ? system[name](...words) ?? 0 : NOT_SUPPORTED;
+			if (web[`${module}.${name}`]) return web[`${module}.${name}`](...words);
+			throw new Error(`this page has no ${module}.${name}`);
+		};
 	const { exports } = await WebAssembly.instantiate(program, imports);
 	memory = exports.memory;
 	exports._start();
 } catch (error) {
 	exit = error instanceof Ended ? error.status : 134;
-	if (!(error instanceof Ended)) output.push(new TextEncoder().encode(`${error}\n${error.stack ?? ""}\n`));
+	if (!(error instanceof Ended)) write(2, new TextEncoder().encode(`${error}\n${error.stack ?? ""}\n`));
 }
 await fetch(`done?${exit}`, { method: "POST", body: new Blob(output) });
 </script></body></html>"""
@@ -90,7 +102,7 @@ class Page:
     """Serves one program to a browser of this computer, and waits for its result."""
 
     def __init__(self, program: Path, arguments: list[str]):
-        self.exit, self.output, self.ended = 0, "", threading.Event()
+        self.exit, self.output, self.ended = 0, b"", threading.Event()
         parts = {"/": ("text/html; charset=utf-8", PAGE.encode()), "/program.wasm": ("application/wasm", program.read_bytes()),
                  "/arguments.json": ("application/json", json.dumps(arguments).encode())}
 
@@ -100,7 +112,7 @@ class Page:
                 own.answer(200 if own.path in parts else 404, kind, data)
 
             def do_POST(own) -> None:
-                self.output = own.rfile.read(int(own.headers["Content-Length"])).decode(errors="replace")
+                self.output = own.rfile.read(int(own.headers["Content-Length"]))
                 self.exit = int(own.path.partition("?")[2])
                 own.answer(200, "text/plain", b"")
                 self.ended.set()
@@ -127,8 +139,13 @@ class Page:
         self.server.shutdown()
         self.server.server_close()
 
-    def result(self, timeout: float, wrong: Callable[[], str]) -> tuple[int, str]:
-        """The exit status and the output. `wrong` tells what the browser says if there's none in time."""
+    def result(self, timeout: float, streams: Streams, wrong: Callable[[], str]) -> int:
+        """The exit status. `wrong` tells what the browser says if there's none in time."""
         if not self.ended.wait(timeout):
-            raise TimeoutError(f"it ran longer than {timeout:g} s. {wrong()}")
-        return self.exit, self.output
+            raise TimeoutError(wrong())
+        at = 0
+        while at < len(self.output):
+            file, length = struct.unpack_from("<II", self.output, at)
+            streams.write(self.output[at + 8:at + 8 + length], errors=file == 2)
+            at += 8 + length
+        return self.exit
