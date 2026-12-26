@@ -73,16 +73,10 @@ Vector<(string, Vector<string>)> testFiles() {
 		("tests/Main.btrc", [
 			"//! Main: runs the tests of this package.",
 			"",
-			"import Library.Testing.TestRunner;",
+			"import Library.Testing.TestProgram;",
 			"",
 			"i32 main(Vector<string> args) {",
-			"	TestSuite suite = TestSuite(\"NAME\");",
-			"	for test in @tests() {",
-			"		suite.add(test.name, test.body, test.at);",
-			"	}",
-			"	TestSummary summary = suite.run(args.length > 1 ? args[1] : \"\");",
-			"	Console.print(summary.toHumanSummary());",
-			"	return summary.allPassed ? 0 : 1;",
+			"	return TestProgram.run(@tests(), args);",
 			"}",
 		]),
 		("tests/ModelTest.btrc", [
