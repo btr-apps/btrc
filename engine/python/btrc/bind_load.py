@@ -24,6 +24,13 @@ def newer(conv: Convention, availability: str) -> str:
     return f"{conv.system['name']} {version}" if version and numbers(version) > numbers(conv.system["least"]) else ""
 
 
+def refuse(conv: Convention, name: str, availability: str, remedy: str = "") -> None:
+    """An error if a program can run on a system that hasn't this one yet."""
+    needs = newer(conv, availability)
+    check_bind(needs, f"'{name}' needs {needs}, and a program can run on a system from {conv.system.get('least')} "
+               f"on{remedy}")
+
+
 def symbol(unit: RawUnit, name: str) -> str:
     """What the library calls a function. A macro of its header can give it another name."""
     return name in unit.functions and unit.functions[name].symbol or name

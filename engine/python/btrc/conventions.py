@@ -194,6 +194,7 @@ class RawConst:
     in_nonnull: bool = False
     header_path: Path | None = None
     is_variable: bool = False
+    availability: str = ""
 
 
 @dataclass

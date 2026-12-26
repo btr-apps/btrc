@@ -20,6 +20,8 @@ from btrc import build  # noqa: E402
 SINCE = "__attribute__((availability(macos,introduced={}))) __attribute__((availability(ios,introduced={})))"
 HEADER = f"""#include <stdint.h>
 int32_t late(int32_t x) {SINCE.format("99.1", "98.2")};
+extern const int32_t lateNumber {SINCE.format("99.1", "98.2")}, earlyNumber;
+static const int32_t writtenNumber {SINCE.format("99.1", "98.2")} = 7;
 #ifdef __OBJC__
 {{root}}
 @interface NSProcessInfo (Newer)
@@ -78,6 +80,11 @@ class NewerFunctions(unittest.TestCase):
                 self.assertEqual([], self.said(self.package(symbols), target))
                 [said] = self.said(self.package([*symbols, "NSProcessInfo.later"]), target)
                 self.assertIn(f"'NSProcessInfo.later' needs {version}, and a program can run on a system from {least} on", said)
+
+    def test_a_variable_of_a_newer_system_is_refused_unless_the_header_has_its_value(self):
+        self.assertEqual([], self.said(self.package(["earlyNumber", "writtenNumber"]), "macos"))
+        [said] = self.said(self.package(["earlyNumber", "lateNumber"]), "macos")
+        self.assertIn("'lateNumber' needs macOS 99.1, and a program can run on a system from 14.0 on", said)
 
     def test_a_function_of_c_has_to_be_looked_for_in_its_library(self):
         override = '\n[native.bindings.overrides.late]\nnewer = true\n'

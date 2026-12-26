@@ -156,10 +156,9 @@ class Classifier:
         check_bind(fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"),
                    f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                    else f"variadic override on incompatible function '{sym_key}'")
-        needs = bind_load.newer(self.conv, fn.availability)
-        check_bind(needs and not ov.get("newer"),
-                   f"'{sym_key}' needs {needs}, and a program can run on a system from {self.conv.system.get('least')} "
-                   "on. With `newer = true` in its override it throws there")
+        if not ov.get("newer"):
+            bind_load.refuse(self.conv, sym_key, fn.availability,
+                             ". With `newer = true` in its override it throws there")
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
@@ -345,6 +344,7 @@ class Classifier:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 check_bind(inline and not (c.is_macro and whole(c.value) is not None),
                            f"C constant '{sym}' comes from non-C11 header '{c.header}'")
+                bind_load.refuse(self.conv, sym, c.availability)
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
                 under, variants = br.validate_choice_set(self, td, sym)

@@ -221,6 +221,7 @@ class Reader extends Grammar {
 		made.tag = type.tag;
 		made.isInNonNull = self.isNonNull;
 		made.isVariable = true;
+		made.availability = value == null ? each.said.availability : ""; // a number is in the program itself
 		if (value != null) {
 			self.numbers.known[each.name] = value;
 			made.value = value.digits();
