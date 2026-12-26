@@ -22,6 +22,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
+import Library.UI.Question;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -111,6 +112,15 @@ struct TakenPicture {
 struct SampledProcess {
 	const ProcessSnapshot process;
 	const Vector<StallEvent>? stalls;
+}
+
+/// What a window asks now, or null.
+JSONValue questionJSON(Question? question) {
+	if (question == null) {
+		return JSONValue.Null;
+	}
+	Vector<JSONValue> answers = question.answers.map((answer) => JSONValue.Object({"label": JSONValue.Text(answer.label), "role": JSONValue.Text(answerRoleName(answer.role))}));
+	return JSONValue.Object({"title": JSONValue.Text(question.title), "text": JSONValue.Text(question.text), "answers": JSONValue.Array(answers)});
 }
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
@@ -205,6 +215,9 @@ class DriverTools {
 			return tools.sendTo(node, UISyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
 		});
 		made.register(Command("toggleSwitch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]), (args) => tools.toggle(args));
+		made.register(Command("answer", description = "Answers what the window asks, whether the system shows the question or the app", parameters = [
+			CommandParameter("label", description = "The answer, as `inspect` lists it under `question`"),
+		]), (args) => tools.answer(args.text("label")));
 		Set<string> inputs = Set<string>();
 		for command in made.all() {
 			inputs.add(command.name);
@@ -215,7 +228,7 @@ class DriverTools {
 			return DriverTools.events(args.commands, inputs, args.list("events"));
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
-		made.register(Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]), (args) => tools.inspect(args));
+		made.register(Command("inspect", description = "Lists every node and what the window asks, or tells of one node", parameters = [handle, tag]), (args) => tools.inspect(args));
 		made.registerBackground(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
 		made.registerBackground(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured(args));
 		made.register(Command("layoutAudit", description = "Looks for faults in the layout", parameters = [
@@ -368,6 +381,20 @@ class DriverTools {
 		return self.release(pressed, x, y, now + 1, held, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
+	private JSONValue answer(string label) {
+		Question? question = self.target.question;
+		if (question == null) {
+			throw InvalidArgumentError("the window asks nothing now");
+		}
+		for (i64 place = 0; place < question.answers.length; place += 1) {
+			if (question.answers[place].label == label) {
+				return self.send(UISyntheticEvent.Answer(place), {"label": JSONValue.Text(label)});
+			}
+		}
+		string known = string.join(question.answers.map<string>((answer) => f"'{answer.label}'"), ", ");
+		throw InvalidArgumentError(f"'{question.title}' has no answer '{label}': {known}");
+	}
+
 	private JSONValue drag(CommandArguments args) {
 		f64 x0 = args.number("x0");
 		f64 y0 = args.number("y0");
@@ -478,7 +505,7 @@ class DriverTools {
 			}
 			return JSONValue.Object({"node": JSONValue.Null});
 		}
-		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
+		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "question": questionJSON(self.target.question), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
 	/// Takes the picture at once, and compresses and writes it in the background.

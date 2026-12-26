@@ -1,0 +1,19 @@
+//! Main: the window "Spoken" with Qt. tests/test_qt.py asks AT-SPI for what a screen reader gets of it, and ends the program.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.{Qt, QtApplication};
+import UILook.Spoken;
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	Spoken spoken = Spoken();
+	QtApplication system = QtApplication();
+	system.run(() => spoken.open(system), null, () => {
+		spoken.close();
+	});
+	return 0;
+}

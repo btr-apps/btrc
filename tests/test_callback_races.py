@@ -71,31 +71,41 @@ void keep(Page page, Window window) {
 	window.call = call;
 }
 
-class Bell {
-	private const Page page;
+class Tone {
+	const i64 number = 0;
 
-	Bell(Page page) {
-		self.page = page;
+	Tone() {}
+
+	i64 next() {
+		return self.number + 1;
+	}
+}
+
+class Bell {
+	private const Tone tone;
+
+	Bell(Tone tone) {
+		self.tone = tone;
 	}
 
 	~Bell() {
-		Console.print(self.page.number);
+		Console.print(self.tone.number);
 	}
 
 	@send void ring() {}
 }
 
-void listen(PlainCall come, Page page) {}
+void listen(PlainCall come, Tone tone) {}
 
-Page same(Page page) {
-	return page;
+Tone same(Tone tone) {
+	return tone;
 }
 
-// Nothing leads from a bell to `come`.
+// Nothing leads from a bell to `come`, and nothing changes the tone that both may have.
 @exclusive Bell bellOf(PlainCall come) {
-	Page page = Page();
-	listen(come, page);
-	return Bell(same(page));
+	Tone tone = Tone();
+	listen(come, tone);
+	return Bell(same(tone));
 }
 
 void changeNow(Page page) {

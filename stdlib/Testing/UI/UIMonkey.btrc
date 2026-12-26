@@ -12,6 +12,7 @@ import Library.Testing.UITelemetry;
 import Library.Testing.UIWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Pointer;
 
@@ -249,7 +250,12 @@ public class UIMonkey {
 			string label = "";
 			bool resizes = false;
 			Vector<UISyntheticEvent> events = Vector<UISyntheticEvent>(3); // made before anything is measured
-			if (op == 0 && !interactive.isEmpty) {
+			Question? asked = target.question;
+			if (op == 0 && asked != null) {
+				i64 place = rng.nextRange(0, asked.answers.length);
+				events.push(UISyntheticEvent.Answer(place));
+				label = f"answer:{asked.answers[place].label}";
+			} else if (op == 0 && !interactive.isEmpty) {
 				UIInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
 				string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
 				if (pick.kind == ControlKind.Switch) {
