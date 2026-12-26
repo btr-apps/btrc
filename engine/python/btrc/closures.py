@@ -332,9 +332,11 @@ def returned(checker, expr: Core, type: str) -> Core:
     if expr.pending is not None:
         through = settle(checker, expr, type)
         return inference.wrap_implicit(expr, [through] if through else [])
-    if expr.type != type and (conv := checker.conversion(expr.type, type, expr.word)) is None:
+    if expr.type == type or checker.types[expr.type].void and checker.types[type].void:  # `() => view?.count()`
+        return expr
+    if (conv := checker.conversion(expr.type, type, expr.word)) is None:
         raise checker.mismatch(expr.word, type, expr.type)
-    return expr if expr.type == type else inference.wrap_implicit(expr, conv)
+    return inference.wrap_implicit(expr, conv)
 
 
 def unify_returns(checker) -> str | None:
