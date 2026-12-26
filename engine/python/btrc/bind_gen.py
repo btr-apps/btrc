@@ -19,6 +19,7 @@ from .bind_emit import emit_module  # noqa: F401
 from .bind_shared import check_bind, dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
+from .queries import Untracked
 from .scheduler import Again, Job
 from .store import digest, key
 
@@ -334,6 +335,7 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
         return {"diagnostics": stated([why], "E0147")}
+    yield Untracked([("compiler",)])
     run.settle()  # the job runs the compiler
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target.name
@@ -347,13 +349,13 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     [compiler] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
     native = compiler.get("ok", not run.foreign)
     job = job_of(run, root, entry, target, (files, convs, other), native)
-    bkey = key("bind", run.identity, run.compiler, native, host, run.inputs.processor, run.flags, mod_name, entry_json,
+    bkey = key("bind", run.identity, run.tools[2], native, host, run.inputs.processor, run.flags, mod_name, entry_json,
                [rel for rel, _ in convs], digests, job["search_dirs"], job["quote_dirs"],
                os.environ.get("SDKROOT", ""), other)
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
-        res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey, process=asks, reads=reads)))
+        res = json.loads((yield Job("bind", mod_name, jobs.bind, job, bkey, process=asks, reads=reads)))
         run.stamp([*res["files"], *res["absent"]])
         last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
         if found == [*res["files"].values(), *(None for _ in res["absent"])]:

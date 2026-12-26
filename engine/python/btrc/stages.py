@@ -48,6 +48,7 @@ from .symbol_table import full, members, named, qualified, usable
 
 class Stages(Annotations, Constants, Run):
     failures = (BuildError, reader.LanguageError)
+    runs = [jobs.bind, jobs.parse, jobs.check]  # what workers do
 
     def setup(self) -> str:
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
