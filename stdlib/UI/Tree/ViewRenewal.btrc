@@ -32,6 +32,19 @@ void leaveFree(ControlHost host, Insets area) {
 	if (host.tree.isValid(host.root)) {
 		host.tree.setPadding(host.root, area.left, area.top, area.right, area.bottom);
 	}
+	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
+		Handle<View> node = host.tree.storage.slotHandles[slot];
+		if (!node.isNone && host.tree.coversWindow(node)) {
+			leaveMargins(host, node);
+		}
+	}
+}
+
+/// Keeps what is in `layer`, which is as large as the window, in its safe area and away from its edges, as far as the system does.
+void leaveMargins(ControlHost host, Handle<View> layer) {
+	Insets area = host.safeArea;
+	f64 margin = host.look.viewNow.padding;
+	host.tree.setPadding(layer, area.left + margin, area.top + margin, area.right + margin, area.bottom + margin);
 }
 
 /// Marks `props` of all nodes as changed, so that the next frame shows them again.

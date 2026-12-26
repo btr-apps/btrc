@@ -77,7 +77,11 @@
 //!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
 //!   `openerWidth` is the same for the button of a branch, whose arrow the backend shows in the middle, as large as the system's.
 //! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog
-//!   takes no input, except for the commands of the menu bar with `Command.ofApp`.
+//!   takes no input, except for the commands of the menu bar with `Command.ofApp`. The node of the layer that is dark, for which
+//!   `coversWindow` is true, is as large as the window, also under the bars of the system and the app's tool bar. So it can go beyond the
+//!   edges of its parent, which must not cut it off. The dialog in it keeps off the safe area and `ViewLook.padding` more.
+//! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
+//!   system's own set. `PROP_BIT_ICON` says that it's another one.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
 //!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
 //!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is
