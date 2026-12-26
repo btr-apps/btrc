@@ -1,19 +1,8 @@
-"""Drawing into a `Library.Image.Image` in every format, reading between its pixels, and opening a file of any kind.
+//! Fills, runs with a part of a color and reading between pixels, in every format, against one pixel at a time.
 
-From the repository root:
-    nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests.test_image_drawing
-"""
-
-from __future__ import annotations
-
-import unittest
-
-from test_image_color import DEPS
-from test_stdlib_media_ml import _SharedStoreTestCase
-
-DRAWING = """
 import Library.Core.Math.Random;
 import Library.Image.{Color, Image, PixelFormat};
+import Library.Testing.Expect;
 
 f64 distance(f32x4 a, f32x4 b) {
 	f32x4 d = a - b;
@@ -91,23 +80,16 @@ void draws(PixelFormat format, Random random) {
 		f32x4 between = sum.a > 0.0 ? f32x4(sum.r / sum.a, sum.g / sum.a, sum.b / sum.a, sum.a) : f32x4(0.0);
 		wrongSamples += distance(image.sampleAt(x, y), between) < 0.001 ? 0 : 1;
 	}
-	Console.print(f"{format.name}: {wrongFills} {wrongRuns} {wrongSamples}, {touched > 200}");
+	Expect.equal(f"{wrongFills} wrong fills, {wrongRuns} wrong runs, {wrongSamples} wrong samples", "0 wrong fills, 0 wrong runs, 0 wrong samples", format.name);
+	Expect.greaterThan(touched, 200, format.name);
 }
 
-void main() {
+@test(timeoutMs = 30000) void fillsRunsAndSamplesInEveryFormat() {
 	Random random = Random(7);
-	for format in [PixelFormat.RGBA8, PixelFormat.BGRA8, PixelFormat.RGB8, PixelFormat.Gray8, PixelFormat.RGBA16, PixelFormat.RGBA16F, PixelFormat.RGBA32F, PixelFormat.R32F, PixelFormat(2, 8), PixelFormat(2, 16)] {
+	for format in [
+		PixelFormat.RGBA8, PixelFormat.BGRA8, PixelFormat.RGB8, PixelFormat.Gray8, PixelFormat.RGBA16, PixelFormat.RGBA16F, PixelFormat.RGBA32F,
+		PixelFormat.R32F, PixelFormat(2, 8), PixelFormat(2, 16),
+	] {
 		draws(format, random);
 	}
 }
-"""
-
-
-class Drawing(_SharedStoreTestCase):
-    def test_fills_runs_and_samples_in_every_format(self):
-        lines = self._run(DEPS, DRAWING)
-        self.assertEqual([line.split(": ")[1] for line in lines], ["0 0 0, true"] * 10, lines)
-
-
-if __name__ == "__main__":
-    unittest.main()
