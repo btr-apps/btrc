@@ -90,7 +90,7 @@ class CoreAudioRun {
 			self.fetchInput(flags, timeStamp, frames, callback);
 		}
 		callback.process(frames, now, time == 0 ? 0 : time - self.inputNanoseconds, time == 0 ? 0 : time + self.outputNanoseconds);
-		self.fill(ioData, callback.output, frames);
+		self.fill(ioData, callback, frames);
 	}
 
 	/// The time of the slice in nanoseconds, or zero. The sample time jumps over blocks that the device didn't get in time.
@@ -120,8 +120,10 @@ class CoreAudioRun {
 		}
 	}
 
-	/// Spreads the packed samples over the unit's buffers, which hold one or more channels each. What is left is silent.
-	@dsp private void fill(AudioBufferListView? list, const MemoryRange<f32> packed, i64 frames) {
+	/// Gives the unit the samples of the callback. Its one buffer has all channels in the same order, as its format says. Should it have
+	/// several, with some of the channels each, the samples are spread over them. What is left is silent.
+	@dsp private void fill(AudioBufferListView? list, DeviceCallback callback, i64 frames) {
+		const MemoryRange<f32> packed = callback.output;
 		i64 stride = self.format.outputChannels;
 		if (stride == 0 || list == null) {
 			return;
@@ -137,7 +139,11 @@ class CoreAudioRun {
 				continue;
 			}
 			i64 room = i64(buffer.mDataByteSize) / 4;
-			for (i64 i = 0; i < room; i += 1) {
+			i64 copied = channels == stride ? Math.min(room, frames * stride) : 0;
+			if (!data.writeBytesRangeAt(0, callback.outputBytes, 0, copied * 4)) {
+				copied = 0;
+			}
+			for (i64 i = copied; i < room; i += 1) {
 				i64 frame = channels > 0 ? i / channels : 0;
 				i64 at = frame * stride + channel + (i - frame * channels);
 				data.writeF32At(i * 4, frame < frames && at >= 0 && at < packed.length ? packed[at] : 0.0);
