@@ -1,0 +1,616 @@
+//! Design District: white sheets on large soft shadows, one button from red to magenta with a light at the pointer, pills that sink when
+//! they are on, and small lit things as icons.
+
+import Library.Core.Math.Curve;
+import Library.Fonts.Figtree.FigtreeFamily;
+import Library.Image.Color;
+import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
+
+/// Grays without a tint. Each has its own value in the dark, and nothing under the pointer is a color laid over another.
+const Tone GROUND = Tone(0xFFFFFFFF, 0x111111FF, 0x000000FF);
+const Tone SURFACE = Tone(0xF7F7F7FF, 0x191919FF);
+const Tone RAISED = Tone(0xFFFFFFFF, 0x191919FF);
+const Tone HOVER = Tone(0xF7F7F7FF, 0x222222FF);
+const Tone FILL = Tone(0xF2F2F2FF, 0x222222FF);
+const Tone FILL_HOVER = Tone(0xEBEBEBFF, 0x3F3F3FFF);
+const Tone TEXT = Tone(0x222222FF, 0xF7F7F7FF);
+const Tone SECONDARY = Tone(0x6C6C6CFF, 0xA6A6A6FF, 0xDDDDDDFF);
+const Tone PLACEHOLDER = Tone(0x8C8C8CFF, 0x6C6C6CFF, 0xC1C1C1FF);
+const Tone UNUSABLE = Tone(0xC1C1C1FF, 0x3F3F3FFF, 0x8C8C8CFF);
+const Tone INVERSE_TEXT = Tone(0xFFFFFFFF, 0x222222FF);
+const Tone DIVIDER = Tone(0xEBEBEBFF, 0x2C2C2CFF, 0x8C8C8CFF);
+const Tone LINE = Tone(0xDDDDDDFF, 0x3F3F3FFF, 0xC1C1C1FF);
+const Tone FIELD_LINE = Tone(0x8C8C8CFF, 0x6C6C6CFF, 0xF7F7F7FF);
+const Tone TRACK = Tone(0xEBEBEBFF, 0x3F3F3FFF);
+const Tone THUMB = Tone(0xF7F7F7FF, 0x2C2C2CFF);
+const Tone SHADE = Tone(0x00000066, 0x00000099, 0x00000099);
+const Tone CHOSEN_LINE = Tone(0x0000000A, 0xFFFFFF14, 0xF7F7F7FF);
+
+/// The red of the one main button goes to magenta, the same in light and dark. The brighter red is for the light at the pointer.
+const Tone RED = Tone(0xE61E4DFF, 0xE61E4DFF);
+const Tone MAGENTA = Tone(0xD70466FF, 0xD70466FF);
+const Tone RED_TO_MAGENTA = Tone(0xE31C5FFF, 0xE31C5FFF);
+const Tone BRIGHT = Tone(0xFF385CFF, 0xFF385CFF);
+const Tone CORE = Tone(0xDA1249FF, 0xFF385CFF);
+const Tone OFF_FILL = Tone(0xDDDDDDFF, 0x515151FF);
+const Tone DANGER = Tone(0xC13515FF, 0xE74D2EFF);
+const Tone DANGER_HOVER = Tone(0xA3150FFF, 0xF76B4FFF);
+const Tone WRONG = Tone(0xD7251CFF, 0xFFD3CDFF);
+const Tone WARNING = Tone(0xEB6100FF, 0xEB6100FF);
+const Tone SUCCESS = Tone(0x038026FF, 0x4AC473FF);
+const Tone INFO = Tone(0x0D4DAAFF, 0x6BB2FFFF);
+
+/// From its upper side to its lower one, as a thing under a lamp.
+const Tone PILL_TOP = Tone(0xF7F7F7FF, 0x262626FF);
+const Tone PILL = Tone(0xFFFFFFFF, 0x202020FF);
+const Tone SUNK_TOP = Tone(0xEBEBEBFF, 0x131313FF);
+const Tone SUNK = Tone(0xE8E8E8FF, 0x161616FF);
+const Tone KNOB_TOP = Tone(0xDDDDDDFF, 0x2C2C2CFF);
+const Tone KNOB = Tone(0xFFFFFFFF, 0x111111FF);
+const Tone BAR_END = Tone(0xF8F8F8FF, 0x1F1F1FFF);
+
+/// How much narrower and lower a part is while it's held, whatever its size.
+const f64 HELD = -2.0;
+
+/// The theme of the city's makers of a market for stays: a white page with much room, black words, large photographs with round corners, and
+/// panels that float on wide shadows.
+///
+/// Only the main button has a color. It goes from red to magenta, and a light in it follows the pointer. A plain button is a raised pill,
+/// which sinks into the page while it's on or held. A quiet one is an underlined word. What is held gets two points smaller and swings back
+/// when it's let go.
+public class DesignDistrict extends DrawnTheme {
+	private const Vector<Shadow> cardLight = [around(0.02), below(3.0, 10.0, 0.06), below(6.0, 30.0, 0.02), below(8.0, 36.0, 0.08)];
+	private const Vector<Shadow> cardDark = [ring(0x262626FF), below(2.0, 6.0, 0.24), below(4.0, 18.0, 0.10), below(5.0, 22.0, 0.20)];
+	private const Vector<Shadow> floatLight = [around(0.02), below(8.0, 24.0, 0.10)];
+	private const Vector<Shadow> floatDark = [below(8.0, 24.0, 0.60)];
+	private const Vector<Shadow> searchLight = [below(8.0, 24.0, 0.10)];
+	private const Vector<Shadow> panelLight = [below(2.0, 12.0, 0.14)];
+	private const Vector<Shadow> dialogLight = [below(8.0, 28.0, 0.28)];
+	private const Vector<Shadow> panelDark = [ring(0x313131FF), below(8.0, 28.0, 0.96)];
+	private const Vector<Shadow> menuLight = [around(0.08), below(2.0, 16.0, 0.12)];
+	private const Vector<Shadow> menuDark = [ring(0x313131FF), below(2.0, 16.0, 0.12)];
+	private const Vector<Shadow> chosenDepth = [around(0.02), below(2.0, 6.0, 0.04), below(4.0, 8.0, 0.10)];
+
+	/// A raised pill has a dark lower edge and stands on the page.
+	private const Vector<Shadow> raisedLight = [inside(-1.0, 1.5, 0.06), inside(-0.5, 0.5, 0.04), below(-2.0, 12.0, 0.04), below(1.0, 1.0, 0.06), below(2.0, 4.0, 0.12), below(8.0, 16.0, 0.03)];
+	private const Vector<Shadow> raisedDark = [inside(-1.0, 2.0, 0.70), gleam(0.5, 2.0, 0.12, 0.5), gleam(0.5, 2.0, 0.12, -0.5), below(1.0, 1.0, 0.40), below(2.0, 5.0, 0.40)];
+	/// One that is on lies in the page. Light falls on the lower rim of the hole, and its upper rim throws a shadow into it.
+	private const Vector<Shadow> sunkLight = [
+		glint(1.0, 2.0, 1.0), below(-0.5, 1.0, 0.15), Shadow(-1.2, 3.5, faded(Color.black, 0.07), 0.0, 1.0), gleam(-1.0, 1.0, 1.0, -0.2),
+		inside(0.7, 2.5, 0.135, 0.5), inside(-3.0, 8.0, 0.05, -1.0), inside(2.0, 4.0, 0.10, 0.5), inside(4.0, 6.0, 0.06, 1.0, 2.0)
+	];
+	private const Vector<Shadow> sunkDark = [glint(1.0, 1.0, 0.14), below(-0.5, 1.0, 0.60), inside(0.7, 2.5, 0.60, 0.5), inside(2.0, 4.0, 0.40, 0.5), inside(4.0, 6.0, 0.24, 1.0, 2.0)];
+	/// The round button that sends has light on both of its shoulders, and its red falls on the page.
+	private const Vector<Shadow> sendDepth = [
+		gleam(1.0, 2.0, 0.15, 1.0), gleam(1.0, 2.0, 0.24, -1.0), Shadow(0.0, 0.5, faded(Color.white, 0.10), 0.0, 0.5, true), inside(-1.0, 2.0, 0.24),
+		Shadow(2.0, 2.0, Color(205, 13, 75, 51)), Shadow(1.0, 1.0, Color(205, 13, 75, 36)), Shadow(-2.0, 4.0, Color(205, 13, 75, 31))
+	];
+
+	private const Vector<Shadow> switchOff = [
+		Shadow(0.5, 1.0, Color(218, 218, 218, 153)), below(-0.5, 1.0, 0.12), below(-1.5, 3.5, 0.04), below(3.0, 5.0, 0.05), inside(0.75, 1.0, 0.20),
+		inside(0.5, 2.0, 0.16, 0.5), inside(-3.0, 7.0, 0.12), inside(2.0, 4.0, 0.05, 0.5), inside(4.0, 4.0, 0.04, 1.0)
+	];
+	/// Red light comes up from the ground of a switch that is on.
+	private const Vector<Shadow> switchOn = [
+		Shadow(0.5, 1.0, Color(162, 162, 162, 102)), below(-0.5, 1.0, 0.12), below(-1.5, 3.5, 0.04), below(3.0, 5.0, 0.05), inside(0.75, 1.0, 0.20),
+		gleam(-0.5, 1.0, 0.20), inside(0.5, 2.0, 0.16, 0.5), Shadow(-3.0, 7.0, Color(240, 98, 75, 102), isInside = true), inside(2.0, 4.0, 0.05, 0.5), inside(4.0, 4.0, 0.04, 1.0)
+	];
+	private const Vector<Shadow> knobOff = [below(2.0, 2.0, 0.16), gleam(1.5, 3.0, 0.04, -1.0), gleam(1.25, 3.0, 0.04, 1.0), inside(-1.0, 2.0, 0.16)];
+	private const Vector<Shadow> knobOn = [below(2.0, 2.0, 0.16), gleam(1.5, 3.0, 0.04, -1.0), gleam(1.25, 3.0, 0.04, 1.0), Shadow(-1.0, 3.0, Color(255, 56, 92, 77), isInside = true), inside(-1.0, 2.0, 0.16)];
+	private const Vector<Shadow> thumbLight = [around(0.02), below(2.0, 4.0, 0.16), below(2.0, 6.0, 0.14, 3.0)];
+	private const Vector<Shadow> thumbDark = [inside(-1.0, 2.0, 0.70), gleam(0.5, 2.0, 0.12, 0.5), ring(0x404040FF), below(2.0, 4.0, 0.60), below(2.0, 3.0, 0.30, 3.0)];
+
+	/// Springs, as numbers at equal distances in a fixed time. What is let go goes a third too far and swings twice.
+	private const Move press = Move.along(0.23, Curve.evenly([0.0, 0.128, 0.351, 0.554, 0.708, 0.815, 0.885, 0.93, 0.958, 0.975, 0.985, 0.991, 1.0]));
+	private const Move release = Move.along(0.89, Curve.evenly([0.0, 0.207, 0.644, 1.06, 1.304, 1.344, 1.237, 1.077, 0.946, 0.882, 0.887, 0.933, 0.989, 1.029, 1.043, 1.036, 1.017, 0.999, 0.988, 0.985, 0.989, 0.996, 1.002, 1.005, 1.0]));
+	private const Move bounce = Move.along(0.525, Curve.evenly([0.0, 0.4111, 0.9531, 1.162, 1.1159, 1.0177, 0.9704, 0.9728, 0.9899, 1.0]));
+	private const Move open = Move.along(0.38114, Curve.evenly([0.0, 0.1716, 0.4813, 0.7518, 0.9276, 1.0155, 1.0442, 1.0419, 1.0286, 1.015, 1.0053, 1.0]));
+	private const Move fast = Move.along(0.45175, Curve.evenly([0.0, 0.1856, 0.4653, 0.6823, 0.8223, 0.905, 0.9513, 0.9764, 0.9896, 0.9965, 1.0]));
+	private const Move toggle = Move.along(0.25, Curve.bezier(0.2, 0.0, 0.0, 1.0));
+	private const Move recolor = Move.along(0.2, Curve.bezier(0.2, 0.0, 0.0, 1.0));
+	private const Move glow = Move.along(1.25, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+	private const Move rise = Move.along(0.4, Curve.bezier(0.1, 0.9, 0.2, 1.0));
+	private const Move appear = Move.along(0.075, Curve.bezier(0.0, 0.0, 1.0, 1.0));
+	private const Move leave = Move.along(0.2, Curve.bezier(0.4, 0.0, 1.0, 1.0));
+
+	/// The free family that comes closest, set a little larger, with lines as high as the original's and as much ink at each weight.
+	private const Typeface sans = Typeface(figtree(), size = 1.03, ascent = 0.9806, descent = 0.2913, fits = [Fit(400.0, 370.0), Fit(500.0, 520.0, 0.0035), Fit(600.0, 610.0, 0.0025), Fit(700.0, 710.0)]);
+
+	public DesignDistrict() {
+		super();
+		self.color(Ink.Canvas, Color.hex(SURFACE.light), Color.hex(SURFACE.dark));
+		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
+		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));
+		self.color(Ink.TextPrimary, Color.hex(TEXT.light), Color.hex(TEXT.dark));
+		self.color(Ink.TextSecondary, Color.hex(SECONDARY.light), Color.hex(SECONDARY.dark));
+		self.color(Ink.Accent, Color.hex(CORE.light), Color.hex(CORE.dark));
+		self.color(Ink.AccentForeground, Color.white, Color.hex(0x222222FF));
+		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
+		self.color(Ink.Danger, Color.hex(DANGER.light), Color.hex(DANGER.dark));
+		self.color(Ink.Warning, Color.hex(WARNING.light), Color.hex(WARNING.dark));
+		self.color(Ink.Success, Color.hex(SUCCESS.light), Color.hex(SUCCESS.dark));
+		self.color(Ink.Selection, Color.hex(FILL.light), Color.hex(FILL.dark));
+		self.corner(Corner.Small, 8.0);
+		self.corner(Corner.Medium, 12.0);
+		self.corner(Corner.Large, 20.0);
+	}
+
+	public override Room room(Piece piece, Part part) {
+		bool isSmall = part.scale == Scale.Small;
+		switch (piece) {
+			case Piece.Button:
+				if (part.role == Role.Send) {
+					return Room(isSmall ? 40.0 : 48.0, 0.0, width = isSmall ? 40.0 : 48.0);
+				}
+				return isSmall ? Room(part.isTouched ? 44.0 : 32.0, 16.0, gap = 6.0) : Room(48.0, 24.0, gap = 8.0);
+			case Piece.Field:
+				return isSmall ? Room(44.0, 12.0) : Room(56.0, 12.0);
+			case Piece.SearchField:
+				return part.scale == Scale.Large ? Room(66.0, 32.0, gap = 12.0) : Room(48.0, 20.0, gap = 10.0);
+			case Piece.Picker:
+				return Room(isSmall ? 40.0 : 48.0, 16.0, gap = 8.0);
+			case Piece.Checkbox, Piece.Radio:
+				return Room(24.0, 0.0, width = 24.0);
+			case Piece.SwitchTrack:
+				return isSmall ? Room(24.0, 3.0, width = 42.0) : Room(35.0, 4.0, width = 64.0);
+			case Piece.SwitchThumb:
+				return isSmall ? Room(18.0, 0.0, width = 24.0) : Room(27.0, 0.0, width = 36.0);
+			case Piece.SliderThumb:
+				return Room(isSmall ? 24.0 : 35.0, 0.0, width = isSmall ? 24.0 : 35.0);
+			case Piece.SegmentTrack:
+				return Room(48.0, 4.0, gap = 0.0);
+			case Piece.Segment:
+				return Room(40.0, 20.0, gap = 8.0);
+			case Piece.Tab:
+				return Room(56.0, 12.0, gap = 8.0);
+			case Piece.Divider:
+				// As far from both edges as the content of a card and of a menu.
+				return Room(1.0, 24.0, across = 24.0);
+			case Piece.Menu:
+				return Room(0.0, 0.0, gap = 0.0, across = 12.0, width = 265.0);
+			case Piece.MenuItem:
+				return Room(part.isTouched ? 44.0 : 36.0, 24.0, gap = 10.0);
+			case Piece.Row:
+				if (part.place == Place.Sidebar) {
+					return Room(part.isTouched ? 48.0 : 40.0, 12.0, gap = 12.0);
+				}
+				// In a card its content begins below the round corner.
+				return Room(part.scale == Scale.Large ? 72.0 : isSmall && !part.isTouched ? 40.0 : 56.0, part.place == Place.Card ? 24.0 : 8.0, gap = 16.0);
+			case Piece.Header:
+				return Room(48.0, 8.0);
+			case Piece.Bar:
+				return Room(72.0, 24.0, gap = 12.0);
+			case Piece.Sidebar:
+				return Room(0.0, 12.0, gap = 4.0, across = 24.0, width = 260.0);
+			case Piece.Card:
+				return Room(0.0, 24.0, gap = 16.0, across = 24.0);
+			case Piece.Popover:
+				return Room(0.0, 16.0, gap = 8.0, across = 24.0);
+			case Piece.Dialog:
+				return Room(0.0, 24.0, gap = 24.0, across = 24.0, width = 480.0);
+			case Piece.Tooltip:
+				return Room(32.0, 14.0, gap = 6.0);
+			case Piece.Message:
+				return Room(56.0, 16.0, gap = 12.0);
+			case Piece.Badge:
+				return Room(24.0, 10.0, gap = 4.0);
+			default:
+				return super.room(piece, part);
+		}
+	}
+
+	public override Look window(Part part) {
+		return self.plate(part, GROUND, TEXT, 0.0);
+	}
+
+	public override Look button(Part part) {
+		f64 round = part.height / 2.0;
+		switch (part.role) {
+			case Role.Main:
+				if (!part.isEnabled) {
+					return self.plate(part, OFF_FILL, GROUND, round);
+				}
+				Look look = Look.on(self.brand(part), Paint.flat(self.onBrand(part)), round);
+				if (part.isHovered || part.isPressed || part.isOpen || part.isTarget) {
+					look = look.light(Paint.atPointer(self.isOwnRed(part) ? part.color(BRIGHT) : faded(Color.white, 0.25), 0.55 * part.width + 0.5 * part.height));
+				}
+				return self.held(look, part);
+			case Role.Send:
+				Look look = Look.on(self.brand(part), self.ink(part, INVERSE_TEXT), round).shadowed(self.sendDepth);
+				return self.usable(self.ringed(part.isPressed ? look.scaled(0.9, part) : look, part), part);
+			case Role.Danger:
+				bool isActive = part.isHovered || part.isPressed || part.isOpen;
+				Look look = self.plate(part, isActive ? DANGER_HOVER : DANGER, INVERSE_TEXT, round);
+				return part.isEnabled ? self.held(look, part) : self.plate(part, OFF_FILL, GROUND, round);
+			case Role.Plain:
+				return self.usable(self.held(self.pill(part, part.isOn || part.isOpen || part.isPressed, round), part), part);
+			case Role.Quiet:
+				return self.held(self.quiet(part), part);
+		}
+	}
+
+	/// An underlined word. A button with only an icon has no line, but a gray disk while the pointer is on it.
+	private Look quiet(Part part) {
+		bool isIcon = part.width <= part.height * 1.2;
+		bool isActive = part.isHovered || part.isOpen || part.isPressed || part.isTarget;
+		Tone text = part.isEnabled ? TEXT : UNUSABLE;
+		f64 corner = isIcon ? part.height / 2.0 : 8.0;
+		Look look = Look.bare(self.ink(part, text)).round(Corners.all(corner));
+		if (part.isOn || isActive) {
+			look = self.plate(part, part.isOn ? isActive ? FILL_HOVER : FILL : isIcon ? FILL : HOVER, text, corner);
+		}
+		if (isIcon || part.place == Place.Bar || part.place == Place.Sidebar) {
+			return look;
+		}
+		// Two points below the letters, which stand in the middle.
+		return look.lined(Edge(self.ink(part, text), 1.0, EdgeSide.Inside, Math.max(0.0, part.height / 2.0 - 9.0), EdgeSpan.Bottom, part.scale == Scale.Small ? 16.0 : 24.0));
+	}
+
+	/// A line of one point, which gets black and twice as wide with the focus.
+	public override Look field(Part part) {
+		Edge edge = Edge(self.ink(part, part.isWrong ? WRONG : part.isFocused ? TEXT : part.isEnabled ? FIELD_LINE : LINE), part.isFocused || part.isWrong ? 2.0 : 1.0);
+		return self.plate(part, RAISED, part.isEnabled ? TEXT : UNUSABLE, 12.0).bordered(edge).withQuiet(self.ink(part, SECONDARY));
+	}
+
+	/// A long pill that floats over the page.
+	public override Look searchField(Part part) {
+		Look look = self.plate(part, RAISED, part.isEnabled ? TEXT : UNUSABLE, part.height / 2.0).withQuiet(self.ink(part, SECONDARY)).shadowed(part.isDark ? self.floatDark : self.searchLight);
+		return look.bordered(Edge(self.ink(part, part.isFocused ? TEXT : LINE), part.isFocused ? 2.0 : 1.0, EdgeSide.Outside));
+	}
+
+	public override Look picker(Part part) {
+		bool isActive = part.isHovered || part.isOpen || part.isPressed;
+		Look look = self.plate(part, RAISED, part.isEnabled ? TEXT : UNUSABLE, 8.0).bordered(Edge(self.ink(part, isActive ? TEXT : LINE), 1.0));
+		return self.held(look, part);
+	}
+
+	public override Look checkbox(Part part) {
+		bool isFilled = part.isOn || part.isMixed;
+		Look look = isFilled ? self.plate(part, part.isEnabled ? TEXT : OFF_FILL, INVERSE_TEXT, 4.0) : self.plate(part, RAISED, TEXT, 4.0).bordered(self.boxLine(part));
+		return self.held(look, part);
+	}
+
+	/// One that is chosen is a thick black ring.
+	public override Look radio(Part part) {
+		Edge edge = part.isOn ? Edge(self.ink(part, part.isEnabled ? TEXT : OFF_FILL), part.height * 0.29) : self.boxLine(part);
+		return self.held(self.plate(part, RAISED, TEXT, part.height / 2.0).bordered(edge), part);
+	}
+
+	public override Look switchTrack(Part part) {
+		f64 round = part.height / 2.0;
+		Paint ground = part.isOn ? self.brand(part) : self.ink(part, OFF_FILL);
+		return self.usable(self.ringed(Look.on(ground, Paint.flat(Color.white), round).shadowed(part.isOn ? self.switchOn : self.switchOff), part), part);
+	}
+
+	/// It gets smaller while it's held.
+	public override Look switchThumb(Part part) {
+		Look look = Look.on(Paint.gradient(part.color(KNOB_TOP), part.color(KNOB), 90.0, 0.6 * part.height), self.ink(part, CORE), part.height / 2.0).shadowed(part.isOn ? self.knobOn : self.knobOff);
+		return part.isPressed ? look.scaled(0.84, part) : look;
+	}
+
+	public override Look sliderTrack(Part part) {
+		return self.plate(part, TRACK, TEXT, part.height / 2.0);
+	}
+
+	/// Bright red at the start, and the darker one from its middle on.
+	public override Look sliderFill(Part part) {
+		if (!part.isEnabled) {
+			return self.plate(part, OFF_FILL, TEXT, part.height / 2.0);
+		}
+		return Look.on(Paint.gradient(Color.hex(BRIGHT.light), Color.hex(CORE.light), part.isRightToLeft ? 180.0 : 0.0, 0.5 * part.width), self.ink(part, TEXT), part.height / 2.0);
+	}
+
+	public override Look sliderThumb(Part part) {
+		Look look = self.plate(part, THUMB, TEXT, part.height / 2.0).shadowed(part.isDark ? self.thumbDark : self.thumbLight);
+		return self.ringed(part.isHighContrast ? look.bordered(Edge(self.ink(part, TEXT), 1.0)) : look, part);
+	}
+
+	public override Look progressTrack(Part part) {
+		return self.sliderTrack(part);
+	}
+
+	public override Look progressFill(Part part) {
+		return self.plate(part, TEXT, TEXT, part.height / 2.0);
+	}
+
+	public override Look segmentTrack(Part part) {
+		return self.plate(part, SURFACE, TEXT, part.height / 2.0);
+	}
+
+	/// The chosen one is a white pill on the gray track.
+	public override Look segment(Part part) {
+		f64 round = part.height / 2.0;
+		Tone text = !part.isEnabled ? UNUSABLE : part.isOn || part.isHovered ? TEXT : SECONDARY;
+		Look look = Look.bare(self.ink(part, text)).round(Corners.all(round));
+		if (part.isOn) {
+			look = self.plate(part, GROUND, text, round).bordered(Edge(self.ink(part, CHOSEN_LINE), 1.0)).shadowed(self.chosenDepth);
+		}
+		return self.held(look, part);
+	}
+
+	/// Its thing moves once when it's chosen, and a black line lies below it.
+	public override Look tab(Part part) {
+		Look look = Look.bare(self.ink(part, !part.isEnabled ? UNUSABLE : part.isOn || part.isHovered ? TEXT : SECONDARY)).round(Corners.all(8.0));
+		return self.ringed(part.isOn ? look.lined(Edge(self.ink(part, TEXT), 3.0, EdgeSide.Inside, span = EdgeSpan.Bottom)) : look, part);
+	}
+
+	public override Look scrollThumb(Part part) {
+		return self.plate(part, part.isHovered || part.isPressed ? PLACEHOLDER : UNUSABLE, TEXT, part.width / 2.0);
+	}
+
+	public override Look menu(Part part) {
+		return self.sheet(part, 12.0).shadowed(part.isDark ? self.menuDark : self.menuLight);
+	}
+
+	/// The gray goes from one side of the menu to the other.
+	public override Look menuItem(Part part) {
+		Tone text = !part.isEnabled ? UNUSABLE : part.role == Role.Danger ? DANGER : TEXT;
+		bool isActive = part.isEnabled && (part.isHovered || part.isFocused || part.isOpen);
+		return (isActive ? self.plate(part, HOVER, text, 0.0) : Look.bare(self.ink(part, text))).withQuiet(self.ink(part, SECONDARY));
+	}
+
+	/// A chosen row has a black line around it and no ground. In a sidebar, where one is always chosen, it's gray.
+	public override Look row(Part part) {
+		bool isActive = part.isHovered || part.isPressed || part.isOpen || part.isTarget;
+		Tone text = part.isEnabled ? TEXT : UNUSABLE;
+		Tone under = part.place == Place.Popover || part.place == Place.Sidebar ? FILL : HOVER;
+		Look look = isActive ? self.plate(part, under, text, 12.0) : Look.bare(self.ink(part, text)).round(Corners.all(12.0));
+		if (part.isOn) {
+			look = part.place == Place.Sidebar ? self.plate(part, isActive ? FILL_HOVER : FILL, text, 12.0) : look.round(Corners.all(8.0)).bordered(Edge(self.ink(part, TEXT), 1.0, span = part.isOnBefore ? part.isOnAfter ? EdgeSpan.Sides : EdgeSpan.NoTop : part.isOnAfter ? EdgeSpan.NoBottom : EdgeSpan.All));
+		}
+		return self.held(look.withQuiet(self.ink(part, SECONDARY)), part);
+	}
+
+	public override Look header(Part part) {
+		return Look.bare(self.ink(part, TEXT));
+	}
+
+	public override Look divider(Part part) {
+		return self.plate(part, DIVIDER, TEXT, 0.0);
+	}
+
+	/// It gets a little darker to its lower side.
+	public override Look bar(Part part) {
+		return Look.on(Paint.gradient(part.color(RAISED), part.color(BAR_END), 90.0, null, 0.4 * part.height), self.ink(part, TEXT), 0.0).bordered(Edge(self.ink(part, DIVIDER), 1.0, span = EdgeSpan.Bottom));
+	}
+
+	public override Look sidebar(Part part) {
+		return self.plate(part, GROUND, TEXT, 0.0).bordered(Edge(self.ink(part, DIVIDER), 1.0, span = EdgeSpan.End));
+	}
+
+	/// The most round of all: a picture in it, eight points from its edge, has corners of twenty.
+	public override Look card(Part part) {
+		return self.plate(part, RAISED, TEXT, 28.0).shadowed(part.isDark ? self.cardDark : self.cardLight).withQuiet(self.ink(part, SECONDARY));
+	}
+
+	public override Look popover(Part part) {
+		return self.sheet(part, 32.0).shadowed(part.isDark ? self.panelDark : self.panelLight);
+	}
+
+	public override Look dialog(Part part) {
+		return self.sheet(part, 32.0).shadowed(part.isDark ? self.panelDark : self.dialogLight);
+	}
+
+	public override Look shade(Part part) {
+		return self.plate(part, SHADE, TEXT, 0.0);
+	}
+
+	public override Look tooltip(Part part) {
+		return self.plate(part, TEXT, INVERSE_TEXT, part.height / 2.0);
+	}
+
+	public override Look message(Part part) {
+		return self.sheet(part, 12.0).shadowed(part.isDark ? self.floatDark : self.floatLight);
+	}
+
+	/// On a photograph it's a thick white glass.
+	public override Look badge(Part part) {
+		f64 round = part.height / 2.0;
+		if (part.place == Place.Picture) {
+			Look look = Look.on(Paint.through(Material(32.0, faded(Color.white, 0.8), Color.white)), Paint.flat(Color.hex(TEXT.light)), round);
+			return look.bordered(Edge(Paint.flat(faded(Color.white, 0.5)), 1.0));
+		}
+		switch (part.meaning) {
+			case Meaning.None:
+				return self.plate(part, FILL, TEXT, round);
+			case Meaning.Info:
+				return Look.on(Paint.flat(faded(part.color(INFO), 0.12)), self.ink(part, INFO), round);
+			case Meaning.Done:
+				return Look.on(Paint.flat(faded(part.color(SUCCESS), 0.12)), self.ink(part, SUCCESS), round);
+			case Meaning.Warning:
+				return Look.on(Paint.flat(faded(part.color(WARNING), 0.12)), self.ink(part, TEXT), round);
+			case Meaning.Failed:
+				return Look.on(Paint.flat(faded(part.color(DANGER), 0.12)), self.ink(part, DANGER), round);
+		}
+	}
+
+	/// A dialog rises a hundred points, a message comes up from the edge of the window, and a menu grows.
+	public override Look arriving(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Menu, Piece.Popover, Piece.Tooltip:
+				return self.look(piece, part).faded(0.0, 0.9);
+			case Piece.Dialog:
+				return self.look(piece, part).faded(0.0).moved(y = 100.0);
+			case Piece.Message:
+				return self.look(piece, part).faded(0.0).moved(yOwn = 1.0);
+			default:
+				return super.arriving(piece, part);
+		}
+	}
+
+	public override Look leaving(Piece piece, Part part) {
+		return piece == Piece.Menu || piece == Piece.Popover || piece == Piece.Tooltip ? self.look(piece, part).faded(0.0) : self.arriving(piece, part);
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		switch (change) {
+			case Change.Form:
+				if (piece == Piece.Button && part.role == Role.Send) {
+					return self.bounce;
+				}
+				return part.isPressed ? self.press : piece == Piece.SwitchThumb ? self.toggle : self.release;
+			case Change.Place, Change.Room:
+				// A thumb that a person drags stays under the finger.
+				return part.isPressed && piece == Piece.SliderThumb ? Move.none() : piece == Piece.SwitchThumb ? self.toggle : self.fast;
+			case Change.Color:
+				// The light at the pointer comes and goes slowly.
+				return piece == Piece.Button && part.role == Role.Main ? self.glow : piece == Piece.SwitchTrack ? self.toggle : self.recolor;
+			case Change.Text, Change.Depth:
+				return piece == Piece.SwitchTrack || piece == Piece.SwitchThumb ? self.toggle : self.recolor;
+			case Change.Focus:
+				return Move.none();
+			case Change.Arrive:
+				return piece == Piece.Dialog ? self.rise : self.open;
+			case Change.FadeIn:
+				return piece == Piece.Shade ? self.rise : self.appear;
+			case Change.Leave, Change.FadeOut:
+				return self.leave;
+		}
+	}
+
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		switch (role) {
+			case Font.Caption:
+				return piece == Piece.Badge ? self.set(11.0, 13.0, 600.0) : self.set(12.0, 16.0, 400.0);
+			case Font.Body:
+				if (use != TextUse.Control) {
+					return self.set(16.0, 24.0, 400.0);
+				}
+				switch (piece) {
+					case Piece.Button:
+						return part.scale == Scale.Small ? self.set(14.0, 18.0, 500.0) : self.set(16.0, 20.0, 500.0);
+					case Piece.Field, Piece.SearchField, Piece.Picker:
+						return part.scale == Scale.Small ? self.set(14.0, 18.0, 400.0) : self.set(16.0, 20.0, 400.0);
+					case Piece.Segment, Piece.Tab, Piece.Row, Piece.Message:
+						return self.set(14.0, 18.0, 500.0);
+					default:
+						return self.set(14.0, 18.0, 400.0);
+				}
+			case Font.Subheadline:
+				return self.set(14.0, 18.0, 500.0);
+			case Font.Headline:
+				return piece == Piece.Header ? self.set(20.0, 24.0, 600.0, -0.009) : self.set(18.0, 24.0, 600.0);
+			case Font.Title:
+				return piece == Piece.Dialog || piece == Piece.Popover ? self.set(22.0, 26.0, 500.0, -0.02) : self.set(26.0, 30.0, 500.0, -0.02);
+			case Font.LargeTitle:
+				return self.set(32.0, 36.0, 600.0);
+		}
+	}
+
+	/// Outlines of two points. The signs for playing, pausing and recording are filled.
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		bool isFilled = icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Record;
+		f64 size = piece == Piece.Button && part.scale != Scale.Small ? 20.0 : 16.0;
+		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, size == 20.0 ? 2.0 : 1.75);
+	}
+
+	private TextStyle set(f64 size, f64 line, f64 weight, f64 tracking = 0.0) {
+		return TextStyle(self.sans, size, line, weight, tracking);
+	}
+
+	private Paint ink(Part part, Tone tone) {
+		return Paint.flat(part.color(tone));
+	}
+
+	private Look plate(Part part, Tone ground, Tone text, f64 corner) {
+		return Look.on(self.ink(part, ground), self.ink(part, text), corner);
+	}
+
+	/// What lies over the page. In the dark it's as black as the page itself, and its line and its shadow make it stand out.
+	private Look sheet(Part part, f64 corner) {
+		return self.plate(part, GROUND, TEXT, corner).withQuiet(self.ink(part, SECONDARY));
+	}
+
+	/// Red at the start and magenta at the end. An app with an accent of its own gets that one, which goes over to the next hue in the same
+	/// way.
+	private Paint brand(Part part) {
+		f64 angle = part.isRightToLeft ? 180.0 : 0.0;
+		if (self.isOwnRed(part)) {
+			return Paint.gradient(part.color(RED), part.color(MAGENTA), angle, middle = part.color(RED_TO_MAGENTA));
+		}
+		Color accent = part.ink(Ink.Accent);
+		return Paint.gradient(accent, nextHue(accent), angle);
+	}
+
+	private Color onBrand(Part part) {
+		return self.isOwnRed(part) ? Color.white : mostReadableOn(part.ink(Ink.Accent));
+	}
+
+	/// Whether the accent is still the theme's.
+	private bool isOwnRed(Part part) {
+		return part.ink(Ink.Accent).rgba == part.color(CORE).rgba;
+	}
+
+	/// A pill that stands on the page, or lies in it.
+	private Look pill(Part part, bool isSunk, f64 round) {
+		if (part.isHighContrast) {
+			return self.plate(part, isSunk ? FILL_HOVER : RAISED, part.isEnabled ? TEXT : UNUSABLE, round).bordered(Edge(self.ink(part, LINE), isSunk ? 2.0 : 1.0));
+		}
+		if (isSunk) {
+			return Look.on(Paint.gradient(part.color(SUNK_TOP), part.color(SUNK)), self.ink(part, TEXT), round).shadowed(part.isDark ? self.sunkDark : self.sunkLight);
+		}
+		return Look.on(Paint.gradient(part.color(PILL_TOP), part.color(PILL), 90.0, 0.375 * part.height), self.ink(part, TEXT), round).shadowed(part.isDark ? self.raisedDark : self.raisedLight);
+	}
+
+	private Edge boxLine(Part part) {
+		return Edge(self.ink(part, !part.isEnabled ? LINE : part.isHovered || part.isPressed ? TEXT : FIELD_LINE), 1.0);
+	}
+
+	/// The part two points narrower and lower while it's held, and with its ring when it has the keys.
+	private Look held(Look look, Part part) {
+		return self.ringed(part.isPressed && part.isEnabled ? look.grown(HELD, HELD) : look, part);
+	}
+
+	/// Two points of the page, and then two points of black.
+	private Look ringed(Look look, Part part) {
+		return part.isFocused ? look.focused(Edge(self.ink(part, TEXT), 2.0, EdgeSide.Outside, 2.0), Edge(self.ink(part, GROUND), 2.0, EdgeSide.Outside)) : look;
+	}
+
+	private Look usable(Look look, Part part) {
+		return part.isEnabled || part.isHighContrast ? look : look.faded(0.4);
+	}
+}
+
+/// A black shadow with `amount` of its strength, `y` points lower than the part.
+Shadow below(f64 y, f64 blur, f64 amount, f64 x = 0.0) {
+	return Shadow(y, blur, faded(Color.black, amount), x);
+}
+
+/// One that falls into the part from its edge.
+Shadow inside(f64 y, f64 blur, f64 amount, f64 x = 0.0, f64 spread = 0.0) {
+	return Shadow(y, blur, faded(Color.black, amount), x, spread, true);
+}
+
+/// White light on the inner edge.
+Shadow gleam(f64 y, f64 blur, f64 amount, f64 x = 0.0) {
+	return Shadow(y, blur, faded(Color.white, amount), x, 0.0, true);
+}
+
+/// White light on the page beside the part.
+Shadow glint(f64 y, f64 blur, f64 amount) {
+	return Shadow(y, blur, faded(Color.white, amount));
+}
+
+/// A line of one point around the part, as the first shadow of many lists: black, or a color of its own.
+Shadow around(f64 amount) {
+	return Shadow(0.0, 0.0, faded(Color.black, amount), 0.0, 1.0);
+}
+
+Shadow ring(u32 color) {
+	return Shadow(0.0, 0.0, Color.hex(color), 0.0, 1.0);
+}
+
+/// `color` with its hue turned back by 14 degrees, as from red to magenta.
+Color nextHue(Color color) {
+	f32x4 from = color.values;
+	f32 same = 0.9802;
+	f32 next = 0.1496;
+	f32 last = -0.1298;
+	return Color.of(f32x4(
+		from.r * same + from.g * next + from.b * last,
+		from.r * last + from.g * same + from.b * next,
+		from.r * next + from.g * last + from.b * same,
+		from.a
+	));
+}

@@ -1,0 +1,59 @@
+//! Drive: a number that moves a part of a model, such as how far a drawer is open.
+
+import Library.UI.Motion.Spring;
+
+/// What sets a drive in motion, and how it goes on.
+public enum DriveKind : u8 { Follow = 0, Kick = 1, Wind = 2, Hop = 3 }
+
+/// How one number of a model moves. A model has up to 8 of them, and its joints and lamps follow them.
+///
+/// Each is worked out from where it is and how fast it is, for any time that has passed. So the way is the same at every refresh rate, and a
+/// change in the middle goes on without a jump.
+public struct Drive {
+	public const DriveKind kind;
+	public const Spring spring;
+	/// The spring on the way back.
+	public const Spring back;
+	/// Where a `Follow` is by itself and when the model is chosen, and how much a pointer over it adds.
+	public const f64 rest;
+	public const f64 chosen;
+	public const f64 near;
+	/// What the others get each time when the model is chosen: a speed for a `Kick`, a way for a `Wind`, and a height for a `Hop`.
+	public const f64 amount;
+	/// How long a `Wind` runs on, and how long a `Hop` is in the air, in seconds.
+	public const f64 seconds;
+	/// How long it waits first.
+	public const f64 delay;
+
+	private Drive(DriveKind kind, Spring spring, Spring back, f64 rest, f64 chosen, f64 near, f64 amount, f64 seconds, f64 delay) {
+		self.kind = kind;
+		self.spring = spring;
+		self.back = back;
+		self.rest = rest;
+		self.chosen = chosen;
+		self.near = near;
+		self.amount = amount;
+		self.seconds = seconds;
+		self.delay = delay;
+	}
+
+	/// Goes to `chosen` on `spring` while the model is chosen, and else to `rest` on `back`.
+	public static Drive follow(Spring spring, Spring back, f64 rest = 0.0, f64 chosen = 1.0, f64 near = 0.0) {
+		return Drive(DriveKind.Follow, spring, back, rest, chosen, near, 0.0, 0.0, 0.0);
+	}
+
+	/// Gets `speed` when the model is chosen, and `spring` brings it back to 0.
+	public static Drive kick(Spring spring, f64 speed, f64 delay = 0.0) {
+		return Drive(DriveKind.Kick, spring, spring, 0.0, 0.0, 0.0, speed, 0.0, delay);
+	}
+
+	/// Goes on by `amount` each time, fast at first and then slower, as a wheel that runs out in about `seconds`.
+	public static Drive wind(f64 amount, f64 seconds) {
+		return Drive(DriveKind.Wind, Spring.Quick, Spring.Quick, 0.0, 0.0, 0.0, amount, seconds, 0.0);
+	}
+
+	/// Leaves the ground, is `height` above it at most, lands after `seconds`, and hops once or twice more, much lower.
+	public static Drive hop(f64 height, f64 seconds) {
+		return Drive(DriveKind.Hop, Spring.Quick, Spring.Quick, 0.0, 0.0, 0.0, height, seconds, 0.0);
+	}
+}

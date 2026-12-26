@@ -1,0 +1,135 @@
+//! Model: a small object as data, with its solids, what they're made of, and how it moves when it's chosen.
+
+import Library.UI.Models.{Drive, Finish, Mesh, Outline, Pose};
+
+/// How many joints and drives a model can have. The GPU gets all of them with each drawing.
+public const i64 MOST_JOINTS = 8;
+public const i64 MOST_DRIVES = 8;
+
+/// Where a model is seen from. The camera looks at the origin.
+public struct ModelCamera {
+	/// Half of what can be seen across the picture, in units of the model.
+	public const f32 half;
+	/// How far the camera is above the model and to its left, as angles in radians.
+	public const f32 pitch;
+	public const f32 yaw;
+	/// How much higher the camera is than that, without a turn.
+	public const f32 lift = 0.0;
+	/// How far away it is. Less makes the perspective stronger.
+	public const f32 distance = 7.0;
+}
+
+/// What a part hangs on. It moves, turns and grows with a drive, and on top of its parent's joint.
+public struct Joint {
+	/// The number of the joint that it hangs on, or -1.
+	public const i32 parent;
+	public const i32 drive;
+	/// Stays where it is when the joint turns and grows.
+	public const f32x3 pivot;
+	/// For each unit of the drive: how far it moves, how far it turns around `axis` in radians, and how much larger it gets.
+	public const f32x3 shift = f32x3(0.0);
+	public const f32x3 axis = f32x3(0.0, 1.0, 0.0);
+	public const f32 turn = 0.0;
+	public const f32x3 growth = f32x3(0.0);
+
+	/// Moves by `shift` for each unit of `drive`.
+	public static Joint slide(i32 drive, f32x3 shift, i32 parent = -1) {
+		return Joint(parent, drive, f32x3(0.0), shift);
+	}
+
+	/// Turns by `turn` radians around `axis` for each unit of `drive`.
+	public static Joint hinge(i32 drive, f32x3 pivot, f32x3 axis, f32 turn, i32 parent = -1) {
+		return Joint(parent, drive, pivot, f32x3(0.0), axis, turn);
+	}
+}
+
+/// A part of a model: what it's made of, and what it hangs on.
+public struct ModelPart {
+	public const Finish finish;
+	/// The number of its joint, or -1.
+	public const i32 joint;
+	/// The middle of its rings, and where its fibers begin.
+	public const f32x3 center;
+}
+
+/// A small object that stands on the floor at y = -1 and is about 2 units large. Its front looks along z, and y goes up.
+///
+/// It's data and draws nothing: `ModelTiles` makes the pictures. A theme or an app makes each model once and keeps it.
+///
+/// ```btrc
+/// import Library.UI.Models.{Drive, Finish, Model, Pose};
+///
+/// void main() {
+/// 	Model die = Model(ModelCamera(1.9, 0.4, 0.5));
+/// 	i32 hop = die.addJoint(Joint.slide(die.addDrive(Drive.hop(0.3, 0.3)), f32x3(0.0, 1.0, 0.0)));
+/// 	die.addBox(Pose.at(0.0, -0.3, 0.0), f32x3(0.7, 0.7, 0.7), 0.12, Finish.plain(f32x3(0.7, 0.02, 0.05)), hop);
+/// 	Console.print(die.parts.length); // => 1
+/// }
+/// ```
+public class Model {
+	public const ModelCamera camera;
+	/// How wide and high the picture is, in sides of the icon's square, which is in its middle. The object, its shadow and its whole move stay
+	/// inside, so these never change.
+	public const f64 width;
+	public const f64 height;
+	public const Vector<Drive> drives = Vector<Drive>();
+	public const Vector<Joint> joints = Vector<Joint>();
+	public const Vector<ModelPart> parts = Vector<ModelPart>();
+	public const Mesh mesh = Mesh();
+
+	public Model(ModelCamera camera, f64 width = 2.0, f64 height = 1.8) {
+		self.camera = camera;
+		self.width = width;
+		self.height = height;
+	}
+
+	/// Adds a drive and returns its number.
+	public i32 addDrive(Drive drive) {
+		if (self.drives.length == MOST_DRIVES) {
+			throw StateError(f"a model has at most {MOST_DRIVES} drives");
+		}
+		self.drives.push(drive);
+		return i32(self.drives.length - 1);
+	}
+
+	/// Adds a joint and returns its number. Its parent and its drive are there already.
+	public i32 addJoint(Joint joint) {
+		if (self.joints.length == MOST_JOINTS) {
+			throw StateError(f"a model has at most {MOST_JOINTS} joints");
+		}
+		if (i64(joint.parent) >= self.joints.length || joint.drive < 0 || i64(joint.drive) >= self.drives.length) {
+			throw InvalidArgumentError("a joint needs a drive of this model, and a parent that was added before it");
+		}
+		self.joints.push(joint);
+		return i32(self.joints.length - 1);
+	}
+
+	/// Adds a part without solids and returns its number, which the functions of `mesh` take.
+	public i32 addPart(Finish finish, i32 joint = -1, f32x3 center = f32x3(0.0)) {
+		if (i64(joint) >= self.joints.length || i64(finish.drive) >= self.drives.length) {
+			throw InvalidArgumentError("a part needs a joint and a drive of this model");
+		}
+		self.parts.push(ModelPart(finish, joint, center));
+		return i32(self.parts.length - 1);
+	}
+
+	/// A box that is twice `half` large, with edges of the radius `corner`.
+	public void addBox(Pose pose, f32x3 half, f32 corner, Finish finish, i32 joint = -1) {
+		self.mesh.addBox(pose, half, corner, self.addPart(finish, joint, pose.place));
+	}
+
+	/// `outline`, `depth` thick to the front and to the back, with edges of the radius `bevel`. A thin one is a print on another solid.
+	public void addExtruded(Pose pose, Outline outline, f32 depth, f32 bevel, Finish finish, i32 joint = -1, f32 taper = 0.0) {
+		self.mesh.addExtruded(pose, outline, depth, bevel, self.addPart(finish, joint, pose.place), taper);
+	}
+
+	/// `outline` as a cushion that is `height` high in the middle.
+	public void addCushion(Pose pose, Outline outline, f32 height, Finish finish, i32 joint = -1) {
+		self.mesh.addCushion(pose, outline, height, self.addPart(finish, joint, pose.place));
+	}
+
+	/// A round rod from `from` to `to`.
+	public void addRod(f32x3 from, f32x3 to, f32 radius, Finish finish, i32 joint = -1) {
+		self.mesh.addRod(from, to, radius, self.addPart(finish, joint, from));
+	}
+}

@@ -5,7 +5,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, MountainView, Palette, SanJose, SoMa};
+import Library.UI.Themes.{Cupertino, DesignDistrict, DrawnTheme, MountainView, Palette, Redmond, SanJose, SoMa};
 import Library.UI.Themes.Gallery.LookPictures;
 import ThemePicturesTests.{Difference, PrototypeSheet};
 
@@ -68,7 +68,20 @@ string percent(f64 share) {
 }
 
 @test(timeoutMs = 60000) void mountainViewLooksLikeItsPrototype() {
-	compare("mountain-view", MountainView());
+	MountainView theme = MountainView();
+	compare("mountain-view", theme, {"vibrant": theme.scheme.vibrant()});
+}
+
+@test(timeoutMs = 60000) void cupertinoLooksLikeItsPrototype() {
+	compare("cupertino", Cupertino());
+}
+
+@test(timeoutMs = 60000) void redmondLooksLikeItsPrototype() {
+	compare("redmond", Redmond());
+}
+
+@test(timeoutMs = 60000) void designDistrictLooksLikeItsPrototype() {
+	compare("design-district", DesignDistrict());
 }
 
 @test(timeoutMs = 60000) void soMaLooksLikeItsPrototype() {
