@@ -42,11 +42,10 @@ def build_own(module: str, package: str, label: str, n: int, types: tuple, decla
     return {
         "module": module, "package": package, "name": label, "n": n,
         "parameters": iface["parameters"], "generics": iface["generics"], "types": list(types),
-        **{k: iface.get(k, []) for k in ("labels", "defaults", "lazy", "closes_params", "exclusive_params",
-                                         "constraints", "param_ranges", "proven", "effects", "forbids", "promises",
-                                         "consts")},
-        **{k: bool(iface.get(k)) for k in ("inline", "constructor", "closes", "mutating", "memberwise", "derived",
-                                          "test")},
+        **{k: iface.get(k, []) for k in ("labels", "defaults", "lazy", "closes_params", "exclusive_params", "consts",
+                                         "constraints", "param_ranges", "proven", "effects", "forbids", "promises")},
+        **{k: bool(iface.get(k)) for k in (
+            "inline", "constructor", "closes", "mutating", "memberwise", "derived", "test")},
         "access": iface["access"], "accessor": iface.get("accessor", ""), "result": iface.get("result"),
         "exclusive": iface.get("exclusive", ""), "result_range": iface.get("result_range"),
         "contracts": declaration["contracts"],
