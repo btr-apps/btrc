@@ -1,0 +1,136 @@
+//! Win32WindowMenus: the menu bar of a window, and the menus that a click with the right button opens in it.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{Win32Controls, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Views, Win32Window};
+import Library.UI.ControlCatalog;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+class Win32WindowMenus {
+	private const Win32Views views;
+	private const Win32Program program;
+	private const Win32Controls controls;
+	private const Win32Palette colors;
+	/// The menu bar of the window, as the app sees it and as Windows has it.
+	private Win32MenuPeer? barMenu = null;
+	private Win32OpenMenu? bar = null;
+	/// Where the right button was pressed whose menu opens now.
+	private Point? clicked = null;
+
+	Win32WindowMenus(Win32Views views, Win32Program program, Win32Controls controls, Win32Palette colors) {
+		self.views = views;
+		self.program = program;
+		self.controls = controls;
+		self.colors = colors;
+	}
+
+	/// A menu of the bar opens. Its rows can be others since the last time, such as the step that Undo names.
+	void prepareBar() {
+		self.barMenu?.prepare();
+	}
+
+	/// The part of the bar opens that Windows knows as `native`.
+	void refresh(u64 native) {
+		self.bar?.refresh(native);
+	}
+
+	/// The row of the bar was chosen that Windows knows by `number`.
+	void choose(i64 number) {
+		self.bar?.choose(number);
+	}
+
+	/// Gives Windows the bar once more, since it looks another way.
+	void renewBar() {
+		if (self.bar != null) {
+			self.showBar(self.barMenu, true);
+		}
+	}
+
+	void close() {
+		Win32OpenMenu? bar = self.bar;
+		self.bar = null;
+		if (bar != null) {
+			self.program.menus.close(bar);
+		}
+	}
+
+	/// Shows `menu` as the bar of the window, or none. With `isNew` Windows gets it once more, because it looks another way.
+	void showBar(Win32MenuPeer? menu, bool isNew = false) {
+		if (self.views.window.isClosed || !isNew && menu != null && self.barMenu === menu && self.bar?.take(menu) == true) {
+			return;
+		}
+		Size size = self.views.window.contentSize;
+		Win32OpenMenu? before = self.bar;
+		self.barMenu = menu;
+		self.bar = menu == null ? null : self.program.menus.openBar(menu, self.views.window.handle(), self.colors, self.views.scale);
+		if (menu == null && before != null) {
+			SetMenu(self.views.window.handle(), null);
+		}
+		if (before != null) {
+			self.program.menus.close(before);
+		}
+		self.views.window.hasBar = menu != null;
+		if ((before == null) != (menu == null)) {
+			// The bar takes its room from the content, whose size the app has chosen.
+			self.views.window.setContentSize(size.width, size.height);
+		}
+	}
+
+	/// Windows draws a light line between a menu bar and the content, also in a dark window.
+	void coverBarLine() {
+		if (self.bar != null) {
+			self.views.window.fillAboveContent(self.controls.brushOf(self.colors.of(Ink.Canvas)));
+		}
+	}
+
+	/// Gives `handle` a menu for the right button with the commands of `shown`, or none.
+	void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		Win32Peer? peer = self.views.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? before = peer.menu;
+		peer.menu = null;
+		before.menu?.close();
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(self.clicked)));
+		}
+	}
+
+	/// Opens the menu of the view at a pixel of the screen, or of the one with the keys for -1, which a key has asked for. A view without
+	/// a menu shows that of the one around it. False if there is none.
+	bool openMenu(UISession session, Handle<View> with, i64 second) {
+		ViewTree tree = session.host.tree;
+		bool isKey = second == -1;
+		Point place = isKey ? Point(0.0, 0.0) : self.views.pointAt(i32(lowHalf(second)), i32(highHalf(second)));
+		Handle<View> node = !with.isNone ? with : (isKey ? session.host.focusedHandle : session.host.hitTest(place.x, place.y));
+		while (!node.isNone && self.views.peers[node].menu == null) {
+			node = with.isNone ? tree.parentOf(node) : Handle();
+		}
+		Win32MenuPeer? menu = self.views.peers[node].menu.menu.peer as Win32MenuPeer?;
+		if (menu == null) {
+			return false;
+		}
+		MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
+		if (isKey) {
+			Rect rect = self.views.peers[node].rect || Rect();
+			at[0] = POINT(i32(rect.x * self.views.scale), i32(rect.bottom * self.views.scale));
+			ClientToScreen(self.views.window.handle(), at);
+		} else {
+			at[0] = POINT(i32(lowHalf(second)), i32(highHalf(second)));
+		}
+		self.clicked = isKey ? null : place;
+		try {
+			self.program.menus.open(menu, self.views.window.handle(), at[0].x, at[0].y, self.colors, self.views.scale);
+		} finally {
+			self.clicked = null;
+		}
+		return true;
+	}
+}

@@ -1,0 +1,7 @@
+//! Moved from test_test_functions.TestFunctions.
+
+@test void takes(i64 value) {} // 1: error E0122: '@test' is for a function or a member function that takes nothing and returns nothing
+
+void aTestTakesAndGivesNothing1() {
+	Console.print("");
+}

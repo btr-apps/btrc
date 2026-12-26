@@ -1,0 +1,167 @@
+//! Moved from test_testing_checks.Audit.
+
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.UIDriver;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+/// Runs `work` with a session of its own, whose window is `root`.
+void opened(Function<void(UISession, Handle<View>)> work) {
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		work(session, window(session, 640.0, 400.0));
+	} finally {
+		session.close();
+	}
+}
+
+string faults(LayoutAuditReport report) {
+	return report.passed ? "passes" : string.join(report.violations.map<string>((v) => v.code), " ");
+}
+
+void audit(string what, Function<void(UISession, Handle<View>)> build) {
+	opened((UISession session, Handle<View> root) => {
+		build(session, root);
+		session.sync();
+		Console.print(f"{what}: {faults(LayoutAudit.audit(session))}");
+	});
+}
+
+@test void anAppThatShowsNothingFails() {
+	Test.prints(["nothing_to_audit", "only a window: nothing_to_audit", "a button: passes"]);
+	Console.print(faults(LayoutAudit.auditNodes(Vector<UIInspectNode>(), 640.0, 400.0)));
+	audit("only a window", (UISession session, Handle<View> root) => {});
+	audit("a button", (UISession session, Handle<View> root) => { button(session, root, "play"); });
+}
+
+@test void everyControlNeedsAName() {
+	Test.prints([
+		"Slider none: unnamed_control", "Slider value: unnamed_control", "Slider title: passes",
+		"Slider placeholder: unnamed_control", "Slider label: passes", "Switch none: unnamed_control",
+		"Switch value: unnamed_control", "Switch title: passes", "Switch placeholder: unnamed_control",
+		"Switch label: passes", "TextField none: unnamed_control", "TextField value: unnamed_control",
+		"TextField title: passes", "TextField placeholder: passes", "TextField label: passes",
+		"SearchField none: unnamed_control", "SearchField value: unnamed_control", "SearchField title: passes",
+		"SearchField placeholder: passes", "SearchField label: passes", "Picker none: unnamed_control",
+		"Picker value: unnamed_control", "Picker title: unnamed_control", "Picker placeholder: unnamed_control",
+		"Picker label: passes",
+	]);
+	Vector<ControlKind> kinds = [ControlKind.Slider, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker];
+	for kind in kinds {
+		Vector<string> names = ["none", "value", "title", "placeholder", "label"];
+		for how in names {
+			audit(f"{controlKindName(kind)} {how}", (UISession session, Handle<View> root) => {
+				Handle<View> made = node(session, root, kind, "made", 200.0, 28.0);
+				if (how == "value") {
+					session.tree.setText(made, "44100");
+				} else if (how == "title") {
+					session.tree.setTitle(made, "Rate");
+				} else if (how == "placeholder") {
+					session.tree.setPlaceholder(made, "Rate");
+				} else if (how == "label") {
+					session.tree.setARIALabel(made, "Rate");
+				}
+			});
+		}
+	}
+	opened((UISession session, Handle<View> root) => { // what the prefabs make has names
+		State<string> query = State("");
+		UI.searchField(query, "Find in the log").mount(session.host, root);
+		UI.commandPalette(session.commands, State(true)).mount(session.host, root);
+		Commands commands = session.commands;
+		UI.form([
+			UI.slider(commands.number("gain", "Gain", 0.5)), UI.toggle(commands.flag("mute", "Mute")),
+			UI.picker(commands.choice("input", "Input", ["Line 1", "Line 2"])), UI.textField(commands.text("name", "Name", "Drums"))
+		]).mount(session.host, root);
+		session.sync();
+		for found in LayoutAudit.audit(session).violations {
+			if (found.code == "unnamed_control") {
+				Console.print(found.message);
+			}
+		}
+	});
+}
+
+@test void textThatAControlCutsOffFails() {
+	Test.prints([
+		"Picker 40: text_overflow", "Picker 4: text_overflow", "Picker 60: passes",
+		"SegmentedControl 40: text_overflow", "SegmentedControl 4: text_overflow", "SegmentedControl 60: passes",
+		"Button 40: text_overflow", "Button 4: text_overflow", "Button 60: passes",
+	]);
+	Vector<f64> widths = [40.0, 4.0, 60.0];
+	Vector<ControlKind> kinds = [ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Button];
+	for kind in kinds {
+		for more in widths {
+			audit(f"{controlKindName(kind)} {more}", (UISession session, Handle<View> root) => {
+				session.tree.setAlign(root, LayoutAlign.Start);
+				string text = "Built-in microphone";
+				f64 wide = drawnTextExtent(text, 13.0).width;
+				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
+				session.tree.setARIALabel(made, "Input");
+				session.tree.setTitle(made, text);
+			});
+		}
+	}
+}
+
+@test void unknownColorsAreNotMeasured() {
+	Test.prints(["clear text: low_contrast", "contrast_not_measured", "true"]);
+	audit("clear text", (UISession session, Handle<View> root) => {
+		Handle<View> label = node(session, root, ControlKind.Label, "label", 200.0, 24.0);
+		session.tree.setText(label, "Hello");
+		session.tree.setForeground(label, Color.hex(0x00000000));
+	});
+	UIInspectNode unknown = UIInspectNode(Handle(1), Handle(), "label", ControlKind.Label, "text", "", "Hello", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 24.0), 0);
+	Console.print(faults(LayoutAudit.auditNodes([unknown], 640.0, 400.0)));
+	Console.print(JSON.stringify(unknown.toJSON()).contains("\"fgRgba\": null"));
+}

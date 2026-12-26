@@ -1,0 +1,126 @@
+//! DeviceSuite: runs all tests of some packages on phones and in browsers, for `btrc-build test --on`.
+
+import BtrcTest.{DeviceRun, Report, Suite, TestPackage, TestRun};
+import Library.Core.Concurrency.{BlockingQueue, Task};
+
+/// The most programs that one device runs at once. Each is a build too, which is most of the work.
+const i64 MOST_AT_ONCE = 4;
+/// A device that everyone on this computer shares, and that gets one program at a time.
+const string ONE_AT_A_TIME = "iphone";
+
+/// What comes from a device.
+enum DeviceAnswer {
+	/// A test has ended.
+	Ran(string device, TestOutcome outcome),
+	/// A module of a package doesn't compile for the device, so its tests aren't in the program.
+	Left(string device, i64 package, LeftModule module),
+	/// All tests of a package have ended. If none could run, `why` says why, and `isMissing` whether the device isn't here.
+	Done(string device, i64 package, string why, bool isMissing),
+}
+
+/// Runs what comes into `runs` until that is closed.
+void answerAll(BlockingQueue<DeviceRun> runs, BlockingQueue<DeviceAnswer> answers) {
+	DeviceRun? next = runs.pop();
+	while (next != null) {
+		try {
+			Vector<LeftModule> left = [];
+			DeviceRun chosen = next.chosen(left);
+			for module in left {
+				answers.push(DeviceAnswer.Left(next.device, next.package, module));
+			}
+			for outcome in chosen.run() {
+				answers.push(DeviceAnswer.Ran(next.device, outcome));
+			}
+			answers.push(DeviceAnswer.Done(next.device, next.package, "", false));
+		} catch (MissingDeviceError error) {
+			answers.push(DeviceAnswer.Done(next.device, next.package, error.message(), true));
+		} catch (IError error) {
+			answers.push(DeviceAnswer.Done(next.device, next.package, error.message(), false));
+		}
+		next = runs.pop();
+	}
+}
+
+/// One run of `btrc-build test --on`. The packages are built for each device and not for this computer. Packages of wrong programs are
+/// about the compiler, so they stay here.
+class DeviceSuite {
+	private const Vector<TestPackage> packages;
+	private const SuiteOptions options;
+	private const Report report;
+
+	DeviceSuite(Vector<TestPackage> packages, SuiteOptions options, Report report) {
+		self.packages = packages.filter((package) => package.kind == PackageKind.Tests);
+		self.options = options;
+		self.report = report;
+	}
+
+	private void takeOutcome(string device, TestOutcome outcome) {
+		string folder = self.packages[outcome.package].folder;
+		switch (outcome.result) {
+			case TestResult.Passed:
+				self.report.pass(device, folder, outcome.name, outcome.nanos);
+			case TestResult.Needs(need):
+				self.report.miss(device, folder, outcome.name, f"needs {need} on {device}", f"needs {need}");
+			case TestResult.Failed(why):
+				self.report.fail(device, folder, outcome.name, why, outcome.nanos, outcome.output);
+			case TestResult.Late(why):
+				self.report.fail(device, folder, outcome.name, why, outcome.nanos, outcome.output);
+		}
+	}
+
+	private void takeEnd(string device, string folder, string why, bool isMissing) {
+		if (isMissing) {
+			self.report.miss(device, folder, "", f"needs {device}: {why}", why);
+		} else if (!why.isEmpty) {
+			self.report.fail(device, folder, "", f"{folder}: {why}");
+		}
+	}
+
+	/// Runs the packages on all devices at once.
+	void run() {
+		BlockingQueue<DeviceAnswer> answers = BlockingQueue<DeviceAnswer>();
+		Vector<VoidTask> tasks = [];
+		i64 left = 0;
+		for device in self.options.devices {
+			BlockingQueue<DeviceRun> runs = BlockingQueue<DeviceRun>();
+			for (i64 i = 0; i < self.packages.length; i += 1) {
+				string? bridge = bridgeFor(self.packages[i].folder);
+				if (bridge == null) {
+					throw StateError(f"{self.packages[i].folder} is in no repository with {BRIDGE}");
+				}
+				runs.push(DeviceRun(i, self.packages[i].folder, device, device, bridge, [], self.options.names.clone()));
+				left += 1;
+			}
+			runs.close();
+			i64 count = device == ONE_AT_A_TIME ? 1 : Math.clamp(self.options.jobs / MOST_AT_ONCE, 1, MOST_AT_ONCE);
+			for (i64 i = 0; i < count; i += 1) {
+				tasks.push(spawn(() => {
+					answerAll(runs, answers);
+				}));
+			}
+		}
+		while (left > 0) {
+			DeviceAnswer? answer = answers.pop();
+			if (answer == null) {
+				break;
+			}
+			switch (answer) {
+				case DeviceAnswer.Ran(device, outcome):
+					self.takeOutcome(device, outcome);
+				case DeviceAnswer.Left(device, package, module):
+					string folder = self.packages[package].folder;
+					if (module.need.isEmpty) {
+						self.report.fail(device, folder, module.path, f"it doesn't compile for {device}: {module.why}", isTest = false);
+					} else {
+						self.report.miss(device, folder, module.path, f"needs {module.need} on {device}", f"needs {module.need}");
+					}
+				case DeviceAnswer.Done(device, package, why, isMissing):
+					self.takeEnd(device, self.packages[package].folder, why, isMissing);
+					left -= 1;
+			}
+		}
+		for task in tasks {
+			task.join();
+		}
+	}
+}

@@ -1,0 +1,10 @@
+//! Moved from test_text_bytes.TextFromBytes.
+
+import Library.Core.Bytes.Hex;
+import Library.Image.{Exif, ExifTables};
+import Library.Testing.Test;
+
+@test void aPhotoWithALatin1CaptionOpens() {
+	Test.prints(["caf�"]);
+	Console.print(ExifReader.parse(Hex.decode("49492a000800000001000e010200050000001a00000000000000636166e900")).getString(ExifTag.ImageDescription) || "none");
+}

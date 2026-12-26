@@ -1,0 +1,10 @@
+public interface ITagged {
+	i64 tag();
+}
+
+public class Widget implements ITagged {
+	public i64 n;
+	public Widget(i64 n) { self.n = n; }
+	public i64 tag() { return self.n; }
+	~Widget() { Console.print(-self.n); }
+}

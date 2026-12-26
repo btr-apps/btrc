@@ -8,8 +8,6 @@ And whether the target can write a value as data, for one that is stored so, and
 each other: effect_graph.verify finds one that needs itself.
 """
 
-import functools
-
 from . import layout, type_names
 from .flow_analysis import every, marked, origin
 from .inference import Core
@@ -86,17 +84,9 @@ def needs(checker, declaration: Core) -> list[list]:
     return [each for each in out if each[2]]
 
 
-@functools.cache
-def _inits(target, count: int) -> list:
-    """The templates for a value of one kind of type that have a form for data, of all those that a target has now."""
-    return [e for name, emits in target.emits.items() for e in emits if not e.partial and "init" in e.named
-            and [*e.when] == [target.language.by_name[name].result]]
-
-
 def form(target, type) -> bool:
     """Whether the target writes a value of this type as data in another way than in code."""
-    return target is not None and type is not None and any(
-        each.takes(next(iter(each.when)), type) for each in _inits(target, len(target.emits)))
+    return target is not None and type is not None and any(each.takes(*each.when, type) for each in target.stored)
 
 
 def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:

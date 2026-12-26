@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax2() {
+	Console.print(1 +); // 19: error E0001: expected an expression, found ')'
+}
