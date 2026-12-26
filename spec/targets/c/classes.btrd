@@ -21,7 +21,7 @@
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);", copyRead = "(&fixed__{n})",
 	copy = "{name} fixed__{n};\n__builtin_memcpy((unsigned char *)&fixed__{n} + sizeof({helper.object}), (const unsigned char *){value} + sizeof({helper.object}), sizeof({name}) - sizeof({helper.object}));",
-	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);", 
+	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);",
 	drops = "if ((({helper.object} *)dropped)->class__ != {name}__class__) {{\n\t{name}__drop__(dropped);\n}}",
 	visits = "{name}__visit__(visited__, cb__, ctx__);",
 	starts = "{helper.shareFields}(&made->object__);",

@@ -311,10 +311,8 @@ class Writer(Control):
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
-            if slot.name in ("before", "after"):
-                return self.around(slot), 0, ""
-            if slot.name == "result":
-                return self.type(core.type, slot.named), 0, ""
+            if slot.name in ("result", "before", "after"):
+                return self.type(core.type, slot.named) if slot.name == "result" else self.around(slot), 0, ""
             if slot.name == "kept":
                 return slot.separator.join(workgroups.keep(self, core)), 0, ""
             return self.cleanup_slot(core, slot), 0, ""
