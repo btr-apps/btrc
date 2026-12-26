@@ -1,0 +1,92 @@
+//! Moved from test_scripting_memory.ScriptMemory.
+
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+string ringSource() { return "fn ring(n) { let first = {name: 0}; let last = first; for (let i = 1; i < n; i += 1) { let m = {name: i, back: last}; last.next = m; last = m; } last.next = first; first.back = last; return first; } fn churn(n) { for (let i = 0; i < n; i += 1) { ring(4); } return n; } "; }
+
+ScriptEngine engineOf(i64 items) {
+	ScriptPermissions permissions = granting(["keep", "close"]);
+	permissions.maxInstructions = 100000000;
+	permissions.maxMemoryItems = items;
+	return ScriptEngine(permissions);
+}
+
+void closeEmpty(ScriptEngine engine) {
+	engine.close();
+	if (engine.memoryItemsUsed != 0) {
+		throw StateError(f"close left {engine.memoryItemsUsed} memory items in use");
+	}
+}
+
+/// Let the script read a text so the collector has a slot to look for in the host's list.
+void keepForSearch(ScriptEngine engine, Vector<ScriptValue> list) {
+	engine.setGlobal("numbers", ScriptValue.ofList(list));
+	if (!list.isEmpty) {
+		list[0] = ScriptValue.ofText("first");
+		engine.eval("numbers[0]");
+	}
+}
+
+/// The names of a ring of maps from `first` on, until it comes back to it.
+string around(ScriptValue first) {
+	StringBuilder names = StringBuilder();
+	ScriptValue at = first;
+	for (i64 i = 0; i < 20; i += 1) {
+		names.append((at.asMap()["name"] || ScriptValue.ofNull()).toString());
+		at = at.asMap()["next"] || ScriptValue.ofNull();
+		if (at.asMap() === first.asMap()) {
+			return names.toString();
+		}
+	}
+	return names.toString() + " and no end";
+}
+
+void test() {
+	// There is room for the two texts of one call, but not for those of two.
+	ScriptEngine there = engineOf(100);
+	there.eval("fn sizes(a, b) { return len(a) * 10000 + len(b); }");
+	ScriptEngine here = engineOf(100000);
+	here.setGlobal("sizes", there.getGlobal("sizes") || ScriptValue.ofNull());
+	here.eval("fn text(n) { let s = \"0123456789abcdef\"; for (let i = 0; i < n; i += 1) { s = s + s; } return s; } let small = text(5); let large = text(8);");
+	Console.print(attempt(here, "let wrong = 0; for (let i = 0; i < 50; i += 1) { if (sizes(small, large) != 5124096) { wrong += 1; } } wrong"));
+	Console.print(there.memoryItemsUsed <= 100);
+
+	// Reading a list of another engine again and again stays in the limit too, and a text that is longer than the limit stops the script.
+	ScriptEngine list = engineOf(100000);
+	ScriptValue texts = list.eval("let all = []; for (let i = 0; i < 40; i += 1) { let s = \"0123456789abcdef\"; for (let k = 0; k < 6; k += 1) { s = s + s; } push(all, s + i); } all");
+	there.setGlobal("texts", texts);
+	Console.print(attempt(there, "let sum = 0; for (let i = 0; i < 400; i += 1) { sum += len(texts[i % 40]); } sum"));
+	Console.print(there.memoryItemsUsed <= 100);
+	there.setGlobal("box", here.eval("[large + large]"));
+	Console.print(attempt(there, "box[0]"));
+}
+
+@test void aTextForAnotherEngineStaysWhileTheNextOneComes() {
+	Test.prints(["0", "true", "410300", "true", "limit: memory item budget exceeded (100)"]);
+	spawn(() => { test(); }).join();
+}

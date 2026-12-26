@@ -1,0 +1,2 @@
+# What the headers of zig lack of dcomp.h in the Windows SDK, as Microsoft Learn declares it.
+DCompositionWaitForCompositorClock = "unsigned long DCompositionWaitForCompositorClock(unsigned int count, void *const *handles, unsigned long timeoutInMs);"

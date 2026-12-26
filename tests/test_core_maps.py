@@ -280,6 +280,7 @@ void run() {
 	i64 wrong = 0;
 	for key, value in map { if (key.id != value.id || idOf(map[key]) != key.id) { wrong += 1; } }
 	Console.print(f"wrong {wrong}");
+	again = null; // the function has the variable that has it
 }
 """)
 
@@ -483,6 +484,7 @@ void run() {
 		last = key.id == 2 ? last : key.id;
 	}
 	Console.print("in order");
+	asks.atHash = null; // the set has a key that has the set
 }
 void tell(Vector<Function<void()>> calls) {
 	StringBuilder out = StringBuilder();

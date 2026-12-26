@@ -1,0 +1,26 @@
+//! Types and other names for them.
+
+const i64 SIZE = 4;
+public enum Color { Red, Green }
+public class Pair<T> {
+	public T first;
+	public T second;
+
+	public Pair(T first, T second) {
+		self.first = first;
+		self.second = second;
+	}
+}
+public class Base {
+	public i64 n;
+
+	public Base(i64 n) {
+		self.n = n;
+	}
+}
+public alias Shade = Color;
+public alias Row = f32[SIZE];
+public alias Work = Function<i64(i64)>;
+public alias Whole = Pair<f64>;
+public alias Wholes = Vector<Whole>;
+public alias Root = Base;

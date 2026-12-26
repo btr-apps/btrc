@@ -110,7 +110,7 @@ class SharedStore(unittest.TestCase):
         # zig writes one with a new time for each question, and a build that saw another compiler in that began again.
         folder = self.root / "writes"
         self.compiler(folder, str(folder), asked=': > "$tools/input"; printf \' "%s"\\n\' "$tools/input" >&2')
-        _, paths = toolchain.ask(str(folder / "cc"), Store(self.store), None)
+        _, paths = toolchain.ask([str(folder / "cc")], Store(self.store), None)
         self.assertTrue((folder / "input").exists())
         self.assertIn(str(folder / "inner"), paths)
         self.assertNotIn(str(folder / "input"), paths)

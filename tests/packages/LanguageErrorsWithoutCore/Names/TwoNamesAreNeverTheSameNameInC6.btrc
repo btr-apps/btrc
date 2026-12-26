@@ -1,0 +1,8 @@
+//! Moved from test_names.Names.
+
+/// A name in a string or a comment is no name, and each name is reported once.
+void twoNamesAreNeverTheSameNameInC6() {
+	Console.print(true); // a__b "c_"
+	i32 a__b__c_ = 1; // 6: error E0001: a name can't contain `__` or end with `_`
+	i32 d_ = a__b__c_; // 11: error E0001: a name can't contain `__` or end with `_` // 6: error E0001: a name can't contain `__` or end with `_`
+}

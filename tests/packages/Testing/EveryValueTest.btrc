@@ -1,0 +1,19 @@
+//! Every phase of a report. The loop finds a new one by itself.
+
+import Library.Testing.{Expect, QATables};
+
+@test void everyPhaseComesBackAndHasItsName() {
+	i64 count = 0;
+	for (i64 code = 0; code < 256; code += 1) {
+		QAPhase? found = QAPhase.of(code);
+		if (found == null) {
+			continue;
+		}
+		QAPhase phase = found;
+		count += 1;
+		Expect.equal(i64(i32(phase)), code, f"{phase}");
+		Expect.equal(f"QAPhase.{qaPhaseName(phase)}".toLowerASCII(), f"{phase}".toLowerASCII());
+		Expect.equal(qaPhaseName(phase), qaPhaseName(phase).toLowerASCII());
+	}
+	Expect.equal(count, 7);
+}

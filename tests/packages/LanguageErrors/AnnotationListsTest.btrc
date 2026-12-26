@@ -1,0 +1,9 @@
+//! Moved from test_annotation_lists.AnnotationLists.
+
+@(realtime, noThrow) void fill() {
+	Vector<i64> all = Vector<i64>(); // 20: error E0136: 'Vector.Vector' has effect 'allocates', forbidden here (allocates)
+}
+
+void aListHasTheChecksOfItsAnnotations() {
+	fill();
+}
