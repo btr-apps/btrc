@@ -1,7 +1,5 @@
 //! Collider: the shapes that collide, and the part of an entity that says how it does.
 
-import Library.Geometry.Vectors;
-
 /// What a collider looks like.
 public enum ColliderShape : u8 { Bounds2D = 0, Circle = 1, Bounds3D = 2, Sphere = 3, Capsule3D = 4, TileGrid = 5 }
 
@@ -20,10 +18,10 @@ public struct ColliderComponent {
 
 	/// A collider, or `InvalidArgumentError` for a size that isn't finite or is below 0.
 	public ColliderComponent(ColliderShape shape, u32 layerMask = 1, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32 collisionMask = 0xFFFFFFFF, bool isTrigger = false) {
-		if (!isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
+		if (!Math.isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
 			throw InvalidArgumentError("ColliderComponent halfExtents must be finite and non-negative");
 		}
-		if (!Math.isFinite(f64(radius)) || radius < 0.0) {
+		if (!Math.isFinite(radius) || radius < 0.0) {
 			throw InvalidArgumentError("ColliderComponent radius must be finite and non-negative");
 		}
 		self.halfExtents = halfExtents;

@@ -207,7 +207,7 @@ public const i64 DELAY_PARAM_MIX = 3;
 
 /// `milliseconds`, if a `DelayProcessor` can delay sound that long.
 f64 longestDelay(f32 milliseconds) {
-	if (!Math.isFinite(f64(milliseconds)) || milliseconds <= 0.0 || milliseconds > 10000.0) {
+	if (!Math.isFinite(milliseconds) || milliseconds <= 0.0 || milliseconds > 10000.0) {
 		throw InvalidArgumentError("DelayProcessor maxDelayMs must be finite and in (0.0, 10000.0]");
 	}
 	return f64(milliseconds);

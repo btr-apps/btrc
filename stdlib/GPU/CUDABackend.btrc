@@ -211,13 +211,13 @@ public class CUDABackend implements IGPUBackend {
 
 	/// Frees what the GPU has finished with.
 	private void releaseFinished() {
-		for (i64 i = self.retired.length - 1; i >= 0; i -= 1) {
-			CUDARetired old = self.retired[i];
-			if (old.mark <= self.timeline.reached) {
-				self.retired.removeAt(i);
-				old.release();
+		self.retired.removeWhere((old) => {
+			if (old.mark > self.timeline.reached) {
+				return false;
 			}
-		}
+			old.release();
+			return true;
+		});
 		self.staging.trim();
 	}
 

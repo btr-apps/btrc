@@ -110,7 +110,7 @@ bool formatFiles(string grammar, Vector<string> paths, bool isCheck) {
 	for task in tasks {
 		outcomes.extend(task.join());
 	}
-	outcomes.sortBy((a, b) => a.index - b.index);
+	outcomes.sortByKey((outcome) => outcome.index);
 	bool isRight = true;
 	for outcome in outcomes {
 		bool isWrong = isCheck && outcome.isChanged;

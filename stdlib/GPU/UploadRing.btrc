@@ -156,7 +156,7 @@ public class UploadRing extends TransientMemory {
 		if (self.runs.length == MAX_RUNS && !commands.hasPart(self.note, self, self.lastRun)) {
 			return null;
 		}
-		i64 at = (self.head + align - 1) & ~(align - 1);
+		i64 at = Math.alignUp(self.head, align);
 		if (at > self.capacityBytes - size) {
 			// Skip the end of the ring: its start suits every alignment.
 			at = 0;

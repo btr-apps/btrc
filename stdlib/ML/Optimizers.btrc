@@ -27,19 +27,19 @@ public class AdamW implements IOptimizer {
 	/// `lr` is how far a step goes, `beta1` and `beta2` how much the means keep of what they were, `eps` what is added to a
 	/// divisor, and `weightDecay` how much of itself a number loses in a step.
 	public AdamW(f32 lr = 0.001, f32 beta1 = 0.9, f32 beta2 = 0.999, f32 eps = 1e-8, f32 weightDecay = 0.01) {
-		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+		if (!Math.isFinite(lr) || lr < 0.0) {
 			throw InvalidArgumentError("AdamW lr must be finite and non-negative");
 		}
-		if (!Math.isFinite(f64(beta1)) || beta1 < 0.0 || beta1 >= 1.0) {
+		if (!Math.isFinite(beta1) || beta1 < 0.0 || beta1 >= 1.0) {
 			throw InvalidArgumentError("AdamW beta1 must be in [0, 1)");
 		}
-		if (!Math.isFinite(f64(beta2)) || beta2 < 0.0 || beta2 >= 1.0) {
+		if (!Math.isFinite(beta2) || beta2 < 0.0 || beta2 >= 1.0) {
 			throw InvalidArgumentError("AdamW beta2 must be in [0, 1)");
 		}
-		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+		if (!Math.isFinite(eps) || eps <= 0.0) {
 			throw InvalidArgumentError("AdamW eps must be finite and positive");
 		}
-		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+		if (!Math.isFinite(weightDecay) || weightDecay < 0.0) {
 			throw InvalidArgumentError("AdamW weightDecay must be finite and non-negative");
 		}
 		self.lr = lr;
@@ -113,13 +113,13 @@ public class SGD implements IOptimizer {
 	/// `lr` is how far a step goes, `momentum` how much of the last step is in the next one, and `weightDecay` how much of a
 	/// number is added to its slope.
 	public SGD(f32 lr = 0.01, f32 momentum = 0.0, f32 weightDecay = 0.0) {
-		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+		if (!Math.isFinite(lr) || lr < 0.0) {
 			throw InvalidArgumentError("SGD lr must be finite and non-negative");
 		}
-		if (!Math.isFinite(f64(momentum)) || momentum < 0.0) {
+		if (!Math.isFinite(momentum) || momentum < 0.0) {
 			throw InvalidArgumentError("SGD momentum must be finite and non-negative");
 		}
-		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+		if (!Math.isFinite(weightDecay) || weightDecay < 0.0) {
 			throw InvalidArgumentError("SGD weightDecay must be finite and non-negative");
 		}
 		self.lr = lr;
