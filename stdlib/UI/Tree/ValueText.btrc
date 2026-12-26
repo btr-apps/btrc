@@ -1,0 +1,13 @@
+//! ValueText: how a person reads the value of a control, for a screen reader.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Tree.{ControlHost, NodeHandlers};
+import Library.UI.View.View;
+
+/// The value of a slider or another control as a person reads it, such as "-6 dB", or empty when the system's own words for it are right,
+/// such as "50%". It's worked out when somebody asks. `PROP_BIT_VALUE` says when there is another one.
+public string valueTextOf(ControlHost host, Handle<View> node) {
+	NodeHandlers? own = host.handlers[node];
+	@ui Function<string()>? text = own.valueText;
+	return text != null ? text() : "";
+}
