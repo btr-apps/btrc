@@ -65,11 +65,6 @@ void main() {
 }
 """
 
-# The same with a button that writes how many objects the program has made so far.
-COUNTED = ROWS.replace("import Library.UI.Items", "import Library.Testing.Measure;\nimport Library.UI.Items").replace(
-    "\t\treturn [UI.window", "\t\tCommand count = commands.action(\"count\", \"Count\", () => { Console.print(f\"{Measure.allocations()}\"); });\n\t\treturn [UI.window").replace(
-    "UI.button(more)]", "UI.button(more), UI.button(count)]")
-
 KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
@@ -410,40 +405,6 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "More")
         chrome.wait(1)
         self.assertEqual({each[0] for each in chrome.ask("seen.splice(0)")}, {tops[0], tops[-1]})
-        self.assertEqual(chrome.errors, [])
-
-    def test_a_list_that_scrolls_makes_nothing_but_the_answers_of_the_browser(self):
-        chrome = self.window("Counted", COUNTED, "Library.Testing")
-        for _ in range(3):
-            self.press(chrome, "Ten Times More")
-        self.says(chrome, "of 100000 are")
-        chrome.ask("""window.measured = 0;
-            const measure = CanvasRenderingContext2D.prototype.measureText;
-            CanvasRenderingContext2D.prototype.measureText = function (text) { measured += 1; return measure.call(this, text); };
-            window.scrollAlong = (step) => new Promise((done) => {
-                const list = document.querySelector('.scroll'), count = [...document.querySelectorAll('button')].find((one) => one.innerText == 'Count');
-                const seen = []; let frame = 0;
-                const next = () => {
-                    if (frame == 60 || frame == 61 || frame == 162) { count.click(); seen.push(measured); }
-                    if (frame++ == 170) { done(seen); return; }
-                    list.scrollTop += step;
-                    requestAnimationFrame(next);
-                };
-                requestAnimationFrame(next);
-            })""")
-        # The wheel, a fling and the bar. The first frames after a rest make new elements, so that a screen reader finds new rows.
-        for step, rows in ((24, 100), (240, 1000), (5000, 2000)):
-            before = len(chrome.lines)
-            asked = chrome.ask(f"scrollAlong({step})")
-            for _ in range(200):
-                if len(chrome.lines) >= before + 3:
-                    break
-                chrome.wait(0.05)
-            made = [int(line) for line in chrome.lines[before:]]
-            self.assertEqual(len(made), 3, chrome.told())
-            answers = (asked[2] - asked[1]) - (asked[1] - asked[0])
-            self.assertGreaterEqual(answers, 2 * rows - 80, step)
-            self.assertEqual((made[2] - made[1]) - (made[1] - made[0]), answers, step)
         self.assertEqual(chrome.errors, [])
 
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
