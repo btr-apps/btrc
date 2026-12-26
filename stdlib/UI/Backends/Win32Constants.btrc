@@ -271,6 +271,11 @@ const i32 UIA_AUTOMATION_ID = 30011;
 const i32 UIA_IS_CONTROL = 30016;
 const i32 UIA_IS_CONTENT = 30017;
 const i32 UIA_IS_OFFSCREEN = 30022;
+/// The properties of a control whose changes a reader is told.
+const i32 UIA_VALUE_TEXT = 30045;
+const i32 UIA_RANGE_VALUE = 30047;
+const i32 UIA_OPEN_STATE = 30070;
+const i32 UIA_TOGGLE_STATE = 30086;
 const i32 UIA_EXPAND = 10005;
 const i32 UIA_SELECTION_ITEM = 10010;
 const i32 UIA_PLACE_IN_SET = 30152;
