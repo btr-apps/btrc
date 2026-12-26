@@ -237,6 +237,8 @@ void main() {
 
 
 class Motion(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
     def test_a_view_goes_to_its_place_and_fades_when_it_comes_or_goes(self):
         self.assertEqual(self._run_ui_prog(PLACES), [
             "at first: 0 shifts, asked 1",

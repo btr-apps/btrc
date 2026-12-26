@@ -71,6 +71,8 @@ void main() {
 
 
 class Rows(test_stdlib_ui.UiProgram):
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+
     def test_a_new_row_allocates_nothing(self):
         kinds = ["a label", "with a selection", "three labels, one written", "fitted rows", "the system's rows"]
         self.assertEqual(self._run_ui_prog(ROWS), [f"{kind}: wheel 0 true, fling 0 true, bar 0 true" for kind in kinds])
