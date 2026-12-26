@@ -1,0 +1,290 @@
+//! QtControls: gives the controls and the texts of Qt what the view tree says.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.{QtLook, QtPeers, QtPictures, QtText};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
+const i32 QT_SLIDER_PARTS = 10000;
+const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE;
+const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS;
+const f64 QT_LEVEL_WARNING = 0.75;
+const f64 QT_LEVEL_DANGER = 0.9;
+
+/// A text for a control in which `&` marks the letter that Alt presses.
+string withoutMarks(string text) {
+	return text.contains("&") ? text.replace("&", "&&") : text;
+}
+
+class QtControls {
+	private const Qt qt;
+	private const QtColors colors;
+	private const QtFonts fonts;
+	private const QtTextMeasurer texts;
+	/// Calls it with the peer and the number of a segment that a person has chosen.
+	@ui Function<void(QtPeer, i64)>? onSegment = null;
+	/// Whether the program sets a control now, which then tells of a change that nobody has made.
+	bool isQuiet { get; private set; } = false;
+
+	QtControls(Qt qt, QtColors colors, QtFonts fonts, QtTextMeasurer texts) {
+		self.qt = qt;
+		self.colors = colors;
+		self.fonts = fonts;
+		self.texts = texts;
+	}
+
+	private void quietly(@ui Function<void()> work) {
+		bool before = self.isQuiet;
+		self.isQuiet = true;
+		try {
+			work();
+		} finally {
+			self.isQuiet = before;
+		}
+	}
+
+	/// Shows what has changed of `node`.
+	void update(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		self.quietly(() => self.tell(tree, node, peer, changed));
+	}
+
+	private void tell(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		if ((changed & PROP_BIT_FONT) != 0 && (isQtControl(peer.kind) || peer.kind == ControlKind.Label)) {
+			self.setFont(tree, node, peer);
+		}
+		if ((changed & QT_COLOR_BITS) != 0) {
+			self.dress(tree, node, peer);
+		}
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label) {
+			peer.core.setAccessibleName(spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node)));
+		}
+		switch (peer.kind) {
+			case ControlKind.Label:
+				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
+					self.fitLabel(tree, node, peer);
+				}
+			case ControlKind.Button:
+				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
+					self.fillButton(tree, node, peer);
+				}
+			case ControlKind.Switch:
+				(peer.core as QCheckBox?)?.setChecked(tree.isChecked(node));
+			case ControlKind.Disclosure:
+				bool isOpen = tree.isChecked(node);
+				QToolButton? arrow = peer.core as QToolButton?;
+				arrow?.setArrowType(isOpen ? QtArrowType.DownArrow : QtArrowType.RightArrow);
+				if (tree.ariaLabelOf(node).isEmpty) {
+					peer.core.setAccessibleName(isOpen ? "Close" : "Open");
+				}
+			case ControlKind.TextField, ControlKind.SearchField:
+				self.tellField(tree, node, peer, changed);
+			case ControlKind.Slider:
+				self.tellSlider(tree, node, peer);
+			case ControlKind.Picker:
+				self.tellPicker(tree, node, peer, changed);
+			case ControlKind.SegmentedControl:
+				self.tellSegments(tree, node, peer, changed);
+			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				if ((changed & QT_LEVEL_BITS) != 0) {
+					self.tellLevel(tree, node, peer);
+				}
+			default:
+				return;
+		}
+	}
+
+	private void setFont(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QtTextFont font = self.fonts.of(tree.fontOf(node));
+		peer.core.setFont(font.font);
+		for button in peer.segments {
+			button.setFont(font.font);
+		}
+	}
+
+	/// Gives a text or a control its colors. A control without one of the app's own has the desktop's.
+	void dress(ViewTree tree, Handle<View> node, QtPeer peer) {
+		Color? text = tree.foregroundOf(node);
+		Color? ground = tree.backgroundOf(node);
+		if (peer.kind == ControlKind.Label) {
+			peer.core.setPalette(self.colors.paletteWith([(QPaletteColorRole.WindowText, text)]));
+			return;
+		}
+		if (!isQtControl(peer.kind)) {
+			return;
+		}
+		if (tree.isDestructive(node)) {
+			text = text || self.colors.of(Ink.Danger);
+		}
+		QPalette palette = self.colors.paletteWith([(QPaletteColorRole.ButtonText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.WindowText, text), (QPaletteColorRole.Button, ground), (QPaletteColorRole.Base, ground)]);
+		peer.core.setPalette(palette);
+	}
+
+	/// Shows as much of the text of a label as its place has room for.
+	void fitLabel(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QLabel? label = peer.core as QLabel?;
+		if (label == null) {
+			return;
+		}
+		string text = tree.textOf(node);
+		text = (text.isEmpty ? tree.titleOf(node) : text).replace("\0", "");
+		var (shown, isWrapped) = self.texts.fitting(node, text, tree.fontOf(node), Size(peer.frame.width, peer.frame.height), tree.mostLinesOf(node));
+		label.setWordWrap(isWrapped);
+		label.setText(shown);
+		// A screen reader reads all of it.
+		label.setAccessibleName(shown == text ? "" : text);
+	}
+
+	private void fillButton(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QPushButton? button = peer.core as QPushButton?;
+		if (button == null) {
+			return;
+		}
+		IconKind icon = tree.iconOf(node);
+		QIcon picture = qIconOf(self.qt, icon);
+		string title = tree.titleOf(node);
+		button.setIcon(picture);
+		// Where the theme has no such symbol, a button without a title says its name.
+		button.setText(withoutMarks(title.isEmpty && icon != IconKind.None && picture.isNull() ? tree.ariaLabelOf(node) : title));
+	}
+
+	private void tellField(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		QLineEdit? field = peer.core as QLineEdit?;
+		if (field == null) {
+			return;
+		}
+		string text = tree.textOf(node).replace("\0", "");
+		// What a person has typed is there already, and setting it again would move the cursor.
+		if ((changed & PROP_BIT_TEXT) != 0 && field.text() != text) {
+			field.setText(text);
+		}
+		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
+			field.setPlaceholderText(tree.placeholderOf(node));
+		}
+	}
+
+	private void tellSlider(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QSlider? slider = peer.core as QSlider?;
+		if (slider != null) {
+			i32 at = partOf(tree, node);
+			if (slider.value() != at) {
+				slider.setValue(at);
+			}
+		}
+	}
+
+	private void tellPicker(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		QComboBox? picker = peer.core as QComboBox?;
+		if (picker == null) {
+			return;
+		}
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			picker.clear();
+			i32 place = 0;
+			for option in tree.optionsOf(node) {
+				picker.insertItem(place, makeQIcon(self.qt), option, makeQVariant(self.qt, option));
+				place += 1;
+			}
+		}
+		if ((changed & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			i64 index = tree.selectedIndexOf(node);
+			picker.setCurrentIndex(index >= 0 && index < i64(picker.count()) ? i32(index) : -1);
+		}
+	}
+
+	private void tellSegments(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			Vector<string> options = tree.optionsOf(node);
+			while (peer.segments.length > options.length) {
+				QPushButton last = peer.segments[peer.segments.length - 1];
+				peer.segments.removeAt(peer.segments.length - 1);
+				last.putInto(null);
+			}
+			while (peer.segments.length < options.length) {
+				QPushButton made = makeQPushButton(self.qt, peer.core);
+				made.setCheckable(true);
+				made.setAutoExclusive(true);
+				made.setFont(self.fonts.of(tree.fontOf(node)).font);
+				made.setVisible(true);
+				i64 place = peer.segments.length;
+				made.onClicked((bool _isOn) => {
+					QtControls? own = @weak(self);
+					QtPeer? pressed = @weak(peer);
+					@ui Function<void(QtPeer, i64)>? onSegment = own.onSegment;
+					if (pressed != null && onSegment != null) {
+						onSegment(pressed, place);
+					}
+				});
+				peer.segments.push(made);
+			}
+			for (i64 i = 0; i < options.length; i += 1) {
+				peer.segments[i].setText(withoutMarks(options[i]));
+			}
+			self.fitSegments(peer);
+		}
+		i64 chosen = tree.selectedIndexOf(node);
+		for (i64 i = 0; i < peer.segments.length; i += 1) {
+			peer.segments[i].setChecked(i == chosen);
+		}
+	}
+
+	/// Shares the width of the control among its segments, in whole points.
+	void fitSegments(QtPeer peer) {
+		i64 width = i64(Math.max(0.0, peer.frame.width));
+		i64 count = peer.segments.length;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 from = width * i / count;
+			peer.segments[i].setGeometry(qRectOf(from, 0, width * (i + 1) / count - from, i64(Math.max(0.0, peer.frame.height))));
+		}
+	}
+
+	private void tellLevel(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QProgressBar? bar = peer.core as QProgressBar?;
+		if (bar == null) {
+			return;
+		}
+		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
+		if (peer.kind == ControlKind.LevelIndicator) {
+			f64 low = tree.minValueOf(node);
+			f64 span = tree.maxValueOf(node) - low;
+			f64 value = tree.valueOf(node);
+			if (span > 0.0 && Math.isFinite(value) && (low != 0.0 || span != 1.0 || value != 0.0)) {
+				part = Math.clamp((value - low) / span, 0.0, 1.0);
+			}
+			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
+			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color), (QPaletteColorRole.Accent, color)]));
+		}
+		bar.setRange(0, QT_SLIDER_PARTS);
+		bar.setValue(i32(Math.round(part * f64(QT_SLIDER_PARTS))));
+	}
+
+	/// Fits the parts of a view that has another size now.
+	void fit(ViewTree tree, Handle<View> node, QtPeer peer) {
+		if (peer.kind == ControlKind.Label) {
+			self.fitLabel(tree, node, peer);
+		} else if (peer.kind == ControlKind.SegmentedControl) {
+			self.fitSegments(peer);
+		}
+	}
+}
+
+/// Where the knob of a slider is, in the numbers that Qt counts with.
+i32 partOf(ViewTree tree, Handle<View> node) {
+	f64 low = tree.minValueOf(node);
+	f64 span = tree.maxValueOf(node) - low;
+	return span > 0.0 ? i32(Math.round(Math.clamp((tree.valueOf(node) - low) / span, 0.0, 1.0) * f64(QT_SLIDER_PARTS))) : 0;
+}
+
+/// The value of a slider whose knob is at `part`.
+f64 valueAtPart(ViewTree tree, Handle<View> node, i32 part) {
+	f64 low = tree.minValueOf(node);
+	return low + (tree.maxValueOf(node) - low) * f64(part) / f64(QT_SLIDER_PARTS);
+}

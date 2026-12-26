@@ -1,0 +1,161 @@
+//! QtApplication: an app of Linux whose windows are made of Qt 6, with the loop of Qt.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Interop.Qt.Qt;
+import Library.System.Environment;
+import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, UIBackend};
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.{QtServices, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+
+/// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one.
+const f64 QT_RATE_WITHOUT_DISPLAY = 1.0;
+
+/// Whether this session has a display that Qt can show a window on. Without one Qt would end the program.
+bool hasQtDisplay() {
+	Vector<string> names = ["WAYLAND_DISPLAY", "DISPLAY", "QT_QPA_PLATFORM"];
+	for name in names {
+		if (!(Environment.get(name) || "").isEmpty) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// What `useQt` has an app run on. A test runs it itself, to get the session of a window.
+public class QtApplication implements IUIApplication {
+	private const Vector<QtBackend> windows = [];
+	private const QtServices given = QtServices();
+	private Qt? qt = null;
+	private Function<void()>? another = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
+	/// The menu bar of the app, which each window shows.
+	private QtMenuPeer? bar = null;
+
+	public QtApplication() {}
+
+	public bool isApple { get => false; }
+	public IUIServices services { get => self.given; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	public bool keepsKeys(string shortcut) {
+		return plasmaKeeps(shortcut);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		if (!hasQtDisplay()) {
+			throw StateError("this session has no display for a window");
+		}
+		Qt qt = startQt();
+		QApplication application = makeQApplication(qt);
+		QGuiApplication.setQuitOnLastWindowClosed(qt, false);
+		self.qt = qt;
+		self.another = another;
+		self.given.begin(qt, (menu) => {
+			@weak(self)?.showBar(menu);
+		});
+		QtWaker waker = qt.waker;
+		qt.whenWoken(() => self.takeWork());
+		MainThread.wakeWith(() => waker.wake());
+		try {
+			open();
+			if (!self.windows.isEmpty) {
+				QApplication.exec(qt);
+			}
+		} finally {
+			MainThread.wakeWith(null);
+			qt.whenWoken(null);
+			self.end(end);
+			application.end();
+		}
+		qt.settle();
+	}
+
+	private void end(Function<void()> end) {
+		try {
+			end();
+		} finally {
+			for window in self.windows {
+				window.close();
+			}
+			self.windows.clear();
+			self.given.end();
+			self.another = null;
+			self.bar = null;
+			self.qt = null;
+		}
+	}
+
+	/// Does in the loop what a handler couldn't, and takes what other threads have for the program.
+	private void takeWork() {
+		self.closeLeft();
+		self.openWanted();
+		if (!takeValues()) {
+			self.wake();
+		}
+	}
+
+	@noThrow private void wake() {
+		self.qt?.waker.wake();
+	}
+
+	/// Ends the windows that a person or the app has closed, and the loop after the last one.
+	private void closeLeft() {
+		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+			QtBackend window = self.windows[i];
+			if (window.window.isLeft) {
+				self.windows.removeAt(i);
+				window.session?.closeAtOnce();
+				window.close();
+			}
+		}
+		Qt? qt = self.qt;
+		if (self.windows.isEmpty && self.wanted == 0 && qt != null) {
+			QCoreApplication.quit(qt);
+		}
+	}
+
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		self.wake();
+	}
+
+	private void showBar(QtMenuPeer menu) {
+		self.bar = menu;
+		for window in self.windows {
+			window.window.showBar(menu);
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			throw StateError("a window opens while the app runs");
+		}
+		ThemeMode theme = desktopTheme(qt);
+		QtBackend made = QtBackend(qt, title, width, height, theme);
+		self.windows.push(made);
+		QtWindow window = made.window;
+		window.onLeft = () => {
+			@weak(self)?.wake();
+		};
+		QtMenuPeer? bar = self.bar;
+		if (bar != null) {
+			window.showBar(bar);
+		}
+		return OpenedWindow(made, window.contentSize, window.refreshRate || QT_RATE_WITHOUT_DISPLAY, window.scale, theme, made);
+	}
+}

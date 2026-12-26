@@ -1,0 +1,178 @@
+//! QtPeers: what the Qt backend keeps for each node: its widget, and where that is.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Interop.Qt.Qt;
+import Library.UI.ControlCatalog;
+import Library.UI.Qt.Classes;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long the content of a scroll view of Qt is at most. A widget can have 16,777,215 points.
+const f64 LONGEST_DOCUMENT = 8000000.0;
+
+/// A widget that the program draws, or one that only holds others.
+class QtBox extends QWidget {
+	/// Draws it, from its top left corner on. Null draws nothing.
+	@ui Function<void(QPainter)>? paints = null;
+
+	QtBox(Qt qt) {
+		super(beginQWidget(qt));
+	}
+
+	public override void paintEvent(QPaintEvent? _event) {
+		@ui Function<void(QPainter)>? paints = self.paints;
+		if (paints == null) {
+			return;
+		}
+		QPainter painter = makeQPainter(self.qt, self.asQPaintDevice());
+		try {
+			paints(painter);
+		} finally {
+			painter.close();
+		}
+	}
+}
+
+/// The scroll view of a node, and what it shows.
+class QtScroll {
+	const QScrollArea area;
+	const QtBox document;
+	const QScrollBar barAcross;
+	const QScrollBar barDown;
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Whether the program scrolls it now, so that nobody has to be told.
+	bool isMoving = false;
+
+	QtScroll(QScrollArea area, QtBox document, QScrollBar barAcross, QScrollBar barDown) {
+		self.area = area;
+		self.document = document;
+		self.barAcross = barAcross;
+		self.barDown = barDown;
+	}
+}
+
+class QtPeer {
+	const Handle<View> node;
+	const ControlKind kind;
+	/// The control or the text of the node, or the widget that draws it.
+	const QWidget core;
+	/// What stands for the node in the widget around it: `core`, or one that has it inside.
+	const QWidget view;
+	/// Where the widgets of other nodes in it are. A control has none.
+	const QWidget? inside;
+	const QtScroll? scroll;
+	/// The buttons of a segmented control.
+	const Vector<QPushButton> segments = [];
+	/// What a click with the right button opens.
+	KeptMenu? menu = null;
+	Handle<View> parent = Handle();
+	/// The nodes in it, in the order in which they came.
+	const Vector<Handle<View>> children = [];
+	i64 order = 0;
+	bool isShown = true;
+	/// Whether it goes and is only seen until it has faded.
+	bool isLeaving = false;
+	/// What makes it less than opaque, once it has been that.
+	QGraphicsOpacityEffect? effect = null;
+	/// Where the layout has put it, in points of the window.
+	Rect rect = Rect();
+	/// How far from there it's seen while it moves.
+	Point shift = Point(0.0, 0.0);
+	/// Where Qt has it, in the widget around it.
+	Rect frame = Rect(0.0, 0.0, -1.0, -1.0);
+
+	QtPeer(Handle<View> node, ControlKind kind, QWidget core, QWidget view, QWidget? inside = null, QtScroll? scroll = null) {
+		self.node = node;
+		self.kind = kind;
+		self.core = core;
+		self.view = view;
+		self.inside = inside;
+		self.scroll = scroll;
+	}
+
+	/// Whether it's the dark layer behind a dialog, which is as large as the window.
+	bool coversWindow = false;
+
+	/// Whether it's over all other views of the window, and not cut off by those around it.
+	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
+
+	/// The widget that the program draws for it, or null for a control or a text of Qt.
+	QtBox? box { get => self.view as QtBox?; }
+
+	/// Whether it has a picture or shapes of its own.
+	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
+}
+
+@realtime bool isQtField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether Qt has a control for `kind` that a person uses.
+@realtime bool isQtControl(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Disclosure:
+			return true;
+		default:
+			return false;
+	}
+}
+
+QtPeer controlPeer(Handle<View> node, ControlKind kind, QWidget made) {
+	return QtPeer(node, kind, made, made);
+}
+
+/// Makes the widget for a node.
+QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Label:
+			QLabel label = makeQLabel(qt);
+			label.setTextFormat(QtTextFormat.PlainText);
+			label.setAlignment(i32(QtAlignmentFlag.AlignLeft) | i32(QtAlignmentFlag.AlignTop));
+			return controlPeer(node, kind, label);
+		case ControlKind.Button:
+			return controlPeer(node, kind, makeQPushButton(qt));
+		case ControlKind.Switch:
+			return controlPeer(node, kind, makeQCheckBox(qt));
+		case ControlKind.TextField, ControlKind.SearchField:
+			return controlPeer(node, kind, makeQLineEdit(qt));
+		case ControlKind.Slider:
+			return controlPeer(node, kind, makeQSlider(qt, QtOrientation.Horizontal));
+		case ControlKind.Picker:
+			return controlPeer(node, kind, makeQComboBox(qt));
+		case ControlKind.Disclosure:
+			QToolButton arrow = makeQToolButton(qt);
+			arrow.setAutoRaise(true);
+			arrow.setArrowType(QtArrowType.RightArrow);
+			return controlPeer(node, kind, arrow);
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			QProgressBar bar = makeQProgressBar(qt);
+			bar.setTextVisible(false);
+			return controlPeer(node, kind, bar);
+		case ControlKind.Viewport:
+			return viewportPeer(qt, node);
+		default:
+			QtBox box = QtBox(qt);
+			return QtPeer(node, kind, box, box, box);
+	}
+}
+
+QtPeer viewportPeer(Qt qt, Handle<View> node) {
+	QtBox view = QtBox(qt);
+	QScrollArea area = makeQScrollArea(qt, view);
+	QtBox document = QtBox(qt);
+	area.setFrameShape(QFrameShape.NoFrame);
+	area.setFocusPolicy(QtFocusPolicy.NoFocus);
+	area.setWidget(document);
+	// What is behind them shows through.
+	document.setAutoFillBackground(false);
+	area.viewport()?.setAutoFillBackground(false);
+	QScrollBar? across = area.horizontalScrollBar();
+	QScrollBar? down = area.verticalScrollBar();
+	if (across == null || down == null) {
+		throw StateError("a scroll view of Qt has no scroll bars");
+	}
+	return QtPeer(node, ControlKind.Viewport, area, view, document, QtScroll(area, document, across, down));
+}
