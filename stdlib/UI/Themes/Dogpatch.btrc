@@ -1,0 +1,494 @@
+//! Dogpatch: black, white and grays, pills and circles, and blue only for what is on.
+
+import Library.Core.Math.Curve;
+import Library.Fonts.Inter.InterFamily;
+import Library.Image.Color;
+import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
+
+/// In the dark the window is black, and what lies higher is lighter. In the light all that lies higher is white.
+const Tone GROUND = Tone(0xFCFCFCFF, 0x000000FF);
+const Tone CANVAS = Tone(0xF7F7F7FF, 0x000000FF);
+const Tone ELEVATED = Tone(0xFFFFFFFF, 0x1B1B1BFF);
+const Tone HIGHER = Tone(0xFFFFFFFF, 0x303030FF);
+const Tone FIELD = Tone(0xFFFFFFFF, 0x212121FF);
+/// Three grays for texts say what is more important, and not size or weight. With more contrast the second one is the first.
+const Tone TEXT = Tone(0x0D0D0DFF, 0xEDEDEDFF, 0xFFFFFFFF);
+const Tone SECONDARY = Tone(0x5D5D5DFF, 0xCDCDCDFF, 0xFFFFFFFF);
+const Tone TERTIARY = Tone(0x8F8F8FFF, 0xAFAFAFFF, 0xCDCDCDFF);
+/// The main button has other colors under the pointer, and nothing lies over it.
+const Tone MAIN = Tone(0x0D0D0DFF, 0xEDEDEDFF, 0xFFFFFFFF);
+const Tone MAIN_HOVER = Tone(0x303030FF, 0xFFFFFFCC, 0xEDEDEDFF);
+const Tone MAIN_PRESSED = Tone(0x414141FF, 0xDCDCDCFF);
+const Tone ON_MAIN = Tone(0xFFFFFFFF, 0x0D0D0DFF, 0x000000FF);
+const Tone SOFT = Tone(0xF3F3F3FF, 0x303030FF);
+/// The same tint for what is under the pointer and what is chosen.
+const Tone HOVER = Tone(0x0000000D, 0xFFFFFF1A, 0x303030FF);
+const Tone PRESSED = Tone(0x0000001F, 0xFFFFFF29, 0x414141FF);
+const Tone OUTLINE_HOVER = Tone(0x00000005, 0xFFFFFF0A, 0x303030FF);
+const Tone OUTLINE_PRESSED = Tone(0x0000000A, 0xFFFFFF0F, 0x414141FF);
+const Tone LINE = Tone(0x0000001A, 0xFFFFFF26);
+const Tone SUBTLE_LINE = Tone(0x0000000D, 0xFFFFFF0D, 0x8F8F8FFF);
+const Tone STRONG_LINE = Tone(0x00000026, 0xFFFFFF33);
+const Tone SIDE_LINE = Tone(0x0D0D0D14, 0xEDEDED14, 0x8F8F8FFF);
+const Tone CARD_LINE = Tone(0x0D0D0D1F, 0xFFFFFF33);
+const Tone FIELD_LINE = Tone(0x0D0D0D29, 0xFFFFFF40);
+const Tone FIELD_LINE_HOVER = Tone(0x0D0D0D40, 0xFFFFFF4D);
+const Tone FIELD_LINE_FOCUS = Tone(0x0D0D0D80, 0xEDEDED80);
+const Tone RING = Tone(0x0169CCFF, 0x0285FFFF, 0x339CFFFF);
+const Tone SWITCH_ON = Tone(0x0285FFFF, 0x0285FFFF);
+const Tone SWITCH_OFF = Tone(0x0D0D0D1A, 0xEDEDED1A, 0x5D5D5DFF);
+const Tone SWITCH_HOVER = Tone(0xCDCDCDFF, 0x4F4F4FFF, 0x767676FF);
+const Tone DANGER = Tone(0xFA423EFF, 0xFA423EFF);
+const Tone DANGER_HOVER = Tone(0xE02E2AFF, 0xE02E2AFF);
+const Tone DANGER_TEXT = Tone(0xFA423EFF, 0xFF6764FF);
+const Tone BOX_LINE = Tone(0xCDCDCDFF, 0x5D5D5DFF, 0xCDCDCDFF);
+const Tone BOX = Tone(0x181818FF, 0xEDEDEDFF, 0xFFFFFFFF);
+const Tone SLIDER_TRACK = Tone(0xDFDFDFFF, 0x414141FF);
+const Tone SLIDER_RANGE = Tone(0x767676FF, 0x8F8F8FFF, 0xCDCDCDFF);
+const Tone SLIDER_THUMB = Tone(0xFFFFFFFF, 0x0D0D0DFF);
+const Tone SEGMENTS = Tone(0xEDEDEDFF, 0x0D0D0DFF);
+const Tone MENU = Tone(0xFFFFFFE6, 0x303030E6);
+const Tone MENU_SOLID = Tone(0xFFFFFFFF, 0x303030FF);
+const Tone SHADE = Tone(0x0000004D, 0x00000080, 0x000000B3);
+const Tone TOOLTIP = Tone(0x0D0D0DFF, 0x303030FF);
+const Tone ON_TOOLTIP = Tone(0xFFFFFFFF, 0xEDEDEDFF);
+const Tone INFO_TEXT = Tone(0x0169CCFF, 0x339CFFFF);
+const Tone DONE_TEXT = Tone(0x00692AFF, 0x04B84CFF);
+const Tone DONE_SIGN = Tone(0x00A240FF, 0x04B84CFF);
+const Tone WARNING_TEXT = Tone(0x923B0FFF, 0xE25507FF, 0xFF8549FF);
+const Tone FAILED_TEXT = Tone(0x911E1BFF, 0xFF6764FF);
+
+/// What has no other number has this distance to what is around it.
+const f64 INSIDE = 10.0;
+/// A window narrower than this shows a dialog as a sheet at its lower edge.
+const f64 NARROW = 768.0;
+/// What appears begins a little smaller.
+const f64 COMING = 0.98;
+
+/// The theme of the city's port and its laboratories: a page of one color, and on it words in three grays. Everything that a person can do is a
+/// pill or a circle, and everything that floats has corners of 16.
+///
+/// The main button is black in the light and white in the dark. Blue is for a switch that is on and for the focus, and red for where something
+/// is lost. A press makes the plate of a button smaller, the less the wider it is, and leaves the words as they are.
+public class Dogpatch extends DrawnTheme {
+	/// The large field for a message: a line, a short shadow, and one that is 80 wide and hardly seen.
+	private const Vector<Shadow> writingDepth = [Shadow(0.0, 0.0, Color(0, 0, 0, 10), spread = 1.0), Shadow(2.0, 8.0, Color(0, 0, 0, 10)), Shadow(4.0, 80.0, Color(0, 0, 0, 6), spread = 8.0)];
+	private const Vector<Shadow> menuDepth = [Shadow(8.0, 16.0, Color(0, 0, 0, 31), spread = -4.0)];
+	private const Vector<Shadow> dialogDepth = [Shadow(10.0, 15.0, Color(0, 0, 0, 26), spread = -3.0), Shadow(4.0, 6.0, Color(0, 0, 0, 26), spread = -4.0)];
+	private const Vector<Shadow> messageDepth = [Shadow(4.0, 8.0, Color(0, 0, 0, 26), spread = -2.0)];
+	private const Vector<Shadow> tooltipDepth = [Shadow(8.0, 18.0, Color(15, 23, 42, 51))];
+	private const Vector<Shadow> thumbDepth = [Shadow(1.0, 2.0, Color(0, 0, 0, 51))];
+	private const Vector<Shadow> segmentDepth = [Shadow(1.0, 4.0, Color(0, 0, 0, 51), spread = -1.0)];
+	/// The second line of a search field in the light, outside of the first.
+	private const Vector<Shadow> searchDepth = [Shadow(0.0, 0.0, Color(0, 0, 0, 10), spread = 1.0)];
+
+	private const Move basic = Move.along(0.15, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+	private const Move menuIn = Move.along(0.15, Curve.bezier(0.19, 1.0, 0.22, 1.0));
+	private const Move menuOut = Move.along(0.1, Curve.bezier(0.8, 0.0, 0.4, 1.0));
+	private const Move dialogIn = Move.along(0.6, Curve.bezier(0.19, 1.0, 0.22, 1.0));
+	private const Move dialogOut = Move.along(0.3, Curve.bezier(0.8, 0.0, 0.4, 1.0));
+	private const Move shadeOut = Move.along(0.4, Curve.bezier(0.8, 0.0, 0.4, 1.0));
+	private const Move message = Move.along(0.3, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+	private const Move thumb = Move.along(0.25, Curve.bezier(0.65, 0.0, 0.35, 1.0));
+	private const Move track = Move.along(0.175, Curve.bezier(0.65, 0.0, 0.35, 1.0), delay = 0.05);
+	/// A click on a slider's track moves the thumb, and a longer way takes longer.
+	private const Move shortWay = Move.along(0.1, Curve.bezier(0.65, 0.0, 0.35, 1.0));
+	private const Move longWay = Move.along(0.2, Curve.bezier(0.65, 0.0, 0.35, 1.0));
+	/// What gets another length springs there, and never too far.
+	private const Move length = Move.along(0.3, Curve.through([
+		(0.0, 0.0), (1.0 / 19.0, 0.086), (2.0 / 19.0, 0.2539), (3.0 / 19.0, 0.428), (4.0 / 19.0, 0.5786), (5.0 / 19.0, 0.698), (6.0 / 19.0, 0.7879), (7.0 / 19.0, 0.8534),
+		(8.0 / 19.0, 0.8998), (9.0 / 19.0, 0.9323), (10.0 / 19.0, 0.9546), (11.0 / 19.0, 0.9697), (12.0 / 19.0, 0.98), (13.0 / 19.0, 0.9868), (14.0 / 19.0, 0.9913),
+		(15.0 / 19.0, 0.9943), (16.0 / 19.0, 0.9963), (17.0 / 19.0, 0.9976), (18.0 / 19.0, 0.9985), (1.0, 1.0),
+	], CurveShape.Linear));
+
+	/// The original has no font of its own and takes the system's. The free one is set to be as long as that of a Mac, by weight and size.
+	private const Typeface sans = Typeface(inter(), onApple = ".AppleSystemUIFont", onWindows = "Segoe UI", ascent = 0.9668, descent = 0.2109, fits = [
+		Fit(400.0, 400.0, -0.0022, size = 12.0), Fit(400.0, 400.0, -0.013, size = 14.0), Fit(400.0, 400.0, -0.0171, size = 16.0), Fit(400.0, 400.0, -0.0206, size = 17.0), Fit(400.0, 400.0, -0.0249, size = 24.0),
+		Fit(500.0, 500.0, -0.0074, size = 14.0), Fit(500.0, 500.0, -0.0119, size = 16.0),
+		Fit(600.0, 600.0, 0.009, size = 12.0), Fit(600.0, 600.0, -0.0017, size = 14.0), Fit(600.0, 600.0, -0.0106, size = 18.0), Fit(600.0, 600.0, -0.001, size = 32.0),
+	]);
+
+	public Dogpatch() {
+		super();
+		self.color(Ink.Canvas, Color.hex(CANVAS.light), Color.hex(CANVAS.dark));
+		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
+		self.color(Ink.Elevated, Color.hex(ELEVATED.light), Color.hex(ELEVATED.dark));
+		self.color(Ink.TextPrimary, Color.hex(TEXT.light), Color.hex(TEXT.dark));
+		self.color(Ink.TextSecondary, Color.hex(SECONDARY.light), Color.hex(SECONDARY.dark));
+		// Black and white are what the eye goes to here. The blue is for a switch.
+		self.color(Ink.Accent, Color.hex(MAIN.light), Color.hex(MAIN.dark));
+		self.color(Ink.AccentForeground, Color.hex(ON_MAIN.light), Color.hex(ON_MAIN.dark));
+		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
+		self.color(Ink.Danger, Color.hex(DANGER.light), Color.hex(DANGER.dark));
+		self.color(Ink.Warning, Color.hex(WARNING_TEXT.light), Color.hex(WARNING_TEXT.dark));
+		self.color(Ink.Success, Color.hex(DONE_SIGN.light), Color.hex(DONE_SIGN.dark));
+		self.color(Ink.Selection, Color.hex(SOFT.light), Color.hex(SOFT.dark));
+		self.corner(Corner.Small, 10.0);
+		self.corner(Corner.Medium, 12.0);
+		self.corner(Corner.Large, 16.0);
+	}
+
+	public override Room room(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Button:
+				// The button that sends is a circle around its arrow.
+				if (part.role == Role.Send) {
+					return Room(36.0, 0.0, width = 36.0);
+				}
+				if (part.isTouched || part.scale == Scale.Large) {
+					return Room(44.0, 21.0, gap = 6.0);
+				}
+				return part.scale == Scale.Small ? Room(28.0, 13.0, gap = 6.0) : Room(part.scale == Scale.Huge ? 48.0 : 36.0, 16.0, gap = 6.0);
+			case Piece.Field, Piece.SearchField:
+				return part.scale == Scale.Large ? Room(52.0, 8.0, across = 8.0) : Room(part.isTouched ? 44.0 : 36.0, 12.0);
+			case Piece.Picker:
+				return Room(part.isTouched ? 44.0 : 36.0, 14.0, gap = 6.0);
+			case Piece.Checkbox:
+				return Room(18.0, 0.0, width = 18.0);
+			case Piece.Radio:
+				return Room(16.0, 0.0, width = 16.0);
+			case Piece.SwitchTrack:
+				return Room(19.0, 3.0, width = 32.0);
+			case Piece.SwitchThumb:
+				return Room(13.0, 0.0, width = 13.0);
+			case Piece.SliderThumb:
+				return Room(14.0, 0.0, width = 14.0);
+			case Piece.SegmentTrack:
+				return Room(part.isTouched ? 44.0 : 32.0, 2.0, gap = 0.0);
+			case Piece.Segment, Piece.Tab:
+				return Room(28.0, 14.0, gap = 6.0);
+			case Piece.Menu:
+				return Room(0.0, INSIDE, gap = 0.0, across = INSIDE, width = 220.0);
+			case Piece.MenuItem:
+				return Room(part.isTouched ? 44.0 : 36.0, INSIDE, gap = 6.0);
+			case Piece.Row:
+				if (part.place == Place.Card || part.place == Place.Dialog) {
+					return Room(64.0, 16.0, gap = 6.0);
+				}
+				return Room(part.isTouched ? 44.0 : 36.0, INSIDE, gap = 6.0, between = part.place == Place.Sidebar ? 0.0 : 1.0);
+			case Piece.Header:
+				return Room(36.0, INSIDE);
+			case Piece.Bar:
+				return Room(52.0, 16.0);
+			case Piece.Sidebar:
+				return Room(0.0, 6.0, gap = 0.0, across = 6.0, width = 275.0);
+			case Piece.Card:
+				return part.scale == Scale.Large ? Room(0.0, 8.0, across = 8.0) : Room(0.0, 24.0, across = 24.0);
+			case Piece.Popover:
+				return Room(0.0, 16.0, across = 16.0, width = 300.0);
+			case Piece.Dialog:
+				return Room(0.0, 20.0, across = 16.0, width = part.windowWidth > 0.0 && part.windowWidth < NARROW ? part.windowWidth : 450.0);
+			case Piece.Tooltip:
+				return Room(28.0, 12.0, gap = 6.0);
+			case Piece.Message:
+				return Room(42.0, 8.0, gap = 4.0);
+			case Piece.Badge:
+				return Room(22.0, 8.0, gap = 4.0);
+			default:
+				return super.room(piece, part);
+		}
+	}
+
+	public override Look button(Part part) {
+		bool isActive = part.isHovered || part.isOpen || part.isTarget;
+		Look look = Look();
+		switch (part.role) {
+			case Role.Main, Role.Send:
+				look = self.pill(part, part.isPressed ? MAIN_PRESSED : isActive ? MAIN_HOVER : MAIN, ON_MAIN);
+			case Role.Danger:
+				look = Look.on(self.ink(part, part.isPressed || isActive ? DANGER_HOVER : DANGER), Paint.flat(Color.white), part.height / 2.0);
+			case Role.Plain:
+				look = part.isPressed || isActive ? self.pill(part, part.isPressed ? OUTLINE_PRESSED : OUTLINE_HOVER, TEXT) : Look.bare(self.ink(part, TEXT)).round(Corners.all(part.height / 2.0));
+				look = look.bordered(self.line(part, STRONG_LINE));
+			case Role.Quiet:
+				// Its plate grows a little while it appears.
+				Tone words = part.isOn || part.isPressed || isActive ? TEXT : SECONDARY;
+				look = part.isPressed || part.isOn || isActive ? self.pill(part, part.isPressed ? PRESSED : HOVER, words) : Look.bare(self.ink(part, words)).round(Corners.all(part.height / 2.0)).scaled(COMING, part, content = false);
+		}
+		return self.pressed(look, part);
+	}
+
+	/// A large one is the field for a message: a white card whose corners share their center with the round button in it. It looks the same with
+	/// the keys as without.
+	public override Look field(Part part) {
+		if (part.scale == Scale.Large) {
+			return self.usable(self.plate(part, ELEVATED, TEXT, 26.0).shadowed(self.writingDepth).withQuiet(self.ink(part, TERTIARY)), part);
+		}
+		Tone line = part.isWrong ? DANGER : part.isFocused ? FIELD_LINE_FOCUS : part.isHovered || part.isTarget ? FIELD_LINE_HOVER : FIELD_LINE;
+		return self.usable(self.plate(part, FIELD, TEXT, 8.0).bordered(self.line(part, line)).withQuiet(self.ink(part, TERTIARY)), part);
+	}
+
+	public override Look searchField(Part part) {
+		Look look = self.pill(part, FIELD, TEXT).bordered(self.line(part, LINE)).withQuiet(self.ink(part, TERTIARY));
+		look.icon = self.ink(part, SECONDARY);
+		return self.usable(part.isDark || part.isHighContrast ? look : look.shadowed(self.searchDepth), part);
+	}
+
+	public override Look picker(Part part) {
+		bool isActive = part.isHovered || part.isOpen;
+		Look look = part.isPressed || isActive ? self.pill(part, part.isPressed ? OUTLINE_PRESSED : OUTLINE_HOVER, TEXT) : Look.bare(self.ink(part, TEXT)).round(Corners.all(part.height / 2.0));
+		look.icon = self.ink(part, SECONDARY);
+		return self.pressed(look.bordered(self.line(part, STRONG_LINE)), part);
+	}
+
+	public override Look checkbox(Part part) {
+		Look look = self.plate(part, FIELD, TEXT, 4.0).bordered(self.line(part, BOX_LINE));
+		if (part.isOn || part.isMixed) {
+			look = self.plate(part, BOX, ON_MAIN, 4.0);
+		}
+		return self.ringed(self.usable(look, part), part);
+	}
+
+	public override Look switchTrack(Part part) {
+		return self.ringed(self.usable(self.pill(part, part.isOn ? SWITCH_ON : part.isHovered ? SWITCH_HOVER : SWITCH_OFF, TEXT), part), part);
+	}
+
+	public override Look switchThumb(Part part) {
+		return self.usable(Look.on(Paint.flat(Color.white), self.ink(part, TEXT), part.height / 2.0).shadowed(self.thumbDepth), part);
+	}
+
+	public override Look sliderTrack(Part part) {
+		return self.usable(self.pill(part, SLIDER_TRACK, TEXT), part);
+	}
+
+	public override Look sliderFill(Part part) {
+		return self.usable(self.pill(part, SLIDER_RANGE, TEXT), part);
+	}
+
+	/// A ring in the color of the part before it.
+	public override Look sliderThumb(Part part) {
+		return self.ringed(self.usable(self.pill(part, SLIDER_THUMB, TEXT).bordered(Edge(self.ink(part, SLIDER_RANGE), 2.0)), part), part);
+	}
+
+	public override Look segmentTrack(Part part) {
+		return self.usable(self.pill(part, SEGMENTS, TEXT), part);
+	}
+
+	public override Look segment(Part part) {
+		Look look = Look.bare(self.ink(part, part.isHovered ? TEXT : SECONDARY)).round(Corners.all(part.height / 2.0));
+		if (part.isOn) {
+			look = self.pill(part, HIGHER, TEXT).shadowed(self.segmentDepth);
+		}
+		return self.ringed(self.usable(look, part), part);
+	}
+
+	public override Look scrollThumb(Part part) {
+		return Look.on(self.ink(part, TEXT).faded(part.isHighContrast ? 1.0 : 0.3), self.ink(part, TEXT), part.width / 2.0);
+	}
+
+	/// Nearly opaque, over what is behind it with a blur of 8.
+	public override Look menu(Part part) {
+		Look look = Look.on(Paint.through(Material(8.0, part.color(MENU), part.color(MENU_SOLID))), self.ink(part, TEXT), 16.0);
+		return look.bordered(self.hairline(part)).shadowed(self.menuDepth);
+	}
+
+	public override Look menuItem(Part part) {
+		Tone words = part.role == Role.Danger ? DANGER_TEXT : TEXT;
+		Look look = part.isHovered || part.isFocused || part.isOpen ? self.plate(part, HOVER, words, 12.0) : Look.bare(self.ink(part, words)).round(Corners.all(12.0));
+		return self.usable(look.withQuiet(self.ink(part, TERTIARY)), part);
+	}
+
+	/// Chosen and under the pointer look the same, and there are no lines.
+	public override Look row(Part part) {
+		if (part.place == Place.Card || part.place == Place.Dialog) {
+			return self.usable(Look.bare(self.ink(part, TEXT)).withQuiet(self.ink(part, SECONDARY)), part);
+		}
+		Look look = Look.bare(self.ink(part, TEXT)).round(Corners.all(INSIDE));
+		if (part.isPressed || part.isOn || part.isHovered || part.isOpen || part.isTarget) {
+			look = self.plate(part, part.isPressed ? PRESSED : HOVER, TEXT, INSIDE);
+		}
+		return self.ringed(self.usable(look.withQuiet(self.ink(part, SECONDARY)), part), part);
+	}
+
+	public override Look header(Part part) {
+		return Look.bare(self.ink(part, part.place == Place.Window ? TEXT : TERTIARY));
+	}
+
+	public override Look divider(Part part) {
+		return self.plate(part, part.place == Place.Card || part.place == Place.Dialog ? SUBTLE_LINE : LINE, TEXT, 0.0);
+	}
+
+	public override Look bar(Part part) {
+		return self.plate(part, GROUND, TEXT, 0.0);
+	}
+
+	/// The color of the page beside it, and a line between the two.
+	public override Look sidebar(Part part) {
+		return self.plate(part, GROUND, TEXT, 0.0).bordered(Edge(self.ink(part, SIDE_LINE), 1.0, span = EdgeSpan.End));
+	}
+
+	/// A large one is the player: as round as the field for a message, and with its shadow.
+	public override Look card(Part part) {
+		return part.scale == Scale.Large ? self.plate(part, ELEVATED, TEXT, 26.0).shadowed(self.writingDepth) : self.plate(part, ELEVATED, TEXT, 16.0).bordered(self.line(part, CARD_LINE));
+	}
+
+	public override Look popover(Part part) {
+		return self.plate(part, HIGHER, TEXT, 16.0).bordered(self.hairline(part)).shadowed(self.menuDepth);
+	}
+
+	/// In a narrow window it's a sheet at the lower edge. In the dark it has no line, only a lighter ground.
+	public override Look dialog(Part part) {
+		Look look = self.plate(part, ELEVATED, TEXT, 16.0).shadowed(self.dialogDepth).withQuiet(self.ink(part, SECONDARY));
+		return self.isSheet(part) ? look.round(Corners(16.0, 16.0, 0.0, 0.0)) : look;
+	}
+
+	public override Look shade(Part part) {
+		return self.plate(part, SHADE, TEXT, 0.0);
+	}
+
+	public override Look tooltip(Part part) {
+		return self.plate(part, TOOLTIP, ON_TOOLTIP, 16.0).bordered(Edge(Paint.flat(faded(Color.white, 0.05)), 1.0)).shadowed(self.tooltipDepth).withQuiet(self.ink(part, ON_TOOLTIP).faded(0.6));
+	}
+
+	/// Only its icon says what it's about.
+	public override Look message(Part part) {
+		Look look = self.plate(part, HIGHER, TEXT, 16.0).bordered(self.line(part, SUBTLE_LINE)).shadowed(self.messageDepth);
+		switch (part.meaning) {
+			case Meaning.Done:
+				look.icon = self.ink(part, DONE_SIGN);
+			case Meaning.Warning:
+				look.icon = self.ink(part, WARNING_TEXT);
+			case Meaning.Failed:
+				look.icon = self.ink(part, DANGER);
+			case Meaning.None, Meaning.Info:
+				look.icon = self.ink(part, TEXT);
+		}
+		return look;
+	}
+
+	public override Look badge(Part part) {
+		switch (part.meaning) {
+			case Meaning.None:
+				return self.plate(part, SOFT, SECONDARY, 4.0);
+			case Meaning.Info:
+				return self.soft(part, SWITCH_ON, INFO_TEXT);
+			case Meaning.Done:
+				return self.soft(part, Tone(0x04B84CFF, 0x04B84CFF), DONE_TEXT);
+			case Meaning.Warning:
+				return self.soft(part, Tone(0xFB6A22FF, 0xFB6A22FF), WARNING_TEXT);
+			case Meaning.Failed:
+				return self.soft(part, DANGER, FAILED_TEXT);
+		}
+	}
+
+	/// A menu is a little smaller first. A dialog comes from 20 points below, a sheet from below the window, and a message from above its place.
+	public override Look arriving(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Menu, Piece.Popover:
+				return self.look(piece, part).faded(0.0, COMING);
+			case Piece.Dialog:
+				return self.isSheet(part) ? self.look(piece, part).moved(yOwn = 1.0) : self.look(piece, part).faded(0.0).moved(y = 20.0);
+			case Piece.Message:
+				return self.look(piece, part).faded(0.0).moved(yOwn = -1.0);
+			default:
+				return super.arriving(piece, part);
+		}
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		switch (change) {
+			case Change.Arrive, Change.FadeIn:
+				return piece == Piece.Dialog || piece == Piece.Shade ? self.dialogIn : piece == Piece.Message ? self.message : piece == Piece.Tooltip ? self.basic : self.menuIn;
+			case Change.Leave, Change.FadeOut:
+				return piece == Piece.Dialog ? self.dialogOut : piece == Piece.Shade ? self.shadeOut : piece == Piece.Message ? self.message : piece == Piece.Tooltip ? self.basic : self.menuOut;
+			case Change.Room:
+				return self.length;
+			case Change.Place:
+				if (piece == Piece.SliderThumb || piece == Piece.SliderFill) {
+					// A thumb that a person drags stays under the finger.
+					return part.isPressed ? Move.none() : distance < 120.0 ? self.shortWay : self.longWay;
+				}
+				return self.thumb;
+			case Change.Form, Change.Color, Change.Text, Change.Depth, Change.Focus:
+				// The items of a menu change at once.
+				return piece == Piece.MenuItem ? Move.none() : piece == Piece.SwitchTrack ? self.track : self.basic;
+		}
+	}
+
+	/// Nearly everything is 14 on 20. A button is a little stronger, and so is the chosen row of a list.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		if (use == TextUse.Reading && role == Font.Body) {
+			return TextStyle(self.sans, 16.0, 24.0);
+		}
+		switch (piece) {
+			case Piece.Button:
+				return part.isTouched || part.scale == Scale.Large ? TextStyle(self.sans, 14.0, 20.0, 600.0) : TextStyle(self.sans, 14.0, 20.0, 500.0);
+			case Piece.Segment, Piece.Tab:
+				return TextStyle(self.sans, 14.0, 20.0, 600.0);
+			case Piece.Tooltip:
+				return TextStyle(self.sans, 14.0, 18.0, 600.0, -0.0107);
+			case Piece.Badge:
+				return TextStyle(self.sans, 12.0, 18.0, 600.0);
+			case Piece.Field, Piece.SearchField:
+				return part.scale == Scale.Large ? TextStyle(self.sans, 17.0, 24.0) : TextStyle(self.sans, 14.0, 20.0);
+			default:
+				break;
+		}
+		switch (role) {
+			case Font.Caption:
+				return TextStyle(self.sans, 12.0, 18.0);
+			case Font.Headline:
+				// A heading above a card is no title of a dialog.
+				return piece == Piece.Header ? TextStyle(self.sans, 14.0, 20.0, part.place == Place.Window ? 600.0 : 400.0) : TextStyle(self.sans, 18.0, 25.2, 600.0);
+			case Font.Title:
+				return part.place == Place.Dialog ? TextStyle(self.sans, 18.0, 25.2, 600.0) : TextStyle(self.sans, 24.0, 28.0);
+			case Font.LargeTitle:
+				return TextStyle(self.sans, 32.0, 38.0, 600.0);
+			case Font.Body, Font.Subheadline:
+				return TextStyle(self.sans, 14.0, 20.0, piece == Piece.Row && part.isOn && part.place == Place.List ? 500.0 : 400.0);
+		}
+	}
+
+	/// Thin outlines, which are smaller at the end of a control. The signs of a player are filled.
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		bool isSmall = part.scale == Scale.Small || piece == Piece.Picker || piece == Piece.SearchField || icon == IconKind.ChevronRight || icon == IconKind.ChevronDown;
+		return isSmall ? Glyph(icon, 16.0, GlyphForm.Outline, 1.2) : Glyph(icon, 20.0, GlyphForm.Outline, 1.33);
+	}
+
+	private Paint ink(Part part, Tone tone) {
+		return Paint.flat(part.color(tone));
+	}
+
+	private Look plate(Part part, Tone ground, Tone text, f64 corner) {
+		return Look.on(self.ink(part, ground), self.ink(part, text), corner);
+	}
+
+	private Look pill(Part part, Tone ground, Tone text) {
+		return self.plate(part, ground, text, part.height / 2.0);
+	}
+
+	/// A light ground of a strong color. With more contrast there is a line instead.
+	private Look soft(Part part, Tone ground, Tone text) {
+		return part.isHighContrast ? Look.bare(self.ink(part, text)).round(Corners.all(4.0)).bordered(self.line(part, text)) : Look.on(self.ink(part, ground).faded(0.15), self.ink(part, text), 4.0);
+	}
+
+	/// One point, inside, so that it takes no room.
+	private Edge line(Part part, Tone tone) {
+		return Edge(self.ink(part, tone), 1.0);
+	}
+
+	/// Half a point around what floats: outside in the light, and inside in the dark.
+	private Edge hairline(Part part) {
+		return Edge(self.ink(part, LINE), 0.5, part.isDark ? EdgeSide.Inside : EdgeSide.Outside);
+	}
+
+	private bool isSheet(Part part) {
+		return part.windowWidth > 0.0 && part.windowWidth < NARROW;
+	}
+
+	/// The plate gets smaller, and what is on it stays. A wide one gets less smaller, so that its ends don't run away from the finger.
+	private Look pressed(Look look, Part part) {
+		f64 size = part.width <= 80.0 ? 0.96 : part.width <= 150.0 ? 0.97 : part.width <= 220.0 ? 0.98 : part.width <= 600.0 ? 0.985 : 0.995;
+		return self.ringed(self.usable(part.isPressed ? look.scaled(size, part, content = false) : look, part), part);
+	}
+
+	/// Only for a person who came here with the keys.
+	private Look ringed(Look look, Part part) {
+		return part.isFocused ? look.focused(Edge(self.ink(part, RING), 2.0, EdgeSide.Outside, 2.0)) : look;
+	}
+
+	private Look usable(Look look, Part part) {
+		return part.isEnabled || part.isHighContrast ? look : look.faded(0.5);
+	}
+}
