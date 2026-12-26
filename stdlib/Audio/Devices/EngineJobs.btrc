@@ -75,6 +75,8 @@ enum EngineRequest {
 	Watch,
 	/// Somebody wants to know whether the app may record.
 	WatchMicrophone,
+	/// The app asks the user whether it may record.
+	AskForMicrophone,
 	/// The user has answered.
 	Answer(MicrophoneAccess access),
 	/// The system has said something, or the time for the next look has come.
@@ -90,6 +92,8 @@ enum EngineReport {
 	Halt(i64 stream, i64 start),
 	Devices(Vector<AudioDevice> devices),
 	Microphone(MicrophoneAccess access),
+	/// The answer to one question of the app's. `failure` says why the system couldn't ask, or is "".
+	Answered(MicrophoneAccess access, string failure),
 	/// There are new levels.
 	Levels(i64 stream),
 }
@@ -203,6 +207,8 @@ class EngineJobs {
 	private const RetryPause refusal = RetryPause(REFUSAL_PAUSE);
 	private bool isAccessWatched = false;
 	private MicrophoneAccess toldAccess = MicrophoneAccess.Undecided;
+	/// How many questions of the app's have no answer yet.
+	private i64 openQuestions = 0;
 
 	@send EngineJobs(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels, UnstartedJobQueue<EngineRequest> requests) {
 		self.link = link;
@@ -248,6 +254,9 @@ class EngineJobs {
 				self.tellDevices(null);
 			case EngineRequest.WatchMicrophone:
 				self.isAccessWatched = true;
+			case EngineRequest.AskForMicrophone:
+				self.openQuestions += 1;
+				self.askForApp();
 			case EngineRequest.Answer(access):
 				self.noteAccess(access);
 			case EngineRequest.Look:
@@ -453,13 +462,40 @@ class EngineJobs {
 			return true;
 		}
 		if (self.accessNow(microphone) == MicrophoneAccess.Undecided) {
-			UnstartedJobQueue<EngineRequest> requests = self.requests;
-			microphone.askForMicrophone((access) => {
-				requests.add(EngineRequest.Answer(access));
-			});
-			self.noteAccess(MicrophoneAccess.Asking);
+			self.ask(microphone);
 		}
 		return self.access == MicrophoneAccess.Allowed;
+	}
+
+	private void ask(IMicrophoneAccess microphone) {
+		UnstartedJobQueue<EngineRequest> requests = self.requests;
+		microphone.askForMicrophone((access) => {
+			requests.add(EngineRequest.Answer(access));
+		});
+		self.noteAccess(MicrophoneAccess.Asking);
+	}
+
+	/// Asks for the app. After a no too: the user can have changed that a moment ago, and Android shows its question a second time.
+	private void askForApp() {
+		try {
+			IMicrophoneAccess? microphone = self.devices().backend as IMicrophoneAccess?;
+			MicrophoneAccess access = microphone == null ? self.access || MicrophoneAccess.Allowed : self.accessNow(microphone);
+			if (microphone != null && access != MicrophoneAccess.Allowed && access != MicrophoneAccess.Asking) {
+				self.ask(microphone);
+			} else if (access != MicrophoneAccess.Asking) {
+				self.noteAccess(access);
+			}
+		} catch (IError failed) {
+			self.answerApp(self.access || MicrophoneAccess.Undecided, failed.message());
+		}
+	}
+
+	/// Answers the app's questions.
+	private void answerApp(MicrophoneAccess access, string failure) {
+		while (self.openQuestions > 0) {
+			self.openQuestions -= 1;
+			self.link.tell(EngineReport.Answered(access, failure));
+		}
 	}
 
 	/// What the user has decided. After a no the system is asked again only after a pause, and after a yes not at all.
@@ -486,6 +522,9 @@ class EngineJobs {
 		}
 		self.access = access;
 		self.tellAccess();
+		if (access == MicrophoneAccess.Allowed || access == MicrophoneAccess.Refused) {
+			self.answerApp(access, "");
+		}
 	}
 
 	private void move(i64 number, StreamMove? to) {

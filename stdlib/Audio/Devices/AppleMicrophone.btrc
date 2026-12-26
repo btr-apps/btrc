@@ -2,16 +2,36 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.Apple.RawAppleMicrophone;
-import Library.Core.Concurrency.{AtomicSlot, Mutex};
+import Library.Core.Concurrency.Mutex;
 
-/// The system's question. The program has at most one, and keeps it: the system calls the block at any time.
+/// Who wants to know what the user answers.
+class MicrophoneWaiters {
+	private static Mutex<Vector<@realtime @send Function<void(MicrophoneAccess)>>> all = Mutex<Vector<@realtime @send Function<void(MicrophoneAccess)>>>([]);
+
+	private MicrophoneWaiters() {}
+
+	/// Returns whether it's the first, who has to have the system ask.
+	@send static bool add(@realtime @send Function<void(MicrophoneAccess)> answered) {
+		MutexGuard<Vector<@realtime @send Function<void(MicrophoneAccess)>>> guard = MicrophoneWaiters.all.lock();
+		guard.value.push(answered);
+		return guard.value.length == 1;
+	}
+
+	@send static void tell(MicrophoneAccess access) {
+		MutexGuard<Vector<@realtime @send Function<void(MicrophoneAccess)>>> guard = MicrophoneWaiters.all.lock();
+		for answered in guard.value {
+			answered(access);
+		}
+		guard.value.clear();
+	}
+}
+
+/// The system's question. The program has one and keeps it, since the system calls the block when it wants.
 class MicrophoneQuestion {
-	static AtomicSlot<MicrophoneQuestion> asked = AtomicSlot<MicrophoneQuestion>();
-	/// Who wants to know that there is an answer.
-	static Mutex<Vector<@realtime @send Function<void(MicrophoneAccess)>>> waiting = Mutex<Vector<@realtime @send Function<void(MicrophoneAccess)>>>([]);
+	private static Mutex<Vector<MicrophoneQuestion>> made = Mutex<Vector<MicrophoneQuestion>>([]);
 	@closes private const MicrophoneAnswer block = MicrophoneAnswer((granted) => {
 		try {
-			MicrophoneQuestion.tellAll(granted ? MicrophoneAccess.Allowed : MicrophoneAccess.Refused);
+			MicrophoneWaiters.tell(granted ? MicrophoneAccess.Allowed : MicrophoneAccess.Refused);
 		} catch (IError nobodyLeft) {}
 	});
 
@@ -21,22 +41,15 @@ class MicrophoneQuestion {
 		self.block.close();
 	}
 
-	@send private static void tellAll(MicrophoneAccess access) {
-		MutexGuard<Vector<@realtime @send Function<void(MicrophoneAccess)>>> guard = MicrophoneQuestion.waiting.lock();
-		for answered in guard.value {
-			answered(access);
-		}
-		guard.value.clear();
-	}
-
+	/// Has the system ask, unless it does so already. If the user has decided before, it calls the block without a question. It may do
+	/// so at once, so the lock of those who wait is free here.
 	@send static void ask(@realtime @send Function<void(MicrophoneAccess)> answered) {
-		MutexGuard<Vector<@realtime @send Function<void(MicrophoneAccess)>>> guard = MicrophoneQuestion.waiting.lock();
-		guard.value.push(answered);
-		guard.unlock();
-		if (MicrophoneQuestion.asked.isEmpty) {
-			MicrophoneQuestion question = MicrophoneQuestion();
-			AVAudioApplication_requestRecordPermissionWithCompletionHandler(question.block);
-			MicrophoneQuestion.asked.tryPut(question);
+		if (MicrophoneWaiters.add(answered)) {
+			MutexGuard<Vector<MicrophoneQuestion>> guard = MicrophoneQuestion.made.lock();
+			if (guard.value.isEmpty) {
+				guard.value.push(MicrophoneQuestion());
+			}
+			AVAudioApplication_requestRecordPermissionWithCompletionHandler(guard.value[0].block);
 		}
 	}
 }

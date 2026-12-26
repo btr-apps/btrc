@@ -416,6 +416,72 @@ void main() {
             "MicrophoneAccess.Allowed 0"])
 
 
+    def test_a_record_button_asks_from_its_handler_and_hears_the_answer_on_the_main_thread(self):
+        lines = self.run_lines("""
+/// A system whose app doesn't say why it records.
+class Silent implements IAudioDeviceBackend, IMicrophoneAccess {
+	const VirtualAudioBackend all = VirtualAudioBackend.simple(48000.0, 128);
+	public const AudioBackendKind kind = AudioBackendKind.Virtual;
+
+	@send Silent() {}
+	public string name { get => "Silent"; }
+	public Vector<AudioDevice> devices() { return self.all.devices(); }
+	public i64 deviceVersion() { return self.all.deviceVersion(); }
+	public bool runsTogether(DeviceRequest request) { return self.all.runsTogether(request); }
+	public DeviceStream open(DeviceRequest request) { return self.all.open(request); }
+	public MicrophoneAccess microphoneAccess { get => MicrophoneAccess.Undecided; }
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) { throw StateError("the app doesn't say why"); }
+}
+
+/// What a button does.
+class RecordButton {
+	const AudioEngine audio;
+	Vector<MicrophoneAccess> answers = [];
+	RecordButton(AudioEngine audio) { self.audio = audio; }
+	@ui void press() { self.audio.askForMicrophone((access) => { self.answers.push(access); }); }
+}
+
+void press(VirtualAudioBackend devices, RecordButton button, string what) {
+	button.press();
+	until(devices, what, () => button.answers.length > 0);
+	Console.print(f"{what}: {button.answers}, {button.audio.microphone} '{button.audio.microphoneFailure}'");
+	button.answers.clear();
+}
+
+void main() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	devices.setMicrophoneAccess(MicrophoneAccess.Undecided);
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	RecordButton button = RecordButton(audio);
+	button.press();
+	button.press();
+	Console.print(button.answers.length);
+	until(devices, "the question", () => audio.microphone == MicrophoneAccess.Asking);
+	Console.print(devices.questions);
+	devices.setMicrophoneAccess(MicrophoneAccess.Refused);
+	until(devices, "the no", () => button.answers.length == 2);
+	Console.print(f"{button.answers} '{audio.microphoneFailure}'");
+	button.answers.clear();
+	button.press();
+	until(devices, "a second question", () => devices.questions == 1);
+	devices.setMicrophoneAccess(MicrophoneAccess.Allowed);
+	until(devices, "a yes", () => button.answers.length == 1);
+	button.answers.clear();
+	press(devices, button, "again");
+	press(devices, RecordButton(AudioEngine(records = true, connect = () => Silent())), "no reason");
+	audio.close();
+	try {
+		button.press();
+	} catch (IError closed) { Console.print(closed.message()); }
+}
+""", imports="import Library.Audio.Devices.DeviceBackend;\n")
+        no = "this program may not record: the user can allow it in the settings of the system, under privacy, microphone"
+        self.assertEqual(lines, [
+            "0", "1", f"[MicrophoneAccess.Refused, MicrophoneAccess.Refused] '{no}'",
+            "again: [MicrophoneAccess.Allowed], MicrophoneAccess.Allowed ''",
+            "no reason: [MicrophoneAccess.Undecided], MicrophoneAccess.Undecided 'the app doesn't say why'", "the audio engine is closed"])
+
+
 class ProgramEndTests(EngineProgram):
     def test_a_program_that_ends_while_it_plays_fades_out(self):
         lines = self.run_lines("""

@@ -67,6 +67,9 @@ public class AudioEngine {
 	private const StateList<AudioDevice> outputList = StateList<AudioDevice>();
 	private const StateList<AudioDevice> inputList = StateList<AudioDevice>();
 	private const State<MicrophoneAccess> access = State(MicrophoneAccess.Undecided);
+	private const State<string> whyNoMicrophone = State("");
+	/// Who has asked for the microphone and has no answer yet, in the order of the questions.
+	private Vector<@ui Function<void(MicrophoneAccess)>> asked = [];
 	private Vector<WeakRef<AudioStreamControls>> streams = [];
 	private i64 streamCount = 0;
 	private bool isWatching = false;
@@ -147,6 +150,24 @@ public class AudioEngine {
 		}
 	}
 
+	/// Why the app may not record, or "" if nothing speaks against it. It's there after a no, and when the system couldn't ask.
+	public string microphoneFailure { get => self.whyNoMicrophone.value; }
+
+	/// Asks the user whether the app may record, such as when a "Record" button is pressed for the first time, and calls `answered` once
+	/// with the answer. It returns at once. A stream with an input asks by itself, so an app needs this only to ask earlier, or to
+	/// do something else after a no.
+	///
+	/// The answer is `Allowed` or `Refused`, or `Undecided` if the system couldn't show its question; `microphoneFailure` then says why. If
+	/// the user has said yes before, and on a system that doesn't ask, such as Linux and Windows, it comes without a question. macOS and
+	/// iOS ask only once: after a no the user has to change it in the settings.
+	public void askForMicrophone(@ui Function<void(MicrophoneAccess)> answered) {
+		if (self.link.isOver) {
+			throw StateError("the audio engine is closed");
+		}
+		self.request(EngineRequest.AskForMicrophone);
+		self.asked.push(answered);
+	}
+
 	/// Fades out and closes all streams, and lets go of the devices.
 	public void close() {
 		for reference in self.streams.clone() {
@@ -218,6 +239,12 @@ public class AudioEngine {
 				self.find(number)?.showLevels();
 			case EngineReport.Microphone(access):
 				self.access.value = access;
+				self.whyNoMicrophone.value = access == MicrophoneAccess.Refused ? REFUSED_MICROPHONE : "";
+			case EngineReport.Answered(access, failure):
+				if (failure != "") {
+					self.whyNoMicrophone.value = failure;
+				}
+				self.asked.removeAt(0)(access);
 			case EngineReport.Devices(devices):
 				followDevices(self.outputList, devices.filter((device) => device.outputs.count > 0));
 				followDevices(self.inputList, devices.filter((device) => device.inputs.count > 0));
