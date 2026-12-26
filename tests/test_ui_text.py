@@ -291,6 +291,7 @@ import Library.Core.Data.JSON;
 import Library.System.{Env, File};
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 void main() {
@@ -301,12 +302,12 @@ void main() {
 		for text in JSON.asArray(JSON.parse(File.readText(Env.getOr("TEXTS", "")))) || [] {
 			string shown = JSON.asString(text) || "";
 			for size in sizes {
-				TextExtent whole = texts.measure(Handle(1), shown, size);
+				TextExtent whole = texts.measure(Handle(1), shown, TextFont(size));
 				string heights = "";
 				for (f64 width = 60.0; width <= 400.0; width += 7.0) {
 					// A label has 2 points of room on each side of its text.
-					i64 lines = width - 4.0 < whole.width ? texts.countLines(Handle(1), shown, size, width - 4.0) : whole.lines;
-					heights = f"{heights}{f64(lines) * whole.lineHeight} ";
+					i64 lines = width - 4.0 < whole.width ? texts.countLines(Handle(1), shown, TextFont(size), width - 4.0) : whole.lines;
+					heights = f"{heights}{whole.heightOf(lines)} ";
 				}
 				Console.print(heights);
 			}

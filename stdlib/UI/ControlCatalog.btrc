@@ -60,6 +60,8 @@ public const u64 PROP_BIT_IMAGE = u64(1) << 25;
 public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
 /// Dirty bit: the limit of lines of a label changed.
 public const u64 PROP_BIT_MOST_LINES = u64(1) << 27;
+/// Which item of a list the node shows, how many there are, and whether it's selected or open. `shownItemOf` gives that.
+public const u64 PROP_BIT_ITEM = u64(1) << 28;
 
 /// What the size of a control depends on that isn't the size the app gives it.
 const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
