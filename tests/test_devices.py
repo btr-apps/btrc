@@ -26,13 +26,9 @@ class TestDevices(unittest.TestCase):
                         self.skipTest(f"no {name} here: {why}")
                     said = run_on(name, PROGRAM, ["ä", "two words"])
                     self.assertEqual((said.exit, sorted(said.output.splitlines())), (7, ["an error line", "argument two words", "argument ä"]))
-                    if here.has_files:
-                        said = run_on(name, PROGRAM, [given.name], files=[given])
-                        self.assertEqual(sorted(said.output.splitlines()), ["an error line", "argument given.txt", "given ä file"])
-                        self.assertEqual((said.exit, said.files), (7, {"left.txt": "ä file and left".encode()}))
-                    else:
-                        with self.assertRaisesRegex(ValueError, f"no files on {name}"):
-                            run_on(name, PROGRAM, files=[given])
+                    said = run_on(name, PROGRAM, [given.name], files=[given])
+                    self.assertEqual(sorted(said.output.splitlines()), ["an error line", "argument given.txt", "given ä file"])
+                    self.assertEqual((said.exit, said.files), (7, {"left.txt": "ä file and left".encode()}))
 
     def test_random_numbers_of_each_system(self):
         for name in DEVICES:
