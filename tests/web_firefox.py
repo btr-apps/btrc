@@ -1,7 +1,7 @@
 """Firefox without a window, behind the calls of `Browser` in web_chrome.py. It listens to WebDriver BiDi on a web socket of this computer.
 
 What BiDi doesn't have, a script in the browser itself does: more contrast and less motion, an input method, a finger's screen, and what
-a screen reader finds. Firefox takes such scripts only because it was started with `--remote-allow-system-access`."""
+a screen reader finds. Firefox takes such scripts only because it was started with `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS`, and only this test's own Firefox is, which has a profile of its own."""
 
 import base64
 import json
@@ -101,8 +101,8 @@ class Firefox(Browser):
         self.socket = None
         with open(Path(self.home) / "stderr", "wb") as errors:
             self.process = subprocess.Popen(
-                [program, "--headless", "--no-remote", "--profile", str(profile), "--remote-debugging-port", "0", "--remote-allow-system-access", "about:blank"],
-                env={**os.environ, "HOME": self.home, "MOZ_CRASHREPORTER_DISABLE": "1", "GNOME_ACCESSIBILITY": "1"}, start_new_session=True,
+                [program, "--headless", "--no-remote", "--profile", str(profile), "--remote-debugging-port", "0", "about:blank"],
+                env={**os.environ, "HOME": self.home, "MOZ_CRASHREPORTER_DISABLE": "1", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         try:
             self._connect(profile / "WebDriverBiDiServer.json")
@@ -200,7 +200,14 @@ class Firefox(Browser):
         self._perform({"type": "pointer", "id": by, "parameters": {"pointerType": by}, "actions": list(actions)})
 
     def click(self, x: float, y: float, button: str = "left", by: str = "mouse") -> None:
-        """Presses at this place with a mouse or a pen."""
+        """Presses at this place with a mouse or a pen. BiDi has no pen yet, so the window that nobody sees makes its events."""
+        if by == "pen":
+            self._inside(f"""const box = gBrowser.selectedBrowser.getBoundingClientRect();
+                for (const kind of ["mousemove", "mousedown", "mouseup"]) {{
+                    const isDown = Number(kind === "mousedown"), pen = {{ button: 0, clickCount: 1, buttons: isDown, inputSource: 2, pointerId: 3, pressure: isDown / 2 }};
+                    window.synthesizeMouseEvent(kind, box.x + {x}, box.y + {y}, pen, {{ isDOMEventSynthesized: false, isWidgetEventSynthesized: false }});
+                }}""")
+            return
         self._point(by, {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": BUTTONS[button]}, {"type": "pointerUp", "button": BUTTONS[button]})
 
     def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:
@@ -218,10 +225,12 @@ class Firefox(Browser):
             {"type": "keyUp", "value": KEYS.get(key, key)}, *({"type": "keyUp", "value": name} for name in reversed(held))]})
 
     def touch(self, *places: tuple[float, float]) -> None:
-        """Puts a finger on the first place, moves it over the others, and lifts it."""
-        (x, y), *others = places
-        self._point("touch", {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": 0},
-                    *({"type": "pointerMove", "x": x, "y": y, "duration": 16} for x, y in others), {"type": "pointerUp", "button": 0})
+        """Puts a finger on the first place, moves it over the others, and lifts it. The window that nobody sees gets the touch. One of
+        BiDi's only gives the page events, and scrolls nothing."""
+        self._inside(f"""const box = gBrowser.selectedBrowser.getBoundingClientRect(), scale = window.devicePixelRatio, places = {json.dumps(places)};
+            const touch = (kind, [x, y]) => window.windowUtils.sendNativeTouchPoint(1, kind, (window.mozInnerScreenX + box.x + x) * scale, (window.mozInnerScreenY + box.y + y) * scale, 1, 90);
+            for (const place of places) {{ touch(window.windowUtils.TOUCH_CONTACT, place); await new Promise((done) => setTimeout(done, 16)); }}
+            touch(window.windowUtils.TOUCH_REMOVE, places.at(-1));""")
 
     def take_fingers(self) -> None:
         """Has a screen for fingers from now on."""
@@ -232,7 +241,8 @@ class Firefox(Browser):
         self.take_fingers()
 
     def take_keys(self) -> None:
-        """Gives the page the keys. `focusmanager.testmode` has done that."""
+        """Gives the page the keys. `focusmanager.testmode` has given them to the window, though nobody looks at it."""
+        self._inside("gBrowser.selectedBrowser.focus();")
 
     def reload_as(self, agent: str) -> None:
         """Loads the page again for a browser that calls itself `agent`."""

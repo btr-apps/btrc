@@ -1,6 +1,7 @@
 //! Window: a window of an app with its title, its toolbar and its content.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Memory.Runtime;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
@@ -16,7 +17,9 @@ public class Window {
 	/// The size that the window opens with, in points.
 	public const f64 width;
 	public const f64 height;
-	View? content = null;
+	private View? content = null;
+	/// Builds the content with the newest functions, if live reload runs the app.
+	private @ui Function<View()>? newest = null;
 	Vector<View> tools = [];
 	View? mounted = null;
 	/// The session that shows it, if `UI.run` has opened it.
@@ -53,9 +56,11 @@ public class Window {
 		self.session.backend?.closeWindow();
 	}
 
-	/// What the window shows.
-	public Window body(View content) {
-		self.content = content;
+	/// What the window shows. While live reload runs the app, the argument is evaluated again after each edit, so the window then shows
+	/// what the newest functions build, and what a person does in it goes on.
+	public Window body(@lazy @ui Function<View()> content) {
+		self.content = content();
+		self.newest = Runtime.patchCount() < 0 ? null : content;
 		return self;
 	}
 
@@ -93,11 +98,41 @@ public class Window {
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
+		if (self.newest != null) {
+			// The host keeps the window for this, since an app can let go of it as soon as its nodes are there.
+			host.renew = () => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					self.renew(live);
+				}
+			};
+		}
 		return made;
+	}
+
+	/// Builds what the window shows once more. An app that gives the window the same view again has nothing newer to show, and after an
+	/// error in its functions the window stays as it was.
+	private void renew(ControlHost host) {
+		View? old = self.content;
+		@ui Function<View()>? newest = self.newest;
+		if (old == null || newest == null) {
+			return;
+		}
+		View now = old;
+		try {
+			now = newest();
+		} catch (IError error) {
+			Console.printError(f"the window '{self.title}' stays as it was: {error.message()}");
+		}
+		if (now !== old) {
+			now.grow().replace(host, old);
+			self.content = now;
+		}
 	}
 
 	/// Takes the window's nodes away and ends their bindings.
 	public void unmount(ControlHost host) {
+		host.renew = null;
 		self.mounted?.unmount(host);
 		self.mounted = null;
 	}

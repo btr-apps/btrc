@@ -58,6 +58,8 @@ class DomBackend implements IUIBackend {
 	private bool wasStill;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
 	private Point? menuPoint = null;
+	/// The menu that opened last.
+	@weak private WebMenu? menuShown = null;
 	private bool isClosed = false;
 
 	DomBackend(DomJobs jobs) {
@@ -864,7 +866,10 @@ class DomBackend implements IUIBackend {
 				Point place = at || Point(asked.x, asked.bottom);
 				self.menuPoint = at;
 				try {
-					(menu.peer as WebMenu?)?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
+					self.menuShown?.hide();
+					WebMenu? shown = menu.peer as WebMenu?;
+					self.menuShown = shown;
+					shown?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
 				} finally {
 					self.menuPoint = null;
 				}

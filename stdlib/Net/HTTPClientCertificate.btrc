@@ -18,10 +18,16 @@ public class HTTPClientCertificate {
 
 	HTTPClientCertificate(X509Certificate certificate) {
 		self.name = certificate.subjectCommonName;
-		self.hosts = certificate.sanDNSNames.clone();
-		self.mails = certificate.sanMailAddresses.clone();
-		self.links = certificate.sanURIs.clone();
+		self.hosts = HTTPClientCertificate.listOf(certificate.sanDNSNames);
+		self.mails = HTTPClientCertificate.listOf(certificate.sanMailAddresses);
+		self.links = HTTPClientCertificate.listOf(certificate.sanURIs);
 		self.hash = SHA256.hashHex(certificate.rawDER);
+	}
+
+	private static Vector<string> listOf(const MemoryRange<string> names) {
+		Vector<string> list = Vector<string>(names.length);
+		list.extend(names);
+		return list;
 	}
 
 	/// The common name of the subject, or an empty text.

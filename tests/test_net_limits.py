@@ -187,7 +187,6 @@ DEFAULTS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.Ed25519Keys;
 import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, Transport};
 import Library.Core.Time.Clock;
-import Library.System.File;
 
 /// Turned on, it leaves no room in the connection's buffer before the next write, whose time counts from `startNs`.
 class Stuffing {
@@ -272,6 +271,17 @@ class StuffedTransport implements ITransport {
 	}
 }
 
+/// `tcp`, once something has come from it. The time of a handshake begins then.
+TCPStream onceItSpeaks(@closes TCPStream tcp) {
+	try {
+		tcp.pollReadable(300000);
+		return tcp;
+	} catch (IError e) {
+		tcp.close();
+		throw e;
+	}
+}
+
 /// Says how `what` ended and whether that took about `limitMs`.
 void report(string what, i64 startNs, i64 limitMs) {
 	i64 tookMs = (Clock.monotonicNanos() - startNs) / 1000000;
@@ -305,7 +315,7 @@ void main() {
 			TLSStream.connect(peer, config).close();
 			report("shook hands", start, 0);
 		} else if (step == "tls-server") {
-			TLSServerConfig serving = TLSServerConfig.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+			TLSServerConfig serving = TLSServerConfig.fromPEMFiles(Runtime.arg(4), Runtime.arg(5));
 			if (limit > 0) {
 				serving.handshakeTimeoutMs = limit;
 			}
@@ -331,7 +341,7 @@ void main() {
 			report("closed", stuffing.startNs, limit > 0 ? limit : 2000);
 		} else {
 			// The other side of `channel-close`: after its handshake it waits until it is stopped.
-			ChannelStream channel = ChannelStream.server(TCPStream.connect(peer), own, keys);
+			ChannelStream channel = ChannelStream.server(onceItSpeaks(TCPStream.connect(peer)), own, keys);
 			try {
 				channel.receive();
 			} finally {
@@ -411,19 +421,22 @@ class TestDefaultDeadlines(LimitsTestCase):
 
     def test_channel_close_with_a_peer_that_stopped_reading(self) -> None:
         def shakes_hands_and_stops(conn: socket.socket, done: threading.Event) -> None:
-            with socket.create_server(("127.0.0.1", 0)) as listener:
-                other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
-                with connection_of(other, listener, KILL_AFTER) as answering:
-                    for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
-                        while count > 0 and (data := source.recv(count)):
-                            target.sendall(data)
-                            count -= len(data)
-                    done.wait(KILL_AFTER)
-                other.kill()
-                other.wait()
+            for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
+                while count > 0 and (data := source.recv(count)):
+                    target.sendall(data)
+                    count -= len(data)
+            done.wait(KILL_AFTER)
+
         for limit in (0, 300):
-            with self.subTest(limit=limit), peer(shakes_hands_and_stops) as port:
-                self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
+            with self.subTest(limit=limit), socket.create_server(("127.0.0.1", 0)) as listener:
+                # This one is there first, since a program can take longer to start than a handshake may.
+                other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
+                try:
+                    with connection_of(other, listener, KILL_AFTER) as answering, peer(shakes_hands_and_stops) as port:
+                        self.assertEqual(self.ends("channel-close", port, limit), "closed in time")
+                finally:
+                    other.kill()
+                    other.wait()
 
 
 CHANNEL = """import Library.Core.Memory.Runtime;
@@ -665,7 +678,7 @@ string ask(SocketAddr address, string rootPem) {
 }
 
 void main() {
-	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2))));
+	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2)));
 	try {
 		SocketAddr address = server.localAddr();
 		string rootPem = File.readText(Runtime.arg(3));

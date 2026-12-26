@@ -140,11 +140,6 @@ interface ErrorEvent {
 };
 
 [Exposed=Window]
-interface ToggleEvent {
-  readonly attribute DOMString newState;
-};
-
-[Exposed=Window]
 interface PointerEvent {
   readonly attribute double clientX;
   readonly attribute double clientY;
