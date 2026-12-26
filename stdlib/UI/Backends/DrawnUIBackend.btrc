@@ -19,6 +19,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewportScroll;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -341,14 +342,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				if (node.isNone) {
 					continue;
 				}
-				// A node is seen through all viewports around it, and fades with all that it's in.
+				// A node is seen through the views around it that cut it off, and fades with all that it's in.
 				painter.clip = PixelClip(0, 0, self.width, self.height);
+				i64 cutter = cutterOf(nodes, slot);
+				while (cutter >= 0) {
+					painter.clip = painter.clip.within(self.seenAt(nodes, frame, cutter), self.backingScale);
+					cutter = cutterOf(nodes, cutter);
+				}
 				f64 share = 1.0;
 				i64 around = nodes.parentSlots[slot];
 				while (around >= 0) {
-					if (nodes.kinds[around] == ControlKind.Viewport) {
-						painter.clip = painter.clip.within(self.seenAt(nodes, frame, around), self.backingScale);
-					}
 					share *= nodes.opacities[around];
 					around = nodes.parentSlots[around];
 				}

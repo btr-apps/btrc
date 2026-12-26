@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{ControlHost, FocusScopes, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -67,6 +67,19 @@ f64 stepInto(f64 start, f64 length, f64 from, f64 end) {
 		return 0.0;
 	}
 	return above < 0.0 ? Math.max(above, below) : below > 0.0 ? Math.min(above, below) : 0.0;
+}
+
+/// The slot of the nearest view around the one in `slot` that scrolls, and so cuts off what is beyond its edges, or -1. What opens over
+/// the window, such as a popover or a dialog, isn't cut off by the view that it belongs to.
+i64 cutterOf(NodeStorage nodes, i64 slot) {
+	i64 at = slot;
+	while (at >= 0 && !isLayer(nodes.kinds[at]) && (nodes.flags[at] & NODE_FLAG_OVER_WINDOW) == 0) {
+		at = nodes.parentSlots[at];
+		if (at >= 0 && nodes.kinds[at] == ControlKind.Viewport) {
+			return at;
+		}
+	}
+	return -1;
 }
 
 /// The innermost view around `node` that scrolls, or none before its window, dialog or popover.
