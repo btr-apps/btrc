@@ -14,7 +14,7 @@ import Library.Core.Memory.HeapUnit;
 import Library.Core.Memory.Memory;
 
 /// The units of a heap. `HEAP_STATE` has one of the two states below. Only its thread may read it without the heap's
-/// lock.
+/// lock. It leads to the heap that was made before this one, which never changes.
 const i64 HEAP_STATE = 0;
 const u64 HEAP_LIVES = 0;
 const u64 HEAP_ENDED = 1;
@@ -31,11 +31,13 @@ const i64 EMPTY = 3;
 const i64 PENDING = 4;
 /// The spans that aren't locked and whose blocks are all in use, from the newest on, and how many there are.
 const i64 FULL = 5;
-/// The oldest of them.
+/// The oldest of them, and how many spans the thread has given back or kept in rows since it last looked at a heap's
+/// rows.
 const i64 LAST_FULL = 6;
-/// Rows of spans that the thread has freed, from the newest on, and how many spans they have together.
+/// Rows of spans that the thread has freed, from the newest on, and how many spans they have together. They are for
+/// whoever has the lock.
 const i64 ROWS = 7;
-/// The oldest of them.
+/// The oldest of them, and 1 if the thread has kept or taken one since somebody last looked.
 const i64 LAST_ROW = 8;
 /// The batches of blocks that belong to other heaps, one for each lock. A batch has the heap and the number of its
 /// blocks, then the first block.
@@ -62,6 +64,9 @@ const u64 KEEP_FULL = 16;
 /// its memory from the system again.
 const u64 KEEP_IN_ROWS = 16;
 const i64 MOST_IN_ROW = 8;
+/// After so many spans a thread looks at the rows of a heap, the next one each time. If a thread hasn't used its rows
+/// between two looks, they go back. A pool of 64 threads could keep 64 MB otherwise while it sleeps.
+const u64 LOOK_AFTER = 64;
 /// How many bytes of a span become blocks at once, so that the system gives memory only for those in use.
 const i64 MAKE_AT_ONCE = 4096;
 
@@ -242,12 +247,13 @@ const u64 MADE_SHIFT = 32;
 	setLink(header, PREVIOUS, null);
 }
 
-/// Gives spans from a list back that begins with `header`.
+/// Gives a list back that begins with `header`: spans that had small blocks, or rows.
 @noThrow void giveList(Address<HeapUnit>? header) {
 	Address<HeapUnit>? given = header;
 	while (given != null) {
 		Address<HeapUnit>? next = linkAt(given, NEXT);
-		giveSpans(given, 1);
+		i64 count = i64(numberAt(given, OWNER) >> SPAN_BITS);
+		giveSpans(given, count == 0 ? 1 : count);
 		given = next;
 	}
 }
@@ -262,16 +268,24 @@ const u64 MADE_SHIFT = 32;
 		setLink(heap, EMPTY, linkAt(header, NEXT));
 		setNumber(heap, EMPTY, numberAt(heap, EMPTY) - 1);
 		giveSpans(header, 1);
+		countGiven(heap);
 	}
+}
+
+/// The lock for what other threads do with a heap.
+@inline @noThrow i64 lockOf(Address<HeapUnit> heap) {
+	return 1 + i64(numberAt(heap, RETURNED) & u64(HEAP_LOCKS - 1));
 }
 
 /// Keeps a row of `count` spans that the thread frees, and gives the oldest ones back if they are too many.
 @noThrow void keepRow(Address<HeapUnit> heap, Address<HeapUnit> header, i64 count) {
-	Address<HeapUnit>? next = linkAt(heap, ROWS);
 	setNumber(header, PREVIOUS, KIND_KEPT);
 	setNumber(header, NEXT, 0);
-	setLink(header, NEXT, next);
 	setLink(header, PREVIOUS, null);
+	i64 lock = lockOf(heap);
+	takeLock(lock);
+	Address<HeapUnit>? next = linkAt(heap, ROWS);
+	setLink(header, NEXT, next);
 	if (next != null) {
 		setLink(next, PREVIOUS, header);
 	} else {
@@ -279,12 +293,15 @@ const u64 MADE_SHIFT = 32;
 	}
 	setLink(heap, ROWS, header);
 	setNumber(heap, ROWS, numberAt(heap, ROWS) + u64(count));
-	giveRows(heap, KEEP_IN_ROWS);
+	setNumber(heap, LAST_ROW, 1);
+	Address<HeapUnit>? surplus = cutRows(heap, KEEP_IN_ROWS);
+	leaveLock(lock);
+	giveList(surplus);
+	countGiven(heap);
 }
 
-/// Takes a row out of the list of those that the thread keeps. Returns how many spans it has.
-@noThrow i64 unlistRow(Address<HeapUnit> heap, Address<HeapUnit> header) {
-	i64 count = i64(numberAt(header, OWNER) >> SPAN_BITS);
+/// Takes a row out of the list of those that a heap keeps, for whoever has the lock.
+@noThrow void unlistRow(Address<HeapUnit> heap, Address<HeapUnit> header) {
 	Address<HeapUnit>? next = linkAt(header, NEXT);
 	Address<HeapUnit>? previous = linkAt(header, PREVIOUS);
 	if (previous != null) {
@@ -299,23 +316,89 @@ const u64 MADE_SHIFT = 32;
 	}
 	setLink(header, NEXT, null);
 	setLink(header, PREVIOUS, null);
-	setNumber(heap, ROWS, numberAt(heap, ROWS) - u64(count));
-	return count;
+	setNumber(heap, ROWS, numberAt(heap, ROWS) - (numberAt(header, OWNER) >> SPAN_BITS));
 }
 
-/// Gives the oldest rows back until the thread keeps no more than `kept` spans in them.
-@noThrow void giveRows(Address<HeapUnit> heap, u64 kept) {
+/// Takes the oldest rows from a heap until it keeps no more than `kept` spans in them, for whoever has the lock.
+/// Returns a list of them.
+@noThrow Address<HeapUnit>? cutRows(Address<HeapUnit> heap, u64 kept) {
+	Address<HeapUnit>? cut = null;
 	while (numberAt(heap, ROWS) > kept) {
 		Address<HeapUnit>? header = linkAt(heap, LAST_ROW);
 		if (header == null) {
-			return;
+			return cut;
 		}
-		giveSpans(header, unlistRow(heap, header));
+		unlistRow(heap, header);
+		setLink(header, NEXT, cut);
+		cut = header;
+	}
+	return cut;
+}
+
+/// Gives all rows back that a heap keeps.
+@noThrow void giveRows(Address<HeapUnit> heap) {
+	i64 lock = lockOf(heap);
+	takeLock(lock);
+	Address<HeapUnit>? rows = cutRows(heap, 0);
+	leaveLock(lock);
+	giveList(rows);
+}
+
+/// Looks at one heap after the other, a heap in each call, and gives back the rows of one that hasn't used them since
+/// the last look. Its thread may sleep for long.
+@noThrow void lookAtRows() {
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? heap = linkAt(heapState(), NEXT_LOOK);
+	if (heap == null) {
+		heap = linkAt(heapState(), NEWEST_HEAP);
+	}
+	if (heap != null) {
+		setLink(heapState(), NEXT_LOOK, linkAt(heap, HEAP_STATE));
+	}
+	leaveLock(CHUNKS_LOCK);
+	if (heap == null) {
+		return;
+	}
+	i64 lock = lockOf(heap);
+	takeLock(lock);
+	Address<HeapUnit>? rows = numberAt(heap, LAST_ROW) == 0 ? cutRows(heap, 0) : null;
+	setNumber(heap, LAST_ROW, 0);
+	leaveLock(lock);
+	giveList(rows);
+}
+
+/// Counts spans that the thread is through with, and looks at the rows of a heap now and then.
+@noThrow void countGiven(Address<HeapUnit> heap) {
+	u64 given = numberAt(heap, LAST_FULL) + 1;
+	setNumber(heap, LAST_FULL, given % LOOK_AFTER);
+	if (given == LOOK_AFTER) {
+		lookAtRows();
 	}
 }
 
-/// Takes `count` spans in a row, or up to a quarter more, from those that the thread keeps or else from a chunk. It returns
-/// null if there is no memory.
+/// Takes a row of `count` spans, or of up to a quarter more, from those that a heap keeps, if there is one.
+@noThrow Address<HeapUnit>? takeKept(Address<HeapUnit> heap, i64 count) {
+	i64 lock = lockOf(heap);
+	takeLock(lock);
+	Address<HeapUnit>? header = linkAt(heap, ROWS);
+	while (header != null) {
+		i64 more = i64(numberAt(header, OWNER) >> SPAN_BITS) - count;
+		if (more >= 0 && more <= count / 4) {
+			unlistRow(heap, header);
+			setNumber(heap, LAST_ROW, 1);
+			break;
+		}
+		header = linkAt(header, NEXT);
+	}
+	leaveLock(lock);
+	if (header != null) {
+		setNumber(header, PREVIOUS, KIND_ROW);
+	}
+	return header;
+}
+
+/// Takes spans in a row for a block that needs `count`, from those that the thread keeps or else from a chunk. It
+/// returns null if there is no memory.
 @noThrow Address<HeapUnit>? takeRow(i64 count) {
 	Address<HeapUnit>? heap = ownHeap();
 	if (heap == null) {
@@ -326,22 +409,8 @@ const u64 MADE_SHIFT = 32;
 			heap = null;
 		}
 	}
-	Address<HeapUnit>? header = heap == null || count > MOST_IN_ROW ? null : linkAt(heap, ROWS);
-	while (header != null && heap != null) {
-		i64 more = i64(numberAt(header, OWNER) >> SPAN_BITS) - count;
-		if (more >= 0 && more <= count / 4) {
-			unlistRow(heap, header);
-			setNumber(header, PREVIOUS, KIND_ROW);
-			return header;
-		}
-		header = linkAt(header, NEXT);
-	}
-	return takeSpans(count, 1);
-}
-
-/// The lock for what other threads do with a heap.
-@inline @noThrow i64 lockOf(Address<HeapUnit> heap) {
-	return 1 + i64(numberAt(heap, RETURNED) & u64(HEAP_LOCKS - 1));
+	Address<HeapUnit>? header = heap == null || count > MOST_IN_ROW ? null : takeKept(heap, count);
+	return header == null ? takeSpans(count, 1) : header;
 }
 
 /// Counts what waits under the lock for a heap's thread, so that it needn't take the lock to know: whether there are
@@ -674,12 +743,12 @@ const i64 ROOM_CELL = 2;
 		setNumber(heapState(), HEAP_ROOM, left - 1);
 		setLink(heapState(), HEAP_ROOM, unitAt(heap, HEAP_UNITS));
 		setNumber(heapState(), ENDED_HEAPS, number + 1);
-	}
-	leaveLock(CHUNKS_LOCK);
-	if (heap != null) {
 		clearUnits(heap, HEAP_UNITS);
 		setNumber(heap, RETURNED, number);
+		setLink(heap, HEAP_STATE, linkAt(heapState(), NEWEST_HEAP));
+		setLink(heapState(), NEWEST_HEAP, heap);
 	}
+	leaveLock(CHUNKS_LOCK);
 	return heap;
 }
 
@@ -708,7 +777,8 @@ const i64 ROOM_CELL = 2;
 	return heap;
 }
 
-/// Gives everything back that the calling thread keeps for later, since the system has no more memory.
+/// Gives everything back that the calling thread keeps for later, and the rows of all threads, since the system has no
+/// more memory.
 @noThrow void giveKept() {
 	Address<HeapUnit>? heap = ownHeap();
 	if (heap != null) {
@@ -716,7 +786,13 @@ const i64 ROOM_CELL = 2;
 		while (takeReturned(heap, PUT_AT_ONCE)) {}
 		giveFirst(heap);
 		giveEmpty(heap, 0);
-		giveRows(heap, 0);
+	}
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? each = linkAt(heapState(), NEWEST_HEAP);
+	leaveLock(CHUNKS_LOCK);
+	while (each != null) {
+		giveRows(each);
+		each = linkAt(each, HEAP_STATE);
 	}
 	giveFreeChunks();
 }
@@ -776,7 +852,7 @@ const i64 ROOM_CELL = 2;
 @noThrow void endThread(Address<HeapUnit> heap) {
 	setOwnHeap(null);
 	returnBatches(heap);
-	giveRows(heap, 0);
+	giveRows(heap);
 	i64 lock = lockOf(heap);
 	while (true) {
 		while (takeReturned(heap, PUT_AT_ONCE)) {}

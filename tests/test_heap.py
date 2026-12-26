@@ -374,30 +374,31 @@ static void *make_and_wait(void *to) {
 	return NULL;
 }
 static void *make_free_and_wait(void *unused) {
-	empty(fill(30, 100000));
+	empty(fill(4, 100000));
 	(void)pthread_barrier_wait(&made_all);
 	(void)pthread_barrier_wait(&may_end);
 	return unused;
 }
-/* After threads that make 30 MB each and wait. This one frees what they leave. */
-static int64_t after(void *(*thread)(void *)) {
-	pthread_t threads[4];
+/* After `count` threads that make something and wait. This one frees what they leave, and then `more` blocks of its own. */
+static int64_t after(void *(*thread)(void *), unsigned count, int more) {
+	pthread_t threads[64];
 	(void)pthread_barrier_init(&made_all, NULL, 2);
-	(void)pthread_barrier_init(&may_end, NULL, 5);
+	(void)pthread_barrier_init(&may_end, NULL, count + 1);
 	int64_t before = held();
-	for (int each = 0; each < 4; each++) {
+	for (unsigned each = 0; each < count; each++) {
 		void *made = NULL;
 		(void)pthread_create(&threads[each], NULL, thread, &made);
 		(void)pthread_barrier_wait(&made_all);
 		empty(made);
 	}
+	for (int each = 0; each < more; each++) { free(take(100000)); }
 	int64_t left = held() - before;
 	(void)pthread_barrier_wait(&may_end);
-	for (int each = 0; each < 4; each++) { (void)pthread_join(threads[each], NULL); }
+	for (unsigned each = 0; each < count; each++) { (void)pthread_join(threads[each], NULL); }
 	return left;
 }
-static inline int64_t after_waiting(void) { return after(make_and_wait); }
-static inline int64_t after_large(void) { return after(make_free_and_wait); }
+static inline int64_t after_waiting(void) { return after(make_and_wait, 4, 0); }
+static inline int64_t after_large(void) { return after(make_free_and_wait, 64, 20000); }
 /* Whether a process that may have 300 MB gets blocks of each size after it has had all of its memory in those of the one before. */
 static inline int64_t fills_again(void) {
 	(void)fflush(stdout);

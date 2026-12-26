@@ -54,6 +54,10 @@ const i64 HEAP_ROOM = 7;
 /// Numbers of spans: those in use, and the free ones that the system still has to keep.
 const i64 SPANS_IN_USE = 8;
 const i64 SPANS_KEPT = 9;
+/// The same two units lead to the heap that was made last, and to the one whose rows somebody looks at next: see
+/// ThreadHeap.
+const i64 NEWEST_HEAP = 8;
+const i64 NEXT_LOOK = 9;
 /// Numbers of chunks: all, and those with nothing in use.
 const i64 CHUNKS = 10;
 const i64 FREE_CHUNKS = 11;
