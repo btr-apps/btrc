@@ -1,0 +1,98 @@
+//! What a person types, selects and takes away in a field that btrc draws, with the keys of their system.
+
+import Library.Testing.{Expect, Test};
+import Library.UI.Drawn.TextEdit;
+import Library.UI.Input.Keymap;
+
+/// Presses `keys` one after another, and returns what the last one did.
+EditResult press(TextEdit edit, string keys, bool isApple) {
+	EditResult last = EditResult.None;
+	for each in keys.split(" ") {
+		KeyChord? chord = KeyChord.parse(each);
+		if (chord == null) {
+			throw InvalidArgumentError(f"there are no keys '{each}'");
+		}
+		last = edit.press(chord, isApple);
+	}
+	return last;
+}
+
+/// The text with `[` and `]` around what is selected, or `|` where the caret is.
+string shown(TextEdit edit) {
+	string before = edit.text.slice(0, edit.start);
+	string after = edit.text.sliceFrom(edit.end);
+	return edit.hasSelection ? f"{before}[{edit.selected}]{after}" : f"{before}|{after}";
+}
+
+@test void typingPutsATextInPlaceOfWhatIsSelected() {
+	TextEdit edit = TextEdit("Late Night");
+	Expect.equal(shown(edit), "Late Night|");
+	edit.pressAt(6, 2, false);
+	Expect.equal(shown(edit), "Late [Night]");
+	edit.type("Morning");
+	Expect.equal(shown(edit), "Late Morning|");
+	edit.type("\nand\tmore\u0007");
+	Expect.equal(edit.text, "Late Morning and more");
+}
+
+@test void aLetterIsAllThatBelongsToIt() {
+	TextEdit edit = TextEdit("e\u0301👨‍👩‍👧🇫🇷x");
+	press(edit, "Left Backspace", true);
+	Expect.equal(edit.text, "e\u0301👨‍👩‍👧x");
+	press(edit, "Backspace", true);
+	Expect.equal(edit.text, "e\u0301x");
+	press(edit, "Left", true);
+	Expect.equal(edit.caret, 0);
+	press(edit, "Delete", true);
+	Expect.equal(shown(edit), "|x");
+}
+
+@test void eachSystemHasItsOwnKeysForWords() {
+	TextEdit apple = TextEdit("don't stop, now");
+	press(apple, "Meta+Left Alt+Right", true);
+	Expect.equal(shown(apple), "don't| stop, now");
+	press(apple, "Alt+Right Alt+Shift+Right", true);
+	Expect.equal(shown(apple), "don't stop[, now]");
+	press(apple, "Alt+Left Alt+Left", true);
+	Expect.equal(shown(apple), "don't |stop, now");
+	press(apple, "Ctrl+K", true);
+	Expect.equal(shown(apple), "don't |");
+
+	TextEdit other = TextEdit("don't stop, now");
+	press(other, "Home Ctrl+Right", false);
+	Expect.equal(shown(other), "don't |stop, now");
+	press(other, "End Ctrl+Backspace", false);
+	Expect.equal(shown(other), "don't stop, |");
+	Expect.isTrue(press(other, "Alt+Left", false) == EditResult.None);
+}
+
+@test void copyingNeedsSomethingThatIsSelected() {
+	TextEdit edit = TextEdit("Late Night");
+	Expect.isTrue(press(edit, "Primary+C", true) == EditResult.None);
+	Expect.isTrue(press(edit, "Primary+A Primary+C", true) == EditResult.Copy);
+	Expect.isTrue(press(edit, "Primary+X", false) == EditResult.Cut);
+	Expect.isTrue(press(edit, "Primary+V", false) == EditResult.Paste);
+	Expect.isTrue(press(edit, "Primary+S", true) == EditResult.None);
+	Expect.equal(edit.selected, "Late Night");
+}
+
+@test void aDragAfterADoubleClickTakesWholeWords() {
+	TextEdit edit = TextEdit("one two three four");
+	edit.pressAt(5, 2, false);
+	edit.dragTo(9);
+	Expect.equal(shown(edit), "one [two three] four");
+	edit.dragTo(1);
+	Expect.equal(shown(edit), "[one two] three four");
+	edit.pressAt(5, 3, false);
+	Expect.equal(shown(edit), "[one two three four]");
+}
+
+@test void theAppCanChangeTheTextMeanwhile() {
+	TextEdit edit = TextEdit("abc");
+	edit.follow("ABC");
+	Expect.equal(shown(edit), "ABC|");
+	edit.follow("é");
+	Expect.equal(shown(edit), "é|");
+	edit.follow("");
+	Expect.equal(shown(edit), "|");
+}
