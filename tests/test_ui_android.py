@@ -156,6 +156,19 @@ class OnAndroid:
         self.assertIn(f"> opened {FILE}, 8 bytes, kept true\n", done.output)
 
 
+class TestLook(unittest.TestCase):
+    def test_the_look_of_a_window(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-look-android-") as folder:
+            for name in ("android", "android-10"):
+                with self.subTest(name):
+                    phone = device(name)
+                    if why := phone.missing():
+                        self.skipTest(why)
+                    done = run_on(name, packed(phone, APP.parent / "android_look", folder), timeout=180)
+                    said = re.findall(r"^(?:step \d+: .*|\d+ of \d+ steps)", done.output, re.MULTILINE)
+                    self.assertEqual((said, done.exit), (["20 of 20 steps"], 0), done.output)
+
+
 class TestAndroid16(OnAndroid, unittest.TestCase):
     name = "android"
     held = "--duration 300"

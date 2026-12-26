@@ -1,0 +1,11 @@
+# The look window with Android's views.
+[package]
+name = "AndroidLook"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.Interop.Android", "Library.System", "Library.UI"]
+
+[app]
+name = "Look"
+identifier = "btrc.look"
+
+[dependencies]
+UILook = { path = "../ui_look" }
