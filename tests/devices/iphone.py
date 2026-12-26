@@ -82,6 +82,7 @@ def found() -> dict:
 
 class Simulator(Device):
     target, shares_files = "ios", True
+    lacks = {"ChildProcesses": "iOS lets no app start another program"}
 
     def missing(self) -> str:
         if sys.platform != "darwin":
