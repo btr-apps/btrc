@@ -18,6 +18,13 @@ import Library.UI.View.View;
 /// How much a step of a wheel zooms while Control is held, which is how browsers tell of two fingers on a trackpad.
 const f64 WHEEL_ZOOM = 0.01;
 
+/// How far down a finger goes before it moves a sheet, and what share of the sheet it has to go to leave it. A quick one, in points for
+/// each millisecond, leaves it after `SWIPE_LEAST` already.
+const f64 SWIPE_START = 8.0;
+const f64 SWIPE_SHARE = 0.3;
+const f64 SWIPE_LEAST = 40.0;
+const f64 SWIPE_SPEED = 0.5;
+
 struct DomListener {
 	const Element on;
 	const string type;
@@ -45,6 +52,10 @@ class DomInput {
 	private i32 second = 0;
 	private Point firstAt = Point();
 	private Point secondAt = Point();
+	/// The sheet on which a finger presses, or none, whether it moves the sheet, and when it came.
+	private Handle<View> sheet = Handle();
+	private bool isSwiping = false;
+	private i64 pressedAt = 0;
 
 	DomInput() {}
 
@@ -78,9 +89,14 @@ class DomInput {
 		});
 		self.on(root, "click", (live, session, event) => {
 			Handle<View> node = live.nodeOf(Event_target(event));
-			if (live.kindOf(node) == ControlKind.Button) {
+			ControlKind? kind = live.kindOf(node);
+			if (kind == ControlKind.Button || kind == ControlKind.Disclosure) {
 				session.host.held = heldIn(event);
-				session.host.dispatchClick(node);
+				if (kind == ControlKind.Button) {
+					session.host.dispatchClick(node);
+				} else {
+					session.host.dispatchToggle(node);
+				}
 			}
 		});
 		self.on(root, "input", (live, session, event) => {
@@ -131,6 +147,13 @@ class DomInput {
 				live.showDialogs();
 			}
 		});
+		self.on(page, "pointerdown", (live, session, event) => {
+			// What is behind a sheet takes no presses, so this one is beside the sheet.
+			Element? target = Event_target(event);
+			if (target != null && Element_closest(target, "main") == null && !live.openSheet.isNone) {
+				session.host.dismiss(live.openSheet);
+			}
+		});
 		self.on(page, "keydown", (live, session, event) => {
 			self.key(live, session, event);
 		});
@@ -177,6 +200,8 @@ class DomInput {
 		if (PointerEvent_button(event) != 0) {
 			return;
 		}
+		self.sheet = PointerEvent_pointerType(event) == "touch" ? live.sheetUnder(Event_target(event)) : Handle();
+		self.pressedAt = time;
 		HeldKeys held = heldIn(event);
 		session.host.held = held;
 		bool isTheirs = live.isControl(session.host.hitTest(at.x, at.y));
@@ -188,7 +213,41 @@ class DomInput {
 		}
 	}
 
+	/// Moves the sheet on which the finger is, once that goes down. Returns whether it does.
+	private bool swipe(DomBackend live, UISession session, Event event) {
+		if (self.sheet.isNone || self.isPinching || PointerEvent_pointerId(event) != self.pressing) {
+			return false;
+		}
+		f64 moved = PointerEvent_clientY(event) - self.firstAt.y;
+		if (!self.isSwiping && moved < SWIPE_START) {
+			return false;
+		}
+		if (!self.isSwiping && self.hasPress) {
+			self.hasPress = false;
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(timeOf(event)));
+		}
+		self.isSwiping = true;
+		live.swipe(self.sheet, Math.max(0.0, moved));
+		return true;
+	}
+
+	/// The finger has left the sheet that it has moved, which goes back to its place or away.
+	private void endSwipe(DomBackend live, UISession session, Event event, bool isCanceled) {
+		f64 moved = PointerEvent_clientY(event) - self.firstAt.y;
+		f64 time = Math.max(1.0, f64(timeOf(event) - self.pressedAt) / 1.0e6);
+		Handle<View> sheet = self.sheet;
+		self.sheet = Handle();
+		self.isSwiping = false;
+		f64 height = live.swipe(sheet, 0.0);
+		if (!isCanceled && (moved > height * SWIPE_SHARE || moved > SWIPE_LEAST && moved / time > SWIPE_SPEED)) {
+			session.host.dismiss(sheet);
+		}
+	}
+
 	private void move(DomBackend live, UISession session, Event event) {
+		if (self.swipe(live, session, event)) {
+			return;
+		}
 		if (!self.hasPress && !self.isPinching) {
 			return;
 		}
@@ -215,6 +274,13 @@ class DomInput {
 		if (self.isPinching) {
 			self.isPinching = false;
 			return;
+		}
+		if (PointerEvent_pointerId(event) == self.pressing) {
+			if (self.isSwiping) {
+				self.endSwipe(live, session, event, isCanceled);
+				return;
+			}
+			self.sheet = Handle();
 		}
 		if (!self.hasPress || PointerEvent_pointerId(event) != self.pressing) {
 			return;

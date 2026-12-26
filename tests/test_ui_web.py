@@ -109,6 +109,29 @@ void main() {
 }
 """
 
+SHEET = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<bool> isOpen = State(false);
+	StateList<i64> numbers = StateList<i64>([1, 2, 11, 12]);
+	Outline<i64> tree = numbers.outline((number) => number, (number) => number > 10 ? 1 : 0, Selection());
+	UI.run((commands) => {
+		Command open = commands.action("open", "Open", () => { isOpen.value = true; });
+		Command inside = commands.action("inside", "Inside", () => {});
+		return [UI.window("Sheet", 400, 600).body(UI.column([
+			UI.row([UI.button(open), UI.popover(UI.column([UI.label("More of it"), UI.button(inside)]), isOpen)]),
+			UI.label(isOpen.value ? "a sheet is open" : "no sheet is open"),
+			UI.items<i64>(tree, (number) => UI.branch<i64>(tree, number, UI.label(f"Folder {number.value}")), selection = Selection()),
+			UI.scroll(UI.column([UI.label("A long text")]).height(400)).height(100),
+			UI.scroll(UI.column([UI.label("A short text")]).height(40)).height(100),
+		]))];
+	});
+}
+"""
+
 
 class UIWebTest(ChromeTest):
     def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
@@ -215,6 +238,40 @@ class UIWebTest(ChromeTest):
         self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", str(size))
         chrome.key("Home", number=36)
         self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", "1")
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_sheet_on_a_phone_the_branches_of_a_tree_and_where_tab_stops(self):
+        chrome = self.window("Sheet", SHEET)
+        chrome.send("Emulation.setDeviceMetricsOverride", width=390, height=700, deviceScaleFactor=2, mobile=True)
+        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+        sheet = "document.querySelector('.sheet:popover-open')"
+        place = f"(() => {{ const at = {sheet}?.getBoundingClientRect(); return at ? [at.left, at.right, at.bottom] : null; }})()"
+        self.press(chrome, "Open", "touch")
+        self.shows(chrome, place, [0, 390, 700])
+        self.shows(chrome, f"document.querySelector('#n0').innerText.includes('a sheet is open') && {sheet}.getAnimations().length", 0)
+        self.press(chrome, "Inside", "touch")
+        self.says(chrome, "a sheet is open")
+        # A finger that goes back leaves it there, one that goes down or presses beside it closes it.
+        top = chrome.ask(f"{sheet}.getBoundingClientRect().top")
+        self.touch(chrome, (200, top + 8), (200, top + 30), (200, top + 32))
+        chrome.wait(0.5)
+        self.shows(chrome, place, [0, 390, 700])
+        self.touch(chrome, *((200, top + 8 + step * 12) for step in range(12)))
+        self.says(chrome, "no sheet is open")
+        self.shows(chrome, place, None)
+        self.press(chrome, "Open", "touch")
+        self.shows(chrome, place, [0, 390, 700])
+        self.touch(chrome, (200, 100))
+        self.says(chrome, "no sheet is open")
+        # The button of a branch has the name of the branch, and says whether that is open.
+        opener = "document.querySelector('.disclosure:not([style*=hidden])')"
+        self.assertIn(("treeitem", "Folder 1"), self.read_out(chrome))
+        self.assertIn(("button", "Folder 1"), self.read_out(chrome))
+        self.shows(chrome, f"{opener}.ariaExpanded", "false")
+        chrome.click(*chrome.ask(f"(() => {{ const at = {opener}.getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; }})()"))
+        self.shows(chrome, f"{opener}.ariaExpanded", "true")
+        self.says(chrome, "Folder 11")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
         self.assertEqual(chrome.errors, [])
 
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):

@@ -6,7 +6,7 @@
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.{DomControls, DomStyle};
-import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
 
@@ -112,6 +112,17 @@ class DomLook {
 		}
 	}
 
+	/// The room and the corners of the system that the browser runs on. A row is high enough for a finger, or for a large text.
+	ViewLook view {
+		get {
+			f64 line = lineHeightOf(self.sizeOf(TextFont.of(Font.Body))) + ROOM_OF_ROW;
+			if (self.isTouch) {
+				return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(16.0, 8.0), smallCorner = 8.0, mediumCorner = 12.0, largeCorner = 20.0, rowHeight = Math.max(self.isApple ? 44.0 : 48.0, line), sheetsBelow = WIDE_PAGE, dimming = DIMMING);
+			}
+			return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 8.0), mediumCorner = 10.0, rowHeight = Math.max(32.0, line), sheetsBelow = WIDE_PAGE_WITH_MOUSE, dimming = DIMMING);
+		}
+	}
+
 	/// Cards on a ground of their own, in the middle of a wide window. With a finger everything is larger, and a button fills its row.
 	FormLook form {
 		get {
@@ -122,6 +133,14 @@ class DomLook {
 		}
 	}
 }
+
+/// How wide a page is at least that shows a popover beside what opened it, and one that a person uses with a mouse.
+const f64 WIDE_PAGE = 600.0;
+const f64 WIDE_PAGE_WITH_MOUSE = 480.0;
+/// The room above and below the text of a row that a person presses.
+const f64 ROOM_OF_ROW = 12.0;
+/// How dark a page gets behind a dialog or a sheet.
+const f64 DIMMING = 0.3;
 
 /// The color that a browser writes as `rgb(12, 92, 214)`, `rgba(0, 0, 0, 0.5)` or `color(srgb 0.1 0.2 0.3 / 0.5)`.
 Color colorIn(string text) {

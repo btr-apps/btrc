@@ -14,7 +14,7 @@ const f64 METER_HIGH = 0.75;
 
 /// Whether the browser itself handles the pointer on a control of this `kind`.
 @inline @realtime bool isDomControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
 }
 
 @inline @realtime bool isDomField(ControlKind kind) {
@@ -53,7 +53,7 @@ Element makeControl(ControlKind kind) {
 			return makeElement("main");
 		case ControlKind.Viewport:
 			Element scroll = makeBox("div", "n scroll");
-			HTMLElement_setTabIndex(scroll, 0);
+			HTMLElement_setTabIndex(scroll, -1);
 			return scroll;
 		case ControlKind.Grid:
 			return makeBox("div", "n");
@@ -77,6 +77,10 @@ Element makeControl(ControlKind kind) {
 			Element button = makeBox("button", "n");
 			HTMLInputElement_setType(button, "button");
 			return button;
+		case ControlKind.Disclosure:
+			Element opener = makeBox("button", "n disclosure");
+			HTMLInputElement_setType(opener, "button");
+			return opener;
 		case ControlKind.TextField:
 			return makeInput("text", "n");
 		case ControlKind.SearchField:
@@ -105,7 +109,7 @@ Element makeControl(ControlKind kind) {
 			return makeBox("div", "n image", "img");
 		case ControlKind.Canvas:
 			Element canvas = makeBox("canvas", "n", "img");
-			HTMLElement_setTabIndex(canvas, 0);
+			HTMLElement_setTabIndex(canvas, -1);
 			return canvas;
 		case ControlKind.WebView:
 			return makeBox("iframe", "n");
@@ -232,6 +236,9 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		HTMLInputElement_setChecked(element, tree.isChecked(node));
 	}
+	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+		Element_setAttribute(element, "aria-expanded", tree.isChecked(node) ? "true" : "false");
+	}
 	if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 		showValue(tree, node, kind, element, changed);
 	}
@@ -264,5 +271,24 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 			HTMLMeterElement_setHigh(element, low + (high - low) * METER_HIGH);
 		}
 		HTMLMeterElement_setValue(element, (changed & PROP_BIT_PROGRESS) != 0 ? tree.progressOf(node) : tree.valueOf(node));
+	}
+}
+
+/// Makes the popover of `peer` a sheet over the page, or puts it back into its place beside what opens it. `DomBackend.showDialogs` opens
+/// a sheet when it's seen.
+void makeSheet(DomPeer peer, bool isSheet) {
+	if (isSheet == peer.isSheet) {
+		return;
+	}
+	if (peer.isOpen) {
+		HTMLElement_hidePopover(peer.element);
+		peer.isOpen = false;
+	}
+	peer.isSheet = isSheet;
+	Element_setClassName(peer.element, isSheet ? "n popover sheet" : "n popover");
+	if (isSheet) {
+		Element_setAttribute(peer.element, "popover", "manual");
+	} else {
+		Element_removeAttribute(peer.element, "popover");
 	}
 }

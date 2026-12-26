@@ -62,15 +62,24 @@ string domSheet() {
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
 		"button.n.danger:enabled{color:var(--ink8)}",
+		"button.disclosure{padding:0;border:0;background:none;color:var(--ink4);overflow:visible}",
+		".disclosure::before{content:'';display:block;width:.4em;height:.4em;margin:auto;border:solid;border-width:1.5px 1.5px 0 0;rotate:45deg;transition:rotate .15s}",
+		".disclosure[aria-expanded=true]::before{rotate:135deg}",
+		"@media (pointer:coarse){.disclosure::after{content:'';position:absolute;inset:-10px}}",
 		"svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}",
 		".scroll{overflow-anchor:none;scrollbar-width:thin}",
 		".document{position:relative;overflow:clip;contain:strict}",
 		".scroll:focus:not(:focus-visible),canvas:focus:not(:focus-visible){outline:none}",
 		"dialog.n{position:fixed;inset:auto;padding:0;border:0;max-width:none;max-height:none;overflow:clip;color:inherit;box-shadow:0 12px 40px #0006}",
-		"dialog.n::backdrop{background:#0005}",
+		"dialog.n::backdrop{background:none}",
 		"[data-touch=none]{touch-action:none}",
 		"[data-touch=pan]{touch-action:pan-x pan-y}",
 		".popover{box-shadow:0 8px 28px #0005}",
+		".n.sheet{position:fixed;inset:auto;box-sizing:content-box;padding:0 0 env(safe-area-inset-bottom);border:0;overflow:clip;color:inherit;touch-action:none;transition:translate .25s ease-out}",
+		"@starting-style{.n.sheet{translate:0 100%}}",
+		".sheet::before{content:'';position:absolute;left:calc(50% - 18px);top:5px;width:36px;height:5px;border-radius:3px;background:var(--ink7)}",
+		".sheet::backdrop{background:#0000004d}",
+		"main.covered{pointer-events:none}main.covered :is(.sheet,dialog,.menu){pointer-events:auto}",
 		".image{overflow:hidden}",
 		".image>*{position:absolute}",
 		".image>svg{inset:0;width:100%;height:100%}",
@@ -82,7 +91,7 @@ string domSheet() {
 		".segments label:has(:focus-visible){outline:2px solid Highlight}",
 		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;max-width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
 		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
-		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before{transition:none}}",
+		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before,.n.sheet,.disclosure::before{transition:none}}",
 		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
 		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
 		".menu button:is(:hover,:focus):enabled{background:Highlight;color:HighlightText;outline:none}",
@@ -95,6 +104,7 @@ string domSheet() {
 		".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}",
 		".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}",
 		".ruler>*,.ruler .n{position:absolute}",
+		".ruler button.n.disclosure{min-width:0;min-height:0;padding:0;width:1.5rem;height:1.5rem}",
 		".ruler button.n{min-width:4rem;padding-inline:.875rem}",
 		".ruler :is(button.n,select.n,input[type=text],input[type=search],.segments){min-height:1.75rem}",
 		".ruler :is(input[type=text],input[type=search]){width:11.25rem}",
@@ -200,7 +210,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	f64 radius = tree.cornerRadiusOf(node);
 	// A browser draws its own look only for a control whose edge no page has changed.
 	if (radius > 0.0 && (material != MaterialKind.None || behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
-		style.append(f"border-radius:{radius}px;");
+		style.append(tree.isSheet(node) ? f"border-radius:{radius}px {radius}px 0 0;" : f"border-radius:{radius}px;");
 	}
 	return style.toString();
 }

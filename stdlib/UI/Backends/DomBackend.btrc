@@ -11,11 +11,11 @@ import Library.Image.Color;
 import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, ViewportScroll, ViewTree};
 import Library.UI.View.View;
 
 /// Closer places in a content are the same one.
@@ -39,12 +39,15 @@ class DomBackend implements IUIBackend {
 	private const Options keepsPlace = JSON_parse("{\"preventScroll\":true}");
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
-	private Vector<Handle<View>> dialogs = [];
+	/// The dialogs and the popovers, which lie over the page when they're open.
+	private Vector<Handle<View>> layers = [];
 	private const DomItems items = DomItems();
 	/// The lists whose cells have other items than before.
 	private Vector<Handle<View>> otherLists = [];
 	/// Whether elements are being moved in the page, which takes the keys away from them for a moment.
 	bool isMoving { get; private set; } = false;
+	/// Whether a sheet keeps presses from the page.
+	private bool isCovered = false;
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
@@ -102,6 +105,7 @@ class DomBackend implements IUIBackend {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WebDom; }
 	public ITextMeasurer texts { get => self.measurer; }
 	public FormLook formLook { get => self.look.form; }
+	public ViewLook viewLook { get => self.look.view; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -117,7 +121,7 @@ class DomBackend implements IUIBackend {
 				DomPeer? peer = self.peers.valueAt(slot);
 				if (peer != null) {
 					// The first views were made before anyone could ask the session about them.
-					self.showTouch(session.host, self.peers.handleAt(slot), peer);
+					self.showUse(session.host, self.peers.handleAt(slot), peer);
 					self.showPlace(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
@@ -256,8 +260,8 @@ class DomBackend implements IUIBackend {
 		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind));
 		Element_setId(peer.element, f"n{handle.slot}");
 		self.peers[handle] = peer;
-		if (kind == ControlKind.Dialog) {
-			self.dialogs.push(handle);
+		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
+			self.layers.push(handle);
 		}
 	}
 
@@ -267,9 +271,9 @@ class DomBackend implements IUIBackend {
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		if (peer != null) {
 			self.takeFromScroll(peer.parent, handle);
-			i64 dialog = peer.kind == ControlKind.Dialog ? self.dialogs.indexOf(handle) : -1;
-			if (dialog >= 0) {
-				self.dialogs.removeAt(dialog);
+			i64 layer = peer.kind == ControlKind.Dialog || peer.kind == ControlKind.Popover ? self.layers.indexOf(handle) : -1;
+			if (layer >= 0) {
+				self.layers.removeAt(layer);
 			}
 			peer.menu.menu?.close();
 			if (peer.kind == ControlKind.Window) {
@@ -331,6 +335,9 @@ class DomBackend implements IUIBackend {
 			peer.lineHeight = lineHeightOf(self.look.sizeOf(tree.fontOf(handle)));
 			peer.mostLines = tree.mostLinesOf(handle);
 		}
+		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && kind == ControlKind.Popover) {
+			makeSheet(peer, tree.isSheet(handle));
+		}
 		if ((dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0 && kind != ControlKind.Window) {
 			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
 			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
@@ -364,7 +371,7 @@ class DomBackend implements IUIBackend {
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
-			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}
 
@@ -408,8 +415,8 @@ class DomBackend implements IUIBackend {
 	}
 
 	private void place(DomPeer peer, Rect rect) {
-		// A dialog lies over the whole page, wherever it's in the tree.
-		Point origin = peer.kind == ControlKind.Dialog ? Point() : self.originIn(self.peers[peer.parent]);
+		// A dialog or a sheet lies over the whole page, wherever it's in the tree.
+		Point origin = peer.kind == ControlKind.Dialog || peer.isSheet ? Point() : self.originIn(self.peers[peer.parent]);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
 		Size? own = peer.kind == ControlKind.Switch ? self.measurer.switchSize : null;
 		if (own != null) {
@@ -436,7 +443,7 @@ class DomBackend implements IUIBackend {
 		}
 		UISession? session = self.session;
 		if (peer.rect == null && session != null) {
-			self.showTouch(session.host, handle, peer);
+			self.showUse(session.host, handle, peer);
 		}
 		if (peer.kind == ControlKind.Row && session != null) {
 			self.showLine(session.host.tree, handle, peer);
@@ -448,7 +455,7 @@ class DomBackend implements IUIBackend {
 		}
 		DomScroll? scroll = peer.scroll;
 		if (scroll != null) {
-			self.showContent(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}
 
@@ -456,12 +463,32 @@ class DomBackend implements IUIBackend {
 		self.measurer.endFrame();
 	}
 
-	/// A view that a finger drags or zooms gets the moves of the finger, which would scroll the page or zoom it otherwise.
-	private void showTouch(ControlHost host, Handle<View> node, DomPeer peer) {
+	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
+	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
+	private void showUse(ControlHost host, Handle<View> node, DomPeer peer) {
 		if (host.handlers[node].drag != null) {
 			Element_setAttribute(peer.element, "data-touch", "none");
 		} else if (host.handlers[node].pinch != null) {
 			Element_setAttribute(peer.element, "data-touch", "pan");
+		}
+		if (peer.scroll != null) {
+			self.showStop(host, node, peer);
+		} else if (peer.kind == ControlKind.Canvas && (host.handlers[node].key != null || host.handlers[node].click != null || host.handlers[node].drag != null)) {
+			HTMLElement_setTabIndex(peer.element, 0);
+		} else if (peer.kind == ControlKind.Disclosure) {
+			DomPeer? opened = self.peers[host.tree.nextSiblingOf(node)];
+			if (opened != null) {
+				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
+			}
+		}
+	}
+
+	/// Lets Tab stop at a view that scrolls when its keys do something, or when it can be scrolled and has no control in it.
+	private void showStop(ControlHost host, Handle<View> node, DomPeer peer) {
+		bool isStop = host.handlers[node].key != null || canScroll(host, node) && controlFrom(host.tree, host.tree.firstChildOf(node)).isNone;
+		if (isStop != peer.isStop) {
+			peer.isStop = isStop;
+			HTMLElement_setTabIndex(peer.element, isStop ? 0 : -1);
 		}
 	}
 
@@ -480,31 +507,71 @@ class DomBackend implements IUIBackend {
 		return false;
 	}
 
-	/// Opens the dialogs that are seen now, and closes the others: an open one takes all presses of the page. The browser gives the
-	/// keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after that.
+	/// Opens the dialogs and the sheets that are seen now, and closes the others: an open one takes all presses of the page. The browser
+	/// gives the keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after.
 	void showDialogs() {
 		if (self.session == null) {
 			return;
 		}
 		bool hasChanged = false;
-		for node in self.dialogs {
+		for node in self.layers {
 			DomPeer? peer = self.peers[node];
-			bool isSeen = self.isSeen(node);
-			if (peer == null || isSeen == peer.isOpen) {
+			bool isOpen = peer != null && (peer.kind == ControlKind.Dialog || peer.isSheet) && self.isSeen(node);
+			if (peer == null || isOpen == peer.isOpen) {
 				continue;
 			}
-			peer.isOpen = isSeen;
+			peer.isOpen = isOpen;
 			hasChanged = true;
-			if (isSeen) {
+			if (peer.isSheet) {
+				if (isOpen) {
+					HTMLElement_showPopover(peer.element);
+				} else {
+					HTMLElement_hidePopover(peer.element);
+				}
+			} else if (isOpen) {
 				HTMLDialogElement_showModal(peer.element);
 			} else {
 				HTMLDialogElement_close(peer.element);
 			}
 		}
+		if (self.openSheet.isNone == self.isCovered) {
+			self.isCovered = !self.isCovered;
+			Element_setClassName(self.root, self.isCovered ? "covered" : "");
+		}
 		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
 		if (focused != null) {
 			HTMLElement_focus(focused.element, self.keepsPlace);
 		}
+	}
+
+	/// The sheet that lies over the page, or none.
+	Handle<View> openSheet {
+		get {
+			for (i64 i = self.layers.length - 1; i >= 0; i -= 1) {
+				DomPeer? peer = self.peers[self.layers[i]];
+				if (peer != null && peer.isSheet && peer.isOpen) {
+					return self.layers[i];
+				}
+			}
+			return Handle();
+		}
+	}
+
+	/// The sheet on which a finger presses, if it can move it from there: a list in it scrolls, and a slider has its own moves.
+	Handle<View> sheetUnder(Element? pressed) {
+		Element? moved = pressed == null ? null : Element_closest(pressed, "input[type=range],.scroll,.sheet");
+		return moved != null && Element_matches(moved, ".sheet") ? self.nodeOf(moved) : Handle();
+	}
+
+	/// Shows the sheet `node` as far down as a finger has moved it, and returns how high it is.
+	f64 swipe(Handle<View> node, f64 moved) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null) {
+			return 0.0;
+		}
+		peer.swiped = moved;
+		self.writeStyle(peer);
+		return peer.frame.height || 0.0;
 	}
 
 	/// The browser has closed the dialog `node` by itself, as it does when a person presses Escape twice. Returns whether it was open.
@@ -519,12 +586,16 @@ class DomBackend implements IUIBackend {
 
 	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
 	/// so it goes on with the momentum of the fingers.
-	private void showContent(DomPeer peer, DomScroll scroll, Size content, Point at) {
+	private void showContent(Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
 		Rect seen = peer.rect || Rect();
 		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
 		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
 		if (isWider || isLonger) {
 			HTMLElement_setStyle(scroll.document, f"width:{scroll.across.length}px;height:{scroll.down.length}px");
+			UISession? session = self.session;
+			if (session != null) {
+				self.showStop(session.host, node, peer);
+			}
 		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
 			return;
 		}

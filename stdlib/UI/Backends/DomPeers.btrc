@@ -53,9 +53,14 @@ class DomPeer {
 	/// What a canvas or an image shows.
 	DomShown? shown = null;
 	KeptMenu? menu = null;
-	/// Whether the app hides this view itself, and whether the browser has it open as a dialog.
+	/// Whether the app hides this view itself, and whether the browser has it open as a dialog or a sheet.
 	bool isHidden = false;
 	bool isOpen = false;
+	/// Whether a popover is a sheet at the lower edge of the page, and how far down a finger has it now.
+	bool isSheet = false;
+	f64 swiped = 0.0;
+	/// Whether Tab stops here, at a view that scrolls.
+	bool isStop = false;
 	/// What a screen reader calls the cell of a list or the list, or "" for any other view.
 	string itemRole = "";
 	/// What a cell of a list shows.
@@ -75,7 +80,7 @@ class DomPeer {
 	string styleAt(Rect frame) {
 		string place = f"left:{frame.x}px;top:{frame.y}px;width:{frame.width}px;height:{frame.height}px;{self.look}";
 		if (self.kind != ControlKind.Label) {
-			return place;
+			return self.swiped > 0.0 ? f"{place}translate:0 {self.swiped}px;transition:none;" : place;
 		}
 		i64 lines = self.linesIn(frame.height);
 		return lines > 1 ? f"{place}-webkit-line-clamp:{lines};" : place;
