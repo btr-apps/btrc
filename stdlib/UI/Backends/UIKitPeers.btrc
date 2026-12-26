@@ -20,11 +20,14 @@ struct ControlCalls {
 	const UIKitFieldEvents? typing;
 	/// What they choose in the menu of a picker.
 	const UIKitMenuChoice? chosen;
+	/// Says for VoiceOver where a slider is.
+	const UIKitValueAsked? asked;
 
-	@noThrow ControlCalls(@closes UIKitActionTarget target, @closes UIKitFieldEvents? typing, @closes UIKitMenuChoice? chosen) {
+	@noThrow ControlCalls(@closes UIKitActionTarget target, @closes UIKitFieldEvents? typing, @closes UIKitMenuChoice? chosen, @closes UIKitValueAsked? asked) {
 		self.target = target;
 		self.typing = typing;
 		self.chosen = chosen;
+		self.asked = asked;
 	}
 
 	/// Closes all, so that UIKit's calls do nothing any more.
@@ -32,6 +35,7 @@ struct ControlCalls {
 		self.target.close();
 		self.typing?.close();
 		self.chosen?.close();
+		self.asked?.close();
 	}
 }
 
@@ -160,6 +164,10 @@ void listen(UIView view, ControlKind kind, ControlCalls calls) {
 		case ControlKind.Slider:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
 			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
+			UIKitValueAsked? asked = calls.asked;
+			if (asked != null) {
+				UIView_setAccessibilityValueBlock(view, asked);
+			}
 		case ControlKind.Switch, ControlKind.SegmentedControl:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
 		default:

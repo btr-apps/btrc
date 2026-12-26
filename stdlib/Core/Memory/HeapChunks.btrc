@@ -1,0 +1,473 @@
+//! HeapChunks: the memory of the heap that all threads share. It comes from the system in chunks, and a chunk is divided into
+//! spans. A thread takes single spans for its small blocks. A larger block has a row of spans, and one that no chunk has
+//! room for has memory of its own.
+//!
+//! A chunk begins at a multiple of its size, and its first span describes the others with a header for each. So the address of
+//! a block leads to its header with no search.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Memory.HeapPages;
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.Memory;
+
+const u64 CHUNK_BYTES = 1 << CHUNK_BITS;
+const u64 SPAN_BYTES = 1 << SPAN_BITS;
+const i64 CHUNK_UNITS = SPANS * SPAN_UNITS;
+
+/// The units of a span's header. `OWNER` leads to the heap of the thread that has its blocks, or to nothing, and its number is
+/// how many bytes each block has.
+const i64 HEADER_UNITS = 4;
+const i64 OWNER = 0;
+/// The first free block, and how many are in use.
+const i64 BLOCKS = 1;
+/// The next span in a list, and whether the span is locked: see ThreadHeap.
+const i64 NEXT = 2;
+/// The span before it, and in the upper half how many blocks were made. The others have never been touched. The lower half is
+/// for ThreadHeap. A span with no owner has one of the four kinds below there.
+const i64 PREVIOUS = 3;
+
+const u64 KIND_FREE = 0;
+/// The first span of a block that has whole ones. The number at `NEXT` is 1 if all of them are zero.
+const u64 KIND_ROW = 1;
+/// A block with memory of its own, which begins where `BLOCKS` leads to.
+const u64 KIND_LARGE = 2;
+/// The heaps of threads are in it.
+const u64 KIND_HEAPS = 3;
+
+/// A chunk's own units, in the place of a header for the first span. The first one has `CHUNK_MARK`, and leads somewhere if
+/// the chunk can't go back to the system.
+const u64 CHUNK_MARK = 0x6274726368656170;
+/// The next chunk with rows of this length, and a bit for each free span.
+const i64 CHUNK_NEXT = 1;
+/// The chunk before it, and a bit for each free span that is zero, because nothing has written to it.
+const i64 CHUNK_PREVIOUS = 2;
+
+/// The units of the shared state. The first ones lead to the chunks: those at `n` have a row of 2 to the power of `n` free
+/// spans, and none of twice as many.
+const i64 LENGTHS = 6;
+/// The heaps whose threads have ended, and how many heaps there are.
+const i64 ENDED_HEAPS = 6;
+/// Room for new heaps, and for how many.
+const i64 HEAP_ROOM = 7;
+/// Numbers of spans: those in use, and the free ones that the system still has to keep.
+const i64 SPANS_IN_USE = 8;
+const i64 SPANS_KEPT = 9;
+/// Numbers of chunks: all, and those with nothing in use.
+const i64 CHUNKS = 10;
+const i64 FREE_CHUNKS = 11;
+/// Numbers of spans that say how much memory the program needs again and again: how many went back to the system and weren't
+/// needed since, how many more than `KEEP_SPANS` it keeps for that, and how many were given since that number last fell.
+const i64 SPANS_GONE = 12;
+const i64 SPANS_LEARNED = 13;
+const i64 SPANS_GIVEN = 14;
+
+/// The largest block that shares a span with others.
+const u64 MOST_SHARED = 1 << (SPAN_BITS - 1);
+
+/// How many free spans the system has to keep in any case. Above it, half as many as are in use are the most. Between blocks of many
+/// lengths about a third stays free, and giving that back each time costs a call and the pages again. That costs more than anything
+/// else here. So the heap keeps more once it needs memory again that it gave back, and one span less for each 64 that are given.
+const u64 KEEP_SPANS = 64;
+const u64 FORGET = 64;
+
+/// How many chunks of one list are tried, for a row before a longer one is cut, or for one with nothing in use.
+const i64 TRIES = 8;
+
+@inline @noThrow Address<HeapUnit> heapState() {
+	return Memory.own<HeapUnit>(OWN_HEAP_STATE);
+}
+
+/// How far an address is from the start of its chunk, in bytes.
+@inline @noThrow u64 placeInChunk(Address<HeapUnit> at) {
+	return @addressInt(at) & (CHUNK_BYTES - 1);
+}
+
+@inline @noThrow Address<HeapUnit> chunkOf(Address<HeapUnit> at) {
+	return unitAt(at, -i64(placeInChunk(at) >> 4));
+}
+
+/// The header for an address in a chunk. A block at the start of a chunk is a large one, and its header is in the chunk before.
+@inline @noThrow Address<HeapUnit> headerOf(Address<HeapUnit> block) {
+	u64 place = placeInChunk(block);
+	if (place == 0) {
+		return unitAt(block, HEADER_UNITS - CHUNK_UNITS);
+	}
+	return unitAt(block, i64(place >> SPAN_BITS) * HEADER_UNITS - i64(place >> 4));
+}
+
+/// Which span of its chunk a header is for.
+@inline @noThrow i64 spanOf(Address<HeapUnit> header) {
+	return i64(placeInChunk(header) >> 4) / HEADER_UNITS;
+}
+
+/// Where the span begins that a header is for.
+@inline @noThrow Address<HeapUnit> startOf(Address<HeapUnit> header) {
+	i64 span = spanOf(header);
+	return unitAt(header, span * SPAN_UNITS - span * HEADER_UNITS);
+}
+
+/// How many spans have room for `bytes`.
+@inline @noThrow i64 spansFor(u64 bytes) {
+	return i64((bytes + SPAN_BYTES - 1) >> SPAN_BITS);
+}
+
+@noThrow void addToState(i64 unit, i64 more) {
+	setNumber(heapState(), unit, numberAt(heapState(), unit) + u64(more));
+}
+
+/// The highest power of two in the length of the longest row of bits, as its exponent.
+@noThrow i64 lengthOf(u64 free) {
+	u64 rows = free;
+	i64 length = 0;
+	u64 longer = rows & (rows >> 1);
+	while (longer != 0) {
+		length += 1;
+		rows = longer;
+		longer = rows & (rows >> (u64(1) << u64(length)));
+	}
+	return length;
+}
+
+/// The bits that begin a row of `count` set bits in `free` and are at a multiple of `step`, a power of two.
+@noThrow u64 placesFor(u64 free, i64 count, i64 step) {
+	u64 places = free;
+	i64 length = 1;
+	while (length < count) {
+		i64 more = length < count - length ? length : count - length;
+		places &= places >> u64(more);
+		length += more;
+	}
+	u64 allowed = 1;
+	for (i64 shift = step; shift < SPANS; shift *= 2) {
+		allowed |= allowed << u64(shift);
+	}
+	return places & allowed;
+}
+
+@inline @noThrow u64 bitsFor(i64 first, i64 count) {
+	return ((u64(1) << u64(count)) - 1) << u64(first);
+}
+
+/// Takes a chunk out of the list that it's in, if it has free spans.
+@noThrow void unlistChunk(Address<HeapUnit> chunk) {
+	u64 free = numberAt(chunk, CHUNK_NEXT);
+	if (free == 0) {
+		return;
+	}
+	Address<HeapUnit>? next = linkAt(chunk, CHUNK_NEXT);
+	Address<HeapUnit>? previous = linkAt(chunk, CHUNK_PREVIOUS);
+	if (next != null) {
+		setLink(next, CHUNK_PREVIOUS, previous);
+	}
+	if (previous != null) {
+		setLink(previous, CHUNK_NEXT, next);
+	} else {
+		setLink(heapState(), lengthOf(free), next);
+	}
+}
+
+/// Says which spans of a chunk are free, and puts it into the list for them.
+@noThrow void listChunk(Address<HeapUnit> chunk, u64 free) {
+	setNumber(chunk, CHUNK_NEXT, free);
+	if (free == 0) {
+		return;
+	}
+	i64 length = lengthOf(free);
+	Address<HeapUnit>? next = linkAt(heapState(), length);
+	setLink(chunk, CHUNK_NEXT, next);
+	setLink(chunk, CHUNK_PREVIOUS, null);
+	if (next != null) {
+		setLink(next, CHUNK_PREVIOUS, chunk);
+	}
+	setLink(heapState(), length, chunk);
+}
+
+@inline @noThrow void relistChunk(Address<HeapUnit> chunk, u64 free) {
+	u64 before = numberAt(chunk, CHUNK_NEXT);
+	if (before != 0 && free != 0 && lengthOf(before) == lengthOf(free)) {
+		setNumber(chunk, CHUNK_NEXT, free);
+	} else {
+		unlistChunk(chunk);
+		listChunk(chunk, free);
+	}
+}
+
+@inline @noThrow bool isWhollyFree(Address<HeapUnit> chunk) {
+	return numberAt(chunk, CHUNK_NEXT) == ALL_SPANS && linkAt(chunk, OWNER) == null;
+}
+
+/// Takes spans that are free away from their chunk.
+@noThrow void useSpans(Address<HeapUnit> chunk, u64 spans) {
+	u64 zero = numberAt(chunk, CHUNK_PREVIOUS);
+	if (isWhollyFree(chunk)) {
+		addToState(FREE_CHUNKS, -1);
+	}
+	relistChunk(chunk, numberAt(chunk, CHUNK_NEXT) & ~spans);
+	setNumber(chunk, CHUNK_PREVIOUS, zero & ~spans);
+	addToState(SPANS_IN_USE, Bits.popcount64(spans));
+	addToState(SPANS_KEPT, -Bits.popcount64(spans & ~zero));
+	i64 gone = i64(numberAt(heapState(), SPANS_GONE));
+	i64 again = Bits.popcount64(spans & zero);
+	if (gone > 0 && again > 0) {
+		again = again < gone ? again : gone;
+		addToState(SPANS_GONE, -again);
+		addToState(SPANS_LEARNED, again);
+	}
+}
+
+/// Takes a row out of a chunk, if it has one. What was in use before comes first, since the system has given memory for it.
+@noThrow Address<HeapUnit>? takeFrom(Address<HeapUnit> chunk, i64 count, i64 step) {
+	u64 free = numberAt(chunk, CHUNK_NEXT);
+	u64 zero = numberAt(chunk, CHUNK_PREVIOUS);
+	u64 places = placesFor(free & ~zero, count, step);
+	if (places == 0) {
+		places = placesFor(free, count, step);
+	}
+	if (places == 0) {
+		return null;
+	}
+	i64 first = Bits.ctz64(places);
+	u64 taken = bitsFor(first, count);
+	useSpans(chunk, taken);
+	Address<HeapUnit> header = unitAt(chunk, first * HEADER_UNITS);
+	setLink(header, OWNER, null);
+	setNumber(header, OWNER, u64(count) << SPAN_BITS);
+	setNumber(header, NEXT, taken & ~zero == 0 ? 1 : 0);
+	setNumber(header, PREVIOUS, KIND_ROW);
+	return header;
+}
+
+/// Looks for a row in the chunks that there are.
+@noThrow Address<HeapUnit>? findSpans(i64 count, i64 step) {
+	for (i64 length = 63 - Bits.clz64(u64(count)); length < LENGTHS; length += 1) {
+		Address<HeapUnit>? chunk = linkAt(heapState(), length);
+		for (i64 tries = 0; chunk != null && tries < TRIES; tries += 1) {
+			Address<HeapUnit>? header = takeFrom(chunk, count, step);
+			if (header != null) {
+				return header;
+			}
+			chunk = linkAt(chunk, CHUNK_NEXT);
+		}
+	}
+	return null;
+}
+
+/// Takes `count` spans in a row, of which the first is at a multiple of `step` in its chunk. Returns the header of the first
+/// one, or null if there is no memory.
+@noThrow Address<HeapUnit>? takeSpans(i64 count, i64 step) {
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? header = findSpans(count, step);
+	leaveLock(CHUNKS_LOCK);
+	if (header != null) {
+		return header;
+	}
+	Address<HeapUnit>? chunk = reservePages(i64(CHUNK_BYTES));
+	if (chunk == null) {
+		return null;
+	}
+	clearUnits(chunk, SPANS * HEADER_UNITS);
+	setNumber(chunk, OWNER, CHUNK_MARK);
+	takeLock(CHUNKS_LOCK);
+	addToState(CHUNKS, 1);
+	if (PAGES_ARE_ZERO) {
+		setNumber(chunk, CHUNK_PREVIOUS, ALL_SPANS);
+	} else {
+		addToState(SPANS_KEPT, SPANS - 1);
+	}
+	// The headers leave room in the first span, and the heaps of threads never go. So one chunk with both is enough.
+	if (numberAt(heapState(), HEAP_ROOM) == 0) {
+		setLink(chunk, OWNER, chunk);
+		setLink(heapState(), HEAP_ROOM, unitAt(chunk, SPANS * HEADER_UNITS));
+		setNumber(heapState(), HEAP_ROOM, u64((SPAN_UNITS - SPANS * HEADER_UNITS) / HEAP_UNITS));
+	} else {
+		addToState(FREE_CHUNKS, 1);
+	}
+	listChunk(chunk, ALL_SPANS);
+	header = takeFrom(chunk, count, step);
+	leaveLock(CHUNKS_LOCK);
+	return header;
+}
+
+/// Whether the system would have to keep too many free spans with `more` of them, for whoever has the lock.
+@noThrow bool keepsTooMuch(i64 more) {
+	u64 most = KEEP_SPANS + numberAt(heapState(), SPANS_LEARNED) + numberAt(heapState(), SPANS_IN_USE) / 2;
+	return numberAt(heapState(), SPANS_KEPT) + u64(more) > most;
+}
+
+/// Forgets a part of what the program needed again, for whoever has the lock, since it gives `count` spans.
+@noThrow void forgetSpans(i64 count) {
+	u64 given = numberAt(heapState(), SPANS_GIVEN) + u64(count);
+	u64 learned = numberAt(heapState(), SPANS_LEARNED);
+	setNumber(heapState(), SPANS_GIVEN, given % FORGET);
+	setNumber(heapState(), SPANS_LEARNED, learned > given / FORGET ? learned - given / FORGET : 0);
+}
+
+/// Gives `count` spans in a row back, for any thread to use, or to the system if it has to keep many already.
+@noThrow void giveSpans(Address<HeapUnit> header, i64 count) {
+	Address<HeapUnit> chunk = chunkOf(header);
+	u64 given = bitsFor(spanOf(header), count);
+	setLink(header, OWNER, null);
+	setNumber(header, PREVIOUS, KIND_FREE);
+	takeLock(CHUNKS_LOCK);
+	forgetSpans(count);
+	if (keepsTooMuch(count)) {
+		leaveLock(CHUNKS_LOCK);
+		bool isZero = discardPages(startOf(header), i64(u64(count) << SPAN_BITS));
+		takeLock(CHUNKS_LOCK);
+		if (isZero) {
+			setNumber(chunk, CHUNK_PREVIOUS, numberAt(chunk, CHUNK_PREVIOUS) | given);
+			addToState(SPANS_KEPT, -count);
+			addToState(SPANS_GONE, count);
+		}
+	}
+	addToState(SPANS_KEPT, count);
+	addToState(SPANS_IN_USE, -count);
+	relistChunk(chunk, numberAt(chunk, CHUNK_NEXT) | given);
+	if (isWhollyFree(chunk)) {
+		addToState(FREE_CHUNKS, 1);
+	}
+	Address<HeapUnit>? surplus = takeSurplus();
+	leaveLock(CHUNKS_LOCK);
+	if (surplus != null) {
+		releasePages(surplus, i64(CHUNK_BYTES));
+	}
+}
+
+/// Takes a chunk with nothing in use away from the heap if it keeps too much, for whoever has the lock. A chunk without memory costs
+/// only addresses, so a few may stay. A page has its memory in any case, and there large blocks can use what goes.
+@noThrow Address<HeapUnit>? takeSurplus() {
+	bool isTooMuch = keepsTooMuch(0);
+	bool areMany = numberAt(heapState(), FREE_CHUNKS) > numberAt(heapState(), CHUNKS) / 8 + 1;
+	if (numberAt(heapState(), FREE_CHUNKS) == 0 || !isTooMuch && !areMany) {
+		return null;
+	}
+	Address<HeapUnit>? chunk = linkAt(heapState(), lengthOf(ALL_SPANS));
+	for (i64 tries = 0; chunk != null && tries < TRIES; tries += 1) {
+		bool hasMemory = PAGES_ARE_ZERO && numberAt(chunk, CHUNK_PREVIOUS) != ALL_SPANS;
+		if (isWhollyFree(chunk) && (hasMemory ? isTooMuch : areMany)) {
+			dropChunk(chunk);
+			return chunk;
+		}
+		chunk = linkAt(chunk, CHUNK_NEXT);
+	}
+	return null;
+}
+
+/// Gives all chunks back that have nothing in use.
+@noThrow void giveFreeChunks() {
+	Address<HeapUnit>? free = null;
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit>? chunk = linkAt(heapState(), lengthOf(ALL_SPANS));
+	while (chunk != null) {
+		Address<HeapUnit>? next = linkAt(chunk, CHUNK_NEXT);
+		if (isWhollyFree(chunk)) {
+			dropChunk(chunk);
+			setLink(chunk, CHUNK_NEXT, free);
+			free = chunk;
+		}
+		chunk = next;
+	}
+	leaveLock(CHUNKS_LOCK);
+	while (free != null) {
+		Address<HeapUnit>? next = linkAt(free, CHUNK_NEXT);
+		releasePages(free, i64(CHUNK_BYTES));
+		free = next;
+	}
+}
+
+/// Takes a chunk with nothing in use out of what the heap knows, for whoever has the lock.
+@noThrow void dropChunk(Address<HeapUnit> chunk) {
+	unlistChunk(chunk);
+	addToState(CHUNKS, -1);
+	addToState(FREE_CHUNKS, -1);
+	i64 kept = Bits.popcount64(ALL_SPANS & ~numberAt(chunk, CHUNK_PREVIOUS));
+	addToState(SPANS_KEPT, -kept);
+	addToState(SPANS_GONE, kept);
+}
+
+/// Makes a row of `count` spans one of `wanted` where it is. Returns whether it could.
+@noThrow bool resizeSpans(Address<HeapUnit> header, i64 count, i64 wanted) {
+	i64 first = spanOf(header);
+	if (wanted > count) {
+		if (first + wanted > SPANS) {
+			return false;
+		}
+		Address<HeapUnit> chunk = chunkOf(header);
+		u64 more = bitsFor(first + count, wanted - count);
+		takeLock(CHUNKS_LOCK);
+		bool isFree = numberAt(chunk, CHUNK_NEXT) & more == more;
+		if (isFree) {
+			useSpans(chunk, more);
+		}
+		leaveLock(CHUNKS_LOCK);
+		if (!isFree) {
+			return false;
+		}
+	} else if (wanted < count) {
+		giveSpans(unitAt(header, wanted * HEADER_UNITS), count - wanted);
+	}
+	setNumber(header, OWNER, u64(wanted) << SPAN_BITS);
+	return true;
+}
+
+@inline @noThrow u64 roundLarge(u64 bytes) {
+	return (bytes + (u64(1) << LARGE_BITS) - 1) & ~((u64(1) << LARGE_BITS) - 1);
+}
+
+/// A block with memory of its own, for `bytes` that no chunk has room for or for an `alignment` that no span has. It returns
+/// null if there is no memory.
+@noThrow Address<HeapUnit>? takeLarge(u64 bytes, u64 alignment) {
+	u64 before = alignment < SPAN_BYTES ? SPAN_BYTES : alignment;
+	u64 whole = roundLarge(before + bytes);
+	Address<HeapUnit>? start = reservePages(i64(whole));
+	if (start == null) {
+		return null;
+	}
+	// `start` is at a multiple of a chunk. With an alignment above that, the block isn't always `before` bytes further.
+	u64 place = before < CHUNK_BYTES ? before : before - (@addressInt(start) & (before - 1));
+	Address<HeapUnit> block = unitAt(start, i64(place >> 4));
+	describeLarge(block, start, whole - place);
+	return block;
+}
+
+/// Writes the header of a large block, and the mark of the chunk that it is in.
+@noThrow void describeLarge(Address<HeapUnit> block, Address<HeapUnit> start, u64 bytes) {
+	Address<HeapUnit> header = headerOf(block);
+	setNumber(chunkOf(header), OWNER, CHUNK_MARK);
+	setLink(header, OWNER, null);
+	setNumber(header, OWNER, bytes);
+	setLink(header, BLOCKS, start);
+	setNumber(header, PREVIOUS, KIND_LARGE);
+}
+
+/// How far a large block is from the start of its memory, in bytes.
+@inline @noThrow u64 placeOfLarge(Address<HeapUnit> block, Address<HeapUnit> start) {
+	return @addressInt(block) - @addressInt(start);
+}
+
+@noThrow void giveLarge(Address<HeapUnit> block, Address<HeapUnit> header) {
+	Address<HeapUnit>? start = linkAt(header, BLOCKS);
+	if (start != null) {
+		releasePages(start, i64(numberAt(header, OWNER) + placeOfLarge(block, start)));
+	}
+}
+
+/// Makes a large block longer or shorter with no copy of what it has. Returns where it is afterwards, or null if it can't.
+@noThrow Address<HeapUnit>? resizeLarge(Address<HeapUnit> block, Address<HeapUnit> header, u64 bytes) {
+	Address<HeapUnit>? start = linkAt(header, BLOCKS);
+	if (start == null || placeInChunk(block) == 0) {
+		return null;
+	}
+	u64 place = placeOfLarge(block, start);
+	u64 whole = roundLarge(place + bytes);
+	if (whole == numberAt(header, OWNER) + place) {
+		return block;
+	}
+	Address<HeapUnit>? moved = resizePages(start, i64(numberAt(header, OWNER) + place), i64(whole));
+	if (moved == null) {
+		return null;
+	}
+	Address<HeapUnit> made = unitAt(moved, i64(place >> 4));
+	describeLarge(made, moved, whole - place);
+	return made;
+}

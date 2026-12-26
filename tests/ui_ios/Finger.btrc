@@ -139,6 +139,11 @@ struct Finger {
 		return i64(Math.round(f64(UISlider_value(self.reach(slider))) * 100.0));
 	}
 
+	/// What a screen reader says for the value of a control.
+	string valueOf(string control) {
+		return textFromUIKit(UIView_accessibilityValue(self.reach(control)));
+	}
+
 	/// Chooses the entry `title` of the menu that a tap on `picker` opens.
 	void choose(string picker, string title) {
 		UIMenuElement? menu = UIButton_menu(self.reach(picker));
