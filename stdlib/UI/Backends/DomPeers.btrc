@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
-import Library.UI.Virtual.ScrollAxis;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long the content of a scroll view is at most. A browser places what is in it with 32-bit numbers, which are exact to an
 /// eighth of a point up to here.
@@ -52,6 +52,8 @@ class DomPeer {
 	Rect? frame = null;
 	/// What the app has set, as a style.
 	string look = "";
+	/// The way in which it scrolls according to `look`.
+	ViewportMode mode = ViewportMode.Fixed;
 	f64 opacity = 1.0;
 	/// The most lines of a label, or 0 without a limit, and how far they are apart.
 	i64 mostLines = 0;

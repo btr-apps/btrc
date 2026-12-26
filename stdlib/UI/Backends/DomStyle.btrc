@@ -163,8 +163,8 @@ string domSheet() {
 	], "");
 }
 
-/// What `styleOf` depends on.
-const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX | PROP_BIT_LAYOUT;
+/// What `styleOf` depends on, but for the way in which a view scrolls. That is part of the layout, which changes with each scroll.
+const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX;
 
 /// `color` as a style writes it, such as `#1A1E26D8`.
 string cssColor(Color color) {

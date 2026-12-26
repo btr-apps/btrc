@@ -352,7 +352,11 @@ class DomBackend implements IUIBackend {
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && kind == ControlKind.Popover) {
 			makeSheet(peer, tree.isSheet(handle));
 		}
-		if ((dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0 && kind != ControlKind.Window) {
+		bool isOther = kind == ControlKind.Viewport && peer.mode != tree.viewportModeOf(handle);
+		if (isOther) {
+			peer.mode = tree.viewportModeOf(handle);
+		}
+		if ((isOther || (dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0) && kind != ControlKind.Window) {
 			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
 			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
 				peer.look = look;
