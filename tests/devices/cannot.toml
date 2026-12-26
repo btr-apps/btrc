@@ -750,6 +750,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "open: btrc has no file dialog for Windows yet, and one of the samples opens one"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_ui.TestStdlibUi.test_docs_samples_and_cross_target_c11",
+]
+
+[[cannot]]
 why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
 on = ["windows"]
 tests = [
