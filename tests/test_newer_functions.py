@@ -17,7 +17,8 @@ from native_macos import live_macos  # noqa: E402
 
 from btrc import build  # noqa: E402
 
-SINCE = "__attribute__((availability(macos,introduced={}))) __attribute__((availability(ios,introduced={})))"
+SINCE = ("__attribute__((availability(macos,introduced={}))) __attribute__((availability(ios,introduced={}))) "
+         "__attribute__((__availability__(android,strict,introduced=97)))")
 HEADER = f"""#include <stdint.h>
 int32_t late(int32_t x) {SINCE.format("99.1", "98.2")};
 extern const int32_t lateNumber {SINCE.format("99.1", "98.2")}, earlyNumber;
@@ -38,8 +39,8 @@ stdlib = ["Library.Core"]
 
 [[native.bindings]]
 module = "Newer.Raw"
-os = ["macos", "ios"]
-conventions = "apple"
+os = ["macos", "ios", "ipados", "android"]
+conventions = "{conventions}"
 header = ["native/newer.h"]
 symbols = [{symbols}]
 {more}"""
@@ -59,13 +60,14 @@ void main() {
 
 
 class NewerFunctions(unittest.TestCase):
-    def package(self, symbols: list[str], more: str = "", root: str = OWN_ROOT) -> Path:
+    def package(self, symbols: list[str], more: str = "", root: str = OWN_ROOT, conventions: str = "apple") -> Path:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         package = Path(folder.name).resolve() / "Newer"
         (package / "native").mkdir(parents=True)
         (package / "native" / "newer.h").write_text(HEADER.replace("{root}", root))
-        (package / "btrc.toml").write_text(MANIFEST.format(symbols=", ".join(f'"{each}"' for each in symbols), more=more))
+        (package / "btrc.toml").write_text(MANIFEST.format(symbols=", ".join(f'"{each}"' for each in symbols), more=more,
+                                                           conventions=conventions))
         (package / "Program.btrc").write_text(PROGRAM)
         return package
 
@@ -80,6 +82,13 @@ class NewerFunctions(unittest.TestCase):
                 self.assertEqual([], self.said(self.package(symbols), target))
                 [said] = self.said(self.package([*symbols, "NSProcessInfo.later"]), target)
                 self.assertIn(f"'NSProcessInfo.later' needs {version}, and a program can run on a system from {least} on", said)
+
+    def test_the_rules_for_c_know_the_systems_too(self):
+        for target, version, least in (("macos", "macOS 99.1", "14.0"), ("ipados", "iOS 98.2", "17.0"),
+                                       ("android", "Android API level 97", "28")):
+            with self.subTest(target=target):
+                [said] = self.said(self.package(["late"], conventions="posix"), target)
+                self.assertIn(f"'late' needs {version}, and a program can run on a system from {least} on", said)
 
     def test_a_variable_of_a_newer_system_is_refused_unless_the_header_has_its_value(self):
         self.assertEqual([], self.said(self.package(["earlyNumber", "writtenNumber"]), "macos"))

@@ -59,7 +59,7 @@ rule j_bytes_out;
 handle jni_object;
 
 // The API level that `@RequiresApi` names, and the macro of the target that has the oldest one that a program can run on.
-@map(kind = "system", target = "android", name = "Android API level", since = "^api ([0-9]+)", least = "__ANDROID_MIN_SDK_VERSION__=")
+@map(kind = "system", systems = "android", name = "Android API level", since = "^api ([0-9]+)", least = "__ANDROID_MIN_SDK_VERSION__=")
 rule android_system;
 
 // Java exception status propagation -> PlatformError.

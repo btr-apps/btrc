@@ -13,7 +13,7 @@ def for_system(conv: Convention, target: str, given: list[str]) -> Convention:
     """The convention with the oldest version of the system that a program runs on, which the target's flags or macros
     say."""
     found = [{**row, "least": each.removeprefix(row["least"])} for row in conv.rules_of("system")
-             for each in given if row["target"] == target and each.startswith(row["least"])]
+             for each in given if target in row["systems"].split(",") and each.startswith(row["least"])]
     return replace(conv, system=found[0]) if found else conv
 
 

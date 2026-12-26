@@ -57,8 +57,6 @@ syntax returns_not_retained;
 syntax consumed;
 @syntax("ns_consumes_self")
 syntax consumes_self;
-@syntax("availability")
-syntax availability;
 @syntax("__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
 syntax bare_ignored;
 
@@ -141,13 +139,6 @@ handle apple_dispatch;
 handle apple_iopm_assertion;
 @map(pattern = "^(io_object_t|io_service_t|io_connect_t|io_iterator_t|io_registry_entry_t)$", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32", cType = "io_object_t")
 handle apple_io_object;
-
-// How a header says from which version of a system on something is there, and which of the target's flags says what the
-// oldest one is that a program can run on.
-@map(kind = "system", target = "macos", name = "macOS", since = "\\bmacosx? , introduced = ([0-9._]+)", least = "-mmacosx-version-min=")
-rule apple_macos;
-@map(kind = "system", target = "ios", name = "iOS", since = "\\bios , introduced = ([0-9._]+)", least = "-miphoneos-version-min=")
-rule apple_ios;
 
 // Apple Create/Copy vs Get ownership rules (C/CF word-boundary vs ObjC leading selector prefix).
 @map(kind = "buffer_pair", lenNames = "reportLength,inDataSize")
