@@ -68,20 +68,27 @@ class Places:
         self.facts_cache: dict[str, dict] = {}
 
     def checked(self, tree: list, start) -> tuple[list[CheckError], object]:
-        """Checks what has no error in a declaration: each error, and what `start` gives without those statements."""
-        errors, language = [], self.prog.language
-        while len(errors) < TRIES:
+        """Checks what has no error in a declaration: each error, and what `start` gives without those statements. What
+        is only wrong because one of them is left out is no error: a name that it declares, or a missing result."""
+        errors, gone, language = [], [], self.prog.language
+        for _ in range(TRIES):
+            self.prog.engine.pause()
             try:
                 return errors, start(tree)
             except CheckError as error:
-                errors.append(error)
-                if error.word.text == SOUGHT or not left_out(language, tree, located(error)[0]):
+                name = json.dumps(error.word.text)
+                out = None if error.word.text == SOUGHT else left_out(language, tree, located(error)[0])
+                if not gone or error.word.text == SOUGHT or out and (
+                        error.named or not any(name in each for each in gone)):
+                    errors.append(error)
+                if out is None:
                     break
+                gone.append(json.dumps(out))
         return errors, None
 
     def decl_facts(self, real: str, declared: dict) -> dict:
-        """What the check of a declaration says about each of its tokens."""
-        nothing = {"hovers": [], "defs": [], "locals": [], "captures": []}
+        """What the check of a declaration says about each of its tokens, and the errors in its statements."""
+        nothing = {"hovers": [], "defs": [], "locals": [], "captures": [], "errors": []}
         if (job := self.prog.check_of(real, declared)) is None:
             return nothing
         if (known := self.facts_cache.pop(job.key, None)) is None:
@@ -93,7 +100,8 @@ class Places:
                 bounds.check(checker, checked)
                 return collect_facts(self.prog.language, checker, checked, self.labels)
 
-            known = self.checked(json.loads(job.input["tree"]), start)[1] or nothing
+            errors, found = self.checked(json.loads(job.input["tree"]), start)
+            known = {**(found or nothing), "errors": [*map(located, errors)]}
             if len(self.facts_cache) >= KEPT:
                 del self.facts_cache[next(iter(self.facts_cache))]
         self.facts_cache[job.key] = known  # as the last one

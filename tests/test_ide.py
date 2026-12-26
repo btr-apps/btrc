@@ -366,6 +366,11 @@ class IdeTests(unittest.TestCase):
         server.set_buffer("Two.btrc", "i64 one() {\n\ti64 x = (1 + ; i64 y = [3 ;\n\treturn 1;\n}\n")
         self.assertEqual([each["name"] for each in server.symbols("Two.btrc")], ["one"])
         self.assertEqual([(each["line"], each["column"]) for each in server.diagnostics("Two.btrc")], [(2, 15)])
+        # Each wrong statement has its error, but not one that only uses what a wrong one declares. The first comes at once.
+        server.set_buffer("Two.btrc", "i64 one(i64 a) {\n\ti64 x = one(\"a\");\n\tstring s = 5;\n\tif (x > 1) {\n\t\tnone();\n\t}\n"
+                                      "\treturn other;\n}\n")
+        found = [[(each["line"], each["whole"]) for each in server.diagnostics("Two.btrc", whole)] for whole in (False, True)]
+        self.assertEqual(found, [[(2, False)], [(2, False), (3, True), (7, True)]])
         # Without a module that it imports, nothing in a file is checked, so there is nothing to show at a place.
         server.set_buffer("Two.btrc", "import Nowhere;\n\ni64 one(i64 x) { return x; }\n")
         self.assertEqual([each["code"] for each in server.diagnostics("Two.btrc")], ["E0112"])

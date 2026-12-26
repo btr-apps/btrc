@@ -243,19 +243,19 @@ def incomplete(declarations: list[dict], tokens: Tokens | None) -> set[int]:
     return {min(each)[1] for each in around if each}
 
 
-def left_out(language, node: list, token: int) -> bool:
-    """Takes the smallest item of a list that has a token out of a tree, unless that is an expression or a type."""
+def left_out(language, node: list, token: int) -> list | None:
+    """Takes the smallest item of a list that has a token out of a tree, unless that is an expression or a type, and
+    returns it."""
     if node[0] not in (NODE, MANY):
-        return False
+        return None
     for index, each in enumerate(node[-1]):
         if token in jobs.numbers(each, set()):
-            if left_out(language, each, token):
-                return True
+            if found := left_out(language, each, token):
+                return found
             if (node[0] == MANY and each[0] == NODE
                     and language.grammar.patterns[each[1]][0].kind not in (VALUE, TYPE)):
-                del node[-1][index]
-                return True
-    return False
+                return node[-1].pop(index)
+    return None
 
 
 def offset_of(source: str, line: int, col: int) -> int:

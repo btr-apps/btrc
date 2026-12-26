@@ -325,6 +325,9 @@ class EditorServer(unittest.TestCase):
         self.assertEqual([*found], [(5, "TrackTest.TrackTest.addsAll"), (9, "TrackTest.TrackTest.isWrong")])
         self.assertEqual([each["title"] for each in found.values()], ["Run", "Run"])
         ended = run("TrackTest", good)
+        said = [each["params"]["value"] for each in editor.requests if each["method"] == "$/progress"]
+        self.assertEqual([each["message"] for each in said], ["builds Drum kit", "runs", "passed"])
+        self.assertEqual(said[0]["title"], "TrackTest.TrackTest.addsAll")
         self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
         self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run"])
         ended = run("TrackTest", wrong)
@@ -360,7 +363,7 @@ class EditorServer(unittest.TestCase):
 
         path = self.package / "Beat.btrc"
         editor.answer("workspace/executeCommand", {"command": "btrc.live", "arguments": [self.uri("Main")]})
-        happens("starts", "runs", "beat 2")
+        happens("builds", "runs", "beat 2")
         for old, new, *said in (("return 2", "return 3", "Reloaded Beat", "beat 3"),
                                 ("return 3", "return true", "Not reloaded: an error"),
                                 ("return true", "return 4", "Reloaded Beat", "beat 4"),

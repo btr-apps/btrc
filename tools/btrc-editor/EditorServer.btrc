@@ -15,9 +15,11 @@ const i64 RESTART_MS = 10000;
 const i64 LONG_WAIT_MS = 3600000;
 /// How long the editor waits at the end for the engines to save what they know. It gives a server two seconds.
 const i64 LAST_KEEP_MS = 1500;
-const string WATCH_ID = "watch-files";
-const string PROGRESS_ID = "live";
-const string REFRESH_ID = "lenses";
+/// How the ids of this server's own requests start.
+const string OWN_ID = "btrc:";
+const string WATCH_ID = "btrc:watch-files";
+const string REFRESH_ID = "btrc:lenses";
+const string LIVE_ID = "btrc:live";
 
 /// What the server can do, for the answer to `initialize`.
 const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"type\",\"decorator\"],\"tokenModifiers\":[]},\"range\":true},\"codeLensProvider\":{},\"executeCommandProvider\":{\"commands\":[\"btrc.runTest\",\"btrc.live\",\"btrc.stopLive\"]}}";
@@ -136,7 +138,7 @@ class EditorServer {
 		} catch (RPCFailure failure) {
 			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
 			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
-			if (asked != null && ![WATCH_ID, PROGRESS_ID, REFRESH_ID].contains(JSON.asString(asked) || "")) {
+			if (asked != null && !(JSON.asString(asked) || "").startsWith(OWN_ID)) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}
 		} catch (IError error) {
@@ -344,7 +346,10 @@ class EditorServer {
 				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
 			}
 			self.started += 1;
-			self.tests[self.started] = TestRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
+			TestRun run = TestRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
+			self.tests[self.started] = run;
+			// The first build of a package can take long, and nobody should take that for a test that hangs.
+			self.begin(f"{OWN_ID}test-{self.started}", run.name, test["name"].textOr("").isEmpty ? "builds and runs" : f"builds {Path.fileName(package)}");
 			return;
 		}
 		if (command == "btrc.live") {
@@ -355,10 +360,7 @@ class EditorServer {
 			self.live?.end();
 			self.started += 1;
 			self.live = LiveRun(self.started, package, self.arrivals);
-			if (self.canShowProgress) {
-				self.send(JSONRPC.request(JSONValue.Text(PROGRESS_ID), "window/workDoneProgress/create", {"token": JSONValue.Text(PROGRESS_ID)}));
-			}
-			self.progress("begin", "starts", title = Path.fileName(package));
+			self.begin(LIVE_ID, Path.fileName(package), "builds");
 		} else if (command == "btrc.stopLive") {
 			self.live?.end();
 		} else {
@@ -380,16 +382,27 @@ class EditorServer {
 		}
 	}
 
-	/// Shows how far the program is that runs while its files are edited. `kind` is `begin`, `report` or `end`.
-	private void progress(string kind, string text, string title = "") {
-		if (!self.canShowProgress) {
-			return;
+	/// Shows in the editor's status that something runs, until `finish`. `token` names it.
+	private void begin(string token, string title, string text) {
+		if (self.canShowProgress) {
+			self.send(JSONRPC.request(JSONValue.Text(token), "window/workDoneProgress/create", {"token": JSONValue.Text(token)}));
+			self.progress(token, {"kind": JSONValue.Text("begin"), "title": JSONValue.Text(title), "message": JSONValue.Text(text)});
 		}
-		Map<string, JSONValue> value = {"kind": JSONValue.Text(kind), "message": JSONValue.Text(text)};
-		if (!title.isEmpty) {
-			value["title"] = JSONValue.Text(title);
+	}
+
+	/// Shows how far it is.
+	private void report(string token, string text) {
+		self.progress(token, {"kind": JSONValue.Text("report"), "message": JSONValue.Text(text)});
+	}
+
+	private void finish(string token, string text) {
+		self.progress(token, {"kind": JSONValue.Text("end"), "message": JSONValue.Text(text)});
+	}
+
+	private void progress(string token, Map<string, JSONValue> value) {
+		if (self.canShowProgress) {
+			self.notify("$/progress", {"token": JSONValue.Text(token), "value": JSONValue.Object(value)});
 		}
-		self.notify("$/progress", {"token": JSONValue.Text(PROGRESS_ID), "value": JSONValue.Object(value)});
 	}
 
 	/// Shows what has happened to the program that runs while its files are edited.
@@ -397,20 +410,20 @@ class EditorServer {
 		if (event == "output") {
 			self.notify("window/logMessage", {"type": JSONValue.Int(4), "message": facts["text"].value});
 		} else if (event == "start") {
-			self.progress("report", "runs");
+			self.report(LIVE_ID, "runs");
 		} else if (event == "restart") {
-			self.progress("report", f"Restarted: {facts["why"].text} has changed");
+			self.report(LIVE_ID, f"Restarted: {facts["why"].text} has changed");
 		} else if (event == "patch") {
 			Vector<string> changed = [];
 			for each in facts["files"].items {
 				changed.push(Path.stem(each.text));
 			}
-			self.progress("report", f"Reloaded {string.join(changed, ", ")}");
+			self.report(LIVE_ID, f"Reloaded {string.join(changed, ", ")}");
 		} else if (event == "errors") {
 			i64 count = facts["errors"].items.length;
-			self.progress("report", count == 1 ? "Not reloaded: an error" : f"Not reloaded: {count} errors");
+			self.report(LIVE_ID, count == 1 ? "Not reloaded: an error" : f"Not reloaded: {count} errors");
 		} else if (event == "ended") {
-			self.progress("end", facts["error"].exists ? facts["error"].text : facts["code"].exists ? f"ended with {facts["code"].integer}" : "stopped");
+			self.finish(LIVE_ID, facts["error"].exists ? facts["error"].text : facts["code"].exists ? f"ended with {facts["code"].integer}" : "stopped");
 		}
 	}
 
@@ -635,9 +648,16 @@ class EditorServer {
 	// What the engines answer.
 
 	private void takeAnswer(i64 from, string? text) {
-		TestRun? run = self.tests.remove(from);
+		TestRun? run = self.tests[from];
 		if (run != null) {
-			self.testEnded(run, TestEnd.read(text || "{}"));
+			TestEnd? end = text == null ? null : TestEnd.read(text);
+			if (end == null) {
+				self.report(f"{OWN_ID}test-{from}", "runs");
+			} else {
+				self.tests.remove(from);
+				self.finish(f"{OWN_ID}test-{from}", end.passed ? "passed" : "failed");
+				self.testEnded(run, end);
+			}
 			return;
 		}
 		LiveRun? live = self.live;

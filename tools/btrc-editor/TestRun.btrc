@@ -114,7 +114,8 @@ string sampleMessage(string output) {
 /// `btrc-build test Notes StoreTest.addsANote`. A sample in a doc comment is a program of its own. What a run writes as errors goes
 /// where the errors of this server go, which an editor keeps in a log.
 ///
-/// A thread builds and runs, and its end arrives as JSON, which `TestEnd.read` reads.
+/// A thread builds and runs. An arrival without a text says that a test is built and starts now, and the next one is its end as JSON,
+/// which `TestEnd.read` reads.
 class TestRun {
 	/// The editor's request, which the end of the run answers.
 	const JSONValue id;
@@ -132,7 +133,7 @@ class TestRun {
 		self.line = line;
 		Atomic<bool> isUnwanted = self.isUnwanted;
 		spawn(() => {
-			arrivals.push(Arrival(number, TestRun.run(package, path, name, line, isUnwanted)));
+			arrivals.push(Arrival(number, TestRun.run(number, package, path, name, line, isUnwanted, arrivals)));
 		}).detach();
 	}
 
@@ -142,7 +143,7 @@ class TestRun {
 	}
 
 	/// Builds and runs it, and returns how it ended, as JSON.
-	private static string run(string package, string path, string name, i64 line, Atomic<bool> isUnwanted) {
+	private static string run(i64 number, string package, string path, string name, i64 line, Atomic<bool> isUnwanted, BlockingQueue<Arrival> arrivals) {
 		i64 start = Clock.monotonicMillis();
 		TestEnd end = TestEnd(false, "", 0, 0);
 		try {
@@ -152,6 +153,7 @@ class TestRun {
 				end = TestEnd(code == 0, sampleMessage(output), 0, Clock.monotonicMillis() - start);
 			} else {
 				string program = TestRun.build(package);
+				arrivals.push(Arrival(number, null));
 				ChildProcess child = Process.spawn(program, [name], {"BTRC_REPORT": "fail"}, package, pipes = true);
 				var (code, output) = TestRun.follow(child, isUnwanted, Guard(i64(child.pid)));
 				string said = code == null ? f"it was stopped after {TEST_LIMIT_MS / 1000} seconds" : ownLines(output);

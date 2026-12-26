@@ -145,7 +145,8 @@ class IdeWorkspace(Uses):
         self.prog.rest(self.norm(path), save)
 
     def diagnostics(self, path: str | Path, whole: bool = True) -> list[dict]:
-        """A file's errors. `whole` includes those that only the whole program shows."""
+        """A file's errors, the first one of each declaration. `whole` includes those that only the whole program shows,
+        and those in a declaration's other statements."""
         real = self.norm(path)
         parsed = self.query(("parse", real))
         if parsed is None:
@@ -156,17 +157,18 @@ class IdeWorkspace(Uses):
             raw += self.query(("compiled errors", real))
         found = self.query(("effect diagnostics",)) if used and whole else []
         program = [each for each in found if each[0] == self.prog.display(real) and each not in raw]
-        if used and parsed["diagnostics"]:
+        if used and (parsed["diagnostics"] or whole and raw):
             reading = self.prog.reading(real)
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
             broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(
                 reading.declarations, reading.tokens)
             for number, d in enumerate(parsed["declarations"]):
                 checked = self.query(("check", real, d["label"], d["n"])) if number not in partial else None
-                reports = [(d["label"], d["n"], *each) for each in (checked or {}).get("diagnostics", ())]
-                for item in self.prog.format_diags(real, parsed, reports) if reports else ():
-                    if item not in raw and item[1] not in broken:
-                        raw.append(item)
+                first = (checked or {}).get("diagnostics", ())
+                more = self.decl_facts(real, reading.declarations[number])["errors"] if first and whole else ()
+                for errors, into in (first, raw), (more, program):
+                    items = self.prog.format_diags(real, parsed, [(d["label"], d["n"], *each) for each in errors])
+                    into += [item for item in items if item not in raw and item[1] not in broken]
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(raw)}
                 for number, (f, ln, col, code, msg) in enumerate([*raw, *program])]
 
