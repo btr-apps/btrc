@@ -1,0 +1,29 @@
+//! What needs a program of its own, since it ends the program or limits its memory.
+
+import AudioEndsTests.OtherPrograms;
+import Library.Audio.DSP.SignalGraph;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+
+/// The size of a block is the caller's own, so a wrong one is a mistake in the program and ends it.
+@test void aWrongBlockSizeEndsTheProgram() {
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput end = Process.run(Process.executablePath(), [], {PROGRAM: "a block of no frames"}, timeoutMs = 30000);
+	Expect.equal(end.exitCode, i32(1), end.stderr);
+	Expect.contains(end.stderr, "precondition failed in SignalGraph.renderOffline: blockSize > 0 (");
+}
+
+/// How long the render is can come from a user, so that stays an error to catch.
+@test void aNegativeLengthIsAnErrorToCatch() {
+	Expect.throws(() => { SignalGraph(48000.0).renderOffline(i64(3) - 4); }, "SignalGraph.renderOffline: totalFrames can't be negative");
+}
+
+/// The samples that it promises take 6 GB, and the program gets 1 GB of addresses. Only Linux can limit them.
+@test void aBrokenFLACFileTakesNoMemoryForWhatItsHeaderPromises() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput end = Process.run("/bin/sh", ["-c", "ulimit -v 1048576; exec \"$0\"", Process.executablePath()], {PROGRAM: "a broken FLAC file"},
+		timeoutMs = 60000);
+	Expect.equal(end.stdout, "refused\n", end.stderr);
+	Expect.equal(end.exitCode, i32(0));
+}
