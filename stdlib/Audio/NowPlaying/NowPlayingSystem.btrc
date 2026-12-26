@@ -1,0 +1,59 @@
+//! NowPlayingSystem: what each system does for `NowPlaying`, and one for tests.
+
+import Library.Audio.NowPlaying.Track;
+import Library.Core.Concurrency.MainQueue;
+
+/// What a person wants, with a media key, a key on the headphones, the lock screen or another program that controls players.
+public enum PlayingWish {
+	Play,
+	Pause,
+	/// Pauses what plays, and plays what is paused.
+	Toggle,
+	/// Pauses and goes back to the start.
+	Stop,
+	Next,
+	Previous,
+	/// Goes to a place in seconds.
+	GoTo(f64 seconds),
+	/// Goes on by some seconds, or back.
+	GoBy(f64 seconds),
+	/// The system can't show anything, and this is why.
+	Failed(string reason),
+}
+
+/// Where a system shows what plays. The main thread calls it, and each call returns at once.
+public interface INowPlayingSystem {
+	/// Shows a track, which replaces the one before. `wishes` takes what a person does with it there, on any thread.
+	void show(ShownTrack track, MainSender<PlayingWish> wishes);
+
+	/// Shows nothing any more.
+	@noThrow void hide();
+}
+
+/// Keeps what is shown, for a test or for a system that has no place for it.
+public class VirtualNowPlaying implements INowPlayingSystem {
+	/// What is shown now, or null.
+	public ShownTrack? track { get; private set; } = null;
+	/// How often something was shown.
+	public i64 shownCount { get; private set; } = 0;
+	private MainSender<PlayingWish>? wishes = null;
+
+	public VirtualNowPlaying() {}
+
+	public void show(ShownTrack track, MainSender<PlayingWish> wishes) {
+		self.track = track;
+		self.wishes = wishes;
+		self.shownCount += 1;
+	}
+
+	@noThrow public void hide() {
+		self.track = null;
+	}
+
+	/// Does what a person does with a key. Nothing hears it while nothing is shown.
+	public void press(PlayingWish wish) {
+		if (self.track != null) {
+			self.wishes?.send(wish);
+		}
+	}
+}

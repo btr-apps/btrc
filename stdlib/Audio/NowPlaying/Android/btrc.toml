@@ -1,0 +1,88 @@
+# Android's media session, which gives an app the media keys and a place among the phone's players, for `Library.Audio.NowPlaying`.
+[package]
+name = "Library.Audio.NowPlaying.Android"
+stdlib = ["Library.Core", "Library.Interop.Android"]
+
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Android.RawMediaSession"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/media/session/MediaSession.new(Landroid/content/Context;Ljava/lang/String;)V",
+	"android/media/session/MediaSession.setCallback(Landroid/media/session/MediaSession$Callback;Landroid/os/Handler;)V",
+	"android/media/session/MediaSession.setMetadata", "android/media/session/MediaSession.setPlaybackState",
+	"android/media/session/MediaSession.setActive", "android/media/session/MediaSession.release",
+	"android/media/MediaMetadata$Builder.new()V", "android/media/MediaMetadata$Builder.putString", "android/media/MediaMetadata$Builder.putLong",
+	"android/media/MediaMetadata$Builder.putBitmap", "android/media/MediaMetadata$Builder.build",
+	"android/media/MediaMetadata.METADATA_KEY_TITLE", "android/media/MediaMetadata.METADATA_KEY_ARTIST", "android/media/MediaMetadata.METADATA_KEY_ALBUM",
+	"android/media/MediaMetadata.METADATA_KEY_DURATION", "android/media/MediaMetadata.METADATA_KEY_ART",
+	"android/graphics/BitmapFactory.decodeByteArray([BII)Landroid/graphics/Bitmap;",
+	"android/media/session/PlaybackState$Builder.new()V", "android/media/session/PlaybackState$Builder.setState(IJF)Landroid/media/session/PlaybackState$Builder;",
+	"android/media/session/PlaybackState$Builder.setActions", "android/media/session/PlaybackState$Builder.build",
+	"android/media/session/PlaybackState.STATE_PLAYING", "android/media/session/PlaybackState.STATE_PAUSED",
+	"android/media/session/PlaybackState.PLAYBACK_POSITION_UNKNOWN",
+	"android/media/session/PlaybackState.ACTION_PLAY", "android/media/session/PlaybackState.ACTION_PAUSE", "android/media/session/PlaybackState.ACTION_PLAY_PAUSE",
+	"android/media/session/PlaybackState.ACTION_STOP", "android/media/session/PlaybackState.ACTION_SKIP_TO_NEXT",
+	"android/media/session/PlaybackState.ACTION_SKIP_TO_PREVIOUS", "android/media/session/PlaybackState.ACTION_SEEK_TO",
+	"android/media/session/MediaSession.getSessionToken",
+	"android/app/NotificationChannel.new(Ljava/lang/String;Ljava/lang/CharSequence;I)V", "android/app/NotificationManager.createNotificationChannel",
+	"android/app/NotificationManager.IMPORTANCE_LOW", "android/app/NotificationManager.notify(ILandroid/app/Notification;)V",
+	"android/app/NotificationManager.cancel(I)V",
+	"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;", "android/content/Context.NOTIFICATION_SERVICE",
+	"android/app/Notification$Builder.new(Landroid/content/Context;Ljava/lang/String;)V", "android/app/Notification$Builder.setSmallIcon(I)Landroid/app/Notification$Builder;",
+	"android/app/Notification$Builder.setContentTitle", "android/app/Notification$Builder.setContentText",
+	"android/app/Notification$Builder.setLargeIcon(Landroid/graphics/Bitmap;)Landroid/app/Notification$Builder;", "android/app/Notification$Builder.setStyle",
+	"android/app/Notification$Builder.setContentIntent", "android/app/Notification$Builder.setVisibility", "android/app/Notification$Builder.setShowWhen",
+	"android/app/Notification$Builder.addAction(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;", "android/app/Notification$Builder.build",
+	"android/app/Notification.VISIBILITY_PUBLIC", "android/app/Notification$MediaStyle.new()V", "android/app/Notification$MediaStyle.setMediaSession",
+	"android/app/Notification$Action$Builder.new(ILjava/lang/CharSequence;Landroid/app/PendingIntent;)V", "android/app/Notification$Action$Builder.build",
+	"android/R$drawable.ic_media_play", "android/R$drawable.ic_media_pause", "android/R$drawable.ic_media_next", "android/R$drawable.ic_media_previous",
+	"android/content/Intent.new()V", "android/content/Intent.setClassName(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+	"android/content/Intent.setAction", "android/content/Intent.getAction",
+	"android/content/Context.startForegroundService",
+	"android/content/pm/PackageManager.getLaunchIntentForPackage",
+	"android/app/PendingIntent.getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+	"android/app/PendingIntent.getForegroundService", "android/app/PendingIntent.FLAG_IMMUTABLE",
+	"android/app/Service.startForeground(ILandroid/app/Notification;I)V", "android/app/Service.stopForeground(I)V", "android/app/Service.stopSelf()V",
+	"android/app/Service.STOP_FOREGROUND_DETACH", "android/app/Service.STOP_FOREGROUND_REMOVE", "android/app/Service.START_NOT_STICKY",
+	"android/content/pm/ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK",
+]
+
+[native.bindings.resources]
+Context = { module = "Library.Interop.Android.RawAndroidApp" }
+Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+PackageManager = { module = "Library.Interop.Android.RawAndroidApp" }
+MediaSession = { types = ["Landroid/media/session/MediaSession;"], send = true }
+ByteArray = { types = ["[B"] }
+Service = { types = ["Landroid/app/Service;"], send = true }
+Notification = { types = ["Landroid/app/Notification;"], send = true }
+Intent = { types = ["Landroid/content/Intent;"], send = true }
+NotificationStyle = { types = ["Landroid/app/Notification$Style;", "Landroid/app/Notification$MediaStyle;"] }
+NotificationManager = { types = ["Landroid/app/NotificationManager;"], send = true }
+
+[native.bindings.overrides]
+"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;" = { result = "nullable_handle:NotificationManager" }
+"android/media/session/MediaSession.setCallback(Landroid/media/session/MediaSession$Callback;Landroid/os/Handler;)V" = { parameters = { arg0 = "nullable_handle:AndroidMediaKeys", arg1 = "nullable_handle:Handler" } }
+
+# With this service, which Android makes, the app's sound goes on when a person puts the app away. Android calls this on the main thread.
+# There is no `onBind`, since only this app could bind to the service, and doesn't.
+[[native.bindings.delegates]]
+name = "AndroidSoundService"
+made-by = "system"
+thread = "worker"
+super = "android/app/Service"
+methods = [{ name = "started", selector = "onStartCommand", closed-value = "2" }]
+
+# The keys of headphones and keyboards, the lock screen, a watch and a car. Android calls this on the main thread, which the handler has.
+[[native.bindings.delegates]]
+name = "AndroidMediaKeys"
+thread = "worker"
+super = "android/media/session/MediaSession$Callback"
+methods = [
+	{ name = "play", selector = "onPlay" },
+	{ name = "pause", selector = "onPause" },
+	{ name = "stop", selector = "onStop" },
+	{ name = "next", selector = "onSkipToNext" },
+	{ name = "previous", selector = "onSkipToPrevious" },
+	{ name = "goTo", selector = "onSeekTo" },
+]
