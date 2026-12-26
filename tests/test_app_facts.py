@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import configparser
+import io
 import json
 import plistlib
 import struct
@@ -43,7 +44,7 @@ import AndroidPackage.{Archive, JavaClass, Manifest, Resources};
 import AppFacts.AppFacts;
 import Library.Core.Bytes.ByteWriter;
 import Library.System.{File, Path};
-import LinuxApp.LinuxFolder;
+import LinuxApp.{DebianPackage, LinuxFolder, LinuxProgram};
 import WindowsApp.WindowsFolder;
 
 /// What an APK has beside its classes and libraries.
@@ -64,7 +65,10 @@ void main(Vector<string> args) {
 	string folder = args[1];
 	AppFacts app = AppFacts(folder);
 	File.writeBytes(Path.join(folder, "songs.apk"), partsForAndroid(app));
-	writeLinuxApp(app, Path.join(folder, "songs"), [Path.join(folder, "libtune.so")], Path.join(folder, app.fileName));
+	string program = Path.join(folder, "songs");
+	string made = Path.join(folder, app.fileName);
+	writeLinuxApp(app, program, [Path.join(folder, "libtune.so")], made);
+	Console.print(string.join(writeDebianPackage(app, LinuxProgram(File.readBytes(program), program), made, f"{made}.deb"), " "));
 	writeWindowsApp(app, Path.join(folder, "songs.exe"), [Path.join(folder, "tune.dll")], Path.join(folder, folderNameOf(app)));
 }
 """
@@ -99,6 +103,26 @@ def windows_program() -> bytes:
     section = struct.pack("<8sIIIIIIHHI", b".text", 16, 0x1000, 0x200, 0x400, 0, 0, 0, 0, 0x60000020)
     headers = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x80)
     return (headers.ljust(0x80, b"\0") + file + (optional + struct.pack("<I", 16)).ljust(240, b"\0") + section).ljust(0x400, b"\0") + bytes(0x200)
+
+
+def linux_program(needed: list[str], versions: list[str], texts: list[str] = [], loader: str = "") -> bytes:
+    """The parts of a program for Linux on x86-64 that say what it needs: the libraries, and the versions of the C library. It has nothing to
+    run. `texts` are in it as its own."""
+    names = ["libc.so.6", *needed, *(f"GLIBC_{version}" for version in versions)]
+    table = b"\0" + b"".join(each.encode() + b"\0" for each in names)
+
+    def named(name: str) -> int:
+        return table.index(b"\0" + name.encode() + b"\0") + 1
+    start, base = 64 + 3 * 56, 0x400000
+    asked = struct.pack("<HHIII", 1, len(versions), named("libc.so.6"), 16, 0) + b"".join(
+        struct.pack("<IHHII", 0, 0, 2 + i, named(f"GLIBC_{version}"), 16 * (i + 1 < len(versions))) for i, version in enumerate(versions))
+    dynamic = b"".join(struct.pack("<qQ", *each) for each in [
+        *((1, named(each)) for each in ["libc.so.6", *needed]), (5, base + start), (0x6FFFFFFE, base + start + len(table)), (0x6FFFFFFF, 1), (0, 0)])
+    body = table + asked + dynamic + loader.encode() + b"\0" + b"".join(each.encode() + b"\0" for each in texts)
+    list_start = start + len(table) + len(asked)
+    parts = [(1, 0, start + len(body)), (2, list_start, len(dynamic)), (3 if loader else 0, list_start + len(dynamic), len(loader) + 1)]
+    return (b"\x7fELF\2\1\1".ljust(16, b"\0") + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, 0, 0, 64, 56, len(parts), 0, 0, 0)
+            + b"".join(struct.pack("<IIQQQQQQ", kind, 4, place, base + place, base + place, size, size, 8) for kind, place, size in parts) + body)
 
 
 def resources(program: bytes) -> dict[tuple[int, int], bytes]:
@@ -262,11 +286,13 @@ class PackedAppTests(unittest.TestCase):
         (cls.app / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["help/"]'))
         (cls.app / "songs.png").write_bytes(square(1024))
         (cls.app / "help/first.txt").write_text("how to sing")
-        (cls.app / "songs").write_bytes(b"\x7fELF")
-        (cls.app / "libtune.so").write_bytes(b"a library")
+        (cls.app / "songs").write_bytes(linux_program(
+            ["libtune.so", "libstdc++.so.6", "libodd.so.3"], ["2.4", "2.34", "PRIVATE"], ["libadwaita-1.so.0", "libgtk-4.so.1", "libasound.so.2"],
+            "/lib64/ld-linux-x86-64.so.2"))
+        (cls.app / "libtune.so").write_bytes(linux_program(["libz.so.1"], ["2.38"]))
         (cls.app / "songs.exe").write_bytes(windows_program())
         (cls.app / "tune.dll").write_bytes(b"a library")
-        subprocess.run([made.executable, cls.app], check=True, timeout=120)
+        cls.unknown = subprocess.run([made.executable, cls.app], check=True, timeout=120, stdout=subprocess.PIPE, text=True).stdout
 
     def test_an_app_for_android_has_its_icon_for_each_kind_of_display(self):
         with zipfile.ZipFile(self.app / "songs.apk") as archive:
@@ -312,6 +338,41 @@ class PackedAppTests(unittest.TestCase):
         self.assertIn("Exec=songs\nIcon=org.example.Songs\n", entry)
         self.assertEqual((help_text, struct.unpack_from(">II", small, 16)), (b"how to sing", (48, 48)))
         self.assertEqual(set(modes), {str(each.relative_to(self.app / name)) for each in (self.app / name).rglob("*") if each.is_file()})
+
+    def test_an_app_for_debian_says_what_it_needs(self):
+        data, parts, at = (self.app / "Songs & <Sounds>.deb").read_bytes(), {}, 8
+        self.assertEqual(data[:8], b"!<arch>\n")
+        while at < len(data):
+            name, _, owner, group, mode, size, end = struct.unpack_from("<16s12s6s6s8s10s2s", data, at)
+            self.assertEqual((int(owner), int(group), mode, end), (0, 0, b"100644  ", b"`\n"))
+            parts[name.decode().strip()] = data[at + 60:at + 60 + int(size)]
+            at += 60 + int(size) + int(size) % 2
+        self.assertEqual([*parts], ["debian-binary", "control.tar.gz", "data.tar.gz"])
+        self.assertEqual(parts["debian-binary"], b"2.0\n")
+        with tarfile.open(fileobj=io.BytesIO(parts["control.tar.gz"])) as archive:
+            said = archive.extractfile("./control").read().decode()
+        self.assertTrue(said.endswith("\n"))
+        facts = dict(line.split(": ", 1) for line in said.splitlines())
+        size = int(facts.pop("Installed-Size"))
+        self.assertEqual(facts, {
+            "Package": "org.example.songs", "Version": "2.5-7", "Architecture": "amd64", "Maintainer": "Songs & <Sounds>",
+            "Depends": "libc6 (>= 2.38), libstdc++6, zlib1g, libadwaita-1-0 | libgtk-4-1", "Recommends": "libasound2t64 | libasound2",
+            "Priority": "optional", "Description": "Songs & <Sounds>"})
+        self.assertEqual(self.unknown, "libodd.so.3\n")
+        with tarfile.open(fileobj=io.BytesIO(parts["data.tar.gz"])) as archive:
+            entries = archive.getmembers()
+        files = {each.name: (each.mode, each.size) for each in entries if each.isfile()}
+        made = self.app / "Songs & <Sounds>"
+        self.assertEqual(files, {f"./usr/{each.relative_to(made)}": (0o755 if each.parent.name == "bin" else 0o644, each.stat().st_size)
+                                 for each in made.rglob("*") if each.is_file()})
+        self.assertEqual(size, -(-sum(length for _, length in files.values()) // 1024))
+        # dpkg makes no folder that isn't there.
+        there = {"./usr"}
+        for each in entries:
+            self.assertIn(each.name.rpartition("/")[0], there, each.name)
+            if each.isdir():
+                self.assertEqual(each.mode, 0o755)
+                there.add(each.name)
 
     def test_an_app_for_windows_has_its_icon_and_its_version_in_the_program(self):
         name = "Songs & -Sounds-"

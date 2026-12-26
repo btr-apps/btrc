@@ -1,0 +1,190 @@
+//! LinuxProgram: what a program or a library for Linux needs of the system, as its file says.
+
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Text.UTF8;
+
+const u32 ELF_MAGIC = 0x464C457F;
+const u8 LONG_ADDRESSES = 2;
+/// Kinds of the parts that a file is made of: one that goes to memory, the list for the loader, and the name of the loader.
+const u32 IN_MEMORY = 1;
+const u32 FOR_LOADER = 2;
+const u32 LOADER = 3;
+/// What an entry of the list for the loader is.
+const i64 NEEDED = 1;
+const i64 TEXTS = 5;
+const i64 VERSIONS = 0x6FFFFFFE;
+const i64 VERSION_COUNT = 0x6FFFFFFF;
+const string C_LIBRARY = "GLIBC_";
+
+/// A part of the file, and the address that it has in memory.
+struct FilePart {
+	const u32 kind;
+	const i64 start;
+	const i64 address;
+	const i64 size;
+}
+
+public class LinuxProgram {
+	private const MemoryRange<u8> data;
+	private const ByteReader file;
+	private const Vector<FilePart> parts = [];
+	/// The processor by Debian's name, or "" for one that this doesn't know.
+	public const string processor;
+	/// The program of the system that starts this one, or "" for a library and for a program that needs none.
+	public string loader { get; private set; } = "";
+	/// The libraries that have to be there when it starts.
+	public const Vector<string> needed = [];
+	/// The oldest version of glibc that has all functions it calls, or "" if it needs none.
+	public string libraryVersion { get; private set; } = "";
+
+	/// Reads the file `data`. `path` is for errors.
+	public LinuxProgram(MemoryRange<u8> data, string path) {
+		ByteReader file = ByteReader(data, f"{path}: the program ends too early");
+		self.data = data;
+		self.file = file;
+		if (file.readU32LE() != ELF_MAGIC) {
+			throw FormatError(f"{path} isn't a program for Linux");
+		}
+		bool isLong = file.readU8() == LONG_ADDRESSES;
+		file.seek(18);
+		self.processor = isLong ? processorOf(file.readU16LE()) : "";
+		if (isLong) {
+			self.readParts();
+			self.readNeeds();
+		}
+	}
+
+	/// Whether a usual Linux can start it. A program that was linked on NixOS, for example, wants a loader that only this computer has.
+	public bool isForAnySystem { get => self.loader.isEmpty || self.loader.startsWith("/lib"); }
+
+	/// The libraries whose names are in the program, such as those that it opens when it needs them.
+	public Set<string> libraryNames() {
+		Set<string> names = Set<string>();
+		for (i64 at = 0; at + 3 < self.data.length; at += 1) {
+			if (self.data[at] == 0x6C && self.data[at + 1] == 0x69 && self.data[at + 2] == 0x62) {
+				string name = self.textAt(at);
+				if (name.contains(".so")) {
+					names.add(name);
+				}
+			}
+		}
+		return names;
+	}
+
+	private void readParts() {
+		self.file.seek(32);
+		i64 start = i64(self.file.readU64LE());
+		self.file.seek(54);
+		i64 size = i64(self.file.readU16LE());
+		i64 count = i64(self.file.readU16LE());
+		for (i64 i = 0; i < count; i += 1) {
+			self.file.seek(start + i * size);
+			u32 kind = self.file.readU32LE();
+			self.file.skip(4);
+			i64 place = i64(self.file.readU64LE());
+			i64 address = i64(self.file.readU64LE());
+			self.file.skip(8);
+			self.parts.push(FilePart(kind, place, address, i64(self.file.readU64LE())));
+			if (kind == LOADER) {
+				self.loader = self.textAt(place);
+			}
+		}
+	}
+
+	/// Where the file has what is at `address` in memory.
+	private i64 placeOf(i64 address) {
+		for part in self.parts {
+			if (part.kind == IN_MEMORY && address >= part.address && address < part.address + part.size) {
+				return part.start + address - part.address;
+			}
+		}
+		throw FormatError(f"the program has nothing at the address {address}");
+	}
+
+	private void readNeeds() {
+		Vector<i64> names = [];
+		i64 texts = -1;
+		i64 versions = -1;
+		i64 count = 0;
+		for part in self.parts {
+			if (part.kind != FOR_LOADER) {
+				continue;
+			}
+			self.file.seek(part.start);
+			i64 kind = self.file.readI64LE();
+			while (kind != 0) {
+				i64 value = self.file.readI64LE();
+				if (kind == NEEDED) {
+					names.push(value);
+				} else if (kind == TEXTS) {
+					texts = self.placeOf(value);
+				} else if (kind == VERSIONS) {
+					versions = self.placeOf(value);
+				} else if (kind == VERSION_COUNT) {
+					count = value;
+				}
+				kind = self.file.readI64LE();
+			}
+		}
+		if (texts < 0) {
+			return;
+		}
+		for name in names {
+			self.needed.push(self.textAt(texts + name));
+		}
+		if (versions >= 0) {
+			self.readVersions(versions, count, texts);
+		}
+	}
+
+	/// Reads which versions of their functions the libraries have to have. Each library is an entry, and after it comes one for each version.
+	private void readVersions(i64 start, i64 count, i64 texts) {
+		i64 library = start;
+		for (i64 i = 0; i < count; i += 1) {
+			self.file.seek(library + 2);
+			i64 versions = i64(self.file.readU16LE());
+			self.file.skip(4);
+			i64 version = library + i64(self.file.readU32LE());
+			i64 next = i64(self.file.readU32LE());
+			for (i64 j = 0; j < versions; j += 1) {
+				self.file.seek(version + 8);
+				string name = self.textAt(texts + i64(self.file.readU32LE()));
+				if (name.startsWith(C_LIBRARY) && isNewer(name.sliceFrom(C_LIBRARY.length), self.libraryVersion)) {
+					self.libraryVersion = name.sliceFrom(C_LIBRARY.length);
+				}
+				version += i64(self.file.readU32LE());
+			}
+			library += next;
+		}
+	}
+
+	/// The text that begins at `start` of the file and ends before a 0.
+	private string textAt(i64 start) {
+		i64 end = start;
+		while (end < self.data.length && self.data[end] != 0) {
+			end += 1;
+		}
+		return UTF8.decodeLossy(self.data.subrange(start, end - start));
+	}
+}
+
+string processorOf(u16 machine) {
+	return machine == 62 ? "amd64" : machine == 183 ? "arm64" : machine == 243 ? "riscv64" : "";
+}
+
+/// Whether the version `version` comes after `other`. A name that isn't made of numbers is none.
+bool isNewer(string version, string other) {
+	Vector<string> parts = version.split(".");
+	Vector<string> others = other.split(".");
+	for (i64 i = 0; i < parts.length; i += 1) {
+		i64? number = parts[i].parseI64();
+		if (number == null) {
+			return false;
+		}
+		i64 before = i < others.length ? others[i].parseI64() || -1 : -1;
+		if (number != before) {
+			return number > before;
+		}
+	}
+	return false;
+}

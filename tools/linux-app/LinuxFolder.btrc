@@ -42,17 +42,22 @@ public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries
 	File.writeBytes(f"{out}.tar.gz", Gzip.compress(packed(out)));
 }
 
-/// The folder `out` as a tar file, in which all names begin with that of the folder.
-MemoryRange<u8> packed(string out) {
+/// The names of the files in `folder` in the order of the alphabet, with `/` between their parts.
+Vector<string> filesIn(string folder) {
 	Vector<string> names = [];
-	for entry in Directory.walk(out) {
+	for entry in Directory.walk(folder) {
 		if (entry.isFile) {
-			names.push(Path.relativeTo(entry.path, out).replace("\\", "/"));
+			names.push(Path.relativeTo(entry.path, folder).replace("\\", "/"));
 		}
 	}
 	names.sort();
+	return names;
+}
+
+/// The folder `out` as a tar file, in which all names begin with that of the folder.
+MemoryRange<u8> packed(string out) {
 	Tar tar = Tar();
-	for name in names {
+	for name in filesIn(out) {
 		tar.add(f"{Path.fileName(out)}/{name}", File.readBytes(Path.join(out, name)), name.startsWith("bin/"));
 	}
 	return tar.finish();
