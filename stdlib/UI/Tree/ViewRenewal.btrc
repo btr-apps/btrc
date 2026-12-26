@@ -81,7 +81,7 @@ void orderChildren(ViewTree tree, Handle<View> parent, Vector<Handle<View>> chil
 
 /// Gives the node in `slot` what a new one of its kind has, and closes its bindings. Its place in the tree stays, and so do its
 /// children, the focus, and how far it's scrolled.
-private void clearNode(ViewTree tree, i64 slot) {
+void clearNode(ViewTree tree, i64 slot) {
 	NodeStorage nodes = tree.storage;
 	NodeBinding.closeAll(nodes.takeBindings(slot, null));
 	u32 focused = nodes.flags[slot] & NODE_FLAG_FOCUSED;
