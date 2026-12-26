@@ -61,12 +61,10 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, [], {}), [{}, "", ""], False
+        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
-        self.early: toolchain.Early | None = None
-        self.spare = None  # the same one, until a file has it
-        self.answering: toolchain.Background | None = None
+        self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
         self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
@@ -103,23 +101,20 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            graph, stale, self.opened = self.prepare()
+            graph, stale = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
-                known = self.engine.graph.get(("toolchain",))
-                if known and known[0]["compile"] and any(node[0] == "object" for node in self.engine.maybe):
-                    self.early = self.spare = toolchain.Early(known[0]["compile"])
                 value = self.engine.run(("build",))
                 self.settle()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
                     self.save(value, steps)
             finally:
+                pool.stop()
                 if self.early:
                     self.early.end()
-                pool.stop()
                 in_workers = pool.in_workers
             diagnostics, executable = value["diagnostics"], value["executable"]
         except Again as changed:
@@ -190,18 +185,18 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[dict, list, dict]:
+    def prepare(self) -> tuple[dict, list]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [], {})
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
 
     def start(self) -> None:
-        """Gives the leaves their values in this build, and reruns whatever wrote an output file that
-        has since changed on disk."""
+        """Gives the leaves their values in this build, and reruns whatever wrote an output file that has since changed
+        on disk. If C may have to be compiled, a compiler starts for it."""
         engine = self.engine
         for root in {*self.roots, *self.record.get("roots", ())}:
             engine.change(("files", root), self.listing.get(root, []))
@@ -211,11 +206,14 @@ class Run:
         if self.tools:
             engine.change(("compiler",), self.tools[2])
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
-        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
-            engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
                 engine.force(entry[4])
+        if tools := engine.graph.get(("toolchain",)):
+            if tools[0]["said"] != self.tools[1]:
+                engine.force(("toolchain",))
+            elif tools[0]["compile"] and any(node[0] == "object" for node in engine.maybe):
+                self.early = self.spare = toolchain.Early(tools[0]["compile"])
 
     def save(self, value: dict, steps: list) -> None:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
@@ -226,11 +224,9 @@ class Run:
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
-        # The files that headers and libraries come from, by the node that opened them, which can still be packed.
-        opened = {node: files for node, files in self.opened.items() if graph.part(node) in graph.saved} | {
-            node: [value.get(field, ()) for field in ("deps", "absent")] for node, (value, *_) in graph.items()
-            if node[0] in ("bind entry", "libraries")}
-        live_extra, live_absent = (sorted({p for files in opened.values() for p in files[at]}) for at in (0, 1))
+        live_extra, live_absent = (
+            sorted({p for n, e in graph.items() if n[0] in ("bind entry", "libraries")
+                    for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
@@ -243,15 +239,14 @@ class Run:
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}
-        data = packed(record, (graph.packed(), self.engine.stale(), opened))
+        data = packed(record, (graph.packed(), self.engine.stale()))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
         name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
-        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))  # for the sweep
-        self.store.sweep(self.keep_seconds, lambda: {*self.roots, *(
-            action for node in graph.nodes() for action in graph[node][3])})
+        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))
+        self.store.sweep(self.keep_seconds, key(name))
 
     # Helpers for rules
 

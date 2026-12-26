@@ -153,9 +153,8 @@ class Early:
         return compile_c([job])[0]  # which says what's wrong
 
     def end(self) -> None:
-        self.process.kill()
-        self.process.communicate()
-        self.folder.cleanup()
+        with self.folder, self.process:
+            self.process.kill()
 
 
 def c_of(job: dict) -> bytes:
