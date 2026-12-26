@@ -1,0 +1,384 @@
+//! HTTP2Link: what both sides of HTTP/2 (RFC 9113) do alike: they read frames, keep to the windows and answer what isn't about a stream.
+
+import Library.Core.Bytes.{ByteQueue, Bytes};
+import Library.Net.HPACK;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTPWire;
+
+/// How many frames that cost something and do nothing the other side may send at once, and per second after that. The same for streams that it
+/// takes back.
+const i64 H2_IDLE_BURST = 1000;
+const i64 H2_IDLE_PER_SECOND = 100;
+const i64 H2_RESET_BURST = 500;
+const i64 H2_RESET_PER_SECOND = 33;
+/// How many frames the headers of one message can come in.
+const i64 H2_MAX_HEADER_FRAMES = 64;
+
+/// The streams of a connection, which hear from its `HTTP2Link` what comes for them. Each method can throw an `HTTP2Error` with the number of
+/// the stream, which ends the stream, or with 0, which ends the connection.
+interface IHTTP2Streams {
+	/// Who takes the headers that come now for `stream`. They have to be read in any case, so there is always someone.
+	IHeaderReceiver receiverOf(i64 stream);
+
+	/// Hears that the headers for `stream` are there, and whether they are the end of its message.
+	void takeHeaders(i64 stream, bool ends);
+
+	/// Takes the next bytes of a message. `counted` is what they take from the window, which is more than their number if the frame was padded.
+	void takeData(i64 stream, const MemoryRange<u8> bytes, i64 counted, bool ends);
+
+	/// Hears that the other side has given up `stream`.
+	void takeReset(i64 stream, u32 code);
+
+	/// Hears that `count` more bytes may be sent on `stream`, or on every stream for null, in which case it can be less than zero.
+	void growWindow(i64? stream, i64 count);
+
+	/// Ends `stream` after an error, if it's there. The other side hears of it from the link.
+	void drop(i64 stream);
+
+	/// The last stream that the other side has begun and that this side has dealt with.
+	i64 lastStream();
+
+	/// Hears that the other side takes no streams after `last`.
+	void takeGoAway(i64 last, u32 code);
+
+	/// Hears the answer to a PING of this side, and how many streams the other side takes at once, whenever it says so.
+	void takePong();
+	void takeMostStreams(i64 count);
+}
+
+/// Reads the frames of a connection and keeps what counts for all of it.
+class HTTP2Link {
+	private const bool isServer;
+	/// The most bytes that the headers of a message have in their frames.
+	private const i64 maxBlockBytes;
+	private const HPACKDecoder decoder = HPACKDecoder();
+	/// The headers that aren't whole yet, the stream that they are for, or 0, and in how many frames they came so far.
+	private ByteQueue? block = null;
+	private i64 blockStream = 0;
+	private bool blockEndsStream = false;
+	private i64 blockFrames = 0;
+	private bool hasPreface;
+	private bool hasSettings = false;
+	private HTTP2Window window = HTTP2Window(H2_WINDOW);
+	private HTTP2Allowance idleFrames = HTTP2Allowance(H2_IDLE_BURST, H2_IDLE_PER_SECOND);
+	private HTTP2Allowance resets = HTTP2Allowance(H2_RESET_BURST, H2_RESET_PER_SECOND);
+	/// How many frames with a new window are due for the data that this side has sent. Others do nothing.
+	private i64 updatesDue = 0;
+	/// How much this side may send now on all streams together, and at first on a new one.
+	i64 sendWindow { get; private set; } = H2_FIRST_WINDOW;
+	i64 firstSendWindow { get; private set; } = H2_FIRST_WINDOW;
+	/// The most bytes in a frame that the other side takes.
+	i64 mostInFrame { get; private set; } = H2_FRAME_BYTES;
+	/// Whether the connection has ended after an error. What says so to the other side is in the output.
+	bool hasFailed { get; private set; } = false;
+
+	HTTP2Link(bool isServer, i64 maxHeaderBytes) {
+		self.isServer = isServer;
+		self.hasPreface = !isServer;
+		// Headers that are a little too long still get an answer that says so. Coded ones are never longer than plain ones.
+		self.maxBlockBytes = 2 * maxHeaderBytes;
+	}
+
+	/// Whether the headers of a message have begun and aren't whole.
+	bool isInHeaders { get => self.blockStream != 0; }
+
+	/// Reads the frames that are there in full, as long as there is room for what they make this side say.
+	void read(HTTPWire wire, i64 now, IHTTP2Streams streams) {
+		ByteQueue input = wire.input;
+		while (!self.hasFailed && wire.outputRoom() > 0) {
+			try {
+				if (!self.hasPreface && !self.takePreface(input)) {
+					return;
+				}
+				if (input.length < H2_FRAME_HEADER_BYTES) {
+					return;
+				}
+				const MemoryRange<u8> head = input.waiting(H2_FRAME_HEADER_BYTES);
+				i64 length = i64(Bytes.readU24BE(head, 0));
+				u8 kind = head[3];
+				u8 flags = head[4];
+				i64 stream = i64(Bytes.readU32BE(head, 5) & 0x7FFFFFFF);
+				if (length > H2_FRAME_BYTES) {
+					throw HTTP2Error(HTTP2Code.FrameSizeError, "a frame is too long");
+				}
+				if (input.length < H2_FRAME_HEADER_BYTES + length) {
+					return;
+				}
+				self.take(kind, flags, stream, input.take(H2_FRAME_HEADER_BYTES + length).sliceFrom(H2_FRAME_HEADER_BYTES), wire.output, now, streams);
+			} catch (HTTP2Error e) {
+				if (e.stream == 0) {
+					self.fail(wire.output, streams.lastStream(), e.code);
+				} else {
+					streams.drop(e.stream);
+					self.reset(wire.output, e.stream, e.code, now, streams);
+				}
+			}
+		}
+	}
+
+	/// Tells the other side that the connection is over, and why.
+	void fail(ByteQueue output, i64 lastStream, HTTP2Code code) {
+		if (!self.hasFailed) {
+			self.hasFailed = true;
+			HTTP2Frames.addGoAway(output, lastStream, code);
+		}
+	}
+
+	/// Ends a stream after a mistake of the other side, which may not make too many of them.
+	private void reset(ByteQueue output, i64 stream, HTTP2Code code, i64 now, IHTTP2Streams streams) {
+		if (self.resets.take(now)) {
+			HTTP2Frames.addReset(output, stream, code);
+		} else {
+			self.fail(output, streams.lastStream(), HTTP2Code.EnhanceYourCalm);
+		}
+	}
+
+	/// Looks for what a client sends first, and returns whether all of it was there.
+	private bool takePreface(ByteQueue input) {
+		const MemoryRange<u8> start = input.waiting(Math.min(input.length, H2_PREFACE.length));
+		for (i64 i = 0; i < start.length; i += 1) {
+			if (start[i] != H2_PREFACE.byteAt(i)) {
+				throw HTTP2Error(HTTP2Code.ProtocolError, "the connection doesn't begin as HTTP/2 does");
+			}
+		}
+		if (start.length < H2_PREFACE.length) {
+			return false;
+		}
+		input.drop(H2_PREFACE.length);
+		self.hasPreface = true;
+		return true;
+	}
+
+	private void take(u8 kind, u8 flags, i64 stream, const MemoryRange<u8> bytes, ByteQueue output, i64 now, IHTTP2Streams streams) {
+		if (!self.hasSettings && (kind != H2_SETTINGS || (flags & H2_ACK) != 0)) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "the first frame has no settings");
+		}
+		if (self.blockStream != 0 && (kind != H2_CONTINUATION || stream != self.blockStream)) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "another frame stands between those of the headers");
+		}
+		switch (kind) {
+			case H2_DATA:
+				self.takeData(flags, stream, bytes, output, now, streams);
+			case H2_HEADERS:
+				self.takeHeaders(flags, stream, bytes, streams);
+			case H2_CONTINUATION:
+				self.takeContinuation(flags, stream, bytes, streams);
+			case H2_SETTINGS:
+				self.checkStream(stream == 0);
+				self.useAllowance(now);
+				self.takeSettings(flags, bytes, output, streams);
+			case H2_WINDOW_UPDATE:
+				self.takeWindowUpdate(stream, bytes, now, streams);
+			case H2_RESET:
+				self.checkStream(stream != 0);
+				self.checkLength(bytes, 4);
+				if (!self.resets.take(now)) {
+					throw HTTP2Error(HTTP2Code.EnhanceYourCalm, "too many streams were given up");
+				}
+				streams.takeReset(stream, Bytes.readU32BE(bytes, 0));
+			case H2_PING:
+				self.checkStream(stream == 0);
+				self.checkLength(bytes, 8);
+				if ((flags & H2_ACK) != 0) {
+					streams.takePong();
+				} else {
+					HTTP2Frames.addPing(output, bytes, true);
+				}
+				self.useAllowance(now);
+			case H2_GO_AWAY:
+				self.checkStream(stream == 0);
+				if (bytes.length < 8) {
+					throw HTTP2Error(HTTP2Code.FrameSizeError, "a GOAWAY frame is cut off");
+				}
+				self.useAllowance(now);
+				streams.takeGoAway(i64(Bytes.readU32BE(bytes, 0) & 0x7FFFFFFF), Bytes.readU32BE(bytes, 4));
+			case H2_PRIORITY:
+				self.checkStream(stream != 0);
+				self.useAllowance(now);
+				if (bytes.length != 5) {
+					throw HTTP2Error(HTTP2Code.FrameSizeError, "a PRIORITY frame has the wrong length", stream);
+				}
+				self.checkPriority(stream, bytes);
+			case H2_PUSH:
+				throw HTTP2Error(HTTP2Code.ProtocolError, "nobody may push anything here");
+			default:
+				// Frames that this program doesn't know are for others.
+				self.useAllowance(now);
+		}
+	}
+
+	private void checkStream(bool isRight) {
+		if (!isRight) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a frame names a stream that it can't be for");
+		}
+	}
+
+	private void checkLength(const MemoryRange<u8> bytes, i64 length) {
+		if (bytes.length != length) {
+			throw HTTP2Error(HTTP2Code.FrameSizeError, "a frame has the wrong length");
+		}
+	}
+
+	/// Notes a frame that does nothing for a request.
+	private void useAllowance(i64 now) {
+		if (!self.idleFrames.take(now)) {
+			throw HTTP2Error(HTTP2Code.EnhanceYourCalm, "too many frames that do nothing");
+		}
+	}
+
+	/// Priorities count for nothing any more, but no stream can wait for itself (RFC 7540, section 5.3.1).
+	private void checkPriority(i64 stream, const MemoryRange<u8> bytes) {
+		if (i64(Bytes.readU32BE(bytes, 0) & 0x7FFFFFFF) == stream) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a stream depends on itself", stream);
+		}
+	}
+
+	/// The bytes of a frame without those that only make it longer (section 6.1).
+	private const MemoryRange<u8> withoutPadding(u8 flags, const MemoryRange<u8> bytes) {
+		if ((flags & H2_PADDED) == 0) {
+			return bytes;
+		}
+		if (bytes.isEmpty || i64(bytes[0]) >= bytes.length) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a frame has more padding than bytes");
+		}
+		return bytes.subrange(1, bytes.length - 1 - i64(bytes[0]));
+	}
+
+	private void takeData(u8 flags, i64 stream, const MemoryRange<u8> bytes, ByteQueue output, i64 now, IHTTP2Streams streams) {
+		self.checkStream(stream != 0);
+		if (!self.window.take(bytes.length)) {
+			throw HTTP2Error(HTTP2Code.FlowControlError, "more data came than the window allows");
+		}
+		i64 back = self.window.giveBack();
+		if (back > 0) {
+			HTTP2Frames.addWindowUpdate(output, 0, back);
+		}
+		const MemoryRange<u8> data = self.withoutPadding(flags, bytes);
+		bool ends = (flags & H2_END_STREAM) != 0;
+		if (data.isEmpty && !ends) {
+			self.useAllowance(now);
+		}
+		streams.takeData(stream, data, bytes.length, ends);
+	}
+
+	private void takeHeaders(u8 flags, i64 stream, const MemoryRange<u8> bytes, IHTTP2Streams streams) {
+		self.checkStream(stream != 0);
+		const MemoryRange<u8> block = self.withoutPadding(flags, bytes);
+		bool hasPriority = (flags & H2_HAS_PRIORITY) != 0;
+		if (hasPriority && block.length < 5) {
+			throw HTTP2Error(HTTP2Code.FrameSizeError, "a HEADERS frame is cut off");
+		}
+		self.blockStream = stream;
+		self.blockEndsStream = (flags & H2_END_STREAM) != 0;
+		self.blockFrames = 1;
+		const MemoryRange<u8> headers = hasPriority ? block.sliceFrom(5) : block;
+		if ((flags & H2_END_HEADERS) != 0) {
+			self.finishHeaders(headers, streams);
+		} else {
+			self.keepBlock(headers);
+		}
+		if (hasPriority) {
+			self.checkPriority(stream, block);
+		}
+	}
+
+	private void takeContinuation(u8 flags, i64 stream, const MemoryRange<u8> bytes, IHTTP2Streams streams) {
+		if (self.blockStream == 0) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a CONTINUATION frame goes on with nothing");
+		}
+		self.blockFrames += 1;
+		ByteQueue block = self.keepBlock(bytes);
+		if ((flags & H2_END_HEADERS) != 0) {
+			self.finishHeaders(block.waiting(), streams);
+			self.block = null;
+		}
+	}
+
+	/// Keeps a part of the headers until all of them are there.
+	private ByteQueue keepBlock(const MemoryRange<u8> bytes) {
+		ByteQueue block = self.block || ByteQueue(0, limit = self.maxBlockBytes);
+		self.block = block;
+		if (self.blockFrames > H2_MAX_HEADER_FRAMES || bytes.length > block.limit - block.length) {
+			throw HTTP2Error(HTTP2Code.EnhanceYourCalm, "the headers are far too long");
+		}
+		block.push(bytes);
+		return block;
+	}
+
+	private void finishHeaders(const MemoryRange<u8> block, IHTTP2Streams streams) {
+		i64 stream = self.blockStream;
+		self.blockStream = 0;
+		self.decoder.decode(block, streams.receiverOf(stream));
+		streams.takeHeaders(stream, self.blockEndsStream);
+	}
+
+	private void takeSettings(u8 flags, const MemoryRange<u8> bytes, ByteQueue output, IHTTP2Streams streams) {
+		bool isAnswer = (flags & H2_ACK) != 0;
+		if (bytes.length % H2_SETTING_BYTES != 0 || (isAnswer && !bytes.isEmpty)) {
+			throw HTTP2Error(HTTP2Code.FrameSizeError, "a SETTINGS frame has the wrong length");
+		}
+		if (isAnswer) {
+			return;
+		}
+		i64 before = self.firstSendWindow;
+		for (i64 at = 0; at < bytes.length; at += H2_SETTING_BYTES) {
+			i64 value = i64(Bytes.readU32BE(bytes, at + 2));
+			switch (Bytes.readU16BE(bytes, at)) {
+				case H2_SETTING_PUSH:
+					self.checkSetting(value == 0 || (self.isServer && value == 1));
+				case H2_SETTING_STREAMS:
+					streams.takeMostStreams(value);
+				case H2_SETTING_WINDOW:
+					if (value > H2_LARGEST_WINDOW) {
+						throw HTTP2Error(HTTP2Code.FlowControlError, "a window is too large");
+					}
+					self.firstSendWindow = value;
+				case H2_SETTING_FRAME_SIZE:
+					self.checkSetting(value >= H2_FRAME_BYTES && value <= H2_LARGEST_FRAME_BYTES);
+					self.mostInFrame = value;
+				default:
+					// The size of the table of headers is one of them: this side uses no table.
+					continue;
+			}
+		}
+		if (self.firstSendWindow != before) {
+			streams.growWindow(null, self.firstSendWindow - before);
+		}
+		self.hasSettings = true;
+		HTTP2Frames.addSettingsAnswer(output);
+	}
+
+	private void checkSetting(bool isRight) {
+		if (!isRight) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a setting has a value that it can't have");
+		}
+	}
+
+	private void takeWindowUpdate(i64 stream, const MemoryRange<u8> bytes, i64 now, IHTTP2Streams streams) {
+		self.checkLength(bytes, 4);
+		if (self.updatesDue > 0) {
+			self.updatesDue -= 1;
+		} else {
+			self.useAllowance(now);
+		}
+		i64 count = i64(Bytes.readU32BE(bytes, 0) & 0x7FFFFFFF);
+		if (count == 0) {
+			throw HTTP2Error(HTTP2Code.ProtocolError, "a window grows by nothing", stream);
+		}
+		if (stream != 0) {
+			streams.growWindow(stream, count);
+			return;
+		}
+		self.sendWindow += count;
+		if (self.sendWindow > H2_LARGEST_WINDOW) {
+			throw HTTP2Error(HTTP2Code.FlowControlError, "the window of the connection is too large");
+		}
+	}
+
+	/// Notes that a frame with `count` bytes of data goes out.
+	void noteData(i64 count) {
+		self.sendWindow -= count;
+		// One for the stream and one for the connection.
+		self.updatesDue = Math.min(self.updatesDue + 2, H2_LARGEST_WINDOW);
+	}
+}

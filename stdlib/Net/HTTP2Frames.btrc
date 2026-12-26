@@ -1,0 +1,197 @@
+//! HTTP2Frames: the frames of HTTP/2 (RFC 9113, sections 4 to 7) as bytes, and what can go wrong with them.
+
+import Library.Core.Bytes.{ByteQueue, Bytes};
+import Library.Core.Time.Duration;
+
+const i64 H2_FRAME_HEADER_BYTES = 9;
+/// The most bytes that a frame has behind its header unless the receiver allows more. This program never does.
+const i64 H2_FRAME_BYTES = 16384;
+const i64 H2_LARGEST_FRAME_BYTES = 16777215;
+/// The window that each side begins with, for the connection and for a stream, and the largest that there can be.
+const i64 H2_FIRST_WINDOW = 65535;
+const i64 H2_LARGEST_WINDOW = 2147483647;
+/// How many bytes this side lets the other one send before it hears that they were used, for the connection and for each stream. Data never
+/// waits in memory for a window, so a large one costs nothing.
+const i64 H2_WINDOW = 1048576;
+/// What a client sends before its first frame.
+const string H2_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+const u8 H2_DATA = 0;
+const u8 H2_HEADERS = 1;
+const u8 H2_PRIORITY = 2;
+const u8 H2_RESET = 3;
+const u8 H2_SETTINGS = 4;
+const u8 H2_PUSH = 5;
+const u8 H2_PING = 6;
+const u8 H2_GO_AWAY = 7;
+const u8 H2_WINDOW_UPDATE = 8;
+const u8 H2_CONTINUATION = 9;
+
+/// The last frame of a stream, or of its headers. The first is also the answer to a PING and to SETTINGS.
+const u8 H2_END_STREAM = 1;
+const u8 H2_ACK = 1;
+const u8 H2_END_HEADERS = 4;
+const u8 H2_PADDED = 8;
+const u8 H2_HAS_PRIORITY = 32;
+
+const i64 H2_SETTING_BYTES = 6;
+const u16 H2_SETTING_TABLE_SIZE = 1;
+const u16 H2_SETTING_PUSH = 2;
+const u16 H2_SETTING_STREAMS = 3;
+const u16 H2_SETTING_WINDOW = 4;
+const u16 H2_SETTING_FRAME_SIZE = 5;
+const u16 H2_SETTING_HEADERS_SIZE = 6;
+
+/// Why a stream or a connection ended (section 7).
+enum HTTP2Code : u32 {
+	NoError = 0,
+	ProtocolError = 1,
+	InternalError = 2,
+	FlowControlError = 3,
+	SettingsTimeout = 4,
+	StreamClosed = 5,
+	FrameSizeError = 6,
+	RefusedStream = 7,
+	Cancel = 8,
+	CompressionError = 9,
+	ConnectError = 10,
+	EnhanceYourCalm = 11,
+	InadequateSecurity = 12,
+	HTTP11Required = 13,
+}
+
+/// Something that the other side did wrong. It ends the stream with the number `stream`, or the whole connection for 0.
+class HTTP2Error extends Error {
+	const HTTP2Code code;
+	const i64 stream;
+
+	HTTP2Error(HTTP2Code code, string text, i64 stream = 0) {
+		super(text);
+		self.code = code;
+		self.stream = stream;
+	}
+}
+
+/// How much of something the other side may do: `burst` at once, and `perSecond` after that.
+///
+/// There are frames that cost the receiver more than the sender: requests that are taken back at once, questions that have to be answered,
+/// and frames that do nothing. Everybody sends a few of them, and an attacker sends nothing else.
+struct HTTP2Allowance {
+	private const i64 burst;
+	private const i64 perSecond;
+	private i64 left;
+	private i64 at = 0;
+
+	HTTP2Allowance(i64 burst, i64 perSecond) {
+		self.burst = burst;
+		self.perSecond = perSecond;
+		self.left = burst;
+	}
+
+	/// Takes one, and returns whether there was one left.
+	@mut bool take(i64 now) {
+		i64 fresh = (now - self.at) / (NANOS_PER_SECOND / self.perSecond);
+		if (fresh > 0) {
+			self.left = Math.min(self.burst, self.left + fresh);
+			self.at = now;
+		}
+		self.left -= 1;
+		return self.left >= 0;
+	}
+}
+
+/// What this side still lets the other one send, for a stream or for the connection.
+struct HTTP2Window {
+	private i64 left = H2_FIRST_WINDOW;
+	private i64 used = 0;
+
+	/// A window that has already told the other side about its `size`.
+	HTTP2Window(i64 size) {
+		self.left = size;
+	}
+
+	/// Notes that `count` bytes came. Returns whether they were allowed.
+	@mut bool take(i64 count) {
+		self.left -= count;
+		self.used += count;
+		return self.left >= 0;
+	}
+
+	/// How many bytes the other side may send again, once it's worth a frame, or else 0.
+	@mut i64 giveBack() {
+		if (self.used < H2_WINDOW / 2) {
+			return 0;
+		}
+		i64 count = self.used;
+		self.left += count;
+		self.used = 0;
+		return count;
+	}
+}
+
+/// Writes frames.
+class HTTP2Frames {
+	/// Writes the header of a frame to the start of `room`.
+	static void writeHeader(MemoryRange<u8> room, i64 length, u8 kind, u8 flags, i64 stream) {
+		Bytes.writeU32BE(room, 0, u32((length << 8) | i64(kind)));
+		room[4] = flags;
+		Bytes.writeU32BE(room, 5, u32(stream));
+	}
+
+	private static void addHeader(ByteQueue output, i64 length, u8 kind, u8 flags, i64 stream) {
+		HTTP2Frames.writeHeader(output.room(H2_FRAME_HEADER_BYTES), length, kind, flags, stream);
+		output.keep(H2_FRAME_HEADER_BYTES);
+	}
+
+	private static void addNumber(ByteQueue output, u32 number) {
+		Bytes.writeU32BE(output.room(4), 0, number);
+		output.keep(4);
+	}
+
+	static void addReset(ByteQueue output, i64 stream, HTTP2Code code) {
+		HTTP2Frames.addHeader(output, 4, H2_RESET, 0, stream);
+		HTTP2Frames.addNumber(output, u32(code));
+	}
+
+	static void addWindowUpdate(ByteQueue output, i64 stream, i64 count) {
+		HTTP2Frames.addHeader(output, 4, H2_WINDOW_UPDATE, 0, stream);
+		HTTP2Frames.addNumber(output, u32(count));
+	}
+
+	static void addGoAway(ByteQueue output, i64 lastStream, HTTP2Code code) {
+		HTTP2Frames.addHeader(output, 8, H2_GO_AWAY, 0, 0);
+		HTTP2Frames.addNumber(output, u32(lastStream));
+		HTTP2Frames.addNumber(output, u32(code));
+	}
+
+	static void addPing(ByteQueue output, const MemoryRange<u8> bytes, bool isAnswer) {
+		HTTP2Frames.addHeader(output, bytes.length, H2_PING, isAnswer ? H2_ACK : 0, 0);
+		output.push(bytes);
+	}
+
+	static void addSettings(ByteQueue output, Vector<(u16, i64)> settings) {
+		HTTP2Frames.addHeader(output, settings.length * H2_SETTING_BYTES, H2_SETTINGS, 0, 0);
+		for setting in settings {
+			var (name, value) = setting;
+			Bytes.writeU16BE(output.room(2), 0, name);
+			output.keep(2);
+			HTTP2Frames.addNumber(output, u32(value));
+		}
+	}
+
+	static void addSettingsAnswer(ByteQueue output) {
+		HTTP2Frames.addHeader(output, 0, H2_SETTINGS, H2_ACK, 0);
+	}
+
+	/// Writes a block of headers, in as many frames as it needs.
+	static void addHeaders(ByteQueue output, i64 stream, const MemoryRange<u8> block, bool endsStream, i64 mostInFrame) {
+		i64 at = 0;
+		while (at == 0 || at < block.length) {
+			i64 count = Math.min(block.length - at, mostInFrame);
+			u8 flags = at + count == block.length ? H2_END_HEADERS : 0;
+			HTTP2Frames.addHeader(output, count, at == 0 ? H2_HEADERS : H2_CONTINUATION, at == 0 && endsStream ? flags | H2_END_STREAM : flags, stream);
+			output.push(block.subrange(at, count));
+			at += Math.max(count, 1);
+		}
+	}
+}

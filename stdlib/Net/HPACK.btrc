@@ -1,0 +1,352 @@
+//! HPACK: the headers of HTTP/2 in few bytes (RFC 7541).
+
+import Library.Core.Bytes.{ASCII, ByteQueue};
+import Library.Core.Collections.Deque;
+import Library.Net.HPACKTables;
+import Library.Net.HTTP;
+import Library.Net.HTTP2Frames;
+
+/// The size that the table of the other side's headers can have, which is what each side begins with.
+const i64 HPACK_TABLE_BYTES = 4096;
+/// What an entry of the table counts beside its name and its value.
+const i64 HPACK_ENTRY_BYTES = 32;
+/// The bits of the longest code, and of the shortest.
+const i64 HPACK_LONGEST_CODE = 30;
+const i64 HPACK_SHORTEST_CODE = 5;
+
+/// Takes the headers of a message one after the other. The bytes hold only during the call.
+interface IHeaderReceiver {
+	/// Takes one header. This throws nothing, because the table of the headers has to get all of them.
+	void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value);
+}
+
+/// Where a header of the table is in its memory.
+struct HPACKEntry {
+	public const i64 start;
+	public const i64 nameLength;
+	public const i64 valueLength;
+
+	i64 length { get => self.nameLength + self.valueLength; }
+}
+
+/// Reads the blocks of headers that the other side sends. Both sides keep a table of the last headers, so every block has to go through here,
+/// in the order in which they come, also one that nobody wants.
+class HPACKDecoder {
+	/// The bytes of the entries, the oldest first, one entry right behind the other.
+	private MemoryRange<u8> memory = MemoryRange.allocate<u8>(0);
+	private const Deque<HPACKEntry> entries = Deque<HPACKEntry>();
+	/// Where the next entry goes.
+	private i64 end = 0;
+	/// The size of the entries as the other side counts it, and the most that it wants to use.
+	private i64 size = 0;
+	private i64 limit = HPACK_TABLE_BYTES;
+	/// Texts that don't stand in the block or in the table as they are.
+	private MemoryRange<u8> texts = MemoryRange.allocate<u8>(0);
+	private i64 textsEnd = 0;
+	/// Where the next byte of the block is.
+	private i64 at = 0;
+
+	HPACKDecoder() {}
+
+	/// Gives the headers of `block` to `receiver`. After an error nobody knows the table any more, and the connection has to end.
+	void decode(const MemoryRange<u8> block, IHeaderReceiver receiver) {
+		self.at = 0;
+		bool mayResize = true;
+		while (self.at < block.length) {
+			u8 first = block[self.at];
+			self.textsEnd = 0;
+			if (first >= 0x80) {
+				i64 index = self.integer(block, 7);
+				receiver.takeHeader(self.nameOf(index), self.valueOf(index));
+			} else if (first >= 0x20 && first < 0x40) {
+				i64 limit = self.integer(block, 5);
+				if (!mayResize || limit > HPACK_TABLE_BYTES) {
+					throw HPACKDecoder.error("the table of headers can't get this size here");
+				}
+				self.limit = limit;
+				self.evict(limit);
+				continue;
+			} else {
+				bool isKept = first >= 0x40;
+				i64 index = self.integer(block, isKept ? 6 : 4);
+				const MemoryRange<u8> name = index == 0 ? self.text(block) : index <= HPACK_STATIC_COUNT ? self.nameOf(index) : self.copied(self.nameOf(index));
+				const MemoryRange<u8> value = self.text(block);
+				receiver.takeHeader(name, value);
+				if (isKept) {
+					self.keep(name, value);
+				}
+			}
+			mayResize = false;
+		}
+	}
+
+	private static HTTP2Error error(string text) {
+		return HTTP2Error(HTTP2Code.CompressionError, text);
+	}
+
+	private u8 nextByte(const MemoryRange<u8> block) {
+		if (self.at == block.length) {
+			throw HPACKDecoder.error("a block of headers is cut off");
+		}
+		self.at += 1;
+		return block[self.at - 1];
+	}
+
+	/// The next number, whose first byte has it in the lowest `bits` bits (section 5.1).
+	private i64 integer(const MemoryRange<u8> block, i64 bits) {
+		i64 most = (1 << bits) - 1;
+		i64 number = i64(self.nextByte(block)) & most;
+		if (number < most) {
+			return number;
+		}
+		for (i64 shift = 0; shift <= 28; shift += 7) {
+			i64 next = i64(self.nextByte(block));
+			number += (next & 0x7F) << shift;
+			if (next < 0x80) {
+				return number;
+			}
+		}
+		throw HPACKDecoder.error("a number in a block of headers is too large");
+	}
+
+	/// The next text, which stands in the block as it is or in the code for texts.
+	private const MemoryRange<u8> text(const MemoryRange<u8> block) {
+		bool isCoded = self.at < block.length && block[self.at] >= 0x80;
+		i64 length = self.integer(block, 7);
+		if (length > block.length - self.at) {
+			throw HPACKDecoder.error("a block of headers is cut off");
+		}
+		const MemoryRange<u8> bytes = block.subrange(self.at, length);
+		self.at += length;
+		return isCoded ? self.decoded(bytes) : bytes;
+	}
+
+	/// Memory for a text of up to `count` bytes.
+	private MemoryRange<u8> textRoom(i64 count) {
+		if (count > self.texts.length - self.textsEnd) {
+			// What was given out before keeps the old memory.
+			self.texts = MemoryRange.allocate<u8>(Math.max(count, 2 * self.texts.length));
+			self.textsEnd = 0;
+		}
+		return self.texts.subrange(self.textsEnd, count);
+	}
+
+	/// A copy that stays as it is when the table changes.
+	private const MemoryRange<u8> copied(const MemoryRange<u8> bytes) {
+		MemoryRange<u8> copy = self.textRoom(bytes.length);
+		copy.copyFrom(bytes);
+		self.textsEnd += bytes.length;
+		return copy;
+	}
+
+	private const MemoryRange<u8> ofText(string text) {
+		MemoryRange<u8> copy = self.textRoom(text.length);
+		text.copyIntoRange(copy);
+		self.textsEnd += text.length;
+		return copy;
+	}
+
+	/// The bytes that `coded` stands for (section 5.2).
+	private const MemoryRange<u8> decoded(const MemoryRange<u8> coded) {
+		MemoryRange<u8> into = self.textRoom(coded.length * 8 / HPACK_SHORTEST_CODE);
+		i64 count = 0;
+		// The bits that are there and aren't used yet are the lowest `ready` ones.
+		u64 bits = 0;
+		i64 ready = 0;
+		i64 next = 0;
+		while (true) {
+			while (ready < HPACK_LONGEST_CODE && next < coded.length) {
+				bits = (bits << 8) | u64(coded[next]);
+				ready += 8;
+				next += 1;
+			}
+			if (ready == 0) {
+				break;
+			}
+			// The next 30 bits. Behind the end stand ones, as the sender has to fill up the last byte with them.
+			i64 missing = HPACK_LONGEST_CODE - ready;
+			u64 window = missing > 0 ? (bits << u64(missing)) | ((u64(1) << u64(missing)) - 1) : bits >> u64(-missing);
+			window &= (u64(1) << u64(HPACK_LONGEST_CODE)) - 1;
+			i64 length = HPACK_SHORTEST_CODE;
+			i64 first = 0;
+			i64 passed = 0;
+			i64 code = i64(window >> u64(HPACK_LONGEST_CODE - length));
+			i64 codes = i64(HPACK_CODES_OF_LENGTH[0]);
+			while (code - first >= codes) {
+				passed += codes;
+				first = (first + codes) << 1;
+				length += 1;
+				code = i64(window >> u64(HPACK_LONGEST_CODE - length));
+				codes = i64(HPACK_CODES_OF_LENGTH[length - HPACK_SHORTEST_CODE]);
+			}
+			i64 place = passed + code - first;
+			if (length > ready || place == HPACK_BYTES_BY_CODE.length) {
+				bool isFilling = ready < 8 && window == (u64(1) << u64(HPACK_LONGEST_CODE)) - 1;
+				if (!isFilling) {
+					throw HPACKDecoder.error("a text in a block of headers has a wrong end");
+				}
+				break;
+			}
+			into[count] = HPACK_BYTES_BY_CODE[place];
+			count += 1;
+			ready -= length;
+		}
+		self.textsEnd += count;
+		return into.sliceTo(count);
+	}
+
+	/// The entry with the number `index`, which counts from the last one that came.
+	private HPACKEntry entry(i64 index) {
+		i64 age = index - HPACK_STATIC_COUNT - 1;
+		if (age < 0 || age >= self.entries.length) {
+			throw HPACKDecoder.error("a block of headers names one that isn't there");
+		}
+		return self.entries[self.entries.length - 1 - age];
+	}
+
+	private const MemoryRange<u8> nameOf(i64 index) {
+		if (index > 0 && index <= HPACK_STATIC_COUNT) {
+			return self.ofText(HPACK_STATIC_NAMES[index - 1]);
+		}
+		HPACKEntry entry = self.entry(index);
+		return self.memory.subrange(entry.start, entry.nameLength);
+	}
+
+	private const MemoryRange<u8> valueOf(i64 index) {
+		if (index <= HPACK_STATIC_COUNT) {
+			return self.ofText(index >= 2 && index < 2 + HPACK_STATIC_VALUES.length ? HPACK_STATIC_VALUES[index - 2] : "");
+		}
+		HPACKEntry entry = self.entry(index);
+		return self.memory.subrange(entry.start + entry.nameLength, entry.valueLength);
+	}
+
+	/// Lets go of the oldest entries until all have `limit` bytes at most.
+	private void evict(i64 limit) {
+		while (self.size > limit) {
+			HPACKEntry? oldest = self.entries.popFront();
+			self.size -= oldest == null ? self.size : oldest.length + HPACK_ENTRY_BYTES;
+		}
+	}
+
+	/// Puts a header into the table. One that is larger than the table leaves it empty (section 4.4). Neither range is in the table.
+	private void keep(const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		HPACKEntry fresh = HPACKEntry(0, name.length, value.length);
+		i64 size = fresh.length + HPACK_ENTRY_BYTES;
+		self.evict(Math.max(self.limit - size, 0));
+		if (size > self.limit) {
+			return;
+		}
+		if (fresh.length > self.memory.length - self.end) {
+			self.makeRoom(fresh.length);
+		}
+		self.memory.copyRange(self.end, name, 0, name.length);
+		self.memory.copyRange(self.end + name.length, value, 0, value.length);
+		self.entries.pushBack(HPACKEntry(self.end, name.length, value.length));
+		self.end += fresh.length;
+		self.size += size;
+	}
+
+	/// Moves the entries to the start of the memory, or of a larger one, so that `count` bytes fit behind them.
+	private void makeRoom(i64 count) {
+		HPACKEntry? oldest = self.entries.first();
+		i64 start = oldest == null ? self.end : oldest.start;
+		i64 used = self.end - start;
+		MemoryRange<u8> old = self.memory;
+		// Half of the memory is free after this, so the entries don't move for each new one.
+		if (2 * (used + count) > old.length) {
+			self.memory = MemoryRange.allocate<u8>(2 * Math.max(used + count, old.length));
+		}
+		self.memory.copyRange(0, old, start, used);
+		for (i64 i = 0; i < self.entries.length; i += 1) {
+			HPACKEntry entry = self.entries[i];
+			self.entries[i] = HPACKEntry(entry.start - start, entry.nameLength, entry.valueLength);
+		}
+		self.end = used;
+	}
+}
+
+/// Writes blocks of headers. It uses no table but the static one, so it has nothing to remember.
+class HPACKEncoder {
+	/// Says that the table of this side's headers stays empty. The first block of a connection begins with it.
+	static void begin(ByteQueue block) {
+		HPACKEncoder.addInteger(block, 0x20, 5, 0);
+	}
+
+	/// Adds the status of an answer.
+	static void addStatus(ByteQueue block, i32 statusCode) {
+		string text = f"{statusCode}";
+		for (i64 index = 8; index < HPACK_FIRST_FIELD; index += 1) {
+			if (HPACK_STATIC_VALUES[index - 2] == text) {
+				HPACKEncoder.addInteger(block, 0x80, 7, index);
+				return;
+			}
+		}
+		HPACKEncoder.addInteger(block, 0, 4, 8);
+		HPACKEncoder.addText(block, text);
+	}
+
+	/// Adds a header whose name and value stand together in the static table, by its number there.
+	static void addKnown(ByteQueue block, i64 index) {
+		HPACKEncoder.addInteger(block, 0x80, 7, index);
+	}
+
+	/// Adds a value for the name with the number `index` of the static table.
+	static void addValue(ByteQueue block, i64 index, const MemoryRange<u8> value) {
+		HPACKEncoder.addInteger(block, 0, 4, index);
+		HPACKEncoder.addBytes(block, value);
+	}
+
+	/// Adds a header, with its name in small letters. One that nobody else may learn is marked, so that no proxy puts it into a table.
+	static void add(ByteQueue block, const MemoryRange<u8> name, const MemoryRange<u8> value) {
+		i64 index = 0;
+		for (i64 i = HPACK_FIRST_FIELD; i <= HPACK_STATIC_COUNT && index == 0; i += 1) {
+			string known = HPACK_STATIC_NAMES[i - 1];
+			if (isTextIgnoringCase(name, known)) {
+				index = i;
+			}
+		}
+		bool isSecret = index == 23 || index == 32 || index == 49 || index == 55;
+		HPACKEncoder.addInteger(block, isSecret ? 0x10 : 0, 4, index);
+		if (index == 0) {
+			HPACKEncoder.addInteger(block, 0, 7, name.length);
+			MemoryRange<u8> room = block.room(name.length);
+			for (i64 i = 0; i < name.length; i += 1) {
+				room[i] = ASCII.toLowerByte(name[i]);
+			}
+			block.keep(name.length);
+		}
+		HPACKEncoder.addBytes(block, value);
+	}
+
+	private static void addBytes(ByteQueue block, const MemoryRange<u8> bytes) {
+		HPACKEncoder.addInteger(block, 0, 7, bytes.length);
+		block.push(bytes);
+	}
+
+	static void addText(ByteQueue block, string text) {
+		HPACKEncoder.addInteger(block, 0, 7, text.length);
+		text.copyIntoRange(block.room(text.length));
+		block.keep(text.length);
+	}
+
+	/// Adds `number` with `bits` bits in the first byte, whose other bits are those of `kind`.
+	private static void addInteger(ByteQueue block, u8 kind, i64 bits, i64 number) {
+		i64 most = (1 << bits) - 1;
+		MemoryRange<u8> room = block.room(10);
+		if (number < most) {
+			room[0] = kind | u8(number);
+			block.keep(1);
+			return;
+		}
+		room[0] = kind | u8(most);
+		i64 left = number - most;
+		i64 count = 1;
+		while (left >= 0x80) {
+			room[count] = u8(left & 0x7F) | 0x80;
+			left = left >> 7;
+			count += 1;
+		}
+		room[count] = u8(left);
+		block.keep(count + 1);
+	}
+}
