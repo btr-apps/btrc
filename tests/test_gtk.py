@@ -57,32 +57,31 @@ string places(GtkBackend backend, UISession session) {
 	return f"{count > 4}, wrong:{wrong}";
 }
 
-void main() {
+/// Shows a form in `window`, and uses it as a person does.
+void use(GtkWindow window, GtkBackend backend) {
 	Commands commands = Commands();
 	State<i64> count = State(0);
 	Parameter volume = commands.number("sound.volume", "Volume", 0.5);
 	Field<bool> muted = commands.flag("sound.muted", "Start Muted", false);
 	Command add = commands.action("count.add", "Add One", () => { count.value += 1; }, "Primary+J", "Count");
 	Command never = commands.action("count.never", "Not Now", () => { count.value += 100; }, "", "Count", isEnabled = () => false);
-	GtkBackend backend = GtkBackend(ThemeMode.Light);
-	GtkWindow window = GtkWindow("Widgets");
 	window.setContentSize(420.0, 360.0);
 	backend.attachWindow(window);
 	var (_rate, scale) = window.display;
 	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, null, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
 	try {
-		View slider = UI.slider(volume);
-		View label = UI.label(f"Pressed {count.value} times").menu([add, never]);
-		View button = UI.button(add);
-		View toggle = UI.toggle(muted);
-		UI.window("Widgets", 420.0, 360.0).body(UI.form([
-			UI.section("Count", [label, button]),
-			UI.section("Sound", [slider.labeled("Volume"), toggle])
-		])).mount(session.host);
-		session.sync();
-		backend.attachSession(session);
 		MenuBar bar = MenuBar(commands);
 		try {
+			View slider = UI.slider(volume);
+			View label = UI.label(f"Pressed {count.value} times").menu([add, never]);
+			View button = UI.button(add);
+			View toggle = UI.toggle(muted);
+			UI.window("Widgets", 420.0, 360.0).body(UI.form([
+				UI.section("Count", [label, button]),
+				UI.section("Sound", [slider.labeled("Volume"), toggle])
+			])).mount(session.host);
+			session.sync();
+			backend.attachSession(session);
 			bar.update();
 			bar.install();
 			backend.showWindow();
@@ -120,11 +119,17 @@ void main() {
 			wait(backend, 0.1);
 			Console.print(f"left {window.isLeft}");
 		} finally { bar.close(); }
-	} finally {
-		session.close();
-		backend.close();
-		window.close();
-	}
+	} finally { session.close(); }
+}
+
+void main() {
+	GtkWindow window = GtkWindow("Widgets");
+	try {
+		GtkBackend backend = GtkBackend(ThemeMode.Light);
+		try {
+			use(window, backend);
+		} finally { backend.close(); }
+	} finally { window.close(); }
 }
 """
 

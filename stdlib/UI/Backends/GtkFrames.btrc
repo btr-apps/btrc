@@ -44,11 +44,12 @@ class GtkFrames {
 		}
 	}
 
-	/// When a person sees the picture that is made now. Until GTK has seen some, it only knows when it has begun.
+	/// When a person sees the picture that is made now. Until the display has said when it showed one, that is one refresh after GTK has
+	/// begun with it.
 	private i64 seenAt() {
 		i64 begin = gdk_frame_clock_get_frame_time(self.clock);
-		var (_interval, shown) = gdk_frame_clock_get_refresh_info(self.clock, begin);
-		return Math.max(begin, shown) * NANOS_IN_A_MICRO;
+		var (interval, shown) = gdk_frame_clock_get_refresh_info(self.clock, begin);
+		return (shown > begin ? shown : begin + interval) * NANOS_IN_A_MICRO;
 	}
 
 	/// Asks for one more picture, however often it's called before that.
