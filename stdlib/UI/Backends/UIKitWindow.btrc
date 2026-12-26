@@ -84,6 +84,7 @@ class UIKitWindow {
 		}
 		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
 		self.root = root;
+		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
 		self.tabKeys = tabCommands();
 		UIKitHost host = UIKitHost(() => {
 			@weak(self)?.tellChanged();
@@ -266,7 +267,7 @@ class UIKitWindow {
 	void paint(InkColors inks) {
 		Color? accent = inks.ownOf(Ink.Accent);
 		UIView_setBackgroundColor(self.root, inks.shown(Ink.Canvas));
-		UIView_setTintColor(self.win, accent != null ? uiColorOf(accent) : inks.accent);
+		UIView_setTintColor(self.win, accent != null ? uiColorOf(accent) : null);
 	}
 
 	/// Asks an iPad to take the window away. An iPhone has one window for an app, and keeps it.

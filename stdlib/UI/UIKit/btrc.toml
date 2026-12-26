@@ -148,8 +148,7 @@ symbols = [
 	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemBlueColor", "UIColor.systemRedColor",
 	"UIColor.secondarySystemBackgroundColor", "UIColor.tertiarySystemBackgroundColor", "UIColor.secondarySystemGroupedBackgroundColor",
 	"UIColor.separatorColor", "UIColor.tintColor", "UIColor.whiteColor", "UIColor.systemGreenColor", "UIColor.systemGray4Color",
-	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.colorWithDynamicProvider:",
-	"UITraitCollection.traitCollectionByReplacingNSIntegerValue:forTrait:", "+UITraitAccessibilityContrast.class",
+	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:",
 	"UITraitCollection.traitCollectionWithUserInterfaceStyle:", "UITraitCollection.traitCollectionWithPreferredContentSizeCategory:",
 	"UITraitCollection.preferredContentSizeCategory", "UIContentSizeCategoryIsAccessibilityCategory", "UIContentSizeCategoryLarge",
 	"UIFont.fontNamesForFamilyName:", "UIFont.fontWithDescriptor:size:", "UIFontDescriptor.fontDescriptorWithFontAttributes:",
@@ -350,7 +349,6 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 # Null gives the color of the system again, as its header says with `null_resettable`.
 "UIView.setTintColor:" = { parameters = { tintColor = "nullable_handle:UIColor" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
-"UIColor.colorWithDynamicProvider:" = { parameters = { dynamicProvider = "callback_fn:UIKitColorAsked" } }
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
 UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
@@ -637,15 +635,6 @@ mode = "objcBlock"
 c-result = "id"
 result = "nullable_handle:NSArray"
 params = []
-
-# What a color is in a view with these traits.
-[[native.bindings.callbacks]]
-name = "UIKitColorAsked"
-thread = "ui"
-mode = "objcBlock"
-c-result = "id"
-result = "nullable_handle:UIColor"
-params = [{ name = "traits", c-type = "id", role = "handle", handle = "UITraitCollection" }]
 
 # What a controller calls when it has come up or has gone.
 [[native.bindings.callbacks]]

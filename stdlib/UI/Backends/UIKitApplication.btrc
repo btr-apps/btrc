@@ -4,7 +4,7 @@
 //! app's Info.plist says, and tells of them with notifications.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitColors, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{UIKitServices, UIServices};
 import Library.UI.Tree.{Session, Values};
@@ -18,11 +18,11 @@ struct UIKitPlace {
 	const UIKitBackend backend;
 
 	/// Makes a window in `scene`, or one that waits for a scene, and what fills it. `shown` is a scene that the app has already.
-	UIKitPlace(UIWindowScene? scene, UIWindowScene? shown, ReadableColors colors, string title) {
+	UIKitPlace(UIWindowScene? scene, UIWindowScene? shown, string title) {
 		UIKitWindow window = UIKitWindow(scene, title);
 		self.window = window;
 		try {
-			self.backend = UIKitBackend(window, shown, colors);
+			self.backend = UIKitBackend(window, shown);
 		} catch (IError error) {
 			window.close();
 			throw error;
@@ -39,8 +39,6 @@ class UIKitApplication implements IUIApplication {
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
 	private UIKitSceneRefused? refused = null;
-	/// Those of all windows. They are made with the first one.
-	private ReadableColors? colors = null;
 
 	public IUIServices services { get; private set; } = UIKitServices();
 
@@ -201,9 +199,7 @@ class UIKitApplication implements IUIApplication {
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
 		UIWindowScene? scene = self.newScene;
 		self.newScene = null;
-		ReadableColors colors = self.colors || ReadableColors();
-		self.colors = colors;
-		UIKitPlace place = UIKitPlace(scene, self.shownScene, colors, title);
+		UIKitPlace place = UIKitPlace(scene, self.shownScene, title);
 		self.places.push(place);
 		if (scene == null) {
 			self.askForScene();

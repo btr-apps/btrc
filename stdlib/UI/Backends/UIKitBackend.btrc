@@ -66,14 +66,13 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
-	/// Fills `window` and shows texts in `colors`. `shown` is a scene that the app has already, if it has one.
-	UIKitBackend(UIKitWindow window, UIWindowScene? shown, ReadableColors colors) {
+	/// Fills `window`. `shown` is a scene that the app has already, if it has one.
+	UIKitBackend(UIKitWindow window, UIWindowScene? shown) {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
-		InkColors inks = InkColors(theme, window.traits, colors);
+		InkColors inks = InkColors(theme, window.traits);
 		self.inks = inks;
-		window.paint(inks);
 		UIKitTextMeasurer measurer = UIKitTextMeasurer();
 		self.measurer = measurer;
 		self.look = UIKitLook(measurer.fonts, inks);
