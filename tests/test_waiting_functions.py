@@ -72,6 +72,12 @@ SOUNDS_ONLY = """
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject
+    UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
+    UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityViewIsModal:
+    UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController
+    UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
+    UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
+    UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
