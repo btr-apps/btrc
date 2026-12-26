@@ -785,7 +785,7 @@ void main() {
     @live_macos
     def test_macos_live_appkit_backend(self):
         """Compiles, links, and runs live macOS AppKitBackend: NSSwitch, NSVisualEffectView+NSAppearance, NSScrollView, BtrcUiFlippedView, CATransaction setFrame: (zero Auto Layout)."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.AppKitBackend;
+        lines = self._run_ui_prog("""import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.Geometry.Rect;

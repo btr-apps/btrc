@@ -502,7 +502,7 @@ void main() {
         self.assertEqual(self.lines("""import Library.Testing.Measure;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.StateList;
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};

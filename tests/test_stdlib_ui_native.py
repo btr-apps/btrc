@@ -442,7 +442,7 @@ void main() {
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
 import Library.Image.{Color, Image};
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
@@ -836,7 +836,7 @@ void main() {
             mod = nb["module"]
             for sym in nb.get("symbols", []):
                 if "." in sym:
-                    cls, sel = sym.split(".", 1)
+                    cls, sel = sym.lstrip("+-").split(".", 1)
                     fn = f"{cls}_{sel.rstrip(':').replace(':', '_')}"
                     fn_is = f"{cls}_is{sel[0].upper()}{sel[1:]}" if ":" not in sel else ""
                     used = bool(re.search(rf"\b{re.escape(fn)}\b", all_src)) or (

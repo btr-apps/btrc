@@ -102,7 +102,7 @@ void main() {
 
 VIEW = """import Library.Commands.Command;
 import Library.Core.Collections.Handle;
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;

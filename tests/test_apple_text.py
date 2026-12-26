@@ -37,7 +37,7 @@ void main() {
     @live_macos
     def test_a_control_shows_any_text(self):
         self.assertEqual(self.lines("""import Library.Core.Collections.Handle;
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
