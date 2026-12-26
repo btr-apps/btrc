@@ -22,6 +22,7 @@ from pathlib import Path
 from btrc.build import build
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
 from manifests import manifest
+from patience import connection_of
 
 # The program's limit is 0.5 s. A run that takes longer than this many seconds has no deadline at all.
 KILL_AFTER = 20
@@ -411,7 +412,7 @@ class TestDefaultDeadlines(LimitsTestCase):
         def shakes_hands_and_stops(conn: socket.socket, done: threading.Event) -> None:
             with socket.create_server(("127.0.0.1", 0)) as listener:
                 other = subprocess.Popen([self.executable, "answer", str(listener.getsockname()[1]), "0"], stdout=subprocess.DEVNULL)
-                with listener.accept()[0] as answering:
+                with connection_of(other, listener, KILL_AFTER) as answering:
                     for source, target, count in ((conn, answering, 40), (answering, conn, 32), (conn, answering, 145), (answering, conn, 113)):
                         while count > 0 and (data := source.recv(count)):
                             target.sendall(data)
@@ -516,18 +517,9 @@ class TestChannelStream(LimitsTestCase):
         """
         sent = bytearray()
         with socket.create_server(("127.0.0.1", 0)) as listener:
-            listener.settimeout(KILL_AFTER)
-
             def start(role: str) -> tuple[subprocess.Popen[str], socket.socket]:
                 process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1]), "10000"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                try:
-                    wire = listener.accept()[0]
-                except TimeoutError:
-                    ended = process.poll()
-                    process.kill()
-                    self.fail(f"the {role} never came. Its exit status is {ended}, and it said {process.communicate()}")
-                wire.settimeout(KILL_AFTER)
-                return process, wire
+                return process, connection_of(process, listener, KILL_AFTER)
             server, to_server = start("server")
             client, to_client = start("client")
 
