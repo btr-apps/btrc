@@ -7,6 +7,9 @@ import Library.Testing.Expect;
 
 /// How long one step of a check may take. The machine can be busy with other tests.
 public const i32 LIMIT_MS = 60000;
+/// The certificate for localhost that the test makes, and its key.
+public const string CERTIFICATE = "cert.pem";
+public const string KEY = "key.pem";
 
 public class Report {
 	private i64 passed = 0;

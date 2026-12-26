@@ -10,9 +10,6 @@ import NetChecks.Report;
 const i64 THREADS = 20;
 const i64 REQUESTS = 25;
 const i64 LONG_BYTES = 1000000;
-/// The certificate for localhost that the test makes, and its key.
-const string CERTIFICATE = "cert.pem";
-const string KEY = "key.pem";
 
 HTTPRoutes routesOfChecks() {
 	HTTPRoutes routes = HTTPRoutes();

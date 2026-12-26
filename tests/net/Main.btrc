@@ -1,9 +1,13 @@
 //! Checks the sockets, name lookup and HTTP of `Library.Net` on the machine where it runs, without a network:
-//! `tests/test_net_windows.py` builds it for Windows and for this machine.
+//! `tests/test_net_windows.py` builds it for Windows, for this machine and for phones. An argument says how many megabytes a large body has.
 
-import NetChecks.{HTTPChecks, NameChecks, Report, ServerChecks, TCPChecks, UDPChecks, UnixChecks};
+import Library.Core.Memory.Runtime;
+import NetChecks.{HTTPChecks, LoadChecks, NameChecks, Report, ServerChecks, TCPChecks, UDPChecks, UnixChecks};
+
+const i64 LARGE_MEGABYTES = 8;
 
 i32 main() {
+	Vector<string> args = Runtime.args();
 	Report report = Report();
 	for ipv6 in [false, true] {
 		checkTCP(report, ipv6);
@@ -13,6 +17,7 @@ i32 main() {
 	checkNames(report);
 	checkHTTP(report);
 	checkServer(report);
+	checkLoad(report, args.length > 1 ? args[1].parseI64() || LARGE_MEGABYTES : LARGE_MEGABYTES);
 	checkUnixSockets(report);
 	return report.end();
 }
