@@ -230,6 +230,21 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 	}
 }
 
+/// How far the title of a button is from its edges.
+f64 insetOf(UIView button) {
+	UIButtonConfiguration? look = UIButton_configuration(button);
+	return look != null ? UIButtonConfiguration_contentInsets(look).leading : 0.0;
+}
+
+/// Moves the title of a button `inset` points in from its edges.
+void insetButton(UIView button, f64 inset) {
+	UIButtonConfiguration? look = UIButton_configuration(button);
+	if (look != null && insetOf(button) != inset) {
+		UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, inset, 0.0, inset));
+		UIButton_setConfiguration(button, look);
+	}
+}
+
 /// What a button or a picker shows as its title.
 string shownTitle(ViewTree tree, Handle<View> handle, ControlKind kind) {
 	bool isPicker = kind == ControlKind.Picker;
@@ -249,8 +264,8 @@ UIButtonConfiguration buttonLook(ButtonPlace place) {
 }
 
 /// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass. In a row of a
-/// form a button is a row with a text in the color of the app, `side` points from its edges, and a picker shows its option at the end.
-void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, f64 side) {
+/// form a button is a row with a text in the color of the app, and a picker shows its option at the end.
+void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place) {
 	bool isPicker = kind == ControlKind.Picker;
 	bool isInRow = place == ButtonPlace.InRow;
 	string title = shownTitle(tree, handle, kind);
@@ -259,7 +274,7 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	if (!title.isEmpty) {
 		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, fonts.of(font), false));
 	}
-	f64 inset = !isInRow ? BUTTON_SIDE : isPicker ? 0.0 : side;
+	f64 inset = isInRow ? insetOf(view) : BUTTON_SIDE;
 	UIButtonConfiguration_setTitleLineBreakMode(look, TRUNCATE_AT_END);
 	UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, inset, 0.0, inset));
 	UIButtonConfiguration_setIndicator(look, isPicker ? INDICATOR_POPUP : INDICATOR_NONE);
@@ -354,8 +369,8 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view,
 	}
 }
 
-/// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`, `side` points from the edges of a row.
-void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, f64 side, UIKitMenuChoice? chosen, u64 dirty) {
+/// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`.
+void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, UIKitMenuChoice? chosen, u64 dirty) {
 	if ((dirty & PROP_BIT_VISIBLE) != 0) {
 		UIView_setHidden(view, !tree.isVisible(handle));
 	}
@@ -381,11 +396,11 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			showText(tree, handle, kind, view, fonts, dirty);
 		case ControlKind.Button:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
-				showButton(tree, handle, kind, view, fonts, place, side);
+				showButton(tree, handle, kind, view, fonts, place);
 			}
 		case ControlKind.Picker:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
-				showButton(tree, handle, kind, view, fonts, place, side);
+				showButton(tree, handle, kind, view, fonts, place);
 			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0 && chosen != null) {
 				showOptions(tree, handle, view, chosen);

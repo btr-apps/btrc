@@ -126,7 +126,7 @@ symbols = [
 	"UIButtonConfiguration.setAttributedTitle:", "UIButtonConfiguration.attributedTitle", "UIButtonConfiguration.setTitle:", "UIButtonConfiguration.title",
 	"UIButtonConfiguration.setImage:", "UIButtonConfiguration.setImagePadding:", "UIButtonConfiguration.setIndicator:",
 	"UIButtonConfiguration.setBaseForegroundColor:", "UIButtonConfiguration.setBaseBackgroundColor:",
-	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.setTitleLineBreakMode:",
+	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.contentInsets", "UIButtonConfiguration.setTitleLineBreakMode:",
 	"UILabel.new", "UILabel.setText:", "UILabel.text", "UILabel.setFont:", "UILabel.setTextColor:", "UILabel.setNumberOfLines:",
 	"UILabel.setLineBreakMode:", "UILabel.setLineBreakStrategy:",
 	"UITextField.new", "UISearchTextField.new", "UITextField.setText:", "UITextField.text", "UITextField.setPlaceholder:",

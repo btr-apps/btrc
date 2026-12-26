@@ -402,7 +402,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
-		showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, place, place == ButtonPlace.InRow ? self.forms.numbers.side : 0.0, peer.calls.chosen, dirtyMask);
+		showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, place, peer.calls.chosen, dirtyMask);
 		if (peer.kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.measurer.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -504,6 +504,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			if (peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker) {
 				UIView_setNeedsLayout(peer.view);
 			}
+		}
+		if (peer.kind == ControlKind.Button && !row.isNone) {
+			insetButton(peer.view, rect.x - whole.x);
 		}
 		self.places[handle] = NodePlace(parent, rect, frame);
 		UIView? part = peer.part;
