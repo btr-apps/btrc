@@ -271,13 +271,13 @@ bool isAllowed(Context context, string word) {
 	return count == names.length || count > 0 && (word == "location" || word == "photos");
 }
 
-/// The reason that the manifest has for `word`, or null. The tool that makes an APK writes it there from `[app.asks]`.
-string? reasonIn(Context context, string word) {
+/// What the manifest has under `btrc.` and `name`, or null: the tool that makes an APK writes it there from the app's btrc.toml.
+string? factIn(Context context, string name) {
 	PackageManager? packages = Context_getPackageManager(context);
-	string? name = Context_getPackageName(context);
-	JavaObject? info = packages == null || name == null ? null : PackageManager_getApplicationInfo(packages, name, GET_META_DATA());
+	string? app = Context_getPackageName(context);
+	JavaObject? info = packages == null || app == null ? null : PackageManager_getApplicationInfo(packages, app, GET_META_DATA());
 	Class? kind = info == null ? null : Object_getClass(info);
 	Field? field = kind == null ? null : Class_getField(kind, "metaData");
 	JavaObject? all = field == null ? null : Field_get(field, info);
-	return all == null ? null : BaseBundle_getString(all, f"btrc.asks.{word}");
+	return all == null ? null : BaseBundle_getString(all, f"btrc.{name}");
 }

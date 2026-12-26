@@ -77,9 +77,15 @@ public class AndroidApp {
 		return guard.value.isAsking(word) ? AndroidAccess.Asking : guard.value.isAnswered(word) ? AndroidAccess.Refused : AndroidAccess.Undecided;
 	}
 
+	/// Whether the app's btrc.toml says `many-windows = true` under `[app]`, or null in an APK that btrc's tool hasn't made.
+	@blocking(threadWait) @send public static bool? isPackedForManyWindows() {
+		string? said = factIn(AndroidApp.requireContext(), "many-windows");
+		return said == null ? null : said == "true";
+	}
+
 	/// The reason that `[app.asks]` has for `word`. It throws if there is none.
 	@blocking(threadWait) @send public static string reasonFor(string word) {
-		string? reason = reasonIn(AndroidApp.requireContext(), word);
+		string? reason = factIn(AndroidApp.requireContext(), f"asks.{word}");
 		if (reason == null) {
 			throw StateError(f"this app can't ask for '{word}': [app.asks] in its btrc.toml has no reason for it");
 		}
