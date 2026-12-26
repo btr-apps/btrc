@@ -132,12 +132,13 @@ def check_declaration(declaration: Declaration) -> None:
                   "variadic": declaration.variadic is not None})
     for said in declaration.annotations:
         check_values(said, {f"{keyword} @{said.name}"}, declaration.generics, said.where, lambda value: set())
-    for said in (Annotation(keyword, declaration.where), *declaration.annotations):
-        found = written([said]) | names | Counter({f"@{said.name}(T)": sum(
-            each in declaration.generics for each in (*said.values, *said.named.values()))})
-        for _, on, needs, says in rules("declarations").get(said.name, ()):
+    for name, where, given in ((keyword, declaration.where, []), *(
+            (each.name, each.where, [each]) for each in declaration.annotations)):
+        found = written(given) | names | Counter({f"@{name}(T)": sum(
+            value in declaration.generics for each in given for value in (*each.values, *each.named.values()))})
+        for _, on, needs, says in rules("declarations").get(name, ()):
             if holds(found, on) and not holds(found, needs):
-                raise LanguageError(f"{said.where}: {says}")
+                raise LanguageError(f"{where}: {says}")
 
 
 def check_needs(feature: Feature, where: str) -> None:
