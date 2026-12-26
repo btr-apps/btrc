@@ -14,7 +14,7 @@ from tests.devices import HOME, ROOT, script
 
 BUILD = """import json, sys
 from btrc.build import build
-made = build(sys.argv[1], sys.argv[2], 4, target=sys.argv[3], processor=sys.argv[4], profile=sys.argv[5])
+made = build(sys.argv[1], sys.argv[2], 16, target=sys.argv[3], processor=sys.argv[4], profile=sys.argv[5])
 print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why]]))"""
 STORE = os.environ.get("BTRC_DEVICES_STORE") or HOME / "store"
 SEEN = "/data/local/tmp/btrc-seen.xml"
