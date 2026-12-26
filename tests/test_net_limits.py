@@ -112,14 +112,15 @@ class LimitsTestCase(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
 
     @classmethod
-    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net") -> Path:
-        """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names."""
+    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net", **target: str) -> Path:
+        """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names.
+        `target` can have the names `target` and `processor`."""
         package = cls.tmp / name
         package.mkdir()
         used = [f"Library.{other}" for other in uses.split() if f"Library.{other}" not in copies]
         (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
-        result = build(package, cls.tmp / "store", jobs=4, profile=profile)
+        result = build(package, cls.tmp / "store", jobs=4, profile=profile, **target)
         if result.diagnostics:
             raise AssertionError(result.diagnostics)
         return result.executable
