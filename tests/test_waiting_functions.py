@@ -72,6 +72,7 @@ NOT_HERE = {
     "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
     "SendMessageW": "for a window of its own thread it's a call",
     "OpenClipboard": "fails at once while another program has the clipboard",
+    "XMLHttpRequest.send": "waits only for a request that `open` made so, and `waitForAnswer`, which makes the only ones, says @blocking",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
