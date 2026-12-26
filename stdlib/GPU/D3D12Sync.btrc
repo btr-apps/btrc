@@ -179,16 +179,18 @@ class D3D12SyncRecorder {
 	void flush(ID3D12GraphicsCommandList cl) {
 		if (self.count > 0) {
 			ID3D12GraphicsCommandList_ResourceBarrier(cl, u32(self.count), self.barriers);
-			self.count = 0;
+			self.forget();
 		}
 	}
 
-	/// Lets go of the resources in recorded barriers, which a swapchain needs before it can resize.
+	/// Drops the collected barriers and lets go of their resources. A closed one has to end before its memory is another's, and a swapchain
+	/// can't resize while anything has its buffers.
 	void forget() {
-		for (i64 i = 0; i < D3D12_BARRIER_BATCH; i += 1) {
+		for (i64 i = 0; i < self.count; i += 1) {
 			// A barrier for unordered accesses has its resource in the same place.
 			self.barriers[i].Transition.pResource = null;
 		}
+		self.count = 0;
 	}
 
 	/// Keeps the recorded states: submission `serial` has the command list.
@@ -206,6 +208,6 @@ class D3D12SyncRecorder {
 			t.restore();
 		}
 		self.used.clear();
-		self.count = 0;
+		self.forget();
 	}
 }
