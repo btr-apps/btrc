@@ -4,7 +4,8 @@
     python3 -B tests/packages/losses.py change <folder> [package ...]
 
 `count` runs each Python form in place of its builds, like literal.py, and notes every comparison that it makes, in its loops and
-subtests too. Beside that it counts what the text of the moved form expects, and it lists each test where that is less.
+subtests too. Beside that it counts what the text of the moved form expects, and it lists each test where that is less. A test whose
+Python form is gone isn't counted, and neither is one that somebody has written anew.
 
 `change` makes a copy of the repository in the folder, changes one expected value after another there, and runs the moved tests
 with it: another character, one line less, one line more, another exit code, another message, column or code of an error, and no
@@ -170,6 +171,8 @@ def together(wrong: dict[Path, tuple[int, list[str]]]) -> list[tuple[int, list[s
 
 def count(moved: dict[str, dict[str, list[str]]]) -> int:
     before = watch()
+    moved = {package: kept for package, tests in moved.items()
+             if (kept := {test: new for test, new in tests.items() if literal.is_there(test) and test not in literal.NOTES["written"]})}
     names = {test for tests in moved.values() for test in tests}
     forms = {each.name: each for each in literal.every(sorted({test.partition(".")[0] for test in names})) if each.name in names}
     now, wrong = expected(moved)
@@ -179,7 +182,7 @@ def count(moved: dict[str, dict[str, list[str]]]) -> int:
         less += [f"{test}: {asserted[what]} {what} in Python, {now[test][what]} in btrc" for what in KINDS[1:]
                  if test in names and asserted[what] > now[test][what] and (what != "other checks" or test not in literal.NOTES["seen"])]
     for errors, paths, tests in together(wrong):
-        if (asserted := sum(before[test]["errors"] for test in tests & before.keys())) != errors:
+        if (asserted := sum(before[test]["errors"] for test in tests & before.keys())) > errors:  # it can have those of a test that is gone
             less.append(f"{', '.join(paths)}: {asserted} errors in Python, {errors} in btrc: {', '.join(sorted(tests))}")
     print("\n".join(less))
     print(f"\n{'package':14}{'tests':>6}" + "".join(f"{what:>22}" for what in KINDS) + "    (in Python / in btrc)")

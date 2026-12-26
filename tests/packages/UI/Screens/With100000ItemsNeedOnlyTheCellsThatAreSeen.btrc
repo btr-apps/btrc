@@ -1,4 +1,4 @@
-//! Moved from test_ui_screens.Screens.
+//! Screens made with the functions of `UI`: where their parts are, what a person changes in them, and what is an error.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Commands.{Command, Commands};
@@ -12,7 +12,7 @@ import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.LayoutAlign;
@@ -271,7 +271,7 @@ void state(UISession session, i64 cleared, string what) {
 }
 
 void drag(UISession session, DragPhase phase, f64 distance) {
-	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
+	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Pointer(Point(242.0 + distance, 90.0))));
 	session.sync();
 }
 
@@ -330,6 +330,7 @@ void tell(UISession session, string what, Parameter drums, Parameter voice, Flag
 	Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {session.commands.undoCount} steps");
 }
 
+/// Each has a preview of its own. A command keeps those that are open, each as a step before its own.
 @test void twoFingersDragTwoSliders() {
 	Test.prints([
 		"two fingers: 0.7 0.2 false, 0 steps", "one has left: 0.7 0.3 false, 1 steps",

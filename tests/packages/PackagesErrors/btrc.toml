@@ -1,0 +1,10 @@
+# Programs that the compiler refuses because of what another package has. A comment beside each mistake has its error.
+[package]
+name = "PackagesErrors"
+stdlib = ["Library.Core"]
+
+[dependencies]
+Lids = { path = "../Packages/Lids" }
+"Parts.Inner" = { path = "Inner" }
+"Parts.Rooms" = { path = "../Packages/Rooms" }
+Shapes = { path = "../../corpus/Shapes" }

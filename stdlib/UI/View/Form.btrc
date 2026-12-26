@@ -10,7 +10,7 @@ import Library.UI.View.{Axis, Scroll, UI, View};
 /// Whether `view` likes to be as long as it can, or has something in it that does.
 bool isLong(View view) {
 	switch (view.kind) {
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return true;
 		default:
 			for child in view.children {
@@ -138,7 +138,7 @@ View rowOf(View view) {
 	}).with((host, node) => {
 		host.tree.setTitle(node, label);
 		host.tree.setStacks(node, stacks);
-		host.tree.setAlign(node, LayoutAlign.Center);
+		host.tree.setAlign(node, LayoutAlign.Baseline);
 		leaveGap(host, node, isButton ? 0.0 : null);
 	});
 }

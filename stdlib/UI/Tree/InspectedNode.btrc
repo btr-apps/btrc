@@ -1,0 +1,28 @@
+//! InspectedNode: all that a test driver, an agent and a screen reader's check can read of a view.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, LookParts, NodeColors, NodeMenu, NodeStorage, OptionParts, ValueText, ViewTree};
+import Library.UI.View.View;
+
+/// What `handle` shows now. It has to be valid.
+UIInspectNode inspected(ControlHost host, Handle<View> handle) {
+	ViewTree tree = host.tree;
+	Rect rect = host.layout.frame.rectOf(tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
+	ControlKind kind = tree.kindOf(handle);
+	return UIInspectNode(handle, tree.parentOf(handle), tree.tagOf(handle), kind, isListOf(host, handle) ? "list" : controlRole(kind), tree.titleOf(handle), tree.textOf(handle), tree.valueOf(handle), tree.isChecked(handle), tree.isEnabled(handle), tree.isVisible(handle), tree.isFocused(handle), rect, visibleChildCount(tree, handle), tree.fontOf(handle).size, foregroundShown(tree, host.backend, handle), backgroundBehind(tree, host.backend, host.look.modeNow, handle), tree.zIndexOf(handle), tree.ariaLabelOf(handle), tree.placeholderOf(handle), tree.chosenOptionOf(handle), host.layout.textSizeOf(tree, handle), valueTextOf(host, handle), opensMenu(tree, handle), isTabs(tree, handle));
+}
+
+i64 visibleChildCount(ViewTree tree, Handle<View> handle) {
+	NodeStorage nodes = tree.storage;
+	i64 count = 0;
+	i64 child = nodes.firstChildren[tree.requireSlot(handle)];
+	while (child >= 0) {
+		count += (nodes.flags[child] & NODE_FLAG_VISIBLE) != 0 ? 1 : 0;
+		child = nodes.nextSiblings[child];
+	}
+	return count;
+}

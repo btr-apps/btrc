@@ -1,0 +1,212 @@
+//! Results: what a wrapper gives back of what C gave, and what it does with an object before that.
+
+import Binder.{Bound, Externs, Templates};
+
+/// Lines of a wrapper, and the value that they lead to.
+struct Made {
+	const Vector<string> lines;
+	const string value;
+
+	Made(Vector<string> lines, string value) {
+		self.lines = lines;
+		self.value = value;
+	}
+}
+
+/// The class of an object that isn't null, or null.
+string wrapOptional(Templates texts, string type, bool isAddress, string retain, string value, string name, string length = "") {
+	string isThere = texts.fill("wrapper", isAddress ? "condNonNull" : "condNonZero", {"expr": value});
+	string kept = retain.isEmpty ? "" : texts.fill("wrapper", "retainInd", {"retain_fn": helperName(retain), "expr": value});
+	return texts.fill("wrapper", "wrapOptHandle", {
+		"type": type, "out": name, "cond": isThere, "retain": kept, "expr": value, "length": length,
+	});
+}
+
+/// Several types or values as one.
+string together(Templates texts, Vector<string> parts) {
+	return parts.length == 1 ? parts[0] : texts.fill("module", "pairType", {"elems": string.join(parts, ", ")});
+}
+
+string zeroOf(Templates texts, Set<string> structs, string role, string type) {
+	if (type.endsWith(texts.fill("module", "optType", {"inner": ""}))) {
+		return texts.part("host", "leftOut");
+	}
+	if (role.endsWith("view")) {
+		return texts.fill("wrapper", "wrapHandle", {"type": type, "expr": texts.part("wrapper", "zeroPtr")});
+	}
+	return structs.has(type) ? texts.fill("cb", "valueZero", {"type": type}) : texts.zero(type);
+}
+
+/// What a `@realtime` function returns where it can't make the call: zero for each value that it gives back.
+string returnedZero(Templates texts, BoundFunction function, Vector<BoundParameter> results, Set<string> structs) {
+	Vector<string> values = [];
+	if (function.role != "unit" && !function.consumesResult(!results.isEmpty)) {
+		values.push(zeroOf(texts, structs, function.role, function.type));
+	}
+	for each in results {
+		if (each.role == "out_array") {
+			for (i64 i = 0; i < each.count; i += 1) {
+				values.push(zeroOf(texts, structs, each.role, each.element));
+			}
+		} else {
+			values.push(zeroOf(texts, structs, each.role, each.role == "inout_buffer" ? each.lengthType : each.type));
+		}
+	}
+	if (values.isEmpty) {
+		return texts.part("wrapper", "retVoid");
+	}
+	return texts.fill("wrapper", "retStmt", {"expr": together(texts, values)}).trimStart();
+}
+
+/// Writes what one wrapper gives back.
+class ResultWriter {
+	private const Templates texts;
+	private const BoundFunction function;
+	private const Vector<BoundParameter> results;
+	private const Map<string, HandleClass> handles;
+	/// The results that the wrapper has made objects of already.
+	private const Set<string> wrapped;
+
+	ResultWriter(Templates texts, BoundFunction function, Vector<BoundParameter> results, Map<string, HandleClass> handles, Set<string> wrapped) {
+		self.texts = texts;
+		self.function = function;
+		self.results = results;
+		self.handles = handles;
+		self.wrapped = wrapped;
+	}
+
+	private HandleClass handle(string name) {
+		return handleOf(self.handles, name);
+	}
+
+	private Made object(HandleClass handle, string value, string name, bool isNullable, bool isKept, bool isLocal, string length) {
+		string counted = handle.takesLength ? length : "";
+		if (isNullable) {
+			bool isAddress = handle.rawType == self.texts.pointer;
+			return Made([wrapOptional(self.texts, handle.name, isAddress, isKept ? handle.retain : "", value, name, counted)], name);
+		}
+		Vector<string> lines = [];
+		if (isKept) {
+			lines.push(self.texts.fill("wrapper", "retainStmt", {"retain_fn": helperName(handle.retain), "expr": value}));
+		}
+		if (isLocal) {
+			lines.push(self.texts.fill("wrapper", "wrapHandleLocal", {"type": handle.name, "out": name, "expr": value + counted}));
+			return Made(lines, name);
+		}
+		return Made(lines, self.texts.fill("wrapper", "wrapHandle", {"type": handle.name, "expr": value + counted}));
+	}
+
+	/// The result of the function itself.
+	private Made primary(bool isLocal = false) {
+		BoundFunction function = self.function;
+		Vector<string> lines = [];
+		bool canBeEmpty = ["copy", "str_array", "view", "scalar"].contains(function.role);
+		bool isChecked = function.check == "nullErrno" || function.check == "nullWin";
+		if (function.rawResult == self.texts.pointer && !function.isNullable && !canBeEmpty && !isChecked) {
+			// The header or the manifest says that this is never null. A system that gives null all the same ends the call here.
+			lines.push(self.texts.fill("wrapper", "nullResGuard", {"op": function.name}));
+		}
+		if (function.role == "handle") {
+			HandleClass handle = self.handle(function.handle);
+			bool isBorrowed = function.ownership == "borrowed";
+			string length = !handle.closer.isEmpty && isBorrowed ? self.texts.part("handle", "lentArgument") : function.length;
+			Made made = self.object(handle, "raw_res", "res_out", function.isNullable, isBorrowed && handle.isCounted, isLocal, length);
+			lines.extend(made.lines);
+			return Made(lines, made.value);
+		}
+		bool isList = function.cResult.split("*").length == 3;
+		Map<string, string> given = {
+			"type": function.handle, "length": function.length, "op": function.name, "out": "str_out", "expr": "raw_res",
+			"list": isList ? "raw_res" : self.texts.fill("wrapper", "listBehind", {"list": "raw_res"}),
+		};
+		Vector<string> flags = [];
+		if (function.isNullable) {
+			flags.push("Opt");
+		}
+		if (function.kind == "jvm_fn") {
+			flags.push("Jvm");
+		}
+		string before = self.texts.piece(f"{function.role}Result", flags, "Pre", given);
+		if (!before.isEmpty) {
+			lines.push(before);
+		}
+		string value = self.texts.piece(f"{function.role}Result", flags, "Expr", given);
+		return Made(lines, value.isEmpty ? "raw_res" : value);
+	}
+
+	/// The lines that end the wrapper.
+	Vector<string> lines() {
+		BoundFunction function = self.function;
+		bool hasOwn = function.role != "unit" && !function.consumesResult(!self.results.isEmpty);
+		if (self.results.isEmpty) {
+			if (!hasOwn) {
+				return [];
+			}
+			Made made = self.primary();
+			made.lines.push(self.returned(made.value));
+			return made.lines;
+		}
+		Vector<string> values = [];
+		// Objects come before what can throw, so that somebody ends them, and the memory of texts comes last.
+		Vector<string> objects = [];
+		Vector<string> guards = [];
+		Vector<string> copies = [];
+		bool canThrow = false;
+		for each in self.results {
+			canThrow = canThrow || each.role == "out_handle" && self.isNeeded(each);
+		}
+		if (hasOwn) {
+			bool isCopy = ["text", "copy", "str_array"].contains(function.role);
+			canThrow = canThrow || isCopy;
+			Made made = self.primary(canThrow);
+			(isCopy ? copies : objects).extend(made.lines);
+			values.push(made.value);
+		}
+		for each in self.results {
+			if (each.role == "out_array") {
+				for (i64 i = 0; i < each.count; i += 1) {
+					values.push(self.texts.fill("wrapper", "outArrElem", {"name": each.name, "idx": f"{i}"}));
+				}
+			} else if (each.role == "out_handle") {
+				string value = f"{each.name}_wrap";
+				if (!self.wrapped.has(each.name)) {
+					HandleClass handle = self.handle(each.handle);
+					bool isOptional = each.isNullable || handle.rawType == self.texts.pointer;
+					bool isKept = each.ownership == "borrowed" && !handle.retain.isEmpty;
+					Made made = self.object(handle, f"{each.name}_out", value, isOptional, isKept, canThrow, function.length);
+					objects.extend(made.lines);
+					value = made.value;
+				}
+				if (self.isNeeded(each)) {
+					guards.push(self.texts.fill("wrapper", "outHandleGuard", {"out": value, "op": function.name}));
+				}
+				values.push(value);
+			} else if (each.role == "out_view") {
+				values.push(self.texts.fill("wrapper", "wrapHandle", {"type": each.handle, "expr": f"{each.name}_out{function.length}"}));
+			} else {
+				values.push(f"{each.name}_out");
+			}
+		}
+		objects.extend(guards);
+		objects.extend(copies);
+		objects.push(self.returned(together(self.texts, values)));
+		return objects;
+	}
+
+	private string returned(string value) {
+		return self.texts.fill("wrapper", "retStmt", {"expr": value});
+	}
+
+	/// Whether an object can be null by its type, and must not be.
+	private bool isNeeded(BoundParameter each) {
+		return !each.isNullable && (self.wrapped.has(each.name) || self.handle(each.handle).rawType == self.texts.pointer);
+	}
+}
+
+HandleClass handleOf(Map<string, HandleClass> handles, string name) {
+	HandleClass? found = handles[name];
+	if (found == null) {
+		throw Error(f"no class '{name}'");
+	}
+	return found;
+}

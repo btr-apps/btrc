@@ -9,7 +9,7 @@ import Library.UI.Backends.UIBackend;
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
 import Library.UI.Theme;
-import Library.UI.Tree.{Session, Values};
+import Library.UI.Tree.{CopyPaste, Drops, Session, Values};
 import Library.UI.View.Window;
 
 /// How often the app looks whether live reload has brought newer code.
@@ -41,6 +41,8 @@ class RunningApp implements IKeptByProgram {
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
+	/// What a person drags out of one of the windows, for all of them.
+	private const OwnDrag drag = OwnDrag();
 	/// Whether "New Window" is there.
 	private bool offersWindow = false;
 	/// Hears of newer code of the app while live reload runs it.
@@ -76,6 +78,7 @@ class RunningApp implements IKeptByProgram {
 		if (canOpenMore) {
 			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
 		}
+		addCopyPaste(self.commands, () => @weak(self).used.copyPaste);
 		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
 		bar.install();
@@ -170,6 +173,7 @@ class RunningApp implements IKeptByProgram {
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
+		session.drops.own = self.drag;
 		window.session = session;
 		session.followTheme(self.theme);
 		window.mount(session.host);

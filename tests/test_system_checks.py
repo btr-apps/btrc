@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from btrc import build
+from shared_tools import thread_sanitizer
 from test_build import run_program
 from tests import devices, native_sdks, real_headers
 
@@ -78,6 +79,23 @@ class TestSystemChecks(unittest.TestCase):
 
     def test_on_this_machine(self):
         self.passes(self.build().executable)
+
+    def test_the_thread_sanitizer_finds_nothing_in_the_poller(self):
+        (self.dir / "SystemChecks" / "Main.btrc").write_text("""import SystemChecks.{Checks, HandleChecks, PollerChecks};
+
+i32 main() {
+	Checks check = Checks();
+	checkPoller(check);
+	checkHandles(check);
+	Console.print(f"{check.passed} passed, {check.failed} failed");
+	return check.failed == 0 ? 0 : 1;
+}
+""")
+        with thread_sanitizer(self, self.dir):
+            executable = self.build().executable
+        done = run_program(executable, cwd=self.dir, seconds=600)
+        self.assertEqual(done.stderr, "")
+        self.check(done, least=20)
 
     def test_on_linux_with_musl(self):
         programs = self.programs("linux", "checks")

@@ -1,9 +1,11 @@
 //! UIServices: what a system gives an app besides windows: the clipboard, the questions for files, menus, and an icon beside the clock.
 
+import Library.Commands.Content;
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.Backends.{PlatformApplication, UIBackend};
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.FilePicker;
 
 /// A row of a menu of the system: a command, a line between two sections, or a menu in this menu.
 public struct MenuEntry {
@@ -91,6 +93,10 @@ public interface IUIServices {
 	/// gets the file, or null and the error, or null and "" if the person has canceled.
 	void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer);
 
+	/// Takes the dialog of `askOpen` or `askSave` off the screen, because a program has answered. Its answer doesn't count any more, so a backend
+	/// may call it or not. Without a dialog it does nothing.
+	void closeAsk();
+
 	/// Gives `answer` the file that `PickedFile.keep` gave the text `kept` for, or none if the app can't open it.
 	void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer);
 
@@ -100,6 +106,22 @@ public interface IUIServices {
 
 	/// Makes an icon, or gives null where the system has no place for one, as on a phone and in a browser.
 	ITrayPeer? newTray(string title, string tooltip, string symbol);
+}
+
+/// The clipboard of a system with files as well as a text, for the services of a system that can give more than `readClipboard`. Without this,
+/// an app copies and pastes texts, and its own items as long as the text on the clipboard is still theirs.
+public interface IContentClipboard {
+	/// Another number after each change of the clipboard, by this app or another one.
+	i64 clipboardChanges { get; }
+
+	/// What is on it, as far as the system says that without telling the person that the app has read it. Menus ask it whenever they open.
+	ContentOffer clipboardOffer { get; }
+
+	/// Gives `answer` the files on it, or else its text, or null for nothing that an app can use, and why it couldn't be read, or "".
+	void readContent(@ui Function<void(Content?, string)> answer);
+
+	/// Puts the files that `content` has and its text on it, in place of what is there, also when that is nothing. `answer` gets the error, or "".
+	void writeContent(Content content, @ui Function<void(string)> answer);
 }
 
 /// The one application object of the program, which the program keeps.

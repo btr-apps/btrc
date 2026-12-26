@@ -5,7 +5,7 @@ import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.NodeStorage;
 
 /// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
-@inline @ui bool isStackedRow(u32 flags) {
+@inline @ui bool isStackedRow(u64 flags) {
 	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
 }
 
@@ -32,6 +32,11 @@ import Library.UI.Tree.NodeStorage;
 /// Whether the node at `s` has a place of its own in its parent. It keeps that while it fades, also when its parent is scrolled.
 @inline @ui bool isPutThere(NodeStorage st, i64 s) {
 	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS)) == (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS) && !isSheet(st, s);
+}
+
+/// Whether the node at `s` stands in the line of its row or its column, and not at a place of its own or over the others.
+@inline @ui bool isInLine(NodeStorage st, i64 s) {
+	return hasPlace(st, s) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[s] == 0 && st.gridRow[s] == 0);
 }
 
 /// Whether the label in slot `s` is all that stands in a box whose size is given, as the text of a row that can be pressed does. It's as large as

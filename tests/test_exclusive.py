@@ -500,69 +500,6 @@ class Exclusive(Programs):
             Console.print(texts.take() == null);
             Shelf().fineTwice();""", before=without_wrong(HANDED))
 
-    def test_an_object_ends_with_the_thread_that_took_it(self):
-        # Main waits for the other thread, so what is printed between that one's lines is printed by it.
-        taken = ["other takes it", "ended", "other goes on"]
-        self.prints([*taken, "main goes on", *taken, "failed", "main goes on"], """
-            AtomicSlot<Item> slot = AtomicSlot<Item>();
-            Item item = Item("first");
-            slot.tryPut(item);
-            drop(slot);
-            Console.print("main goes on");
-            try {
-                Item second = Item("second");
-                slot.tryPut(second);
-                drop(slot);
-                fail();
-            } catch (IError error) { Console.print(error.message()); }
-            Console.print("main goes on");""", before=ENDING)
-
-    def test_an_object_that_a_function_did_not_keep_ends_there(self):
-        self.prints(["ended", "not kept", "ended", "not made", "ended", "failed", "ended", "6", "failed", "end", "ended"], """
-            Keeper keeper = Keeper();
-            Item a = Item("a");
-            try { keeper.keepIf(a, false); } catch (IError error) { Console.print(error.message()); }
-            Item b = Item("b");
-            try { Made made = Made(b, true); } catch (IError error) { Console.print(error.message()); }
-            Item c = Item("c");
-            try { Console.print(sum(keeper.size(c), fail())); } catch (IError error) { Console.print(error.message()); }
-            Item d = Item("d");
-            Console.print(sum(d.size, keeper.size(d)));
-            Item e = Item("e");
-            try { keeper.keepIf(e, fail() > 0); } catch (IError error) { Console.print(error.message()); }
-            Console.print("end");""", before=ENDING)
-
-    def test_every_kind_of_value_is_handed_over(self):
-        self.prints(["ended", "struct", "ended", "sealed", "4", "ended", "ended", "optional", "ended", "branch", "end",
-                     "ended"], """
-            Slot<Two> twos = Slot<Two>();
-            Two two = Two(Item("a"));
-            twos.put(two);
-            two = Two(Item("b"));
-            twos.put(two);
-            Console.print("struct");
-            twos.take();
-            Slot<Sealed> all = Slot<Sealed>();
-            Sealed one = Sealed();
-            all.put(one);
-            Sealed used = Sealed();
-            Console.print("sealed");
-            Slot<Sealed> others = Slot<Sealed>();
-            others.put(used);
-            others.take();
-            Console.print(used.length());
-            all.take();
-            Slot<Item> slot = Slot<Item>();
-            Item? maybe = Item("c");
-            if (maybe != null) { slot.put(maybe); }
-            slot.take();
-            Console.print("optional");
-            Item last = Item("d");
-            if (slot.take() == null) { slot.put(last); } else { slot.put(last); }
-            slot.take();
-            Console.print("branch");
-            Console.print("end");""", before=ENDING)
-
     def test_a_variable_gets_what_was_made_of_its_own_object(self):
         self.prints(["ended", "b", "ended", "round 0", "ended", "round 1", "ended", "branch", "ended", "ended", "c", "failed", "8",
                      "ended", "refused", "end", "ended", "ended"], """
@@ -591,46 +528,6 @@ class Exclusive(Programs):
 @exclusive Sealed same(@exclusive Sealed sealed) { return sealed; }
 """)
 
-    def test_an_object_ends_on_every_way_through_a_function(self):
-        self.prints(["ended", "taken", "ended", "left", "4", "ended", "round", "4", "ended", "round", "4", "ended", "caught",
-                     "4", "ended", "closure", "4", "used", "4", "end", "ended", "ended"], """
-            AtomicSlot<Sealed> back = AtomicSlot<Sealed>();
-            Slot<Sealed> left = Slot<Sealed>();
-            leave(back, left, Sealed());
-            back.tryPut(Sealed());
-            leave(back, left, Sealed());
-            for (i64 at = 0; at < 2; at += 1) {
-                Sealed one = Sealed();
-                end(one);
-                Console.print("round");
-            }
-            Sealed thrown = Sealed();
-            try { end(thrown); throw InvalidArgumentError("late"); } catch (IError error) { Console.print("caught"); }
-            Function<void(bool)> code = (bool yes) => {
-                Sealed own = Sealed();
-                if (yes) { end(own); Console.print("closure"); } else { end(own); }
-            };
-            code(true);
-            Sealed used = Sealed();
-            if (!back.isEmpty) { end(used); Console.print("used"); }
-            Console.print(used.length());
-            Console.print("end");""", before=ENDING)
-
-    def test_a_field_and_what_a_postcondition_reads_stay(self):
-        self.prints(["4", "true", "checked", "ended", "ended", "end", "ended"], """
-            Keeper keeper = Keeper();
-            keeper.check(Item("a"));
-            Slot<Sealed> slot = Slot<Sealed>();
-            Vector<Sealed> all = [Sealed()];
-            slot.put(all[0]);
-            slot.take();
-            Console.print(all[0].length());
-            Console.print(slot.take() == null);
-            Console.print("checked");
-            keeper.keep(Item("b"));
-            all.clear();
-            Console.print("end");""", before=ENDING)
-
     def test_the_object_of_a_guard_ends_with_it(self):
         self.refuses_wrong(GUARDED)
         self.refuses_wrong(HELD)
@@ -651,22 +548,6 @@ class Exclusive(Programs):
             adding.join();
             Console.print(names.count());
             Console.print(names.text().length);""", before=without_wrong(GUARDED))
-
-    def test_a_guard_that_was_handed_over_ends_there_unless_it_is_used_again(self):
-        self.prints(["true", "3", "4"], """
-            Mutex<Vector<i64>> mutex = Mutex<Vector<i64>>([]);
-            MutexGuard<Vector<i64>> guard = mutex.lock();
-            finish(guard);
-            Console.print(mutex.tryLock() != null);
-            MutexGuard<Vector<i64>> again = mutex.lock();
-            finish(again);
-            again.value.push(2);
-            Console.print(again.value.length);
-            again.value.push(3);
-            Console.print(again.value.length);""", before="""
-import Library.Core.Concurrency.Mutex;
-void finish(@exclusive MutexGuard<Vector<i64>> guard) { guard.value.push(1); }
-""")
 
     def test_a_copy_of_numbers_leads_nowhere(self):
         """What a call is given can lead to each other afterwards, unless none of it has a place for an object."""

@@ -1,4 +1,4 @@
-//! Moved from test_scripting_memory.ScriptMemory.
+//! The memory of script values that refer to each other. Each program runs on a worker thread.
 
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};
 import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};

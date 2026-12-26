@@ -4,7 +4,12 @@
 import Library.Core.Data.JSON;
 
 /// What kind of value a parameter takes.
-public enum ParameterKind : u8 { Text = 0, Integer = 1, Number = 2, Flag = 3, List = 4, Object = 5 }
+public enum ParameterKind : u8 {
+	Text = 0, Integer = 1, Number = 2, Flag = 3, List = 4, Object = 5,
+	/// A password, a token or another text that isn't for everybody. `CommandArguments.secret` gives it as a `SecretText`. The journal, the
+	/// errors of `Commands` and `CommandArguments.values` never have it, and a command line asks for it.
+	Secret = 6,
+}
 
 /// One parameter of a command.
 public struct CommandParameter {
@@ -18,8 +23,18 @@ public struct CommandParameter {
 	public const string letter;
 	/// Whether a command line gives it by its place, without a name. A list takes all the words that are left.
 	public const bool positional;
+	/// The texts that it can be, if there are only these. A person gets them to choose from.
+	public const Vector<string> options;
+	/// What a person reads beside its field when they are asked for it. Without one, it's the name with a capital.
+	public const string label;
 
-	public CommandParameter(string name, ParameterKind kind = ParameterKind.Text, bool required = true, string description = "", JSONValue? fallback = null, string letter = "", bool positional = false) {
+	public CommandParameter(string name, ParameterKind kind = ParameterKind.Text, bool required = true, string description = "", JSONValue? fallback = null, string letter = "", bool positional = false, Vector<string>? options = null, string label = "") {
+		if (options != null && kind != ParameterKind.Text) {
+			throw InvalidArgumentError(f"'{name}' has options, so it has to be a text");
+		}
+		if (kind == ParameterKind.Secret && (fallback != null || positional)) {
+			throw InvalidArgumentError(f"'{name}' is secret, so it has no fallback and no place on a command line");
+		}
 		self.name = name;
 		self.kind = kind;
 		self.required = required && fallback == null;
@@ -27,12 +42,14 @@ public struct CommandParameter {
 		self.fallback = fallback;
 		self.letter = letter;
 		self.positional = positional;
+		self.options = options || Vector<string>();
+		self.label = label.isEmpty && !name.isEmpty ? f"{name.slice(0, 1).toUpperASCII()}{name.sliceFrom(1)}" : label;
 	}
 
 	/// The name of a kind in a JSON Schema.
 	@inline @noThrow public static string schemaType(ParameterKind kind) {
 		switch (kind) {
-			case ParameterKind.Text:
+			case ParameterKind.Text, ParameterKind.Secret:
 				return "string";
 			case ParameterKind.Integer:
 				return "integer";
@@ -47,10 +64,13 @@ public struct CommandParameter {
 		}
 	}
 
+	/// Whether its option on a command line stands alone, as `--hidden` does.
+	bool takesNoValue { get => self.kind == ParameterKind.Flag || self.kind == ParameterKind.Secret; }
+
 	/// Whether `value` is of this parameter's kind. A whole number is one of kind Number too.
 	@noThrow public bool accepts(JSONValue value) {
 		switch (self.kind) {
-			case ParameterKind.Text:
+			case ParameterKind.Text, ParameterKind.Secret:
 				return JSON.asString(value) != null;
 			case ParameterKind.Integer:
 				return JSON.asInt(value) != null;
@@ -70,9 +90,15 @@ public struct CommandParameter {
 		if (!self.description.isEmpty) {
 			made["description"] = JSONValue.Text(self.description);
 		}
+		if (!self.options.isEmpty) {
+			made["enum"] = JSONValue.Array(self.options.map<JSONValue>((each) => JSONValue.Text(each)));
+		}
 		JSONValue? fallback = self.fallback;
 		if (fallback != null) {
 			made["default"] = fallback;
+		}
+		if (self.kind == ParameterKind.Secret) {
+			made["writeOnly"] = JSONValue.Bool(true);
 		}
 		return JSONValue.Object(made);
 	}
@@ -149,6 +175,21 @@ public class Command {
 		}
 		return null;
 	}
+
+	/// Whether it can't run without arguments.
+	public bool needsArguments {
+		get {
+			for each in self.parameters {
+				if (each.required) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	/// The options of the one parameter that it has, such as those of a `Choice`. A menu shows them as rows.
+	public Vector<string> options { get => self.parameters.length == 1 ? self.parameters[0].options : Vector<string>(); }
 
 	/// The JSON Schema of its parameters.
 	public JSONValue schema() {

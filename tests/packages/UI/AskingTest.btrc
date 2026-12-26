@@ -1,0 +1,144 @@
+//! A choice is a menu of its options, a button opens a menu, and a window asks a person for what a command needs.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// A system that opens the menu of a button, and shows it to nobody.
+class MenuBackend extends DrawnUIBackend implements IUIMenuButtons {
+	i64 opened = 0;
+
+	MenuBackend() {
+		super(600, 400, ThemeMode.Dark, 1.0);
+	}
+
+	public bool openMenuOf(Handle<View> _handle) {
+		self.opened += 1;
+		return true;
+	}
+}
+
+Choice sorting(Commands commands) {
+	return commands.choice("view.sort", "Sort", ["By Name", "By Date"], menu = "View");
+}
+
+/// How many rows a menu with `shown` in it has.
+i64 rowsOf(Commands commands, Vector<Command> shown) {
+	Menu menu = Menu("View", shown, commands);
+	try {
+		return menu.itemCount;
+	} finally {
+		menu.close();
+	}
+}
+
+@test void aChoiceIsAMenuOfItsOptionsWithAMark() {
+	Test.prints([
+		"alone 2 rows, with another 2", "true: By Date, marks false true", "undone: By Name", "false: By Name", "'view.sort' has no option 'By Size': it is one of By Name, By Date",
+	]);
+	Commands commands = Commands();
+	Choice sort = sorting(commands);
+	Command reload = commands.action("view.reload", "Reload", () => {}, menu = "View");
+	Console.print(f"alone {rowsOf(commands, [sort.command])} rows, with another {rowsOf(commands, [sort.command, reload])}");
+	MenuBar bar = MenuBar(commands);
+	try {
+		bool isChosen = bar.triggerItem("view.sort=By Date");
+		Console.print(f"{isChosen}: {sort.text}, marks {commands.isOn("view.sort", "By Name") == true} {commands.isOn("view.sort", "By Date") == true}");
+		commands.undo();
+		Console.print(f"undone: {sort.text}");
+		Console.print(f"{bar.triggerItem("view.sort=By Size")}: {sort.text}");
+		commands.execute("view.sort", {"value": JSONValue.Text("By Size")});
+	} catch (InvalidArgumentError error) {
+		Console.print(error.message());
+	} finally {
+		bar.close();
+	}
+}
+
+@test void aButtonOpensItsMenuAndADriverChoosesInIt() {
+	Test.prints(["opens a menu: true, other false", "opened 1", "true: By Date", "false: By Date", "false"]);
+	MenuBackend backend = MenuBackend();
+	UISession session = UISession.withBackend(backend, 600.0, 400.0, 120.0);
+	try {
+		Choice sort = sorting(session.commands);
+		Command play = session.commands.action("play", "Play", () => {});
+		UI.window("Songs", 600, 400).body(UI.row([UI.menuButton(sort.text, [sort.command]).id("sort"), UI.button(play).id("play")])).mount(session.host);
+		session.sync();
+		Handle<View> button = session.tree.findByTag("sort");
+		Console.print(f"opens a menu: {session.inspectNode(button).opensMenu == true}, other {session.inspectNode(session.tree.findByTag("play")).opensMenu == true}");
+		session.dispatchEvent(UISyntheticEvent.Click(button));
+		Console.print(f"opened {backend.opened}");
+		bool isChosen = session.dispatchEvent(UISyntheticEvent.Choose(button, "view.sort=By Date"));
+		session.sync();
+		Console.print(f"{isChosen}: {session.tree.titleOf(button)}");
+		Console.print(f"{session.dispatchEvent(UISyntheticEvent.Choose(button, "play"))}: {sort.text}");
+		Console.print(f"{session.dispatchEvent(UISyntheticEvent.Choose(session.tree.findByTag("play"), "play"))}");
+	} finally {
+		session.close();
+	}
+}
+
+/// What the window asks, whether it can go on, and which field has the focus.
+string asked(UISession session) {
+	session.sync();
+	Question? question = session.question;
+	string focus = session.tree.isValid(session.host.focusedHandle) ? session.tree.tagOf(session.host.focusedHandle) : "none";
+	return question != null ? f"{question.title} [{question.text}] can go on {question.canAnswer(1)}, focus {focus}" : f"nothing, focus {focus}";
+}
+
+void type(UISession session, string field, string text) {
+	session.dispatchEvent(UISyntheticEvent.TextInput(session.tree.findByTag(f"argument.{field}"), text));
+}
+
+@test void aWindowAsksForWhatACommandNeeds() {
+	Test.prints([
+		"Add Tracks…", "Add Tracks [Puts them at the end.] can go on false, focus argument.count", "false", "nothing, focus title",
+		"Add Tracks [Puts them at the end.] can go on false, focus argument.count", "Add Tracks [Puts them at the end.] can go on true, focus argument.count",
+		"3 of MIDI called Track, with a password of 4 bytes", "nothing, focus title",
+	]);
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		Command add = Command("tracks.add", "Add Tracks", "Puts them at the end.", menu = "Track", parameters = [
+			CommandParameter("count", ParameterKind.Integer), CommandParameter("kind", options = ["Audio", "MIDI"]),
+			CommandParameter("name", fallback = JSONValue.Text("Track")), CommandParameter("password", ParameterKind.Secret, required = false),
+		]);
+		session.commands.register(add, (args) => {
+			Console.print(f"{args.integer("count")} of {args.text("kind")} called {args.text("name")}, with a password of {args.secret("password").bytes.length} bytes");
+			return JSONValue.Null;
+		});
+		UI.window("Song", 800, 600).body(UI.textField(State("")).id("title")).mount(session.host);
+		session.sync();
+		session.host.setFocus(session.tree.findByTag("title"));
+		Console.print(session.commands.menuLabelOf(add));
+		session.commands.press("tracks.add");
+		Console.print(asked(session));
+		Console.print(f"{session.dispatchEvent(UISyntheticEvent.Answer(1))}");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(asked(session));
+
+		session.commands.press("tracks.add");
+		session.sync();
+		type(session, "count", "many");
+		Console.print(asked(session));
+		type(session, "count", "3");
+		type(session, "password", "open");
+		session.host.dispatchSelect(session.tree.findByTag("argument.kind"), 1);
+		session.host.setFocus(session.tree.findByTag("argument.count"));
+		Console.print(asked(session));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Return"));
+		Console.print(asked(session));
+	} finally {
+		session.close();
+	}
+}

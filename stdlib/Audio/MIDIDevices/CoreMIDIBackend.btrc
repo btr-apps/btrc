@@ -1,0 +1,332 @@
+//! CoreMIDIBackend: the MIDI devices of macOS, iOS and iPadOS, with a cable, Bluetooth or a network, and other programs.
+//!
+//! CoreMIDI turns whatever a device speaks into packets of MIDI 2.0, stamps each with the time at which it came, and sends one at the
+//! time that it has. It says when anything changes.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.Devices.AppleAudioClock;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
+import Library.Audio.MIDIDevices.Apple.RawCoreMIDI;
+import Library.Core.Concurrency.{JobTable, Mutex};
+import Library.Core.Time.Clock;
+
+/// The driver of the ports that programs of a Mac use to reach each other. It gives back what is sent to it.
+const string LOOP_DRIVER = "com.apple.AppleMIDIIACDriver";
+
+/// The most words of one packet, and more packets than any list has (MIDIServices.h).
+const i64 PACKET_WORDS = 64;
+const i64 MOST_PACKETS = 1 << 16;
+
+/// Text for CoreMIDI.
+AppleRef appleText(string text) {
+	AppleRef? made = NSString_stringWithUTF8String(text);
+	if (made == null) {
+		throw StateError("the system has no memory for a text");
+	}
+	return made;
+}
+
+/// Who wants to know of changes.
+class MIDIWatcher {
+	const i64 number;
+	const IMIDIChanges changes;
+
+	MIDIWatcher(i64 number, IMIDIChanges changes) {
+		self.number = number;
+		self.changes = changes;
+	}
+}
+
+/// All in this program who want to know of changes.
+class MIDIWatchers {
+	private static Mutex<Vector<MIDIWatcher>> all = Mutex<Vector<MIDIWatcher>>([]);
+
+	private MIDIWatchers() {}
+
+	@send static void add(i64 number, IMIDIChanges changes) {
+		MutexGuard<Vector<MIDIWatcher>> guard = MIDIWatchers.all.lock();
+		guard.value.push(MIDIWatcher(number, changes));
+	}
+
+	@noThrow @send static void remove(i64 number) {
+		try {
+			MutexGuard<Vector<MIDIWatcher>> guard = MIDIWatchers.all.lock();
+			guard.value.removeWhere((each) => each.number == number);
+		} catch (IError neverComes) {}
+	}
+
+	/// CoreMIDI calls this on a thread of its own.
+	@noThrow @send static void tell() {
+		try {
+			MutexGuard<Vector<MIDIWatcher>> guard = MIDIWatchers.all.lock();
+			for each in guard.value {
+				each.changes.tell();
+			}
+		} catch (IError neverComes) {}
+	}
+}
+
+/// The program's place in CoreMIDI. It has one for as long as it runs: "disposing all of an application's MIDIClients is strongly
+/// discouraged", says MIDIServices.h, because the next one may fail then.
+class MIDIClient {
+	private static Mutex<Vector<MIDIClient>> made = Mutex<Vector<MIDIClient>>([]);
+	private const u32 number;
+	private const MIDIChangeBlock block;
+
+	private MIDIClient() {
+		MIDIChangeBlock block = MIDIChangeBlock((message) => {
+			MIDIWatchers.tell();
+		});
+		self.block = block;
+		self.number = MIDIClientCreateWithBlock(appleText("btrc"), block);
+	}
+
+	~MIDIClient() {
+		self.block.close();
+	}
+
+	/// The number of the client, which the first call makes.
+	@send static u32 get() {
+		MutexGuard<Vector<MIDIClient>> guard = MIDIClient.made.lock();
+		if (guard.value.isEmpty) {
+			guard.value.push(MIDIClient());
+		}
+		return guard.value[0].number;
+	}
+}
+
+/// A number of an endpoint, or 0 without one.
+i32 numberOf(u32 endpoint, AppleRef property) {
+	try {
+		return MIDIObjectGetIntegerProperty(endpoint, property);
+	} catch (PlatformError none) {
+		return 0;
+	}
+}
+
+/// A text of an endpoint, or "" without one.
+string textOf(u32 endpoint, AppleRef property) {
+	try {
+		AppleRef? text = MIDIObjectGetStringProperty(endpoint, property);
+		return text == null ? "" : NSString_UTF8String(text) || "";
+	} catch (PlatformError none) {
+		return "";
+	}
+}
+
+/// Whether another program has made an endpoint. Those of devices belong to an entity, as CoreMIDI calls a part of a device.
+bool isOfProgram(u32 endpoint) {
+	try {
+		return MIDIEndpointGetEntity(endpoint) == 0;
+	} catch (PlatformError none) {
+		return true;
+	}
+}
+
+/// All endpoints of one direction: sources, which play, or destinations, which listen.
+Vector<u32> endpoints(bool isInput) {
+	Vector<u32> all = [];
+	i64 count = i64(isInput ? MIDIGetNumberOfSources() : MIDIGetNumberOfDestinations());
+	for (i64 i = 0; i < count; i += 1) {
+		u32 endpoint = isInput ? MIDIGetSource(u64(i)) : MIDIGetDestination(u64(i));
+		if (endpoint != 0) { // One can go while this runs.
+			all.push(endpoint);
+		}
+	}
+	return all;
+}
+
+/// The endpoints that a program made for itself. The system's lists don't have them, not even for that program.
+class HiddenEndpoints {
+	private const Mutex<Vector<u32>> sources = Mutex<Vector<u32>>([]);
+	private const Mutex<Vector<u32>> destinations = Mutex<Vector<u32>>([]);
+
+	HiddenEndpoints() {}
+
+	@send private Mutex<Vector<u32>> of(bool isInput) {
+		return isInput ? self.sources : self.destinations;
+	}
+
+	@send void add(u32 endpoint, bool isInput) {
+		self.of(isInput).lock().value.push(endpoint);
+		MIDIWatchers.tell();
+	}
+
+	@send void remove(u32 endpoint, bool isInput) {
+		MutexGuard<Vector<u32>> guard = self.of(isInput).lock();
+		guard.value.removeWhere((each) => each == endpoint);
+		MIDIWatchers.tell();
+	}
+
+	@exclusive @send Vector<u32> all(bool isInput) {
+		return self.of(isInput).lock().value.clone();
+	}
+}
+
+/// The endpoints of the system and those of the program itself.
+Vector<u32> withHidden(bool isInput, HiddenEndpoints hidden) {
+	Vector<u32> all = endpoints(isInput);
+	for each in hidden.all(isInput) {
+		all.push(each);
+	}
+	return all;
+}
+
+/// Puts the devices of one direction in a list. The system also remembers those that aren't plugged in.
+void addDevices(bool isInput, HiddenEndpoints hidden, Vector<MIDIDevice> into) {
+	for endpoint in withHidden(isInput, hidden) {
+		if (numberOf(endpoint, kMIDIPropertyOffline()) == 0) {
+			MIDIDeviceKind kind = isOfProgram(endpoint) ? MIDIDeviceKind.Program : textOf(endpoint, kMIDIPropertyDriverOwner()) == LOOP_DRIVER ? MIDIDeviceKind.Loop : MIDIDeviceKind.Hardware;
+			into.push(MIDIDevice(f"{numberOf(endpoint, kMIDIPropertyUniqueID())}", textOf(endpoint, kMIDIPropertyDisplayName()), isInput, kind, textOf(endpoint, kMIDIPropertyManufacturer())));
+		}
+	}
+}
+
+/// The endpoint of a device. Its unique number stays the same when it's plugged in again.
+u32 endpointOf(MIDIDevice device, HiddenEndpoints hidden) {
+	for endpoint in withHidden(device.isInput, hidden) {
+		if (f"{numberOf(endpoint, kMIDIPropertyUniqueID())}" == device.id) {
+			return endpoint;
+		}
+	}
+	throw StateError(f"'{device.name}' isn't plugged in any more");
+}
+
+/// Passes on the packets of a list. A packet has the messages that came at one time.
+@realtime void playAll(ForeignReadView list, MIDISource source, AppleAudioClock clock) {
+	i64 count = Math.min(i64(list.readU32At(4)), MOST_PACKETS);
+	i64 at = 8;
+	for (i64 packet = 0; packet < count; packet += 1) {
+		u64 hostTime = list.readU64At(at);
+		i64 time = hostTime == 0 ? Clock.monotonicNanos() : clock.nanoseconds(hostTime);
+		i64 words = Math.min(i64(list.readU32At(at + 8)), PACKET_WORDS);
+		at += 12;
+		i64 word = 0;
+		while (word < words) {
+			u32 first = list.readU32At(at + word * 4);
+			i64 size = MIDIMessage(first).wordCount;
+			if (word + size > words) {
+				break;
+			}
+			source.play(MIDIMessage(first, wordAt(list, at, word, 1, size), wordAt(list, at, word, 2, size), wordAt(list, at, word, 3, size)), time);
+			word += size;
+		}
+		at += words * 4;
+	}
+}
+
+/// The word `index` of a message that begins at `word`, or 0 behind its end.
+@inline @dsp u32 wordAt(ForeignReadView list, i64 at, i64 word, i64 index, i64 size) {
+	return index < size ? list.readU32At(at + (word + index) * 4) : 0;
+}
+
+/// A device that plays. It has a port of its own, so that closing it ends what comes from it.
+class CoreMIDIInput extends MIDIConnection {
+	private const u32 port;
+	private const MIDIPlayedBlock block;
+
+	CoreMIDIInput(u32 endpoint, MIDISource source) {
+		super();
+		AppleAudioClock clock = AppleAudioClock();
+		MIDIPlayedBlock block = MIDIPlayedBlock((list, context) => {
+			playAll(list, source, clock);
+		});
+		self.block = block;
+		self.port = MIDIInputPortCreateWithProtocol(MIDIClient.get(), appleText("in"), kMIDIProtocol_2_0(), block);
+		try {
+			MIDIPortConnectSource(self.port, endpoint);
+		} catch (IError gone) {
+			MIDIPortDispose(self.port);
+			throw gone;
+		}
+	}
+
+	@closes @noThrow @send public override void close() {
+		try {
+			MIDIPortDispose(self.port);
+		} catch (IError serverIsGone) {}
+		self.block.close(); // It waits for a call that still runs.
+	}
+}
+
+/// A device that listens.
+class CoreMIDIOutput extends MIDIConnection {
+	private const u32 port;
+	private const u32 endpoint;
+	private const AppleAudioClock clock = AppleAudioClock();
+	private const MIDIEventList list = MIDIEventList();
+
+	CoreMIDIOutput(u32 endpoint) {
+		super();
+		self.port = MIDIOutputPortCreate(MIDIClient.get(), appleText("out"));
+		self.endpoint = endpoint;
+		self.list.protocol = kMIDIProtocol_2_0();
+		self.list.numPackets = 1;
+	}
+
+	@send public override void send(MIDIMessage message) {
+		u32[64] words = [0; 64];
+		words[0] = message.first;
+		words[1] = message.second;
+		words[2] = message.third;
+		words[3] = message.fourth;
+		self.list.packet.timeStamp = message.time == 0 ? 0 : self.clock.hostTime(message.time);
+		self.list.packet.wordCount = u32(message.wordCount);
+		self.list.packet.words = words;
+		MIDISendEventList(self.port, self.endpoint, self.list);
+	}
+
+	@send public override void cancel() {
+		MIDIFlushOutput(self.endpoint);
+	}
+
+	@closes @noThrow @send public override void close() {
+		try {
+			MIDIPortDispose(self.port);
+		} catch (IError serverIsGone) {}
+	}
+}
+
+/// CoreMIDI. Any number of these can be there at once: they share the program's one client.
+class CoreMIDIBackend implements IMIDIBackend {
+	/// Its number among those who want to know of changes, or 0.
+	private i64 number = 0;
+	private const HiddenEndpoints hidden;
+
+	/// `hidden` are endpoints that the system's lists don't have, as those of a test.
+	CoreMIDIBackend(HiddenEndpoints? hidden = null) {
+		self.hidden = hidden || HiddenEndpoints();
+	}
+
+	@send ~CoreMIDIBackend() {
+		if (self.number != 0) {
+			MIDIWatchers.remove(self.number);
+		}
+	}
+
+	@exclusive public Vector<MIDIDevice> devices() {
+		MIDIClient.get();
+		Vector<MIDIDevice> all = [];
+		addDevices(true, self.hidden, all);
+		addDevices(false, self.hidden, all);
+		return all;
+	}
+
+	public void listen(IMIDIChanges changes) {
+		MIDIClient.get();
+		self.number = newJobNumber();
+		MIDIWatchers.add(self.number, changes);
+	}
+
+	public i64? lookPause { get => null; }
+
+	public bool keepsTime { get => true; }
+
+	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		return CoreMIDIInput(endpointOf(device, self.hidden), source);
+	}
+
+	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
+		return CoreMIDIOutput(endpointOf(device, self.hidden));
+	}
+}

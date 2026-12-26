@@ -1,0 +1,7 @@
+//! PlatformNowPlaying on Apple's systems.
+
+import Library.Audio.NowPlaying.{AppleNowPlaying, BackgroundPlace, NowPlayingSystem};
+
+INowPlayingSystem platformNowPlaying() {
+	return BackgroundPlace(() => AppleNowPlaying());
+}

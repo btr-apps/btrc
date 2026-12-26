@@ -1,0 +1,71 @@
+//! The arithmetic and the keys inside the ciphers belong to Library.Crypto alone. Each of these names is there, or the error would be E0101.
+
+import Library.Crypto.{AESBlocks, AESGCM, BigInt, Digest, Edwards25519, Field25519, GHASH, Limbs, NISTCurve, PrimeField, RSA, ShortWeierstrass, X25519};
+
+void noOtherPackageMakesACurve() {
+	NISTCurve(); // 2: error E0115: 'NISTCurve.NISTCurve' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesAWeierstrassCurve() {
+	ShortWeierstrass(); // 2: error E0115: 'ShortWeierstrass.ShortWeierstrass' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesAPointOfACurve() {
+	CurvePoint<4>(); // 2: error E0115: 'CurvePoint.CurvePoint' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesLimbsOfAField() {
+	LimbArray<4>(); // 2: error E0115: 'LimbArray.LimbArray' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesAPointOfEd25519() {
+	EdPoint(); // 2: error E0115: 'EdPoint.EdPoint' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesANumberOf25519() {
+	Field25519(); // 2: error E0115: 'Field25519.Field25519' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMakesZeroOf25519() {
+	Field25519 f = Field25519.zero(); // 2: error E0102: unknown type 'Field25519'
+}
+
+void noOtherPackageMakesLimbs() {
+	Limbs(); // 2: error E0115: 'Limbs.Limbs' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMultipliesOnX25519WithoutItsChecks() {
+	X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); // 9: error E0115: 'scalarMultRaw' isn't exported, so only its package can use it
+}
+
+void noOtherPackageExpandsAKeyOfAes(MemoryRange<u8> key) {
+	Console.print(AESRoundKeys(key).rounds); // 16: error E0115: 'AESRoundKeys.AESRoundKeys' isn't exported, so only its package can use it
+}
+
+void noOtherPackageExpandsAKeyOfGhash(MemoryRange<u8> key) {
+	GHASHKey(key).wipe(); // 2: error E0115: 'GHASHKey.GHASHKey' isn't exported, so only its package can use it
+}
+
+void noOtherPackageReadsTheRoundKeys(AESGCM cipher) {
+	Console.print(cipher.key.round.rounds); // 23: error E0115: 'key' isn't exported, so only its package can use it
+}
+
+void noOtherPackageReadsThePowersOfTheHashKey(AESGCM cipher) {
+	Console.print(cipher.key.hash.powers.length); // 23: error E0115: 'key' isn't exported, so only its package can use it
+}
+
+void noOtherPackageEncryptsABlockAlone(AESGCM cipher) {
+	AESBlocks().block(cipher.key.round, 0); // 2: error E0115: 'AESBlocks.AESBlocks' isn't exported, so only its package can use it
+}
+
+void noOtherPackageMasksForRsa() {
+	RSA.mgf1(HashAlgorithm.SHA256, MemoryRange.allocate<u8>(4), 4); // 6: error E0115: 'mgf1' is private to 'RSA'
+}
+
+void nobodyChangesTheSizeOfAModulus(RSAPublicKey key) {
+	key.modulusBytes = 1; // 5: error E0108: 'modulusBytes' is const: only the constructors of 'RSAPublicKey' can set it
+}
+
+void nobodyChangesTheLimbsOfAContext(MontgomeryContext context) {
+	context.n = 9; // 12: error E0108: 'n' has no setter, so it can't be assigned
+}

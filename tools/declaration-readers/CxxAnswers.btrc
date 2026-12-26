@@ -93,7 +93,20 @@ public class CxxAnswers {
 	/// What a pointer to a function has in it. A pointer to one of a class has two words. For a virtual one, they are the place in
 	/// the table and one more on most processors, and on ARM twice what is added to the object, and one more.
 	public CxxPlace place(i64 number) {
-		Vector<string> words = self.answer(f"btrcF{number}");
+		return self.placeIn(f"btrcF{number}");
+	}
+
+	/// The place in the table that the support package has for a function has to be the one of these headers. `fact` is the function and
+	/// that place, and `number` the one of the question.
+	public void check(string fact, i64 number) {
+		i64 slot = self.placeIn(f"btrcP{number}").slot;
+		if (fact.split(" ")[1] != f"{slot}") {
+			throw FormatError(f"'{fact}' is what Library.Interop.Qt relies on, but these headers have it at {slot}");
+		}
+	}
+
+	private CxxPlace placeIn(string asked) {
+		Vector<string> words = self.answer(asked);
 		i64? place = words[0].parseI64();
 		if (place == null) {
 			return CxxPlace(words[0], -1);

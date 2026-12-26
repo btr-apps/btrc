@@ -1,0 +1,455 @@
+//! Content: things that a person drops, pastes, shares or chooses, in the forms that they have, and which of them a command takes.
+
+import Library.Commands.{Command, CommandArguments};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, Selection};
+import Library.System.{Path, PickedFile};
+
+/// A file that doesn't exist yet.
+struct MadeFile {
+	const string name;
+	const @ui Function<Run(PickedFile)> make;
+}
+
+/// Items of the app, by their keys.
+class ContentItems {
+	const Selection keys;
+
+	ContentItems(Selection keys) {
+		self.keys = keys;
+	}
+}
+
+/// Items with keys of `T`.
+class ItemsOf<T> extends ContentItems {
+	ItemsOf(Selection keys) {
+		super(keys);
+	}
+}
+
+/// One thing or several, in one form or in more: items of the app, files, and a text. It's what is dropped, pasted and shared, and who gets it
+/// takes the form that they can use. A view of the app takes the items, the Finder takes the files, and a text editor the text.
+///
+/// Each form is made only when somebody asks for it, so a drag of a long song begins at once.
+///
+/// ```btrc ignore
+/// Content.ofItem(song.key).withFile(song.name + ".wav", (file) => file.write(song.wave())).withText(() => song.name);
+/// ```
+public class Content {
+	/// The files that are there already, as `FilePicker` gives them. Each is read when the app wants that, in the background.
+	public const Vector<PickedFile> files;
+	private const ContentItems? items;
+	private Vector<MadeFile> made = [];
+	private @ui Function<string()>? words = null;
+
+	Content(Vector<PickedFile> files, ContentItems? items = null) {
+		self.files = files;
+		self.items = items;
+	}
+
+	/// Files that are there.
+	public static Content ofFiles(Vector<PickedFile> files) {
+		return Content(files);
+	}
+
+	/// A file that doesn't exist yet. When somebody wants it, `make` writes it where they say, as for `FilePicker.save`.
+	public static Content ofFile(string name, @ui Function<Run(PickedFile)> make) {
+		return Content([]).withFile(name, make);
+	}
+
+	public static Content ofText(string text) {
+		return Content([]).withText(() => text);
+	}
+
+	/// An item of the app, for a command of this app that takes such items.
+	public static Content ofItem<T>(Handle<T> key) {
+		Selection only = Selection();
+		only.set<T>(key);
+		return Content([], ItemsOf<T>(only));
+	}
+
+	/// All items that are selected now.
+	public static Content ofItems<T>(Selection selection) {
+		Selection all = Selection();
+		for (i64 i = 0; i < selection.length; i += 1) {
+			all.add<T>(Handle<T>(selection.keyAt(i)));
+		}
+		return Content([], ItemsOf<T>(all));
+	}
+
+	/// Adds a file that doesn't exist yet, for other apps. Twelve photos have twelve of them.
+	public Content withFile(string name, @ui Function<Run(PickedFile)> make) {
+		if (name.isEmpty || Path.fileName(name) != name) {
+			throw InvalidArgumentError(f"'{name}' is no name for a file");
+		}
+		self.made.push(MadeFile(name, make));
+		return self;
+	}
+
+	/// Adds the same thing as a text, which `text` gives when somebody wants it.
+	public Content withText(@ui Function<string()> text) {
+		self.words = text;
+		return self;
+	}
+
+	public bool hasText { get => self.words != null; }
+
+	/// Its text, or "" when it has none.
+	public string text {
+		get {
+			@ui Function<string()>? words = self.words;
+			return words != null ? words() : "";
+		}
+	}
+
+	/// How many things it is, for the number that a system shows at the pointer.
+	public i64 count {
+		get {
+			ContentItems? items = self.items;
+			return Math.max(1, Math.max(items != null ? items.keys.length : 0, self.files.length + self.made.length));
+		}
+	}
+
+	/// The items with keys of `T` in it, or none. They're selected in what it returns, as `StateList.move` takes them.
+	public Selection itemsOf<T>() {
+		ItemsOf<T>? items = self.items as ItemsOf<T>?;
+		return items != null ? items.keys : Selection();
+	}
+
+	/// Whether items of the app are in it, of any kind.
+	public bool hasAnyItems { get => self.items != null; }
+
+	/// Whether items with keys of `T` are in it.
+	public bool hasItems<T>() {
+		return (self.items as ItemsOf<T>?) != null;
+	}
+
+	/// Whether it has something for other apps: a file or a text.
+	public bool isForOthers { get => !self.files.isEmpty || !self.made.isEmpty || self.hasText; }
+
+	/// The names of the files that don't exist yet. A backend gives them to the system.
+	public Vector<string> madeNames { get => self.made.map<string>((each) => each.name); }
+
+	/// Writes the file at `index` of `madeNames`. A backend calls it when the system says where it goes.
+	public Run writeMade(i64 index, PickedFile file) {
+		return self.made[index].make(file);
+	}
+}
+
+/// What is known of a content before a person lets go of it. A system says only so much of what comes from another app.
+public class ContentOffer {
+	public const i64 fileCount;
+	/// The endings of the files' names, such as `png`, as far as the system tells them. What it doesn't tell isn't a reason to refuse a file.
+	public const Vector<string> endings;
+	public const bool hasText;
+	/// The content itself, when it comes out of this app.
+	const Content? own;
+
+	/// `own` is the content itself, when it comes out of this app.
+	public ContentOffer(i64 fileCount = 0, Vector<string> endings = [], bool hasText = false, Content? own = null) {
+		self.fileCount = fileCount;
+		self.endings = endings;
+		self.hasText = hasText;
+		self.own = own;
+	}
+
+	/// All that is known of a content that is there.
+	public static ContentOffer of(Content content) {
+		return ContentOffer(content.files.length, content.files.map<string>((file) => file.ending), content.hasText, content);
+	}
+}
+
+/// A kind of content that a command takes, for `Commands.receive`.
+public class ContentType {
+	ContentType() {}
+
+	/// Files, or only those with one of these endings, such as `["png", "jpg"]`. Without `several` the dialog of the system lets a person choose
+	/// only one, and a drop of more is refused. With `folders` it takes folders and no files.
+	public static ContentType files(Vector<string> endings = [], bool several = true, bool folders = false) {
+		return FilesType(endings.map<string>((ending) => (ending.startsWith(".") ? ending.sliceFrom(1) : ending).toLowerASCII()), several, folders);
+	}
+
+	/// A text.
+	public static ContentType text() {
+		return TextType();
+	}
+
+	/// Items of the app with keys of `T`.
+	public static ContentType items<T>() {
+		return ItemsType<T>();
+	}
+
+	/// Whether it takes something of `offer`.
+	bool isIn(ContentOffer _offer) {
+		return false;
+	}
+
+	/// What it takes of `content`, or null for nothing.
+	Content? partOf(Content _content) {
+		return null;
+	}
+
+	/// The parameters with which the command line and MCP give it.
+	CommandParameter parameter() {
+		return CommandParameter("text", required = false);
+	}
+
+	/// The content that these arguments give, or null if there is none of this kind in them.
+	Content? contentIn(CommandArguments _args) {
+		return null;
+	}
+}
+
+class FilesType extends ContentType {
+	const Vector<string> endings;
+	const bool isSeveral;
+	const bool isFolders;
+
+	FilesType(Vector<string> endings, bool isSeveral, bool isFolders) {
+		super();
+		self.endings = endings;
+		self.isSeveral = isSeveral;
+		self.isFolders = isFolders;
+	}
+
+	override bool isIn(ContentOffer offer) {
+		if (offer.fileCount == 0 || offer.fileCount > 1 && !self.isSeveral) {
+			return false;
+		}
+		if (self.endings.isEmpty || offer.endings.isEmpty) {
+			return true;
+		}
+		for ending in offer.endings {
+			if (self.endings.contains(ending)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The files with one of the endings, so a folder's worth of photos can have a text file among them.
+	override Content? partOf(Content content) {
+		Vector<PickedFile> fitting = content.files.filter((file) => file.isFolder == self.isFolders && (self.endings.isEmpty || self.endings.contains(file.ending)));
+		return fitting.isEmpty || fitting.length > 1 && !self.isSeveral ? null : Content.ofFiles(fitting);
+	}
+
+	override CommandParameter parameter() {
+		string kinds = self.isFolders ? "folders" : self.endings.isEmpty ? "files" : string.join(self.endings, ", ") + " files";
+		return CommandParameter("files", ParameterKind.List, required = false, description = f"The paths of the {kinds}, from the root of the disk");
+	}
+}
+
+class TextType extends ContentType {
+	TextType() {
+		super();
+	}
+
+	override bool isIn(ContentOffer offer) {
+		return offer.hasText;
+	}
+
+	override Content? partOf(Content content) {
+		return content.hasText ? content : null;
+	}
+
+	override Content? contentIn(CommandArguments args) {
+		return args.has("text") ? Content.ofText(args.text("text")) : null;
+	}
+}
+
+class ItemsType<T> extends ContentType {
+	ItemsType() {
+		super();
+	}
+
+	override bool isIn(ContentOffer offer) {
+		Content? own = offer.own;
+		return own != null && own.hasItems<T>();
+	}
+
+	override Content? partOf(Content content) {
+		return content.hasItems<T>() ? content : null;
+	}
+
+	override CommandParameter parameter() {
+		return CommandParameter("items", ParameterKind.List, required = false, description = "The numbers of the items' keys");
+	}
+
+	override Content? contentIn(CommandArguments args) {
+		if (!args.has("items")) {
+			return null;
+		}
+		Selection keys = Selection();
+		for each in args.list("items") {
+			i64? number = JSON.asInt(each);
+			if (number == null) {
+				throw InvalidArgumentError("'items' must be a list of whole numbers");
+			}
+			keys.add<T>(Handle<T>(u64(number)));
+		}
+		return Content.ofItems<T>(keys);
+	}
+}
+
+/// Where a content goes, as far as somebody said that.
+public struct ContentPlace {
+	/// Before which item of a list: 0 for the start, and the number of items for the end.
+	public const i64? index = null;
+	/// Where in the view it was dropped, from its top left.
+	public const f64 x = 0.0;
+	public const f64 y = 0.0;
+	/// Whether the items stay where they are too.
+	public const bool isCopy = false;
+}
+
+/// What a command gets that `Commands.receive` has added.
+public struct Received {
+	/// All that it takes of what was dropped, pasted or chosen.
+	public const Content content;
+	/// Before which item of the list it was dropped, or null when nobody said where, as from a menu: `given.index || songs.length` is the end then.
+	public const i64? index;
+	/// Where in the view it was dropped, from its top left.
+	public const f64 x;
+	public const f64 y;
+	/// Whether the items stay where they are too, since they came from another list or the person has asked for a copy. Otherwise they move.
+	public const bool isCopy;
+	/// The commands, for `record`, and the arguments that the command got from a command line or MCP.
+	public const CommandArguments args;
+
+	Received(CommandArguments args) {
+		self.content = args.content || Content.ofFiles([]);
+		self.index = args.place.index;
+		self.x = args.place.x;
+		self.y = args.place.y;
+		self.isCopy = args.place.isCopy;
+		self.args = args;
+	}
+
+	/// The files, each to read in the background.
+	public Vector<PickedFile> files { get => self.content.files; }
+
+	/// The text, or "".
+	public string text { get => self.content.text; }
+
+	/// The items with keys of `T`, as `StateList.move` takes them.
+	public Selection items<T>() {
+		return self.content.itemsOf<T>();
+	}
+}
+
+/// The kinds of content that a command takes.
+class ContentTypes {
+	private const Vector<ContentType> all;
+
+	ContentTypes(string name, Vector<ContentType> all) {
+		if (all.isEmpty) {
+			throw InvalidArgumentError(f"'{name}' has to take some kind of content");
+		}
+		self.all = all;
+	}
+
+	/// The files that a dialog of the system can give, or null.
+	FilesType? files {
+		get {
+			for each in self.all {
+				FilesType? files = each as FilesType?;
+				if (files != null) {
+					return files;
+				}
+			}
+			return null;
+		}
+	}
+
+	bool isIn(ContentOffer offer) {
+		for each in self.all {
+			if (each.isIn(offer)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// What the first kind takes of `content` that takes anything, or null.
+	Content? partOf(Content content) {
+		for each in self.all {
+			Content? part = each.partOf(content);
+			if (part != null) {
+				return part;
+			}
+		}
+		return null;
+	}
+
+	/// The content that the arguments give without a look at the disk, or null.
+	Content? contentIn(CommandArguments args) {
+		for each in self.all {
+			Content? content = each.contentIn(args);
+			if (content != null) {
+				return content;
+			}
+		}
+		return null;
+	}
+
+	/// The parameters of the command: one for each kind, and the place.
+	Vector<CommandParameter> parameters() {
+		Vector<CommandParameter> made = [];
+		for each in self.all {
+			CommandParameter parameter = each.parameter();
+			if (made.filter((other) => other.name == parameter.name).isEmpty) {
+				made.push(parameter);
+			}
+		}
+		made.push(CommandParameter("index", ParameterKind.Integer, required = false, description = "Before which item of the list, from 0"));
+		made.push(CommandParameter("x", ParameterKind.Number, required = false, description = "Where in the view, from its left side"));
+		made.push(CommandParameter("y", ParameterKind.Number, required = false, description = "Where in the view, from its top"));
+		made.push(CommandParameter("copy", ParameterKind.Flag, required = false, description = "Whether the items stay where they are too"));
+		return made;
+	}
+}
+
+/// How much of a text the journal keeps.
+const i64 JOURNAL_TEXT = 200;
+
+/// `text`, or its first `most` bytes without a letter that would be cut in two.
+string cutText(string text, i64 most) {
+	if (text.length <= most) {
+		return text;
+	}
+	i64 end = most;
+	while (end > 0 && (text.byteAt(end) & 0xC0) == 0x80) {
+		end -= 1;
+	}
+	return text.slice(0, end) + "…";
+}
+
+/// What the journal keeps of `content`, with the names of the files and not their paths.
+Map<string, JSONValue> linesOf(Content content, ContentPlace place) {
+	Map<string, JSONValue> made = {};
+	if (!content.files.isEmpty) {
+		made["files"] = JSONValue.Array(content.files.map<JSONValue>((file) => JSONValue.Text(file.name)));
+	} else if (content.hasText) {
+		string text = content.text;
+		made["text"] = JSONValue.Text(cutText(text, JOURNAL_TEXT));
+	}
+	i64? index = place.index;
+	if (index != null) {
+		made["index"] = JSONValue.Int(index);
+	}
+	if (place.x != 0.0 || place.y != 0.0) {
+		made["x"] = JSONValue.Number(place.x);
+		made["y"] = JSONValue.Number(place.y);
+	}
+	if (place.isCopy) {
+		made["copy"] = JSONValue.Bool(true);
+	}
+	return made;
+}
+
+/// Where the arguments of a command line or MCP say that the content goes.
+ContentPlace placeIn(CommandArguments args) {
+	i64? index = args.has("index") ? args.integer("index") : null;
+	return ContentPlace(index, args.number("x", 0.0), args.number("y", 0.0), args.flag("copy", false));
+}

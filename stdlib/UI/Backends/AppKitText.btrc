@@ -169,7 +169,7 @@ struct LabelLook {
 /// How large a control is that has no size of its own.
 Size usualSizeOf(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return Size(180.0, 24.0);
 		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(140.0, 16.0);
@@ -222,6 +222,16 @@ class AppKitTextMeasurer implements ITextMeasurer {
 		SetText set = SetText(text, self.fontOf(font));
 		self.texts[label] = set;
 		return extentOf(set);
+	}
+
+	/// AppKit says it for a control that is as high as it likes to be.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		NSView? view = self.backend?.viewOf(control);
+		if (view == null || Math.abs(Math.ceil(NSView_intrinsicContentSize(view).height) - height) >= 1.0) {
+			return null;
+		}
+		f64 place = NSView_firstBaselineOffsetFromTop(view);
+		return place > 0.0 ? place : null;
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {

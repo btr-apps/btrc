@@ -1,0 +1,177 @@
+//! AppKitDrags: what a person drags over a window of AppKit, and out of it.
+//!
+//! AppKit moves the picture at the pointer, asks the apps below it, and shows the sign for a copy. The session says which view takes what is
+//! dragged, and what a view gives.
+
+import Library.Commands.Content;
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWindow};
+import Library.UI.Input.{Drop, HeldKeys};
+import Library.UI.RawAppKit;
+import Library.UI.Services.AppKitPasteboard;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+/// What AppKit calls a copy and a move.
+const u64 DRAG_COPY = 1;
+const u64 DRAG_MOVE = 16;
+/// AppKit's number for a drag that is over a window of this app.
+const i64 WITHIN_APP = 1;
+
+class AppKitDrags {
+	@weak private AppKitBackend? backend;
+	/// What the drag has that is over the window, and AppKit's number for that drag.
+	private ContentOffer offer = ContentOffer();
+	private i64 number = -1;
+	/// AppKit asks it while something is dragged out of the window.
+	private UIDragSource? source = null;
+
+	AppKitDrags(AppKitBackend backend) {
+		self.backend = backend;
+	}
+
+	/// The session of the window, while there is one.
+	private UISession? open {
+		get {
+			UISession? session = self.backend.session;
+			return session != null && !session.isClosed ? session : null;
+		}
+	}
+
+	/// Tells AppKit what `window` takes.
+	static void register(NSView window) {
+		NSArray kinds = NSMutableArray_arrayWithCapacity(3);
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_FILE));
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_TEXT));
+		NSMutableArray_addObject(kinds, makeAppKitString(BOARD_ITEMS));
+		NSWindow_registerForDraggedTypes(window, kinds);
+	}
+
+	/// Follows a drag, and returns what AppKit's pointer shows. AppKit asks many times a second, also while the pointer rests.
+	@noThrow u64 over(NSDraggingInfo? drag) {
+		try {
+			UISession? session = self.open;
+			AppKitWindow? window = self.backend.hostWindow;
+			if (drag == null || session == null || window == null) {
+				return 0;
+			}
+			i64 number = NSDraggingInfo_draggingSequenceNumber(drag);
+			if (number != self.number) {
+				self.offer = offerOn(NSDraggingInfo_draggingPasteboard(drag));
+				self.number = number;
+			}
+			i64 count = session.drops.count;
+			if (count > 1) {
+				NSDraggingInfo_setNumberOfValidItemsForDrop(drag, count);
+			}
+			u64 allowed = NSDraggingInfo_draggingSourceOperationMask(drag);
+			switch (session.drops.over(window.placeOf(NSDraggingInfo_draggingLocation(drag)), self.offer, heldFor(allowed))) {
+				case DropEffect.Move:
+					return allowed & DRAG_MOVE;
+				case DropEffect.Copy:
+					return allowed & DRAG_COPY;
+				default:
+					return 0;
+			}
+		} catch (IError ignored) {
+			return 0;
+		}
+	}
+
+	/// Says that the drag has left the window.
+	@noThrow void leave() {
+		self.number = -1;
+		try {
+			self.open.drops?.leave();
+		} catch (IError ignored) {}
+	}
+
+	/// Gives what was dropped to the view below the pointer, and returns whether one takes it.
+	@noThrow bool drop(NSDraggingInfo? drag) {
+		if (drag == null || self.over(drag) == 0) {
+			self.leave();
+			return false;
+		}
+		self.number = -1;
+		try {
+			UISession? session = self.open;
+			AppKitWindow? window = self.backend.hostWindow;
+			if (session == null || window == null) {
+				return false;
+			}
+			ContentOffer offer = self.offer;
+			Point at = window.placeOf(NSDraggingInfo_draggingLocation(drag));
+			HeldKeys held = heldFor(NSDraggingInfo_draggingSourceOperationMask(drag));
+			NSPasteboard? board = NSDraggingInfo_draggingPasteboard(drag);
+			if (offer.fileCount == 0) {
+				return session.drops.drop(at, textOn(board) || Content.ofFiles([]), held);
+			}
+			filesFrom(board, (found) => {
+				UISession? open = @weak(self).open;
+				if (open != null) {
+					open.drops.drop(at, found, held);
+				}
+			});
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	/// Begins to drag what the view at `pressed` gives, and returns whether it gives something. `event` is the one that has moved the pointer.
+	bool begin(UISession session, AppKitWindow window, NSEvent event, Point pressed) {
+		NSView? root = window.rootView;
+		Content? what = root != null ? session.drops.begin(pressed) : null;
+		if (root == null || what == null) {
+			return false;
+		}
+		Rect place = session.host.layout.frame.rectOf(session.tree, session.drops.draggedView) || Rect();
+		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
+		NSArray dragged = NSArray_array();
+		// The first carries the picture, and the others are only counted.
+		for (i64 i = 0; i < boardCountOf(what); i += 1) {
+			NSDraggingItem? fresh = NSDraggingItem_alloc();
+			NSDraggingItem? item = fresh != null ? NSDraggingItem_initWithPasteboardWriter(fresh, boardItemOf(what, i)) : null;
+			if (item == null) {
+				return false;
+			}
+			NSDraggingItem_setDraggingFrame_contents(item, frame, i == 0 ? pictureOf(root, frame) : null);
+			dragged = NSArray_arrayByAddingObject(dragged, item);
+		}
+		self.source?.close();
+		bool isForOthers = what.isForOthers;
+		UIDragSource source = UIDragSource((_drag, place) => {
+			return place == WITHIN_APP ? DRAG_COPY | DRAG_MOVE : isForOthers ? DRAG_COPY : 0;
+		}, (_drag, _at, _done) => {
+			UISession? open = @weak(self).open;
+			if (open != null) {
+				open.drops.end();
+			}
+		});
+		self.source = source;
+		NSView_beginDraggingSessionWithItems_event_source(root, dragged, event, source);
+		return true;
+	}
+
+	~AppKitDrags() {
+		self.source?.close();
+	}
+}
+
+/// The keys that a person holds, as AppKit's `allowed` operations say it: with Option only a copy is left of them.
+@noThrow HeldKeys heldFor(u64 allowed) {
+	return HeldKeys(alt = (allowed & DRAG_COPY) != 0 && (allowed & DRAG_MOVE) == 0);
+}
+
+/// What `view` shows in `frame`, for the pointer to carry.
+NSImage? pictureOf(NSView view, CGRect frame) {
+	NSImageRep? pixels = NSView_bitmapImageRepForCachingDisplayInRect(view, frame);
+	NSImage? empty = NSImage_alloc();
+	NSImage? picture = empty != null ? NSImage_initWithSize(empty, frame.size) : null;
+	if (pixels != null && picture != null) {
+		NSView_cacheDisplayInRect_toBitmapImageRep(view, frame, pixels);
+		NSImage_addRepresentation(picture, pixels);
+	}
+	return picture;
+}

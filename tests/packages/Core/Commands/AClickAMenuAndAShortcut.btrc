@@ -1,6 +1,6 @@
 //! Moved from test_commands.Commands.
 
-import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer, Parameter};
+import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, CommandRun, Commands, Field, MCPServer, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, State};
 import Library.Core.Time.Clock;
@@ -51,7 +51,7 @@ Commands sample(Counter counter, i64 undoLimit = 512) {
 		"true -1 true true Show Grid", "count.add, count.reset, count.fail, photo.trash, view.grid marked",
 		"true false true true", "'count.reset' needs a confirmation -1", "Reset", "true 0", "true false 1 false",
 		"count.add, count.reset, count.fail, view.grid marked", "there is no command 'photo.trash'",
-		"'a' needs 'b', which a menu and a shortcut can't give",
+		"'a' needs 'b', for which nobody can be asked after a click or a shortcut",
 	]);
 	Counter counter = Counter();
 	Commands commands = sample(counter);
@@ -80,7 +80,7 @@ Commands sample(Counter counter, i64 undoLimit = 512) {
 	Console.print(f"{commands.unregister("photo.trash")} {commands.unregister("photo.trash")} {commands.listRevision - before} {commands.isEnabled("photo.trash")}");
 	Console.print(shown.value);
 	Console.print(failure(() => { commands.press("photo.trash"); }));
-	Console.print(failure(() => { commands.register(Command("a", "A", menu = "File", parameters = [CommandParameter("b")]), (args) => JSONValue.Null); }));
+	Console.print(failure(() => { commands.register(Command("a", "A", menu = "File", parameters = [CommandParameter("b", ParameterKind.List)]), (args) => JSONValue.Null); }));
 }
 
 @test void anEditThatEndsWhereItBeganIsNoStep() {

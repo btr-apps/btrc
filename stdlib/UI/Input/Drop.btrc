@@ -1,0 +1,25 @@
+//! Drop: what happens to a content that a person drags over a view and drops there.
+
+/// What happens to something where it's dropped. The system's pointer says so while a person drags it.
+public enum DropEffect : u8 {
+	/// Nothing takes it here.
+	None,
+	/// It's here as well then.
+	Copy,
+	/// It's here then, and no longer where it was.
+	Move,
+}
+
+/// Where the content comes from that a view takes.
+public enum DropSource : u8 {
+	/// Other apps, other views, and the view itself.
+	Anywhere,
+	/// Only the view itself, such as a list whose items a person can put into another order, and which takes none of another list.
+	Here,
+}
+
+/// A command that a view runs with what is dropped on it.
+struct DropTaker {
+	const string command;
+	const DropSource source;
+}
