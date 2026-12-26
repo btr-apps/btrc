@@ -296,7 +296,7 @@ class Types(dict):
 
 
 class SymbolTable:
-    def __init__(self, language: Language, job: dict):
+    def __init__(self, language: Language, job: dict, types: Types | None = None):
         self.functions: dict[str, list[dict]] = job["functions"]  # each function name used here: its overloads
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
@@ -308,11 +308,9 @@ class SymbolTable:
         self.annotations: dict[str, list] = job.get("annotations", {})
         self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
-        self.variables = {
-            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        settable=found["settable"])
-            for name, found in job["variables"].items()}
-        self.types = Types(language, job["types"])
+        self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
+                                      settable=found["settable"]) for name, found in job["variables"].items()}
+        self.types = types or Types(language, job["types"])
         read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc, self.tokens = False, "tokens" in job  # whether to say where each call is: Program.calls_of
@@ -396,6 +394,11 @@ class SymbolTable:
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         accessors = {fn.get("accessor") for each in searched for fn in each.functions.get(word.text, ())}
+        hidden = [self.hidden(word, word.text, access, each.shape["package"], each.name) for each in searched
+                  for access in (*(fn["access"] for fn in each.functions.get(word.text, ())),
+                                 *(has[word.text][1] for has in (each.fields, each.static_fields) if word.text in has))]
+        if arity is None and hidden and all(hidden):  # whatever it is, only its package can use it
+            raise hidden[0]
         if not accessor and any(accessors):
             raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
                              else f"'{word.text}' is a property of '{type.word}', not a function", not field)

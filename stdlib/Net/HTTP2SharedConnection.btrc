@@ -100,7 +100,7 @@ class HTTP2SharedConnection {
 
 	/// Has `call` answered. The call comes back without an answer if the server hasn't dealt with it.
 	@exclusive @blocking(threadWait) @send HTTPCall run(@exclusive HTTPCall call) {
-		string url = call.url.toString();
+		string url = call.url.withoutSecrets();
 		i64? deadlineNs = call.deadlineNs;
 		HTTP2Order order = HTTP2Order(call);
 		self.orders.push(order);

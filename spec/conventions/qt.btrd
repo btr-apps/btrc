@@ -1,0 +1,90 @@
+//! Qt 6: how the types in its C++ headers are written in C and in btrc.
+//!
+//! No build reads such a header. `btrc-build bind` has tools/declaration-readers make a package of them, by these words: C declarations of
+//! the functions by the names that they have in the library, and classes of btrc over them. What the headers don't say, such as the
+//! size of an object, the C++ compiler says while the package is written, and only then. Its headers are found as g++ and clang++
+//! find them, by CPLUS_INCLUDE_PATH among other things.
+
+@reader(cxx)
+convention qt;
+
+@syntax("#include <{name}>")
+syntax include_system;
+@syntax("#include \"{name}\"")
+syntax include_own;
+
+// What the compiler gets beside the file, and after it what only the preprocessor gets. The names say that this is the library itself: a function
+// that has moved into the headers is still in the library then, for older programs. Qt marks its signals with a macro that a tool may define.
+@syntax("-std=c++17", "-fPIC", "-O0", "-w", "-DQT_BUILD_CORE_LIB", "-DQT_BUILD_GUI_LIB", "-DQT_BUILD_WIDGETS_LIB")
+syntax cxx_flags;
+@syntax("-DQT_ANNOTATE_ACCESS_SPECIFIER(x)=x")
+syntax cxx_marks;
+
+// How the names of the folders with its headers begin, where a system has them among its own.
+@syntax("Qt")
+syntax cxx_folders;
+
+// A number of C++: its type in C and in btrc, how it's read out of memory, its size, and its name.
+@syntax("bool bool readByteAt 1 bool", "int8_t i8 readByteAt 1 signed char", "uint8_t u8 readByteAt 1 unsigned char", "int16_t i16 readI16At 2 short",
+	"uint16_t u16 readU16At 2 unsigned short", "int32_t i32 readI32At 4 int", "uint32_t u32 readU32At 4 unsigned int", "int64_t i64 readI64At 8 long",
+	"int64_t i64 readI64At 8 long long", "uint64_t u64 readU64At 8 unsigned long", "uint64_t u64 readU64At 8 unsigned long long",
+	"float f32 readF32At 4 float", "double f64 readF64At 8 double")
+syntax cxx_numbers;
+
+// The marks before the signals of a class, and the parameter that only Qt itself can give for one.
+@syntax("qt_signal")
+syntax cxx_signals;
+@syntax("QPrivateSignal", "QObject::QPrivateSignal")
+syntax cxx_hidden;
+
+// The version of the headers, as a text.
+@syntax("QT_VERSION_STR")
+syntax cxx_version;
+// The class whose objects know when they end, and the one that says whether an object can be moved as its bytes.
+@syntax("QObject")
+syntax cxx_object;
+@syntax("QTypeInfo")
+syntax cxx_moved;
+// The class of texts, and the template of sets of values of an enum.
+@syntax("QString")
+syntax cxx_text;
+// The templates of lists. One with texts has the address of the first after 8 bytes and their number after 16.
+@syntax("QList")
+syntax cxx_lists;
+@syntax("QFlags")
+syntax cxx_sets;
+// The templates of classes with one number in them, which is their first type.
+@syntax("QtPrivate::QCheckedIntegers::QCheckedInt")
+syntax cxx_wrapped;
+// Parameters that the program doesn't give, because the support package has the value for all: its name there, and the type.
+@syntax("argumentCount int &", "arguments char **")
+syntax cxx_kept;
+
+// The functions that run the loop of events, or hand out all that wait, whatever class they are of. What they call can be anything, so a
+// caller counts as one that waits, and none of the program's handlers can call them.
+@syntax("exec", "processEvents", "sendPostedEvents")
+syntax cxx_waits;
+
+// The package of btrc with what all classes need, the library with their functions, and the function in it that gives an address back.
+@syntax("Library.Interop.Qt")
+syntax cxx_support;
+@syntax("libQt6Widgets.so.6")
+syntax cxx_library;
+@syntax("_ZN7QString11fromRawDataEPK5QCharx")
+syntax cxx_address;
+
+// What the support package relies on. The C++ compiler refuses headers for which it isn't so.
+@syntax("sizeof(QString) == 24", "sizeof(QList<QString>) == 24", "sizeof(QObject) == 16", "sizeof(QEvent) == 16", "sizeof(QMetaObject::Connection) == 8",
+	"[] { struct Seen : QEvent { static constexpr long at() { return offsetof(Seen, t); } }; return Seen::at(); }() == 8",
+	"[] { struct Seen : QObject { static constexpr long at() { return offsetof(Seen, d_ptr); } }; return Seen::at(); }() == 8",
+	"offsetof(QObjectData, parent) == 16", "offsetof(QtSharedPointer::ExternalRefCountData, strongref) == 4",
+	"std::is_same_v<decltype(&QMetaObject::indexOfSignal), int (QMetaObject::*)(const char *) const>",
+	"std::is_same_v<decltype(&QMetaObject::className), const char *(QMetaObject::*)() const>",
+	"std::is_same_v<decltype(&QMetaObject::disconnect), bool (*)(const QObject *, int, const QObject *, int)>",
+	"std::is_same_v<decltype(QMetaObject::connect((QObject *)0, 0, (QObject *)0, 0, 0, (int *)0)), QMetaObject::Connection>",
+	"std::is_same_v<decltype(&QCoreApplication::exit), void (*)(int)>",
+	"std::is_same_v<decltype(&QCoreApplication::postEvent), void (*)(QObject *, QEvent *, int)>",
+	"sizeof(QtSharedPointer::ExternalRefCountData) == 16", "std::is_same_v<decltype(&QObject::installEventFilter), void (QObject::*)(QObject *)>",
+	"QEvent::ParentChange == 21 && QEvent::UpdateRequest == 77 && QEvent::User == 1000",
+	"QMetaObject::InvokeMetaMethod == 0 && Qt::DirectConnection == 1")
+syntax cxx_facts;
