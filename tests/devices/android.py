@@ -3,9 +3,9 @@ the oldest one that btrc is tested on. The emulator, its systems, `adb` and the 
 files and its `adb` are ones of their own in `HOME/android`, away from those of the person who uses the machine.
 
 A plain program runs with the rights of an app, `btrc.run` from tests/devices/app, as the programs of a person's app do:
-adb's shell may do some things that no app may, and can't make a hard link or a Unix socket. A finished `.apk` file in
-place of the package is an app itself: it's installed, started, and taken off again, one at a time, because only one is
-on the screen. Its folder is the `files` folder that the system gives to the app, and the intent that starts it has the
+adb's shell may do some things that no app may, and can't make a Unix socket. A finished `.apk` file in place of the
+package is an app itself: it's installed, started, and taken off again, one at a time, because only one is on the
+screen. Its folder is the `files` folder that the system gives to the app, and the intent that starts it has the
 arguments as the texts `argument0`, `argument1` and so on: `am` would leave a backslash before each comma in a list.
 """
 

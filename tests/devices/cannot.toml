@@ -93,11 +93,10 @@ tests = [
 ]
 
 [[cannot]]
-why = "Android's shell user may make no hard links and no named pipes. tests/system/FileChecks.btrc looks at links and walks there"
+why = "Android lets no app make a hard link"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-	"tests.test_system_files.TestSystemFiles.test_walk",
 ]
 
 [[cannot]]
