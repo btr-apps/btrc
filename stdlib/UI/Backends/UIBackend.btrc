@@ -77,7 +77,8 @@
 //! - The title of a window: a phone shows it in the bar of the system, as `titleBarOf(tree, root)` says, and that bar is a part of the safe
 //!   area. A desktop has it in the frame of the window. `titleOf(root)` gives the text, and `PROP_BIT_TITLE` says that one of them has changed.
 //! - Lines of a text: `textAlignOf(tree, node)` says where they lie in a label or a field, by start and end, which change sides in a language that is
-//!   read from the right. Null leaves it to the system.
+//!   read from the right. Null leaves it to the system. `PROP_BIT_TEXT_ALIGN` comes with each new field, since one in a form has it from its row, and
+//!   whenever it changes.
 //! - Themes: an app can have a look of its own, for which `useTheme` gives the `Theme`. Its corners are in the tree like any others, its fonts
 //!   come with `fontOf`, and its colors with `foregroundOf` and `backgroundOf`, without an `Ink`. So a backend does three things. `colorOf`
 //!   asks the theme first. What the backend paints itself has the colors of `colorOf`: the ground of the window with `Ink.Canvas`, a text

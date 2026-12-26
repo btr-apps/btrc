@@ -202,7 +202,7 @@ public class ViewTree {
 		// Nothing fails from here on, so an error loses no slot.
 		self.storage.resetSlot(slot, handle, kind, tag);
 		self.nodeCount += 1;
-		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (kind == ControlKind.TextField ? PROP_BIT_TEXT_ALIGN : u64(0)) | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
 		return handle;
 	}
 

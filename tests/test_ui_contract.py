@@ -660,6 +660,33 @@ void main() {
 }
 """
 
+# What a backend hears of a field in a form, which is the only one that has its lines from its row.
+FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
+string heard(Told backend, UISession session, View field) {
+	u64 told = backend.told[field.handle] || 0;
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
+	backend.told.clear();
+	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
+	try {
+		State<string> text = State("Berlin");
+		View field = UI.textField(text, "City").labeled("City");
+		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
+			session.sync();
+			Console.print(f"{width} {heard(backend, session, field)}");
+		}
+	} finally { session.close(); }
+}
+"""
+
 # Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
 QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
 	public i64 questions = 0;
@@ -807,6 +834,10 @@ class Contract(test_stdlib_ui.UiProgram):
             "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
             "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
             "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_backend_hears_where_the_text_of_a_field_in_a_form_lies(self):
+        """At its start, and whenever its row changes between beside and below, but not for each new width."""
+        self.assertEqual(self._run_ui_prog(FIELDS), ["480 told: end", "130 told: start", "131 not told: start", "480 told: end"])
 
     def test_a_text_in_a_row_is_the_row_and_nobody_measures_it(self):
         """The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
