@@ -66,8 +66,8 @@ def der_name(words: str) -> bytes:
 
 PROGRAM = """import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{ASN1, X509Certificate, X509Chain, X509Identity};
-import Library.Net.{TLSKeySchedule, TrustStore};
+import Library.Crypto.{ASN1, X509Certificate, X509Chain};
+import Library.Net.{TLSConfig, TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
@@ -183,7 +183,7 @@ void main() {
 				Console.print(allocations(TrustStore.fromPEMFile(path), arguments[0]));
 			}
 		} else if (what == "identity") {
-			X509Identity.fromPEM(File.readText(arguments[0]), File.readText(arguments[1]));
+			TLSConfig.readIdentity(arguments[0], arguments[1]);
 			Console.print("belong together");
 		} else if (what == "load") {
 			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPEMFile(arguments[0]);

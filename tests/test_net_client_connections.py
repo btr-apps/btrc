@@ -408,7 +408,7 @@ class TestClientConnections(LimitsTestCase):
             # A place that was given back can be taken again, and there are four.
             self.assertEqual([self.tell("open", f"ws://127.0.0.1:{port}/good") for _ in range(4)], ["open"] * 4)
             self.assertIn("too many open connections", self.tell("open", f"ws://127.0.0.1:{port}/good"))
-        self.assertIn("unsupported URL scheme", self.tell("open", "http://127.0.0.1/"))
+        self.assertIn("the URL of a web socket begins with 'ws://' or 'wss://'", self.tell("open", "http://127.0.0.1/"))
 
     def test_servers_that_break_the_rules(self) -> None:
         def serve(wire: Wire, number: int) -> None:
