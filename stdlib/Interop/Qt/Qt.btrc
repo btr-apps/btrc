@@ -120,7 +120,9 @@ public class Qt {
 	}
 
 	/// Whether this computer has Qt 6.
-	public static bool isThere { get => RawLibrary.isLoaded(); }
+	public static bool isThere() {
+		return RawLibrary.isLoaded();
+	}
 
 	/// Gets ready for classes that were made with the version `bound` of Qt. It's an error if this computer has an older one.
 	public static Qt start(string bound) {
@@ -152,7 +154,7 @@ public class Qt {
 		});
 		self.calls.push(signals);
 		self.calls.push(events);
-		self.tables.replace(made, "the receiver of btrc", OBJECT_SLOTS, [(METACALL_SLOT, addressOfCall(signals, 0).w0), (EVENT_SLOT, addressOfCall(events, 0).w0)]);
+		self.tables.replace(made, "the receiver of btrc", OBJECT_SLOTS, [(METACALL_SLOT, addressOfCall(signals, 0).w1), (EVENT_SLOT, addressOfCall(events, 0).w1)]);
 		self.receiver = made;
 		self.lives.onLeft = () => {
 			@weak(self)?.ask();

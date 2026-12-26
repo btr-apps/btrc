@@ -21,7 +21,7 @@ symbols = [
 
 [native.bindings.resources]
 # An object whose functions are called by their places in its table.
-QtSlot = { prefixes = ["QtSlot_"], ownership = "borrowed", nullable = true }
+QtSlot = { types = ["QtSlot_metaObject", "QtSlot_ownEnd", "QtSlot_ownEvent"], ownership = "borrowed", nullable = true }
 
 [native.bindings.fields]
 "QtMemory.bytes" = "bytes:length"

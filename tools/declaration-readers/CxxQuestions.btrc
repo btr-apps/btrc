@@ -64,6 +64,7 @@ public class Refusals {
 }
 
 /// A name in `symbols`: `QWidget.show`, `QPainter.drawText(QPointF, QString) as drawTextAt`, `override QWidget.paintEvent` or `QSize`.
+/// A field such as `QKeyEvent.m_key as key` stands for a function that only the headers have.
 public class CxxSymbol {
 	public const string text;
 	/// The class, or "" for a function outside of one.
@@ -138,6 +139,8 @@ public class CxxKnown {
 	/// The numbers of the questions for its public bases, in the order of the class, and for its fields.
 	public const Vector<i64> bases = [];
 	public const Vector<CxxUse> fields = [];
+	/// The fields that names in `symbols` ask for: each name with its field.
+	public const Vector<(CxxSymbol, CxxUse)> read = [];
 	public const Vector<string> lines = [];
 
 	public CxxKnown(CxxClass made, i64 number) {
@@ -192,6 +195,13 @@ public class CxxQuestions {
 			throw FormatError(f"the headers have no class '{symbol.owner}', which '{symbol.text}' needs");
 		}
 		Vector<CxxFunction> named = (owner == null ? self.headers.functions : owner.functions).filter((each) => each.name == symbol.member && !each.isDeleted);
+		Vector<CxxParameter> fields = (owner.fields || []).filter((each) => each.name == symbol.member);
+		if (owner != null && named.isEmpty && !fields.isEmpty) {
+			CxxUse read = self.field(owner, fields[0], symbol.text);
+			self.enumNamed(read.name, self.last, symbol.text, false);
+			self.classNamed(owner.name).read?.push((symbol, read));
+			return;
+		}
 		if (named.isEmpty) {
 			string above = owner == null ? "" : self.ownerAbove(owner, symbol.member);
 			throw FormatError(above == "" ? f"the headers have no '{symbol.text}'" : f"'{symbol.member}' is a function of '{above}', not of '{symbol.owner}'");
@@ -308,6 +318,14 @@ public class CxxQuestions {
 		return made;
 	}
 
+	/// Asks where a field is, and what its type is.
+	private CxxUse field(CxxClass owner, CxxParameter field, string reason) {
+		CxxUse made = CxxUse(field.type, self.next(), self.nameIn(owner.name, field.type), true);
+		// Only an explicit instantiation may name a private field.
+		self.ask(self.last, reason, f"template struct BtrcField<{made.number}, &{owner.name}::{field.name}>;");
+		return made;
+	}
+
 	private void enumNamed(string name, Vector<string> lines, string reason, bool isInside) {
 		CxxEnum? found = self.headers.enums[name];
 		if (found == null || self.enums.has(name)) {
@@ -345,10 +363,7 @@ public class CxxQuestions {
 		}
 		if (!found.hasOtherFields && found.bases.isEmpty) {
 			for each in found.fields {
-				CxxUse use = CxxUse(each.type, self.next(), self.nameIn(name, each.type), true);
-				made.fields.push(use);
-				// Only an explicit instantiation may name a private field.
-				self.ask(self.last, name, f"template struct BtrcField<{use.number}, &{name}::{each.name}>;");
+				made.fields.push(self.field(found, each, name));
 			}
 		}
 		return made;

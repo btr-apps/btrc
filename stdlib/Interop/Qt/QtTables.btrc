@@ -82,8 +82,8 @@ class QtTables {
 	void dress(u64 address, string name, i64 slots, i64 endSlot, i64 eventSlot, Vector<(i64, u64)> replaced) {
 		Vector<(i64, u64)> all = replaced.slice(0, replaced.length);
 		// The place before it is of the function that ends an object without freeing its memory.
-		all.push((endSlot + 1, self.codeOf<QtCall>("the end", () => self.endCall(), (call) => addressOfCall(call, 0).w0)));
-		all.push((eventSlot, self.codeOf<QtCall>("an event", () => self.eventCall(), (call) => addressOfCall(call, 0).w0)));
+		all.push((endSlot + 1, self.codeOf<QtCall>("the end", () => self.endCall(), (call) => addressOfCall(call, 0).w1)));
+		all.push((eventSlot, self.codeOf<QtCall>("an event", () => self.eventCall(), (call) => addressOfCall(call, 0).w1)));
 		self.replace(address, name, slots, all);
 	}
 

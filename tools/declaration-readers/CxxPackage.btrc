@@ -53,6 +53,8 @@ public class CxxPackage {
 	private const Vector<string> symbols = [];
 	private const Vector<string> overrides = [];
 	private const Vector<string> callbacks = [];
+	/// The types of the tables in which the package looks for functions.
+	private const Vector<string> slots = [];
 	/// The functions that turn an address into an object or a record, by the class.
 	private const Map<string, string> readers = {};
 	private const Set<string> noted = Set<string>();
@@ -124,7 +126,7 @@ public class CxxPackage {
 			f"[package]\nname = \"{self.module}\"\nstdlib = [\"Library.Core\", \"{support}\"]\n",
 			f"[[native.libraries]]\n{systems}\nmodules = [\"{self.module}.Raw\"]\nload = [\"{library}\"]\n",
 			f"[[native.bindings]]\nmodule = \"{self.module}.Raw\"\n{systems}\ndeclarations = [\"declarations.toml\"]\nsymbols = [{names}]\n",
-			"[native.bindings.resources]\nQtSlot = { prefixes = [\"QtSlot_\"], ownership = \"borrowed\", nullable = true }\n",
+			self.slots.isEmpty ? "" : f"[native.bindings.resources]\nQtSlot = \{ types = [{string.join(self.slots.map<string>((each) => f"\"{each}\""), ", ")}], ownership = \"borrowed\", nullable = true \}\n",
 			f"[native.bindings.overrides]\n{string.join(self.overrides, "\n")}\n",
 			string.join(self.callbacks, "\n"),
 		], "\n");
@@ -150,6 +152,7 @@ public class CxxPackage {
 		string before = slot == 0 ? "" : f"void *before[{slot}]; ";
 		string rest = string.join(inC.slice(1, inC.length).map<string>((each) => f", {each}"), "");
 		self.declarations[type] = f"typedef struct {type} {type}; typedef struct {type}Table \{ {before}{result} (*call)(const {type} *self{rest}); \} {type}Table; struct {type} \{ const {type}Table *table; \};";
+		self.slots.push(type);
 		self.symbols.push(alias);
 		self.overrides.push(f"{alias} = \{ of = \"{type}_call\", thread = \"ui\", parameters = \{ self = \"as:u64\" \} \}");
 	}
@@ -445,6 +448,13 @@ public class CxxPackage {
 		self.line(f"{indent}\}\n");
 	}
 
+	/// A function that reads a field, for one that only the headers have.
+	private void field(CxxSymbol symbol, CxxUse use) {
+		CxxForm form = self.forms.of(use);
+		string value = self.valueAt(form, "self.qt", f"self.address + {self.answers.field(use.number)}");
+		self.line(f"\t/// The field `{symbol.member}` of C++.\n\tpublic {self.resultType(form)} {symbol.alias == "" ? symbol.member : symbol.alias}() \{\n\t\treturn {value};\n\t\}\n");
+	}
+
 	private void signal(CxxChosen chosen) {
 		Vector<CxxForm> all = chosen.parameters.map<CxxForm>((each) => self.forms.of(each));
 		string types = string.join(all.map<string>((each) => each.canBeNull ? f"{each.btrc}?" : each.btrc), ", ");
@@ -580,6 +590,10 @@ public class CxxPackage {
 			i64 offset = self.answers.numbers(f"btrcB{known.bases[i]}")[0];
 			self.line(f"\t/// This object where C++ wants a `{other}`, which it is too, at another address.");
 			self.line(f"\tpublic {nameOf(other)} as{nameOf(other)}() \{\n\t\treturn {nameOf(other)}(QtMade.found(self.qt, self.address + {offset}));\n\t\}\n");
+		}
+		for each in known.read {
+			var (symbol, use) = each;
+			self.refusals.around(() => self.field(symbol, use));
 		}
 		for each in own {
 			self.refusals.around(() => {
@@ -726,7 +740,7 @@ public class CxxPackage {
 			}
 			self.line("\t\t\t}");
 		}
-		self.line("\t\t} catch (IError error) {\n\t\t\tqt.fail(error);\n\t\t}\n\t\treturn 0;\n\t}), (call) => " + f"addressOf{call}(call, 0).w0);\n\}\n");
+		self.line("\t\t} catch (IError error) {\n\t\t\tqt.fail(error);\n\t\t}\n\t\treturn 0;\n\t}), (call) => " + f"addressOf{call}(call, 0).w1);\n\}\n");
 		string code = self.words(24);
 		self.declarations["QtCode"] = "typedef uint64_t (*QtCode)(uint64_t at, uint64_t first, uint64_t second, uint64_t third, uint64_t fourth, uint64_t fifth);";
 		string symbol = self.only("cxx_address"); // a function of the library that gives back the address that it gets

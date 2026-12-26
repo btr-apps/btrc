@@ -435,7 +435,7 @@ def bindings(run, root: str):
     entries, shares, folder = {}, {}, bind_dir(run, root)
     for entry in active if not wrong else ():
         name = entry["module"]
-        if "idl" in entry and "declarations" in entry:  # `btrc-build bind` makes a package of it
+        if entry.get("declarations", ("",))[0].endswith("btrc.toml"):  # `btrc-build bind` makes this package
             continue
         path = os.path.join(folder, f"{name}.{run.language.name}")
         if path in entries or run.unnamed(name.split(".")) is not None:
