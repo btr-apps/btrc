@@ -615,7 +615,8 @@ GtkClosure = { types = ["GClosure"], retain = "g_closure_ref", release = "g_clos
 GtkVariant = { types = ["GVariant"], retain = "g_variant_ref_sink", release = "g_variant_unref" }
 GtkBytes = { types = ["GBytes"], release = "g_bytes_unref" }
 GtkText = { types = ["char *"], release = "g_free", nullable = true, memory = "readOnly" }
-GtkEvent = { types = ["GdkEvent"], retain = "gdk_event_ref", release = "gdk_event_unref", nullable = true }
+# Only read inside of the handler that gets it, which GTK keeps it for.
+GtkEvent = { types = ["GdkEvent"], ownership = "borrowed", nullable = true }
 GtkNode = { types = ["GskRenderNode"], release = "gsk_render_node_unref", nullable = true }
 GtkPath = { types = ["GskPath"], release = "gsk_path_unref" }
 GtkPathBuilder = { types = ["GskPathBuilder"], release = "gsk_path_builder_unref" }
