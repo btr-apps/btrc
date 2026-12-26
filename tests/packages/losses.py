@@ -110,7 +110,8 @@ def watch() -> dict[str, collections.Counter]:
 
     def start(*arguments, **options):
         done = started(*arguments, **options)
-        EVENTS.append((number(done.returncode.made), "start", len(EVENTS)))
+        if isinstance(done.returncode, literal.Code):  # and no real one
+            EVENTS.append((number(done.returncode.made), "start", len(EVENTS)))
         return done
 
     def reading(test):
@@ -120,8 +121,10 @@ def watch() -> dict[str, collections.Counter]:
         for _, what, value in set(EVENTS):
             count["exit codes" if what == "exit codes" else what] += len(value) if isinstance(value, tuple) else 1
         count["further starts"] = count.pop("start", 0) - len({program for program, what, _ in EVENTS if what == "start"})
-        if OTHER and found.name not in literal.NOTES["seen"]:
-            found.why += [f"checks something else: {each}" for each in OTHER]
+        # What a test works out from the real output of its program, the moved one compares with the whole output.
+        others = [each for each in OTHER if each.startswith("reads ") or not found.outputs]
+        if others and found.name not in literal.NOTES["seen"]:
+            found.why += [f"checks something else: {each}" for each in others]
         return found
     literal.started, literal.read = start, reading
     return counts

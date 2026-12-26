@@ -5,15 +5,25 @@
 "test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
 "test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
 "test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
+"test_audio_devices.TwoDeviceTests.test_an_input_that_goes_is_an_xrun_and_silence_not_a_stop" = ["Audio anInputThatGoesIsAnXrunAndSilenceNotAStop"]
+"test_audio_devices.ChangeTests.test_a_stream_without_updates_fails_when_its_device_goes" = ["Audio aStreamWithoutUpdatesFailsWhenItsDeviceGoes"]
+"test_audio_devices.UpdateTests.test_a_change_is_not_lost_when_the_devices_cannot_be_listed" = ["Audio aChangeIsNotLostWhenTheDevicesCannotBeListed"]
+"test_audio_devices.UpdateTests.test_a_failed_stream_does_not_list_the_devices_at_each_update" = ["Audio aFailedStreamDoesNotListTheDevicesAtEachUpdate"]
+"test_audio_devices.UpdateTests.test_a_stream_keeps_its_rate_and_its_longest_block_when_it_moves" = ["Audio aStreamKeepsItsRateAndItsLongestBlockWhenItMoves"]
+"test_audio_devices.ReviewTests.test_a_pause_of_a_stream_on_two_clocks_is_no_gap" = ["Audio aPauseOfAStreamOnTwoClocksIsNoGap"]
+"test_audio_devices.ReviewTests.test_a_stream_says_why_it_cannot_move" = ["Audio aStreamSaysWhyItCannotMove"]
+"test_audio_devices.ReviewTests.test_the_output_fades_when_only_the_input_goes" = ["Audio theOutputFadesWhenOnlyTheInputGoes"]
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = ["Audio aBlockLongerThanThePreparedOneIsWhole"]
 "test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = ["Audio aChainKeepsStateUntilTheRateChanges"]
 "test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = ["Audio aFilterTakesAParameterUpWithItsNextBlock"]
 "test_audio_graph.PlayingGraphTests.test_a_graph_plays_on_while_it_is_edited" = ["Audio aGraphPlaysOnWhileItIsEdited"]
+"test_audio_graph.PlayingGraphTests.test_a_processor_on_two_buses_has_a_tail_on_each" = ["Audio aProcessorOnTwoBusesHasATailOnEach"]
 "test_audio_graph.PlayingGraphTests.test_bus_edits_keep_every_tail_and_prepare_only_new_processors" = ["Audio busEditsKeepEveryTailAndPrepareOnlyNewProcessors"]
 "test_audio_graph.SoundFileTest.test_a_flac_stream_of_unknown_length_decodes_to_its_end" = ["Audio aFlacStreamOfUnknownLengthDecodesToItsEnd"]
 "test_audio_graph.SoundFileTest.test_a_wav_file_written_into_a_pipe_decodes_to_its_end" = ["Audio aWavFileWrittenIntoAPipeDecodesToItsEnd"]
 "test_audio_graph.SoundFileTest.test_flac_files_of_the_reference_encoder_decode" = ["Audio flacFilesOfTheReferenceEncoderDecode"]
 "test_audio_graph.SoundFileTest.test_wav_takes_the_extensible_header_and_every_sample_format" = ["Audio wavTakesTheExtensibleHeaderAndEverySampleFormat"]
+"test_audio_graph.DeviceStreamTest.test_a_stream_reports_latency_time_and_the_loss_of_its_device" = ["Audio aStreamReportsLatencyTimeAndTheLossOfItsDevice"]
 "test_audio_players.PlayerTest.test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there" = ["Audio aSecondPlayerWaitsForTheEndOfTheFirstAndGoesOnFromThere"]
 "test_audio_players.PlayerTest.test_an_edit_while_a_block_plays_makes_neither_side_wait" = ["Audio anEditWhileABlockPlaysMakesNeitherSideWait"]
 "test_audio_players.PlayerTest.test_an_object_comes_back_through_a_base_class" = ["Audio anObjectComesBackThroughABaseClass"]
@@ -29,6 +39,7 @@
 "test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = ["Audio realtimeDspEffectEnforcement"]
 "test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = ["Audio wavAndFlacCodecs"]
 "test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = ["AudioErrors anAudioThreadCannotEditAGraph"]
+"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = ["AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4"]
 "test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"]
 
 [moved.Concurrency]
@@ -860,7 +871,6 @@
 
 [left.Audio]
 "test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
-"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = "an error in the line of main"
 
 [left.Concurrency]
 "test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"

@@ -11,6 +11,14 @@
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       # Where native bindings find the C library's headers on Linux. On macOS the SDK's own hook sets it.
       sdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
+      # The same with the headers of ALSA and PipeWire, for the tests of programs that open a sound device.
+      soundRoot = pkgs: pkgs.runCommand "btrc-next-headers" { } ''
+        mkdir -p $out/include
+        for from in ${pkgs.stdenv.cc.libc.dev}/include ${pkgs.alsa-lib.dev}/include \
+            ${pkgs.pipewire.dev}/include/pipewire-0.3 ${pkgs.pipewire.dev}/include/spa-0.2; do
+          cp -rsn --no-preserve=mode $from/. $out/include
+        done
+      '';
       wrapSdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "--set-default SDKROOT ${sdkRoot pkgs}";
       each = body: lib.genAttrs systems (system:
         body (if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs).legacyPackages.${system});
@@ -82,7 +90,9 @@
         default = pkgs.mkShell ({
           packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
         } // lib.optionalAttrs pkgs.stdenv.isLinux {
-          SDKROOT = sdkRoot pkgs;
+          buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
+          SDKROOT = soundRoot pkgs;
+          NIX_CFLAGS_COMPILE = "-idirafter ${soundRoot pkgs}/include";
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.
           BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
           BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";

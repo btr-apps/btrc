@@ -590,10 +590,10 @@ def digest(test: Literal) -> str:
     Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
     the old form is computed once more over today's tests to show which of them are the same.
 
-    A test that looks for a part of the errors has another one: the hash of its text and of all in its file that is no other test.
+    A test that looks for a part of the errors, or into the lines, has another one: the hash of its text and of all in its file that is no other test.
     It starts with an s.
     """
-    if test.recorded:
+    if test.recorded or test.outputs:
         return text_digest(test.name)
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
              each.errors, each.printed, each.warned, each.code, dict(sorted(each.data.items()))) for each in test.made]

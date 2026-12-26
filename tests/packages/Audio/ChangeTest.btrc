@@ -1,0 +1,92 @@
+//! Moved from test_audio_devices.ChangeTests.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// What main reads of the blocks that `Through` got.
+class Notes {
+	private const Atomic<f64> least = Atomic<f64>(1000.0);
+	private const Atomic<f64> most = Atomic<f64>(0.0);
+	private const Atomic<i64> longestBlock = Atomic<i64>(0);
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const f64 settled;
+
+	/// The delay counts for sound that is heard `settledAt` seconds after the clock began, or later.
+	public Notes(f64 settledAt = 0.0) { self.settled = settledAt; }
+
+	@dsp @send public f64 leastDelay { get => self.least.get(); }
+	@dsp @send public f64 mostDelay { get => self.most.get(); }
+	@dsp @send public f64 settledAt { get => self.settled; }
+	@dsp @send public i64 longest { get => self.longestBlock.get(); }
+	@dsp @send public i64 blocks { get => self.count.get(); }
+
+	@dsp @send void addBlock(i64 frames) {
+		self.count.add(1);
+		if (frames > self.longest) { self.longestBlock.set(frames); }
+	}
+
+	@dsp @send void addDelay(f64 millis) {
+		if (millis < self.leastDelay) { self.least.set(millis); }
+		if (millis > self.mostDelay) { self.most.set(millis); }
+	}
+}
+
+class Through implements IAudioCallback {
+	private const Notes notes;
+
+	public Through(Notes notes) { self.notes = notes; }
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
+		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
+			outputs[c].tryCopyRange(0, inputs[c], 0, frames);
+		}
+		self.notes.addBlock(frames);
+		if (block.inputTime != 0 && block.outputTime > i64(self.notes.settledAt * 1000000000.0)) {
+			self.notes.addDelay(f64(block.outputTime - block.inputTime) / 1000000.0);
+		}
+	}
+}
+
+@test void aStreamWithoutUpdatesFailsWhenItsDeviceGoes() {
+	Test.prints([
+		"true 0", "7 768 1021333333", "true",
+		"the audio stream has no device, and AudioDeviceHost.update looks for one: its device is gone",
+		"true true true", "no audio here",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128);
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), Through(Notes()));
+	try {
+		Console.print(f"{stream.state == AudioStreamState.Stopped} {stream.time.nanoseconds}");
+		stream.start();
+		backend.run(0.02);
+		Console.print(f"{stream.blockCount} {stream.time.frame} {stream.time.nanoseconds}");
+		backend.unplug("virtual");
+		Console.print(stream.state == AudioStreamState.Failed);
+		stream.stop();
+		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
+		Console.print(f"{host.update()} {stream.state == AudioStreamState.Failed} {host.defaultOutput() == null}");
+	} finally {
+		stream.close();
+	}
+
+	AudioDeviceHost none = AudioDeviceHost.withBackend(UnsupportedAudioBackend(AudioBackendKind.WebAudio, "no audio here"));
+	try {
+		none.open(AudioStreamConfig(output = AudioEndpoint()), Through(Notes())).close();
+	} catch (AudioUnsupportedError e) {
+		Console.print(e.message());
+	}
+}
