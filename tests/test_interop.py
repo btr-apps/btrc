@@ -322,7 +322,7 @@ class InteropPackagesTests(unittest.TestCase):
             # The browser provides WebHost. A WASI runtime has only its own imports.
             browser = next(Path(path).read_text() for path in r_web.outputs if path.endswith("WebApp.Host.c"))
             for symbol in ("logCode", "nowMillis"):
-                self.assertIn(f'import_module("WebHost"), import_name("{symbol}")', browser)
+                self.assertIn(f'"static WebHost.{symbol}(', browser)
             with real_headers.system("web", self) as web:
                 web.compile(r_web.outputs, tmp)
                 pkg = _make_consumer(tmp, "WasiApp", [("Library.Interop.Web", STDLIB / "Interop" / "Web")], {
@@ -340,7 +340,7 @@ class InteropPackagesTests(unittest.TestCase):
                 with self.subTest(run="WASI"):
                     ran = real_headers.run_wasi(program)
                     self.assertEqual(ran.returncode, 0, ran.stderr)
-                    self.assertEqual(ran.stdout.strip(), "Session:true")
+                    self.assertEqual(ran.stdout.strip(), "StorageArea.Session:true")
 
 
 if __name__ == "__main__":

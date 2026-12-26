@@ -9,10 +9,9 @@ from dataclasses import replace
 
 from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br,
                bind_values as bv, bind_waits)
-from .bind_c_decl import parse_variadic_types
 from .bind_const import classify_const
-from .bind_eval import parse_const_int
-from .bind_shared import check_bind
+from .bind_headers import types_of
+from .bind_shared import check_bind, whole
 from .bind_rules import pascal_handle
 from .conventions import (NULL_CHECKS, BindingError, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
@@ -160,7 +159,8 @@ class Classifier:
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
-        raw_params = [*fn.params, *parse_variadic_types(ov["variadic"], self.conv)] if fn.variadic else fn.params
+        raw_params = [*fn.params, *(RawParam(f"varg{at}", each) for at, each in enumerate(
+            types_of(ov["variadic"], self.conv)))] if fn.variadic else fn.params
         taken, params, skip, seen_ov, sal_pairs = set(self.reserved), [], set(), set(), {}
         bv.add_receiver(self, fn, sym_key, taken, params)
         pnames = [br.safe_param_name(q.name, j, taken) for j, q in enumerate(raw_params)]
@@ -338,7 +338,7 @@ class Classifier:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             elif (c := self.unit.consts.get(sym) or self.unit.sized.get(sym)) is not None:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
-                check_bind(inline and not (c.is_macro and parse_const_int(c.value) is not None),
+                check_bind(inline and not (c.is_macro and whole(c.value) is not None),
                            f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:

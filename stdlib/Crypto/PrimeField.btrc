@@ -191,7 +191,7 @@ class PrimeField<N : Number> {
 	}
 
 	/// `a^(-1)` as `a^(p - 2)`, whose bits are public. Zero gives zero.
-	@realtime LimbArray<N> invert(LimbArray<N> a) {
+	@dataIndependentTiming @realtime LimbArray<N> invert(LimbArray<N> a) {
 		// The lowest limb of either prime is more than 2, so nothing is borrowed from the next.
 		LimbArray<N> exponent = self.prime;
 		exponent.limbs[0] -= 2;

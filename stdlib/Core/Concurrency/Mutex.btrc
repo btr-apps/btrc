@@ -222,7 +222,8 @@ public class CondVar {
 
 	/// Unlocks the guard's mutex, sleeps until a wake-up comes or `nanos` nanoseconds have passed, and locks the mutex
 	/// again. Returns how much of `nanos` is left when the mutex is locked, and 0 if the time ran out. A number of 0 or less
-	/// means that no time is left, so the wait ends at once. Without `nanos` there is no limit.
+	/// means that no time is left, so the wait ends at once. Without `nanos` there is no limit. A page without threads can't
+	/// wait: there it throws `ErrorKind.Unsupported`.
 	@blocking(threadWait) @send public i64 wait<T>(MutexGuard<T> guard, i64? nanos = null) {
 		guard.check();
 		Mutex<T> mutex = guard.mutex;
@@ -232,7 +233,7 @@ public class CondVar {
 		i64 left = mutex.acquire(Thread.wait(self.wakes, seen, nanos || I64_MAX));
 		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.Relaxed));
 		if (left < 0) {
-			throw StateError("CondVar.wait is unsupported here: the system has no other thread that could end it");
+			throw Thread.cantWait("CondVar.wait");
 		}
 		return left;
 	}

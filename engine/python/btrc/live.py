@@ -16,28 +16,27 @@ from contextlib import suppress
 
 from . import bind_gen, conventions, jobs, toolchain
 from .build import kept, resolve_cc, state_path
+from .queries import Graph
 from .reader import LanguageError
 from .run import BuildError
 
 
-def interfaces(graph: dict) -> dict[tuple, object]:
+def interfaces(graph: Graph) -> dict[tuple, object]:
     """What code outside the bodies of the program's functions was compiled with, by a build's graph: each function
     and each type as the module that declares it shows it to others, and the text of all that a patch doesn't replace,
     which is the main module, and everything but a function that isn't inline, a method or one with default
     arguments."""
     entry = entries(graph)
-    found = {(node, kind, word): said for node, (value, *_) in graph.items() if node[0] == "signatures"
-             for kind, all in value.items() for word, said in all.items()}
-    return found | {node: value["hash"] for node, (value, *_) in graph.items()
-                    if node[0] == "declaration" and value and (node[1] in entry or "kind" in (
-                        said := value["declares"]) and (said["kind"] != "Function" or said["object"] or said.get(
-                            "inline") or said["defaults"]))}
+    found = {(node, kind, word): said for node in graph.nodes("signatures")
+             for kind, all in graph[node][0].items() for word, said in all.items()}
+    return found | {node: value["hash"] for node in graph.nodes("declaration") if (value := graph[node][0]) and (
+        node[1] in entry or "kind" in (said := value["declares"]) and (
+            said["kind"] != "Function" or said["object"] or said.get("inline") or said["defaults"]))}
 
 
-def entries(graph: dict) -> set[str]:
+def entries(graph: Graph) -> set[str]:
     """The files of the main module, which must not be patched."""
-    return {node[1] for node, (value, *_) in graph.items()
-            if node[0] == "declarations" and any(entry for *_, entry in value)}
+    return {node[1] for node in graph.nodes("declarations") if any(entry for *_, entry in graph[node][0])}
 
 
 def patch_flags(language: str, target: str) -> list[str] | None:
@@ -70,7 +69,7 @@ class Edits:
         last, self.seen = self.seen, (record["saved"], diagnostics)
         if last == self.seen or diagnostics:
             return None if last == self.seen else {"diagnostics": diagnostics, "restart": False, "files": []}
-        graph = kept(self.state, True, self.store)[1][0]
+        graph = Graph(kept(self.state, True, self.store)[1][1])
         now, out = interfaces(graph), os.path.dirname(self.state) + os.sep + f"{self.target.name}-debug"
         own = {os.path.join(out, f"{graph['module', path][0]}.{self.target.extension}") for path in entries(graph)}
         emitted = {path: entry[3] for path, entry in record["outputs"].items()

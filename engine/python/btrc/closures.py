@@ -357,12 +357,10 @@ def unify_returns(checker) -> str | None:
     if r_type is None:
         return None
     for _, v in val_rets:
-        if v.pending is not None or v.type == r_type or checker.conversion(v.type, r_type, v.word) is not None:
-            continue
-        if checker.conversion(r_type, v.type, v.word) is not None:
+        if v.pending is None and v.type != r_type and checker.conversion(v.type, r_type, v.word) is None:
+            if checker.conversion(r_type, v.type, v.word) is None:
+                raise checker.mismatch(v.word, r_type, v.type)
             r_type = v.type
-        else:
-            raise checker.mismatch(v.word, r_type, v.type)
     for _, v in val_rets:
         if v.pending is not None and v.category and v.category not in checker.types[r_type].categories:
             r_type = checker.wider(r_type, v.category, v.word) or r_type

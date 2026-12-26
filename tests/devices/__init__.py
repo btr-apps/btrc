@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
-    "chrome-swiftshader": "chrome"}
+    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
 SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys
@@ -51,7 +51,7 @@ print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why
 
 class Run(NamedTuple):
     exit: int                # as a shell gives it: 128 and the number of the signal for a program that a signal ended
-    output: str              # what it wrote to its output and its error output, in the order in which it came
+    output: str              # what it wrote to its output and its error output, in the order in which it came, except on Windows
     files: dict[str, bytes]  # what is in its folder at the end, but for the files that it was given and left alone
 
 

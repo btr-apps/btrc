@@ -295,7 +295,7 @@ class Stdlib(unittest.TestCase):
                 elif flag.startswith("-l"):
                     self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS)
                 else:
-                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|Wl,.*)$")
+                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|s|Wl,.*)$")
 
     def test_it_links_only_what_the_system_has(self):
         language = loader.load(ROOT / "spec")

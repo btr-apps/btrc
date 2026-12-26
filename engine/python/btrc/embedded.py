@@ -106,6 +106,13 @@ class Embedded:
             if entries is not None:
                 entries.extend(entry for each in made if each for entry in each.get("entries", ()))
 
+    def check_uses(self, path: str, label: str, n: int, *types: str):
+        """What a declaration uses, and whether another target compiles a part of it. An edit that changes only what
+        its code does stops here, so the two rules below, which go through the whole program, don't run again."""
+        [made] = yield [(*self.on, "check", path, label, n, *types)]
+        return made and {"uses": made.get("uses", []), "entries": made.get("entries", []),
+                         "marked": bool(MARKER.search(made.get("definition", "")))}
+
     def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
         if self.target.entries:  # only the package's own: a library's are for the packages that use them
@@ -115,13 +122,13 @@ class Embedded:
                  for path, each in zip(modules, listed) for label, n, entry in each]
         seen: set[tuple] = set()  # of the entry point, or of everything in a library, which has none
         roots = {key for entry, key in every if entry} or {key for _, key in every}
-        yield from self.all_used("check", roots, seen, entries=[])
+        yield from self.all_used("check uses", roots, seen, entries=[])
         return [list(key) for key in sorted({key[:3] for key in seen})]  # a generic function without its types
 
     def reached(self):
         table, used = yield [("table",), ("in use",)]
-        made = yield [("check", table["names"][module], *rest) for module, *rest in used]
-        return [key for key, each in zip(used, made) if each and MARKER.search(each.get("definition", ""))]
+        made = yield [("check uses", table["names"][module], *rest) for module, *rest in used]
+        return [key for key, each in zip(used, made) if each and each["marked"]]
 
     def embedded(self, module: str, path: str, keys: list[tuple], made: list[dict]):
         spots = [(at, *spot) for at, each in enumerate(made) for spot in MARKER.findall(each["definition"])]
