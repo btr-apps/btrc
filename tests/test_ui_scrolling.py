@@ -452,7 +452,7 @@ class Rows {
 string seen(ControlHost host, View list) {
 	Vector<string> rows = [];
 	for (i64 y = 25; y < 100; y += 50) {
-		Handle<View> cell = host.tree.parentOf(host.hitTest(5.0, f64(y)));
+		Handle<View> cell = host.tree.parentOf(host.hitTest(20.0, f64(y)));
 		Handle<View> one = host.tree.firstChildOf(cell);
 		rows.push(f"{host.tree.textOf(one)}/{host.tree.textOf(host.tree.nextSiblingOf(one))}");
 	}

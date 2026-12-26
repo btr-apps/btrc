@@ -12,6 +12,8 @@ const f64 MILLIHERTZ = 1000.0;
 const f64 MICROS_IN_A_SECOND = 1000000.0;
 /// A content that is larger than what the title and the buttons need.
 const f64 LARGE_CONTENT = 2000.0;
+/// How often GTK places what has changed for one picture at most: a new size of one widget can change what another one needs.
+const i64 PLACING_TURNS = 5;
 
 /// A window of GTK. Whoever makes it closes it.
 public class GtkWindow {
@@ -238,6 +240,15 @@ public class GtkWindow {
 		get {
 			var (isFound, at) = gtk_widget_compute_point(self.root.widget, self.widget, graphene_point_t(0.0, 0.0));
 			return isFound == 0 ? Point(0.0, 0.0) : Point(f64(at.x), f64(at.y));
+		}
+	}
+
+	/// Gives all that has changed its look and its place at once, as GTK does before it draws the next picture. Nothing waits for that one.
+	void placeAll() {
+		self.ensureOpen();
+		GtkObject clock = need(gdk_surface_get_frame_clock(self.surface), "gdk_surface_get_frame_clock");
+		for (i64 i = 0; i < PLACING_TURNS; i += 1) {
+			g_signal_send(clock, "layout");
 		}
 	}
 

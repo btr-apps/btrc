@@ -273,6 +273,13 @@ def fmt_sig(language, name: str, params: list[str], res: str | None, labels: Ite
     return f"{language.spell(res)} {name}({p})" if res else f"{name}({p})"
 
 
+def described(language, function: dict, name: str, labels: Iterable[str]) -> str:
+    """A function as its declaration has it, and a property as a field."""
+    given, result = function["parameters"], function["result"]
+    return f"{language.spell(given[-1] if given else result)} {name}" if function.get("accessor") else fmt_sig(
+        language, name, given, result, labels)
+
+
 def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], Iterable[str]]) -> dict:
     """What a checked declaration says about its tokens: the type of each, how it's declared, the place of that and its
     kind. A place is `global` with a module and a label, or `local` with a token of this declaration and a name. And
@@ -283,6 +290,16 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
         if token >= 0:
             names.append((token, type, detail or type, place, kind))
 
+    def field(owner, word: str, token: int) -> bool:
+        """Adds the name of a field, of what a type itself has, or of a property whose own field is meant."""
+        found = isinstance(owner, symbol_table.UserType) and {**owner.static_fields, **owner.fields}.get(word)
+        if found:
+            type, name = loaded.spell(found[0]), word.rpartition(".")[0] or f"{owner.word}.{word}"
+            add(token, type, f"{type} {name}", ("global", owner.module, name), "Field")
+        return bool(found)
+
+    own = checker.table.owner or checker.owner or f"{checker.table.module}.{checker.table.own['name']}"
+    inside = None if checker.table.owner else checker.types.get(own)  # the type whose fields are declared here
     for node in every(checked):
         use = effects.origin(node.word)
         if node.closure:
@@ -291,23 +308,22 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
             add(use, loaded.spell(node.type))
         for param, val in zip(node.feature.parameters, node.values):
             if isinstance(val, symbol_table.Local):
+                if param.has("declares") and field(inside, val.text, val.token):
+                    continue
                 type = loaded.spell(val.type)
                 add(val.token if param.has("declares") and val.token >= 0 else use, type, f"{type} {val.text}",
                     ("global", val.module, val.text) if val.module is not None else
                     ("local", val.token, val.text) if val.token >= 0 else (),
                     "Argument" if val.borrowed else "Variable")
             elif param.takes == "Function" and isinstance(val, dict):
-                sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"], labels(val))
+                sig = described(loaded, val, val["name"], labels(val))
                 add(effects.origin(node.named), sig, sig, ("global", val["module"], val["name"]),
                     "Property" if val.get("accessor") else "Function")
             elif param.takes == "Field" and isinstance(val, symbol_table.Word):
-                recv = None if param.has("declares") else next(
-                    (v for p, v in operands(node) if p.takes == "value" and v.type), None)
-                owner = checker.types.get(recv.type if recv is not None else checker.table.owner or checker.owner
-                                          or f"{checker.table.module}.{checker.table.own['name']}")
-                if isinstance(owner, symbol_table.UserType) and val.text in owner.fields:
-                    type, field = loaded.spell(owner.fields[val.text][0]), f"{owner.word}.{val.text}"
-                    add(effects.origin(val), type, f"{type} {field}", ("global", owner.module, field), "Field")
+                of = () if param.has("declares") else [v.type for p, v in operands(node) if p.takes == "value"] + [
+                    node.types.get(p.of, v.text) for p, v in zip(node.feature.parameters, node.values)
+                    if p.takes == "TypeName"]
+                field(checker.types.get(next(filter(None, of), own)), val.text, effects.origin(val))
             elif param.takes == "Annotation" and (known := checker.table.annotations.get(f":{val.text}")):
                 module, _, word = known[0].rpartition(".")
                 sig = f"@{word}" + (f" forbids {', '.join(map(restrictions.plain, known[1]))}" if known[1] else "")
