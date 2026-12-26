@@ -1,0 +1,3 @@
+[package]
+name = "NetChecks"
+stdlib = ["Library.Core", "Library.Net", "Library.System", "Library.Testing"]

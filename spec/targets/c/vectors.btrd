@@ -792,6 +792,9 @@ irreducible dspEffect;
 @include("stddef.h", "stdint.h")
 type FixedArray;
 
+@when(T, place) @emit("{name}", types = "typedef struct {name} {name};", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};", hash = "")
+type FixedArray;
+
 @emit("{name}", types = "typedef struct {name} {name};", layouts = "struct {name} {{\n\t{T} items[{N}];\n}};",
 	helpers = "static inline uint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tuint64_t h__ = UINT64_C(0);\n\tfor (int64_t i__ = 0; i__ < {N}; i__++) {{\n\t\th__ = {helper.hashCombine}(h__, {T.hash}(value.items[i__], h_id__));\n\t}}\n\treturn h__;\n}}",
 	hash = "{name}__hash__")

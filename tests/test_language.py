@@ -360,6 +360,9 @@ class Statements(Case):
                      before="const u8 BIG = 25;\nconst u8 BIG = 26;\n\n")
         self.reports("Program.btrc:3:18: error E0118: the value of a module's constant is made of numbers, texts, operators "
                      "and other constants", before="import Hello.Geometry;\n\nconst i32 AREA = square(3);\n\n")
+        self.reports("Program.btrc:5:16: error E0118: the value of a module's constant is made of numbers, texts, operators "
+                     "and other constants",
+                     before="class A {\n\tpublic static i64 n = 1;\n}\n\nconst i64 B = A.n;\n\n")
 
     def test_a_new_value_for_a_constant_checks_nothing_else(self):
         workspace = self.prints(["259"], "Console.print(DOUBLE);", before=self.IMPORT, Limits=self.LIMITS)

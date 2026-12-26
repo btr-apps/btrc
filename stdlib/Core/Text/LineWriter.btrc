@@ -105,13 +105,15 @@ class LineBuffer {
 	}
 }
 
-/// Takes the lines of all threads into one buffer while its own thread writes another one, and then the two change places. So
+/// Takes the lines of all threads into one buffer while its own thread writes the other one, and then the two change roles. So
 /// a line costs no allocation, and nobody waits for the terminal but this thread. A thread that prints faster than that waits
 /// for room, except for the one of the window, whose lines make the buffer larger.
 class LineWriter {
 	private Mutex<bool> lock = Mutex<bool>(false);
-	private LineBuffer open = LineBuffer();
-	private LineBuffer other = LineBuffer();
+	private const LineBuffer first = LineBuffer();
+	private const LineBuffer second = LineBuffer();
+	/// Which of them takes the lines.
+	private bool isSecondOpen = false;
 	/// Whether the thread writes `other` now, and whether it sleeps because there are no lines.
 	private bool isWriting = false;
 	private bool isAsleep = false;
@@ -126,6 +128,13 @@ class LineWriter {
 	private i64 turns = 0;
 
 	private LineWriter() {}
+
+	@inline @noThrow @realtime @send private LineBuffer open { get => self.isSecondOpen ? self.second : self.first; }
+	@inline @noThrow @realtime @send private LineBuffer other { get => self.isSecondOpen ? self.first : self.second; }
+
+	/// A number that changes with each block that the thread writes, for who doesn't have the lock and so doesn't know which buffer
+	/// that is.
+	@inline @noThrow @realtime @send private i64 progress { get => self.first.progress + self.second.progress; }
 
 	/// Who takes the lines: `LINES_AT_ONCE`, `LINES_TAKEN`, or 0 in a library.
 	@inline @noThrow @realtime @send private static Address<AtomicCell<i32>> state() {
@@ -233,8 +242,7 @@ class LineWriter {
 				self.lock.acquire();
 			}
 			LineBuffer full = self.open;
-			self.open = self.other;
-			self.other = full;
+			self.isSecondOpen = !self.isSecondOpen;
 			self.isWriting = true;
 			self.lock.release();
 			self.announce();
@@ -256,7 +264,7 @@ class LineWriter {
 	@noThrow @send void end() {
 		bool isOwn = Memory.atomicLoad(self.thread, i32(MemoryOrder.Acquire)) == Thread.current();
 		i64 left = ENDING_NANOS;
-		i64 done = self.other.progress;
+		i64 done = self.progress;
 		bool held = self.lock.tryAcquire();
 		while (left > 0 && (!held || (self.isWriting && !isOwn))) {
 			i32 seen = Memory.atomicLoad(self.emptied, i32(MemoryOrder.Acquire));
@@ -264,7 +272,7 @@ class LineWriter {
 				self.lock.release();
 			}
 			Thread.wait(self.emptied, seen, ENDING_STEP_NANOS);
-			i64 now = self.other.progress;
+			i64 now = self.progress;
 			left = now == done ? left - ENDING_STEP_NANOS : ENDING_NANOS;
 			done = now;
 			held = self.lock.tryAcquire();

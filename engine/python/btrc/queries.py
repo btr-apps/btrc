@@ -48,6 +48,11 @@ class Start(list):
     them next: they get a head start. The rule's value must not depend on them."""
 
 
+def as_rules(*functions: Callable) -> dict[str, Callable]:
+    """Functions as rules: a query has the name of its rule's function, with spaces."""
+    return {each.__name__.replace("_", " "): each for each in functions}
+
+
 class Wait:
     __slots__ = ("task", "nodes", "changes", "remaining")
 
@@ -102,18 +107,18 @@ class Engine:
     def run(self, root: tuple):
         self.ready.append((self.ask([root], changes=False), None))
         while root not in self.done:
-            if self.ready:
-                task, sent = self.ready.popleft()
-                self.step(task, sent)
-                continue
-            finished = self.pool.next()
+            finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
-                raise RuntimeError("the build is waiting on itself: some query needs its own value")
+                if not self.ready:
+                    raise RuntimeError("the build is waiting on itself: some query needs its own value")
+                self.step(*self.ready.popleft())
+                continue
             job, output = finished
             if job.cache and job.key:
-                self.store.put(job.key, output)
-            self.steps.append((job.stage, job.label, True))
-            self.ready.append((job.token, output))
+                self.store.keep(job.key, output)
+            if job.label:
+                self.steps.append((job.stage, job.label, True))
+            self.ready.appendleft((job.token, output))
         return self.graph[root][VALUE]
 
     def ask(self, nodes: list, changes: bool) -> Generator:

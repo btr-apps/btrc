@@ -1,0 +1,45 @@
+import Library.Net.{DNS, SocketAddr, TCP};
+import Library.System.Env;
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+void localhost() {
+	Vector<string> found = DNS.resolve("localhost", LIMIT_MS);
+	Expect.isFalse(found.isEmpty);
+	for each in found {
+		Expect.isTrue(each == "127.0.0.1" || each == "::1", each);
+	}
+	TCPListener listener = TCPListener.bind(ownAddress(found[0] == "::1"));
+	try {
+		TCPStream client = TCPStream.connectHost("localhost", listener.localAddr().port, LIMIT_MS);
+		try {
+			nextClient(listener).close();
+			Expect.equal(client.readAll().length, 0);
+		} finally {
+			client.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+void addresses() {
+	Expect.equal(string.join(DNS.resolve("127.0.0.1"), " "), "127.0.0.1");
+	Expect.equal(string.join(DNS.resolve("::1"), " "), "::1");
+	Expect.equal(DNS.resolveEndpoints("[::1]", 80)[0].toString(), "[::1]:80");
+	// The system knows this one, which isn't an address by itself.
+	Expect.equal(DNS.resolveEndpoints("fe80::1%1", 80)[0].toString(), "[fe80::1%1]:80");
+}
+
+public void checkNames(Report report) {
+	report.check("names: localhost, and a connection to it", localhost);
+	report.check("names: the machine's own name", () => {
+		Expect.isFalse(DNS.resolve(Env.hostName(), LIMIT_MS).isEmpty);
+	});
+	report.check("names: a name that doesn't exist", () => {
+		Expect.equal(failureOf(() => {
+			DNS.resolve("no-such-name.invalid", LIMIT_MS);
+		}), "not found");
+	});
+	report.check("names: addresses", addresses);
+}
