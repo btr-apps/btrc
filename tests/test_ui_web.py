@@ -197,7 +197,7 @@ void main() {
 	UI.run((commands) => {
 		return [UI.window("Texts", 500, 400).body(UI.column([
 			UI.label("Songs").heading(),
-			UI.label("11:11").equalDigits(), UI.label("28:46").equalDigits(), UI.label("28:46 left").equalDigits().family("Own"), UI.label("11:11 plain"),
+			UI.label("11:11").equalDigits(), UI.label("28:46").equalDigits(), UI.label("28:46 left").equalDigits().font(Font.LargeTitle), UI.label("11:11 plain"),
 			UI.label("in the middle").textAlign(TextAlign.Center).align(LayoutAlign.Stretch),
 			UI.textField(name).textAlign(TextAlign.End),
 			UI.button(commands.action("ok", "OK", () => {})),
