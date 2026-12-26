@@ -171,6 +171,11 @@ public class View {
 		});
 	}
 
+	/// Takes all the room of a row or a column, for a view that has no size of its own. What the app says itself comes later and counts.
+	View fill() {
+		return self.grow().align(LayoutAlign.Stretch);
+	}
+
 	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves. A text, a picture
 	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
 	public View pad(f64? points = null) {
