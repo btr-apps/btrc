@@ -72,6 +72,8 @@
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `viewLook` and `formLook` again as well.
 //! - Room and corners: `viewLook` has the numbers of the system for views that an app gives none, and the tree has them like any others.
+//!   Only cards, sheets, buttons and fields have a `cornerRadiusOf` that the app didn't ask for. The layer behind a dialog, a pane and a
+//!   column with a background have none, so they fill their place to its corners.
 //!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
 //!   `openerWidth` is the same for the button of a branch, whose arrow the backend shows in the middle, as large as the system's.
 //! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog

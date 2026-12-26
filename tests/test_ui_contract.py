@@ -314,7 +314,7 @@ void main() {
 
 # A backend with a look of its own, in a window that gets wider.
 LOOK = RENEWED[:RENEWED.index("void main()")].replace("public ViewLook viewLook { get => ViewLook(); }", """public ViewLook viewLook { get; private set; } = phone(16.0);
-	public void lookWider() { self.viewLook = phone(20.0); }""").replace("class Told", """ViewLook phone(f64 padding) {
+	public void lookWider() { self.viewLook = phone(20.0); }""").replace("import Library.Core.Reactive.{State, StateList};", "import Library.Core.Reactive.{Selection, State, StateList};").replace("class Told", """ViewLook phone(f64 padding) {
 	return ViewLook(gap = 6.0, padding = padding, toolbarInsets = Insets.symmetric(16.0, 4.0), mediumCorner = 20.0, largeCorner = 30.0, rowHeight = 44.0, sheetsBelow = 600.0);
 }
 
@@ -359,6 +359,23 @@ void main() {
 		Console.print(placesOf(session, tool, padded, own, sheet));
 		session.host.dismiss(sheet.handle);
 		Console.print(f"open {isOpen.value}");
+	} finally { session.close(); }
+	showCorners();
+}
+
+/// What can fill the window goes to its corners, and a selected row has the system's.
+void showCorners() {
+	UISession session = UISession.withBackend(Told(), 400.0, 600.0, 60.0);
+	try {
+		View question = UI.dialog(UI.label("a question"), State(true));
+		StateList<string> songs = StateList<string>(["a"]);
+		View chosen = UI.items<string>(songs, (song) => UI.label(song.value), selection = Selection());
+		View column = UI.column([UI.label("on a color")]).background(Ink.Elevated);
+		UI.window("Corners", 400.0, 600.0).body(UI.layers([UI.column([column, chosen.background(Ink.Elevated)]), question])).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> asked = tree.firstChildOf(question.handle);
+		Console.print(f"window {tree.cornerRadiusOf(tree.parentOf(question.handle))}, dimming {tree.cornerRadiusOf(question.handle)}, dialog {tree.cornerRadiusOf(asked)}, list {tree.cornerRadiusOf(chosen.handle)}, row {tree.cornerRadiusOf(tree.firstChildOf(chosen.handle))}, column {tree.cornerRadiusOf(column.handle)}");
 	} finally { session.close(); }
 }
 """
@@ -406,11 +423,12 @@ class Contract(test_stdlib_ui.UiProgram):
 
     def test_what_a_view_has_from_the_look_of_the_system(self):
         """Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
-        narrow window."""
+        narrow window. Only cards, sheets and selected rows are round without being asked."""
         self.assertEqual(self._run_ui_prog(LOOK), [
             "tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
             "sheet 0 270 400 300", "sheet 300 164 200 300 false, told true",
-            "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false"])
+            "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
+            "window 0, dimming 0, dialog 30, list 0, row 4, column 0"])
 
 
 if __name__ == "__main__":

@@ -294,8 +294,8 @@ public class View {
 		});
 	}
 
-	/// How round the view's corners are. The system says how many points that is. A surface, a popover and a dialog have the system's
-	/// usual corners without it.
+	/// How round the view's corners are. The system says how many points that is. A surface, a popover, a dialog and the selected row of a
+	/// list have the system's usual corners without it, and so do buttons and fields. Everything else has none, also with a background.
 	public View corner(Corner corner) {
 		return self.withBehind((host, node) => {
 			takeCorner(host, node, corner);

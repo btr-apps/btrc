@@ -8,7 +8,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, LookParts};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -683,6 +683,9 @@ class ItemsView<T> {
 				});
 			}
 			if (host.tree.backgroundOf(node) == null) {
+				if (host.tree.cornerRadiusOf(node) == 0.0) {
+					takeCorner(host, node, Corner.Small);
+				}
 				host.bind(node, (live) => {
 					Color selected = live.look.colorOf(Ink.Selection);
 					live.tree.setBackground(node, item.isSelected ? selected : Color.transparent, item.isSelected ? live.look.systemInk(Ink.Selection) : null);
