@@ -471,15 +471,26 @@ def main(package: str, files: list[str]) -> None:
         for new in programs:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")
     all_moved[package] = {test: names for test, names in moved.items() if test not in out}
+    for test, names in NOTES["written"].items():
+        if test in {each.name for each in tests}:
+            if missing := [name for name in names if not written(*name.split(" "))]:
+                raise SystemExit(f"{test}: notes.toml names a test that isn't there: {', '.join(missing)}")
+            all_moved[package][test] = names
+            out.pop(test, None)
     all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
     digests = tomllib.loads(DIGESTS.read_text()) if DIGESTS.exists() else {}
-    digests[package] = {each.name: digest(each) for each in whole if each.name in all_moved[package]}
+    digests[package] = {each.name: digest(each) for each in tests if each.name in all_moved[package]}
     listed(MOVED, "The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.",
            {"moved": all_moved, "left": all_left})
     listed(DIGESTS, "What each Python test built and expected when it was moved.", {"": digests})
     print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(all_moved[package])} moved")
     for test, why in out.items():
         print(f"  not moved: {test}: {why}")
+
+
+def written(package: str, name: str) -> bool:
+    """Whether a package has a test of this name."""
+    return any(re.search(rf"^@test.* void {name}\(", file.read_text(), re.M) for file in (PACKAGES / package).rglob("*.btrc"))
 
 
 def listed(file: Path, about: str, tables: dict[str, dict[str, dict[str, object]]]) -> None:
@@ -501,7 +512,7 @@ def digest(test: Literal) -> str:
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
     old = {test: (package, seen) for package, tests in tomllib.loads(DIGESTS.read_text()).items() for test, seen in tests.items()}
-    now = {each.name: "" if each.why else digest(each) for each in literal.every(sorted({test.partition(".")[0] for test in old}))}
+    now = {each.name: digest(each) if not each.why or each.name in NOTES["written"] else "" for each in literal.every(sorted({test.partition(".")[0] for test in old}))}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
     for package, test in other:
         print(f"{package}: {test} isn't what was moved. Again: python3 -B tests/packages/move.py {package}")
