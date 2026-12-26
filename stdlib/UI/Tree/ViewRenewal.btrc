@@ -87,7 +87,7 @@ void orderChildren(ViewTree tree, Handle<View> parent, Vector<Handle<View>> chil
 void clearNode(ViewTree tree, i64 slot) {
 	NodeStorage nodes = tree.storage;
 	NodeBinding.closeAll(nodes.takeBindings(slot, null));
-	u32 focused = nodes.flags[slot] & NODE_FLAG_FOCUSED;
+	u64 focused = nodes.flags[slot] & NODE_FLAG_FOCUSED;
 	ViewportMode mode = nodes.viewportModes[slot];
 	var (x, y, zoom) = (nodes.scrollX[slot], nodes.scrollY[slot], nodes.zoomVals[slot]);
 	nodes.setDefaults(slot);

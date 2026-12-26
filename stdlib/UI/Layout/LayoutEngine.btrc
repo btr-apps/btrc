@@ -177,7 +177,7 @@ public class LayoutEngine {
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = fr.topoSlots[i];
-			u32 flags = st.flags[s];
+			u64 flags = st.flags[s];
 			if ((flags & NODE_FLAG_STACKS) == 0 || (flags & NODE_FLAG_HORIZONTAL) == 0) {
 				continue;
 			}
@@ -196,11 +196,11 @@ public class LayoutEngine {
 		bool isAny = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = self.frame.topoSlots[i];
-			u32 flags = st.flags[s];
+			u64 flags = st.flags[s];
 			if ((flags & NODE_FLAG_LEAVES_BARS) == 0) {
 				continue;
 			}
-			u32 bars = 0;
+			u64 bars = 0;
 			if (self.roomOfBar > 0.0) {
 				switch (st.viewportModes[s]) {
 					case ViewportMode.ScrollY:
@@ -226,11 +226,11 @@ public class LayoutEngine {
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = self.frame.topoSlots[i];
-			u32 bars = st.flags[s] & NODE_FLAG_BARS;
+			u64 bars = st.flags[s] & NODE_FLAG_BARS;
 			if ((st.flags[s] & NODE_FLAG_LEAVES_BARS) == 0 || bars == 0) {
 				continue;
 			}
-			u32 needed = bars & self.neededBars(st, s);
+			u64 needed = bars & self.neededBars(st, s);
 			if (needed != bars) {
 				st.flags[s] = st.flags[s] & (~NODE_FLAG_BARS) | needed;
 				isOther = true;
@@ -241,7 +241,7 @@ public class LayoutEngine {
 
 	/// The bars of the scroll view in slot `s` that have something to scroll. In one that scrolls both ways, the bar for one way takes
 	/// room from the other.
-	@ui private u32 neededBars(NodeStorage st, i64 s) {
+	@ui private u64 neededBars(NodeStorage st, i64 s) {
 		i64 ch = st.firstChildren[s];
 		if (ch < 0 || !hasPlace(st, ch)) {
 			return 0;
