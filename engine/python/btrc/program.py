@@ -390,6 +390,6 @@ class OnTarget(Program):
     def __init__(self, build: Program, target: str):
         self.on, self.base, self.emit_lines = ("on", target), {**build.base, "target": target}, False
         self.language, self.target = jobs.language(self.base), jobs.target_of(self.base)
-        self.package, self.roots, self.profile = build.package, build.roots, build.profile
+        self.package, self.roots, self.profile, self.near = build.package, build.roots, build.profile, build.near
         self.store, self.engine, self.identity, self.trees = build.store, build.engine, build.identity, build.trees
         self.loaded, self.digests, self.outputs, self.reads = build.loaded, build.digests, build.outputs, 0
