@@ -1,0 +1,66 @@
+//! Moved from test_destructors_inside.DestructorsInside.
+
+import Library.Testing.Test;
+import Library.UI.Virtual.LODRefinery;
+
+/// What a change does, and how often one of the runs was wrong.
+class Places {
+	public static i64 changed = 0;
+	public static i64 wrong = 0;
+}
+
+/// Runs `call` and then `change`. `make` returns both and a check for one run.
+void inTurn(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	var (call, change, isRight) = make();
+	string error = "";
+	for step in [call, change] {
+		try {
+			step();
+		} catch (IError thrown) {
+			error = thrown.message();
+		}
+	}
+	if (!isRight()) {
+		Places.wrong += 1;
+		Console.print(f"{name}: wrong {error}");
+	}
+}
+
+void tell() { Console.print(f"wrong {Places.wrong}"); }
+
+class Refinery {
+	public LODRefinery<i64> stages;
+	public Refinery(@closes LODRefinery<i64> stages) { self.stages = stages; }
+	~Refinery() { self.stages.close(); }
+}
+
+i64 make() {
+	Vector<i64> made = [1, 2, 3];
+	return made.length;
+}
+
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 item, bool throws) {
+	Refinery refinery = Refinery(createLocalLODRefinery<i64>(1, 1, 1, 1));
+	refinery.stages.requestRefine(1, LODStage.Preview, 0, () => {
+		i64 made = make();
+		if (throws) { throw StateError("no picture"); }
+		return made;
+	});
+	Function<void()> call = () => { refinery.stages.drainCompleted(); };
+	Function<void()> change = () => { refinery.stages.commitDirect(item, LODStage.Preview, 7); };
+	Function<bool()> isRight = () => {
+		var (_stage, first) = refinery.stages.bestAvailable(1);
+		var (_other, second) = refinery.stages.bestAvailable(2);
+		// There is one slot, and whichever payload came last has it.
+		return item == 1 ? first == 7 && second == null : (second == 7 && first == null) || (first == 3 && second == null && !throws);
+	};
+	return (call, change, isRight);
+}
+
+@test void aRefineryThatGetsAPayloadWhileItMakesOne() {
+	Test.prints(["wrong 0"]);
+	for item in [i64(1), 2] {
+		for throws in [false, true] { inTurn(f"item {item} throws {throws}", () => run(item, throws)); }
+	}
+	tell();
+}

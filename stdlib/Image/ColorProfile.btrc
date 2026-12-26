@@ -62,6 +62,10 @@ struct ToneCurve {
 		return ToneCurve(TransferFunction.Linear, table);
 	}
 
+	@exclusive ToneCurve clone() {
+		return ToneCurve(self.formula, self.table.clone());
+	}
+
 	/// How many numbers a formula of this kind has, or 0 if there is none.
 	private static i64 numbersOf(u16 kind) {
 		return kind == 0 ? 1 : (kind < 4 ? i64(kind) + 2 : (kind == 4 ? 7 : 0));
@@ -387,6 +391,14 @@ public class ColorProfile {
 			}
 		}
 		return ColorProfile(name, red, green, blue, matrix, bytes, isGray, null, found);
+	}
+
+	/// The same profile as an object of its own, so that another thread can have it.
+	@exclusive ColorProfile clone() {
+		if (!self.fileBytes.isEmpty) {
+			return ColorProfile.fromICC(self.fileBytes.clone());
+		}
+		return ColorProfile(self.name, self.red.clone(), self.green.clone(), self.blue.clone(), self.matrix, MemoryRange.allocate<u8>(0), self.fileIsGray, self.problem, self.colorSpace);
 	}
 
 	/// The linear light of stored values, relative to the profile's own primaries, or as XYZ if it has a table. `matrix` takes it

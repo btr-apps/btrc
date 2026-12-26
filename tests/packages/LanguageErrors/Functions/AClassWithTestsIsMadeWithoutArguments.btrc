@@ -1,0 +1,7 @@
+//! Moved from test_test_functions.TestFunctions.
+
+class Store { public Store(i64 size) {}          @test void works() {} } // 50: error E0103: a test gets a new object, and a 'Store' can't be made without arguments
+
+void aClassWithTestsIsMadeWithoutArguments() {
+	Console.print("");
+}

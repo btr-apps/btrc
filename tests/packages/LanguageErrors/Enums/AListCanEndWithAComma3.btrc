@@ -1,0 +1,5 @@
+//! Moved from test_enums.Enums.
+
+void aListCanEndWithAComma3() {
+	sum(1,; // 8: error E0001: expected an expression, found ';'
+}

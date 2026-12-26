@@ -69,9 +69,11 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface, unit: RawUn
                    rules=[*rules, *conv.rules])
 
 
-def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
+def _objc_encoding(surf: Surface, what: str, result: str, params: list[dict]) -> str:
     """The types of a method as Objective-C's runtime writes them. It gets its object and its selector first."""
     codes = dict(each.split(":", 1) for each in surf.part("cb", "objcEnc").split(","))
+    check_bind(any(kind not in codes for kind in (result, *(p.get("raw_type", p["type"]) for p in params))),
+               f"{what} has a structure by its value, so it needs an 'encoding'")
     pointer = codes[surf.part("module", "rawPtr")]
     return f"{codes.get(result, pointer)}@:" + "".join(
         codes.get(p["type"]) or codes.get(p["c_type"]) or pointer for p in params)
@@ -105,10 +107,10 @@ def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit, 
     def number(found: RawTypeRef, place: str) -> tuple[str, str]:
         if whole := enum_scalar(found, conv, unit):
             return format_c_abi(found.raw, found.c_tag, ""), whole
-        known = conv.type_maps.get(found.raw)
-        check_bind(found.pointers > 0 or bool(found.c_tag) or known is None or "value" in known,
-                   f"{what}: unbindable {place}")
-        return known.get("c", found.raw), known["to"]
+        named = format_c_abi(found.raw, found.c_tag, "")
+        known = conv.type_maps.get(named)
+        check_bind(found.pointers > 0 or known is None, f"{what}: unbindable {place}")
+        return known.get("c", named), known["to"]
 
     for at, p in enumerate(fn.params):
         name = p.name or f"arg{at}"
@@ -165,14 +167,17 @@ def _called(surf: Surface, conv: Convention, unit: RawUnit, used_views: set[str]
         c_result, result = c_result or conv.first_token("objc_id"), surf.part("module", "rawPtr")
     else:
         c_result, result = resolve_scalar_result(c_result, result, conv, surf, f"{what} result")
+    is_struct = "value" in conv.type_maps.get(c_result, {})
+    check_bind(is_struct and "cbComSelf" in first, f"{what}: COM gets no structure by its value")
     own = callee.partition(".")[0]
     params = resolve_params(params, conv, surf, what if has_ctx else "", {own, *first.values()},
                             used_views, bool(said.get("realtime")), mat_h)
     closed = _norm_closed(said.get("closed-value", ""), result == raw_void, surf)
-    check_bind(gives and closed != surf.part("wrapper", "zeroInt"), f"{what}: a closed one gives no object")
+    check_bind((gives or is_struct) and closed != surf.part("wrapper", "zeroInt"),
+               f"{what}: a closed one gives no object, and a structure of zeros")
     is_zero = closed == surf.part("wrapper", "zeroInt") and result not in surf.floats
-    types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"],
-                                               zero_literal(surf, result) if is_zero else closed)
+    empty = cp("valueZero").format(type=result) if is_struct else zero_literal(surf, result) if is_zero else closed
+    types, more, wraps, args = dispatch_params(surf, [p for p in params if p["role"] != "context"], empty)
     fn_type = cp("fnType").format(effects=effects, params=", ".join(types), ret=result if not gives else held
                                   if form == "handle" else surf.part("module", "optType").format(inner=held))
     c_params = [cp(kind).format(name=each) for kind, each in first.items()] + [
@@ -243,7 +248,7 @@ def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: Ra
                                                    f"cb_hold.{own}", first)
         blocks += made
         if rule:
-            code = code or method.get("encoding", "") or _objc_encoding(surf, result, params)
+            code = code or method.get("encoding", "") or _objc_encoding(surf, what, result, params)
             fits("encoding", code)
         methods += ", " + own_cp("Method").format(selector=selector, encoding=code, how=method.get("super", ""),
                                                   tramp=f"_tramp_{name}_{own}")

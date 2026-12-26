@@ -1,0 +1,7 @@
+//! Moved from test_test_functions.TestFunctions.
+
+@test void works() {}
+
+void noCodeCallsATest() {
+	works(); // 2: error E0115: 'works' is a test, so no code can call it
+}

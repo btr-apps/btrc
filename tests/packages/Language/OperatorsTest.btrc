@@ -1,0 +1,395 @@
+//! Moved from test_operators.Operators.
+
+import Library.Testing.Test;
+
+interface IRow {
+    i64 operator [](i64 index);
+    void operator []=(i64 index, i64 value);
+}
+
+class Row implements IRow {
+    i64 offset = 1;
+    @inline public i64 operator [](i64 index) { return index + self.offset; }
+    @inline public void operator []=(i64 index, i64 value) { self.offset = value - index; }
+}
+
+@test void anInlineIndexOperatorThroughAnInterface() {
+	Test.prints(["4", "7", "11"]);
+	IRow row = Row();
+	Console.print(row[3]);
+	row[3] = 9;
+	Console.print(row[1]);
+	row[2] += 5;
+	Console.print(row[0]);
+}
+
+class Gain {
+	public f64 db;
+
+	public Gain(f64 db) {
+		self.db = db;
+	}
+
+	public Gain operator +(Gain other) {
+		return Gain(self.db + other.db);
+	}
+
+	public Gain operator -(Gain other) {
+		return Gain(self.db - other.db);
+	}
+
+	public Gain operator -() {
+		return Gain(-self.db);
+	}
+
+	public Gain operator *(f64 scale) {
+		return Gain(self.db * scale);
+	}
+
+	public Gain operator /(f64 divisor) {
+		return Gain(self.db / divisor);
+	}
+
+	public Gain operator %(Gain wrap) {
+		f64 v = self.db;
+		while (v >= wrap.db) {
+			v -= wrap.db;
+		}
+		return Gain(v);
+	}
+
+	public bool operator ==(Gain other) {
+		return self.db == other.db;
+	}
+
+	public bool operator <(Gain other) {
+		return self.db < other.db;
+	}
+}
+
+@test void arithmeticAndUnaryOperatorsOnClasses() {
+	Test.prints(["9.5", "3.5", "-6.5", "13", "3.25", "1.5", "8.5", "1.5"]);
+	Gain a = Gain(6.5);
+	Gain b = Gain(3.0);
+	Console.print((a + b).db);
+	Console.print((a - b).db);
+	Console.print((-a).db);
+	Console.print((a * 2).db);
+	Console.print((a / 2.0).db);
+	Console.print((a % Gain(2.5)).db);
+	Gain total = Gain(5.0);
+	total += Gain(3.5);
+	Console.print(total.db);
+	total %= Gain(3.5);
+	Console.print(total.db);
+}
+
+        class Shelf {
+            public i64 calls = 0;
+            public Vector<i64> list = [0, 0, 5];
+            public Shelf() {}
+            public i64 pick() { self.calls += 1; return self.calls; }
+            public Vector<i64> all() { self.calls += 1; return self.list; }
+            public i64 replace() { self.list = [7, 7, 7]; return 0; }
+        }
+
+@test void compoundAssignmentFindsItsPlaceOnce() {
+	Test.prints(["11 8", "1 5 9 3", "1 7"]);
+	Vector<Vector<i64>> grid = [[1, 2], [3, 4]];
+	grid[0][0] += 10;
+	grid[1][grid[0][1] - 1] *= 2;
+	Console.print(f"{grid[0][0]} {grid[1][1]}");
+	Shelf shelf = Shelf();
+	shelf.list[shelf.pick()] += 1;
+	shelf.all()[shelf.pick() - 1] += 4;
+	Console.print(f"{shelf.list[1]} {shelf.list[2] - 4} {shelf.list[2]} {shelf.calls}");
+	Vector<i64> before = shelf.list;
+	before[0] = 0;
+	shelf.list[shelf.replace()]++;
+	Console.print(f"{before[0]} {shelf.list[0]}");
+}
+
+bool same<T : IEquatable>(T a, T b) {
+	return a == b && !(a != b);
+}
+
+bool differs<T : IEquatable>(T a, T b) {
+	return a != b;
+}
+
+T smaller<T : IComparable>(T a, T b) {
+	return a <= b ? a : b;
+}
+
+bool atLeast<T : IComparable>(T a, T b) {
+	return a >= b && !(a < b);
+}
+
+bool greaterThan<T : IComparable>(T a, T b) {
+	return a > b;
+}
+
+string? maybe(bool has) {
+	return has ? "active" : null;
+}
+
+@test void equalityOrderingAndStringComparisons() {
+	Test.prints([
+		"true", "false", "true", "true", "true", "false", "true", "false", "true", "true", "true", "false", "true",
+		"false", "true", "true", "true", "false", "true", "true", "2", "alpha", "false",
+	]);
+	Gain x = Gain(2.0);
+	Gain y = Gain(5.0);
+	Console.print(x == Gain(2.0));
+	Console.print(x == y);
+	Console.print(x != y);
+	Console.print(x < y);
+	Console.print(y > x && x <= y && x <= Gain(2.0) && y >= x && x >= Gain(2.0));
+	Console.print(y < x || x > y || y <= x || x >= y);
+	string s = "active";
+	string t = f"act{"ive"}";
+	Console.print(s == "active" && s == t);
+	Console.print(s != t);
+	Console.print("alpha" < "beta" && "a" < "aa");
+	Console.print("beta" > "alpha" && "alpha" <= "alpha" && "beta" >= "alpha");
+	Console.print(maybe(true) == "active" && maybe(false) != "active");
+	Console.print(maybe(false) == "active");
+	Console.print(same(x, Gain(2.0)) && same(s, t) && same(i64(4), i64(4)) && same(true, true));
+	Console.print(differs(i64(1), i64(1)));
+	Console.print(differs(x, y) && differs(true, false));
+	Console.print(atLeast(y, x) && atLeast(y, Gain(5.0)));
+	Console.print(greaterThan(y, x) && greaterThan(i64(9), i64(3)));
+	Console.print(greaterThan(x, y));
+	Gain? maybeGain = x;
+	Console.print(maybeGain == Gain(2.0));
+	Gain? noGain = null;
+	Console.print(noGain != Gain(2.0));
+	Console.print(smaller(Gain(5.0), Gain(2.0)).db);
+	Console.print(smaller("beta", "alpha"));
+	f64 nan = 0.0 / 0.0;
+	Console.print(atLeast(nan, 1.0));
+}
+
+class Note {
+	public i64 value;
+
+	public Note(i64 value) {
+		self.value = value;
+	}
+
+	~Note() {
+		Console.print(0 - self.value);
+	}
+}
+
+class Tag implements IHashable {
+	public i64 id;
+
+	public Tag(i64 id) {
+		self.id = id;
+	}
+
+	public bool operator ==(Tag other) {
+		return self.id == other.id;
+	}
+
+	public u64 hashCode() { return u64(self.id); }
+}
+
+i64 readNote(Note n) {
+	return n.value;
+}
+
+@test void indexingOnVectorMapAndCustomClasses() {
+	Test.prints(["10", "25", "26", "3", "7", "false", "2", "99", "2", "10", "20", "-30", "40", "-40", "-10", "-20"]);
+	Vector<i64> nums = [10, 20, 30];
+	Console.print(nums[0]);
+	i64 idx = 1;
+	nums[idx] += 5;
+	Console.print(nums[1]);
+	nums[1]++;
+	Console.print(nums[1]);
+	Map<string, i64> plays = {"kick": 3, "snare": 5};
+	Console.print(plays["kick"] || 0);
+	plays["snare"] = 7;
+	Console.print(plays["snare"] || 0);
+	Console.print(plays["hihat"] != null);
+	Console.print(plays.length);
+	Map<Tag, i64> tagged = {Tag(1): 50};
+	tagged[Tag(1)] = 99;
+	tagged[Tag(2)] = 88;
+	Console.print(tagged[Tag(1)] || 0);
+	Console.print(tagged.length);
+	Vector<Note> items = [Note(10), Note(20)];
+	Console.print(readNote(items[0]));
+	Console.print(items[1].value);
+	Map<string, Note> notes = {"a": Note(30)};
+	notes["a"] = Note(40);
+	Note? got = notes["a"];
+	if (got != null) {
+		Console.print(readNote(got));
+	}
+}
+
+interface INode { i64 id(); }
+
+class Node implements INode {
+	public i64 n;
+	public Node(i64 n) { self.n = n; }
+	public i64 id() { return self.n; }
+}
+
+class Counter {
+	public i64 calls = 0;
+	public Node item;
+	public Counter(Node item) { self.item = item; }
+	public Node? nextOpt(bool present) {
+		self.calls += 1;
+		return present ? self.item : null;
+	}
+}
+
+@realtime @noThrow bool checkRtIdentity(Node a, Node b, Node? optA, Node? optB, Node? none) {
+	return (a === optA) && !(a === optB) && !(a === none)
+		&& !(a !== optA) && (a !== optB) && (a !== none)
+		&& (optA === optA) && !(optA === optB) && (optA !== optB)
+		&& !(optA === none) && !(none === optA) && (optA !== none)
+		&& (none === none) && !(none !== none);
+}
+
+@test void symmetricOptionalReferenceIdentity() {
+	Test.prints([
+		"true", "false", "false", "false", "true", "true", "true", "false", "true", "false", "true", "false", "true",
+		"true", "true", "true", "4", "true",
+	]);
+	Node a = Node(1);
+	Node b = Node(1);
+	Node? optA = a;
+	Node? optB = b;
+	Node? none1 = null;
+	Node? none2 = null;
+	INode? ifaceOpt = a;
+	Console.print(a === optA);
+	Console.print(a === optB);
+	Console.print(a === none1);
+	Console.print(a !== optA);
+	Console.print(a !== optB);
+	Console.print(a !== none1);
+	Console.print(optA === optA);
+	Console.print(optA === optB);
+	Console.print(optA !== optB);
+	Console.print(optA === none1);
+	Console.print(none1 === none2);
+	Console.print(none1 !== none2);
+	Console.print(a === ifaceOpt && ifaceOpt === optA && !(b === ifaceOpt));
+	Console.print(optA !== none1 && none1 !== optA);
+	Console.print(checkRtIdentity(a, b, optA, optB, none1));
+	Counter ctr = Counter(a);
+	bool once1 = ctr.nextOpt(true) === ctr.nextOpt(true);
+	bool once2 = a === ctr.nextOpt(true) && !(ctr.nextOpt(false) === a);
+	Console.print(once1 && once2);
+	Console.print(ctr.calls);
+	INode? ifaceNone = null;
+	Console.print(none1 === ifaceNone && !(none1 !== ifaceNone));
+}
+
+interface IScalable {
+	i64 operator *(i64 factor);
+	i64 operator [](i64 index);
+	void operator []=(i64 index, i64 value);
+}
+
+abstract class Metric {
+	public abstract i64 operator -();
+	public i64 operator -(Metric other) {
+		return (-other) - (-self);
+	}
+}
+
+class Meter extends Metric implements IScalable {
+	public i64 level;
+
+	public Meter(i64 level) {
+		self.level = level;
+	}
+
+	public override i64 operator -() {
+		return 0 - self.level;
+	}
+
+	public i64 operator *(i64 factor) {
+		return self.level * factor;
+	}
+
+	public i64 operator [](i64 index) {
+		return self.level + index;
+	}
+
+	public void operator []=(i64 index, i64 value) {
+		self.level = value - index;
+	}
+}
+
+class BoostMeter extends Meter {
+	public BoostMeter(i64 level) {
+		super(level);
+	}
+
+	public override i64 operator -(Metric other) {
+		return ((-other) - (-self)) * 10;
+	}
+}
+
+class ReadBase {
+	public i64 x = 0;
+	public i64 operator [](i64 index) {
+		return self.x + index;
+	}
+}
+
+class WriteChild extends ReadBase {
+	public void operator []=(i64 index, i64 value) {
+		self.x = value - index;
+	}
+}
+
+class Key<T : IEquatable> implements IHashable {
+	public T item;
+	public Key(T item) { self.item = item; }
+	public bool operator ==(Key<T> other) {
+		return self.item == other.item;
+	}
+	public u64 hashCode() { return 1; }
+}
+
+@test void virtualOverrideAbstractAndInterfaceOperators() {
+	Test.prints(["-4", "6", "-5", "30", "12", "7", "20", "10", "9", "true", "99", "16", "21"]);
+	Metric m = Meter(4);
+	Metric n = Meter(10);
+	Console.print(-m);
+	Console.print(n - m);
+	Metric bm = BoostMeter(5);
+	Metric bm2 = BoostMeter(8);
+	Console.print(-bm);
+	Console.print(bm2 - bm);
+	IScalable s = Meter(4);
+	Console.print(s * 3);
+	Console.print(s[3]);
+	s[5] = 25;
+	Console.print(s[0]);
+	WriteChild wc = WriteChild();
+	wc[1] = 10;
+	Console.print(wc[1]);
+	Console.print(wc.x);
+	Console.print(Key<i64>(1) != Key<i64>(2));
+	Map<Key<i64>, i64> km = {Key<i64>(7): 99};
+	Console.print(km[Key<i64>(7)] || 0);
+	Vector<i64>? maybeVec = [15, 20];
+	if (maybeVec != null) {
+		maybeVec[0] += 1;
+		i32 idx = 1;
+		maybeVec[idx]++;
+		Console.print(maybeVec[0]);
+		Console.print(maybeVec[1]);
+	}
+}

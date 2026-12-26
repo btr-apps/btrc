@@ -1,0 +1,134 @@
+//! Moved from test_game_pixels.CameraPixels.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.Backend;
+import Library.GPU.Command;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareRaster;
+import Library.Game.Collider;
+import Library.Game.Scene;
+import Library.Game.SceneRenderer;
+import Library.Geometry.Camera3D;
+import Library.Geometry.{Bounds, Camera2D};
+import Library.Geometry.{Bounds, Quaternion, Transform};
+import Library.Geometry.{Camera2D, Camera3D, Frustum};
+import Library.Testing.Test;
+
+const i32 SIZE = 64;
+
+/// Red pixels of `t`: how many, and their center in pixels.
+struct Red {
+	public i64 count = 0;
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+}
+
+Red redOf(GPUTexture t) {
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	i64 pitch = t.mipRowPitch(0);
+	Red r = Red();
+	for (i64 y = 0; y < i64(t.height); y += 1) {
+		for (i64 x = 0; x < i64(t.width); x += 1) {
+			if (px[y * pitch + x * 4] > 127) {
+				r.count += 1;
+				r.x += f64(x) + 0.5;
+				r.y += f64(y) + 0.5;
+			}
+		}
+	}
+	if (r.count > 0) {
+		r.x /= f64(r.count);
+		r.y /= f64(r.count);
+	}
+	return r;
+}
+
+bool isRed(GPUTexture t, f32x3? at) {
+	if (at == null || at.x < 0.0 || at.y < 0.0 || at.x >= f32(t.width) || at.y >= f32(t.height)) {
+		return false;
+	}
+	MemoryRange<u8> px = t.readMipBytes(0, 0);
+	return px[i64(at.y) * t.mipRowPitch(0) + i64(at.x) * 4] > 127;
+}
+
+/// Corner `id` (0 to 5) of a square from -1 to 1, as two triangles.
+f32x2 corner(i32 id) {
+	return f32x2((id == 1 || id == 2 || id == 4) ? f32(1.0) : f32(-1.0), (id == 2 || id == 4 || id == 5) ? f32(1.0) : f32(-1.0));
+}
+
+/// Draws one red square through `matrix`: `center` plus or minus `half` in x and y.
+Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		sw.registerVertexShader("v", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x2 c = corner(inp.vertexId) * half;
+			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
+		});
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), label = "p"));
+		try {
+			GPUTexture rt = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder("square");
+				enc.beginRenderPass(ColorAttachmentDesc(rt.id));
+				enc.setRenderPipeline(pipe.id);
+				enc.draw(6);
+				enc.endRenderPass();
+				dev.queue.submit(enc.finish());
+				return redOf(rt);
+			} finally { rt.close(); }
+		} finally { pipe.close(); }
+	} finally { dev.close(); }
+}
+
+void check(string name, Camera2D cam, f32x2 at, bool above) {
+	Red red = drawSquare(cam.viewProjectionMatrix, f32x3(at.x, at.y, 0.5), 2.0);
+	f32x2 picked = cam.worldToScreen(at);
+	f32x2 back = cam.screenToWorld(picked);
+	bool drawnThere = red.count > 0 && Math.abs(red.x - f64(picked.x)) < 1.0 && Math.abs(red.y - f64(picked.y)) < 1.0;
+	bool roundTrip = Math.abs(f64(back.x - at.x)) < 1e-3 && Math.abs(f64(back.y - at.y)) < 1e-3;
+	Console.print(f"{name} {drawnThere} {roundTrip} {(picked.y < f32(32.0)) == above}");
+}
+
+@test void aCamera2dDrawsWhereWorldToScreenSays() {
+	Test.prints(["plain true true true", "moved true true true", "turned true true true"]);
+	Camera2D plain = Camera2D(64.0, 64.0, 1.0);
+	check("plain", plain, f32x2(12.0, 20.0), true);
+	Camera2D moved = Camera2D(64.0, 64.0, 2.0);
+	moved.position = f32x2(100.0, -40.0);
+	check("moved", moved, f32x2(106.0, -48.0), false);
+	Camera2D turned = Camera2D(64.0, 64.0, 1.5);
+	turned.position = f32x2(5.0, 5.0);
+	turned.rotation = 0.6;
+	check("turned", turned, f32x2(7.0, 17.0), true);
+}
+
+@test void aTurnedCamera2dStaysInsideItsWorldBounds() {
+	Test.prints(["true", "true", "true", "true", "true"]);
+	Camera2D cam = Camera2D(800.0, 600.0, 1.0);
+	cam.worldBounds = Bounds2D(f32x2(0.0, 0.0), f32x2(2000.0, 2000.0));
+	cam.position = f32x2(0.0, 0.0);
+	Vector<f32> turns = [0.0, 0.785398, 1.5707964, 2.5];
+	for turn in turns {
+		cam.rotation = turn;
+		cam.position = f32x2(0.0, 5000.0);
+		Bounds2D seen = cam.visibleWorld;
+		Console.print(seen.min.x > -0.01 && seen.min.x < 0.01 && seen.max.y < 2000.01 && seen.max.y > 1999.99);
+	}
+	cam.rotation = 0.0;
+	cam.position = f32x2(0.0, 0.0);
+	cam.rotation = 0.785398;
+	f32x2 after = cam.visibleWorld.min;
+	Console.print(after.x > -0.01 && after.y > -0.01);
+}

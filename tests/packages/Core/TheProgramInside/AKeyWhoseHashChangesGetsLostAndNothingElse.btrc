@@ -1,0 +1,96 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+/// Which call of `hashCode` throws, counted from 1.
+class Hash { public static i64 calls = 0; public static i64 throwsAt = 0; public static i64 thrown = 0; }
+
+class Key implements IHashable {
+	public i64 id;
+	public i64 salt = 0;
+	public Key(i64 id) { self.id = id; }
+	public u64 hashCode() {
+		Hash.calls += 1;
+		if (Hash.calls == Hash.throwsAt) { throw StateError("no hash"); }
+		return u64(self.id + self.salt);
+	}
+	public bool operator ==(Key other) { return self.id == other.id; }
+}
+
+void run() {
+	i64 wrong = 0;
+	Vector<i64> salts = [1, -1, 7, 77, 1000, i64(1) << 40];
+	for (i64 size = 1; size <= 20; size += 1) {
+		for (i64 changed = 0; changed < size; changed += 1) {
+			for salt in salts {
+				WeightedCache<Key, i64> cache = WeightedCache<Key, i64>(size + 1);
+				Map<Key, i64> map = {};
+				Set<Key> set = Set<Key>();
+				Vector<Key> keys = [];
+				for (i64 id = 0; id < size; id += 1) {
+					keys.push(Key(id));
+					cache.put(keys[id], id);
+					map[keys[id]] = id;
+					set.add(keys[id]);
+				}
+				keys[changed].salt = salt;
+				// The table grows, and then the cache lets the first entries go, the changed one among them.
+				for (i64 id = size; id < size * 3 + 10; id += 1) {
+					keys.push(Key(id));
+					cache.put(keys[id], id);
+					map[keys[id]] = id;
+					set.add(keys[id]);
+					if (id == size + 1) { keys[changed].salt = salt * 3; }
+					for (i64 other = 0; other <= id; other += 1) {
+						i64? cached = cache.peek(keys[other]);
+						i64? mapped = map[keys[other]];
+						if (cached != null && cached != other || mapped != null && mapped != other) { wrong += 1; }
+						if (other != changed && (mapped == null || !set.has(keys[other]) || (cached != null) != (other >= id - size))) { wrong += 1; }
+					}
+				}
+				if (cache.length != size + 1 || cache.totalWeight != size + 1) { wrong += 1; }
+			}
+		}
+	}
+	Console.print(f"wrong {wrong}");
+}
+
+@test void aKeyWhoseHashChangesGetsLostAndNothingElse() {
+	Test.prints(["wrong 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

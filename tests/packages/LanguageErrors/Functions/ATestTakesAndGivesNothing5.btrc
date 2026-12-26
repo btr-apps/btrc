@@ -1,0 +1,7 @@
+//! Moved from test_test_functions.TestFunctions.
+
+class Store { @test static void shared() {} } // 15: error E0122: '@test' is for a function or a member function that takes nothing and returns nothing
+
+void aTestTakesAndGivesNothing5() {
+	Console.print("");
+}
