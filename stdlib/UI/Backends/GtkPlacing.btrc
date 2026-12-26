@@ -150,18 +150,16 @@ class PlacedBox {
 			if (gtk_widget_should_layout(child.widget) == 0) {
 				continue;
 			}
-			Rect frame = child.frame;
-			i32 left = i32(Math.round(frame.x));
-			i32 top = i32(Math.round(frame.y));
-			i32 wide = i32(Math.round(frame.right)) - left;
-			i32 high = i32(Math.round(frame.bottom)) - top;
+			Rect frame = child.frame.snapped(1.0);
+			i32 wide = i32(frame.width);
+			i32 high = i32(frame.height);
 			// A widget never gets less than it needs. One that needs more than its place stays in the middle of it.
 			var (leastWidth, _naturalWidth) = gtk_widget_measure(child.widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
 			i32 givenWidth = Math.max(wide, leastWidth);
 			var (leastHeight, _naturalHeight) = gtk_widget_measure(child.widget, code(GTK_ORIENTATION_VERTICAL()), givenWidth);
 			i32 givenHeight = Math.max(high, leastHeight);
-			f64 x = f64(left - (givenWidth - wide) / 2) + child.shift.x;
-			f64 y = f64(top - (givenHeight - high) / 2) + child.shift.y;
+			f64 x = frame.x - f64((givenWidth - wide) / 2) + child.shift.x;
+			f64 y = frame.y - f64((givenHeight - high) / 2) + child.shift.y;
 			if (x == Math.floor(x) && y == Math.floor(y)) {
 				gtk_widget_size_allocate(child.widget, GdkRectangle(i32(x), i32(y), givenWidth, givenHeight), -1);
 			} else {

@@ -373,7 +373,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			place.box?.move(child, frame);
 		}
 		// As large as GTK makes it, which has whole points.
-		Size shown = Size(Math.round(frame.right) - Math.round(frame.x), Math.round(frame.bottom) - Math.round(frame.y));
+		Size shown = frame.snapped(1.0).size;
 		peer.drawing?.place(shown, self.backingScale);
 		peer.fillImage(shown);
 		sheet?.resize(shown);
@@ -948,8 +948,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		NodePlace? place = self.places[handle];
 		PlacedChild? child = place.child;
 		if (child != null) {
-			f64 scale = self.backingScale;
-			place.box?.shift(child, Point(Math.round(x * scale) / scale, Math.round(y * scale) / scale));
+			place.box?.shift(child, Point(x, y).snapped(self.backingScale));
 		}
 	}
 
