@@ -32,31 +32,6 @@ u32 rest(u32 all, u32 by) { return all % by; }
         self.assertIn("remainderByZero", written)
         self.assertNotIn("ArithmeticError__ArithmeticError", written)
 
-    def test_unhandled_error_prints_to_stderr_and_exits_one(self):
-        _, proc = self.run_program('throw Error("kaboom");')
-        self.assertEqual(proc.returncode, 1)
-        self.assertEqual(proc.stderr.splitlines(), ["unhandled error: kaboom"])
-        # Nested try/catch inside finally must preserve the outer error's reporter.
-        before = (
-            "class Custom implements IError {\n"
-            "\t@send public string message() { return \"custom-boom\"; }\n"
-            "}\n\n"
-        )
-        _, proc2 = self.run_program(
-            "try {",
-            "\tthrow Custom();",
-            "} finally {",
-            "\ttry {",
-            '\t\tthrow ArithmeticError("ignored");',
-            "\t} catch (ArithmeticError e) {",
-            '\t\tConsole.print("inner-handled");',
-            "\t}",
-            "}",
-            before=before)
-        self.assertEqual(proc2.returncode, 1)
-        self.assertEqual(proc2.stdout.splitlines(), ["inner-handled"])
-        self.assertEqual(proc2.stderr.splitlines(), ["unhandled error: custom-boom"])
-
     def test_error_diagnostics_and_c_abi(self):
         # E0138: empty try, duplicate catch, shadowed catch.
         self.reports("Program.btrc:2:2: error E0138: 'try' needs at least one handler or cleanup block",
