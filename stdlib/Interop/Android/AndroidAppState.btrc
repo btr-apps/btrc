@@ -1,6 +1,7 @@
 //! AndroidAppState: what a program knows of its app on Android, and the questions that the app asks a person.
 
 import Library.Interop.Android.{AndroidPermissions, RawAndroidApp, RawNDK};
+import Library.Interop.Posix.Raw;
 
 /// The number of our requests for the activity's `onRequestPermissionsResult`. Nobody reads it there: when the app is in front again, it
 /// looks what it may do.
@@ -300,4 +301,12 @@ string? factIn(Context context, string name) {
 	Field? field = kind == null ? null : Class_getField(kind, "metaData");
 	JavaObject? all = field == null ? null : Field_get(field, info);
 	return all == null ? null : BaseBundle_getString(all, f"btrc.{name}");
+}
+
+/// Has the variable `name` name `folder` for all code of the program, unless it names one already.
+void nameFolder(string name, JavaObject? folder) {
+	string? path = folder == null ? null : File_getPath(folder);
+	if (path != null && getenv(name) == null) {
+		setenv(name, path, 1);
+	}
 }

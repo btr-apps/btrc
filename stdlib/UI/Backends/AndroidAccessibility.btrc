@@ -7,7 +7,7 @@ import Library.UI.Backends.{AndroidControls, AndroidFades, AndroidLook, AndroidP
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
@@ -21,6 +21,8 @@ const i32 CLOSE = 0x80000;
 const i32 HAS_UNIQUE_IDS = 33;
 /// `AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED`: what TalkBack knows of a view is old.
 const i32 CONTENT_CHANGED = 0x800;
+/// The first version of Android in which a view says its value in words.
+const i32 HAS_STATE_TEXTS = 30;
 /// The first version of Android in which a view says whether it's open, and how it says that.
 const i32 HAS_OPEN_VIEWS = 36;
 const i32 CLOSED_VIEW = 1;
@@ -81,8 +83,8 @@ i32 countOf(i64 many) {
 	return i32(Math.min(many, i64(I32_MAX)));
 }
 
-/// Tells TalkBack of the node `handle`.
-void describe(ControlHost host, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
+/// Tells TalkBack of the node `handle`, with the words of `context`.
+void describe(Context context, ControlHost host, Handle<View> handle, ControlKind kind, AccessibilityNodeInfo spoken) {
 	ViewTree tree = host.tree;
 	if (isTextControl(kind)) {
 		string name = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
@@ -93,7 +95,13 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 		// Android's own class for it is a box to check, which TalkBack would say.
 		AccessibilityNodeInfo_setClassName(spoken, "android.widget.Button");
 		AccessibilityNodeInfo_setCheckable(spoken, false);
+		AccessibilityNodeInfo_setContentDescription(spoken, openerNameOf(tree, handle, nameOfOpener(context, false), nameOfOpener(context, true)));
 		showOpen(spoken, tree.isChecked(handle));
+	} else if (kind == ControlKind.Slider) {
+		string value = valueTextOf(host, handle);
+		if (!value.isEmpty && android_get_device_api_level() >= HAS_STATE_TEXTS) {
+			AccessibilityNodeInfo_setStateDescription(spoken, value);
+		}
 	} else if (isListOf(host, handle)) {
 		ShownItem? one = itemIn(host, handle);
 		AccessibilityNodeInfo_setCollectionInfo(spoken, always(AccessibilityNodeInfo_CollectionInfo_obtain(countOf(one.count || 0), 1, one.level != null)));

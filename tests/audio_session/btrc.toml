@@ -21,3 +21,9 @@ symbols = [
 
 [native.bindings.resources]
 AppleRef = { types = ["NSString", "NSDictionary", "NSMutableDictionary", "NSNumber", "NSNotificationCenter", "AVAudioSession", "id"], retain = "CFRetain", release = "CFRelease" }
+
+[app]
+identifier = "btrc.audiosession"
+
+[app.asks]
+microphone = "A test counts the blocks that it gets, and keeps none of them"
