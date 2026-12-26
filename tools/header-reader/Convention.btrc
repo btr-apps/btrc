@@ -1,6 +1,6 @@
 //! Convention: what the binder's convention says of C, and what each word says that can stand in a declaration.
 
-import HeaderReader.Names;
+import HeaderReader.{Names, Source};
 import Library.Core.Data.{JSON, JSONNode};
 
 /// What a word is that can stand in the type of a declaration.
@@ -104,6 +104,8 @@ class Convention {
 	const Map<string, string> texts = Map<string, string>();
 	/// Whether a plain `char` has no sign.
 	const bool isCharUnsigned;
+	/// The rows of the table whose macro in `when` the compiler has, each as this macro. Their types are the ones in `then`.
+	const Set<string> held;
 	/// The type of btrc that C's `_Bool` is.
 	const string boolType;
 	const string constWord;
@@ -119,11 +121,20 @@ class Convention {
 	private const Vector<bool> attributes = [];
 	private const Vector<bool> pointers = [];
 
-	Convention(Names names, JSONNode said, bool isCharUnsigned) {
+	/// `macros` are the ones that the compiler has after the last line.
+	Convention(Names names, JSONNode said, Map<string, Macro> macros) {
 		JSONNode syntax = said["syntax"];
+		Set<string> held = Set<string>();
+		for map in said["types"].fields {
+			string when = map.value["when"].textOr("");
+			i64 end = when.indexOf("=");
+			if (end >= 0 && macros[when.slice(0, end)].body == when.sliceFrom(end + 1)) {
+				held.add(when);
+			}
+		}
 		Map<string, IntegerType> integers = {};
 		for map in said["types"].fields {
-			JSONNode range = said["ranges"][typeIn(map.value, isCharUnsigned)];
+			JSONNode range = said["ranges"][typeIn(map.value, held)];
 			if (range.exists) {
 				bool isSigned = range.items[0].boolean && map.value["check"].textOr("") != "nonNegative";
 				integers[map.key] = IntegerType(isSigned, range.items[1].integer);
@@ -133,7 +144,8 @@ class Convention {
 		self.names = names;
 		self.syntax = syntax;
 		self.maps = said["types"];
-		self.isCharUnsigned = isCharUnsigned;
+		self.held = held;
+		self.isCharUnsigned = macros.has("__CHAR_UNSIGNED__");
 		self.boolType = said["flag"].text;
 		self.constWord = wordsOf(syntax, "const_tok").first() || "";
 		self.integers = integers;
@@ -199,7 +211,7 @@ class Convention {
 	/// The type of btrc for a type of C, or "" for one that the convention has none for.
 	string typeOf(string foreign) {
 		JSONNode map = self.maps[foreign];
-		return map.exists ? typeIn(map, self.isCharUnsigned) : "";
+		return map.exists ? typeIn(map, self.held) : "";
 	}
 
 	/// The number of a word, for which there is room in every list then.
@@ -378,9 +390,9 @@ Vector<string> wordsOf(JSONNode syntax, string role) {
 	return words;
 }
 
-/// The type of btrc in a row of the convention. A plain `char` has two.
-string typeIn(JSONNode map, bool isCharUnsigned) {
-	return isCharUnsigned && map["unsigned"].exists ? map["unsigned"].text : map["to"].text;
+/// The type of btrc in a row of the convention, which has another one in `then` for some compilers.
+string typeIn(JSONNode map, Set<string> held) {
+	return held.has(map["when"].textOr("")) ? map["then"].text : map["to"].text;
 }
 
 Set<string> textsOf(Vector<string> texts) {
