@@ -2,6 +2,9 @@
 # move.py writes this file.
 
 [moved.Audio]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = ["Audio aBlockLongerThanThePreparedOneIsWhole"]
 "test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = ["Audio aChainKeepsStateUntilTheRateChanges"]
 "test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = ["Audio aFilterTakesAParameterUpWithItsNextBlock"]
@@ -25,10 +28,8 @@
 "test_stdlib_audio.TestLibraryAudio.test_midi_mpe_and_transport" = ["Audio midiMpeAndTransport"]
 "test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = ["Audio realtimeDspEffectEnforcement"]
 "test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = ["Audio wavAndFlacCodecs"]
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = ["Audio aPlanThatIsPublishedWhileAnotherOneIs"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = ["Audio anEditOfABusMixer"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = ["Audio anEditOfASignalGraph"]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = ["Audio anEditOfAnEffectChain"]
+"test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = ["AudioErrors anAudioThreadCannotEditAGraph"]
+"test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"]
 
 [moved.Concurrency]
 "test_threads.Threads.test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes" = ["Concurrency aClosureWithAnAtomicCanChangeTheObjectsThatItMakes"]
@@ -520,6 +521,47 @@
 "test_optionals.Optionals.test_an_optional_isnt_its_value" = ["LanguageErrorsWithoutCore anOptionalIsntItsValue1", "LanguageErrorsWithoutCore anOptionalIsntItsValue2", "LanguageErrorsWithoutCore anOptionalIsntItsValue3", "LanguageErrorsWithoutCore anOptionalIsntItsValue4", "LanguageErrorsWithoutCore anOptionalIsntItsValue5", "LanguageErrorsWithoutCore anOptionalIsntItsValue6"]
 "test_optionals.Optionals.test_the_error_is_at_the_first_optional_that_has_to_be_checked" = ["LanguageErrorsWithoutCore theErrorIsAtTheFirstOptionalThatHasToBeChecked1", "LanguageErrorsWithoutCore theErrorIsAtTheFirstOptionalThatHasToBeChecked2"]
 
+[moved.Layouts]
+"test_array_elements.Elements.test_a_changed_element_leaves_what_is_known_about_other_lists" = ["Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists1", "Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists2"]
+"test_array_elements.Elements.test_a_destructor_can_run_while_an_element_changes" = ["Layouts aDestructorCanRunWhileAnElementChanges1", "Layouts aDestructorCanRunWhileAnElementChanges2", "Layouts aDestructorCanRunWhileAnElementChanges3", "Layouts aDestructorCanRunWhileAnElementChanges4", "Layouts aDestructorCanRunWhileAnElementChanges5"]
+"test_array_elements.Elements.test_a_method_changes_the_list_that_its_struct_is_in" = ["Layouts aMethodChangesTheListThatItsStructIsIn"]
+"test_array_elements.Elements.test_a_method_that_calls_nothing_changes_its_own_structure" = ["Layouts aMethodThatCallsNothingChangesItsOwnStructure"]
+"test_array_elements.Elements.test_a_shorter_vector_is_checked_again" = ["Layouts aShorterVectorIsCheckedAgain"]
+"test_array_elements.Elements.test_a_struct_in_a_fixed_array_is_changed_in_place" = ["Layouts aStructInAFixedArrayIsChangedInPlace"]
+"test_array_elements.Elements.test_a_struct_in_a_vector_is_changed_in_place" = ["Layouts aStructInAVectorIsChangedInPlace"]
+"test_array_elements.Elements.test_a_write_arrives_in_the_array_that_the_program_names" = ["Layouts aWriteArrivesInTheArrayThatTheProgramNames1", "Layouts aWriteArrivesInTheArrayThatTheProgramNames2"]
+"test_array_elements.Elements.test_an_index_is_read_before_the_value" = ["Layouts anIndexIsReadBeforeTheValue"]
+"test_array_elements.Elements.test_an_operand_that_changes_the_index_of_another" = ["Layouts anOperandThatChangesTheIndexOfAnother"]
+"test_array_elements.Elements.test_counted_parts_of_an_element_are_released" = ["Layouts countedPartsOfAnElementAreReleased"]
+"test_array_elements.Elements.test_the_list_keeps_its_length_while_a_method_changes_an_element" = ["Layouts theListKeepsItsLengthWhileAMethodChangesAnElement"]
+"test_array_elements.Elements.test_the_object_of_a_changed_element_lasts_until_the_change_is_done" = ["Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone1", "Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone2"]
+"test_array_elements.Elements.test_two_lists_exchange_their_values" = ["Layouts twoListsExchangeTheirValues"]
+"test_array_elements.Elements.test_what_a_place_is_found_with_runs_in_the_order_that_it_is_written_in" = ["Layouts whatAPlaceIsFoundWithRunsInTheOrderThatItIsWrittenIn"]
+"test_array_elements.Elements.test_what_the_change_needs_is_evaluated_before_the_element_is_read" = ["Layouts whatTheChangeNeedsIsEvaluatedBeforeTheElementIsRead"]
+"test_array_elements.Elements.test_what_was_checked_for_null_is_still_checked" = ["Layouts whatWasCheckedForNullIsStillChecked"]
+"test_array_elements.Shifts.test_the_upper_bits_of_a_number_are_an_index_in_range" = ["Layouts theUpperBitsOfANumberAreAnIndexInRange"]
+"test_layouts.Records.test_a_record_is_read_and_written_with_nothing_between_its_fields" = ["Layouts aRecordIsReadAndWrittenWithNothingBetweenItsFields"]
+"test_layouts.Records.test_realtime_code_reads_and_writes_a_record" = ["Layouts realtimeCodeReadsAndWritesARecord"]
+"test_layouts.Records.test_the_words_of_a_layout_are_free_names" = ["Layouts theWordsOfALayoutAreFreeNames"]
+"test_layouts.Sizes.test_a_large_array_in_an_object_a_constant_and_a_type" = ["Layouts aLargeArrayInAnObjectAConstantAndAType"]
+"test_layouts.Addresses.test_a_field_with_the_address_of_a_value_that_nothing_else_names" = ["Layouts aFieldWithTheAddressOfAValueThatNothingElseNames"]
+"test_layouts.Elements.test_every_way_to_write_an_element_at_an_index_that_is_not_proven" = ["Layouts everyWayToWriteAnElementAtAnIndexThatIsNotProven"]
+"test_layouts.Passing.test_a_field_that_the_call_changes_is_copied" = ["Layouts aFieldThatTheCallChangesIsCopied"]
+"test_layouts.Passing.test_a_variable_that_never_changes_is_another_name" = ["Layouts aVariableThatNeverChangesIsAnotherName"]
+"test_layouts.Passing.test_a_variable_that_the_call_changes_is_copied" = ["Layouts aVariableThatTheCallChangesIsCopied"]
+"test_layouts.Passing.test_members_that_generated_code_calls" = ["Layouts membersThatGeneratedCodeCalls"]
+"test_layouts.Meanwhile.test_a_lambda_changes_it" = ["Layouts aLambdaChangesIt"]
+"test_layouts.Meanwhile.test_a_method_that_the_called_one_calls_changes_it" = ["Layouts aMethodThatTheCalledOneCallsChangesIt"]
+"test_layouts.Meanwhile.test_a_range_over_it_changes_it" = ["Layouts aRangeOverItChangesIt"]
+"test_layouts.Meanwhile.test_another_variable_has_the_same_object" = ["Layouts anotherVariableHasTheSameObject"]
+"test_layouts.Meanwhile.test_one_element_is_changed" = ["Layouts oneElementIsChanged"]
+"test_layouts.Meanwhile.test_the_field_is_replaced_whole" = ["Layouts theFieldIsReplacedWhole"]
+"test_static_fields.FirstUse.test_a_field_is_made_once_when_something_reads_it" = ["Layouts aFieldIsMadeOnceWhenSomethingReadsIt"]
+"test_static_fields.FirstUse.test_a_private_constructor_makes_the_value_of_a_class_with_an_interface" = ["Layouts aPrivateConstructorMakesTheValueOfAClassWithAnInterface"]
+"test_static_fields.FirstUse.test_a_value_that_cannot_be_made_is_tried_again" = ["Layouts aValueThatCannotBeMadeIsTriedAgain"]
+"test_static_fields.FirstUse.test_threads_that_come_at_once_get_one_value" = ["Layouts threadsThatComeAtOnceGetOneValue"]
+"test_structs.Structs.test_a_part_of_an_element_with_references_can_be_written" = ["Layouts aPartOfAnElementWithReferencesCanBeWritten"]
+
 [moved.ML]
 "test_ml_formats.GgufFiles.test_an_unknown_type_refuses_only_its_own_tensor" = ["ML anUnknownTypeRefusesOnlyItsOwnTensor"]
 "test_ml_formats.GgufFiles.test_no_choice_of_names_makes_a_header_slow_to_read" = ["ML noChoiceOfNamesMakesAHeaderSlowToRead"]
@@ -668,6 +710,15 @@
 "test_changes.Ranges.test_a_range_over_the_memory_of_a_list" = ["Memory aRangeOverTheMemoryOfAList1", "Memory aRangeOverTheMemoryOfAList2", "Memory aRangeOverTheMemoryOfAList3", "Memory aRangeOverTheMemoryOfAList4", "Memory aRangeOverTheMemoryOfAList5"]
 
 [moved.Net]
+"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = ["Net algorithmsQuicksortTreeAndHashTable"]
+"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = ["Net classesInheritanceGenericsAndFunctions"]
+"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = ["Net coreSinEatingHelpers"]
+"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = ["Net jsonTapeQueriesAndATomlTree"]
+"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = ["Net memoryArcCyclesWeakAndExceptions"]
+"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = ["Net stdlibCrossPackageAllFive"]
+"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = ["Net step16Round2SafetyRegressions"]
+"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = ["Net everyAlertOfTheRfcHasAName"]
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"]
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = ["Net livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits"]
 "test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = ["Net fileAndDirectoryLifecycle"]
 "test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = ["Net syncJobsAndProcessMetrics"]
@@ -676,15 +727,6 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Net liveTcpUdpLoopbackAndDns"]
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["Net liveUnixLoopback"]
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = ["Net urlMimeHttpStatusAndCodec"]
-"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = ["Net everyAlertOfTheRfcHasAName"]
-"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"]
-"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = ["Net algorithmsQuicksortTreeAndHashTable"]
-"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = ["Net classesInheritanceGenericsAndFunctions"]
-"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = ["Net coreSinEatingHelpers"]
-"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = ["Net jsonTapeQueriesAndATomlTree"]
-"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = ["Net memoryArcCyclesWeakAndExceptions"]
-"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = ["Net stdlibCrossPackageAllFive"]
-"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = ["Net step16Round2SafetyRegressions"]
 
 [moved.Scripting]
 "test_scripting_memory.ScriptMemory.test_a_limit_stops_the_search_and_leaves_everything_as_it_was" = ["Scripting aLimitStopsTheSearchAndLeavesEverythingAsItWas"]
@@ -817,6 +859,8 @@
 "test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"]
 
 [left.Audio]
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
+"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = "an error in the line of main"
 
 [left.Concurrency]
 "test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"
@@ -877,6 +921,13 @@
 "test_inheritance.Inheritance.test_a_class_implements_interfaces" = "aClassImplementsInterfaces7: expected 95: error E0101: 'super.' is for a function that is called on an object, got 53: error E0101: 'super.' is for a function that is called on an object"
 "test_packages.Packages.test_a_declaration_says_once_who_can_use_it" = "aDeclarationSaysOnceWhoCanUseIt6: expected 1: error E0122: 'public' is for a declaration with a name, which other code can use, got no error"
 
+[left.Layouts]
+"test_array_elements.Elements.test_a_task_cannot_change_an_element_that_another_thread_has" = "an error in the line of main"
+"test_structs.Structs.test_generics_empty_cycles_optionals_containers_and_interfaces" = "an error in the line of main"
+"test_structs.Structs.test_migration_box_layout_order_dsp_bounds_and_plain_data_enum" = "an error in the line of main"
+"test_structs.Structs.test_mut_methods_properties_operators_statics_and_closures" = "an error in the line of main"
+"test_structs.Structs.test_pod_and_rc_structs_lifecycle_and_copy_semantics" = "an error in the line of main"
+
 [left.ML]
 
 [left.Memory]
@@ -893,8 +944,8 @@
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:36665': connection refused (code 111)"
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:44741': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: line 1 that it prints is \"send: connection reset by peer (code 104) after 241 ms\", not \"timed out in time\""
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: line 1 that it prints is \"send: connection reset by peer (code 104) after 242 ms\", not \"timed out in time\""
 
 [left.Scripting]
 "test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"

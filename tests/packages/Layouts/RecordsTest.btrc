@@ -1,0 +1,70 @@
+//! Moved from test_layouts.Records.
+
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+@layout(little) public struct ZipEnd { public u32 signature = 0x06054B50; public u16 disk = 0; public u8 kind = 0; public u32 offset = 0; }
+
+@layout(big) struct Udp { public u16 source = 0; public u16 target = 0; public i64 wide = 0; public f32 half = 0.5; public u8[3] tail = [0; 3]; public u16[2] words = [0; 2]; public ZipEnd inner = ZipEnd(); }
+
+void show(MemoryRange<u8> bytes) {
+	string text = "";
+	for each in bytes { text += f"{each} "; }
+	Console.print(text);
+}
+
+@test void aRecordIsReadAndWrittenWithNothingBetweenItsFields() {
+	Test.prints([
+		"255 80 75 5 6 2 1 7 4 3 2 1 ", "11 12", "true true",
+		"0 0 0 0 1 0 2 255 255 255 255 255 255 255 254 63 0 0 0 1 2 3 0 4 0 5 80 75 5 6 2 1 7 4 3 2 1 ", "34",
+		"true -2 0.5 5 258 true", "a record reaches past the end of the bytes",
+		"a record reaches past the end of the bytes", "a record reaches past the end of the bytes",
+	]);
+	ZipEnd end = ZipEnd(disk = 258, kind = 7, offset = 0x01020304);
+	ByteWriter writer = ByteWriter();
+	writer.writeU8(255);
+	writer.write(end);
+	MemoryRange<u8> bytes = writer.toMemoryRange();
+	show(bytes);
+	Console.print(f"{Bytes.sizeOf<ZipEnd>()} {bytes.length}");
+	ZipEnd again = bytes.read<ZipEnd>(1);
+	Console.print(f"{again == end} {again.offset == 0x01020304}");
+	Udp packet = Udp(source = 1, target = 2, wide = -2, tail = [1, 2, 3], words = [4, 5], inner = end);
+	MemoryRange<u8> room = MemoryRange.allocate<u8>(Bytes.sizeOf<Udp>() + 3);
+	room.write(3, packet);
+	show(room);
+	Console.print(f"{Bytes.sizeOf<Udp>()}");
+	ByteReader reader = ByteReader(room.sliceFrom(3));
+	Udp back = reader.read<Udp>();
+	Console.print(f"{back == packet} {back.wide} {back.half} {back.words[1]} {back.inner.disk} {reader.isEOF}");
+	try { room.write(4, packet); } catch (FormatError e) { Console.print(e.message()); }
+	try { Console.print(bytes.read<ZipEnd>(2).disk); } catch (FormatError e) { Console.print(e.message()); }
+	try { Console.print(bytes.read<ZipEnd>(-1).disk); } catch (FormatError e) { Console.print(e.message()); }
+}
+
+@layout(little) struct Header { public u8 id = 0; public u16 length = 0; }
+
+@realtime i32 roundTrip(MemoryRange<u8> bytes, i64 at) {
+	if (!bytes.tryWrite(at, Header(7, 300))) { return -1; }
+	Header? found = bytes.tryRead<Header>(at);
+	return found == null ? -2 : i32(found.id) + i32(found.length);
+}
+
+@test void realtimeCodeReadsAndWritesARecord() {
+	Test.prints(["307 -1 -1", "7 44 1 true"]);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+	Console.print(f"{roundTrip(bytes, 5)} {roundTrip(bytes, 6)} {roundTrip(bytes, -1)}");
+	Console.print(f"{bytes[5]} {bytes[6]} {bytes[7]} {bytes.tryRead<Header>(6) == null}");
+}
+
+@align(16) @layout(big) struct Outer { u16 little = 0; public static i64 count = 3; }
+
+@test void theWordsOfALayoutAreFreeNames() {
+	Test.prints(["5 6 3 16 24930"]);
+	i64 big = 5;
+	i64 layout = 6;
+	Console.print(f"{big} {layout} {Outer.count} {@alignOf<Outer>()} {"ab".toBytes().read<Outer>().little}");
+}

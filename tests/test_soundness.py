@@ -300,7 +300,7 @@ class Soundness(Programs):
         refused("@ui void f(Vector<Loud> all) { all.clear(); }", "Storage.shorten > Memory.destroy > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all) { all.pop(); }", "Vector.pop > Memory.take > Loud > Loud.~")
         refused("@ui void f(Vector<Loud> all, Loud one) { all[0] = one; }",
-                "Vector.operator []= > Loud > Loud.~")
+                "Vector.operator []= > Memory.replace > Loud > Loud.~")
         refused("@ui void f() { Loud mine = Loud(); }", "via f > Loud > Loud.~")
         refused("@ui void f() { Loud(); }", "via f > Loud > Loud.~")
         refused("Loud make() { return Loud(); }\n@ui void f() { Loud mine = make(); }", "via f > make > Loud > Loud.~")
