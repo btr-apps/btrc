@@ -44,7 +44,7 @@ from .queries import Untracked, as_rules
 from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
-from .symbol_table import full, members, named, qualified, usable
+from .symbol_table import full, members, named, qualified, repeated, usable
 
 
 class Stages(Annotations, Constants, Run):
@@ -52,6 +52,7 @@ class Stages(Annotations, Constants, Run):
     runs = jobs.RUNS
 
     def setup(self) -> str:
+        """Loads the language here, and returns the Python a worker runs first to load it there."""
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
@@ -171,7 +172,7 @@ class Stages(Annotations, Constants, Run):
         functions, types, variables, aliases = {}, {}, {}, {}
         declared = (parsed or {}).get("declarations", [])
         _, interfaces = yield from self.interfaces(path, declared)
-        again = decls.repeated(self.language, declared)
+        again = repeated(self.language, declared)
         for each, interface in zip(declared, interfaces):
             owner = split(each["owner"] or "")[0]
             if ((name := interface["name"]) is None or interface["kind"] == "Annotation"
@@ -461,7 +462,7 @@ class Stages(Annotations, Constants, Run):
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries = [], 0  # each error with its declaration and its token there
-        again = decls.repeated(self.language, parsed["declarations"])
+        again = repeated(self.language, parsed["declarations"])
         for declaration, each in zip(parsed["declarations"], made):
             key_of = declaration["label"], declaration["n"]
             reports = each["diagnostics"] + (yield from captures.report(self, path, declaration, each)) if each else []
