@@ -213,6 +213,7 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 }
 
 @test void theDriverSaysWhenNothingTookTheInput() {
+	Test.needs(TestNeed.POSIX);
 	Test.prints([
 		"drag false", "drag false", "pointerUp false", "pointerMove false", "click false", "click false", "click false",
 		"toggleSwitch false", "toggleSwitch false", "textInput false", "setSlider false",

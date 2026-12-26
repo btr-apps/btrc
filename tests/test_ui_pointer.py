@@ -75,7 +75,7 @@ void main() {
 		bool isLoud = true;
 		session.host.onHovered(inner.handle, (pointer) => {
 			heard += 1;
-			if (isLoud) { Console.print(pointer != null ? f"inner {pointer.kind}" : "inner left"); }
+			if (isLoud) { Console.print(pointer != null ? f"inner {pointer.kind} {pointer.pressure}" : "inner left"); }
 		});
 		session.host.onHovered(outer.handle, (pointer) => {
 			heard += 1;
@@ -121,7 +121,7 @@ class PointerTest(test_stdlib_ui.UiProgram):
     def test_the_nearest_view_hears_of_a_pointer_that_isnt_pressed(self):
         """A wheel goes to a view that uses it, unless one that scrolls is nearer. Nothing is allocated for a movement."""
         self.assertEqual(self._run_ui_prog(MOVES), [
-            "inner PointerKind.Pen", "true", "inner left", "outer", "outer left", "false", "inner PointerKind.Mouse", "inner left", "false", "wheel 0 12", "true", "false",
+            "inner PointerKind.Pen 0", "true", "inner left", "outer", "outer left", "false", "inner PointerKind.Mouse 0", "inner left", "false", "wheel 0 12", "true", "false",
             "pinch 2, turn 0.5, moved 3 4", "0 objects for 500 movements, true"])
 
 
