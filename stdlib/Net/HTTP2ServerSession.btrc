@@ -8,6 +8,7 @@ import Library.Net.HTTP1Session;
 import Library.Net.HTTP2Frames;
 import Library.Net.HTTP2Link;
 import Library.Net.HTTP2Request;
+import Library.Net.HTTP2Stream;
 import Library.Net.HTTPAnswer;
 import Library.Net.HTTPDate;
 import Library.Net.HTTPFiles;
@@ -16,17 +17,8 @@ import Library.Net.HTTPService;
 import Library.Net.HTTPWire;
 import Library.System.Poller;
 
-/// The most bytes of data that go into one frame, so that the streams take turns.
-const i64 H2_SEND_BYTES = 16384;
 /// How many of the last streams the connection remembers after their end, to tell a frame that was late from one that is wrong.
 const i64 H2_REMEMBERED_STREAMS = 32;
-
-/// Takes headers that nobody wants, but that change the table of the headers all the same.
-class HTTP2NoReceiver implements IHeaderReceiver {
-	HTTP2NoReceiver() {}
-
-	public void takeHeader(const MemoryRange<u8> name, const MemoryRange<u8> value) {}
-}
 
 /// Answers the requests of one connection. All of them are under way at once. Their functions run one after the other, in the order of the
 /// requests, so one that takes long belongs into `HTTPRoutes.later`.
@@ -62,7 +54,7 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 		self.service = service;
 		self.place = place;
 		self.client = client;
-		self.link = HTTP2Link(true, service.limits.maxHeaderBytes);
+		self.link = HTTP2Link(true, service.limits.maxHeaderBytes, H2_WINDOW);
 		self.since = now;
 		self.now = now;
 	}
@@ -281,7 +273,7 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 		self.block.drop(self.block.length);
 	}
 
-	/// The place of the request on `stream` among those that are under way, or null.
+	/// Which of the requests that are under way has the number `stream`, or null.
 	private i64? placeOf(i64 stream) {
 		for (i64 i = 0; i < self.requests.length; i += 1) {
 			if (self.requests[i].stream == stream) {
@@ -378,27 +370,17 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 	}
 
 	public void growWindow(i64? stream, i64 count) {
-		if (stream == null) {
-			for request in self.requests {
-				request.sendWindow += count;
-				if (request.sendWindow > H2_LARGEST_WINDOW) {
-					throw HTTP2Error(HTTP2Code.FlowControlError, "the window of a stream is too large");
-				}
-			}
-			return;
+		if (stream != null) {
+			self.checkBegun(stream);
 		}
-		self.checkBegun(stream);
-		i64? place = self.placeOf(stream);
-		if (place != null) {
-			HTTP2Request request = self.requests[place];
-			request.sendWindow += count;
-			if (request.sendWindow > H2_LARGEST_WINDOW) {
-				throw HTTP2Error(HTTP2Code.FlowControlError, "the window of a stream is too large", stream);
+		for each in self.requests {
+			if ((stream == null || each.stream == stream) && !each.growWindow(count)) {
+				throw HTTP2Error(HTTP2Code.FlowControlError, "the window of a stream is too large", stream || 0);
 			}
 		}
 	}
 
-	public void drop(i64 stream) {
+	public void drop(i64 stream, string why) {
 		i64? place = self.placeOf(stream);
 		if (place != null) {
 			self.remove(place, true);
@@ -412,8 +394,6 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 	public void takeGoAway(i64 last, u32 code) {
 		self.isStopping = true;
 	}
-
-	public void takePong() {}
 
 	public void takeMostStreams(i64 count) {}
 

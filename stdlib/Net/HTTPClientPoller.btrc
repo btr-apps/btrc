@@ -1,4 +1,4 @@
-//! HTTPClientPoller: the connections of an `HTTPClient` over which the server can say something at any time, such as web sockets.
+//! HTTPClientPoller: the connections of an `HTTPClient` over which the server can say something at any time: web sockets and HTTP/2.
 
 import Library.Core.Concurrency.{Atomic, Mutex};
 import Library.Net.HTTPConnection;
@@ -90,24 +90,22 @@ class HTTPClientPoller {
 	private const HTTPClientTable table;
 	private const Poller poller;
 
-	/// Has room for `capacity` connections at once.
-	HTTPClientPoller(i64 capacity) {
+	/// Has room for `capacity` connections at once. `runsApp` says that they call functions of the program, which the pool does. What only
+	/// answers threads that wait does without the pool, because those can be the pool's.
+	HTTPClientPoller(i64 capacity, bool runsApp) {
 		HTTPClientTable table = HTTPClientTable(capacity);
 		self.table = table;
-		self.poller = Poller(capacity + 1, (place, ready) => table.goOnWithConnection(place, ready));
+		self.poller = Poller(capacity + 1, (place, ready) => table.goOnWithConnection(place, ready), usesPool = runsApp);
 	}
 
 	~HTTPClientPoller() {
 		self.stop(0);
 	}
 
-	/// A place for a new connection to `url`. It's an error if there are too many.
-	@exclusive @send HTTPReservation reserve(string url) {
+	/// A place for a new connection, or null if there are too many.
+	@exclusive @send HTTPReservation? reserve() {
 		i64? index = self.table.takePlace(0);
-		if (index == null) {
-			throw PlatformError("HTTPClient", path = url, kind = ErrorKind.Other, detail = "the client has too many open connections (see maxOpenConnections)");
-		}
-		return HTTPReservation(self.table, self.poller.place(index));
+		return index == null ? null : HTTPReservation(self.table, self.poller.place(index));
 	}
 
 	@noThrow @blocking(threadWait) @send void stop(i64 graceMillis) {

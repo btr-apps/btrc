@@ -741,7 +741,7 @@ public class HTTPCodec {
 	}
 
 	/// Whether a request of this kind says how long its body is even if it has none.
-	private static bool needsLength(HTTPMethod method) {
+	static bool needsLength(HTTPMethod method) {
 		return method == HTTPMethod.Post || method == HTTPMethod.Put || method == HTTPMethod.Patch;
 	}
 

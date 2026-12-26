@@ -6,6 +6,7 @@ import Library.Net.HPACK;
 import Library.Net.HTTP;
 import Library.Net.HTTP1Session;
 import Library.Net.HTTP2Frames;
+import Library.Net.HTTP2Stream;
 import Library.Net.HTTPAnswer;
 import Library.Net.HTTPFiles;
 import Library.Net.HTTPServerExchange;
@@ -13,22 +14,6 @@ import Library.Net.HTTPService;
 import Library.Net.HTTPStatus;
 import Library.Net.HTTPWire;
 import Library.System.Poller;
-
-/// Whether HTTP/2 has something of its own in place of the header `name`, which is about one connection of HTTP/1.1 (RFC 9113, 8.2.2).
-bool isAboutConnection(const MemoryRange<u8> name) {
-	switch (name.length) {
-		case 7:
-			return isTextIgnoringCase(name, "upgrade");
-		case 10:
-			return isTextIgnoringCase(name, "connection") || isTextIgnoringCase(name, "keep-alive");
-		case 16:
-			return isTextIgnoringCase(name, "proxy-connection");
-		case 17:
-			return isTextIgnoringCase(name, "transfer-encoding");
-		default:
-			return false;
-	}
-}
 
 /// Whether two texts are the same but for capital letters.
 bool isSameIgnoringCase(const MemoryRange<u8> one, const MemoryRange<u8> other) {
@@ -115,6 +100,12 @@ class HTTP2Request implements IHeaderReceiver {
 		self.exchange.startOver(HTTPMethod.Get, "HTTP/2", self.left.sliceTo(0), client);
 	}
 
+	/// Lets this side send `count` more bytes, or fewer if that is less than zero. Returns false if that is more than there can be.
+	bool growWindow(i64 count) {
+		self.sendWindow += count;
+		return self.sendWindow <= H2_LARGEST_WINDOW;
+	}
+
 	private void refuse(string problem) {
 		self.problem = self.problem || problem;
 	}
@@ -126,8 +117,9 @@ class HTTP2Request implements IHeaderReceiver {
 			self.isTooLong = true;
 			return;
 		}
-		if (name.isEmpty || self.problem != null) {
-			self.refuse("a header has no name");
+		string? problem = self.problem || headerProblem(name, value);
+		if (problem != null) {
+			self.refuse(problem);
 			return;
 		}
 		if (name[0] == ':') {
@@ -135,17 +127,6 @@ class HTTP2Request implements IHeaderReceiver {
 			return;
 		}
 		self.isPastSpecial = true;
-		for (i64 i = 0; i < name.length; i += 1) {
-			if (ASCII.toLowerByte(name[i]) != name[i]) {
-				self.refuse("a header has capital letters in its name");
-			}
-		}
-		if (isAboutConnection(name) || (isText(name, "te") && !isText(value, "trailers"))) {
-			self.refuse("a header is about the connection");
-		}
-		if (!value.isEmpty && (isBlank(value[0]) || isBlank(value[value.length - 1]))) {
-			self.refuse("the value of a header begins or ends with a blank");
-		}
 		HTTPHeaders headers = self.exchange.request.headers;
 		if (isText(name, "host") && headers.has("Host")) {
 			MemoryRange<u8>? host = headers.bytesOf("Host");

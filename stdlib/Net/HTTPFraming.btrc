@@ -95,7 +95,7 @@ public struct HTTPClientConfig {
 	public string userAgent = "btrc";
 	/// The most bytes that a message of a web socket may have. A server that sends more loses the connection.
 	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
-	/// How many web sockets a client has at once.
+	/// How many web sockets a client has at once, and to how many servers it speaks HTTP/2 at once. With others it speaks HTTP/1.1 then.
 	public i64 maxOpenConnections = HTTP_DEFAULT_MAX_OPEN_CONNECTIONS;
 
 	/// Creates a default `HTTPClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.

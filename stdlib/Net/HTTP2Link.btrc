@@ -32,8 +32,8 @@ interface IHTTP2Streams {
 	/// Hears that `count` more bytes may be sent on `stream`, or on every stream for null, in which case it can be less than zero.
 	void growWindow(i64? stream, i64 count);
 
-	/// Ends `stream` after an error, if it's there. The other side hears of it from the link.
-	void drop(i64 stream);
+	/// Ends `stream` after an error, if it's there. `why` is what the other side did. It hears of the end from the link.
+	void drop(i64 stream, string why);
 
 	/// The last stream that the other side has begun and that this side has dealt with.
 	i64 lastStream();
@@ -41,8 +41,7 @@ interface IHTTP2Streams {
 	/// Hears that the other side takes no streams after `last`.
 	void takeGoAway(i64 last, u32 code);
 
-	/// Hears the answer to a PING of this side, and how many streams the other side takes at once, whenever it says so.
-	void takePong();
+	/// Hears how many streams the other side takes at once, whenever it says so.
 	void takeMostStreams(i64 count);
 }
 
@@ -59,7 +58,7 @@ class HTTP2Link {
 	private i64 blockFrames = 0;
 	private bool hasPreface;
 	private bool hasSettings = false;
-	private HTTP2Window window = HTTP2Window(H2_WINDOW);
+	private HTTP2Window window;
 	private HTTP2Allowance idleFrames = HTTP2Allowance(H2_IDLE_BURST, H2_IDLE_PER_SECOND);
 	private HTTP2Allowance resets = HTTP2Allowance(H2_RESET_BURST, H2_RESET_PER_SECOND);
 	/// How many frames with a new window are due for the data that this side has sent. Others do nothing.
@@ -69,11 +68,14 @@ class HTTP2Link {
 	i64 firstSendWindow { get; private set; } = H2_FIRST_WINDOW;
 	/// The most bytes in a frame that the other side takes.
 	i64 mostInFrame { get; private set; } = H2_FRAME_BYTES;
-	/// Whether the connection has ended after an error. What says so to the other side is in the output.
+	/// Whether the connection has ended, and what the other side did wrong, or an empty text. What says so to it is in the output.
 	bool hasFailed { get; private set; } = false;
+	string problem { get; private set; } = "";
 
-	HTTP2Link(bool isServer, i64 maxHeaderBytes) {
+	/// `window` is how much the other side may send on all streams together, which it has heard already.
+	HTTP2Link(bool isServer, i64 maxHeaderBytes, i64 window) {
 		self.isServer = isServer;
+		self.window = HTTP2Window(window);
 		self.hasPreface = !isServer;
 		// Headers that are a little too long still get an answer that says so. Coded ones are never longer than plain ones.
 		self.maxBlockBytes = 2 * maxHeaderBytes;
@@ -107,9 +109,10 @@ class HTTP2Link {
 				self.take(kind, flags, stream, input.take(H2_FRAME_HEADER_BYTES + length).sliceFrom(H2_FRAME_HEADER_BYTES), wire.output, now, streams);
 			} catch (HTTP2Error e) {
 				if (e.stream == 0) {
+					self.problem = e.message();
 					self.fail(wire.output, streams.lastStream(), e.code);
 				} else {
-					streams.drop(e.stream);
+					streams.drop(e.stream, e.message());
 					self.reset(wire.output, e.stream, e.code, now, streams);
 				}
 			}
@@ -172,16 +175,15 @@ class HTTP2Link {
 			case H2_RESET:
 				self.checkStream(stream != 0);
 				self.checkLength(bytes, 4);
-				if (!self.resets.take(now)) {
+				// A server ends only what the client has asked for.
+				if (self.isServer && !self.resets.take(now)) {
 					throw HTTP2Error(HTTP2Code.EnhanceYourCalm, "too many streams were given up");
 				}
 				streams.takeReset(stream, Bytes.readU32BE(bytes, 0));
 			case H2_PING:
 				self.checkStream(stream == 0);
 				self.checkLength(bytes, 8);
-				if ((flags & H2_ACK) != 0) {
-					streams.takePong();
-				} else {
+				if ((flags & H2_ACK) == 0) {
 					HTTP2Frames.addPing(output, bytes, true);
 				}
 				self.useAllowance(now);

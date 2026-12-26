@@ -180,7 +180,7 @@ public class HTTPClient {
 		return self.transport.openWebSocket(HTTPCall(url, port, true, self.newDeadline(), HTTPRequest(HTTPMethod.Get, "", headers)), listen);
 	}
 
-	/// Ends all connections. A web socket gets a close frame with code 1001 first, and has up to `graceMillis` to send what waits. A client that
+	/// Ends all connections, and takes no more requests. Those that are under way have up to `graceMillis`. A web socket gets a close frame with code 1001 first, and has up to `graceMillis` to send what waits. A client that
 	/// goes away does this by itself, without the time.
 	@blocking(threadWait) @send public void stop(i64 graceMillis = 1000) {
 		self.transport.stop(graceMillis);

@@ -18,6 +18,12 @@ const string[15] HPACK_STATIC_VALUES = [
 ];
 /// The number of the first name that isn't a pseudo-header.
 const i64 HPACK_FIRST_FIELD = 15;
+const i64 HPACK_AUTHORITY = 1;
+/// The numbers of `:method`, whose first value is GET, and of the other values that a client sends.
+const i64 HPACK_METHOD = 2;
+const i64 HPACK_POST = 3;
+const i64 HPACK_PATH = 4;
+const i64 HPACK_HTTPS = 7;
 const i64 HPACK_CONTENT_LENGTH = 28;
 const i64 HPACK_DATE = 33;
 

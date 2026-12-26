@@ -13,6 +13,8 @@ const i64 H2_LARGEST_WINDOW = 2147483647;
 /// How many bytes this side lets the other one send before it hears that they were used, for the connection and for each stream. Data never
 /// waits in memory for a window, so a large one costs nothing.
 const i64 H2_WINDOW = 1048576;
+/// The same for a client, which keeps all of an answer in memory. The larger window is for servers that are fast and far away.
+const i64 H2_CLIENT_WINDOW = 16777216;
 /// What a client sends before its first frame.
 const string H2_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 /// Its first line, which looks like a request of HTTP/1.1.
@@ -104,11 +106,13 @@ struct HTTP2Allowance {
 
 /// What this side still lets the other one send, for a stream or for the connection.
 struct HTTP2Window {
-	private i64 left = H2_FIRST_WINDOW;
+	private const i64 size;
+	private i64 left;
 	private i64 used = 0;
 
 	/// A window that has already told the other side about its `size`.
 	HTTP2Window(i64 size) {
+		self.size = size;
 		self.left = size;
 	}
 
@@ -121,7 +125,7 @@ struct HTTP2Window {
 
 	/// How many bytes the other side may send again, once it's worth a frame, or else 0.
 	@mut i64 giveBack() {
-		if (self.used < H2_WINDOW / 2) {
+		if (self.used < self.size / 2) {
 			return 0;
 		}
 		i64 count = self.used;
@@ -164,6 +168,11 @@ class HTTP2Frames {
 		HTTP2Frames.addHeader(output, 8, H2_GO_AWAY, 0, 0);
 		HTTP2Frames.addNumber(output, u32(lastStream));
 		HTTP2Frames.addNumber(output, u32(code));
+	}
+
+	static void addData(ByteQueue output, i64 stream, const MemoryRange<u8> bytes, bool ends) {
+		HTTP2Frames.addHeader(output, bytes.length, H2_DATA, ends ? H2_END_STREAM : 0, stream);
+		output.push(bytes);
 	}
 
 	static void addPing(ByteQueue output, const MemoryRange<u8> bytes, bool isAnswer) {

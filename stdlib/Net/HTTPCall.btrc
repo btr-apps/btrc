@@ -43,6 +43,14 @@ class HTTPCall {
 		return done;
 	}
 
+	/// The same call once more, which has nothing in common with this one.
+	@exclusive HTTPCall again() {
+		HTTPRequest same = HTTPRequest(self.request.method, self.request.target, self.request.headers.clone(), self.request.body.clone());
+		HTTPCall next = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, same);
+		next.takesCompressed = self.takesCompressed;
+		return next;
+	}
+
 	/// What tells the connections apart that this call can use from the others.
 	string origin() {
 		return f"{self.url.scheme} {self.url.host.toLowerASCII()} {self.port} {self.showsIdentity}";
