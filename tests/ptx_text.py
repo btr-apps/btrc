@@ -20,8 +20,10 @@ def shape(name: str) -> list:
     """What an instruction's operands are: a size, "label", "memory" or "any", from the result on."""
     base, *words = name.split(".")
     types = [SIZES[word] for word in words if word in SIZES]
+    if "wide" in words:  # the product of two numbers has 64 bits, and so has what mad adds to it
+        return [64, 32, 32, 64] if base == "mad" else [64, 32, 32]
     if base in ALIKE:
-        return [64, 32, 32] if "wide" in words else types * {"mad": 4, "fma": 4}.get(base, 2 if base in ("mov", "not", "neg", "abs", "sqrt", "brev") else 3)
+        return types * {"mad": 4, "fma": 4}.get(base, 2 if base in ("mov", "not", "neg", "abs", "sqrt", "brev") else 3)
     return {"shl": [*types, *types, 32], "shr": [*types, *types, 32], "setp": [0, *types, *types],
             "selp": [*types * 3, 0], "cvt": types, "popc": [32, *types], "clz": [32, *types], "cvta": [64, "any"],
             "ld": [*types, "memory"], "st": ["memory", *types], "atom": [*types, "memory", *types * (2 if "cas" in words else 1)],
@@ -111,7 +113,7 @@ def verify_ptx(path: str | Path) -> dict:
     [(entry, parameters)] = found.entries.items()
     errors = gpu_devices.ptx_errors(text, entry)
     assert not errors, f"{errors}\n---\n{text}"
-    multiplied = {int(size) for size in re.findall(r"mul\.wide\.u32 [^;]*, (\d+);", text)}  # an index, by an item's size
+    multiplied = {int(size) for size in re.findall(r"m(?:ul|ad)\.wide\.u32 [^,;]+, [^,;]+, (\d+)[,;]", text)}  # an index, by an item's size
     return {"entry": entry, "parameters": parameters, "used": found.used, "multiplied": multiplied, "text": text}
 
 
