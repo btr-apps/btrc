@@ -34,11 +34,11 @@ def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals:
     return fill(emit.named[named], **vals)
 
 
-def emit_local(writer, local: Local) -> str:
+def emit_local(writer, local: Local, named: str | None = None) -> str:
     """Emits a `Local` read/write expression, dereferencing active boxed capture cells or by-ref receivers."""
     base = writer.raw_local(local)
     if local.by_ref:
-        return layout.deref_by_ref(writer, local.type, base)
+        return layout.deref_by_ref(writer, local.type, base, named or "deref")
     if (local in writer.fn_params or local in writer.renamed) and local not in writer.env_map and (
             local not in writer.boxed_active) and (large := writer.target.by_address(writer.types, local.type)):
         return writer.addressed(large, "value", local.type, base)

@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -75,6 +76,258 @@ void main() {
 	}
 }
 """
+LOOPS = """
+struct Sample {
+	f64 level;
+	u16 count;
+
+	@mut public void bump(u16 by) { self.count += by; }
+}
+void halves(MemoryRange<f32> range) {
+	for (i64 i = 0; i < range.length; i += 1) { range[i] = f32(i); }
+	for (i64 i = 0; i < range.length; i += 1) { range[i] = range[i] * 2 + 1; }
+}
+void doubles(MemoryRange<f64> range, MemoryRange<f64> from) {
+	for (i64 i = 0; i < range.length; i += 1) { from[i] = f64(i); }
+	for (i64 i = 0; i < range.length; i += 1) { range[i] = from[i] * 2 + 1; }
+}
+void samples(MemoryRange<Sample> range) {
+	for (i64 i = 0; i < range.length; i += 1) {
+		range[i].level = f64(i);
+		range[i].count = u16(i);
+	}
+	for (i64 i = 0; i < range.length; i += 1) {
+		range[i].level *= 2;
+		range[i].bump(3);
+	}
+}
+void lanes(MemoryRange<f32x4> range, MemoryRange<i32x4> marks) {
+	for (i64 i = 0; i < range.length; i += 1) {
+		range[i] = f32x4(f32(i));
+		marks[i] = i32x4(i32(i));
+	}
+	for (i64 i = 0; i < range.length; i += 1) {
+		range[i] = range[i] * f32x4(2.0) + f32x4(1.0);
+		range[i].y += 1;
+		marks[i].z -= 1;
+	}
+}
+void main() {
+	i64 count = 1000;
+	i64 wrong = 0;
+	i64 all = 0;
+	for (i64 start = 0; start < 17; start += 1) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(count * 32 + 32);
+		MemoryRange<u8> first = bytes.subrange(start, count * 16);
+		MemoryRange<u8> second = bytes.subrange(start + count * 16 + 3, count * 16);
+		MemoryRange<f32> small = first.sliceTo(count * 4).viewAs<f32>();
+		halves(small);
+		for (i64 i = 0; i < count; i += 1) { wrong += small[i] == f32(i) * 2 + 1 ? 0 : 1; all += 1; }
+		MemoryRange<f64> large = second.sliceTo(count * 8).viewAs<f64>();
+		doubles(large, first.sliceTo(count * 8).viewAs<f64>());
+		for (i64 i = 0; i < count; i += 1) { wrong += large[i] == f64(i) * 2 + 1 ? 0 : 1; all += 1; }
+		MemoryRange<Sample> both = first.viewAs<Sample>();
+		samples(both);
+		for (i64 i = 0; i < count; i += 1) { wrong += both[i].level == f64(i) * 2 && both[i].count == u16(i + 3) ? 0 : 1; all += 1; }
+		MemoryRange<f32x4> blocks = first.viewAs<f32x4>();
+		MemoryRange<i32x4> marks = second.viewAs<i32x4>();
+		lanes(blocks, marks);
+		for (i64 i = 0; i < count; i += 1) { wrong += blocks[i].x == f32(i) * 2 + 1 && blocks[i].y == f32(i) * 2 + 2 ? 0 : 1; all += 1; }
+		for (i64 i = 0; i < count; i += 1) { wrong += marks[i].w == i32(i) && marks[i].z == i32(i) - 1 ? 0 : 1; all += 1; }
+	}
+	Console.print(f"wrong {wrong} of {all}");
+}
+"""
+
+# Two views of the same memory, and writes through both in every order that a C compiler might change: with values of another type it may
+# take them for different places. Each case gives how many values aren't those of the last write. The program has them for structs and for
+# vectors, since clang knows no types of a struct's parts, which are in a union, and gcc does.
+ORDERS = """
+i64 inOneRowOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < a.length; i += 1) { a[i].x = 1; b[i].x = 2.0; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length; i += 1) { wrong += a[i].x == bits(2.0) ? 0 : 1; }
+	return wrong;
+}
+i64 afterTheLoopOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < 1000; i += 1) { a[0].x = u32(i); }
+	b[0].x = 2.0;
+	return a[0].x == bits(2.0) ? 0 : 1;
+}
+i64 onePlaceInTheLoopOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < 1000; i += 1) { a[0].x = u32(i); b[0].x = f32(i); }
+	return a[0].x == bits(999.0) ? 0 : 1;
+}
+i64 oneIfOddOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < a.length; i += 1) {
+		b[i].x = 2.0;
+		if (((i ^ turn) & 1) != 0) { a[i].x = 7; }
+	}
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length; i += 1) { wrong += a[i].x == (((i ^ turn) & 1) != 0 ? u32(7) : bits(2.0)) ? 0 : 1; }
+	return wrong;
+}
+i64 oneOfTwoOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	a[0].x = 3;
+	if ((turn & 1) != 0) { b[0].x = 2.0; } else { b[0].x = 4.0; }
+	a[0].y = 1;
+	return a[0].x == bits((turn & 1) != 0 ? 2.0 : 4.0) ? 0 : 1;
+}
+i64 someInTheLoopOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < 1000; i += 1) {
+		if (turn != 0) { a[0].x = u32(i); }
+		b[0].x = f32(i);
+		if (i == turn) { a[0].x = 9; }
+	}
+	return a[0].x == bits(999.0) ? 0 : 1;
+}
+i64 wholeBetweenPartsOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < a.length; i += 1) { a[i].y = 5; b[i] = Real(1.0, 2.0); a[i].x = 6; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < b.length; i += 1) { Real read = b[i]; wrong += bits(read.x) == 6 && read.y == 2.0 ? 0 : 1; }
+	return wrong;
+}
+i64 wholeAfterPartOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length; i += 1) {
+		a[i] = Whole(1, 2);
+		b[i].y = 3.0;
+		Whole read = a[i];
+		wrong += read.x == 1 && read.y == bits(3.0) ? 0 : 1;
+	}
+	return wrong;
+}
+i64 twoLoopsOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < a.length; i += 1) { a[i].x = 1; }
+	for (i64 i = 0; i < b.length; i += 1) { b[i].x = 2.0; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length; i += 1) { wrong += a[i].x == bits(2.0) ? 0 : 1; }
+	return wrong;
+}
+i64 threeSizesOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	MemoryRange<Wide> wide = other.viewAs<Wide>();
+	MemoryRange<Parts> parts = other.viewAs<Parts>();
+	for (i64 i = 0; i < a.length && i < wide.length && i < parts.length; i += 1) { wide[i].x = 1.0; parts[i].z = 9; a[i].x = 4; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length && i < parts.length; i += 1) { wrong += parts[i].z == 9 && a[i].x == 4 ? 0 : 1; }
+	return wrong;
+}
+i64 neighbourOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i + 1 < a.length; i += 1) { a[i].x = 1; b[i + 1].x = 2.0; }
+	i64 wrong = 0;
+	for (i64 i = 0; i + 1 < a.length; i += 1) { wrong += a[i].x == 1 ? 0 : 1; }
+	return wrong;
+}
+i64 neighbourFirstOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i + 1 < a.length; i += 1) { b[i + 1].x = 2.0; a[i].x = u32(i); }
+	i64 wrong = 0;
+	for (i64 i = 0; i + 1 < a.length; i += 1) { wrong += a[i].x == u32(i) ? 0 : 1; }
+	return wrong;
+}
+i64 readThenWrittenOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	a[0].x = 1;
+	u32 sum = 0;
+	for (i64 i = 0; i < 1000; i += 1) { sum += a[0].x; b[0].x = 2.0; a[0].x = 1; }
+	return a[0].x == 1 && sum == 1000 ? 0 : 1;
+}
+i64 copiedThenWrittenOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	for (i64 i = 0; i < a.length; i += 1) { a[i].y = 8; }
+	for (i64 i = 0; i < a.length; i += 1) { a[i].x = a[i].y; b[i].y = 2.0; }
+	i64 wrong = 0;
+	for (i64 i = 0; i < a.length; i += 1) { wrong += a[i].x == 8 ? 0 : 1; }
+	return wrong;
+}
+i64 sameAgainOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	a[0].x = 1;
+	b[0].x = 2.0;
+	a[0].x = 1;
+	if ((turn & 1) != 0) { a[1].x = 1; }
+	return bits(b[0].x) == 1 ? 0 : 1;
+}
+i64 sameInTheLoopOf(MemoryRange<u8> one, MemoryRange<u8> other, i64 turn) {
+	MemoryRange<Whole> a = one.viewAs<Whole>();
+	MemoryRange<Real> b = other.viewAs<Real>();
+	if (a.length < 2 || a.length != b.length) { return -1; }
+	a[0].x = 11;
+	for (i64 i = 0; i < 1000; i += 1) { b[0].x = f32(i); a[0].x = 11; }
+	return bits(b[0].x) == 11 ? 0 : 1;
+}
+"""
+ORDERS_MAIN = """
+struct Whole { u32 x; u32 y; }
+struct Real { f32 x; f32 y; }
+struct Wide { f64 x; }
+struct Parts { u16 x; u16 y; u16 z; u16 w; }
+
+u32 bits(f32 value) { return Math.f32ToBits(value); }
+
+void main() {
+	Vector<Function<i64(MemoryRange<u8>, MemoryRange<u8>, i64)>> cases = [CASES];
+	i64 ran = 0;
+	for (i64 start = 0; start < 9; start += 1) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8 * 1003 + 16).subrange(start, 8 * 1003);
+		for (i64 at = 0; at < cases.length; at += 1) {
+			i64 wrong = cases[at](bytes, bytes, start);
+			if (wrong != 0) { Console.print(f"case {at} at {start}: {wrong} wrong"); }
+			ran += 1;
+		}
+	}
+	Console.print(f"ran {ran}");
+}
+"""
+
+
+def orders() -> str:
+    """The program with every case for structs and for vectors."""
+    kinds = {"Whole": "u32x2", "Real": "f32x2", "Parts": "u16x4"}
+    vectors = re.sub(r"\b(Whole|Real|Parts)\b", lambda found: kinds[found[0]], ORDERS)
+    names = [f"{case}Of{kind}" for kind in ("Structs", "Vectors") for case in re.findall(r"i64 (\w+)Of\(", ORDERS)]
+    return ORDERS.replace("Of(", "OfStructs(") + vectors.replace("Of(", "OfVectors(") + ORDERS_MAIN.replace("CASES", ", ".join(names))
 
 
 class Ranges(unittest.TestCase):
@@ -93,10 +346,10 @@ class Ranges(unittest.TestCase):
         with mock.patch.dict(os.environ, environment):
             return build(package, Path(folder) / "store", jobs=2)
 
-    def prints(self, expected: list[str], code: str) -> None:
+    def prints(self, expected: list[str], code: str, more: str = "") -> None:
         """Compares what a program prints. It stops at an address that isn't aligned where C wants one that is."""
         with tempfile.TemporaryDirectory() as folder:
-            result = self.built(folder, code, "-fsanitize=undefined -fno-sanitize-recover=undefined")
+            result = self.built(folder, code, f"-fsanitize=undefined -fno-sanitize-recover=undefined {more}")
             self.assertEqual(result.diagnostics, [])
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
@@ -202,6 +455,23 @@ void main() {
                 done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
                 self.assertEqual((done.stdout.splitlines(), done.returncode), (expected, 0), options)
                 self.assertNotIn("Bytes__Main__", done.stderr, options)
+
+    def test_long_loops_over_a_view_at_any_address(self):
+        # Long enough for a C compiler to handle many elements at once, which it does with instructions that want aligned memory if it may.
+        self.prints(["wrong 0 of 85000"], LOOPS, "-O3")
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.built(folder, LOOPS, "-O3")
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.stdout, done.returncode), ("wrong 0 of 85000\n", 0))
+
+    def test_writes_of_two_types_keep_their_order(self):
+        for options in ("-O1", "-O2", "-O3", "-O3 -march=native", "-O3 -fsanitize=undefined -fno-sanitize-recover=undefined"):
+            with tempfile.TemporaryDirectory() as folder:
+                result = self.built(folder, orders(), options)
+                self.assertEqual(result.diagnostics, [], options)
+                done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.stdout, done.stderr, done.returncode), ("ran 288\n", "", 0), options)
 
     def test_words_of_three_bytes(self):
         self.prints(["wrong 0"], """import Library.Core.Bytes.Bytes;

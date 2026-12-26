@@ -183,6 +183,8 @@ class Writer(Control):
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
+        if name == "written":  # a place that is written as it is read
+            return self.emit(core)[0]
         if name == "init":
             return layout.emit_init(self, core)
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
@@ -406,7 +408,7 @@ class Writer(Control):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
             declared = parameter.has("declares") or parameter.has("self") and "Function" in core.feature.declares
             raw = declared and (value.by_ref or value in self.fn_params)
-            text = self.raw_local(value) if raw else self.local(value)
+            text = self.raw_local(value) if raw else closure_emit.emit_local(self, value, slot.named)
             if not declared and (given := ownership.handed(self, core, value, text)):
                 return given, 1, ""
             if (not parameter.has("declares") and value.boxed and not value.weak
