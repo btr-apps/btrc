@@ -97,7 +97,7 @@ def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]], dic
     bits. Of those it has by their first bits: the record's code, the number, and whether it would fit into fewer pieces."""
     assert bc[:4] == b"BC\xc0\xde"
     at, widths, blocks, records, open_blocks, total = 32, [2], [], [], [], int.from_bytes(bc, "little")
-    long = {}
+    long, named = {}, {}
 
     def bits(width: int) -> int:
         nonlocal at
@@ -130,10 +130,13 @@ def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]], dic
             record, count = vbr(6), vbr(6)
             start = at
             records.append((open_blocks[-1][0], record, [vbr(6) for _ in range(count)]))
+            if open_blocks[-1][0] == 15:
+                named.setdefault(open_blocks[-1][1], set()).add(record)
             if open_blocks[-1][0] == 11 and count == 1 and at - start == 42:
                 value = records[-1][2][0]
                 long[start] = record, value, value < 1 << 30
     assert not open_blocks and at == len(bc) * 8, "one module, and nothing after it"
+    assert all(codes == {6} for codes in named.values() if 6 in codes), "the kinds of metadata have a block of their own, as Microsoft writes it"
     return blocks, records, long
 
 
