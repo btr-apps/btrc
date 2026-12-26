@@ -1,6 +1,7 @@
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
 import Library.Net.{IPAddr, SocketAddr, TCP};
+import Library.System.{Env, TargetOS};
 import Library.Testing.Expect;
 import NetChecks.Report;
 
@@ -232,8 +233,8 @@ void stopsFour(TCPListener listener, SocketAddr address) {
 	}
 }
 
-void stops() {
-	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.any(), 0));
+void stops(SocketAddr address) {
+	TCPListener listener = TCPListener.bind(address);
 	u16 port = 0;
 	try {
 		port = listener.localAddr().port;
@@ -245,5 +246,11 @@ void stops() {
 }
 
 public void checkStopping(Report report) {
-	report.check("TCP: a listener that is stopped while four threads wait in accept", stops);
+	report.check("TCP: a listener that is stopped while four threads wait in accept", () => {
+		stops(ownAddress(false));
+		// `stop` wakes one that listens on all addresses in another way. Windows' firewall would ask its user about that program.
+		if (PlatformInfo.current().target != TargetOS.Windows) {
+			stops(SocketAddr.v4(IPv4Addr.any(), 0));
+		}
+	});
 }

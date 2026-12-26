@@ -33,6 +33,11 @@ public class Report {
 		Stdio.writeStdout(f"{end} {what} ({Clock.monotonicMillis() - start} ms){why}\n");
 	}
 
+	/// Says what a check that passes hasn't tested here.
+	public void leaveOut(string what) {
+		Stdio.writeStdout(f"NOT TESTED: {what}\n");
+	}
+
 	/// Prints the last line, and returns the program's exit code.
 	public i32 end() {
 		Stdio.writeStdout(f"{self.passed} passed, {self.failed} failed\n");

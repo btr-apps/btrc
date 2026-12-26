@@ -46,6 +46,9 @@ class TestNetOnWindows(unittest.TestCase):
     def check(self, done: subprocess.CompletedProcess) -> None:
         """The program prints a line for each check when it ends, and last how many passed."""
         lines = done.stdout.splitlines()
+        for line in lines:
+            if line.startswith("NOT TESTED: "):
+                real_headers.not_tested(f"{self.id()}: {line.removeprefix('NOT TESTED: ')}")
         self.assertEqual((lines[-1:], done.returncode), ([f"{CHECKS} passed, 0 failed"], 0), done.stdout + done.stderr)
 
     def test_on_windows(self) -> None:

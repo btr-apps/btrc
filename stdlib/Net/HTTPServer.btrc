@@ -287,6 +287,9 @@ public class HTTPServer {
 
 	/// Listens on `address` and answers requests with `routes` from now on. Port 0 is for any free one, which `address` tells.
 	///
+	/// Only programs on this computer reach `127.0.0.1` and `[::1]`. `0.0.0.0` is for everyone who reaches the computer over IPv4, and `[::]` over
+	/// IPv6. An app takes those only if others are to use it, and Windows' firewall asks the user about it.
+	///
 	/// `names` are the names that the server answers to, such as `example.org`, and `*` is for any. A request for another name gets status 421:
 	/// it comes from a page that has given its own name the address of this server. `localhost` is always one of them, and so is every address.
 	///
