@@ -250,6 +250,11 @@ public class GtkWindow {
 		for (i64 i = 0; i < PLACING_TURNS; i += 1) {
 			g_signal_send(clock, "layout");
 		}
+		if (gtk_widget_get_mapped(self.widget) == 0) {
+			// GTK gives a window that isn't shown no size.
+			Size room = self.cover == null ? Size() : self.edges;
+			gtk_widget_size_allocate(self.inside, GdkRectangle(0, 0, i32(Math.ceil(self.asked.width + room.width)), i32(Math.ceil(self.asked.height + room.height))), -1);
+		}
 	}
 
 	/// Sends the keys to `target`, or to none of the widgets.

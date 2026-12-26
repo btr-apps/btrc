@@ -965,7 +965,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 	}
 
-	/// Draws the content of the window into `into` as it is now, without asking the compositor. The window has to be shown.
+	/// Draws the content of the window into `into` as it is now, without asking the compositor, also if nobody sees the window.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		captureContent(self.window, self.backingScale, self.looks.ground, into);
