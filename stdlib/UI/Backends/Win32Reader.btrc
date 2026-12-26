@@ -307,10 +307,11 @@ class Win32Reader {
 	/// The element that `node` is in, or none for the window.
 	Handle<View> parentOf(ControlHost host, Handle<View> node) {
 		Handle<View> parent = host.tree.parentOf(node);
-		while (!parent.isNone && !self.isRead(host, parent)) {
+		while (!parent.isNone && parent != host.root && !self.isRead(host, parent)) {
 			parent = host.tree.parentOf(parent);
 		}
-		return parent;
+		// The root is the window, which has its element already.
+		return parent == host.root ? Handle() : parent;
 	}
 
 	/// Writes a value as Windows wants it: 24 bytes, with its kind first.
