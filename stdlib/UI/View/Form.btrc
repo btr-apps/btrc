@@ -92,7 +92,10 @@ View sectionOf(string title, Vector<View> views) {
 	}
 	View heading = follows(UI.label(title).heading(), (live, node, look) => {
 		live.tree.setFont(node, TextFont.of(look.headingFont));
-		live.tree.setForeground(node, live.look.colorOf(look.headingInk), live.look.systemInk(look.headingInk));
+		Ink? ink = look.headingInk;
+		if (ink != null) {
+			live.tree.setForeground(node, live.look.colorOf(ink), live.look.systemInk(ink));
+		}
 	});
 	View line = follows(UI.row([heading]), (live, node, look) => {
 		live.tree.setPadding(node, look.headingInset, 0.0, look.headingInset, 0.0);

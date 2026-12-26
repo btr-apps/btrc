@@ -18,7 +18,8 @@ public struct FormLook {
 	/// The room between a section and what follows it.
 	public const f64 sectionGap;
 	public const Font headingFont;
-	public const Ink headingInk;
+	/// Null for the color that a heading has without a form.
+	public const Ink? headingInk;
 	/// The room between a heading and its section, and how far the heading is moved in.
 	public const f64 headingGap;
 	public const f64 headingInset;
@@ -37,7 +38,7 @@ public struct FormLook {
 	/// How a button lies that has a row for itself: `Stretch` fills the row.
 	public const LayoutAlign buttonAlign;
 
-	public FormLook(Insets margin, f64 rowHeight, Insets rowInsets, f64 mostWidth = 600.0, f64 sectionGap = 20.0, Font headingFont = Font.Headline, Ink headingInk = Ink.TextPrimary, f64 headingGap = 8.0, f64 headingInset = 0.0, f64 rowGap = 0.0, f64 controlShare = 0.55, bool stacks = false, LayoutAlign buttonAlign = LayoutAlign.Stretch, LayoutAlign stackedAlign = LayoutAlign.Start) {
+	public FormLook(Insets margin, f64 rowHeight, Insets rowInsets, f64 mostWidth = 600.0, f64 sectionGap = 20.0, Font headingFont = Font.Headline, Ink? headingInk = null, f64 headingGap = 8.0, f64 headingInset = 0.0, f64 rowGap = 0.0, f64 controlShare = 0.55, bool stacks = false, LayoutAlign buttonAlign = LayoutAlign.Stretch, LayoutAlign stackedAlign = LayoutAlign.Start) {
 		self.margin = margin;
 		self.mostWidth = mostWidth;
 		self.sectionGap = sectionGap;

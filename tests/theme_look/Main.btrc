@@ -116,5 +116,6 @@ void main() {
 		}
 		picture(words[1], theme, f"{theme}-light", ThemeMode.Light);
 		picture(words[1], theme, f"{theme}-dark", ThemeMode.Dark);
+		picture(words[1], theme, f"{theme}-contrast", ThemeMode.HighContrast);
 	}
 }

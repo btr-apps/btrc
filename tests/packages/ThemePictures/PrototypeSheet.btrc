@@ -15,17 +15,20 @@ struct PrototypeCell {
 	const string name;
 	/// Where the cell is on the sheet.
 	const Rect place;
-	const Color ground;
 	const Vector<PlacedPart> parts;
 	/// Where the prototype has words, symbols and pictures. A theme's looks alone have none of them.
 	const Vector<Rect> content;
+	/// The prototype's picture, and the same place without the control.
+	const Image picture;
+	const Image empty;
 }
 
 /// All cells of a theme in one mode and at one number of pixels for a point.
 class PrototypeSheet {
 	const string name;
 	const f64 scale;
-	const Image picture;
+	/// Whether the controls lie over a picture, as those of glass do, and not on one color.
+	const bool hasBehind;
 	const Vector<PrototypeCell> cells;
 
 	/// Reads `data/<theme>.json` and the sheet beside it. A part whose ground has colors of its own names one of `palettes`.
@@ -34,13 +37,17 @@ class PrototypeSheet {
 		string name = f"{theme}-{word}-{scale}x";
 		self.name = name;
 		self.scale = f64(scale);
-		self.picture = PNGCodec.decode(File.readBytes(f"data/{name}.png"));
+		Image picture = PNGCodec.decode(File.readBytes(f"data/{name}.png"));
+		string behind = f"data/{name}-behind.png";
+		bool hasBehind = File.exists(behind);
+		self.hasBehind = hasBehind;
+		Image? without = hasBehind ? PNGCodec.decode(File.readBytes(behind)) : null;
 		Vector<PrototypeCell> cells = [];
 		for cell in JSON.read(File.readText(f"data/{theme}.json"))["cells"].items {
 			JSONNode seen = cell[word];
 			Vector<PlacedPart> parts = [];
 			for piece in seen["pieces"].items {
-				parts.push(PlacedPart(named<Piece>(piece["piece"].text), onPixels(placeOf(piece["at"]), f64(scale)), partOf(piece, mode, palettes)));
+				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode, palettes)));
 			}
 			Vector<Rect> content = [];
 			for list in ["texts", "symbols", "pictures"] {
@@ -50,22 +57,25 @@ class PrototypeSheet {
 					}
 				}
 			}
-			cells.push(PrototypeCell(cell["id"].text, placeOf(cell["cell"]), colorOf(seen["ground"].text), parts, content));
+			Rect place = placeOf(cell["cell"]);
+			Image shown = cropped(picture, place, f64(scale));
+			Image empty = without != null ? cropped(without, place, f64(scale)) : Image.allocate(shown.width, shown.height);
+			if (!hasBehind) {
+				empty.fill(colorOf(seen["ground"].text));
+			}
+			cells.push(PrototypeCell(cell["id"].text, place, parts, content, shown, empty));
 		}
 		self.cells = cells;
 	}
 }
 
+Image cropped(Image sheet, Rect place, f64 scale) {
+	return sheet.crop(i64(Math.round(place.x * scale)), i64(Math.round(place.y * scale)), i64(Math.round(place.width * scale)), i64(Math.round(place.height * scale)));
+}
+
 /// `[x, y, width, height]`.
 Rect placeOf(JSONNode node) {
 	return Rect(node.items[0].number, node.items[1].number, node.items[2].number, node.items[3].number);
-}
-
-/// The place from pixel to pixel, as a browser draws a box.
-Rect onPixels(Rect place, f64 scale) {
-	f64 left = Math.round(place.x * scale) / scale;
-	f64 top = Math.round(place.y * scale) / scale;
-	return Rect(left, top, Math.round((place.x + place.width) * scale) / scale - left, Math.round((place.y + place.height) * scale) / scale - top);
 }
 
 /// `#RRGGBB`.
