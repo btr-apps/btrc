@@ -281,10 +281,12 @@ MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
 		BLAKE2b hash = BLAKE2b(32, key);
 		hash.update(text);
 		hash.finishInto(text);
+		hash.reset();
 	} else if (words[0] == "blake2s") {
 		BLAKE2s hash = BLAKE2s(32, key);
 		hash.update(text);
 		hash.finishInto(text);
+		hash.reset();
 	} else if (words[0] == "shake") {
 		SHAKE256.xof(key, 200).wipe();
 	} else if (words[0] == "x25519") {
