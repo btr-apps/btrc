@@ -19,7 +19,7 @@
 "test_console_thread.Printing.test_a_line_costs_no_allocation" = { digest = "s803f3498eaa0e82", tests = ["System aLineCostsNoAllocation"] }
 "test_console_thread.Printing.test_every_line_is_there_before_the_program_says_why_it_stops" = { digest = "sde49be5d21d24a4", tests = ["System everyLineIsThereBeforeTheProgramSaysWhyItStops", "System everyLineIsThereBeforeAnErrorThatNobodyCatches"] }
 "test_console_thread.Printing.test_lines_of_several_threads_stay_whole" = { digest = "sdc9f76e729fcffa", tests = ["System linesOfSeveralThreadsStayWhole"] }
-"test_core_text.TextForC.test_a_file_is_not_deleted_by_a_name_with_a_nul" = { digest = "s3c407d85cf0af79", tests = ["System aFileIsNotDeletedByANameWithANul"] }
+"test_core_text.TextForC.test_a_file_is_not_deleted_by_a_name_with_a_nul" = { digest = "sb5f9dde9715bb4f", tests = ["System aFileIsNotDeletedByANameWithANul"] }
 "test_hardware_codes.HardwareCodeTests.test_android" = { digest = "s9dd1f74c09f4001", tests = ["System android"] }
 "test_hardware_codes.HardwareCodeTests.test_evdev" = { digest = "s18ffb877b10f5ec", tests = ["System evdev"] }
 "test_hardware_codes.HardwareCodeTests.test_hid_usages" = { digest = "s887d748ad175a2f", tests = ["System hidUsages"] }
@@ -31,8 +31,8 @@
 "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path" = { digest = "s53e49a17a688615", tests = ["System whereAProgramIsFound", "System theProgramKnowsItsOwnPath"] }
 "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write" = { digest = "s045e5179184d370", tests = ["System aFileBelongsToTheUserAndHasTheModeThatWasAskedFor", "System aFileIsChangedInPlace"] }
 "test_stdlib_scripting_structs.TestStdlibRound2Structs.test_hardware_media_system_packed_layouts_and_realtime_codecs" = { digest = "s6b365cb17439bab", tests = ["System sizesInMemory", "System whenTwoValuesAreTheSame", "System aHeaderInAPacket"] }
-"test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe" = { digest = "sa1e406d9670d457", tests = ["System symbolsOfAProgramForLinux", "System symbolsOfAProgramForMacOS", "System symbolsOfAProgramForWindows", "System anAddressIsNamedByTheSymbolAroundIt", "System aBrokenProgramHasNoSymbols", "System aSymbolKeepsItsBytes", "System thisProgramHasItsMain"] }
-"test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power" = { digest = "s54c808a03f2573e", tests = ["System wordsOfAShellAndBack", "System aChildHasTheEnvironmentOfItsParent", "System bothOutputsOfAProgram", "System aChildThatIsToldToEnd", "System whatATerminalIsTold", "System theStateOfTheBattery"] }
+"test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe" = { digest = "s0fc836af54dca22", tests = ["System symbolsOfAProgramForLinux", "System symbolsOfAProgramForMacOS", "System symbolsOfAProgramForWindows", "System anAddressIsNamedByTheSymbolAroundIt", "System aBrokenProgramHasNoSymbols", "System aSymbolKeepsItsBytes", "System thisProgramHasItsMain"] }
+"test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power" = { digest = "s8e77f2d28fe636a", tests = ["System wordsOfAShellAndBack", "System aChildHasTheEnvironmentOfItsParent", "System bothOutputsOfAProgram", "System aChildThatIsToldToEnd", "System whatATerminalIsTold", "System theStateOfTheBattery"] }
 "test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it" = { digest = "s3ed75b6d2d7b1d9", tests = ["System aSignalHasTheNumberThatTheHeadersGiveIt"] }
 "test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it" = { digest = "s25d96e971f693d8", tests = ["System anErrnoHasTheNumberThatTheHeadersGiveIt", "System theSystemsOwnErrorsAreThoseOfItsTable"] }
 "test_system_codes.TestSystemCodes.test_an_errno_of_wasi_has_the_number_that_its_headers_give_it" = { digest = "s83ec8954869bc88", tests = ["System anErrnoOfWasiHasTheNumberThatItsHeadersGiveIt"] }
@@ -123,6 +123,6 @@
 "test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps" = { digest = "s4557a5ae5185db3", tests = ["System theClockStandsStillWhileTheComputerSleeps"] }
 "test_system_process.TestSystemProcess.test_the_peak_of_memory_is_of_this_program" = { digest = "se49673df7912caa", tests = ["System thePeakOfMemoryIsOfThisProgram"] }
 "test_system_process.TestSystemProcess.test_the_status_of_a_child_that_writes_much" = { digest = "s89f94bf5b2e3913", tests = ["System theStatusOfAChildThatWritesMuch"] }
-"test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave" = { digest = "s40876b3f0282b81", tests = ["System namesThatAreNotUTF8"] }
+"test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave" = { digest = "sedfb3b1e37dc7ab", tests = ["System namesThatAreNotUTF8"] }
 
 [left]
