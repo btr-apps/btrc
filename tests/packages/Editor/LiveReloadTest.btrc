@@ -1,0 +1,272 @@
+//! What live reload can patch in a running program, and what it can't.
+
+import EditorTests.{LiveProgram, PackageCopy, Patience};
+import Library.Core.Data.JSONNode;
+import Library.System.{Directory, File, Path};
+import Library.Testing.{Expect, Test};
+
+/// A class that extends one of the program's, has a static field, and has a list for a type that the program has none for.
+const string SQUARE = "import Live.Shape;\n\npublic class Square extends Shape {\n\tpublic static i64 count = 0;\n\tprivate const Vector<u16> sides = [];\n\tpublic Square(i64 side) { Square.count += 1; self.sides.push(u16(side)); }\n\tpublic override i64 size() { return i64(self.sides[0]); }\n}\n";
+const string IMPORTS = "import Live.Mod;\nimport Library.Core.Memory.Runtime;\nimport Library.Core.Time.Clock;\n\n";
+/// Prints `version` each time that it's another one, until it's as large as `LAST`.
+const string UNTIL_LAST = "void main() {\n\ti64 last = 0;\n\twhile (last < LAST) {\n\t\ti64 now = version();\n\t\tif (now != last) { Console.print(now); }\n\t\tlast = now;\n\t}\n}\n";
+
+/// A module whose `version` makes an object and gives this number.
+string counted(i64 number, string type = "i64") {
+	return f"public class Box \{ public {type} n = 0; \}\npublic i64 version() \{ Box box = Box(); return box.n + {number}; \}\n";
+}
+
+@test(timeoutMs = 7200000) void aPatchThatMakesObjects() {
+	Test.needs(TestNeed.Compiler);
+	// It counts its allocations in the program's own thread-local storage.
+	string code = "void main() {\n\ti64 last = 0;\n\ti64 before = 0;\n\ti64 each = 0;\n\twhile (last != 2) {\n\t\tbefore = Runtime.allocationCount();\n" + "\t\ti64 now = version();\n\t\teach = Runtime.allocationCount() - before;\n\t\tif (now != last) { Console.print(now); Console.print(each); }\n" + "\t\tlast = now;\n\t}\n}\n";
+	inLive({"Mod": counted(1), "Main": IMPORTS + code}, (program) => {
+		program.prints("1\n1\n");
+		program.package.write("Mod", counted(2));
+		program.ends(0, "1\n1\n2\n1\n");
+		Expect.equalItems(program.names(), ["start", "patch"]);
+	});
+}
+
+@test(timeoutMs = 7200000) void aPatchReplacesEachKindOfFunction() {
+	Test.needs(TestNeed.Compiler);
+	inProgram(PackageCopy("LiveKinds", "LiveKinds"), (program) => {
+		program.prints("11\n");
+		program.package.write("Kinds", program.package.read("Kinds").replace("1001", "1002"));
+		program.ends(0, "11\n1002 1002 1002 1002 1002 1002 1002 1002\n22\ntrue\n");
+		Vector<string> changed = [];
+		for each in program.does(["start", "patch"])["changed"].items {
+			changed.push(each.text);
+		}
+		changed.sort();
+		Expect.equalItems(changed, [
+			"Base.fixed", "Base.height", "Base.hidden", "Base.size", "Box.number", "Child.replaced", "Pair.grown", "Pair.number", "isChild", "step", "version",
+		]);
+	});
+}
+
+@test(timeoutMs = 7200000) void aPatchHasWhatAnEarlierOneBrought() {
+	Test.needs(TestNeed.Compiler);
+	// A function that the program doesn't have, which another module uses, also after an edit of only that module.
+	string mod = "import Live.Other;\n\npublic i64 version() { return RESULT; }\n";
+	string one = "public i64 one() { return 1; }\n";
+	inLive({"Other": one, "Mod": mod.replace("RESULT", "one()"), "Main": "import Live.Mod;\n\n" + UNTIL_LAST.replace("LAST", "4")}, (program) => {
+		program.prints("1\n");
+		program.package.write("Other", one + "public i64 twice(i64 of) { return of * 2; }\n");
+		program.package.write("Mod", mod.replace("RESULT", "twice(one())"));
+		program.prints("1\n2\n");
+		program.package.write("Mod", mod.replace("RESULT", "twice(one()) + 2"));
+		program.ends(0, "1\n2\n4\n");
+		Expect.isFalse(program.names().contains("restart"), f"{program.names()}");
+		JSONNode last = program.said()[program.said().length - 1];
+		Expect.equal(last["files"].items.length, 1);
+		Expect.equal(Path.fileName(last["files"].items[0].text), "Live.Mod.c");
+	});
+}
+
+/// A `step` with this body.
+string stepOf(string body, string imports = "import Live.{Shape, Square};") {
+	return f"{imports}\n\npublic i64 step(Vector<Shape> made) \{\n{body}\n\}\n";
+}
+
+@test(timeoutMs = 7200000) void aPatchBringsTypes() {
+	Test.needs(TestNeed.Compiler);
+	// The next patches find what the first one made: the object, its type and the static field.
+	string code = "import Live.{Look, Mod, Shape};\n\nvoid main() {\n\tVector<Shape> made = [];\n\tstring last = \"\";\n\ti64 now = 0;\n\twhile (now < 200) {\n" + "\t\tnow = step(made);\n\t\tstring text = f\"{now} {look(made)}\";\n\t\tif (text != last) { Console.print(text); }\n\t\tlast = text;\n\t}\n}\n";
+	inLive({
+		"Shape": "public class Shape { public i64 size() { return 1; } }\n",
+		"Look": "import Live.Shape;\n\npublic i64 look(Vector<Shape> made) { return made.isEmpty ? 0 : made[0].size(); }\n",
+		"Mod": stepOf("\treturn 1;", "import Live.Shape;"), "Main": code,
+	}, (program) => {
+		program.prints("1 0\n");
+		program.package.write("Square", SQUARE);
+		string printed = "1 0\n";
+		for edit in [
+			("Mod", stepOf("\tif (made.isEmpty) { made.push(Square(3)); }\n\treturn 30 + Square.count;"), "31 3\n"),
+			("Mod", stepOf("\tSquare? square = made[0] as Square?;\n\treturn square == null ? 0 : 100 + Square.count;"), "101 3\n"),
+			("Square", SQUARE.replace("[0]);", "[0]) + 1;"), "101 4\n"), ("Mod", stepOf("\treturn 200 + Square.count;"), "201 4\n"),
+		] {
+			var (name, text, line) = edit;
+			program.package.write(name, text);
+			printed += line;
+			program.printsLast(line);
+		}
+		program.ends(0, printed);
+		Expect.isFalse(program.names().contains("restart"), f"{program.names()}");
+	});
+}
+
+@test(timeoutMs = 7200000) void editsThatStartTheProgramAgain() {
+	Test.needs(TestNeed.Compiler);
+	// Each is made after the ones before it, in a program that has started again for those. The last one is a patch, which ends it.
+	inProgram(PackageCopy("LiveFields", "LiveFields"), (program) => {
+		Vector<string> done = ["start"];
+		string printed = "4\n";
+		for edit in [
+			("another field", "private i64 size;", "public i64 before = 7; private i64 size;"), ("a field of another type", "Vector<i32> list", "Vector<i64> list"),
+			("a field that can change now", "return self.size > WIDE;", "self.size += 0; return false;"),
+			("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
+			("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
+			("another value of a constant", "2 * 4", "2 * 5"), ("what is done when an object ends", "public bool wide", "~Window() { self.size = 0; } public bool wide"),
+			("what a constructor does", "self.size = size; }", "self.size = size; self.list.push(5); self.list.pop(); }"),
+			("a field's value at the start", "= [1, 2, 3, 4]", "= [4, 3, 2, 1]"), ("another parameter", "seven() {", "seven(i64 more = 0) {"),
+		] {
+			var (what, old, text) = edit;
+			program.does(done);
+			program.prints(printed);
+			program.package.edit("Fields", old, text);
+			done.extend(["restart", "start"]);
+			printed += "4\n";
+			program.until(what, () => program.said().length >= done.length);
+			Expect.equalItems(program.names(), done, what);
+		}
+		program.prints(printed);
+		program.package.edit("Fields", "return true;", "return false;");
+		program.ends(0, printed + "5\n");
+		done.push("patch");
+		Expect.equalItems(program.names(), done);
+	});
+}
+
+@test(timeoutMs = 7200000) void anEditOfTheMainModuleStartsTheProgramAgain() {
+	Test.needs(TestNeed.Compiler);
+	string code = "import Live.Mod;\n\nvoid main() {\n\twhile (version() == 1) { }\n\tConsole.print(version());\n\twhile (version() == 2) { }\n}\n";
+	inLive({"Mod": counted(1), "Main": code}, (program) => {
+		program.does(["start"]);
+		program.package.write("Mod", counted(2));
+		program.prints("2\n");
+		program.package.edit("Main", "Console.print(version());", "Console.print(version() + 5);");
+		program.prints("2\n7\n");
+		program.package.write("Mod", counted(3));
+		program.ends(0, "2\n7\n");
+		Expect.equalItems(program.names(), ["start", "patch", "restart", "start", "patch"]);
+		Expect.notEqual(program.said()[3]["process"].integer, program.said()[0]["process"].integer);
+	});
+}
+
+@test(timeoutMs = 7200000) void anEditWhileTheProgramStartsAgain() {
+	Test.needs(TestNeed.Compiler);
+	// It is one after that start, and the next look finds it.
+	inLive({"Mod": counted(1), "Main": "import Live.Mod;\n\nvoid main() {\n\twhile (version() < 4) { }\n\tConsole.print(version());\n}\n"}, (program) => {
+		program.does(["start"]);
+		program.package.write("Mod", counted(2));
+		program.does(["start", "patch"]);
+		program.package.write("Mod", counted(3, "i32"));
+		program.does(["start", "patch", "restart"]);
+		program.package.write("Mod", counted(4, "i32"));
+		program.ends(0, "4\n");
+		program.does(["start", "patch", "restart", "start"]);
+	});
+}
+
+@test(timeoutMs = 7200000) void anEditInAPackageThatTheProgramUses() {
+	Test.needs(TestNeed.Compiler);
+	PackageCopy shapes = PackageCopy("Shapes", modules = {"Turn": "public i64 turn() { return 1; }\n"});
+	try {
+		inLive({
+			"Main": "import Shapes.Turn;\n\nvoid main() {\n\tConsole.print(turn());\n\twhile (turn() == 1) { }\n\tConsole.print(turn());\n}\n",
+			"btrc.toml": f"[package]\nname = \"Live\"\nstdlib = [\"Library.Core\"]\n\n[dependencies]\nShapes = \{ path = \"{shapes.folder}\" \}\n",
+		}, (program) => {
+			program.prints("1\n");
+			shapes.write("Turn", "public i64 turn() { return 2 }\n"); // without a `;`
+			JSONNode wrong = program.does(["start", "errors"])["errors"];
+			Expect.equal(wrong.items.length, 1);
+			shapes.write("Turn", "public i64 turn() { return 2; }\n");
+			program.ends(0, "1\n2\n", f"{wrong.items[0].text}\n");
+			Expect.equalItems(program.names(), ["start", "errors", "patch"]);
+		});
+	} finally {
+		shapes.close();
+	}
+}
+
+/// A module that imports `module` and gives `size`.
+string boxed(string module, i64 size) {
+	return f"import Live.{module};\n\nclass Box{module} \{\n\tpublic i64 size \{ get; set; \}\n\tpublic Box{module}(i64 size) \{ self.size = of{module}(size); \}\n\}\n\npublic i64 version() \{ Box{module} box = Box{module}({size}); return box.size; \}\n";
+}
+
+@test(timeoutMs = 7200000) void anEditThatChangesAnImportAndMakesAMistake() {
+	Test.needs(TestNeed.Compiler);
+	// The next one takes the mistake away and changes the import again. Neither may leave an old check standing.
+	inLive({
+		"First": "public i64 ofFirst(i64 size) { return size; }\n", "Second": "public i64 ofSecond(i64 size) { return size; }\n", "Mod": boxed("First", 1),
+		"Main": "import Live.Mod;\n\n" + UNTIL_LAST.replace("LAST", "4"),
+	}, (program) => {
+		program.prints("1\n");
+		program.package.write("Mod", boxed("Second", 2));
+		Vector<string> done = ["start", "patch"];
+		for (i64 size = 3; size <= 4; size += 1) {
+			program.does(done);
+			program.printsLast(f"{size - 1}\n");
+			program.package.write("Mod", boxed(size == 3 ? "First" : "Second", size) + "public i64 wrong() { return true; }\n");
+			done.push("errors");
+			JSONNode errors = program.does(done)["errors"];
+			Expect.equal(errors.items.length, 1);
+			Expect.contains(errors.items[0].text, "error E0103");
+			program.package.write("Mod", boxed(size == 3 ? "Second" : "First", size));
+			done.push("patch");
+		}
+		program.printsLast("4\n");
+		program.does(done);
+		Expect.equal(program.printed, "1\n2\n3\n4\n");
+		Expect.equalItems(program.names(), done);
+	});
+}
+
+@test(timeoutMs = 7200000) void whatIsPrintedBeforeTheProgramIsEnded() {
+	Test.needs(TestNeed.Compiler);
+	// A restart ends the program from outside, so nothing may still wait in its memory by then.
+	inLive({"Main": "void main() {\n\tConsole.print(\"one\");\n\twhile (true) { }\n}\n"}, (program) => {
+		program.prints("one\n");
+	});
+}
+
+@test(timeoutMs = 7200000) void changedFunctionsThatHaveNotRun() {
+	Test.needs(TestNeed.Compiler);
+	// The session names the one that only the start of the program calls, and one that is called later until then.
+	string mod = "public i64 first() { return 1; }\npublic i64 often() { return 1; }\npublic i64 late() { return 1; }\n";
+	string code = "import Live.Mod;\n\nvoid main() {\n\tConsole.print(first());\n\ti64 last = 0;\n\ti64 now = often();\n\twhile (now < 3) {\n" + "\t\tif (now != last) { Console.print(now); }\n\t\tlast = now;\n\t\tnow = often();\n\t}\n\tConsole.print(late());\n}\n";
+	inLive({"Mod": mod, "Main": code}, (program) => {
+		program.prints("1\n1\n");
+		program.package.write("Mod", mod.replace("return 1", "return 2"));
+		program.until("the names of the functions that haven't run", () => program.said(waits = true).length > program.said().length);
+		Vector<string> waiting = [];
+		for each in program.said(waits = true)[2]["functions"].items {
+			waiting.push(each.text);
+		}
+		waiting.sort();
+		Expect.equalItems(waiting, ["first", "late"]);
+		Expect.equal(program.printed, "1\n1\n2\n");
+		program.package.write("Mod", mod.replace("return 1", "return 3"));
+		program.ends(0, "1\n1\n2\n3\n");
+	});
+}
+
+@test(timeoutMs = 7200000) void aFunctionThatStartsToThrow() {
+	Test.needs(TestNeed.Compiler);
+	// A loop from an earlier patch still sees the error of what it calls.
+	string helper = "import Library.Core.Time.Clock;\n\npublic i64 step() { Clock.sleepMillis(5); REST }\n";
+	string mod = "import Live.Helper;\n\npublic i64 turn() { while (step() == 0) { } return 1; }\n";
+	string code = "import Live.Mod;\n\nvoid main() {\n\ti64 last = 0;\n" + "\ttry { while (true) { i64 now = turn(); if (now != last) { Console.print(now); } last = now; } }\n" + "\tcatch (FormatError e) { Console.print(\"caught\"); }\n}\n";
+	inLive({"Helper": helper.replace("REST", "return 1;"), "Mod": mod, "Main": code}, (program) => {
+		program.prints("1\n");
+		program.package.edit("Mod", "return 1;", "return 2;");
+		program.prints("1\n2\n");
+		program.package.write("Helper", helper.replace("REST", "Console.print(\"waits\"); return 0;"));
+		program.printsLast("waits\n");
+		program.package.write("Helper", helper.replace("REST", "throw FormatError(\"last\");"));
+		program.printsLast("caught\n");
+		Expect.equal(program.printed.replace("waits\n", ""), "1\n2\ncaught\n");
+		Expect.equalItems(program.names(), ["start", "patch", "patch", "patch"]);
+	});
+}
+
+@test(timeoutMs = 7200000) void aProgramThatEndsByItself() {
+	Test.needs(TestNeed.Compiler);
+	inLive({"Main": "i32 main() { return 3; }\n"}, (program) => {
+		program.ends(3, "");
+	});
+	inLive({"Main": "i32 main() { return true; }\n"}, (program) => {
+		Expect.contains(program.fails(1), "error E0103");
+	});
+}

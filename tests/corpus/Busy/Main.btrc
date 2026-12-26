@@ -1,0 +1,16 @@
+//! Main: counts in two threads for some seconds.
+
+import Library.Core.Concurrency.Task;
+
+i64 count(i64 from) {
+	i64 made = from;
+	for (i64 at = 0; at < 10000000000; at += 1) {
+		made = made + 1 & 1048575;
+	}
+	return made;
+}
+
+void main() {
+	Task<i64> other = spawn(() => count(5));
+	Console.print(f"{count(7)} {other.join()}");
+}

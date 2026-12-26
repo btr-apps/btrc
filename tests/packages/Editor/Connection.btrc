@@ -1,0 +1,84 @@
+//! Connection: a command of `btrc-build` that speaks with an editor, and the messages between the two.
+
+import EngineClient.EngineClient;
+import EditorTests.Patience;
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.Net.RPCReader;
+import Library.System.{ChildPipe, Process};
+import Library.Testing.Expect;
+
+const i64 LOOK_NANOS = 1000000000;
+
+/// A message as it came, and when.
+class Received {
+	const i64 at;
+	const string text;
+
+	Received(i64 at, string text) {
+		self.at = at;
+		self.text = text;
+	}
+}
+
+/// Puts each message that `read` brings into `received`, which ends with the stream. `read` fills some memory and returns how many bytes
+/// that were.
+void receive(@send Function<i64(MemoryRange<u8>)> read, BlockingQueue<Received> received) {
+	try {
+		RPCDecoder decoder = RPCDecoder();
+		while (!decoder.hasEnded) {
+			decoder.add(read(decoder.room()));
+			string? message = decoder.next();
+			while (message != null) {
+				received.push(Received(Clock.monotonicMillis(), message));
+				message = decoder.next();
+			}
+		}
+	} catch (IError ended) {} // the test has closed the connection
+	received.close();
+}
+
+/// A command of `btrc-build` that runs until `close`, with everything that it starts.
+public class Connection {
+	public const ChildProcess process;
+	private const BlockingQueue<Received> received = BlockingQueue<Received>();
+	private const Patience patience = Patience();
+	/// When the last message came that `next` returned, in milliseconds of `Clock.monotonicMillis`.
+	public i64 lastAt { get; private set; } = 0;
+
+	public Connection(string command) {
+		Vector<string> words = builderCommand([command]);
+		self.process = Process.spawn(words[0], words.sliceFrom(1), pipes = true);
+		ChildPipe output = self.process.output;
+		BlockingQueue<Received> received = self.received;
+		spawn(() => {
+			receive((room) => output.read(room), received);
+		}).detach();
+	}
+
+	public void send(Map<string, JSONValue> message) {
+		self.process.input.writeText(RPCReader.framed(JSON.stringify(JSONValue.Object(message)), hasHeader = true));
+	}
+
+	/// The next message. The test fails if the command has ended, or if it says and builds nothing for some minutes. `waitsFor` says
+	/// what the test waits for.
+	public JSONNode next(string waitsFor) {
+		while (true) {
+			Received? message = self.received.popWithin(LOOK_NANOS);
+			if (message != null) {
+				self.lastAt = message.at;
+				return JSON.read(message.text);
+			}
+			if (self.received.isClosed) {
+				Expect.fail(f"the command ended with {self.process.wait()}, and the test still waits for {waitsFor}");
+			}
+			self.patience.check(waitsFor);
+		}
+		throw StateError("no message");
+	}
+
+	@closes @noThrow public void close() {
+		self.process.close();
+	}
+}

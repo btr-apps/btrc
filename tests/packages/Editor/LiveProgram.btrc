@@ -1,0 +1,164 @@
+//! LiveProgram: a program that runs under `btrc-build live` while a test edits its package.
+
+import EngineClient.EngineClient;
+import EditorTests.{PackageCopy, Patience};
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.System.{ChildPipe, File, Path, Process};
+import Library.Testing.Expect;
+
+const i64 READ_BYTES = 4096;
+
+/// What a command writes to one of its outputs, as it comes.
+class Written {
+	private const BlockingQueue<string> parts = BlockingQueue<string>();
+	private StringBuilder text = StringBuilder();
+
+	Written(ChildPipe pipe) {
+		BlockingQueue<string> parts = self.parts;
+		spawn(() => {
+			try {
+				MemoryRange<u8> room = MemoryRange.allocate<u8>(READ_BYTES);
+				i64 count = pipe.read(room);
+				while (count > 0) {
+					parts.push(string.fromBytes(room, count));
+					count = pipe.read(room);
+				}
+			} catch (IError ended) {} // the test has closed the pipe
+			parts.close();
+		}).detach();
+	}
+
+	/// All that has come so far.
+	string now() {
+		string? part = self.parts.tryPop();
+		while (part != null) {
+			self.text.append(part);
+			part = self.parts.tryPop();
+		}
+		return self.text.toString();
+	}
+
+	/// All of it, when the command has ended.
+	string whole() {
+		while (!self.parts.isClosed) {
+			Clock.sleepMillis(1);
+		}
+		return self.now();
+	}
+}
+
+/// `btrc-build live` on a package, until the program ends or `stop`.
+public class LiveProgram {
+	public const PackageCopy package;
+	private const ChildProcess process;
+	private const Written output;
+	private const Written errors;
+	private const string log;
+	private const Patience patience;
+
+	public LiveProgram(PackageCopy package) {
+		self.package = package;
+		string log = package.path("live.log");
+		self.log = log;
+		self.patience = Patience([Path.join(package.folder, "build")]);
+		Vector<string> words = builderCommand(["live", package.folder, "--interval", "20", "--log", log]);
+		ChildProcess process = Process.spawn(words[0], words.sliceFrom(1), pipes = true, errors = ChildErrors.Piped);
+		self.process = process;
+		self.output = Written(process.output);
+		self.errors = Written(process.errors);
+	}
+
+	/// What the command did: a line of its log for each start, patch and error. `waits` are the notes on functions that haven't run yet,
+	/// and how many of those come depends on the time that the computer takes.
+	public Vector<JSONNode> said(bool waits = false) {
+		Vector<JSONNode> made = [];
+		if (!File.exists(self.log)) {
+			return made;
+		}
+		Vector<string> lines = File.readText(self.log).split("\n");
+		for line in lines.slice(0, lines.length - 1) { // the last one can be half written
+			JSONNode each = JSON.read(line);
+			if (waits || each["event"].text != "waits") {
+				made.push(each);
+			}
+		}
+		return made;
+	}
+
+	public Vector<string> names() {
+		return self.said().map((each) => each["event"].text);
+	}
+
+	/// What the program has printed.
+	public string printed { get => self.output.now(); }
+
+	/// Waits until something is so. `what` names it for a test that waits in vain.
+	public void until(string what, Function<bool()> isSo) {
+		while (!isSo()) {
+			if (self.process.tryWait() != null && !isSo()) {
+				Expect.fail(f"the program ended with {self.process.wait()} before {what}: {self.names()} {self.printed} {self.errors.now()}");
+			}
+			self.patience.check(f"{what}: {self.names()} {self.printed} {self.errors.now()}");
+			Clock.sleepMillis(10);
+		}
+	}
+
+	/// Waits until the program has printed this, and nothing else.
+	public void prints(string text) {
+		self.until(f"it prints {text}", () => self.printed == text);
+	}
+
+	/// Waits until what it has printed ends with this.
+	public void printsLast(string text) {
+		self.until(f"it prints {text} last", () => self.printed.endsWith(text));
+	}
+
+	/// Waits until the command has done as many things, which have to be these, and returns the last one.
+	public JSONNode does(Vector<string> names) {
+		self.until(f"{names}", () => self.said().length >= names.length);
+		Expect.equalItems(self.names().slice(0, names.length), names, self.errors.now());
+		return self.said()[names.length - 1];
+	}
+
+	/// Waits for the end of the program, and checks what the command returns, and all that the program printed.
+	public void ends(i32 code, string printed, string errors = "") {
+		self.until("its end", () => self.process.tryWait() != null);
+		Expect.equal(self.output.whole(), printed);
+		Expect.equal(self.errors.whole(), errors);
+		Expect.equal(self.process.wait(), code);
+	}
+
+	/// Waits for the end of a program that fails, and returns the errors.
+	public string fails(i32 code) {
+		self.until("its end", () => self.process.tryWait() != null);
+		Expect.equal(self.process.wait(), code);
+		Expect.equal(self.output.whole(), "");
+		return self.errors.whole();
+	}
+
+	/// Ends the command and the program at once, as a crash would.
+	@closes @noThrow public void stop() {
+		self.process.close();
+	}
+}
+
+/// Gives `work` a program that runs from this package, which goes with it.
+public void inProgram(@closes PackageCopy package, Function<void(LiveProgram)> work) {
+	try {
+		LiveProgram program = LiveProgram(package);
+		try {
+			work(program);
+		} finally {
+			program.stop();
+		}
+	} finally {
+		package.close();
+	}
+}
+
+/// Gives `work` a program that runs, and a package `Live` with these modules that it can edit.
+public void inLive(Map<string, string> modules, Function<void(LiveProgram)> work) {
+	inProgram(PackageCopy("Live", modules = modules), work);
+}

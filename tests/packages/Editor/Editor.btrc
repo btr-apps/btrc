@@ -1,0 +1,224 @@
+//! Editor: the editor's side of a session with the language server.
+
+import EditorTests.{Connection, PackageCopy};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Text.UTF8;
+import Library.Net.URL;
+import Library.System.{File, Path};
+import Library.Testing.Expect;
+
+/// A place in a text as an editor counts it: lines from 0, and UTF-16 units from the line's start.
+JSONValue placeAt(string text, i64 offset) {
+	string before = text.slice(0, offset);
+	i64 start = before.lastIndexOf("\n") + 1;
+	return JSONValue.Object({"line": JSONValue.Int(before.split("\n").length - 1), "character": JSONValue.Int(UTF8.encodeUTF16Units(before.sliceFrom(start)).length)});
+}
+
+/// Sends requests for the files of a package, and keeps what the server says by itself. A file goes by the name of its module, and a
+/// place in it by a text around it, so a test needs no numbers.
+public class Editor {
+	public const PackageCopy package;
+	public const Connection server = Connection("lsp");
+	/// The texts of the open files, as the editor has them.
+	private Map<string, string> texts = {};
+	/// What each file shows now, and the number of the text that has these errors.
+	private Map<string, JSONNode> errors = {};
+	private Map<string, i64> versions = {};
+	/// The server's requests and what else it says by itself, but not the errors.
+	public Vector<JSONNode> said = [];
+	private i64 asked = 0;
+	/// What the server said about itself.
+	public JSONNode started { get; private set; } = JSON.read("null");
+
+	/// Starts the server. `capabilities` is what the editor can do, in JSON.
+	public Editor(PackageCopy package, string capabilities = "{}") {
+		self.package = package;
+		self.started = self.answer("initialize", {"capabilities": JSON.parse(capabilities)});
+		self.tell("initialized", {});
+	}
+
+	public string uri(string name) {
+		return f"file://{URL.percentEncode(self.package.path(name), encodeSlash = false)}";
+	}
+
+	/// The text of a file as the editor has it, and else as it is on the disk.
+	public string text(string name) {
+		return self.texts[name] || self.package.read(name);
+	}
+
+	// Messages
+
+	/// Sends what needs no answer.
+	public void tell(string method, Map<string, JSONValue> parameters) {
+		self.server.send({"jsonrpc": JSONValue.Text("2.0"), "method": JSONValue.Text(method), "params": JSONValue.Object(parameters)});
+	}
+
+	/// Sends a request, and returns the number of its answer.
+	public i64 send(string method, Map<string, JSONValue> parameters) {
+		self.asked += 1;
+		self.server.send({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(self.asked), "method": JSONValue.Text(method), "params": JSONValue.Object(parameters)});
+		return self.asked;
+	}
+
+	/// Takes the next message.
+	public JSONNode next(string waitsFor) {
+		JSONNode message = self.server.next(waitsFor);
+		if (message["method"].exists && message["method"].text == "textDocument/publishDiagnostics") {
+			string uri = message["params"]["uri"].text;
+			self.errors[uri] = message["params"]["diagnostics"];
+			self.versions[uri] = message["params"]["version"].integerOr(0);
+		} else if (message["method"].exists) {
+			self.said.push(message);
+		}
+		return message;
+	}
+
+	/// Waits for the answer with this number: its `result` or its `error`.
+	public JSONNode wait(i64 number, string method) {
+		while (true) {
+			JSONNode message = self.next(f"the answer to {method}");
+			if (!message["method"].exists && message["id"].integerOr(0) == number) {
+				return message;
+			}
+		}
+		throw StateError("no answer");
+	}
+
+	public JSONNode answer(string method, Map<string, JSONValue> parameters) {
+		JSONNode message = self.wait(self.send(method, parameters), method);
+		Expect.isFalse(message["error"].exists, f"{method}: {message["error"].exists ? message["error"]["message"].text : ""}");
+		return message["result"];
+	}
+
+	/// The error that a request gets.
+	public JSONNode refused(string method, Map<string, JSONValue> parameters) {
+		JSONNode message = self.wait(self.send(method, parameters), method);
+		Expect.isTrue(message["error"].exists, f"{method} is refused");
+		return message["error"];
+	}
+
+	/// What the server has said by itself with this method.
+	public Vector<JSONNode> saidOf(string method) {
+		return self.said.filter((each) => each["method"].text == method);
+	}
+
+	// Files
+
+	public void open(string name) {
+		string text = self.package.read(name);
+		self.texts[name] = text;
+		self.tell("textDocument/didOpen", {"textDocument": JSONValue.Object({
+			"uri": JSONValue.Text(self.uri(name)), "languageId": JSONValue.Text("btrc"), "version": JSONValue.Int(1), "text": JSONValue.Text(text),
+		})});
+	}
+
+	public void close(string name) {
+		self.texts.remove(name);
+		self.tell("textDocument/didClose", self.document(name));
+	}
+
+	/// Types `new` in the place of `old`, which the open text has once.
+	public void change(string name, string old, string new) {
+		string text = self.text(name);
+		Expect.equal(text.split(old).length, 2, f"'{old}' in {name}");
+		i64 start = text.indexOf(old);
+		self.texts[name] = text.slice(0, start) + new + text.sliceFrom(start + old.length);
+		JSONValue range = JSONValue.Object({"start": placeAt(text, start), "end": placeAt(text, start + old.length)});
+		self.tell("textDocument/didChange", {
+			"textDocument": JSONValue.Object({"uri": JSONValue.Text(self.uri(name)), "version": JSONValue.Int(2)}),
+			"contentChanges": JSONValue.Array([JSONValue.Object({"range": range, "text": JSONValue.Text(new)})]),
+		});
+	}
+
+	/// Says that a file on the disk is new (1) or has changed (2).
+	public void changedOnDisk(string name, i64 kind) {
+		self.tell("workspace/didChangeWatchedFiles", {"changes": JSONValue.Array([JSONValue.Object({"uri": JSONValue.Text(self.uri(name)), "type": JSONValue.Int(kind)})])});
+	}
+
+	// Places
+
+	/// The part of a request that names a file.
+	public Map<string, JSONValue> document(string name) {
+		return {"textDocument": JSONValue.Object({"uri": JSONValue.Text(self.uri(name))})};
+	}
+
+	private i64 offsetOf(string name, string around, string word) {
+		string text = self.text(name);
+		i64 at = text.indexOf(around);
+		Expect.isTrue(at >= 0, f"{name} has '{around}'");
+		return at + (word.isEmpty ? around.length : around.indexOf(word));
+	}
+
+	/// The part of a request that names a place: that of `word` in the first text like `around`, or the one behind that.
+	public Map<string, JSONValue> at(string name, string around, string word = "") {
+		Map<string, JSONValue> made = self.document(name);
+		made["position"] = placeAt(self.text(name), self.offsetOf(name, around, word));
+		return made;
+	}
+
+	/// How a test writes a range in a file: `Main 8:31-34`, with the numbers that an editor shows.
+	private string spotOf(string name, JSONNode start, JSONNode end) {
+		string last = start["line"].integer == end["line"].integer ? "" : f"{end["line"].integer + 1}:";
+		return f"{name} {start["line"].integer + 1}:{start["character"].integer + 1}-{last}{end["character"].integer + 1}";
+	}
+
+	/// The place of `word` in the first text like `around`, as `found` writes it.
+	public string spot(string name, string around, string word) {
+		i64 at = self.offsetOf(name, around, word);
+		string text = self.text(name);
+		return self.spotOf(name, JSON.view(placeAt(text, at)), JSON.view(placeAt(text, at + word.length)));
+	}
+
+	/// A place that the server names, with a file or in the file `name`.
+	public string found(JSONNode place, string name = "") {
+		string file = place["uri"].exists ? Path.stem(URL.percentDecode(place["uri"].text)) : name;
+		return self.spotOf(file, place["range"]["start"], place["range"]["end"]);
+	}
+
+	// Errors
+
+	/// Waits until the errors of a file are as `wanted` says. `what` names them for a test that waits in vain.
+	public JSONNode shown(string name, string what, Function<bool(JSONNode)> wanted) {
+		string uri = self.uri(name);
+		while (true) {
+			JSONNode? errors = self.errors[uri];
+			if (errors != null && wanted(errors)) {
+				return errors;
+			}
+			self.next(f"{what} in {name}, which shows {errors == null ? "nothing yet" : JSON.stringify(errors.value)}");
+		}
+		throw StateError("no errors came");
+	}
+
+	public void showsNoErrors(string name) {
+		self.shown(name, "no errors", (errors) => errors.items.length == 0);
+	}
+
+	public JSONNode showsErrors(string name, i64 count = 1) {
+		return self.shown(name, f"{count} errors", (errors) => errors.items.length == count);
+	}
+
+	/// The number of the text that the errors of a file belong to.
+	public i64 versionShown(string name) {
+		return self.versions[self.uri(name)] || 0;
+	}
+
+	@closes @noThrow public void end() {
+		self.server.close();
+	}
+}
+
+/// Gives `work` an editor for a copy of a package of tests/corpus. Its folder has a space in its name.
+public void inEditor(string package, Function<void(Editor)> work, string capabilities = "{}") {
+	PackageCopy copy = PackageCopy("Drum kit", package);
+	try {
+		Editor editor = Editor(copy, capabilities);
+		try {
+			work(editor);
+		} finally {
+			editor.end();
+		}
+	} finally {
+		copy.close();
+	}
+}

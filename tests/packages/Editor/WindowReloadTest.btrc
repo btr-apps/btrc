@@ -1,0 +1,52 @@
+//! What a person sees and does in a window goes on when live reload brings newer code.
+
+import EditorTests.{LiveProgram, PackageCopy, Patience};
+import Library.System.Env;
+import Library.Testing.{Expect, Test};
+
+@test(timeoutMs = 7200000) void anEditShowsInTheWindowThatIsOpen() {
+	Test.needs(TestNeed.Compiler);
+	// The app's state, the focus, a text that is being typed, and how far each view is scrolled stay.
+	inProgram(PackageCopy("LiveWindow", "LiveWindow"), (program) => {
+		string stays = "focus name, name Wal, loud true, text at 120, songs at 400 from Song 20";
+		string printed = f"first, {stays}\n";
+		Vector<string> done = ["start"];
+		// Another text, a view more before the others, one less, and then the end.
+		for edit in [
+			("UI.label(\"first\")", "UI.label(\"second\")", "second"), ("UI.column([\n", "UI.column([\n\t\tUI.label(\"more\"),\n", "more"),
+			("\t\tUI.label(\"more\"),\n", "", "second"), ("\"second\"", "\"last\"", "last"),
+		] {
+			var (old, new, said) = edit;
+			program.prints(printed);
+			program.package.edit("Screen", old, new);
+			done.push("patch");
+			program.does(done);
+			printed += said == "last" ? f"last, {stays.replace("name Wal", "name Waltz")}, the app has Waltz\n" : f"{said}, {stays}\n";
+		}
+		program.ends(0, printed);
+	});
+}
+
+@test(timeoutMs = 7200000) void bothWindowsShowTheNewerCode() {
+	Test.needs(TestNeed.Compiler);
+	Test.needs(TestNeed.Window);
+	Env.set("BTRC_GUI_BACKGROUND", "1"); // the windows never come to the front
+	inProgram(PackageCopy("TwoWindows", "TwoWindows"), (program) => {
+		Vector<string> printed = [];
+		string before = "";
+		for text in ["one", "two", "three"] {
+			if (!before.isEmpty) {
+				program.package.edit("Page", f"\"{before}\"", f"\"{text}\"");
+			}
+			before = text;
+			printed.extend([f"first shows {text}", f"second shows {text}"]);
+			program.until(f"both windows show {text}", () => program.printed.split("\n").length > printed.length);
+			Vector<string> lines = program.printed.trim().split("\n");
+			lines.sort();
+			Vector<string> wanted = printed.clone();
+			wanted.sort();
+			Expect.equalItems(lines, wanted);
+		}
+		Expect.equalItems(program.names(), ["start", "patch", "patch"]);
+	});
+}
