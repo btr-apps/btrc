@@ -200,6 +200,10 @@ public class GtkWindow {
 			throw InvalidArgumentError(f"the content of a window is 1 to {UI_MAX_SURFACE_DIM} points wide and high");
 		}
 		self.asked = Size(width, height);
+		if (gtk_widget_get_mapped(self.widget) == 0) {
+			// What it was given for a picture before it's shown.
+			self.given = Size();
+		}
 		Size edges = self.edges;
 		gtk_window_set_default_size(self.widget, i32(Math.round(width + edges.width)), i32(Math.round(height + edges.height)));
 	}
@@ -249,6 +253,14 @@ public class GtkWindow {
 		GtkObject clock = need(gdk_surface_get_frame_clock(self.surface), "gdk_surface_get_frame_clock");
 		for (i64 i = 0; i < PLACING_TURNS; i += 1) {
 			g_signal_send(clock, "layout");
+		}
+		if (gtk_widget_get_mapped(self.widget) == 0) {
+			// GTK gives a window that isn't shown no size.
+			Size room = self.cover == null ? Size() : self.edges;
+			var (leastWidth, _width) = gtk_widget_measure(self.inside, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+			i32 width = Math.max(leastWidth, i32(Math.ceil(self.asked.width + room.width)));
+			var (leastHeight, _height) = gtk_widget_measure(self.inside, code(GTK_ORIENTATION_VERTICAL()), width);
+			gtk_widget_size_allocate(self.inside, GdkRectangle(0, 0, width, Math.max(leastHeight, i32(Math.ceil(self.asked.height + room.height)))), -1);
 		}
 	}
 

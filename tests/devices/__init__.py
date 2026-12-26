@@ -5,8 +5,17 @@
     done.exit, done.output, done.files["result.txt"]
 
 `run_on` builds the package for the device, runs it there in a folder of its own and brings back what it leaves in that
-folder. A program with a window runs as an app, and any other one as a plain program. An empty file whose name ends in
-`.png` asks for a picture of the device's screen: the program makes it and waits until it isn't empty any more.
+folder. A program with a window runs as an app, and so does that of a package whose btrc.toml has the table `[app]`. Any
+other one is a plain program. An empty file whose name ends in `.png` asks for a picture of the device's screen: the
+program makes it and waits until it isn't empty any more.
+
+What an app asks a person for is in its btrc.toml, each with the reason that the system shows:
+
+    [app.asks]
+    microphone = "Records what you say"
+
+Nobody is there to answer, so the runner says yes for them to what the package names, and to nothing else. A test says no
+with `run_on("iphone", package, refuses=["microphone"])`. Either way the app gets its answer without a question.
 
 A device that isn't here raises `Missing`, which says why. Nothing here skips a test. A phone starts when something first
 needs it and stays on, because everyone shares it: only `stop` ends it. By hand:
@@ -33,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -46,7 +56,7 @@ SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborte
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys
 from btrc.build import build
-made = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, target=sys.argv[3], processor=sys.argv[4])
+made = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, target=sys.argv[3], processor=sys.argv[4], profile=sys.argv[5])
 print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why]]))"""
 
 
@@ -86,10 +96,13 @@ class Device:
 
     target, processor = "", ""
     shares_files = False  # whether these are the files of this computer
+    says_no_to: Iterable[str] = ()  # the words of `[app.asks]` that the device can refuse for a person
     lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
+        self.asks: dict[str, str] = {}      # `[app.asks]` of the package that runs
+        self.refuses: tuple[str, ...] = ()  # and the words in it that a person says no to
 
     def missing(self) -> str:
         """Why this computer hasn't got the device, or nothing."""
@@ -99,11 +112,11 @@ class Device:
         """The start of a command that compiles C for the device, and the folder with its headers that SDKROOT names."""
         raise NotImplementedError
 
-    def built(self, package: Path) -> Path:
+    def built(self, package: Path, profile: str = "") -> Path:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        return made(package, self.name, self.target, self.processor, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
                     ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
@@ -151,13 +164,19 @@ def available(name: str) -> bool:
     return not device(name).missing()
 
 
-def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: float = 60, files: Iterable = ()) -> Run:
+def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: float = 60, files: Iterable = (), refuses: Iterable[str] = ()) -> Run:
     """Builds a package for a device and runs it there with these arguments. It begins with copies of `files` in its folder.
-    The time limit is for the program, not for the build or the start of the device: then it's a `TimeoutError`."""
+    The time limit is for the program, not for the build or the start of the device: then it's a `TimeoutError`. What the
+    app asks for it gets, but for the words of `[app.asks]` in `refuses`."""
     here = device(name)
+    here.asks, here.refuses = app_of(package := Path(package).resolve()).get("asks", {}), tuple(refuses)
+    for word in here.refuses:
+        if word not in here.asks or word not in here.says_no_to:
+            raise ValueError(f"nobody can say no to '{word}' on {name}: [app.asks] has {', '.join(here.asks) or 'nothing'}, and the device "
+                             f"can refuse {', '.join(here.says_no_to) or 'nothing'}")
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
-    program = here.built(Path(package).resolve())
+    program = here.built(package)
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
@@ -175,10 +194,15 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
         return Run(status, text(output), {at: data for at, data in contents(room).items() if given.get(at) != data})
 
 
-def made(package: str | Path, name: str = "this computer", target: str = "", processor: str = "", **variables: str) -> Path:
+def app_of(package: Path) -> dict:
+    """The table `[app]` in the btrc.toml of a package. A program without one is for the command line."""
+    return tomllib.loads((package / "btrc.toml").read_text()).get("app", {}) if package.is_dir() else {}
+
+
+def made(package: str | Path, name: str = "this computer", target: str = "", processor: str = "", profile: str = "", **variables: str) -> Path:
     """The program of a package, built for this computer or for a device."""
     given = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), **variables}
-    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store", target, processor],
+    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store", target, processor, profile],
                           env={name: value for name, value in given.items() if value or name != "SDKROOT"}, capture_output=True, text=True)
     executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
     if executable is None or any(wrong):

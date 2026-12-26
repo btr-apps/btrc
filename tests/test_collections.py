@@ -181,7 +181,7 @@ class Collections(Case):
 
     def test_for_in_errors_and_narrowing_are_reported(self):
         # Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
-        self.reports("Program.btrc:3:11: error E0103: expected an object, found i64",
+        self.reports("Program.btrc:3:11: error E0103: expected IIterable<T>, found i64",
                      "i64 n = 5;", "for x in n {", "\tConsole.print(x);", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:3:11: error E0119: this may have no value: check it with `!= null` first",
                      "Vector<i64>? xs = null;", "for x in xs {", "\tConsole.print(x);", "}", before="",
@@ -249,8 +249,13 @@ class Collections(Case):
                            "void showBoxes() {\n"
                            '\tVector<(Box, string)> boxes = [(Box(1), "one"), (Box(2), "two")];\n'
                            '\tfor box, name in boxes { Console.print(f"{name} {box.size}"); }\n}', corpus="Gallery")
-        self.reports("Program.btrc:3:14: error E0103: expected an object, found Vector<(i64, i64, i64)>",
-                     "Vector<(i64, i64, i64)> list = [];", "for a, b in list { }", before="", corpus="Gallery")
+        # The error is the same with an empty store, with a full one, and when another function has used a map before.
+        lines = "Vector<(i64, i64, i64)> list = [];", "for a, b in list { }"
+        workspace = self.program(lines, "", "Gallery", {})
+        for before in ("", "", "i64 sum(Map<string, i64> all) { i64 n = 0; for k, v in all { n += v; } return n; }"):
+            workspace.main(*lines, before=before)
+            self.assertEqual([each.partition(": error ")[2] for each in workspace.build().diagnostics],
+                             ["E0103: expected Map<K, V>, found Vector<(i64, i64, i64)>"])
 
     def test_map_literal_and_map_loop_errors_are_reported(self):
         self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
@@ -269,7 +274,7 @@ class Collections(Case):
                      'var m = {"a" 1};', before="", corpus="Gallery")
         self.reports("Program.btrc:2:23: error E0001: expected an expression, found ','",
                      'var m = {"a": i64(1),, };', before="", corpus="Gallery")
-        self.reports("Program.btrc:3:14: error E0103: expected an object, found i64",
+        self.reports("Program.btrc:3:14: error E0103: expected Map<K, V>, found i64",
                      "i64 n = 5;", "for k, v in n {", "}", before="", corpus="Gallery")
         self.reports("Program.btrc:3:14: error E0119: this may have no value: check it with `!= null` first",
                      "Map<string, i64>? m = null;", "for k, v in m {", "}", before="", corpus="Gallery")
