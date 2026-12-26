@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_workers
 """
 
+import gc
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from pathlib import Path
 
 from btrc import toolchain
@@ -51,6 +53,13 @@ def waits(given: dict) -> bytes:
     return b""
 
 
+def collects(given: dict) -> bytes:
+    """Has files open while Python collects what the process held before it was copied."""
+    files = [open(given["path"], "rb") for _ in range(40)]
+    gc.collect()
+    return b"".join(file.read() for file in files)
+
+
 def begin(folder: str) -> None:
     """What a new process that is a worker runs."""
     work(Store(Path(folder, "store")), [waits], sys.stdin.buffer, sys.stdout.buffer)
@@ -83,7 +92,7 @@ class Workers(unittest.TestCase):
         self.store = Store(self.folder / "store")
 
     def pool(self, jobs: int) -> Pool:
-        pool = Pool(self.store, jobs, "", [ends, answers, saves])
+        pool = Pool(self.store, jobs, "", [ends, answers, saves, collects])
         self.addCleanup(pool.stop)
         return pool
 
@@ -111,6 +120,19 @@ class Workers(unittest.TestCase):
                 build.kill()
                 self.assertNotIn(b"Traceback", build.communicate(timeout=30)[1])
                 self.assertGreaterEqual(len([*self.folder.glob(f"{how}-*")]), 3)
+
+    def test_what_the_copied_process_held_closes_no_file_of_a_worker(self) -> None:
+        given = self.folder / "given"
+        given.write_bytes(b"x")
+        self.addCleanup(gc.enable)
+        gc.disable()
+        for _ in range(30):  # only the list itself holds the list, so its file is closed by whoever collects it
+            held: list = [open(os.devnull, "rb")]
+            held.append(held)
+        del held
+        with warnings.catch_warnings(action="ignore", category=ResourceWarning):
+            made = self.finished(self.pool(2), *(Job("check", str(n), collects, {"path": str(given)}) for n in range(8)))
+        self.assertEqual(made, {str(n): b"x" * 40 for n in range(8)})
 
     def test_workers_write_what_they_make(self) -> None:
         for jobs in (1, 4):
