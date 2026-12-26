@@ -247,6 +247,11 @@ class UIWebTest(ChromeTest):
         self.assertEqual(chrome.ask("document.title"), "Sound")
         self.says(chrome, "80")
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
+        # Every control is as large as the browser makes it, and lies in the box of its section.
+        self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
+                                    "return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = "
+                                    "each.getBoundingClientRect(); return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && "
+                                    "right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"), [])
         chrome.click(*chrome.center(switch))
         self.shows(chrome, f"document.querySelector({switch!r}).checked", True)
         chrome.ask(f"document.querySelector({slider!r}).focus()")
