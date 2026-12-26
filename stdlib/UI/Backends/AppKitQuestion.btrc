@@ -1,8 +1,9 @@
 //! AppKitQuestion: the question of a window as a sheet with macOS' own `NSAlert`.
 
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitCapture, AppKitControls, AppKitLook};
 import Library.UI.Question;
 import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Values;
 
 /// What AppKit answers for the first button. The others follow.
@@ -12,8 +13,7 @@ const string ESCAPE = "\u{1b}";
 /// The question that a window has now. AppKit shows sheets of a window one after the other by itself.
 class AppKitQuestion {
 	private NSView? window = null;
-	/// The window of the sheet, or null when there is none.
-	NSView? sheet { get; private set; } = null;
+	private NSView? sheet = null;
 	/// AppKit keeps a copy of the block, which does nothing any more once this is closed.
 	private UIPanelAnswer? block = null;
 
@@ -57,6 +57,15 @@ class AppKitQuestion {
 		self.block = block;
 		NSAlert_beginSheetModalForWindow_completionHandler(alert, window, block);
 		return true;
+	}
+
+	/// Draws the sheet, if there is one, into a picture of the window, whose content is `height` points high.
+	void draw(CGContext context, f64 height, AppKitColors colors) {
+		NSView? sheet = self.sheet;
+		NSView? window = self.window;
+		if (sheet != null && window != null) {
+			drawSheet(context, sheet, window, height, colors.of(Ink.Canvas), colors.of(Ink.Border));
+		}
 	}
 
 	@noThrow private void forget() {

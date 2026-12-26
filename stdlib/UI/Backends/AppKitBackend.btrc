@@ -946,7 +946,9 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (r.width < 1.0 || r.height < 1.0) {
 			r = self.rectOf(self.windowNodeHandle) || r;
 		}
-		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), self.alert.sheet, into);
+		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into, (context) => {
+			self.alert.draw(context, r.height, self.colors);
+		});
 	}
 
 	public bool showQuestion(Question question) {

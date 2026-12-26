@@ -3,40 +3,51 @@
 //! The layer of the view draws itself with `CALayer.renderInContext:` into a bitmap context that lies over the frame's own
 //! memory, so nothing is copied.
 
-import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{AppKitControls, AppKitReader};
+import Library.UI.Backends.AppKitControls;
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 
 const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
 
-/// Draws the sheet that lies over a window whose content is `width` points wide: in the middle at the top, on the color `ground`. AppKit
-/// draws no glass into a context, so the sheet has none in the picture.
-void drawSheet(CGContext context, NSView sheet, f64 width, CGColor? ground) {
+/// Draws the window `sheet` where AppKit shows it over `window`, whose content is `height` points high, on the color `ground` and with a line
+/// around it. AppKit draws no glass and no shadow into a context, so the picture has none.
+void drawSheet(CGContext context, NSView sheet, NSView window, f64 height, CGColor? ground, CGColor? line) {
 	NSView? content = NSWindow_contentView(sheet);
-	CALayer? layer = null;
-	if (content != null) {
-		NSView_setWantsLayer(content, true);
-		NSView_layoutSubtreeIfNeeded(content);
-		NSView_displayIfNeeded(content);
-		layer = NSView_layer(content);
-	}
-	if (content == null || layer == null) {
+	if (content == null) {
 		return;
 	}
-	Rect size = frameOfView(content);
+	NSView_setWantsLayer(content, true);
+	NSView_layoutSubtreeIfNeeded(content);
+	NSView_displayIfNeeded(content);
+	CALayer? layer = NSView_layer(content);
+	if (layer == null) {
+		return;
+	}
+	// AppKit counts from the bottom of the display.
+	CGRect place = NSWindow_frame(sheet);
+	CGRect below = NSWindow_frame(window);
 	CGContextSaveGState(context);
-	CGContextTranslateCTM(context, Math.floor((width - size.width) * 0.5), 0.0);
+	CGContextTranslateCTM(context, place.origin.x - below.origin.x, below.origin.y + height - place.origin.y);
+	CGContextScaleCTM(context, 1.0, -1.0);
+	CGContextAddRect(context, CGRect(CGPoint(0.0, 0.0), place.size));
 	CGContextSetFillColorWithColor(context, ground);
-	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(size.width, size.height)));
+	CGContextFillPath(context);
+	if (CALayer_contentsAreFlipped(layer)) {
+		CGContextTranslateCTM(context, 0.0, place.size.height);
+		CGContextScaleCTM(context, 1.0, -1.0);
+	}
 	CALayer_renderInContext(layer, context);
+	CGContextAddRect(context, CGRect(CGPoint(0.0, 0.0), place.size));
+	CGContextSetStrokeColorWithColor(context, line);
+	CGContextSetLineWidth(context, 1.0);
+	CGContextStrokePath(context);
 	CGContextRestoreGState(context);
 }
 
-/// Draws the live AppKit view `rootView`, and the window `sheet` over it, into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
+/// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
 /// has the color `behind`, so every pixel is opaque.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, NSView? sheet, FrameBuffer into) {
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -69,8 +80,8 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);
 	CALayer_renderInContext(rootLayer, context);
-	if (sheet != null) {
-		drawSheet(context, sheet, logW, behind);
+	if (above != null) {
+		above(context);
 	}
 	CGContextFlush(context);
 }

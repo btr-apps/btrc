@@ -247,7 +247,7 @@ symbols = [
 	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.beginWithCompletionHandler:",
 	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
 	"NSAlert.new", "NSAlert.setMessageText:", "NSAlert.setInformativeText:", "NSAlert.addButtonWithTitle:", "NSAlert.window",
-	"NSAlert.beginSheetModalForWindow:completionHandler:", "NSButton.setKeyEquivalent:", "NSWindow.endSheet:", "NSWindow.contentView",
+	"NSAlert.beginSheetModalForWindow:completionHandler:", "NSButton.setKeyEquivalent:", "NSWindow.endSheet:", "NSWindow.contentView", "NSWindow.frame",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",

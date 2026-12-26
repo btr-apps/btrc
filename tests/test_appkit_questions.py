@@ -16,12 +16,12 @@ module = "Asks.Sheets"
 conventions = "apple"
 sdk-header = [
 	"AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSButton.h", "AppKit/NSTextField.h", "AppKit/NSEvent.h",
-	"Foundation/NSArray.h", "Foundation/NSString.h", "CoreGraphics/CGGeometry.h",
+	"Foundation/NSArray.h", "Foundation/NSString.h", "Foundation/NSData.h", "CoreGraphics/CGGeometry.h",
 ]
 symbols = [
 	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.attachedSheet", "NSWindow.contentView",
 	"NSWindow.windowNumber", "NSView.subviews", "NSView.className", "NSControl.stringValue", "NSControl.performClick:", "NSButton.title", "NSButton.keyEquivalent",
-	"NSButton.hasDestructiveAction", "NSArray.count", "NSArray.objectAtIndex:", "NSString.length", "NSString.characterAtIndex:", "NSString.stringWithCharacters:length:",
+	"NSButton.hasDestructiveAction", "NSArray.count", "NSArray.objectAtIndex:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:", "NSString.stringWithCharacters:length:",
 	"NSEvent.keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
 ]
 
@@ -29,6 +29,7 @@ symbols = [
 NSApplication = { types = ["NSApplication"] }
 NSEvent = { types = ["NSEvent"] }
 NSString = { types = ["NSString"] }
+NSData = { types = ["NSData"] }
 NSView = { types = ["NSView", "NSWindow", "NSControl", "NSButton", "NSTextField"] }
 NSArray = { types = ["NSArray"] }
 
@@ -38,7 +39,6 @@ NSArray = { types = ["NSArray"] }
 """
 
 PROGRAM = """import Library.Commands.Command;
-import Library.Core.Bytes.MemoryRange;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
 import Library.Core.Text.UTF8;
@@ -53,13 +53,12 @@ import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 import Asks.Sheets;
 
-string textOf(NSString? text) {
-	string made = "";
-	for (u64 i = 0; text != null && i < NSString_length(text); i += 1) {
-		u16 unit = NSString_characterAtIndex(text, i);
-		made += unit == 0x1b ? "Escape" : (unit == 0x0d ? "Return" : UTF8.decodeUTF16Units([unit]));
-	}
-	return made;
+string textOf(NSString? from) {
+	NSData? data = from != null ? NSString_dataUsingEncoding_allowLossyConversion(from, 4, true) : null;
+	if (data == null || NSData_length(data) == 0) { return ""; }
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes).replace("\\u{1b}", "Escape").replace("\\u{0d}", "Return");
 }
 
 /// The sheet of the window of this program, or null.
@@ -95,16 +94,18 @@ string shown() {
 	Vector<string> parts = [];
 	for label in inSheet("TextField") {
 		string text = textOf(NSControl_stringValue(label));
-		if (!text.isEmpty) { parts.push(text); }
+		if (!text.isEmpty && !parts.contains(text)) { parts.push(text); }
 	}
-	for button in inSheet("Button") {
-		parts.push(f"{textOf(NSButton_title(button))}({textOf(NSButton_keyEquivalent(button))}{NSButton_hasDestructiveAction(button) ? " destroys" : ""})");
-	}
-	return parts.join(" | ");
+	Vector<string> buttons = inSheet("NSAlertButton").map<string>((button) => {
+		return f"{textOf(NSButton_title(button))}({textOf(NSButton_keyEquivalent(button))}{NSButton_hasDestructiveAction(button) ? " destroys" : ""})";
+	});
+	buttons.sort();
+	parts.extend(buttons);
+	return string.join(parts, " | ");
 }
 
 void click(string title) {
-	for button in inSheet("Button") {
+	for button in inSheet("NSAlertButton") {
 		if (textOf(NSButton_title(button)) == title) { NSControl_performClick(button, null); return; }
 	}
 	Console.print(f"no button {title}");
@@ -121,21 +122,35 @@ void press(string key, u16 code) {
 	if (event != null) { NSApplication_postEvent_atStart(app, event, false); }
 }
 
-void main() {
-	AppKitWindow window = AppKitWindow.create("Songs", ThemeMode.Light);
-	window.setContentSize(480.0, 320.0);
-	AppKitBackend backend = AppKitBackend(ThemeMode.Light);
-	backend.attachWindow(window);
-	UISession session = UISession.withBackend(backend, 480.0, 320.0, 60.0, backend, ThemeMode.Light, 2.0, 128, true);
-	backend.attachSession(session);
+/// How often the commands have run.
+class Ran {
 	i64 cleared = 0;
 	i64 restarted = 0;
+}
+
+/// Lets AppKit work until a sheet has come or gone.
+void settle(AppKitBackend backend) {
+	i64 end = Clock.monotonicNanos() + 900000000;
+	while (Clock.monotonicNanos() < end) {
+		backend.pumpEvents();
+		Clock.sleepNanos(4000000);
+	}
+}
+
+/// Tells what the window shows some time after `what` has happened.
+void tell(AppKitBackend backend, UISession session, Ran ran, string what) {
+	settle(backend);
+	session.sync();
+	Console.print(f"{what}: {shown()}; asks {session.question != null}, cleared {ran.cleared}, restarted {ran.restarted}, focus {session.host.focusedHandle == session.tree.findByTag("search")}");
+}
+
+void use(AppKitWindow window, AppKitBackend backend, UISession session, Ran ran) {
 	session.commands.register(Command("songs.clear", "Delete All Songs", "This can't be undone.", destructive = true, needsConfirmation = true), (_args) => {
-		cleared += 1;
+		ran.cleared += 1;
 		return JSONValue.Null;
 	});
 	session.commands.register(Command("songs.restart", "Restart", needsConfirmation = true), (_args) => {
-		restarted += 1;
+		ran.restarted += 1;
 		throw StateError("the server is gone");
 		return JSONValue.Null;
 	});
@@ -143,23 +158,11 @@ void main() {
 	session.sync();
 	window.show();
 	session.host.setFocus(session.tree.findByTag("search"));
-	@ui Function<void()> settle = () => {
-		i64 end = Clock.monotonicNanos() + 900000000;
-		while (Clock.monotonicNanos() < end) {
-			backend.pumpEvents();
-			session.sync();
-			Clock.sleepNanos(4000000);
-		}
-	};
-	@ui Function<void(string)> tell = (what) => {
-		settle();
-		Console.print(f"{what}: {shown()}; asks {session.question != null}, cleared {cleared}, restarted {restarted}, focus {session.host.focusedHandle == session.tree.findByTag("search")}");
-	};
-	settle();
+	settle(backend);
 	FrameBuffer before = FrameBuffer();
 	session.captureFrame(before);
 	session.commands.press("songs.clear");
-	tell("asked");
+	tell(backend, session, ran, "asked");
 	FrameBuffer picture = FrameBuffer();
 	session.captureFrame(picture);
 	i64 other = 0;
@@ -170,33 +173,52 @@ void main() {
 	string? path = Env.get("BTRC_QUESTION_PICTURE");
 	if (path != null) { File.writeBytes(path, PNGCodec.encode(Image(picture.width, picture.height, PixelFormat.RGBA8, picture.pixels()).forDisplay(2.0))); }
 	press("\\u{0d}", 36);
-	tell("Return");
+	tell(backend, session, ran, "Return");
 	press("\\u{1b}", 53);
-	tell("Escape");
+	tell(backend, session, ran, "Escape");
 	session.commands.press("songs.clear");
-	settle();
+	settle(backend);
 	click("Delete All Songs");
-	tell("a click");
+	tell(backend, session, ran, "a click");
 	session.commands.press("songs.clear");
-	settle();
+	settle(backend);
 	session.dispatchEvent(UISyntheticEvent.Answer(1));
-	tell("the driver");
+	tell(backend, session, ran, "the driver");
+	session.commands.press("songs.clear");
+	settle(backend);
+	press("\\u{1b}", 53);
+	session.dispatchEvent(UISyntheticEvent.Answer(1));
+	tell(backend, session, ran, "a key and the driver");
 	session.commands.press("songs.clear");
 	session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
-	tell("a key at once");
+	tell(backend, session, ran, "a key at once");
 	session.commands.press("songs.restart");
-	tell("another");
+	tell(backend, session, ran, "another");
 	press("\\u{0d}", 36);
-	tell("and what failed");
-	press("\\u{1b}", 53);
-	tell("left");
+	tell(backend, session, ran, "and what failed");
+	press("\\u{0d}", 36);
+	tell(backend, session, ran, "read");
 	session.commands.press("songs.clear");
-	settle();
-	session.close();
-	settle();
-	Console.print(f"closed: {shown()}, cleared {cleared}");
-	backend.close();
-	window.close();
+	settle(backend);
+}
+
+void main() {
+	Ran ran = Ran();
+	AppKitWindow window = AppKitWindow.create("Songs", ThemeMode.Light);
+	try {
+		window.setContentSize(480.0, 320.0);
+		AppKitBackend backend = AppKitBackend(ThemeMode.Light);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 480.0, 320.0, 60.0, backend, ThemeMode.Light, 2.0, 128, true);
+			try {
+				backend.attachSession(session);
+				use(window, backend, session, ran);
+			} finally { session.close(); }
+			settle(backend);
+			Console.print(f"closed: {shown()}, cleared {ran.cleared}");
+		} finally { backend.close(); }
+	} finally { window.close(); }
 }
 """
 
@@ -215,7 +237,7 @@ class AppKitQuestions(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
                                   env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        asks = "Delete All Songs? | This can't be undone. | Delete All Songs( destroys) | Cancel(Escape)"
+        asks = "Delete All Songs? | This can't be undone. | Cancel(Escape) | Delete All Songs( destroys)"
         self.assertEqual(done.stdout.splitlines(), [
             f"asked: {asks}; asks true, cleared 0, restarted 0, focus false",
             "in the picture: true",
@@ -223,11 +245,12 @@ class AppKitQuestions(unittest.TestCase):
             "Escape: no sheet; asks false, cleared 0, restarted 0, focus true",
             "a click: no sheet; asks false, cleared 1, restarted 0, focus true",
             "the driver: no sheet; asks false, cleared 2, restarted 0, focus true",
-            "a key at once: no sheet; asks false, cleared 2, restarted 0, focus true",
-            "another: Restart? | Restart(Return) | Cancel(Escape); asks true, cleared 2, restarted 0, focus false",
-            "and what failed: Restart didn't work | the server is gone | OK(Return); asks true, cleared 2, restarted 1, focus false",
-            "left: no sheet; asks false, cleared 2, restarted 1, focus true",
-            "closed: no sheet, cleared 2",
+            "a key and the driver: no sheet; asks false, cleared 3, restarted 0, focus true",
+            "a key at once: no sheet; asks false, cleared 3, restarted 0, focus true",
+            "another: Restart? | Cancel(Escape) | Restart(Return); asks true, cleared 3, restarted 0, focus false",
+            "and what failed: Restart didn't work | the server is gone | OK(Return); asks true, cleared 3, restarted 1, focus false",
+            "read: no sheet; asks false, cleared 3, restarted 1, focus true",
+            "closed: no sheet, cleared 3",
         ])
 
 

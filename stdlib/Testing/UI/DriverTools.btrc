@@ -347,7 +347,7 @@ class DriverTools {
 				return self.send(UISyntheticEvent.Answer(place), {"label": JSONValue.Text(label)});
 			}
 		}
-		string known = question.answers.map((answer) => f"'{answer.label}'").join(", ");
+		string known = string.join(question.answers.map<string>((answer) => f"'{answer.label}'"), ", ");
 		throw InvalidArgumentError(f"'{question.title}' has no answer '{label}': {known}");
 	}
 
