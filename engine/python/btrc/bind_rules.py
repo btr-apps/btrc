@@ -8,9 +8,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import replace
 
-from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_shared import check_bind, listed
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
+from .bind_shared import check_bind, listed, whole
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -126,13 +125,19 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, surf: Surface | N
         if td is None or td.kind != "type_alias" or td.target is None:
             return td is None or is_c and td.kind != "type_alias"
         tgt, number = td.target, conv.type_maps.get(td.target.base)
-        if is_c and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag):
-            return True
-        if number is None and (not tgt.base or _has_keyword(tgt.base, conv)):
-            return True
-        if number and is_c and known and not _compat_scalar(known, number["to"], surf):
+        if (is_c and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag)
+                or number is None and (not tgt.base or _has_keyword(tgt.base, conv))
+                or number and is_c and known and not _compat_scalar(known, number["to"], surf)):
             return True
     return False
+
+
+def enum_type(known: RawType, conv: Convention) -> str:
+    """The C type of an enum: the one that it's declared with, or the first that has all of its values."""
+    values = [value for _, value in known.variants]
+    is_wide = min(values) < -1 << 31 or max(values) >= 1 << (32 if min(values) >= 0 else 31)
+    return known.underlying or conv.syntax["enum_types"][2 * is_wide + (min(values) >= 0 and max(values) >= 1 << (
+        63 if is_wide else 31))]
 
 
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
@@ -142,16 +147,15 @@ def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
     td = (unit.tags if ref.c_tag else unit.types).get(ref.base)
     if td is None or td.kind != "choice_set" or td.eval_failed or not td.variants:
         return ""
-    under = td.underlying or conv.syntax["enum_types"][enum_underlying_kind(td.variants)]
+    under = enum_type(td, conv)
     under = resolve_alias(RawTypeRef(under, under), unit, conv, lambda _r, _t="": False).raw
     return conv.type_maps.get(under, {}).get("to", "")
 
 
 def find_choice_type(sym: str, unit: RawUnit):
     """Finds a `choice_set` by symbol name, checking ordinary typedefs before C enum tags."""
-    if (td := unit.types.get(sym)) is not None and td.kind == "choice_set":
-        return td
-    return td if (td := unit.tags.get(sym)) is not None and td.kind == "choice_set" else None
+    return next((each for each in (unit.types.get(sym), unit.tags.get(sym)) if each is not None
+                 and each.kind == "choice_set"), None)
 
 
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,
@@ -229,16 +233,13 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
 
 def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> str:
     """Whether a returned handle is `retained` (+1) or `borrowed` (+0)."""
-    if ov.get("result") in ("retained", "borrowed", "owned"):
-        return "retained" if ov["result"] in ("retained", "owned") else "borrowed"
-    if fn.result.ownership_attr in ("retained", "not_retained"):
-        return "retained" if fn.result.ownership_attr == "retained" else "borrowed"
-    if h.ownership in ("unique", "borrowed"):
-        return "retained" if h.ownership == "unique" else "borrowed"
+    for said, owned, lent in ((ov.get("result"), ("retained", "owned"), "borrowed"),
+                              (fn.result.ownership_attr, ("retained",), "not_retained"),
+                              (h.ownership, ("unique",), "borrowed")):
+        if said in (*owned, lent):
+            return "retained" if said in owned else "borrowed"
     words = set(WORD_SPLIT.findall(fn.name))
-    for r in conv.rules_of("ownership_name"):
-        if r.get("target") and r["target"] != fn.kind:
-            continue
+    for r in (rule for rule in conv.rules_of("ownership_name") if rule.get("target", "") in ("", fn.kind)):
         for tag, key in (("retained", "owned"), ("borrowed", "borrowed")):
             ws = listed(r, key)
             if prefix_hit(fn.name, ws) if r.get("match") == "prefix" else not words.isdisjoint(ws):
@@ -338,11 +339,9 @@ def is_non_handle_type(raw: str, c_tag: str, unit: RawUnit, conv: Convention, ra
                 or conv.reader not in ("c", "java") and (tgt.nullable is True or not tgt.base.isidentifier())):
             return True
         known = None if tgt.c_tag else conv.type_maps.get(tgt.base)
-        if known and is_ptr and (has_star or stars == 0 or known["to"] != raw_void):
-            return True
-        if known and not is_ptr and (not is_c or stars > 0 or known["to"] != raw_type):
-            return True
-        if known is None and is_c and _has_keyword(tgt.base, conv):
+        if (known and is_ptr and (has_star or stars == 0 or known["to"] != raw_void)
+                or known and not is_ptr and (not is_c or stars > 0 or known["to"] != raw_type)
+                or known is None and is_c and _has_keyword(tgt.base, conv)):
             return True
     return False
 
@@ -389,7 +388,7 @@ def validate_choice_set(cls, td, sym: str) -> tuple[str, list[tuple[str, int]]]:
 
 def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
     """The type of an integer macro, for which C has none, and its number: `i64`, or `u64` for what only that holds."""
-    number, types = parse_const_int(value), (cls._mp("rawI64"), cls._mp("rawU64"))
+    number, types = whole(value), (cls._mp("rawI64"), cls._mp("rawU64"))
     check_bind(number is None, f"constant '{sym}' has non-literal value '{value}'")
     fits = [each for each in types if each in cls.surf.ranges
             and cls.surf.ranges[each][0] <= number <= cls.surf.ranges[each][1]]
@@ -409,7 +408,7 @@ def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: 
 
 def scalar_literal(cls, c: RawConst, sym: str, kind: str) -> str:
     """The number or flag of a constant that no C file can read, as btrc writes it."""
-    number, flags = parse_const_int(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
+    number, flags = whole(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
     if kind == cls._mp("rawBool"):
         check_bind(c.value not in flags and (number not in (0, 1) or c.c_tag == "long"),
                    f"constant '{sym}' has invalid flag literal '{c.value}'")

@@ -185,9 +185,11 @@ Address<u8> externObjcClass(String name);
 Declaration externJni<R>(String owner, String symbol, String sig, String callKind, Type<R> result,
 	@declares Function<R> name, ExternParam parameters);
 
-/// Declares a private WebAssembly import bridge for Web bindings.
-@extern @forbids(throws) @irreducible("@externWasm(moduleName, symbol) result name(parameters, ...);")
-Declaration externWasm<R>(String moduleName, String symbol, Type<R> result, @declares Function<R> name,
+/// Declares a private function that calls the browser. `kind` says how: `get` and `set` are for an attribute, `new` makes an
+/// object of `owner`, `static` has no object, `count` counts how often the program holds one, and "" calls a method of the first
+/// argument. `given` is the type of the result in Web IDL.
+@extern @forbids(throws) @irreducible("@externWasm(kind, owner, symbol, given) result name(parameters, ...);")
+Declaration externWasm<R>(String kind, String owner, String symbol, String given, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
 /// Evaluates a foreign C constant or macro expression coerced to `type`.
@@ -557,8 +559,8 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
 	jniInstBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"instance\") {raw_result} {raw_name}({raw_params});",
 	jniHelperBridge = "@externJni(\"btrc/jni\", \"{symbol}\", \"(J)V\", \"helper\") {raw_result} {raw_name}({raw_params});",
-	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
-	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
+	wasmBridge = "@externWasm(\"{sig}\", \"{owner}\", \"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	wasmHelperBridge = "@externWasm(\"count\", \"\", \"{symbol}\", \"undefined\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
 	pointerBridge = "@externPointerFn(\"{symbol}\") {raw_result} {raw_name}({raw_params});",

@@ -82,8 +82,7 @@ def run_tool(words: list[str], options: list[str], own: bool) -> int:
         return 2
     command = [tools.tool(vals["--store"], TOOLS[words[0]]), *(words[1:] if words[0] == "lsp" else words)]
     engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
-    variables = {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}
-    return start(command, own, variables)
+    return start(command, own, {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)})
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:

@@ -4,9 +4,8 @@ from functools import partial
 
 from .bind_const import c_number
 from .bind_emit import _abi_order
-from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_shared import c_base_type, check_bind, check_lit
-from .bind_rules import format_c_abi, format_declared, resolve_alias
+from .bind_shared import c_base_type, check_bind, check_lit, whole
+from .bind_rules import enum_type, format_c_abi, format_declared, resolve_alias
 from .conventions import ANON_TAG, ClassifiedModule, Convention, RawParam, RawTypeRef, RawUnit, Surface
 
 
@@ -44,7 +43,7 @@ def in_c(conv: Convention, unit: RawUnit, ref: RawTypeRef, blocks: dict[str, str
     if known.kind == "type_alias":
         return in_c(conv, unit, known.target, blocks, part)
     if known.kind == "choice_set":
-        under = known.underlying or conv.syntax["enum_types"][enum_underlying_kind(known.variants)]
+        under = enum_type(known, conv)
         return in_c(conv, unit, RawTypeRef(under, under), blocks, part)
     name = format_c_abi(ref.base, ref.c_tag, "")
     check_bind(known.kind != "aggregate" or any(
@@ -120,13 +119,11 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         if limits:
             blocks.append(part("numberCheck").format(c_type=name, type=kind))
     for const in mod.consts:
-        raw = unit.consts.get(const.symbol)
-        if const.symbol in again:
-            continue
+        raw = None if const.symbol in again else unit.consts.get(const.symbol)
         if raw is not None and raw.is_variable:
             ref = RawTypeRef(raw.type_hint, raw.type_hint, c_tag=raw.c_tag)
             blocks.append(part("variableCheck").format(
                 symbol=const.symbol, c_type=check_lit(_checked_type(conv, unit, ref), "abi")))
-        elif raw is not None and (value := parse_const_int(raw.value)) is not None:
+        elif raw is not None and (value := whole(raw.value)) is not None:
             blocks.append(part("valueCheck").format(symbol=const.symbol, value=c_number(surf, value)))
     return blocks
