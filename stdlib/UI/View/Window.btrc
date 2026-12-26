@@ -41,6 +41,10 @@ public class Window {
 		}
 	}
 
+	/// Whether the window is the active one, which gets the keys. A binding that reads it runs again when that changes. A window that
+	/// isn't open is not.
+	public bool isActive { get => self.session.isActive == true; }
+
 	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
 	/// browser don't let an app do that, and there nothing happens.
 	public void close() {

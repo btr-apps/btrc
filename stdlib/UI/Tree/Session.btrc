@@ -5,7 +5,7 @@ import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
-import Library.Core.Reactive.Bindings;
+import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
@@ -70,6 +70,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool isMoving = false;
 	/// The app that has opened the window with `UI.run`.
 	@weak RunningApp? app = null;
+	private const State<bool> active = State(false);
 
 	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple, Commands commands) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
@@ -97,6 +98,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		host.isApple = isApple;
 		self.keymap.bindShortcuts(self.commands);
 		self.takeCommands();
+		host.onUsed = () => {
+			@weak(self)?.useCommands();
+		};
 		host.tree.onFirstChange = () => {
 			@weak(self)?.askForFrame();
 		};
@@ -353,6 +357,22 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			self.host.syncFrame(self.viewportW, self.viewportH);
 		}
 		return taken;
+	}
+
+	/// Whether the window is the active one, which gets the keys. A binding that reads it runs again when that changes.
+	public bool isActive { get => self.active.value; }
+
+	/// Says that the window is the active one now, or no longer. A backend calls it whenever the system says that. Of several windows,
+	/// the one that was active last asks the questions of the commands and tells their errors. A press on something in a window says the
+	/// same, so a backend does nothing for that.
+	public void setActive(bool isActive) {
+		if (self.isClosed) {
+			return;
+		}
+		if (isActive) {
+			self.useCommands();
+		}
+		self.active.value = isActive;
 	}
 
 	/// Says that this is the window that a person uses now, if the app has several.

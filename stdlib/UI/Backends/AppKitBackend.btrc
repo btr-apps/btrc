@@ -98,6 +98,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 				@weak(self)?.takeScroll();
 			}, () => {
 				@weak(self)?.followLook();
+			}, (isActive) => {
+				AppKitBackend? backend = @weak(self);
+				backend.session?.setActive(isActive);
 			});
 			self.frames = AppKitFrames(shown, (seenAt) => {
 				@weak(self)?.showFrame(seenAt);
