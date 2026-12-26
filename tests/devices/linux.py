@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests import real_headers
+from tests import real_headers, shared_tools
 
 from . import Device, Streams, alone, through
 
@@ -72,6 +72,13 @@ class Processor(Device):
                 process.kill()
                 raise TimeoutError("It wrote:") from None
         return status if status >= 0 else 128 - status
+
+    def memory(self, number: int) -> bytes:
+        family = [number]
+        for each in family:
+            family += [int(child) for file in Path(f"/proc/{each}/task").glob("*/children") for child in file.read_text().split()]
+        [program] = [each for each in family if os.path.realpath(f"/proc/{each}/exe") == os.path.realpath(self.qemu)]
+        return shared_tools.memory_on_linux(program)  # the program's memory is a part of qemu's
 
 
 DEVICE = Processor

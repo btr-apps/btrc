@@ -1,0 +1,255 @@
+"""What a person does in a window of AppKit reaches its session. The program posts events to its own queue, so nothing on the
+screen or in another program hears of them."""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from btrc.build import build
+from native_macos import live_session
+from test_stdlib_ui_native import UI_DEPS, manifest
+
+BINDING = """[[native.bindings]]
+module = "SystemInput.Events"
+conventions = "apple"
+sdk-header = [
+	"AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSEvent.h", "Foundation/NSArray.h", "Foundation/NSString.h",
+	"CoreGraphics/CGGeometry.h",
+]
+symbols = [
+	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.windowNumber",
+	"NSArray.count", "NSArray.objectAtIndex:", "NSString.stringWithCharacters:length:",
+	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+	"NSEvent.keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+]
+
+[native.bindings.resources]
+NSApplication = { types = ["NSApplication"] }
+NSEvent = { types = ["NSEvent"] }
+NSString = { types = ["NSString"] }
+NSWindow = { types = ["NSWindow"] }
+NSArray = { types = ["NSArray"] }
+
+[native.bindings.overrides]
+"NSArray.objectAtIndex:" = { result = "nullable_handle:NSWindow" }
+"""
+
+HEAD = """import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{State, StateList};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Geometry.{PanZoom, Rect};
+import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.AppKitWindow;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import SystemInput.Events;
+
+const f64 WIDTH = 320.0;
+const f64 HEIGHT = 200.0;
+const u64 SHIFT = 0x20000;
+const u64 CONTROL = 0x40000;
+const u64 COMMAND = 0x100000;
+
+void post(NSEvent? event) {
+	NSApplication? app = NSApplication_sharedApplication();
+	if (app == null || event == null) { throw StateError("no event"); }
+	NSApplication_postEvent_atStart(app, event, false);
+}
+
+/// The number of the program's window.
+i64 window() {
+	NSApplication? app = NSApplication_sharedApplication();
+	NSArray? windows = app != null ? NSApplication_windows(app) : null;
+	NSWindow? first = windows != null && NSArray_count(windows) > 0 ? NSArray_objectAtIndex(windows, 0) : null;
+	return first != null ? NSWindow_windowNumber(first) : 0;
+}
+
+f64 now() { return f64(Clock.monotonicNanos()) / 1.0e9; }
+
+/// A press (1), a release (2) or a drag (6) at a point from the top left.
+void mouse(u64 kind, f64 x, f64 y, u64 flags = 0) {
+	post(NSEvent_mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+		kind, CGPoint(x, HEIGHT - y), flags, now(), window(), null, 0, 1, 1.0));
+}
+
+void key(i32 character, u16 code = 0, u64 flags = 0) {
+	NSString? text = NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(UTF8.fromCodePoints([character])));
+	if (text == null) { return; }
+	post(NSEvent_keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+		10, CGPoint(0.0, 0.0), flags, now(), window(), null, text, text, false, code));
+}
+
+void main() {
+	AppKitWindow window = AppKitWindow.create("Input", ThemeMode.Dark);
+	try {
+		window.setContentSize(WIDTH, HEIGHT);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, ThemeMode.Dark, window.backingScaleFactor, 128, true);
+			try {
+				backend.attachSession(session);
+				use(backend, session);
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { window.close(); }
+}
+
+/// Lets AppKit handle what was posted, and shows what has changed.
+void go(AppKitBackend backend, UISession session) {
+	backend.pumpEvents(64);
+	session.sync();
+}
+"""
+
+POINTER = """
+void use(AppKitBackend backend, UISession session) {
+	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+	Handle<View> pad = session.host.createNode(ControlKind.Grid, "pad");
+	session.tree.setPreferredSize(pad, 200.0, 100.0);
+	session.host.appendChild(root, pad);
+	session.host.onDragged(pad, (_node, drag) => {
+		Console.print(f"{drag.phase} {drag.at.x - drag.start.x} {drag.at.y - drag.start.y} shift {drag.held.shift}");
+	});
+	session.host.onClick(pad, (_node) => { Console.print(f"click cmd {session.host.held.meta}"); });
+	session.sync();
+	mouse(1, 20.0, 20.0);
+	mouse(6, 40.0, 30.0);
+	mouse(6, 50.0, 30.0, SHIFT);
+	mouse(2, 50.0, 30.0, SHIFT);
+	go(backend, session);
+	mouse(1, 20.0, 20.0, COMMAND);
+	mouse(2, 20.0, 20.0, COMMAND);
+	go(backend, session);
+	mouse(1, 20.0, 20.0);
+	mouse(6, 60.0, 20.0);
+	key(0x1B, 53);
+	go(backend, session);
+	mouse(2, 60.0, 20.0);
+	go(backend, session);
+}
+"""
+
+TYPING = """
+void typed(string text) {
+	for code in UTF8.toCodePoints(text) { key(code); }
+}
+
+void use(AppKitBackend backend, UISession session) {
+	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+	Handle<View> name = session.host.createNode(ControlKind.TextField, "name");
+	Handle<View> city = session.host.createNode(ControlKind.TextField, "city");
+	for field in [name, city] {
+		session.tree.setPreferredSize(field, 200.0, 24.0);
+		session.host.appendChild(root, field);
+		string tag = session.tree.tagOf(field);
+		session.host.onTextChanged(field, (_node, text) => { Console.print(f"{tag}: {text}"); });
+		session.host.onTextEnded(field, (_node, text, isKept) => { Console.print(f"{tag} ended {text} kept {isKept}"); });
+	}
+	session.commands.action("open", "Open", () => { Console.print("opened"); }, "Primary+K");
+	session.sync();
+	session.host.setFocus(name);
+	session.sync();
+	typed("hé");
+	go(backend, session);
+	key(0x9, 48);
+	go(backend, session);
+	Console.print(f"the focus is on {session.tree.tagOf(session.host.focusedHandle)}");
+	typed("Rom");
+	key(0x1B, 53);
+	go(backend, session);
+	Console.print(f"shown: {backend.shown.textOf(name) || "none"}, {backend.shown.textOf(city) || "none"}");
+	typed("Bern");
+	key(0xD, 36);
+	key(i32('k'), 40, COMMAND);
+	go(backend, session);
+	typed("Oslo");
+	go(backend, session);
+	Console.print(f"shown: {backend.shown.textOf(city) || "none"}");
+}
+"""
+
+SCROLLING = """
+void use(AppKitBackend backend, UISession session) {
+	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+	Vector<string> songs = Vector<string>();
+	for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {i}"); }
+	StateList<string> list = StateList<string>(songs);
+	Handle<View> view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0)).mount(session.host, root);
+	session.sync();
+	f64 total = 0.0;
+	session.host.onScroll(view, (_node, _x, y) => { total += y; });
+	Rect? seen = backend.shown.visibleRectOf(view);
+	if (seen == null) { Console.print("nothing is seen"); return; }
+	// AppKit scrolls a little, as with two fingers.
+	for (i64 i = 1; i <= 50; i += 1) {
+		backend.shown.scrollTo(view, 0.0, f64(i) * 40.0);
+		go(backend, session);
+	}
+	Console.print(f"at {session.tree.viewportScrollYOf(view)}, moved {total}");
+	// The program goes to the middle of the list, and the person scrolls on from there.
+	session.tree.setViewportCamera(view, 0.0, 2000000.0, 1.0);
+	session.sync();
+	go(backend, session);
+	Rect at = backend.shown.visibleRectOf(view) || seen;
+	backend.shown.scrollTo(view, 0.0, at.y + 40.0);
+	go(backend, session);
+	Console.print(f"at {session.tree.viewportScrollYOf(view)}, the document is short: {at.y < 1000000.0}");
+	backend.shown.scrollTo(view, 0.0, 0.0);
+	go(backend, session);
+	Console.print(f"at {session.tree.viewportScrollYOf(view)}");
+}
+"""
+
+
+class AppKitInput(unittest.TestCase):
+    def lines(self, text: str) -> list[str]:
+        """Builds and runs a program that has the binding."""
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "SystemInput"
+            program.mkdir()
+            (program / "btrc.toml").write_text(manifest("SystemInput", *UI_DEPS) + "\n" + BINDING)
+            (program / "Main.btrc").write_text(HEAD + text)
+            result = build(program, Path(folder) / "store", jobs=2)
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout.splitlines()
+
+    @live_session
+    def test_a_drag_and_a_click_with_modifier_keys(self):
+        """A view that AppKit has no control for gets presses and drags with the keys that were held, and Escape ends a drag."""
+        self.assertEqual(self.lines(POINTER), [
+            "DragPhase.Move 20 10 shift false", "DragPhase.Move 30 10 shift true", "DragPhase.End 30 10 shift true", "click cmd true",
+            "DragPhase.Move 40 0 shift false", "DragPhase.Cancel 0 0 shift false"])
+
+    @live_session
+    def test_typing_tab_escape_and_return(self):
+        """AppKit edits the text, and the session has it after each key. Tab goes to the next field, Escape gives the old text
+        back, Return ends the change and a shortcut works while a field has the focus."""
+        self.assertEqual(self.lines(TYPING), [
+            "name: h", "name: hé", "name ended hé kept true", "the focus is on city",
+            "city: R", "city: Ro", "city: Rom", "city ended  kept false", "shown: hé, ",
+            "city: B", "city: Be", "city: Ber", "city: Bern", "city ended Bern kept true", "opened",
+            "city: O", "city: Os", "city: Osl", "city: Oslo", "shown: Oslo"])
+
+    @live_session
+    def test_a_long_list_scrolls_with_the_fingers(self):
+        """The session follows AppKit's own scrolling, point for point, also in a list that is longer than AppKit's document."""
+        self.assertEqual(self.lines(SCROLLING), [
+            "at 2000, moved 2000", "at 2000040, the document is short: true", "at 0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

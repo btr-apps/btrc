@@ -31,8 +31,10 @@ def bind(workspace) -> list[str]:
         found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
             raise BuildError("E0144", wrong[0])
+        if (foreign := run.target.foreign) and other and any(is_sdk for _, is_sdk, _ in found):
+            raise BuildError("E0147", bind_gen.not_for(run, system, run.advice))
         read = {}
-        job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
+        job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
         try:
             conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
         except conventions.BindingError as error:
@@ -42,7 +44,7 @@ def bind(workspace) -> list[str]:
             "hashes": {path.as_posix(): found for path, found in read.items()},
             "libraries": libraries["files"].get(entry["module"], []),
             "tags": [*conv.syntax_union("struct_kw", "union_kw", "enum_kw")], "enums": [*conv.syntax_union("enum_kw")],
-            "mapped": [*conv.type_maps], "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],
+            "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],
             "functions": {name: each.symbol for name, each in unit.functions.items()},
             "constants": {name: each.value for name, each in unit.consts.items()},
             "methods": [[[rule["of"], rule["functions"]] for rule in bind_com.method_rules(each)]

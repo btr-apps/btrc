@@ -1,5 +1,6 @@
-//! Extension: puts the language's words into the grammar of the VS Code extension, and packs the extension.
+//! Extension: writes the files of the VS Code extension that say what the language is, and packs the extension.
 
+import BtrcEditor.{EditorGrammar, ExtensionFacts};
 import EngineClient.EngineClient;
 import Library.Core.Compression.Zip;
 import Library.Core.Data.{JSON, JSONNode};
@@ -7,45 +8,19 @@ import Library.System.{Directory, File, Path};
 
 const string CONTENT_TYPES = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\".json\" ContentType=\"application/json\"/><Default Extension=\".js\" ContentType=\"application/javascript\"/><Default Extension=\".md\" ContentType=\"text/markdown\"/><Default Extension=\".txt\" ContentType=\"text/plain\"/><Default Extension=\".png\" ContentType=\"image/png\"/><Default Extension=\".vsixmanifest\" ContentType=\"text/xml\"/></Types>\n";
 
-/// Asks the engine for the language's keywords and the names of its own types.
-JSONNode languageWords() {
+/// Writes the files of the VS Code extension that say what the language is into `folder`: the grammar for the colors of the first
+/// frame, how the editor handles brackets and lines, and what the extension adds to the editor.
+void writeExtension(string folder) {
 	EngineClient engine = EngineClient();
 	try {
-		return engine.ask("language");
+		JSONNode language = engine.ask("language");
+		Map<string, JSONValue> files = {"package.json": aboutExtension(), "grammar.json": grammarOf(language), "language.json": editingRules()};
+		for name, content in files {
+			File.writeText(Path.join(folder, name), f"{JSON.stringify(content, indent = 2)}\n");
+		}
 	} finally {
 		engine.close();
 	}
-}
-
-/// A pattern that finds each of `words`. The words that start with a capital letter are left to the pattern of type names.
-string patternOf(JSONNode words, Vector<string> more, Vector<string> without) {
-	Set<string> found = Set<string>();
-	for word in words.items {
-		if (word.text.toLowerASCII() == word.text) {
-			found.add(word.text);
-		}
-	}
-	for word in more {
-		found.add(word);
-	}
-	for word in without {
-		found.remove(word);
-	}
-	Vector<string> sorted = found.toVector();
-	sorted.sort();
-	return f"\\b(?:{string.join(sorted, "|")})\\b";
-}
-
-/// Writes the patterns for the language's words into `grammar.json` of the extension in `folder`.
-void updateGrammar(string folder) {
-	JSONNode words = languageWords();
-	string path = Path.join(folder, "grammar.json");
-	JSONValue grammar = JSON.parse(File.readText(path));
-	Map<string, JSONValue> repository = JSON.asObject((JSON.asObject(grammar) || Map<string, JSONValue>())["repository"]) || Map<string, JSONValue>();
-	// The first three have a color of their own, and `main` and `print` read like any other function.
-	(JSON.asObject(repository["keywords"]) || Map<string, JSONValue>())["match"] = JSONValue.Text(patternOf(words["keywords"], [], ["true", "false", "null", "main", "print"]));
-	(JSON.asObject(repository["types"]) || Map<string, JSONValue>())["match"] = JSONValue.Text(patternOf(words["types"], ["string"], []));
-	File.writeText(path, f"{JSON.stringify(grammar, indent = 2)}\n");
 }
 
 /// Escapes XML metacharacters for safe embedding into `.vsixmanifest`.
@@ -68,6 +43,9 @@ void checkFileToken(string field, string value) {
 
 /// Packs the files of the extension in `folder` into a `.vsix` file in it, and returns the path of that.
 string packExtension(string folder) {
+	if (!File.exists(Path.join(folder, CLIENT))) {
+		throw StateError(f"{folder} has no {CLIENT}, the program that connects VS Code with this server");
+	}
 	JSONNode package = JSON.read(File.readText(Path.join(folder, "package.json")));
 	string name = package["name"].text;
 	string version = package["version"].text;

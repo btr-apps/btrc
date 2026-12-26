@@ -10,13 +10,14 @@ from collections.abc import Callable
 from . import constant_rules, exclusive, layout, releases
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, known, owner, runs_other_code
 from .fields import fixed_fields
-from .flow_analysis import every, variable
+from .flow_analysis import always, every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
 from .lexer import unescape
 from .loader import split
 from .reader import PLACE
 from .symbol_table import CheckError, Local, UserType, Word
+from .type_text import STEPS
 
 FLIP = {"lt": "ge", "ge": "lt", "le": "gt", "gt": "le", "eq": "ne", "ne": "eq"}
 SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
@@ -31,18 +32,61 @@ def const_int(checker, core: Core) -> int | None:
     p, v = core.feature.parameters[0], core.values[0]
     if p.takes in ("Number", "Character") and v.text.isdecimal():
         return -int(v.text) if p.has("negative") else int(v.text)
-    if not isinstance(v, Local):
+    return found if isinstance(found := named_value(v), int) else None
+
+
+def named_value(constant) -> int | str | None:
+    """The whole number or the text in quotes that a constant of a module is."""
+    if not isinstance(constant, Local):
         return None
-    v.asked = True
-    return v.const_value
+    constant.asked = True
+    return constant.const_value
+
+
+def step(node: Core) -> tuple[str, list]:
+    """What @bounds calls the step that an expression is, and what it takes."""
+    if (parts := call_parts(node)) is not None and (shorthand := next((
+            each.expansion.feature for each in node.values if isinstance(each, Word)), None)) is not None:
+        return shorthand.bounds, parts[3]  # a / b stands for a call, since it can throw
+    return node.feature.bounds, node.values
+
+
+def without_calls(checker, value):
+    """A constant's value, with the number in place of each division of constants, which would be a call."""
+    if isinstance(value, list):
+        return [without_calls(checker, each) for each in value]
+    if not isinstance(value, Core) or value.values is None:
+        return value
+    if call_parts(value) is None or (found := exact(checker, value)) is None:
+        value.values = [without_calls(checker, each) for each in value.values]
+        return value
+    return literal(checker, value, found)
+
+
+def literal(checker, value: Core, number: int) -> Core:
+    """A number in place of the expression that has it."""
+    [feature] = [each for each in checker.language.features if each.result in each.generics and [
+        (one.takes, one.has("negative")) for one in each.parameters] == [("Number", number < 0)]]
+    made = Core(feature, [Word(str(abs(number)), value.word.token, value.word.expansion)], value.word)
+    made.type = made.types[feature.result] = value.type
+    return made
+
+
+def exact(checker, node: Core) -> int | None:
+    """The whole number that an expression is, if no step to it leaves the range of its type."""
+    if (found := const_int(checker, node)) is None and (within := type_iv(checker, node.type)) is not None:
+        role, given = step(node := unwrap_expr(node))
+        values = [exact(checker, each) for each in given] if role in STEPS and len(given) == 2 else [None]
+        found = None if None in values else STEPS[role](*values)
+        found = found if found is not None and within[0] <= found <= within[1] else None
+    return found
 
 
 def branch_value(checker, core: Core) -> int | str | None:
     """The number or the text in quotes that a branch is for."""
     core = unwrap_expr(core)
-    if core.feature.parameters[0].takes == "String":
-        return f'"{unescape(core.values[0].text)}"'
-    return const_int(checker, core)
+    value = core.values[0].text if core.feature.parameters[0].takes == "String" else named_value(core.values[0])
+    return f'"{unescape(value)}"' if isinstance(value, str) else const_int(checker, core)
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
@@ -124,8 +168,8 @@ def expr_key(node, checker):
     if not isinstance(node, Core) or node.values is None:
         return None
     cur, types = unwrap_expr(node), checker.types
-    if (loc := variable(cur)) is not None:
-        return expr_key(loc, checker)
+    if (loc := variable(cur)) is not None or cur.feature in cur.feature.language.narrowed:  # or its value
+        return expr_key(loc or cur.values[0], checker)
     if len(cur.values) == 1 and cur.feature.parameters[0].takes == "Number" and not cur.values[0].text.isdecimal():
         return cur.values[0].text  # the length of an array in a generic function, which is a type parameter
     if (parts := call_parts(cur)) is not None:
@@ -238,10 +282,7 @@ def form(node: Core, env: Env, checker) -> Sum | None:
     if (k := expr_key(cur, checker)) is not None and (env.settled or not among(None)(k)):
         env.types[k] = (1, t_iv[1]) if isinstance(k, str) else t_iv
         return only(k)
-    role, given = cur.feature.bounds, cur.values
-    if parts is not None and (shorthand := next((each.expansion.feature for each in given if isinstance(
-            each, Word)), None)) is not None:  # a / b stands for a call, since it can throw
-        role, given = shorthand.bounds, parts[3]
+    role, given = step(cur)
     if (inner := converted(cur)) is not None:
         made = form(inner, env, checker) or number(*t_iv)
     elif role not in ("plus", "minus", "times", "dividedBy", "remainder", "bitAnd", "rightShift") or len(given) != 2:
@@ -336,7 +377,10 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         return env.copy()
     if cond.feature.logic == "negation":
         return refine(env, cond.values[0], not truth, checker)
-    if cond.feature.logic in ("conjunction", "disjunction"):
+    if cond.feature.logic and not cond.values:
+        (out := env.copy()).impossible |= not always(cond, truth)
+        return out
+    if cond.feature.logic:
         first, second = cond.values
         last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
         out = refine(env, first, last, checker)
@@ -373,7 +417,7 @@ def constant(core: Core, code: str = "E0118", message: str = "", types=None, all
         raise CheckError(core.word, code, msg)
     if req_cat is not None and types is not None and core.type:
         ct = types.get(core.type)
-        if ct is not None and req_cat not in ct.categories:
+        if ct is not None and req_cat not in ct.categories and not constant_rules.form(target, ct):
             raise CheckError(core.word, code, f"this value is stored in the program, and "
                                               f"'{types.language.spell(core.type)}' can't be")
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)

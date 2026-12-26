@@ -100,8 +100,9 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
                 "cType": base.get("cType") or (
                     br.format_c_abi(*spelled[0], conv.first_token("const_tok")) if len(found) == 1 or any(numbers)
                     else surf.part("cb", "cVoidPtr")),
-                **{key: said.get(key, "") for key in ("ownership", "retain", "release", "closes")},
-                **{key: base[key] for key in ("holds", "elem") if key in base},
+                **{key: said.get(key, "") for key in ("ownership", "retain", "release")},
+                "closeable": yes[True] * any(raw in unit.types and unit.types[raw].closeable for raw, _ in spelled),
+                **{key: base[key] for key in ("holds", "elem", "closer") if key in base},
                 **{key: yes[spec[key]] for key in ("closes", "nullable", "send") if key in spec}}
         const = f"^(?:{re.escape(conv.first_token('const_tok'))}\\s+)?"
         exact += [{**rule, "pattern": f"{const}{re.escape(raw)}$", "keyword": tag or "*" * (conv.reader == "c"),

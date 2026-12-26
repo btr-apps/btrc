@@ -1,0 +1,179 @@
+//! AppKitForm: what macOS draws around the parts of a form, and how it shows the controls in its rows, as in its own settings.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{AppKitControls, AppKitLook};
+import Library.UI.ControlCatalog;
+import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
+
+/// The corners of the group behind a section, and the line between two rows.
+const f64 GROUP_RADIUS = 12.0;
+const f64 LINE_HEIGHT = 1.0;
+
+/// The round button behind the arrows of a picker, and how far its middle is from the end of the picker, where AppKit has the arrows too.
+const f64 PICKER_BUTTON = 20.0;
+const f64 PICKER_ARROWS_AT = 13.5;
+const f64 PICKER_ARROWS_SIZE = 10.0;
+/// How many pixels a point of the arrows has, so that they are sharp on every display.
+const f64 PICKER_ARROWS_PIXELS = 4.0;
+
+/// What macOS draws around a part of a form: a rounded group behind a section, a line above a row, and a round button behind the arrows
+/// of a picker in a row.
+///
+/// Each row has its line right above itself, and the group cuts off what is outside of it. So the first row shows none, whichever
+/// row that is.
+struct FormPart {
+	const CALayer layer;
+	const ControlKind kind;
+	private const PickerArrows? arrows;
+
+	@noThrow FormPart(CALayer layer, ControlKind kind, PickerArrows? arrows = null) {
+		self.layer = layer;
+		self.kind = kind;
+		self.arrows = arrows;
+	}
+
+	/// What belongs to `view` as a `kind`, or null for one without anything around it.
+	static FormPart? of(NSView view, ControlKind kind) {
+		if (kind != ControlKind.Section && kind != ControlKind.Row) {
+			return null;
+		}
+		CALayer own = layerOf(view);
+		if (kind == ControlKind.Section) {
+			NSView_setClipsToBounds(view, true);
+			CALayer_setCornerRadius(own, GROUP_RADIUS);
+			return FormPart(own, kind);
+		}
+		CALayer line = makeStillLayer();
+		CALayer_addSublayer(own, line);
+		return FormPart(line, kind);
+	}
+
+	/// Shows a control of a row as the settings of macOS do: a small switch, a field without a frame whose text ends where the row ends,
+	/// and a picker that has a frame only while the pointer is over it. Returns what the control has around it then.
+	static FormPart? inRow(NSView view, ControlKind kind) {
+		if (kind == ControlKind.Switch) {
+			NSControl_setControlSize(view, NSControlSizeMini());
+		} else if (kind == ControlKind.TextField) {
+			NSTextField_setBezeled(view, false);
+			NSTextField_setDrawsBackground(view, false);
+			NSControl_setAlignment(view, NSTextAlignmentRight());
+			NSView_setFocusRingType(view, NSFocusRingTypeNone());
+		} else if (kind == ControlKind.Picker) {
+			PickerArrows arrows = PickerArrows(view);
+			return FormPart(arrows.button, kind, arrows);
+		}
+		return null;
+	}
+
+	void show(AppKitColors colors) {
+		switch (self.kind) {
+			case ControlKind.Section:
+				CALayer_setBackgroundColor(self.layer, colors.of(Ink.Elevated));
+			case ControlKind.Row:
+				CALayer_setBackgroundColor(self.layer, cgColorOf(colors.lineColor));
+			default:
+				CALayer_setBackgroundColor(self.layer, cgColorOf(colors.fillColor));
+				self.arrows?.show(colors);
+		}
+	}
+
+	/// Follows the view, which has this size now. A line leaves `inset` free at both ends.
+	void place(Size size, f64 inset) {
+		if (self.kind == ControlKind.Row) {
+			CALayer_setFrame(self.layer, CGRect(CGPoint(inset, -LINE_HEIGHT), CGSize(Math.max(0.0, size.width - 2.0 * inset), LINE_HEIGHT)));
+		} else if (self.kind == ControlKind.Picker) {
+			f64 half = PICKER_BUTTON / 2.0;
+			CALayer_setFrame(self.layer, CGRect(CGPoint(size.width - PICKER_ARROWS_AT - half, size.height / 2.0 - half), CGSize(PICKER_BUTTON, PICKER_BUTTON)));
+		}
+	}
+
+	void end() {
+		self.arrows?.close();
+	}
+}
+
+/// The arrows of a picker in a row, on a round button. AppKit shows the frame of such a picker and its own arrows only while the pointer
+/// is over it, and then these are gone.
+class PickerArrows {
+	const CALayer button;
+	private const CALayer arrows;
+	private const NSView view;
+	private const NSTrackingArea area;
+	private const UIPointerWatch watch;
+
+	PickerArrows(NSView picker) {
+		NSButton_setShowsBorderOnlyWhileMouseInside(picker, true);
+		// It's as wide as its widest option, and another one stands beside the arrows too.
+		NSControl_setAlignment(picker, NSTextAlignmentRight());
+		CALayer button = makeStillLayer();
+		CALayer_setCornerRadius(button, PICKER_BUTTON / 2.0);
+		CALayer arrows = makeStillLayer();
+		CALayer_addSublayer(button, arrows);
+		CALayer_addSublayer(layerOf(picker), button);
+		PickerArrows.cutOut(arrows);
+		UIPointerWatch watch = UIPointerWatch((_event) => {
+			PickerArrows.hide(button, true);
+		}, (_event) => {
+			PickerArrows.hide(button, false);
+		});
+		self.button = button;
+		self.arrows = arrows;
+		self.view = picker;
+		self.watch = watch;
+		self.area = PickerArrows.watchOver(picker, watch);
+	}
+
+	@noThrow private static void hide(CALayer layer, bool isHidden) {
+		try {
+			CALayer_setHidden(layer, isHidden);
+		} catch (IError ignored) {}
+	}
+
+	private static NSTrackingArea watchOver(NSView picker, UIPointerWatch watch) {
+		NSTrackingArea? empty = NSTrackingArea_alloc();
+		NSTrackingArea? area = empty == null ? null : NSTrackingArea_initWithRect_options_owner_userInfo(empty, CGRect(CGPoint(0.0, 0.0), CGSize(0.0, 0.0)), NSTrackingMouseEnteredAndExited() | NSTrackingActiveInKeyWindow() | NSTrackingInVisibleRect(), watch, null);
+		if (area == null) {
+			throw PlatformError("NSTrackingArea.initWithRect", -1);
+		}
+		NSView_addTrackingArea(picker, area);
+		return area;
+	}
+
+	/// Gives `arrows` the form of the symbol that macOS has for them.
+	private static void cutOut(CALayer arrows) {
+		NSImage? symbol = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString("chevron.up.chevron.down"), null);
+		NSImageSymbolConfiguration? size = NSImageSymbolConfiguration_configurationWithPointSize_weight(PICKER_ARROWS_SIZE * PICKER_ARROWS_PIXELS, NSFontWeightSemibold());
+		NSImage? sized = symbol != null && size != null ? NSImage_imageWithSymbolConfiguration(symbol, size) : null;
+		CGImage? drawn = sized != null ? NSImage_CGImageForProposedRect_context_hints(sized, null, null, null) : null;
+		if (sized == null || drawn == null) {
+			return;
+		}
+		CGSize pixels = NSImage_size(sized);
+		Size room = Size(pixels.width / PICKER_ARROWS_PIXELS, pixels.height / PICKER_ARROWS_PIXELS);
+		CALayer form = makeStillLayer();
+		CALayer_setContents(form, drawn);
+		CALayer_setFrame(form, CGRect(CGPoint(0.0, 0.0), CGSize(room.width, room.height)));
+		CALayer_setFrame(arrows, CGRect(CGPoint((PICKER_BUTTON - room.width) / 2.0, (PICKER_BUTTON - room.height) / 2.0), CGSize(room.width, room.height)));
+		CALayer_setMask(arrows, form);
+	}
+
+	void show(AppKitColors colors) {
+		CALayer_setBackgroundColor(self.arrows, colors.of(Ink.TextPrimary));
+	}
+
+	void close() {
+		NSView_removeTrackingArea(self.view, self.area);
+		self.watch.close();
+	}
+}
+
+/// The layer that `view` draws into.
+CALayer layerOf(NSView view) {
+	NSView_setWantsLayer(view, true);
+	CALayer? own = NSView_layer(view);
+	if (own == null) {
+		throw PlatformError("NSView.layer", -1);
+	}
+	return own;
+}

@@ -1,0 +1,476 @@
+//! UIKitServices: the clipboard, the menus and the file picker of iOS and iPadOS. These systems have no place for a tray.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Reactive.{Background, State};
+import Library.System.{Directory, Path};
+import Library.UI.Backends.UIKitControls;
+import Library.UI.Services.{FilePicker, PickedFile, UIKitMenuBar, UIServices};
+import Library.UI.UIKit.RawUIKit;
+
+const string NO_WINDOW = "there is no window that could ask for a file";
+const string NOT_SAVED = "iOS has saved the file, but the app may not open it there";
+/// The name of a file that the app gives none.
+const string UNNAMED = "Untitled";
+
+UIPasteboard resolvePasteboard(string? boardName) {
+	UIPasteboard? board = boardName != null ? UIPasteboard_pasteboardWithName_create(makeNSString(boardName), true) : UIPasteboard_generalPasteboard();
+	if (board == null) {
+		throw PlatformError("UIPasteboard", -1);
+	}
+	return board;
+}
+
+/// A menu of UIKit. It's made anew each time that it opens, with what the commands say then.
+class UIKitMenu implements IMenuPeer {
+	/// The title as UIKit shows it, with U+FFFD for what isn't UTF-8.
+	public string title { get; private set; }
+	private @ui Function<void(string)>? invoke;
+	private @ui Function<(bool, bool)(string)>? stateOf;
+	/// What runs before the menu opens.
+	private @ui Function<void()>? onUpdate = null;
+	private Vector<MenuEntry> entries = [];
+	private const UIKitMenuChoice chosen;
+	/// The menu bar that this is the root of.
+	private UIKitMenuBar? bar = null;
+	private bool isClosed = false;
+
+	/// `onInvoke` runs what a person chooses. `stateOf` says whether a row can be chosen now, and whether it has a mark.
+	UIKitMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		self.title = textOf(makeNSString(title));
+		self.invoke = onInvoke;
+		self.stateOf = stateOf;
+		self.chosen = UIKitMenuChoice((entry) => {
+			try {
+				if (entry != null) {
+					@weak(self)?.choose(textOf(UIAction_identifier(entry)));
+				}
+			} catch (IError ignored) {}
+		});
+	}
+
+	public i64 rowCount { get => self.entries.length; }
+
+	public bool isLineAt(i64 index) {
+		return index >= 0 && index < self.entries.length && self.entries[index].isLine;
+	}
+
+	public void beforeOpening(@ui Function<void()> update) {
+		self.onUpdate = update;
+	}
+
+	/// Lets the app give the menu other rows, right before it opens.
+	void update() {
+		@ui Function<void()>? onUpdate = self.onUpdate;
+		if (onUpdate != null) {
+			onUpdate();
+		}
+	}
+
+	public void show(Vector<MenuEntry> entries) {
+		if (!self.isClosed) {
+			bool isOther = self.bar != null && !haveSameRows(self.entries, entries);
+			self.entries = entries;
+			if (isOther) {
+				self.bar?.renew();
+			}
+		}
+	}
+
+	public bool choose(string name) {
+		@ui Function<void(string)>? invoke = self.invoke;
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		if (invoke == null || stateOf == null || name.isEmpty) {
+			return false;
+		}
+		for entry in self.entries {
+			if (entry.name == name) {
+				var (canRun, _isOn) = stateOf(name);
+				if (canRun) {
+					invoke(name);
+				}
+				return canRun;
+			}
+		}
+		return false;
+	}
+
+	/// The row of the command `name`, or null.
+	MenuEntry? entryOf(string name) {
+		for entry in self.entries {
+			if (entry.name == name) {
+				return entry;
+			}
+		}
+		return null;
+	}
+
+	/// The rows that open a menu, and the others.
+	Vector<MenuEntry> menus { get => self.entries; }
+
+	/// This menu, or the one in it that has the command `name`, or null.
+	UIKitMenu? menuWith(string name) {
+		for entry in self.entries {
+			UIKitMenu? submenu = entry.submenu as UIKitMenu?;
+			UIKitMenu? found = entry.name == name && !name.isEmpty ? self : submenu?.menuWith(name);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	/// Whether the command `name` can run now, and whether it's on.
+	(bool, bool) stateNow(string name) {
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		return stateOf != null ? stateOf(name) : (false, false);
+	}
+
+	/// The menu as it is now, for a long press or a button.
+	UIMenuElement nativeMenu(bool isInBar = false) {
+		return UIMenu_menuWithTitle_children(makeNSString(self.title), self.sections(isInBar));
+	}
+
+	/// Its rows as they are now. What stands between two lines is a menu of its own that UIKit shows in place.
+	NSArray sections(bool isInBar) {
+		NSArray sections = NSMutableArray_arrayWithCapacity(4);
+		NSArray rows = NSMutableArray_arrayWithCapacity(u64(self.entries.length));
+		for entry in self.entries {
+			if (entry.isLine) {
+				NSMutableArray_addObject(sections, sectionOf(rows));
+				rows = NSMutableArray_arrayWithCapacity(u64(self.entries.length));
+			} else {
+				UIKitMenu? submenu = entry.submenu as UIKitMenu?;
+				NSMutableArray_addObject(rows, submenu?.nativeMenu(isInBar) || (isInBar ? rowInBar(entry) : self.rowOf(entry)));
+			}
+		}
+		NSMutableArray_addObject(sections, sectionOf(rows));
+		return sections;
+	}
+
+	/// UIKit's menus show no shortcuts beside such a row.
+	private UIMenuElement rowOf(MenuEntry entry) {
+		UIMenuElement row = UIAction_actionWithTitle_image_identifier_handler(makeNSString(entry.label), null, makeNSString(entry.name), self.chosen);
+		var (canRun, isOn) = self.stateNow(entry.name);
+		UIAction_setAttributes(row, attributesOf(entry, canRun));
+		UIAction_setState(row, isOn ? MENU_ON : 0);
+		return row;
+	}
+
+	/// The menu bar came with iPadOS 26. Before, the shortcuts of the commands work without one.
+	public void installAsMenuBar() {
+		if (hasGlass() && !self.isClosed && self.bar == null) {
+			UIKitMenuBar bar = UIKitMenuBar(self);
+			self.bar = bar;
+			UIKitServices? services = servicesOfProgram() as UIKitServices?;
+			if (services != null) {
+				services.bar = bar;
+			}
+			bar.install();
+		}
+	}
+
+	@noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.invoke = null;
+		self.stateOf = null;
+		self.onUpdate = null;
+		self.chosen.close();
+		self.bar?.close();
+	}
+
+	~UIKitMenu() {
+		self.close();
+	}
+}
+
+/// How UIKit shows the row of `entry`: gray when it can't run, and red when its command destroys something.
+u64 attributesOf(MenuEntry entry, bool canRun) {
+	return (canRun ? 0 : MENU_DISABLED) | (entry.isDestructive ? MENU_DESTRUCTIVE : 0);
+}
+
+/// The rows between two lines of a menu.
+UIMenuElement sectionOf(NSArray rows) {
+	return UIMenu_menuWithTitle_image_identifier_options_children(makeNSString(""), null, null, MENU_INLINE, rows);
+}
+
+/// Opens a file that a person has chosen outside of the app's own folder. iOS lets the app do that only between these two calls.
+class ScopedAccess implements IFileAccess {
+	private const NSURL url;
+	/// How many uses iOS has allowed that haven't ended. For a file of the app itself it allows none, since none is needed.
+	private const Atomic<i64> open = Atomic<i64>(0);
+
+	@send ScopedAccess(NSURL url) {
+		self.url = url;
+	}
+
+	@send public void begin() {
+		if (NSURL_startAccessingSecurityScopedResource(self.url)) {
+			self.open.add(1);
+		}
+	}
+
+	@noThrow @send public void end() {
+		if (self.open.get() > 0) {
+			self.open.sub(1);
+			try {
+				NSURL_stopAccessingSecurityScopedResource(self.url);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// The content of a file that a person has chosen.
+class ChosenContent implements IPickedContent {
+	private const PathContent content;
+
+	ChosenContent(string path, NSURL url) {
+		self.content = PathContent(path, access = ScopedAccess(url));
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		return self.content.read(offset, length, take, done);
+	}
+
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
+		return self.content.write(next, done);
+	}
+
+	/// The path alone doesn't open the file again. That takes a bookmark of iOS.
+	public string? keep() {
+		return null;
+	}
+}
+
+@send PathFacts lookAt(NSURL url) {
+	ScopedAccess access = ScopedAccess(url);
+	access.begin();
+	try {
+		return factsOf(textOf(NSURL_path(url)));
+	} finally {
+		access.end();
+	}
+}
+
+/// Gives `answer` the files at `urls` in their order, without those that can't be opened. Each has a job of its own, since a file in
+/// iCloud can take its time.
+void answerUrls(Vector<NSURL> urls, @ui Function<void(Vector<PickedFile>)> answer) {
+	Vector<PickedFile?> found = [];
+	State<i64> left = State<i64>(urls.length);
+	if (urls.isEmpty) {
+		answer([]);
+	}
+	for (i64 i = 0; i < urls.length; i += 1) {
+		NSURL url = urls[i];
+		i64 at = i;
+		found.push(null);
+		Run.start<PathFacts>(() => lookAt(url), (facts) => {
+			found[at] = PickedFile(Path.fileName(facts.path), ChosenContent(facts.path, url), facts.size, facts.path, facts.isFolder);
+		}).whenDone((_run) => {
+			left.value = left.peek() - 1;
+			if (left.peek() == 0) {
+				Vector<PickedFile> files = [];
+				for file in found {
+					if (file != null) {
+						files.push(file);
+					}
+				}
+				answer(files);
+			}
+		});
+	}
+}
+
+/// The kinds of file that the picker offers: those with one of these endings, or all.
+NSArray fileTypes(FilePickerOptions options) {
+	NSArray types = NSMutableArray_arrayWithCapacity(u64(options.allowedExtensions.length + 1));
+	if (options.canChooseDirectories) {
+		NSMutableArray_insertObject_atIndex(types, UTTypeFolder(), 0);
+	}
+	if (options.canChooseFiles) {
+		for extension in options.allowedExtensions {
+			UTType? type = UTType_typeWithFilenameExtension(makeNSString(extension));
+			if (type != null) {
+				NSMutableArray_insertObject_atIndex(types, type, 0);
+			}
+		}
+		if (options.allowedExtensions.isEmpty) {
+			NSMutableArray_insertObject_atIndex(types, UTTypeItem(), 0);
+		}
+	}
+	return types;
+}
+
+/// A file picker that is open. It keeps itself until the person has answered.
+class FileQuestion {
+	private UIKitFileAnswer? listener = null;
+	private const UIKitDone shown = UIKitDone(() => {});
+	private const @ui Function<void(Vector<NSURL>)> answer;
+
+	/// `answer` gets no URL if the person chooses nothing.
+	FileQuestion(@ui Function<void(Vector<NSURL>)> answer) {
+		self.answer = answer;
+	}
+
+	/// Shows `picker` over the window that a person uses.
+	void ask(UIViewController picker) {
+		UIView? window = UIApplication_keyWindow(UIApplication_sharedApplication());
+		UIViewController? front = window != null ? UIWindow_rootViewController(window) : null;
+		UIViewController? above = front != null ? UIViewController_presentedViewController(front) : null;
+		while (above != null) {
+			front = above;
+			above = UIViewController_presentedViewController(above);
+		}
+		if (front == null) {
+			throw StateError(NO_WINDOW);
+		}
+		UIKitFileAnswer listener = UIKitFileAnswer((_picker, urls) => {
+			self.finish(urls);
+		}, (_picker) => {
+			self.finish(null);
+		});
+		self.listener = listener;
+		UIDocumentPickerViewController_setDelegate(picker, listener);
+		UIViewController_presentViewController_animated_completion(front, picker, true, self.shown);
+	}
+
+	@noThrow private void finish(NSArray? urls) {
+		UIKitFileAnswer? listener = self.listener;
+		self.listener = null;
+		try {
+			Vector<NSURL> chosen = [];
+			for (u64 i = 0; urls != null && i < NSArray_count(urls); i += 1) {
+				NSURL? url = NSArray_objectAtIndex(urls, i);
+				if (url != null) {
+					chosen.push(url);
+				}
+			}
+			self.answer(chosen);
+		} catch (IError error) {
+			try {
+				Console.printError(error.message());
+			} catch (IError ignored) {}
+		}
+		listener?.close();
+		self.shown.close();
+	}
+}
+
+UIViewController newPicker() {
+	UIViewController? made = UIDocumentPickerViewController_alloc();
+	if (made == null) {
+		throw PlatformError("UIDocumentPickerViewController.alloc", -1);
+	}
+	return made;
+}
+
+UIViewController openPicker(FilePickerOptions options) {
+	UIViewController picker = UIDocumentPickerViewController_initForOpeningContentTypes_asCopy(newPicker(), fileTypes(options), false);
+	UIDocumentPickerViewController_setAllowsMultipleSelection(picker, options.allowsMultipleSelection);
+	if (!options.initialDirectory.isEmpty) {
+		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath_isDirectory(makeNSString(options.initialDirectory), true));
+	}
+	return picker;
+}
+
+/// The name of a file to save, with an ending that the app allows.
+string nameToSave(FilePickerOptions options) {
+	string name = options.defaultFileName.isEmpty ? UNNAMED : options.defaultFileName;
+	return options.allowedExtensions.isEmpty || name.contains(".") ? name : f"{name}.{options.allowedExtensions[0]}";
+}
+
+/// Asks where a copy of the file at `path` should go. `placed` gets its URL there, or none if the person has canceled.
+void askForPlace(string path, FilePickerOptions options, @ui Function<void(Vector<NSURL>)> placed) {
+	NSArray one = NSArray_arrayWithObject(NSURL_fileURLWithPath_isDirectory(makeNSString(path), false));
+	UIViewController picker = UIDocumentPickerViewController_initForExportingURLs_asCopy(newPicker(), one, true);
+	if (!options.initialDirectory.isEmpty) {
+		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath_isDirectory(makeNSString(options.initialDirectory), true));
+	}
+	FileQuestion(placed).ask(picker);
+}
+
+void removeFolder(string folder) {
+	Run.start<bool>(() => {
+		Directory.removeAll(folder);
+		return true;
+	}, (_isGone) => {});
+}
+
+class UIKitServices implements IUIServices {
+	UIKitServices() {}
+
+	/// iOS may ask the person first whether the app may have what another app has copied, and the call waits for that, so it's made in
+	/// a job.
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		Run.start<string?>(() => {
+			NSString? text = UIPasteboard_string(resolvePasteboard(name));
+			return text != null ? textOf(text) : null;
+		}, (text) => {
+			answer(text, "");
+		}).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			}
+		});
+	}
+
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		UIPasteboard board = resolvePasteboard(name);
+		if (text != null) {
+			UIPasteboard_setString(board, makeNSString(text));
+		} else {
+			UIPasteboard_setItems(board, NSMutableArray_arrayWithCapacity(0));
+		}
+		answer("");
+	}
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		FileQuestion((urls) => {
+			answerUrls(urls, answer);
+		}).ask(openPicker(options));
+	}
+
+	/// Lets `write` write the file into a folder of the app, and then asks where it should go, since iOS asks only for a file that is there.
+	/// `answer` gets the file at its place, or null and the error, or null and "" if the person has canceled.
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		string name = nameToSave(options);
+		Run.start<string>(() => Directory.makeTempDir(), (folder) => {
+			saveAtPath(Path.join(folder, name), write, (file, error) => {
+				if (file == null) {
+					removeFolder(folder);
+					answer(null, error);
+					return;
+				}
+				askForPlace(Path.join(folder, name), options, (urls) => {
+					removeFolder(folder);
+					answerUrls(urls, (files) => {
+						answer(files.isEmpty ? null : files[0], urls.isEmpty || !files.isEmpty ? "" : NOT_SAVED);
+					});
+				});
+			});
+		}).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			}
+		});
+	}
+
+	/// `ChosenContent` has no text to keep, so there is no file for one.
+	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answer([]);
+	}
+
+	/// The menu bar that the app has now.
+	@weak UIKitMenuBar? bar = null;
+
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return UIKitMenu(title, onInvoke, stateOf);
+	}
+
+	/// iOS has no place for a tray.
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
+}

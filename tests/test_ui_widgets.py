@@ -22,9 +22,13 @@ import Library.Testing.UI.TelemetryView;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
@@ -39,6 +43,11 @@ class Failing implements IUIBackend {
 		if (self.calls == self.at) { throw StateError("no more views"); }
 	}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -46,12 +55,19 @@ class Failing implements IUIBackend {
 	public void destroyNativeNode(Handle<View> handle) { self.nodes.remove(handle); }
 	public void attachChild(Handle<View> _parent, Handle<View> _child) { self.count(); }
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.count(); }
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -117,12 +133,15 @@ import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
 import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
-import Library.UI.Motion.Animator;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -173,7 +192,6 @@ void inSession(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make,
 		all.push(Watched<ControlHost>("host", host));
 		all.push(Watched<ViewTree>("tree", host.tree));
 		all.push(Watched<Commands>("commands", session.commands));
-		all.push(Watched<Animator>("animator", session.animator));
 		all.push(Watched<IUIBackend>("backend", session.backend));
 	} finally {
 		session.close();
@@ -194,16 +212,28 @@ void inHost(Function<void(ControlHost, Handle<View>, Vector<IWatched>)> make, Ve
 class Quiet implements IUIBackend {
 	public Quiet() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -218,24 +248,26 @@ void useSession(Vector<IWatched> all) {
 	UISession session = UISession.headless(320, 240, 120.0);
 	try {
 		ControlHost host = session.host;
-		Animator animator = session.animator;
 		Commands commands = session.commands;
 		Handle<View> root = host.createNode(ControlKind.Window, "root");
 		host.root = root;
 		commands.action("window.size", "Size", () => { host.tree.setPreferredSize(root, 100.0, 100.0); }, shortcut = "Mod+S");
 		State<f64> width = State<f64>(100.0);
 		host.bind(root, (shown) => shown.tree.setPreferredSize(root, width.value, 100.0));
-		animator.animateSpring(root, 0, 0.0, 1.0, Spring());
+		State<bool> isSeen = State(true);
+		UI.label("it moves").visible(isSeen.value).animate().mount(host, root);
 		host.onClick(root, (_node) => { commands.execute("window.size"); });
 		commands.register(Command("window.reset", "Reset", needsConfirmation = true), (_args) => JSONValue.Null);
 		View reset = UI.button(commands.all()[1]);
 		reset.mount(host, root);
 		host.dispatchClick(reset.handle);
-		for (i64 i = 0; i < 5; i += 1) { session.frame(0.008, () => {}); }
+		for (i64 i = 0; i < 5; i += 1) {
+			isSeen.value = i < 2;
+			session.frame(0.008, () => {});
+		}
 		all.push(Watched<ControlHost>("host", host));
 		all.push(Watched<ViewTree>("tree", host.tree));
 		all.push(Watched<Commands>("commands", commands));
-		all.push(Watched<Animator>("animator", animator));
 		all.push(Watched<IUIBackend>("backend", session.backend));
 		all.push(Watched<State<f64>>("state", width));
 	} finally {

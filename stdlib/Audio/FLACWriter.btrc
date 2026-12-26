@@ -1,0 +1,164 @@
+//! FLACWriter: writes a FLAC file part by part. `createAudio` makes one.
+
+import Library.Audio.AudioWriter;
+import Library.Audio.ContainerHeaders;
+import Library.Audio.FLACFrameDecoder;
+import Library.Audio.FLACFrameEncoder;
+import Library.Audio.SampleFormat;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.ByteWriter;
+import Library.Crypto.Legacy;
+
+/// Samples of each channel in a frame of a file that is written by parts. The streamable subset has no longer ones for the usual rates.
+const i64 FLAC_WRITER_BLOCK = 4096;
+
+/// The MD5 sum of the samples in whole little-endian bytes, channel by channel within each frame.
+class FLACDigest {
+	private const MD5 digest = MD5();
+	private const i64 width;
+	private MemoryRange<u8> part = MemoryRange.allocate<u8>(0);
+
+	FLACDigest(i64 bitsPerSample) {
+		self.width = (bitsPerSample + 7) / 8;
+	}
+
+	void add(Vector<MemoryRange<i32>> channels, i64 offset, i64 frames) {
+		i64 size = frames * channels.length * self.width;
+		if (self.part.length < size) {
+			self.part = MemoryRange.allocate<u8>(size);
+		}
+		i64 filled = 0;
+		for (i64 f = offset; f < offset + frames; f += 1) {
+			for samples in channels {
+				for (i64 b = 0; b < self.width; b += 1) {
+					self.part[filled] = u8((i64(samples[f]) >> (8 * b)) & 0xFF);
+					filled += 1;
+				}
+			}
+		}
+		self.digest.update(self.part.sliceTo(filled));
+	}
+
+	MemoryRange<u8> finish() {
+		return self.digest.finish();
+	}
+}
+
+/// Writes FLAC files of 1 to 8 channels with 4 to 32 bits per sample. STREAMINFO has the right number of samples after each part, and
+/// their MD5 sum after `finish`.
+class FLACWriter implements IAudioWriter {
+	private const IAudioStore store;
+	private const i64 rate;
+	private const i64 channelCount;
+	private const i64 bitsPerSample;
+	private const i64 blockSize;
+	private const FLACFrameEncoder encoder;
+	private const FLACDigest digest;
+	/// Samples that don't fill a frame yet, and how many of them each channel has.
+	private const Vector<MemoryRange<i32>> block;
+	private i64 waiting = 0;
+	/// The samples in the frames that were written, how many frames that are, and the byte after them.
+	private i64 framed = 0;
+	private i64 frameNumber = 0;
+	private i64 end = 0;
+	private i64 smallestFrame = 0;
+	private i64 largestFrame = 0;
+	private bool isFinished = false;
+
+	FLACWriter(IAudioStore store, f64 sampleRate, i64 channels, i64 bitsPerSample, i64 blockSize = FLAC_WRITER_BLOCK) {
+		self.rate = checkedRate(sampleRate, channels, f64(FLAC_MAX_SAMPLE_RATE), 8, "FLAC");
+		self.store = store;
+		self.channelCount = channels;
+		self.bitsPerSample = bitsPerSample;
+		self.blockSize = blockSize;
+		self.encoder = FLACFrameEncoder(channels, bitsPerSample, blockSize);
+		self.digest = FLACDigest(bitsPerSample);
+		Vector<MemoryRange<i32>> block = [];
+		for (i64 c = 0; c < channels; c += 1) {
+			block.push(MemoryRange.allocate<i32>(blockSize));
+		}
+		self.block = block;
+		self.end = self.writeStart(null);
+	}
+
+	public f64 sampleRate { get => f64(self.rate); }
+	public i64 channels { get => self.channelCount; }
+	public i64 frameCount { get => self.framed + self.waiting; }
+
+	public void write(Vector<MemoryRange<f32>> samples, i64 offset, i64 frames) {
+		requirePart(samples, self.channelCount, offset, frames, self.isFinished);
+		f64 scale = f64(1 << (self.bitsPerSample - 1));
+		i64 before = self.framed;
+		i64 done = 0;
+		while (done < frames) {
+			i64 count = Math.min(frames - done, self.blockSize - self.waiting);
+			for (i64 c = 0; c < self.channelCount; c += 1) {
+				MemoryRange<f32> from = samples[c];
+				MemoryRange<i32> to = self.block[c];
+				for (i64 i = 0; i < count; i += 1) {
+					to[self.waiting + i] = i32(wholeSample(from[offset + done + i], scale));
+				}
+			}
+			self.waiting += count;
+			done += count;
+			if (self.waiting == self.blockSize) {
+				self.writeFrame(self.block, 0, self.blockSize);
+				self.waiting = 0;
+			}
+		}
+		if (self.framed != before) {
+			self.writeStart(null);
+		}
+	}
+
+	/// Writes a whole sound at once, instead of `write`.
+	void writeAll(Vector<MemoryRange<i32>> channels, i64 frames) {
+		for (i64 at = 0; at < frames; at += self.blockSize) {
+			self.writeFrame(channels, at, Math.min(frames - at, self.blockSize));
+		}
+	}
+
+	private void writeFrame(Vector<MemoryRange<i32>> channels, i64 offset, i64 count) {
+		MemoryRange<u8> frame = self.encoder.encode(channels, offset, count, self.frameNumber);
+		self.store.writeAt(self.end, frame);
+		self.digest.add(channels, offset, count);
+		self.frameNumber += 1;
+		self.framed += count;
+		self.end += frame.length;
+		self.smallestFrame = self.smallestFrame == 0 ? frame.length : Math.min(self.smallestFrame, frame.length);
+		self.largestFrame = Math.max(self.largestFrame, frame.length);
+	}
+
+	public void finish() {
+		if (self.isFinished) {
+			return;
+		}
+		self.isFinished = true;
+		if (self.waiting > 0) {
+			self.writeFrame(self.block, 0, self.waiting);
+			self.waiting = 0;
+		}
+		self.writeStart(self.digest.finish());
+	}
+
+	/// Writes what stands in front of the frames as one piece, and returns its size. Without a sum nobody checks the samples against it.
+	private i64 writeStart(MemoryRange<u8>? sum) {
+		ByteWriter out = ByteWriter(64);
+		out.writeU32BE(FLAC_MAGIC);
+		i64 length = Bytes.sizeOf<FLACStreamInfoHeader>() + FLAC_MD5_SIZE;
+		out.writeU32BE(0x80000000 | u32(u8(FLACMetaBlockType.StreamInfo)) << 24 | u32(length));
+		u64 packed = u64(self.rate) << 44 | u64(self.channelCount - 1) << 41 | u64(self.bitsPerSample - 1) << 36 | u64(self.framed) & 0xFFFFFFFFF;
+		u16 block = u16(self.blockSize);
+		u8[6] sizes = [0; 6];
+		if (sum != null) {
+			for (i64 i = 0; i < 3; i += 1) {
+				sizes[i] = u8(self.smallestFrame >> (16 - 8 * i) & 0xFF);
+				sizes[i + 3] = u8(self.largestFrame >> (16 - 8 * i) & 0xFF);
+			}
+		}
+		out.write(FLACStreamInfoHeader(block, block, sizes, packed));
+		out.writeBytes(sum || MemoryRange.allocate<u8>(FLAC_MD5_SIZE));
+		self.store.writeAt(0, out.toMemoryRange());
+		return out.length;
+	}
+}

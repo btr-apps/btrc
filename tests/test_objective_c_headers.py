@@ -82,7 +82,7 @@ class AgainstClang(unittest.TestCase):
                 language, store = loader.load(ROOT / "spec"), os.environ.get("BTRC_TOOL_STORE") or folder
                 job = {"module": "App.Raw", "conventions": "apple", "target": target, "processor": "", "flags": [],
                        "native": sdk is None, "language": str(ROOT / "spec"), "identity": "", "store": store, "extras": {},
-                       "cc": environment.get("BTRC_CC", "cc"), "files": [(header, True, "")], "symbols": [], "overrides": {},
+                       "cc": [environment.get("BTRC_CC", "cc")], "files": [(header, True, "")], "symbols": [], "overrides": {},
                        "quote_dirs": [], "search_dirs": [], "other": ""}
                 unit = bind_gen.read_unit(job, language, conventions.load_surface(language))[1]
                 missing = {f"{kind} {name}" for kind, names in declared(job["cc"], header).items() for name in names

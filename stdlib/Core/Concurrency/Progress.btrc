@@ -12,8 +12,11 @@
 //! }
 //!
 //! void main() {
-//! 	Progress progress = Progress((f64 share) => { Console.print(f"{share}"); });
-//! 	Console.print(sumTo(2, progress)); // => 0.0, 0.5, 1
+//! 	Progress progress = Progress((f64 share) => { Console.print(f"{share * 100.0} %"); });
+//! 	i64 sum = sumTo(2, progress);
+//! 	// => 0 %
+//! 	// => 50 %
+//! 	Console.print(sum); // => 1
 //! 	progress.cancel();
 //! 	try {
 //! 		sumTo(2, progress);
@@ -23,7 +26,7 @@
 //! }
 //! ```
 //!
-//! `Background.runWithProgress` gives its work one of these, and `Background.progress` is what a window shows of it.
+//! `Run.startWithProgress` and `Background.runWithProgress` give their work one of these, and `Run.progress` is what a window shows of it.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;

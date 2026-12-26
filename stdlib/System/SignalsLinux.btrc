@@ -3,6 +3,7 @@
 //! A listener holds its signals back in its own thread and in all that this one starts, and asks the kernel for them. So no code of
 //! this program ever runs in the middle of another thread's work.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
@@ -26,7 +27,7 @@ class PlatformSignalListener {
 	private const sigset_t set = sigset_t();
 	/// What this thread held back before.
 	private const sigset_t before = sigset_t();
-	private bool isOpen = false;
+	private const Atomic<bool> isOpen = Atomic<bool>(false);
 
 	PlatformSignalListener(Vector<Signal> signals) {
 		self.signals = signals;
@@ -38,7 +39,7 @@ class PlatformSignalListener {
 			throw StateError("make a SignalListener before the first thread: Linux gives a signal to any thread that doesn't hold it back");
 		}
 		pthread_sigmask(i32(SIG_BLOCK()), self.set, self.before);
-		self.isOpen = true;
+		self.isOpen.set(true);
 	}
 
 	~PlatformSignalListener() {
@@ -46,7 +47,7 @@ class PlatformSignalListener {
 	}
 
 	/// `deadline` is a time of `Clock.monotonicNanos`.
-	Signal? next(i64? deadline) {
+	@send Signal? next(i64? deadline) {
 		while (true) {
 			NoTime time = NoTime();
 			if (deadline != null) {
@@ -71,9 +72,8 @@ class PlatformSignalListener {
 		return null;
 	}
 
-	@closes @noThrow void close() {
-		if (self.isOpen) {
-			self.isOpen = false;
+	@closes @noThrow @send void close() {
+		if (self.isOpen.trySet(true, false)) {
 			try {
 				pthread_sigmask(i32(SIG_SETMASK()), self.before, null);
 			} catch (IError ignored) {}

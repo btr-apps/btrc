@@ -1,0 +1,295 @@
+//! DomControls: the element of the browser for each control, and what the app shows in it.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Backends.{DomPeers, DomStyle};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.RawDom;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Where a meter changes its color, as a part of its length.
+const f64 METER_HIGH = 0.75;
+
+/// Whether the browser itself handles the pointer on a control of this `kind`.
+@inline @realtime bool isDomControl(ControlKind kind) {
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
+}
+
+@inline @realtime bool isDomField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether the browser says how large a control of this `kind` likes to be.
+@inline @realtime bool controlHasOwnSize(ControlKind kind) {
+	return isDomControl(kind) && kind != ControlKind.WebView || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator;
+}
+
+Element makeElement(string name) {
+	return Document_createElement(Window_document(), name);
+}
+
+Element makeInput(string type, string name) {
+	Element made = makeElement("input");
+	HTMLInputElement_setType(made, type);
+	Element_setClassName(made, name);
+	return made;
+}
+
+Element makeBox(string tag, string name, string role = "") {
+	Element made = makeElement(tag);
+	Element_setClassName(made, name);
+	if (!role.isEmpty) {
+		Element_setAttribute(made, "role", role);
+	}
+	return made;
+}
+
+/// Makes the element for a control of this `kind`.
+Element makeControl(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Window:
+			return makeElement("main");
+		case ControlKind.Viewport:
+			Element scroll = makeBox("div", "n scroll");
+			HTMLElement_setTabIndex(scroll, -1);
+			return scroll;
+		case ControlKind.Grid:
+			return makeBox("div", "n");
+		case ControlKind.Form:
+			return makeBox("form", "n");
+		case ControlKind.Section:
+			return makeBox("fieldset", "n section");
+		case ControlKind.Row:
+			return makeBox("div", "n row");
+		case ControlKind.Surface:
+			return makeBox("section", "n");
+		case ControlKind.Toolbar:
+			return makeBox("div", "n", "toolbar");
+		case ControlKind.Popover:
+			return makeBox("div", "n popover", "dialog");
+		case ControlKind.Dialog:
+			return makeBox("dialog", "n");
+		case ControlKind.Label:
+			return makeBox("label", "n label");
+		case ControlKind.Button:
+			Element button = makeBox("button", "n");
+			HTMLInputElement_setType(button, "button");
+			return button;
+		case ControlKind.Disclosure:
+			Element opener = makeBox("button", "n disclosure");
+			HTMLInputElement_setType(opener, "button");
+			Element_setAttribute(opener, "aria-expanded", "false");
+			return opener;
+		case ControlKind.TextField:
+			return makeInput("text", "n");
+		case ControlKind.SearchField:
+			return makeInput("search", "n");
+		case ControlKind.Slider:
+			Element slider = makeInput("range", "n");
+			HTMLInputElement_setStep(slider, "any");
+			return slider;
+		case ControlKind.Switch:
+			Element turned = makeInput("checkbox", "n switch");
+			// Safari draws a switch of Apple's then.
+			Element_setAttribute(turned, "switch", "");
+			Element_setAttribute(turned, "role", "switch");
+			return turned;
+		case ControlKind.Picker:
+			return makeBox("select", "n");
+		case ControlKind.SegmentedControl:
+			return makeBox("fieldset", "n segments", "radiogroup");
+		case ControlKind.ProgressIndicator:
+			Element progress = makeBox("progress", "n");
+			HTMLProgressElement_setMax(progress, 1.0);
+			return progress;
+		case ControlKind.LevelIndicator:
+			return makeBox("meter", "n");
+		case ControlKind.Image:
+			return makeBox("div", "n image", "img");
+		case ControlKind.Canvas:
+			Element canvas = makeBox("canvas", "n", "img");
+			HTMLElement_setTabIndex(canvas, -1);
+			return canvas;
+		case ControlKind.WebView:
+			return makeBox("iframe", "n");
+	}
+}
+
+/// An icon as a picture of lines in the color of the text around it.
+string iconMarkup(IconKind icon) {
+	return f"<svg viewBox='0 0 16 16' aria-hidden='true'><path d='{iconVectorPath(icon)}'/></svg>";
+}
+
+/// Lets a click on the label of a row of a form go to the control of the row, and a screen reader know that they belong together.
+void joinRow(ViewTree tree, Handle<View> row, @ui Function<Element?(Handle<View>)> elementOf) {
+	Handle<View> label = tree.firstChildOf(row);
+	Handle<View> control = label.isNone ? Handle() : controlFrom(tree, tree.nextSiblingOf(label));
+	Element? text = elementOf(label);
+	Element? used = elementOf(control);
+	if (text != null && used != null && tree.kindOf(label) == ControlKind.Label) {
+		HTMLLabelElement_setHtmlFor(text, Element_id(used));
+	}
+}
+
+/// The first control in `view` and the views after it, or none.
+Handle<View> controlFrom(ViewTree tree, Handle<View> view) {
+	Handle<View> at = view;
+	while (!at.isNone) {
+		Handle<View> found = isDomControl(tree.kindOf(at)) ? at : controlFrom(tree, tree.firstChildOf(at));
+		if (!found.isNone) {
+			return found;
+		}
+		at = tree.nextSiblingOf(at);
+	}
+	return Handle();
+}
+
+void showTitle(ViewTree tree, Handle<View> node, Element button) {
+	string title = tree.titleOf(node);
+	IconKind icon = tree.iconOf(node);
+	if (icon == IconKind.None) {
+		Node_setTextContent(button, title);
+		return;
+	}
+	Element_setInnerHTML(button, iconMarkup(icon));
+	Element_append(button, title);
+}
+
+void showOptions(ViewTree tree, Handle<View> node, DomPeer peer) {
+	Node_setTextContent(peer.element, "");
+	Vector<string> options = tree.optionsOf(node);
+	for (i64 i = 0; i < options.length; i += 1) {
+		if (peer.kind == ControlKind.Picker) {
+			Element option = makeElement("option");
+			Node_setTextContent(option, options[i]);
+			Node_appendChild(peer.element, option);
+			continue;
+		}
+		Element segment = makeElement("label");
+		Element choice = makeElement("input");
+		HTMLInputElement_setType(choice, "radio");
+		HTMLInputElement_setName(choice, f"s{node.slot}");
+		HTMLInputElement_setValue(choice, f"{i}");
+		Element text = makeElement("span");
+		Node_setTextContent(text, options[i]);
+		Node_appendChild(segment, choice);
+		Node_appendChild(segment, text);
+		Node_appendChild(peer.element, segment);
+	}
+}
+
+void showSelected(ViewTree tree, Handle<View> node, DomPeer peer) {
+	i64 selected = tree.selectedIndexOf(node);
+	if (peer.kind == ControlKind.Picker) {
+		HTMLSelectElement_setSelectedIndex(peer.element, i32(selected));
+		return;
+	}
+	Element? choice = Element_querySelector(peer.element, f"input[value='{selected}']");
+	if (choice != null) {
+		HTMLInputElement_setChecked(choice, true);
+	}
+}
+
+/// What the sheet has to know of a button: whether it has a picture beside its words, and whether it destroys something. A color of the
+/// app says that in its own way.
+string buttonClass(ViewTree tree, Handle<View> node) {
+	string both = tree.iconOf(node) != IconKind.None && !tree.titleOf(node).isEmpty ? " both" : "";
+	return tree.isDestructive(node) && tree.backgroundOf(node) == null ? f"n{both} danger" : f"n{both}";
+}
+
+/// Shows in the element of `peer` what has changed in `node`, besides its style and its picture.
+void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed) {
+	ControlKind kind = peer.kind;
+	Element element = peer.element;
+	if ((changed & PROP_BIT_ENABLED) != 0 && isDomControl(kind) && kind != ControlKind.WebView) {
+		HTMLInputElement_setDisabled(element, !tree.isEnabled(node));
+	}
+	if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button) {
+		showTitle(tree, node, element);
+	}
+	if (kind == ControlKind.Button && ((changed & (PROP_BIT_ICON | PROP_BIT_DESTRUCTIVE | PROP_BIT_BACKGROUND)) != 0 || (changed & PROP_BIT_TITLE) != 0 && tree.iconOf(node) != IconKind.None)) {
+		Element_setClassName(element, buttonClass(tree, node));
+	}
+	if ((changed & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window && kind != ControlKind.Row) {
+		string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
+		if (spoken.isEmpty) {
+			Element_removeAttribute(element, "aria-label");
+		} else {
+			Element_setAttribute(element, "aria-label", spoken);
+			if (peer.itemRole.isEmpty && !peer.isList && (kind == ControlKind.Grid || kind == ControlKind.Viewport || kind == ControlKind.Label)) {
+				Element_setAttribute(element, "role", kind == ControlKind.Label ? "note" : "group");
+			}
+		}
+	}
+	if ((changed & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
+		Node_setTextContent(element, tree.textOf(node));
+	}
+	if ((changed & PROP_BIT_TEXT) != 0 && isDomField(kind) && peer.text != tree.textOf(node)) {
+		// What a person has typed is there already, and setting it again would move the cursor to the end.
+		peer.text = tree.textOf(node);
+		HTMLInputElement_setValue(element, peer.text);
+	}
+	if ((changed & PROP_BIT_PLACEHOLDER) != 0 && isDomField(kind)) {
+		HTMLInputElement_setPlaceholder(element, tree.placeholderOf(node));
+	}
+	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
+		HTMLInputElement_setChecked(element, tree.isChecked(node));
+	}
+	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+		Element_setAttribute(element, "aria-expanded", tree.isChecked(node) ? "true" : "false");
+	}
+	if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
+		showValue(tree, node, kind, element, changed);
+	}
+	if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			showOptions(tree, node, peer);
+		}
+		if ((changed & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			showSelected(tree, node, peer);
+		}
+	}
+}
+
+void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element element, u64 changed) {
+	bool isRange = (changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0;
+	f64 low = tree.minValueOf(node);
+	f64 high = tree.maxValueOf(node);
+	if (kind == ControlKind.Slider) {
+		if (isRange) {
+			HTMLInputElement_setMin(element, f"{low}");
+			HTMLInputElement_setMax(element, f"{high}");
+		}
+		HTMLInputElement_setValue(element, f"{tree.valueOf(node)}");
+	} else if (kind == ControlKind.ProgressIndicator) {
+		HTMLProgressElement_setValue(element, tree.progressOf(node));
+	} else if (kind == ControlKind.LevelIndicator) {
+		if (isRange) {
+			HTMLMeterElement_setMin(element, low);
+			HTMLMeterElement_setMax(element, high);
+			HTMLMeterElement_setHigh(element, low + (high - low) * METER_HIGH);
+		}
+		HTMLMeterElement_setValue(element, (changed & PROP_BIT_PROGRESS) != 0 ? tree.progressOf(node) : tree.valueOf(node));
+	}
+}
+
+/// Makes the popover of `peer` a sheet over the page, or puts it back into its place beside what opens it. `DomBackend.showDialogs` opens
+/// a sheet when it's seen.
+void makeSheet(DomPeer peer, bool isSheet) {
+	if (isSheet == peer.isSheet) {
+		return;
+	}
+	if (peer.isOpen) {
+		HTMLElement_hidePopover(peer.element);
+		peer.isOpen = false;
+	}
+	peer.isSheet = isSheet;
+	Element_setClassName(peer.element, isSheet ? "n popover sheet" : "n popover");
+	if (isSheet) {
+		Element_setAttribute(peer.element, "popover", "manual");
+	} else {
+		Element_removeAttribute(peer.element, "popover");
+	}
+}

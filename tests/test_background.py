@@ -150,7 +150,7 @@ void main() {
 PROGRESS = """
 import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Progress};
 import Library.Core.Error;
-import Library.Core.Reactive.Background;
+import Library.Core.Reactive.{Background, State};
 import Library.Core.Time.Clock;
 
 /// Adds up the numbers in four parts, and waits for the main thread after each.
@@ -187,6 +187,22 @@ void main() {
 		while (!run.isDone) { MainThread.waitForValues(1000000000); }
 		Console.print(f"{sum.value} {shares.length} {shares[shares.length - 1]} {run.isCanceled} '{run.error}'");
 	}
+	// Two files are saved one after the other. Nothing replaces either, and canceling the second leaves the first alone.
+	Atomic<i64> seen = Atomic<i64>(0);
+	AtomicSlot<Vector<i64>> first = AtomicSlot<Vector<i64>>(numbers.clone());
+	AtomicSlot<Vector<i64>> second = AtomicSlot<Vector<i64>>(numbers.clone());
+	Vector<i64> saved = [];
+	Run one = Run.startWithProgress<i64>((progress) => sumOf(first.take(), progress, seen), (made) => { saved.push(made); });
+	Run two = Run.startWithProgress<i64>((progress) => sumOf(second.take(), progress, seen), (made) => { saved.push(made); });
+	Computed<string> bar = Computed(() => f"{one.progress} {one.isDone} {two.isCanceled}");
+	Console.print(bar.value);
+	while (one.progress == 0.0) { MainThread.waitForValues(1000000000); }
+	two.cancel();
+	Console.print(bar.value);
+	seen.add(4);
+	while (!one.isDone) { MainThread.waitForValues(1000000000); }
+	two.cancel();
+	Console.print(f"{bar.value} {saved.length} '{one.error}' '{two.error}'");
 	AtomicSlot<Vector<i64>> empty = AtomicSlot<Vector<i64>>();
 	try { empty.take(); } catch (StateError error) { Console.print(error.message()); }
 }
@@ -263,7 +279,8 @@ class BackgroundWork(test_stdlib_ui.UiProgram):
 
     def test_work_says_how_much_is_done_until_it_is_canceled(self):
         self.assertEqual(self._run_ui_prog(PROGRESS), [
-            "4950 5 1 false ''", "4950 3 0.5 true 'canceled'", "7 3 0.5 false ''", "the slot is empty"])
+            "4950 5 1 false ''", "4950 3 0.5 true 'canceled'", "7 3 0.5 false ''",
+            "0 false false", "0.25 false true", "1 true true 1 '' 'canceled'", "the slot is empty"])
 
     def test_a_loop_gives_its_values_out_in_order(self):
         self.assertEqual(self._run_ui_prog(IN_ORDER), [

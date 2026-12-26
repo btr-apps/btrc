@@ -78,7 +78,7 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
         check_bind(raw_t != raw_ptr, f"handle '{hname}' memory = '{mem}' requires pointer rawType")
         used_views.add(surf.part("cb", "readViewName" if mem == "readOnly" else "writeViewName"))
     ut = unit.types.get(raw) or unit.types.get(hname)
-    closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
+    closes, closeable = spec.get("closes", ""), spec.get("closeable", "") or "t" * bool(ut and ut.closeable)
     elem = br.pascal_handle(raw[1:], "") if "holds" in spec and "elem" not in spec else ""
     said = {"name": hname, "elem": spec.get("elem", elem), "java": raw[2:-1], "kind": raw[1:],
             "send": surf.part("handle", "sendMark") * spec.get("send", "").startswith("t"),
@@ -86,7 +86,8 @@ def make_handle_spec(hname: str, spec: dict[str, str], raw: str, c_tag: str, con
     parts = ("elements", spec["holds"]) if "holds" in spec else ()
     holds = tuple(surf.part("handle", each).format(**said) for each in parts)
     return HandleSpec(hname, spec["ownership"], raw_t, spec.get("cType", br.format_c_abi(raw, c_tag, const)),
-                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes,
+                      retain=spec.get("retain", ""), release=spec.get("release", ""), closes=closes.startswith("t"),
+                      closer=spec.get("closer", "") * (closes or closeable).startswith("t"),
                       nullable=spec.get("nullable", "").startswith("t"), explicit_c_type="cType" in spec,
                       out_retain=spec.get("outRetain", "").startswith("t"), abi_type=spec.get("abiType", ""),
                       memory=mem, sig=sig, is_synthetic="_synthetic" in spec, is_ptr=raw_t == raw_ptr,
@@ -194,12 +195,12 @@ def emit_handle_array(surf: Surface, ha: dict, mat_h, used_top: set[str]) -> lis
     check_bind(not ct or ct == raw_void or (not hm.is_ptr and "*" in ct),
                f"handle-array '{name}' has incompatible c-type '{ct}' for '{hname}'")
     zero = bshare.zero_literal(surf, hm.raw_type)
+    at_body = cp("harrAtPin")
     if hm.ownership == "borrowed" or (hm.ownership == "rc" and hm.retain):
         nc = cp("nullPointerCheck" if hm.is_ptr else "nullNumberCheck")
-        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if (
-            hm.ownership == "rc" and hm.retain) else ""
+        ret = cp("handleArrayRetain").format(retain_fn=bshare.hlp_name(hm.retain)) if hm.ownership == "rc" else ""
         at_body = cp("harrAtRaw").format(raw_type=hm.raw_type, c_type=ct, null_cond=nc, retain=ret, handle=hname)
-    else:
-        at_body = cp("harrAtPin")
+    numbers = {key: cp(key).format(c_type=ct) if ct == cp("cVoidPtr") else ""
+               for key in ("harrNumber", "harrNumberAt", "harrNumberSet")}
     return [cp("harrClass").format(name=name, handle=hname, c_type=ct, raw_type=hm.raw_type, zero=zero,
-                                   at_body=at_body)]
+                                   at_body=at_body, **numbers)]

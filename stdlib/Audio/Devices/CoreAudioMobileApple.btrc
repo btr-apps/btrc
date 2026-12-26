@@ -4,8 +4,10 @@
 //! an interface are plugged in. So there is one device, and it is the default.
 
 import Library.Audio.Devices.AppleMicrophone;
+import Library.Audio.Devices.AppleNotifications;
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.CoreAudioChannels;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
@@ -15,6 +17,7 @@ import Library.Audio.Devices.Apple.RawAudioUnit;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
+import Library.Core.Concurrency.{Atomic, Mutex};
 
 /// The session's preferences are requests: the caller reads the value that came of them, so a refusal isn't an error here.
 AppleRef audioSession() {
@@ -90,8 +93,7 @@ i64 sessionBufferFrames(AppleRef session, f64 rate) {
 	return Math.isFinite(frames) && frames > 0.0 ? i64(frames) : 0;
 }
 
-AudioDeviceChannels sessionChannels(AppleRef session, bool isInput) {
-	i64 count = i64(isInput ? AVAudioSession_maximumInputNumberOfChannels(session) : AVAudioSession_maximumOutputNumberOfChannels(session));
+AudioDeviceChannels sessionChannels(AppleRef session, bool isInput, i64 count) {
 	if (count <= 0) {
 		return AudioDeviceChannels.none();
 	}
@@ -112,32 +114,120 @@ AudioDeviceChannels sessionChannels(AppleRef session, bool isInput) {
 	return AudioDeviceChannels(names, rates, rate, sessionBufferFrames(session, rate), 0, 0, true, positions);
 }
 
+/// The names of the ports that the sound goes through.
+string routeText(AppleRef session) {
+	return f"{routeName(session, false)}\n{routeName(session, true)}";
+}
+
 /// How much a category lets an app do. Those that mix with other apps and stay silent with the ringer off come first.
 i64 rankOf(string category) {
 	Vector<string> ranks = ["AVAudioSessionCategoryAmbient", "AVAudioSessionCategoryPlayback", "AVAudioSessionCategoryPlayAndRecord"];
 	return ranks.indexOf(category);
 }
 
-/// The audio session of this app, which all of its streams share.
-class CoreAudioPlatformDevices {
-	/// The category that this object chose, or empty.
-	string chosen = "";
+/// How often iOS has started its audio server again, as one backend heard it. Everything that was opened before is worthless then. Any
+/// thread can use it.
+class SessionResets {
+	private const Atomic<i64> heard = Atomic<i64>(0);
 
-	/// Lets the app record with `records`. Until then, iOS shows no inputs.
-	CoreAudioPlatformDevices(bool records) {
-		AppleRef session = audioSession();
-		if (records && AVAudioSession_maximumInputNumberOfChannels(session) == 0) {
-			self.choose(session, "AVAudioSessionCategoryPlayAndRecord", "AVAudioSessionModeDefault");
-			if (AVAudioSession_maximumInputNumberOfChannels(session) == 0 && self.chosen == "") {
-				throw StateError("CoreAudio: iOS refuses this app the audio session category that records");
-			}
-			activate(session);
+	SessionResets() {}
+
+	@noThrow @realtime @send i64 count { get => self.heard.get(); }
+
+	@noThrow @realtime @send void note() {
+		self.heard.add(1);
+	}
+}
+
+/// How many channels a route has.
+struct RouteChannels {
+	i64 inputs = 0;
+	i64 outputs = 0;
+}
+
+/// What a stream wants of the session.
+struct SessionWish {
+	AudioPurpose purpose;
+	bool records;
+	f64 sampleRate;
+	i64 bufferFrames;
+}
+
+/// What btrc has done to the one audio session of this app.
+class SessionState {
+	/// Streams that are open.
+	private i64 open = 0;
+	/// The category that a stream chose, or "".
+	private string chosen = "";
+	/// Whether the streams so far mix with the music of other apps.
+	private bool mixes = false;
+	/// The route that has said how many channels it gives, and those. For some routes iOS names a maximum that it doesn't give.
+	private string askedRoute = "";
+	private RouteChannels given = RouteChannels();
+
+	SessionState() {}
+
+	/// Asks the session, which has to be active, for every channel, and returns what it gives.
+	RouteChannels askForChannels(AppleRef session, bool forInput, bool forOutput) {
+		if (forInput) {
+			AVAudioSession_setPreferredInputNumberOfChannels_error(session, AVAudioSession_maximumInputNumberOfChannels(session));
 		}
+		if (forOutput) {
+			AVAudioSession_setPreferredOutputNumberOfChannels_error(session, AVAudioSession_maximumOutputNumberOfChannels(session));
+		}
+		RouteChannels most = self.channels(session);
+		self.given = RouteChannels(forInput ? i64(AVAudioSession_inputNumberOfChannels(session)) : most.inputs, forOutput ? i64(AVAudioSession_outputNumberOfChannels(session)) : most.outputs);
+		self.askedRoute = routeText(session);
+		return self.given;
+	}
+
+	/// How many channels the route has: what it gave before, or the most that iOS names.
+	RouteChannels channels(AppleRef session) {
+		if (self.askedRoute == routeText(session)) {
+			return self.given;
+		}
+		return RouteChannels(i64(AVAudioSession_maximumInputNumberOfChannels(session)), i64(AVAudioSession_maximumOutputNumberOfChannels(session)));
+	}
+
+	/// Adds a stream: tells iOS what it's for, asks for its rate and its buffer size, and begins the session.
+	void join(AppleRef session, SessionWish wish) {
+		self.prepare(session, wish.purpose, wish.records);
+		AVAudioSession_setPreferredSampleRate_error(session, wish.sampleRate);
+		if (wish.bufferFrames > 0) {
+			AVAudioSession_setPreferredIOBufferDuration_error(session, f64(wish.bufferFrames) / wish.sampleRate);
+		}
+		activate(session);
+		self.open += 1;
+	}
+
+	/// Takes a stream away. After the last one the sound goes back, so that the music goes on that another app played before.
+	@noThrow void leave() {
+		self.open -= 1;
+		if (self.open > 0) {
+			return;
+		}
+		try {
+			AVAudioSession_setActive_withOptions_error(audioSession(), false, u64(AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation()));
+		} catch (IError isGone) {}
+	}
+
+	/// Has iOS show its inputs as they are, which it does only for an app that records. The music of other apps goes on until a stream
+	/// ends it.
+	void showInputs(AppleRef session) {
+		if (rankOf(nameOf(AVAudioSession_category(session))) >= rankOf("AVAudioSessionCategoryPlayAndRecord")) {
+			return;
+		}
+		self.choose(session, "AVAudioSessionCategoryPlayAndRecord", "AVAudioSessionModeDefault", mixes = true);
+		if (AVAudioSession_maximumInputNumberOfChannels(session) == 0 && self.chosen == "") {
+			throw StateError("CoreAudio: iOS refuses this app the audio session category that records");
+		}
+		activate(session);
+		self.askForChannels(session, true, false);
 	}
 
 	/// Sets the category and the mode, unless the app has a category of its own or one that lets it do more already. iOS
 	/// refuses what a device doesn't have, and then the session stays as it is.
-	private void choose(AppleRef session, string category, string mode) {
+	private void choose(AppleRef session, string category, string mode, bool mixes = false) {
 		string now = nameOf(AVAudioSession_category(session));
 		// Every app begins with this one.
 		bool isOwn = now != "AVAudioSessionCategorySoloAmbient" && now != self.chosen;
@@ -148,9 +238,12 @@ class CoreAudioPlatformDevices {
 			return;
 		}
 		u64 options = AVAudioSession_categoryOptions(session);
-		if (wanted != now) {
+		if (!isOwn) {
 			// With this category alone, a phone plays through the speaker for calls.
 			options = wanted == "AVAudioSessionCategoryPlayAndRecord" ? u64(AVAudioSessionCategoryOptionDefaultToSpeaker()) | u64(AVAudioSessionCategoryOptionAllowBluetoothA2DP()) : 0;
+			// One stream that doesn't mix with the music of other apps ends it for all.
+			self.mixes = mixes && (self.mixes || self.open == 0);
+			options |= self.mixes && wanted != "AVAudioSessionCategoryAmbient" ? u64(AVAudioSessionCategoryOptionMixWithOthers()) : 0;
 		}
 		var (isSet, _) = AVAudioSession_setCategory_mode_options_error(session, found, foundMode, options);
 		if (isSet && wanted != now) {
@@ -160,15 +253,135 @@ class CoreAudioPlatformDevices {
 
 	/// Tells iOS what a stream is for: what the ringer switch does to it, whether other apps' sound goes on, and how a
 	/// recording is processed.
-	private void prepare(AppleRef session, DeviceRequest request) {
-		AudioPurpose purpose = request.purpose;
-		if (request.input != null) {
+	private void prepare(AppleRef session, AudioPurpose purpose, bool records) {
+		string now = nameOf(AVAudioSession_category(session));
+		if (records) {
 			// Measurement is the mode in which iOS changes the sound of a microphone least.
-			string mode = purpose == AudioPurpose.Voice ? "AVAudioSessionModeVoiceChat" : purpose == AudioPurpose.Music ? "AVAudioSessionModeMeasurement" : "AVAudioSessionModeDefault";
-			self.choose(session, "AVAudioSessionCategoryPlayAndRecord", mode);
-		} else if (AVAudioSession_maximumInputNumberOfChannels(session) == 0 || self.chosen == "") {
-			bool mixes = purpose == AudioPurpose.Game || purpose == AudioPurpose.Alert;
-			self.choose(session, mixes ? "AVAudioSessionCategoryAmbient" : "AVAudioSessionCategoryPlayback", purpose == AudioPurpose.Movie ? "AVAudioSessionModeMoviePlayback" : "AVAudioSessionModeDefault");
+			string mode = purpose == AudioPurpose.Voice ? "AVAudioSessionModeVoiceChat" : wantsPlainInput(purpose) ? "AVAudioSessionModeMeasurement" : "AVAudioSessionModeDefault";
+			self.choose(session, "AVAudioSessionCategoryPlayAndRecord", mode, purpose == AudioPurpose.Instrument);
+		} else if (now != "AVAudioSessionCategoryPlayAndRecord" || now != self.chosen) {
+			// A stream that only plays leaves the mode of the one that records.
+			bool isExtra = purpose == AudioPurpose.Game || purpose == AudioPurpose.Alert;
+			self.choose(session, isExtra ? "AVAudioSessionCategoryAmbient" : "AVAudioSessionCategoryPlayback", purpose == AudioPurpose.Movie ? "AVAudioSessionModeMoviePlayback" : "AVAudioSessionModeDefault", purpose == AudioPurpose.Instrument);
+		}
+	}
+}
+
+/// The audio session, of which an app has one, whichever engine or host its streams belong to. So there is one state too, and streams
+/// that come and go change it one after the other, the calls of iOS included: a stream that ends would else switch the session off
+/// under one that has just begun it.
+class SharedSession {
+	private static Mutex<SessionState> state = Mutex<SessionState>(SessionState());
+
+	private SharedSession() {}
+
+	static void join(SessionWish wish) {
+		MutexGuard<SessionState> guard = SharedSession.state.lock();
+		guard.value.join(audioSession(), wish);
+	}
+
+	@noThrow @send static void leave() {
+		try {
+			MutexGuard<SessionState> guard = SharedSession.state.lock();
+			guard.value.leave();
+		} catch (IError neverComes) {}
+	}
+
+	static void showInputs() {
+		MutexGuard<SessionState> guard = SharedSession.state.lock();
+		guard.value.showInputs(audioSession());
+	}
+
+	static RouteChannels askForChannels(bool forInput, bool forOutput) {
+		MutexGuard<SessionState> guard = SharedSession.state.lock();
+		return guard.value.askForChannels(audioSession(), forInput, forOutput);
+	}
+
+	static RouteChannels channels() {
+		MutexGuard<SessionState> guard = SharedSession.state.lock();
+		return guard.value.channels(audioSession());
+	}
+
+	/// Begins the session again for a stream that is open. A call has ended it.
+	static void begin() {
+		MutexGuard<SessionState> guard = SharedSession.state.lock();
+		activate(audioSession());
+	}
+}
+
+/// The part of one stream in the session.
+class SessionHold extends CoreAudioHold {
+	private const SessionResets resets;
+	private const i64 resetsBefore;
+	private bool isHeld = true;
+
+	SessionHold(SessionResets resets, SessionWish wish) {
+		super();
+		self.resets = resets;
+		self.resetsBefore = resets.count;
+		SharedSession.join(wish);
+	}
+
+	override void prepareStart() {
+		SharedSession.begin();
+	}
+
+	@send override bool isLost { get => self.resets.count != self.resetsBefore; }
+
+	@noThrow @send override void release() {
+		if (self.isHeld) {
+			self.isHeld = false;
+			SharedSession.leave();
+		}
+	}
+}
+
+/// Passes on what iOS says about the session.
+@send void hearSession(AudioSystemNews news, SessionResets resets, string name, AppleNumbers numbers) {
+	switch (name) {
+		case "AVAudioSessionInterruptionNotification":
+			if (numbers.of("AVAudioSessionInterruptionTypeKey") != u64(AVAudioSessionInterruptionTypeBegan())) {
+				news.tell(AudioSystemEvent.Resumed((numbers.of("AVAudioSessionInterruptionOptionKey") & u64(AVAudioSessionInterruptionOptionShouldResume())) != 0));
+				return;
+			}
+			news.tell(AudioSystemEvent.Interrupted);
+			u64 reason = numbers.of("AVAudioSessionInterruptionReasonKey");
+			// Nothing has the sound in these two cases, so iOS says nothing about an end.
+			if (reason == u64(AVAudioSessionInterruptionReasonAppWasSuspended()) || reason == u64(AVAudioSessionInterruptionReasonRouteDisconnected())) {
+				news.tell(AudioSystemEvent.Resumed(false));
+			}
+		case "AVAudioSessionRouteChangeNotification":
+			if (numbers.of("AVAudioSessionRouteChangeReasonKey") == u64(AVAudioSessionRouteChangeReasonOldDeviceUnavailable())) {
+				news.tell(AudioSystemEvent.Unplugged);
+			}
+			news.tell(AudioSystemEvent.Devices);
+		case "AVAudioSessionMediaServicesWereResetNotification":
+			resets.note();
+			news.tell(AudioSystemEvent.Devices);
+		default:
+			news.tell(AudioSystemEvent.Returned);
+	}
+}
+
+/// The route of this app's audio session.
+class CoreAudioPlatformDevices {
+	private const AudioSystemNews news;
+	private const SessionResets resets;
+	private const AppleNotifications notifications;
+	/// The version of the route, and what iOS had said when it was read.
+	private i64 known = 0;
+	private i64? knownAt = null;
+
+	/// Lets the app record with `records`. Until then, iOS shows no inputs.
+	CoreAudioPlatformDevices(bool records, AudioSystemNews news) {
+		SessionResets resets = SessionResets();
+		self.news = news;
+		self.resets = resets;
+		self.notifications = AppleNotifications(["AVAudioSessionInterruptionNotification", "AVAudioSessionRouteChangeNotification", "AVAudioSessionMediaServicesWereResetNotification", "UIApplicationDidBecomeActiveNotification"], (name, numbers) => {
+			hearSession(news, resets, name, numbers);
+		});
+		if (records) {
+			SharedSession.showInputs();
 		}
 	}
 
@@ -176,8 +389,9 @@ class CoreAudioPlatformDevices {
 	/// so these are the ones it has now.
 	Vector<AudioDevice> list() {
 		AppleRef session = audioSession();
-		AudioDeviceChannels inputs = sessionChannels(session, true);
-		AudioDeviceChannels outputs = sessionChannels(session, false);
+		RouteChannels count = SharedSession.channels();
+		AudioDeviceChannels inputs = sessionChannels(session, true, count.inputs);
+		AudioDeviceChannels outputs = sessionChannels(session, false, count.outputs);
 		if (inputs.count == 0 && outputs.count == 0) {
 			return [];
 		}
@@ -189,15 +403,21 @@ class CoreAudioPlatformDevices {
 
 	/// A number that differs once the route has other ports, channels or another rate.
 	i64 version() {
+		i64 count = self.news.changeCount;
+		if (self.knownAt == count) {
+			return self.known;
+		}
 		AppleRef session = audioSession();
 		Hash hash = Hash();
+		hash.add(u64(self.resets.count));
 		hash.add(Math.f64ToBits(AVAudioSession_sampleRate(session)));
-		hash.add(u64(AVAudioSession_maximumInputNumberOfChannels(session)));
-		hash.add(u64(AVAudioSession_maximumOutputNumberOfChannels(session)));
-		hash.addText(routeName(session, false));
-		hash.addByte(0);
-		hash.addText(routeName(session, true));
-		return i64(hash.value >> 1);
+		RouteChannels channels = SharedSession.channels();
+		hash.add(u64(channels.inputs));
+		hash.add(u64(channels.outputs));
+		hash.addText(routeText(session));
+		self.known = i64(hash.value >> 1);
+		self.knownAt = count;
+		return self.known;
 	}
 
 	/// The unit of the route converts the rate of both directions.
@@ -218,27 +438,30 @@ class CoreAudioPlatformDevices {
 		if (request.exclusive) {
 			throw AudioUnsupportedError("iOS gives its audio route to no app alone");
 		}
-		self.prepare(session, request);
-		AVAudioSession_setPreferredSampleRate_error(session, request.sampleRate);
-		if (request.bufferFrames > 0) {
-			AVAudioSession_setPreferredIOBufferDuration_error(session, f64(request.bufferFrames) / request.sampleRate);
+		self.knownAt = null; // What follows can change the route, and iOS doesn't say each such change.
+		SessionHold hold = SessionHold(self.resets, SessionWish(request.purpose, request.input != null, request.sampleRate, request.bufferFrames));
+		try {
+			CoreAudioEndpoint endpoint = self.describe(session, request, device);
+			endpoint.hold = hold;
+			return endpoint;
+		} catch (IError refused) {
+			hold.release();
+			throw refused;
 		}
-		activate(session);
-		// These two count only while the session is active.
-		if (request.input != null) {
-			AVAudioSession_setPreferredInputNumberOfChannels_error(session, AVAudioSession_maximumInputNumberOfChannels(session));
-		}
-		if (request.output != null) {
-			AVAudioSession_setPreferredOutputNumberOfChannels_error(session, AVAudioSession_maximumOutputNumberOfChannels(session));
-		}
+	}
+
+	/// Asks the session, which runs now, for every channel, and says what it gives.
+	private CoreAudioEndpoint describe(AppleRef session, DeviceRequest request, AudioDevice device) {
+		RouteChannels given = SharedSession.askForChannels(request.input != null, request.output != null);
 		f64 rate = request.sampleRate;
 		f64 deviceRate = AVAudioSession_sampleRate(session);
-		i64 inputs = request.input == null ? 0 : i64(AVAudioSession_inputNumberOfChannels(session));
-		i64 outputs = request.output == null ? 0 : i64(AVAudioSession_outputNumberOfChannels(session));
+		i64 inputs = request.input == null ? 0 : given.inputs;
+		i64 outputs = request.output == null ? 0 : given.outputs;
 		AudioDevice? input = request.input;
 		AudioDevice? output = request.output;
 		if (input != null && inputs != input.inputs.count || output != null && outputs != output.outputs.count) {
-			throw StateError(f"the audio device '{device.name}' runs with {inputs} inputs and {outputs} outputs, not with all that it has");
+			self.news.tell(AudioSystemEvent.Devices); // From now on the list has the right number.
+			throw StateError(f"the audio device '{device.name}' runs with {inputs} inputs and {outputs} outputs now, not with those that it had in the list");
 		}
 		i64 frames = sessionBufferFrames(session, rate);
 		if (frames <= 0) {
@@ -282,5 +505,5 @@ class CoreAudioLateBlocks {
 
 	void listen(StreamProgress progress) {}
 
-	@closes @noThrow void close() {}
+	@closes @noThrow @send void close() {}
 }

@@ -1,0 +1,281 @@
+//! TextureContents: which parts of each open texture have content, so that nothing undefined reaches a program.
+//!
+//! The memory of a new texture can have anything, for example what a closed texture left there. A program has to read zeros
+//! from it on every device. Filling each new texture would cost the most where nobody needs it: a pass clears an attachment,
+//! and a picture is copied in whole. So this keeps a note for each part, which is one mip level and layer of the color, the
+//! depth or the stencil. `GPUCommandCheck` brings the notes up to date while it goes over the commands, and finds the parts
+//! that are read before anything was written to them. `ZeroFill` fills only those, once, before the commands run.
+//!
+//! - A pass that stores an attachment writes it whole, however it began: with `GPULoadOp.DontCare` the program promises to
+//!   draw every pixel. So do a resolve, a copy of a whole mip level, and the making of mipmaps.
+//! - Copies of whole rows add up from the top. Any other copy into a new part needs the zeros around it.
+//! - What `GPUStoreOp.DontCare` gave away is gone. To read it, or to write a part of it, is an error on every device.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.CommandCheck;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Format;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+
+// What a part has: all of its content, none any more, none yet, or as many rows from the top as the number says.
+const i32 WHOLE = -1;
+const i32 GIVEN_AWAY = -2;
+const i32 NOTHING_YET = 0;
+
+const i32 COLOR_OR_DEPTH = 0;
+const i32 STENCIL = 1;
+
+/// What a part had before the commands that are being checked.
+struct PartChange {
+	i64 slot;
+	i64 part;
+	i32 before;
+	bool isStencil;
+}
+
+/// Rows of a mip level and layer, from `row` to its end, that need zeros before the checked commands run.
+struct TextureBlank {
+	Handle<GPUTexture> id;
+	i32 mipLevel;
+	i32 layer;
+	i32 row;
+}
+
+/// The notes for all textures of one device. It keeps its lists, so a frame allocates nothing.
+class GPUTextureContents {
+	// By the slot of the texture: a number for each part, and how many parts with color or depth aren't whole.
+	const Vector<MemoryRange<i32>> parts = [];
+	const Vector<i64> lacking = [];
+	// The notes for the texture that is made next, if it has more parts than the one before it in its slot.
+	MemoryRange<i32>? spare = null;
+	// What the commands of the submission that is checked change, and what those that were checked last need zeros for.
+	const Vector<PartChange> changes = [];
+	const Vector<TextureBlank> blanks = [];
+
+	GPUTextureContents() {}
+
+	/// Makes room for the notes of one more texture, on a device with `slots` slots, so that `renew` needs no memory.
+	void reserve(i64 slots, GPUTextureFacts facts) {
+		self.parts.reserve(slots + 1);
+		self.lacking.reserve(slots + 1);
+		MemoryRange<i32>? spare = self.spare;
+		if (spare == null || spare.length < facts.partCount) {
+			self.spare = MemoryRange.allocate<i32>(facts.partCount);
+		}
+	}
+
+	/// Notes that the texture in `slot` is new, or a frame that was just acquired: it has no content yet.
+	void renew(i64 slot, GPUTextureFacts facts) {
+		// Each list has a slot once there was memory for it.
+		if (self.parts.length <= slot) {
+			self.parts.push(MemoryRange.allocate<i32>(0));
+		}
+		if (self.lacking.length <= slot) {
+			self.lacking.push(0);
+		}
+		if (self.parts[slot].length < facts.partCount) {
+			MemoryRange<i32>? spare = self.spare;
+			self.spare = null;
+			self.parts[slot] = spare != null && spare.length >= facts.partCount ? spare : MemoryRange.allocate<i32>(facts.partCount);
+		}
+		self.parts[slot].fill(NOTHING_YET);
+		i64 all = 0;
+		for (i32 mip = 0; mip < facts.mipLevels; mip += 1) {
+			all += i64(facts.layersAt(mip));
+		}
+		self.lacking[slot] = all;
+	}
+
+	/// Starts with new commands. What the ones before them changed stays. With `isMore`, `undo` puts that back too.
+	void begin(bool isMore) {
+		if (!isMore) {
+			self.changes.clear();
+		}
+		self.blanks.clear();
+	}
+
+	/// Puts back what the commands changed, which won't run.
+	void undo() {
+		while (true) {
+			PartChange? last = self.changes.pop();
+			if (last == null) {
+				return;
+			}
+			self.put(last.slot, last.part, last.isStencil, last.before);
+		}
+	}
+
+	private void put(i64 slot, i64 part, bool isStencil, i32 now) {
+		i32 before = self.parts[slot][part];
+		self.parts[slot][part] = now;
+		if (!isStencil) {
+			self.lacking[slot] += (before == WHOLE ? 1 : 0) - (now == WHOLE ? 1 : 0);
+		}
+	}
+
+	private void set(i64 slot, i64 part, i32 plane, i32 now) {
+		i32 before = self.parts[slot][part];
+		if (before != now) {
+			self.changes.push(PartChange(slot, part, before, plane == STENCIL));
+			self.put(slot, part, plane == STENCIL, now);
+		}
+	}
+
+	/// What the stencil, or the color or depth, of a mip level and layer has.
+	@inline i32 stateOf(i64 slot, GPUTextureFacts facts, i32 mipLevel, i32 layer, i32 plane) {
+		return self.parts[slot][partOf(facts, mipLevel, layer, plane)];
+	}
+
+	/// Notes that the commands read one part. `what` begins the error if it was given away.
+	void read(Handle<GPUTexture> id, GPUTextureFacts facts, i32 mipLevel, i32 layer, i32 plane, string what, i32? binding = null) {
+		i64 slot = id.slot;
+		i64 part = partOf(facts, mipLevel, layer, plane);
+		i32 has = self.parts[slot][part];
+		if (has == WHOLE) {
+			return;
+		}
+		if (has == GIVEN_AWAY) {
+			throw givenAway(named(what, binding), mipLevel, layer, plane);
+		}
+		self.blanks.push(TextureBlank(id, mipLevel, layer, has == NOTHING_YET ? 0 : self.rowsBefore(slot, part, has)));
+		self.set(slot, part, plane, WHOLE);
+	}
+
+	/// How many rows the part had before the commands, whose own copies added the rest of `now`.
+	private i32 rowsBefore(i64 slot, i64 part, i32 now) {
+		for change in self.changes {
+			if (change.slot == slot && change.part == part) {
+				return change.before;
+			}
+		}
+		return now;
+	}
+
+	/// Notes that a shader can read all of the texture. It reads no stencil.
+	@inline void readAll(Handle<GPUTexture> id, GPUTextureFacts facts, string what, i32? binding = null) {
+		if (self.lacking[id.slot] != 0) {
+			self.readEach(id, facts, what, binding);
+		}
+	}
+
+	private void readEach(Handle<GPUTexture> id, GPUTextureFacts facts, string what, i32? binding) {
+		for (i32 mip = 0; mip < facts.mipLevels; mip += 1) {
+			i32 layers = facts.layersAt(mip);
+			for (i32 layer = 0; layer < layers; layer += 1) {
+				self.read(id, facts, mip, layer, COLOR_OR_DEPTH, what, binding);
+			}
+		}
+	}
+
+	/// Notes what a render pass does with one part of an attachment.
+	void attach(Handle<GPUTexture> id, GPUTextureFacts facts, i32 mipLevel, i32 layer, i32 plane, GPULoadOp loadOp, GPUStoreOp storeOp, string what) {
+		if (loadOp == GPULoadOp.Load) {
+			self.read(id, facts, mipLevel, layer, plane, what);
+		}
+		self.set(id.slot, partOf(facts, mipLevel, layer, plane), plane, storeOp == GPUStoreOp.Store ? WHOLE : GIVEN_AWAY);
+	}
+
+	/// Notes that a copy or a resolve writes all of one part.
+	void write(Handle<GPUTexture> id, GPUTextureFacts facts, i32 mipLevel, i32 layer, i32 plane = COLOR_OR_DEPTH) {
+		self.set(id.slot, partOf(facts, mipLevel, layer, plane), plane, WHOLE);
+	}
+
+	/// Notes that a copy writes a rectangle.
+	void writeRegion(GPUTextureFacts facts, TextureRegion to, string what) {
+		i64 slot = to.texture.slot;
+		i64 part = partOf(facts, to.mipLevel, to.layer, COLOR_OR_DEPTH);
+		i32 has = self.parts[slot][part];
+		if (has == WHOLE) {
+			return;
+		}
+		i32 end = to.y + to.height;
+		if (end <= has) {
+			return;
+		}
+		i32 height = textureMipExtent(facts.height, to.mipLevel);
+		if (to.x == 0 && to.width == textureMipExtent(facts.width, to.mipLevel)) {
+			bool isAll = to.y == 0 && end == height;
+			// Rows that begin further down leave a gap.
+			if (isAll || to.y <= has) {
+				self.set(slot, part, COLOR_OR_DEPTH, end == height ? WHOLE : end);
+				return;
+			}
+		}
+		self.read(to.texture, facts, to.mipLevel, to.layer, COLOR_OR_DEPTH, what);
+	}
+
+	/// Notes that a texture's whole mip level and layer is copied into another one. If its depth or its stencil was given
+	/// away, the copy hasn't got it either.
+	void copyWhole(GPUTextureFacts source, TextureRegion from, GPUTextureFacts target, TextureRegion to, string what) {
+		bool hasAny = false;
+		for (i32 plane = 0; plane < source.planes; plane += 1) {
+			bool isGone = self.stateOf(from.texture.slot, source, from.mipLevel, from.layer, plane) == GIVEN_AWAY;
+			if (!isGone) {
+				self.read(from.texture, source, from.mipLevel, from.layer, plane, what);
+				hasAny = true;
+			}
+			self.set(to.texture.slot, partOf(target, to.mipLevel, to.layer, plane), plane, isGone ? GIVEN_AWAY : WHOLE);
+		}
+		if (!hasAny) {
+			throw givenAway(what, from.mipLevel, from.layer, COLOR_OR_DEPTH);
+		}
+	}
+
+	/// Notes that the first mip level is read, and all others are made from it.
+	void makeMipmaps(Handle<GPUTexture> id, GPUTextureFacts facts, string what) {
+		for (i32 mip = 0; mip < facts.mipLevels; mip += 1) {
+			i32 layers = facts.layersAt(mip);
+			for (i32 layer = 0; layer < layers; layer += 1) {
+				if (mip == 0) {
+					self.read(id, facts, mip, layer, COLOR_OR_DEPTH, what);
+				} else {
+					self.write(id, facts, mip, layer);
+				}
+			}
+		}
+	}
+}
+
+/// The place of a part among the notes of its texture.
+@inline @realtime i64 partOf(GPUTextureFacts facts, i32 mipLevel, i32 layer, i32 plane) {
+	return (i64(layer) * i64(facts.mipLevels) + i64(mipLevel)) * i64(facts.planes) + i64(plane);
+}
+
+StateError givenAway(string what, i32 mipLevel, i32 layer, i32 plane) {
+	return StateError(f"{what} has no {plane == STENCIL ? "stencil values" : "content"} at mip level {mipLevel} of layer {layer}: a render pass gave it away with GPUStoreOp.DontCare, so store it there");
+}
+
+/// The bytes of one mip level and layer for `GPUTexture.readMipBytes`, with zeros for what nothing was written to. Stencil
+/// values that were given away are zeros too, because a pass does that with them unless it's told not to.
+MemoryRange<u8> readContents(IGPUBackend backend, Handle<GPUTexture> id, i32 mipLevel, i32 layer) {
+	GPUResourceTable table = backend.resources;
+	requireReadable(table, id, mipLevel, layer);
+	GPUTextureFacts facts = table.textures[id.slot];
+	GPUTextureContents contents = table.contents;
+	i32 rows = contents.stateOf(id.slot, facts, mipLevel, layer, COLOR_OR_DEPTH);
+	bool hasStencilValues = facts.planes > 1 && contents.stateOf(id.slot, facts, mipLevel, layer, STENCIL) == WHOLE;
+	if (rows == GIVEN_AWAY && !hasStencilValues) {
+		throw givenAway("the texture", mipLevel, layer, COLOR_OR_DEPTH);
+	}
+	if (rows == NOTHING_YET && !hasStencilValues) {
+		return MemoryRange.allocate<u8>(backend.textureMipByteSize(id, mipLevel));
+	}
+	MemoryRange<u8> bytes = backend.readTextureMipBytes(id, mipLevel, layer);
+	i64 pitch = backend.textureMipRowPitch(id, mipLevel);
+	if (rows != WHOLE && facts.planes == 1) {
+		bytes.sliceFrom(i64(rows) * pitch).fill(0);
+	}
+	if (facts.planes > 1 && (rows != WHOLE || !hasStencilValues)) {
+		i64 texel = i64(bytesPerPixel(facts.format));
+		for (i64 y = 0; y < i64(textureMipExtent(facts.height, mipLevel)); y += 1) {
+			for (i64 x = 0; x < i64(textureMipExtent(facts.width, mipLevel)); x += 1) {
+				clearDepthStencilPart(bytes, y * pitch + x * texel, facts.format, rows != WHOLE);
+			}
+		}
+	}
+	return bytes;
+}

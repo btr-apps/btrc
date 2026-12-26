@@ -1,0 +1,189 @@
+//! UIKitMenuBar: the app's menus in the menu bar of an iPad, which a person opens at the upper edge of the display.
+//!
+//! The menus of the system stay, and where the app has the same one, its rows stand first. A row is a key command, so UIKit shows its
+//! keys beside it and takes them from a keyboard. An iPhone shows these keys while a person holds Command.
+
+import Library.Core.Text.UTF8;
+import Library.UI.Backends.{UIKitControls, UIKitKeys, UIKitWindow};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.{UIKitServices, UIServices};
+import Library.UI.UIKit.RawUIKit;
+
+/// `UIMenuSystemElementGroupPreferenceRemoved`, for rows of the system that an app has only if it says so itself.
+const i64 GROUP_REMOVED = 1;
+/// The selector of all rows of the app. `UIKitHost` has the method.
+const string CHOOSE = "chooseAppCommand:";
+
+/// The menu bar with the menus in `root`, which has made it.
+class UIKitMenuBar {
+	@weak private UIKitMenu? root;
+	private const UIKitMenuFiller filler;
+
+	UIKitMenuBar(UIKitMenu root) {
+		self.root = root;
+		self.filler = UIKitMenuFiller((builder) => {
+			quietly(() => {
+				if (builder != null) {
+					@weak(self)?.fill(builder);
+				}
+			});
+		});
+	}
+
+	void install() {
+		UIMainMenuSystemConfiguration? look = UIMainMenuSystemConfiguration_new();
+		if (look != null) {
+			UIMainMenuSystemConfiguration_setNewScenePreference(look, GROUP_REMOVED);
+			UIMainMenuSystemConfiguration_setDocumentPreference(look, GROUP_REMOVED);
+			UIMainMenuSystemConfiguration_setPrintingPreference(look, GROUP_REMOVED);
+			UIMainMenuSystemConfiguration_setFindingPreference(look, GROUP_REMOVED);
+			UIMainMenuSystem_setBuildConfiguration_buildHandler(UIMainMenuSystem_sharedSystem(), look, self.filler);
+		}
+	}
+
+	/// Lets UIKit ask for all menus again, for other rows. It asks for the names of the rows by itself.
+	void renew() {
+		UIMenuSystem_setNeedsRebuild(UIMainMenuSystem_sharedSystem());
+	}
+
+	private void fill(UIMenuBuilder builder) {
+		// The app has its own two, with the name of the step.
+		UIMenuBuilder_removeMenuForIdentifier(builder, UIMenuUndoRedo());
+		NSString before = UIMenuView();
+		UIKitMenu? root = self.root;
+		for entry in root != null ? root.menus : [] {
+			UIKitMenu? menu = entry.submenu as UIKitMenu?;
+			if (menu == null) {
+				continue;
+			}
+			NSString? own = systemMenuFor(menu.title);
+			if (own != null && UIMenuBuilder_menuForIdentifier(builder, own) != null) {
+				UIMenuBuilder_insertElements_atStartOfMenuForIdentifier(builder, menu.sections(true), own);
+				continue;
+			}
+			// After the menus that each app has, in the order of the app.
+			NSString name = makeNSString(f"btrc.{menu.title}");
+			UIMenuBuilder_insertSiblingMenu_afterMenuForIdentifier(builder, UIMenu_menuWithTitle_image_identifier_options_children(makeNSString(menu.title), null, name, 0, menu.sections(true)), before);
+			before = name;
+		}
+	}
+
+	/// The menu that has the command of `row`, and the command's name, or null when it isn't a row of the app.
+	private (UIKitMenu, string)? commandOf(UIMenuElement row) {
+		NSString? property = UICommand_propertyList(row);
+		string name = property != null ? textOf(property) : "";
+		UIKitMenu? menu = self.root?.menuWith(name);
+		return menu != null ? (menu, name) : null;
+	}
+
+	/// Runs the command of `row`, which a person has chosen or whose keys they have pressed.
+	void choose(UIMenuElement row) {
+		(UIKitMenu, string)? command = self.commandOf(row);
+		if (command != null) {
+			var (menu, name) = command;
+			menu.choose(name);
+		}
+	}
+
+	/// Shows in `row` what its command is called now, whether it can run and whether it's on.
+	void validate(UIMenuElement row) {
+		// UIKit doesn't say that a menu opens. It asks about the rows then, so the app's newest commands come from here.
+		self.root?.update();
+		(UIKitMenu, string)? command = self.commandOf(row);
+		if (command != null) {
+			var (menu, name) = command;
+			var (canRun, isOn) = menu.stateNow(name);
+			MenuEntry entry = menu.entryOf(name) || MenuEntry();
+			UICommand_setTitle(row, makeNSString(entry.label));
+			UICommand_setAttributes(row, attributesOf(entry, canRun));
+			UICommand_setState(row, isOn ? MENU_ON : 0);
+		}
+	}
+
+	@noThrow void close() {
+		self.filler.close();
+	}
+}
+
+/// Tells the app's menu bar about `row`, one of its rows. UIKit asks the window's controller, which knows no menus.
+@noThrow void tellMenuBar(UIMenuElement? row, @ui Function<void(UIKitMenuBar, UIMenuElement)> tell) {
+	quietly(() => {
+		UIKitServices? services = servicesOfProgram() as UIKitServices?;
+		UIKitMenuBar? bar = services != null ? services.bar : null;
+		if (row != null && bar != null) {
+			tell(bar, row);
+		}
+	});
+}
+
+/// Whether two menus have the same rows and keys, whatever the rows are called.
+bool haveSameRows(Vector<MenuEntry> left, Vector<MenuEntry> right) {
+	for (i64 i = 0; left.length == right.length && i < left.length; i += 1) {
+		MenuEntry a = left[i];
+		MenuEntry b = right[i];
+		UIKitMenu? inA = a.submenu as UIKitMenu?;
+		UIKitMenu? inB = b.submenu as UIKitMenu?;
+		bool isSame = a.name == b.name && a.shortcut == b.shortcut && a.isLine == b.isLine;
+		if (inA != null && inB != null) {
+			isSame = isSame && inA.title == inB.title && haveSameRows(inA.menus, inB.menus);
+		} else {
+			isSame = isSame && inA == null && inB == null;
+		}
+		if (!isSame) {
+			return false;
+		}
+	}
+	return left.length == right.length;
+}
+
+/// The menu of the system that has this title too, or null.
+NSString? systemMenuFor(string title) {
+	return title == "File" ? UIMenuFile() : title == "Edit" ? UIMenuEdit() : title == "Format" ? UIMenuFormat() : title == "View" ? UIMenuView() : title == "Window" ? UIMenuWindow() : title == "Help" ? UIMenuHelp() : null;
+}
+
+/// The row of `entry` in the menu bar.
+UIMenuElement rowInBar(MenuEntry entry) {
+	NSString title = makeNSString(entry.label);
+	NSString name = makeNSString(entry.name);
+	KeyChord? keys = KeyChord.parse(entry.shortcut);
+	NSString? input = keys != null ? inputOf(keys) : null;
+	if (keys == null || input == null) {
+		return UICommand_commandWithTitle_image_action_propertyList(title, null, sel_registerName(CHOOSE), name);
+	}
+	i64 held = (keys.primary || keys.meta ? UIKIT_COMMAND : 0) | (keys.ctrl ? UIKIT_CONTROL : 0) | (keys.alt ? UIKIT_OPTION : 0) | (keys.shift ? UIKIT_SHIFT : 0);
+	return UIKeyCommand_commandWithTitle_image_action_input_modifierFlags_propertyList(title, null, sel_registerName(CHOOSE), input, held, name);
+}
+
+/// How UIKit calls the key of `keys`, or null when it can't be one of a menu.
+NSString? inputOf(KeyChord keys) {
+	switch (keys.move) {
+		case MoveKey.Up:
+			return UIKeyInputUpArrow();
+		case MoveKey.Down:
+			return UIKeyInputDownArrow();
+		case MoveKey.Left:
+			return UIKeyInputLeftArrow();
+		case MoveKey.Right:
+			return UIKeyInputRightArrow();
+		case MoveKey.PageUp:
+			return UIKeyInputPageUp();
+		case MoveKey.PageDown:
+			return UIKeyInputPageDown();
+		case MoveKey.Home:
+			return UIKeyInputHome();
+		case MoveKey.End:
+			return UIKeyInputEnd();
+		case MoveKey.None:
+			break;
+	}
+	string key = keys.key;
+	if (key == "escape") {
+		return UIKeyInputEscape();
+	}
+	if (key == "delete") {
+		return UIKeyInputDelete();
+	}
+	string typed = key == "return" ? "\r" : key == "tab" ? "\t" : key == "space" ? " " : key;
+	// Of the names that are left, a single character is what the key types.
+	return UTF8.codePointCount(typed) == 1 ? makeNSString(typed) : null;
+}

@@ -36,11 +36,11 @@ class ByHandStream extends DeviceStream {
 		self.slot.tryPut(callback);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		return self.slot.tryTake();
 	}
 
-	@closes @noThrow public override void close() {}
+	@closes @noThrow @send public override void close() {}
 }
 
 /// The steps of one thread among those of both. Each brings or takes a block, and begins when all that are due before it have
