@@ -87,6 +87,11 @@ class QtScroll {
 		self.area.setVerticalScrollBarPolicy(policyOf(room, isDown, isBoth || mode == ViewportMode.ScrollY));
 	}
 
+	/// Moves the bar as the wheel, a fling and a pointer on the bar do, which are all the same for Qt.
+	void turn(f64 by) {
+		self.barDown.setValue(self.barDown.value() + i32(Math.round(by)));
+	}
+
 	/// How much of the content is seen in a view of the size `whole`.
 	Size shownIn(Size whole) {
 		return Size(Math.max(1.0, whole.width - self.roomBeside), Math.max(1.0, whole.height - self.roomBelow));

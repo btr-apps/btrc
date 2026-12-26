@@ -928,6 +928,11 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Tells the session where a person has scrolled a scroll view, and shows at once what is seen there.
+	/// Scrolls `node` by `by` points as the wheel, a fling and its bar do, for a test.
+	public void turnBar(Handle<View> node, f64 by) {
+		self.peers[node].scroll?.turn(by);
+	}
+
 	private void followScroll(Handle<View> node) {
 		QtPeer? peer = self.peers[node];
 		QtScroll? scroll = peer.scroll;
