@@ -647,6 +647,28 @@ tests = [
 ]
 
 [[cannot]]
+why = "the test compares with the numbers of the computer that builds, and Windows has others. tests/system has those of Windows"
+on = ["windows"]
+tests = [
+	"tests.test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it",
+	"tests.test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it",
+]
+
+[[cannot]]
+why = "the test's program has C code that handles signals as Unix does. tests/system starts and ends programs on Windows"
+on = ["windows"]
+tests = [
+	"tests.test_system_process.TestSystemProcess",
+]
+
+[[cannot]]
+why = "the test puts two folders into one variable with `:` between them, and Windows separates folders with `;`"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep",
+]
+
+[[cannot]]
 why = "Windows has no `sh`, no modes of files and no numbers of users, which the test looks for. tests/system has what Windows does"
 on = ["windows"]
 tests = [

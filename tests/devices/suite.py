@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -472,6 +473,9 @@ def be_patient(names: list[str]) -> None:
                     options.pop("input", None)
 
         setattr(subprocess.Popen, name, longer)
+    limit = socket.socket.settimeout
+    # A test's own server waits for its program too, which may first have to wait for a place on the device.
+    socket.socket.settimeout = lambda self, seconds: limit(self, max(seconds, PATIENCE) if seconds is not None and seconds >= 5 else seconds)
     for name in names:
         module = importlib.import_module(".".join(name.split(".")[:2]))
         if hasattr(module, "KILL_AFTER"):
