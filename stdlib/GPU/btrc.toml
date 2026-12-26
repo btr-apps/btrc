@@ -74,7 +74,7 @@ sdk-header = [
 	"QuartzCore/CALayer.h", "QuartzCore/CAMetalLayer.h",
 ]
 symbols = [
-	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription",
+	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription", "NSError.code",
 	"NSMethodSignature.signatureWithObjCTypes:", "NSInvocation.invocationWithMethodSignature:", "NSInvocation.target", "NSInvocation.setTarget:", "NSInvocation.setSelector:", "NSInvocation.setArgument:atIndex:", "NSInvocation.getReturnValue:", "NSInvocation.invoke",
 	"MTLCreateSystemDefaultDevice", "MTLDevice.name", "MTLDevice.hasUnifiedMemory", "MTLDevice.maxBufferLength", "MTLDevice.supportsTextureSampleCount:", "MTLDevice.minimumLinearTextureAlignmentForPixelFormat:", "MTLDevice.newCommandQueue", "MTLDevice.newBufferWithLength:options:", "MTLDevice.newBufferWithBytes:length:options:",
 	"MTLDevice.newLibraryWithSource:options:error:", "MTLDevice.newLibraryWithURL:error:", "MTLDevice.newComputePipelineStateWithFunction:options:reflection:error:", "MTLDevice.newRenderPipelineStateWithDescriptor:options:reflection:error:", "MTLDevice.newDepthStencilStateWithDescriptor:",
@@ -390,7 +390,7 @@ sdk-header = ["cuda.h"]
 declarations = ["cuda.toml"]
 symbols = [
 	"cuInit", "cuDeviceGet", "cuDeviceGetName", "cuDeviceGetAttribute", "cuDeviceTotalMem", "cuCtxCreate", "cuCtxDestroy", "cuCtxSetCurrent", "cuMemAlloc", "cuMemFree", "cuMemAllocHost", "cuMemFreeHost", "cuMemcpyAsync", "cuModuleLoadData", "cuModuleUnload", "cuModuleGetFunction", "cuFuncGetParamCount", "cuFuncGetParamInfo", "cuLaunchKernel",
-	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuEventSynchronize",
+	"cuStreamCreate", "cuStreamSynchronize", "cuEventCreate", "cuEventRecord", "cuEventQuery", "cuStreamQuery", "cuEventSynchronize",
 ]
 handle-arrays = [
 	{ name = "CUDAParamArray", handle = "CUDAHostSlot", c-type = "void *" },
@@ -428,3 +428,4 @@ cuLaunchKernel = { parameters = { hStream = "nullable", kernelParams = "nullable
 cuStreamCreate = { parameters = { phStream = "out" } }
 cuEventCreate = { parameters = { phEvent = "out" } }
 cuEventQuery = { status = "none" }
+cuStreamQuery = { status = "none" }

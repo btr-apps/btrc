@@ -62,6 +62,7 @@ public class MetalBackend implements IGPUBackend {
 		self.adapterInfo = adapterInfo;
 		self.limits = limits;
 		GPUResourceTable table = GPUResourceTable();
+		table.loss.reader = encoder.batch.tracker;
 		table.features.vertexStorageWrites = encoder.gpu.writesFromDraws;
 		table.features.pixelStorageWrites = encoder.gpu.writesFromDraws;
 		self.resources = table;

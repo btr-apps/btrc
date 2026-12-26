@@ -16,19 +16,26 @@ module = "@APP@.RawDebugLayer"
 sdk-header = ["unknwnbase.h", "d3d12.h", "d3d12sdklayers.h"]
 symbols = [
 	"D3D12CreateDevice", "D3D12GetDebugInterface", "ID3D12Debug_EnableDebugLayer", "ID3D12Device_QueryInterface",
-	"messageLength", "ID3D12InfoQueue_GetMessage", "ID3D12InfoQueue_GetNumStoredMessages",
+	"messageLength", "ID3D12InfoQueue_GetMessage", "ID3D12InfoQueue_GetNumStoredMessages", "newerDevice", "ID3D12Device5_RemoveDevice",
 ]
 
 [native.bindings.overrides]
 D3D12CreateDevice = { parameters = { adapter = "nullable", device = "out_handle:ID3D12Device" } }
 D3D12GetDebugInterface = { parameters = { debug = "out_handle:ID3D12Debug" } }
 ID3D12Device_QueryInterface = { parameters = { arg2 = "out_handle:ID3D12InfoQueue" } }
+newerDevice = { of = "ID3D12Device_QueryInterface", parameters = { arg2 = "out_handle:ID3D12Device5" } }
 # MinGW expands the GetMessage macro in the method table too.
 messageLength = { of = "ID3D12InfoQueue_GetMessageA", parameters = { arg2 = "null", arg3 = "out" } }
 ID3D12InfoQueue_GetMessage = { of = "ID3D12InfoQueue_GetMessageA", parameters = { arg3 = "inout" } }
 """
 
 LAYER_SRC = """import @APP@.RawDebugLayer;
+
+/// Takes the program's device away, as an update of its driver does. Only Windows can: Wine has the call and does nothing.
+public void removeDevice() {
+	ID3D12Device dev = D3D12CreateDevice(null, 0xB000, GUID(0x189819f1, 0x1db6, 0x4b57, [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7]));
+	ID3D12Device5_RemoveDevice(newerDevice(dev, GUID(0x8b4f173b, 0x2fea, 0x4b80, [0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d])));
+}
 
 /// What the debug layer says about the device that a program uses. Direct3D has one device for each adapter in a
 /// process, so these are the messages about the backend's calls.

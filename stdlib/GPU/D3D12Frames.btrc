@@ -386,7 +386,7 @@ class D3D12SubmitQueue {
 	void poll() {
 		u64 reached = ID3D12Fence_GetCompletedValue(self.fence);
 		if (reached == D3D12_FENCE_REMOVED) {
-			throw PlatformError("the Direct3D 12 device was removed", ID3D12Device_GetDeviceRemovedReason(self.gpu.device));
+			throw PlatformError("ID3D12Fence_GetCompletedValue", ID3D12Device_GetDeviceRemovedReason(self.gpu.device));
 		}
 		self.signal();
 		i64 before = self.finishedSerial;

@@ -6,6 +6,7 @@ import Library.GPU.Backend;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Memory;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.Settings;
@@ -28,7 +29,7 @@ const i64 D3D12_MIN_MAX_RESOURCE_BYTES = 128 * 1024 * 1024;
 const i64 D3D12_MAX_MAX_RESOURCE_BYTES = 2048 * 1024 * 1024;
 
 /// An open Direct3D 12 device with its queue and what its adapter reports.
-class D3D12OpenDevice {
+class D3D12OpenDevice implements IGPULossReader {
 	ID3D12Device device;
 	D3D12Memory memory;
 	ID3D12CommandQueue queue;
@@ -45,6 +46,12 @@ class D3D12OpenDevice {
 		self.info = info;
 		self.maxBufferBytes = maxBufferBytes;
 		self.nanosPerTick = nanosPerTick;
+	}
+
+	/// A call says that the device was removed. The device itself knows why.
+	public PlatformError? lossBehind(PlatformError failure) {
+		i32 reason = ID3D12Device_GetDeviceRemovedReason(self.device);
+		return reason == 0 ? null : PlatformError(failure.operation, reason);
 	}
 
 	GPULimits limits { get => GPULimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(GPU_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D, maxStorageBufferBindingBytes = D3D12_MAX_RAW_VIEW_BYTES, maxComputeWorkgroupStorageBytes = D3D12_MAX_WORKGROUP_BYTES); }

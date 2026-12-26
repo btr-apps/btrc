@@ -1,6 +1,7 @@
 //! CUDAMemory: which submitted work the GPU has finished, and the memory that data passes through on its
 //! way to the GPU.
 
+import Library.GPU.DeviceLoss;
 import Library.GPU.RawCUDA;
 
 const i32 CUDA_SUCCESS = 0;
@@ -9,7 +10,7 @@ const i64 CUDA_MAX_MARKS = 64;
 const i64 CUDA_CHUNK_BYTES = 1048576;
 
 /// Events in the stream, called marks and numbered from 1. The GPU reaches them in order.
-class CUDATimeline {
+class CUDATimeline implements IGPULossReader {
 	CUstream stream;
 	Vector<CUevent> events;
 	i64[CUDA_MAX_MARKS] tickets = [0; CUDA_MAX_MARKS];
@@ -49,6 +50,12 @@ class CUDATimeline {
 		self.unmarked = false;
 	}
 
+	/// After an error that breaks its context, CUDA gives the same one for all that is asked of a stream.
+	public PlatformError? lossBehind(PlatformError failure) {
+		i32 status = cuStreamQuery(self.stream);
+		return status == CUDA_SUCCESS || status == CUDA_ERROR_NOT_READY ? null : PlatformError(failure.operation, status, kind = ErrorKind.Other);
+	}
+
 	void poll() {
 		while (self.reached < self.placed) {
 			i64 slot = self.reached % CUDA_MAX_MARKS;
@@ -57,7 +64,7 @@ class CUDATimeline {
 				return;
 			}
 			if (status != CUDA_SUCCESS) {
-				throw PlatformError("cuEventQuery", status);
+				throw PlatformError("cuEventQuery", status, kind = ErrorKind.Other);
 			}
 			self.completedTicket = self.tickets[slot];
 			self.reached += 1;

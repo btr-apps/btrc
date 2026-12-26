@@ -587,6 +587,7 @@ class Run(NamedTuple):
     wrong: str
 
 
+LOST = "the GPU device was lost: "
 KINDS = {0: "fails", 1: "fails silently", 2: "and all later calls fail", 7: "and the device is gone"}
 
 
@@ -600,6 +601,14 @@ def runs_of(output: str, functions: list[str]) -> list[Run]:
             operation, number, _ = line.split("\t")
             kind = KINDS[int(number)]
     return found
+
+
+def not_told_of_the_loss(runs: list[Run]) -> list[Run]:
+    """The runs whose device went away and whose errors aren't GPUDeviceLostError. A device that isn't open yet has none."""
+    lost = [run for run in runs if run.kind == KINDS[7]]
+    assert lost
+    opens = ("open a device", "compile shaders", "close while busy")
+    return [run for run in lost if not run.later.startswith(LOST) or run.error and run.operation not in opens and not run.error.startswith(LOST)]
 
 
 def kernels_source(rules_main: str) -> str:

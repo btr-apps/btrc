@@ -45,6 +45,7 @@ public class VulkanBackend implements IGPUBackend {
 		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
 		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
 		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
+		table.loss.reader = gpu;
 		self.resources = table;
 		self.objects = objects;
 		self.submits = queue;
@@ -285,7 +286,7 @@ public class VulkanBackend implements IGPUBackend {
 	/// Creates a swapchain for `surface`, which was made with this backend's `instance` and stays the caller's:
 	/// close the swapchain, then destroy the surface, then close the device.
 	public IGPUSwapchain createSurfaceSwapchain(SwapchainDesc desc, VkSurfaceKHR surface) {
-		return self.openSwapchain(desc, surface);
+		return self.resources.loss.asking(self.openSwapchain(desc, surface));
 	}
 
 	private IGPUSwapchain openSwapchain(SwapchainDesc desc, VkSurfaceKHR? surface) {

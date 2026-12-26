@@ -271,11 +271,7 @@ class VkSubmitQueue {
 		self.submitInfo.pCommandBuffers = slot.commandArray;
 		vkResetFences(self.gpu.device, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
-		try {
-			vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
-		} catch (PlatformError err) {
-			throw self.failed("vkQueueSubmit", err.code);
-		}
+		vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
 		self.lastSerial += 1;
 		slot.serial = self.lastSerial;
 		slot.ticket = ticket;
@@ -299,7 +295,7 @@ class VkSubmitQueue {
 		}
 		i32 status = vkGetQueryPoolResults(self.gpu.device, times, 0, 2, self.timestamps, u64(VK_TIMESTAMP_BYTES), VK_QUERY_RESULT_64_BIT);
 		if (status != VK_SUCCESS) {
-			throw PlatformError("vkGetQueryPoolResults", status);
+			throw vulkanFailure("vkGetQueryPoolResults", status);
 		}
 		u64 mask = self.gpu.timestampBits >= 64 ? ~u64(0) : (u64(1) << u64(self.gpu.timestampBits)) - 1;
 		u64 started = Bytes.readU64LE(self.timestamps, 0) & mask;
@@ -307,12 +303,6 @@ class VkSubmitQueue {
 		u64 ran = (Bytes.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
 		f64 startedNs = f64(started) * self.gpu.limits.timestampPeriodNs;
 		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
-	}
-
-	/// The error for a call that failed. A lost device makes no more resources: what it had to do is never finished.
-	private PlatformError failed(string call, i32 status) {
-		self.gpu.memory.noteFailure(status);
-		return PlatformError(call, status);
 	}
 
 	/// Notes every finished submission, oldest first, and destroys what only they used.
@@ -325,7 +315,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkGetFenceStatus(self.gpu.device, oldest.fence);
 			if (status < 0) {
-				throw self.failed("vkGetFenceStatus", status);
+				throw vulkanFailure("vkGetFenceStatus", status);
 			}
 			if (status != VK_SUCCESS) {
 				break;
@@ -346,7 +336,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkWaitForFences(self.gpu.device, oldest.fenceArray, 1, VK_WAIT_FOREVER);
 			if (status != VK_SUCCESS) {
-				throw self.failed("vkWaitForFences", status);
+				throw vulkanFailure("vkWaitForFences", status);
 			}
 			self.finish(oldest);
 		}

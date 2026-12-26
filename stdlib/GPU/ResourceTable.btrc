@@ -6,6 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
@@ -141,6 +142,9 @@ class GPUPipelineFacts {
 	string? fixedInstanceBase = null;
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
+	/// Whether a function that the program registered with the software device is among the shaders. It doesn't say what it
+	/// reads and writes, so that can be every texture that is bound.
+	bool isRegistered = false;
 	/// The bytes that the threads of a workgroup share, as far as the backend can tell.
 	i64 workgroupBytes = 0;
 
@@ -261,6 +265,8 @@ public class GPUResourceTable {
 	Vector<GPUSamplerFacts> samplers = [];
 	/// Which parts of the textures have content.
 	GPUTextureContents contents = GPUTextureContents();
+	/// Whether the device is lost, for everything that has this table.
+	GPUDeviceLoss loss = GPUDeviceLoss();
 	Vector<GPUPipelineFacts?> renderPipelines = [];
 	Vector<GPUPipelineFacts?> computePipelines = [];
 	// Of the command buffer that was checked last.

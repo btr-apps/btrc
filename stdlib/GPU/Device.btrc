@@ -5,6 +5,7 @@ import Library.Core.GPU.GPUArguments;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.DescriptionCheck;
+import Library.GPU.DeviceLoss;
 import Library.GPU.Features;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
@@ -140,7 +141,13 @@ public class GPUBuffer {
 	public void writeBytes(i64 at, const MemoryRange<u8> src) {
 		self.requireBytes(at, src.length);
 		if (!src.isEmpty) {
-			self.ownerBackend.writeBufferBytes(self.id, at, src);
+			GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+			loss.requireDevice();
+			try {
+				self.ownerBackend.writeBufferBytes(self.id, at, src);
+			} catch (PlatformError failure) {
+				throw loss.named(failure);
+			}
 		}
 	}
 
@@ -148,7 +155,13 @@ public class GPUBuffer {
 	/// `ReadbackRing` doesn't wait.
 	public void readInto(i64 at, MemoryRange<u8> dst) {
 		self.requireBytes(at, dst.length);
-		self.ownerBackend.readBufferInto(self.id, at, dst);
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			self.ownerBackend.readBufferInto(self.id, at, dst);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	private void requireBytes(i64 at, i64 length) {
@@ -242,7 +255,7 @@ public class GPUTexture {
 		if (self.isClosed) {
 			throw closed("the texture", self.label);
 		}
-		return readContents(self.ownerBackend, self.id, mipLevel, layer);
+		return self.ownerBackend.resources.loss.asking(readContents(self.ownerBackend, self.id, mipLevel, layer));
 	}
 
 	@closes @noThrow public void close() {
@@ -483,7 +496,7 @@ public class GPUDevice {
 			throw InvalidArgumentError(f"a buffer of {byteLength} bytes is too large: the device allows {self.limits.maxBufferBytes}, its limit maxBufferBytes");
 		}
 		reserveOne(self.gpuImpl.resources.bufferIds);
-		Handle<GPUBuffer> id = self.gpuImpl.createBuffer(byteLength, aligned, usage, label);
+		Handle<GPUBuffer> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createBuffer(byteLength, aligned, usage, label));
 		return GPUBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
 	}
 
@@ -501,7 +514,7 @@ public class GPUDevice {
 		requireTextureDesc(desc, self.limits, self.features);
 		GPUFormatSupport can = self.requireFormat("the texture", desc.format, desc.usage, desc.sampleCount);
 		self.gpuImpl.resources.reserveTexture(desc);
-		var (id, totalBytes) = self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes);
+		var (id, totalBytes) = self.gpuImpl.resources.loss.asking(self.gpuImpl.createTexture(desc, self.limits.textureRowPitchAlignment, self.limits.maxBufferBytes));
 		self.gpuImpl.resources.noteSupport(id, can);
 		return GPUTexture(self.gpuImpl, id, desc, totalBytes);
 	}
@@ -519,7 +532,7 @@ public class GPUDevice {
 		self.requireGraphics("sampler");
 		requireSamplerDesc(desc);
 		reserveOne(self.gpuImpl.resources.samplerIds);
-		Handle<GPUSampler> id = self.gpuImpl.createSampler(desc);
+		Handle<GPUSampler> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createSampler(desc));
 		return GPUSampler(self.gpuImpl, id, desc);
 	}
 
@@ -538,7 +551,7 @@ public class GPUDevice {
 			self.requireFormat("the pipeline's depth", depth, TEXTURE_USAGE_RENDER_TARGET, desc.sampleCount);
 		}
 		reserveOne(self.gpuImpl.resources.renderIds);
-		Handle<GPURenderPipeline> id = self.gpuImpl.createRenderPipeline(desc);
+		Handle<GPURenderPipeline> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createRenderPipeline(desc));
 		GPUResourceTable open = self.gpuImpl.resources;
 		try {
 			requireStages(open.renderPipelines[open.renderIds.slotOf(id)], self.limits, self.features);
@@ -568,7 +581,7 @@ public class GPUDevice {
 		self.requireWorkgroup(shader.reflection);
 		string name = label.isEmpty ? shader.label : label;
 		reserveOne(self.gpuImpl.resources.computeIds);
-		Handle<GPUComputePipeline> id = self.gpuImpl.createComputePipeline(shader, name, specializationConstants);
+		Handle<GPUComputePipeline> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createComputePipeline(shader, name, specializationConstants));
 		GPUResourceTable open = self.gpuImpl.resources;
 		try {
 			requireStages(open.computePipelines[open.computeIds.slotOf(id)], self.limits, self.features);
@@ -584,7 +597,7 @@ public class GPUDevice {
 		self.requireGraphics("swapchain");
 		requireSwapchainDesc(desc, self.limits);
 		self.requireFormat("the swapchain", desc.format, TEXTURE_USAGE_RENDER_TARGET, 1);
-		return self.gpuImpl.createSwapchain(desc, window);
+		return self.gpuImpl.resources.loss.asking(self.gpuImpl.createSwapchain(desc, window));
 	}
 
 	/// An encoder to record commands with. Keep it, and `reset` it for the next frame.

@@ -143,6 +143,7 @@ public class CUDABackend implements IGPUBackend {
 		self.adapterInfo = GPUAdapterInfo(name, "NVIDIA", GPUBackendKind.CUDA, isSoftware = false, unifiedMemory = false);
 		self.limits = limits;
 		GPUResourceTable table = GPUResourceTable();
+		table.loss.reader = timeline;
 		table.features.graphics = false;
 		table.features.mipmaps = false;
 		self.resources = table;
@@ -495,6 +496,7 @@ public class CUDABackend implements IGPUBackend {
 				self.kernels.clear();
 				self.retired.clear();
 			} catch (IError ignored) {}
+			self.resources.loss.reader = null;
 			destroyCUDAContext(self.ctx);
 		}
 	}

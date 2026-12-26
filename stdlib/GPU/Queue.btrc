@@ -6,6 +6,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandCheck;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FrameClock;
 import Library.GPU.PipelineDesc;
 import Library.GPU.ResourceTable;
@@ -63,10 +64,23 @@ public class GPUFence {
 	public bool waitFor(i64 value) {
 		self.requireGiven(value);
 		if (!self.isSignaled(value) && !self.ownerBackend.isClosed) {
-			self.ownerBackend.waitForFence(value);
-			self.signal(self.ownerBackend.pollCompletedFence());
+			self.signal(self.ask(value));
 		}
 		return self.isSignaled(value);
+	}
+
+	/// Asks the device which ticket it has finished last. With `ticket` it blocks until that one is.
+	i64 ask(i64 ticket = 0) {
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			if (ticket > 0) {
+				self.ownerBackend.waitForFence(ticket);
+			}
+			return self.ownerBackend.pollCompletedFence();
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 }
 
@@ -94,7 +108,7 @@ public class GPUQueue implements IFrameClock {
 	@inline @realtime public i64 completedFence { get => self.fence.completedValue; }
 
 	/// Asks without blocking how far the device is, and advances the fence. Throws if work that was submitted before
-	/// has failed.
+	/// has failed, and a `GPUDeviceLostError` if the device is gone.
 	public i64 poll() {
 		IError? failure = self.earlier;
 		if (failure != null) {
@@ -104,7 +118,7 @@ public class GPUQueue implements IFrameClock {
 		if (self.gpuImpl.isClosed) {
 			return self.fence.completedValue;
 		}
-		i64 done = self.gpuImpl.pollCompletedFence();
+		i64 done = self.fence.ask();
 		if (done > 0) {
 			self.fence.signal(done);
 		}
@@ -122,7 +136,7 @@ public class GPUQueue implements IFrameClock {
 		if (self.gpuImpl.isClosed) {
 			return;
 		}
-		self.gpuImpl.waitForFence(ticket);
+		self.fence.signal(self.fence.ask(ticket));
 		self.poll();
 	}
 
@@ -131,7 +145,13 @@ public class GPUQueue implements IFrameClock {
 		if (self.gpuImpl.isClosed) {
 			return;
 		}
-		self.gpuImpl.waitUntilIdle();
+		GPUDeviceLoss loss = self.gpuImpl.resources.loss;
+		loss.requireDevice();
+		try {
+			self.gpuImpl.waitUntilIdle();
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 		self.poll();
 	}
 
@@ -248,7 +268,13 @@ public class GPUQueue implements IFrameClock {
 
 	/// Gives checked commands to the device, and returns their ticket.
 	private i64 hand(GPUCommandBuffer cmdBuf, SwapchainFrame? frame) {
-		self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
+		GPUDeviceLoss loss = self.gpuImpl.resources.loss;
+		loss.requireDevice();
+		try {
+			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 		i64 ticket = self.fence.nextTicket();
 		cmdBuf.markSubmitted(ticket);
 		return ticket;
