@@ -1,8 +1,13 @@
 """The rows that views of a filter get, compared after every step with those of a plain loop.
 
 What the clock and the other threads decide comes from a seed here: when the time of a frame is over, in which order the threads
-look at their parts, when the main thread hears of it, and which view asks first. So a wrong row comes back with its seed."""
+look at their parts, when the main thread hears of it, and which view asks first. So a wrong row comes back with its seed.
 
+The seeds are the numbers from 1 on. Each is a program run of its own with 80 filters, which needs some seconds. BTRC_FILTER_SEEDS="87" runs
+that one alone, and after a change to the filter BTRC_FILTER_SEEDS="$(seq -s ' ' 200)" is worth its time: 8 seeds were right when 2 of 200
+weren't."""
+
+import os
 import re
 import shutil
 import subprocess
@@ -14,6 +19,8 @@ from unittest import mock
 
 import test_stdlib_ui
 from btrc import manifest
+
+SEEDS = [int(seed) for seed in os.environ.get("BTRC_FILTER_SEEDS", "1 2 3 4 5 6 7 8").split()]
 
 # Goes to the end of FilteredRows.btrc.
 STEPS = """
@@ -31,8 +38,21 @@ public class Steps {
 	public Vector<i64> looks = [];
 	public i64 compared = 0;
 	private i64 time = 1000000000;
+	/// The state that the program's filter reads.
+	private i64 filterState = 0;
 
 	public Steps() {}
+
+	/// Called right before the program makes the state that its filter reads.
+	public void beforeFilterState() { self.filterState = Writes.newState() + 1; }
+
+	/// Now and then something else writes a state of its own, whose number ends like that of the filter's state, or more states than anybody
+	/// remembers.
+	public void writeOthers() {
+		i64 kind = self.next(8);
+		if (kind == 0) { Writes.add(self.filterState + WRITE_PLACES * (1 + self.next(8))); }
+		for (i64 i = 1; i <= 5000 && kind == 1; i += 1) { Writes.add(self.filterState + i); }
+	}
 
 	/// A number from 0 up to `end`.
 	public i64 next(i64 end) {
@@ -51,6 +71,7 @@ public class Steps {
 
 	/// What comes between two frames. Now and then the views ask again in the same one.
 	public void endFrame() {
+		self.writeOthers();
 		self.time += self.next(8) == 0 ? 0 : 16000000;
 		for (i64 i = self.next(self.next(4) == 0 ? 200 : 12); i > 0 && !self.later.isEmpty; i -= 1) {
 			i64 at = self.next(self.later.length);
@@ -69,6 +90,7 @@ class LaterFrame {
 
 	void run(Function<bool()> _work, @ui Function<void(bool)> done) {
 		self.isBusy = true;
+		self.steps.writeOthers();
 		self.steps.later.push(() => {
 			self.isBusy = false;
 			done(true);
@@ -158,6 +180,10 @@ class View {
 	/// Whether the view was at the first of all rows, and whether it could know that.
 	private bool isAtStart;
 	private bool isSure = true;
+	/// The item after the first row that the list still has, if that row goes now. A new filter can have it, and the views can know that
+	/// before the row goes.
+	private Handle<i64> follower = Handle<i64>();
+	private i64 lastParts = 1;
 
 	public View(i64 first) {
 		self.place = ViewPlace(first, ROOM);
@@ -170,6 +196,13 @@ class View {
 		self.place.first = first;
 		self.hasScrolled = true;
 		self.scrolls.value += 1;
+	}
+
+	/// Called before some items of the list go.
+	public void beforeRemoval(StateList<i64> list, Selection some) {
+		i64 at = self.keys.isEmpty ? list.length : list.placeOf(self.keys[0]);
+		while (at < list.length && some.has(list.keyAt(at))) { at += 1; }
+		self.follower = at < list.length ? list.keyAt(at) : Handle<i64>();
 	}
 
 	/// The place of the first item from `from` on that the filter picks, or the length.
@@ -195,6 +228,7 @@ class View {
 			i64 next = self.nextRow(list, parts, top);
 			i64 got = first < length ? list.placeOf(items.keyAt(first)) : -1;
 			bool isRight = next == list.length ? first == length : (got == next || first == length && next != top && !isFilled);
+			if (!isRight && parts != self.lastParts && !self.follower.isNone) { isRight = got == self.nextRow(list, parts, list.placeOf(self.follower)); }
 			if (!isRight) { wrong = f"the first row was at {top}, the next one is at {next}, and the view got {got}"; }
 		} else if (!self.hasScrolled && self.isAtStart && self.isSure && first != 0) {
 			wrong = "the view doesn't stay at the start";
@@ -202,6 +236,8 @@ class View {
 			wrong = "the first view of a filter has another row";
 		}
 		self.isNew = false;
+		self.follower = Handle<i64>();
+		self.lastParts = parts;
 		self.place.first = Math.clamp(first, 0, Math.max(0, length - ROOM));
 		self.keys.clear();
 		for (i64 i = self.place.first; i < Math.min(length, self.place.first + ROOM); i += 1) { self.keys.push(items.keyAt(i)); }
@@ -209,7 +245,6 @@ class View {
 		self.isAtStart = self.keys.isEmpty ? self.isAtStart : self.place.first == 0 && self.nextRow(list, parts, 0) == list.placeOf(self.keys[0]);
 		self.isSure = !all.isRunning;
 		self.hasScrolled = false;
-		if (wrong == "" && !all.isRunning && self.keys.length != Math.min(all.length, ROOM)) { wrong = f"it shows {self.keys.length} of {all.length}"; }
 		string what = f"{wrong}, asked for {asked}, got {first} of {length}";
 		return wrong == "" ? "" : what;
 	}
@@ -234,7 +269,7 @@ class View {
 }
 
 /// Changes the list once, at or beside what the view shows.
-string change(Steps steps, StateList<i64> list, View view) {
+string change(Steps steps, StateList<i64> list, View view, Vector<View> views) {
 	Selection some = Selection();
 	i64 kind = steps.next(5);
 	for (i64 i = steps.next(3); i >= 0; i -= 1) { some.add(view.keys[Math.min(kind == 3 ? i : steps.next(ROOM), view.keys.length - 1)]); }
@@ -242,6 +277,7 @@ string change(Steps steps, StateList<i64> list, View view) {
 	if (kind == 0) { list.move(some, place); return f"move to {place}"; }
 	if (kind == 1) { list.insert(Math.max(0, list.placeOf(view.keys[0])), 0); return "insert"; }
 	if (kind == 2) { list.change(some, (each) => each + 1); return "change"; }
+	for each in views { each.beforeRemoval(list, some); }
 	list.remove(some);
 	return f"remove {some.length}";
 }
@@ -255,6 +291,7 @@ void main() {
 	Vector<i64> many = [];
 	for (i64 i = 0; i < ROWS; i += 1) { many.push(steps.next(1000000)); }
 	list.addAll(many);
+	steps.beforeFilterState();
 	State<i64> parts = State(1);
 	Filtered<i64> plain = list.filtered((each) => each % parts.value == 0);
 	Filtered<i64> threads = list.filteredBy(() => {
@@ -277,35 +314,42 @@ void main() {
 		}
 		for (i64 turn = 0; turn < 40 && steps.wrong.isEmpty; turn += 1) {
 			parts.value = filters[steps.next(filters.length)];
+			steps.writeOthers();
 			steps.longest = [20000, 150000, 1000000][steps.next(3)];
 			i64 settled = 0;
 			for (i64 frame = 0; settled < 2 && steps.wrong.isEmpty; frame += 1) {
 				if (frame > 3000) { steps.wrong.push("this never ends"); }
 				string did = "";
-				if (frame < 20 && steps.next(4) == 0) {
+				if (frame < 20 && steps.next(6) == 0) {
 					i64 number = steps.next(views.length);
 					View view = views[number];
-					if (view.keys.isEmpty || steps.next(2) == 0) {
-						i64 length = shown.soFar(view.place).length;
-						i64 kind = steps.next(5);
-						view.scrollTo(kind == 0 ? 0 : (kind == 1 ? length : steps.next(length + 1)));
-						did = f"scroll {number} to {view.place.first}";
-					} else {
-						did = f"{number}: {change(steps, list, view)}";
-					}
+					i64 length = shown.soFar(view.place).length;
+					i64 kind = steps.next(5);
+					view.scrollTo(kind == 0 ? 0 : (kind == 1 ? length : steps.next(length + 1)));
+					did = f"scroll {number} to {view.place.first}";
+				}
+				// Also when a view has just asked for the rows of a new filter.
+				if (frame < 20 && steps.next(6) == 0) {
+					i64 number = steps.next(views.length);
+					if (!views[number].keys.isEmpty) { did = f"{did} {number}: {change(steps, list, views[number], views)}"; }
 				}
 				i64 first = steps.next(views.length);
+				i64 ran = 0;
 				string firsts = "";
 				for (i64 i = 0; i < views.length; i += 1) {
 					i64 number = (first + i) % views.length;
-					bindings[number].runChanged();
+					ran += bindings[number].runChanged();
 					firsts = f"{firsts} {number}:{views[number].place.first}";
 					if (!steps.wrong.isEmpty) { break; }
 				}
 				if (isLoud || !steps.wrong.isEmpty) { Console.print(f"turn {turn}, frame {frame}, filter {parts.value}, {did},{firsts}"); }
 				partial += shown.isRunning ? 1 : 0;
-				settled += shown.isRunning ? 0 : 1;
+				settled = shown.isRunning || ran > 0 ? 0 : settled + 1;
 				steps.endFrame();
+			}
+			// Asking whether the filter runs can bring it to its end. The views hear of that, so it's settled once none of them asks again.
+			for view in views {
+				if (steps.wrong.isEmpty && view.keys.length != Math.min(shown.length, ROOM)) { steps.wrong.push(f"in the end it shows {view.keys.length} of {shown.length}"); }
 			}
 		}
 	}
@@ -363,7 +407,7 @@ class FilterSteps(test_stdlib_ui.UiProgram):
                 folder, result = self._build_ui_prog(PROGRAM.replace("ROWS", "6000"))
             with folder:
                 self.assertEqual(result.diagnostics, [])
-                for seed in range(1, 9):
+                for seed in SEEDS:
                     with self.subTest(seed=seed):
                         ran = subprocess.run([result.executable, str(seed)], capture_output=True, text=True, timeout=120)
                         self.assertEqual((ran.stdout, ran.stderr),

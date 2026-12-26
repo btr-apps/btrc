@@ -19,7 +19,8 @@ import Library.Core.Math;
 import Library.Core.Vector;
 
 // A write is numbered, and the last ones are kept in order, for `Bindings`. For `Computed` there is the number of the last
-// write of each state, at the end of the state's ID. States that share a place cause a needless run, and never a missed one.
+// write of each state, at the end of the state's ID. If more than `RECENT_WRITES` came since, states that share a place cause a needless
+// run, and never a missed one.
 const i64 RECENT_WRITES = 1024;
 const i64 WRITE_PLACES = 4096;
 
@@ -68,7 +69,21 @@ class Writes {
 
 	/// Whether `state` was written after the write `number`, or may have been.
 	static bool changedSince(i64 state, i64 number) {
-		return state == ANY_STATE ? Writes.count > number : Writes.last[state & (WRITE_PLACES - 1)] > number;
+		if (state == ANY_STATE) {
+			return Writes.count > number;
+		}
+		i64 last = Writes.last[state & (WRITE_PLACES - 1)];
+		if (last <= number) {
+			return false;
+		}
+		// It can be the write of another state that has the same place.
+		i64 forgotten = Writes.count - RECENT_WRITES;
+		for (i64 each = last; each > Math.max(number, forgotten); each -= 1) {
+			if (Writes.stateOf(each) == state) {
+				return true;
+			}
+		}
+		return number < forgotten;
 	}
 }
 

@@ -782,7 +782,7 @@ class WasapiWatch {
 		}, (u32 flow, u32 role, u64 id) => {
 			tellDevices(news);
 			return i32(0);
-		}, (u64 id, u64 key) => {
+		}, (u64 id, PROPERTYKEY key) => {
 			// A new name or another format.
 			tellDevices(news);
 			return i32(0);

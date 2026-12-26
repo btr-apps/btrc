@@ -1,18 +1,9 @@
 """Constants and global variables of a foreign header, each bound as a function that reads it."""
 
-import re
-
 from . import bind_shared as bshare, bind_rules as br
 from .bind_shared import check_bind
 from .bind_values import classify_memory_result
-from .conventions import BindingError, BoundConst, HandleSpec, RawConst, RawTypeRef, Surface
-
-LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\x00-\x1f])*"\Z')
-
-
-def check_c_sym(val: str, what: str = "symbol") -> str:
-    check_bind(not (val.isascii() and val.isidentifier()), f"unsafe C {what} '{val}'")
-    return val
+from .conventions import BindingError, BoundConst, RawConst, RawTypeRef, Surface
 
 
 def c_number(surf: Surface, value: int) -> str:
@@ -54,29 +45,3 @@ def classify_const(cls, c: RawConst, sym_key: str, inline_lit: bool = False) -> 
         value = br.scalar_literal(cls, c, sym_key, bt) if cls.conv.reader != "c" or inline_lit else ""
         return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=value)
     raise BindingError(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
-
-
-def emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
-    if reader_kind != "c" or not c.symbol:
-        is_text = c.kind == "cstr"
-        check_bind(is_text and not LIT_STR_RE.match(c.value), f"non-C constant '{c.symbol}' has unsafe text literal")
-        check_bind(not is_text and c.kind != "scalar",
-                   f"non-C constant '{c.symbol}' of kind '{c.kind}' is not supported")
-        return surf.part("value_const", "litStr" if is_text else "lit").format(
-            type=c.btrc_type, name=c.name, value=c.value)
-    if c.kind == "cstr":
-        return surf.part("value_const", "optCstr" if c.nullable else "cstr").format(
-            name=c.name, symbol=check_c_sym(c.symbol))
-    if c.kind == "str_array":
-        return surf.part("value_const", "strArray").format(
-            type=c.btrc_type, name=c.name, symbol=check_c_sym(c.symbol),
-            copy=surf.part("wrapper", "str_arrayResultPre").format(list="raw_res"))
-    if c.kind == "handle" and c.handle in handles:
-        h, vc = handles[c.handle], lambda k: surf.part("value_const", k)
-        has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
-        retain = vc("constRetain").format(retain_fn=bshare.hlp_name(h.retain)) if has_ret else ""
-        return vc("optHandle" if c.nullable else "handle").format(
-            type=h.name, name=c.name, symbol=check_c_sym(c.symbol), raw_type=h.raw_type,
-            null_cond=vc("nullPtr" if is_ptr else "nullScalar"), retain=retain,
-        )
-    return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=check_c_sym(c.symbol))
