@@ -725,7 +725,7 @@
 "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = "7b74afff49f3c31a"
 "test_stdlib_system_net.TestLibraryNet.test_http_round1_smuggling_and_ctl_hardening" = "a6becccdc8f5e96d"
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = "bd3473d2b11e4d34"
-"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = "f8529783a15adf24"
+"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = "de6c6d12d5baab95"
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = "06ba9742a4670da5"
 
 [Scripting]
@@ -778,7 +778,7 @@
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = "754442645adb8856"
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = "70a259071c432653"
 "test_testing_checks.Input.test_a_shortcut_on_space_or_return" = "95da54bcb95fe36b"
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "64348d8be263d1b3"
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "dd37a0a07944188b"
 "test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = "bb24611516c53781"
 "test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = "317b7068afae0263"
 "test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = "a33ddb9e39d1d830"
