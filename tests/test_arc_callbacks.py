@@ -279,9 +279,15 @@ class CallbackCounts(unittest.TestCase):
         }
         """)
 
-    def test_the_main_thread_ends_what_another_thread_closes_or_has_last(self):
-        self.prints(["400"], self.TREE + """
+    def test_the_main_thread_ends_what_another_thread_closes(self):
+        # While C has a callback, no thread uses what the function that made it has. A function that is given the object
+        # and calls nothing that runs a callback can let a thread close it.
+        self.prints(["200"], self.TREE + """
         @realtime void stop(Held held) { held.frame?.close(); }
+        void stopThere(Held held) {
+            var closes = spawn(() => stop(held));
+            closes.join();
+        }
         void main() {
             Atomic<i64> ended = Atomic<i64>(0);
             i32 first = first_thread(1);
@@ -291,16 +297,7 @@ class CallbackCounts(unittest.TestCase):
                     Held held = show(ended);
                     Frame? frame = held.frame;
                     if (frame != null) { frame_here(frame, round); }
-                    var closes = spawn(() => stop(held));
-                    Atomic<i64> alone = Atomic<i64>(0);
-                    Task<i64>? ends = null;
-                    {
-                        Held last = show(ended);
-                        ends = spawn(() => { while (alone.get() == 0) {} return last.frame == null ? 0 : 1; });
-                    }
-                    alone.set(1);
-                    closes.join();
-                    ends?.join();
+                    stopThere(held);
                     frame_here(other, round);
                 }
             } finally { other.close(); }

@@ -1,0 +1,6 @@
+//! MissingWinUI: what `useWinUI` is on a system that isn't Windows.
+
+/// There is no WinUI here, so this gives `false`, and the app has the windows of its system.
+public bool useWinUI() {
+	return false;
+}

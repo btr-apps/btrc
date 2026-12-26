@@ -169,7 +169,7 @@ void main() {
 		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
 		session.sync();
 		// The button in the third row of the list is below its edge.
-		Handle<View> row = session.tree.firstChildOf(session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle))));
+		Handle<View> row = session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle)));
 		Console.print(session.host.setFocus(row));
 		Console.print(f"row: {seen(session, scroll, list.handle)}");
 	} finally {

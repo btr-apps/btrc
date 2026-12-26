@@ -1,7 +1,8 @@
-# What `btrc-build bind` writes: the C declarations that a binding uses, as TOML.
+# What `btrc-build bind` writes: the C declarations that a binding uses, as TOML, or a package for classes of a foreign library.
 [package]
 name = "Declarations"
 stdlib = ["Library.Core", "Library.System"]
 
 [dependencies]
+DeclarationReaders = { path = "../declaration-readers" }
 ToolRequests = { path = "../tool-requests" }

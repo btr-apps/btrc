@@ -1,0 +1,11 @@
+# Written by hand: the window of Win32 around the controls.
+HRESULT = "typedef int32_t HRESULT;"
+IWinRT_SourceObject = "typedef struct IWinRT_SourceObject IWinRT_SourceObject; typedef struct IWinRT_SourceObjectTable { HRESULT (*QueryInterface)(IWinRT_SourceObject *self, const void *id, void **result); } IWinRT_SourceObjectTable; struct IWinRT_SourceObject { const IWinRT_SourceObjectTable *table; };"
+IWinRT_SourceNative = "typedef struct IWinRT_SourceNative IWinRT_SourceNative; typedef struct IWinRT_SourceNativeTable { void *QueryInterface; void *AddRef; void *Release; HRESULT (*AttachToWindow)(IWinRT_SourceNative *self, uintptr_t window); HRESULT (*WindowHandle)(IWinRT_SourceNative *self, uint64_t *window); } IWinRT_SourceNativeTable; struct IWinRT_SourceNative { const IWinRT_SourceNativeTable *table; };"
+CreateWindowExW = "uintptr_t CreateWindowExW(uint32_t extra, const wchar_t *kind, const wchar_t *title, uint32_t style, int32_t x, int32_t y, int32_t width, int32_t height, uintptr_t parent, uintptr_t menu, uintptr_t instance, uintptr_t given);"
+SetWindowPos = "int32_t SetWindowPos(uintptr_t window, intptr_t after, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t flags);"
+DestroyWindow = "int32_t DestroyWindow(uintptr_t window);"
+PeekMessageW = "int32_t PeekMessageW(void *message, uintptr_t window, uint32_t first, uint32_t last, uint32_t remove);"
+TranslateMessage = "int32_t TranslateMessage(const void *message);"
+DispatchMessageW = "intptr_t DispatchMessageW(const void *message);"
+MsgWaitForMultipleObjects = "uint32_t MsgWaitForMultipleObjects(uint32_t count, uintptr_t handles, int32_t all, uint32_t milliseconds, uint32_t mask);"

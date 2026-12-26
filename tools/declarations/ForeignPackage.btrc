@@ -1,0 +1,38 @@
+//! ForeignPackage: what a binding of classes of a foreign library gets, a package of btrc with the declarations of its functions and with
+//! classes over them. It is made of metadata of the Windows Runtime, or of headers of C++ and what a C++ compiler says of them.
+
+import DeclarationReaders.{CxxPackage, RuntimePackage};
+import Declarations.Header;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{File, Path, Process};
+import ToolRequests.Requests;
+
+/// How much of what the compiler says of an error is shown.
+const i64 MOST_SAID = 4000;
+
+/// What the compiler makes of `text`, which is C++, with these flags besides those of the convention.
+string compiled(JSONNode binding, string text, Vector<string> flags) {
+	Vector<string> words = texts(binding["cc"]);
+	string compiler = words.removeAt(0);
+	words.extend(texts(binding["wanted"]["syntax"]["cxx_flags"]));
+	words.extend(flags);
+	words.extend(["-x", "c++", "-", "-o", "-"]);
+	ProcessOutput said = Process.run(compiler, words, stdinData = text.toBytes());
+	if (!said.isSuccess) {
+		throw Refusal([said.stderr.slice(0, Math.min(said.stderr.length, MOST_SAID))]);
+	}
+	return said.stdout;
+}
+
+/// The files of the package that `binding` wants, each name with its text.
+Map<string, string> foreignFiles(JSONNode binding) {
+	JSONNode wanted = binding["wanted"];
+	string request = JSON.stringify(wanted.value);
+	string lines = binding["lines"].text;
+	if (wanted["reader"].text != "cxx") {
+		return runtimePackage(request, texts(binding["files"]).map((string path) => (Path.fileName(path), File.readBytes(path))));
+	}
+	Vector<string> once = ["-E"];
+	once.extend(texts(wanted["syntax"]["cxx_marks"]));
+	return cxxPackage(request, compiled(binding, lines, once), (string questions) => compiled(binding, lines + questions, ["-S"]));
+}
