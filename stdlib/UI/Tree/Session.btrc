@@ -61,8 +61,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	bool hasThreads = Runtime.hasThreads();
 	/// How long a job is expected to run on this thread.
 	i64 jobNanos = 0;
-	/// Whether jobs were left at the end of the last frame.
-	private bool hasJobs = false;
 	/// Whether the backend has been asked for a frame that hasn't come, and whether one is made now.
 	private bool isAsked = false;
 	private bool isInFrame = false;
@@ -185,7 +183,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Whether something is left to do, or to move, after a frame.
-	private bool needsFrame { get => self.animator.activeCount > 0 || self.hasJobs || MainThread.hasLeft() || self.host.tree.dirtyNodeCount > 0 || self.host.bindings.hasChanged || self.host.bindings.isRead(self.display.time); }
+	private bool needsFrame { get => self.animator.activeCount > 0 || MainThread.hasLeft() || self.host.tree.dirtyNodeCount > 0 || self.host.bindings.hasChanged || self.host.bindings.isRead(self.display.time); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -204,9 +202,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			self.host.bindings.hasChanged;
 			self.takeValues();
 			self.moveOn(Math.max(0.0, seconds));
-			if (!self.hasThreads) {
-				self.hasJobs = self.runJobs(seenAt);
-			}
 		} catch (IError error) {
 			self.report(error);
 		}
@@ -292,21 +287,19 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
-	/// known about their length fades with each frame, so a long job gets its turn after some frames.
+	/// known about their length fades with each call, so a long job gets its turn after some. Returns whether jobs are left.
 	///
-	/// Returns false if none is left.
-	private bool runJobs(i64 deadline) {
+	/// Only a system without threads needs it. There the backend calls it after the picture is painted, or while the window rests, with
+	/// the display's next refresh as the deadline.
+	public bool runJobs(i64 deadline) {
 		self.jobNanos -= self.jobNanos / JOB_LENGTH_FADE;
 		i64 now = Clock.monotonicNanos();
-		while (now + self.jobNanos < deadline) {
-			if (!runNextJob()) {
-				return false;
-			}
+		while (now + self.jobNanos < deadline && runNextJob()) {
 			i64 end = Clock.monotonicNanos();
 			self.jobNanos = Math.max(self.jobNanos, end - now);
 			now = end;
 		}
-		return true;
+		return MainThread.hasJobs();
 	}
 
 	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions. It doesn't take the
@@ -762,7 +755,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Closes the window without waiting for the commands that work in the background, for a callback of the system, which can't wait.
+	/// Closes the window and returns at once, for a backend whose window was closed. The commands belong to the app: those that work in
+	/// the background go on, and the end of the app waits for them.
 	@noThrow public void closeAtOnce() {
 		if (self.isClosed) {
 			return;

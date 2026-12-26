@@ -119,6 +119,17 @@ public class MainThread {
 		return MainThread.isBehind;
 	}
 
+	/// Tells `watcher` of each job that is given, on a system without threads. There the system's loop does the jobs with `runNextJob`
+	/// when it has time, as nobody else does. Elsewhere this does nothing.
+	public static void tellOfJobs(@exclusive IJobWatcher watcher) {
+		Pool.ofProgram().tellOfJobs(watcher);
+	}
+
+	/// Whether a job waits that a call of `runNextJob` would do now.
+	public static bool hasJobs() {
+		return Pool.ofProgram().hasJobs();
+	}
+
 	/// Does what `takeAll` does, but never waits for another thread and starts none, so that a function which the system calls can
 	/// use it. `hasLeft` says whether it has to be called again.
 	public static i64 takeAtOnce() {
