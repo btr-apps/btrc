@@ -72,7 +72,7 @@ NOT_HERE = {
     "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
     "SendMessageW": "for a window of its own thread it's a call",
     "OpenClipboard": "fails at once while another program has the clipboard",
-    "XMLHttpRequest.send": "waits only for a request that `open` made so, and `waitForAnswer`, which makes the only ones, says @blocking",
+    "XMLHttpRequest.send": "waits only for a request that was opened to wait, and only `WaitingRequest.open` does that here, which is blocking",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
@@ -103,6 +103,7 @@ SOUNDS_ONLY = """
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
     android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
+    android/media/midi/MidiSender.connect android/media/midi/MidiSender.disconnect
     Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
     IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren
     Microsoft.UI.Xaml.Controls.ContentDialog.ShowAsync IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_ShowAsync

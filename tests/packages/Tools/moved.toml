@@ -1,0 +1,12 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_docs.DocsTests.test_generates_markdown_from_btrc_and_btrd_docs" = { digest = "s2f65adbc503d447", tests = ["Tools aFileOfAProgramAndOneOfALanguageGetAPage"] }
+"test_docs.DocsTests.test_what_cannot_be_read_is_an_error" = { digest = "seb39e63a5359b34", tests = ["Tools aFileThatCannotBeReadIsAnErrorAndGetsNoPage"] }
+"test_docs.DocsTests.test_runs_fenced_samples_including_bare_snippets_compile_only_error_and_ignore" = { digest = "s72739742e58d350", tests = ["Tools aSampleRunsOrDoesWhatItsWordsSay"] }
+"test_docs.DocsTests.test_failing_expected_output_is_reported" = { digest = "s6890e4135b1ef57", tests = ["Tools aSampleThatPrintsSomethingElseFails"] }
+"test_docs.DocsTests.test_public_undocumented_dedup_default_ctor_annotated_entry_and_stem_disambiguation" = { digest = "s92064aaa0ab2e82", tests = ["Tools filesWithOneNameGetTheNameOfTheirFolder", "Tools aCommentIsOnThePageOnce", "Tools aSampleCanHaveAMainOfItsOwnOrBeOnAProperty"] }
+"test_docs.DocsTests.test_the_samples_in_the_comments_of_the_language_run" = { digest = "sc08502a003f4f09", tests = ["Tools theSamplesInTheCommentsOfTheLanguageRun"] }
+
+[left]

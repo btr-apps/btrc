@@ -184,17 +184,6 @@ class Name implements IHashable {
             "}",
             "Console.print(dbl(7));",
             before=before, corpus="Gallery")
-        # Runtime precondition & postcondition failure exit code 1 + stderr.
-        _, pre_proc = self.run_program(
-            "Console.print(pos(-1));",
-            before="@requires(x > 0)\ni64 pos(i64 x) { return x; }\n\n")
-        self.assertEqual(pre_proc.returncode, 1)
-        self.assertEqual(pre_proc.stderr.splitlines(), ["precondition failed in pos: x > 0 (Gallery.Program, line 1)"])
-        _, post_proc = self.run_program(
-            "Console.print(broken(5));",
-            before="@ensures(result > 10)\ni64 broken(i64 x) { return x; }\n\n")
-        self.assertEqual(post_proc.returncode, 1)
-        self.assertEqual(post_proc.stderr.splitlines(), ["postcondition failed in broken: result > 10 (Gallery.Program, line 1)"])
         # Invalid placements and types.
         self.reports("Program.btrc:1:11: error E0103: expected bool, found i64",
                      "f(1);", before="@requires(x)\nvoid f(i64 x) {}\n\n", corpus="Gallery")
@@ -209,20 +198,6 @@ class Name implements IHashable {
         self.reports("Program.btrc:1:21: error E0122: '@requires' is for a function or constructor with a body",
                      "Console.print(i64(1));",
                      before="abstract class AB { @requires(true) public abstract void f(); }\n\n", corpus="Gallery")
-
-    # Containers whose size the program itself chooses: a size, what makes one, and the condition that it breaks.
-    WRONG_SIZES = (("Collections.RangeMaximum", "RangeMaximum(size)", "length >= 0"),
-                   ("Collections.Deque", "Deque<i64>(size)", "capacity >= 0"),
-                   ("Collections.RingWindow", "RingWindow<i64>(size)", "capacity > 0"))
-
-    def test_a_wrong_size_from_the_caller_ends_the_program(self):
-        for module, made, condition in self.WRONG_SIZES:
-            with self.subTest(module):
-                name = module.rpartition(".")[2]
-                _, proc = self.run_program("i64 size = i64(3) - 4;", f"var made = {made};", "Console.print(made.length);",
-                                           before=f"import Library.Core.{module};\n\n")
-                self.assertEqual((proc.returncode, proc.stdout), (1, ""))
-                self.assertIn(f"precondition failed in {name}.{name}: {condition} (", proc.stderr)
 
     def test_incremental_invalidation_and_parallel_determinism(self):
         helper = "public i64 calc(i64 x) {\n\treturn x + 1;\n}\n"
@@ -309,18 +284,11 @@ class Name implements IHashable {
         self.prints(["1"], "E e = good(); switch (e) { case E.Bad(x): Console.print(x); case E.Good(y): Console.print(y); }",
                     before="enum E { Bad(i64 x = i64(10) / i64(0)), Good(i64 y = 1) }\n"
                            "@realtime E good() { return E.Good(); }\n\n", corpus="Gallery")
-        # 4. Constructor @requires forbids `self`, runs before `super(...)`, and @ensures drops mutated narrowing.
+        # 4. Constructor @requires forbids `self`, and @ensures drops mutated narrowing.
         self.reports("Program.btrc:3:12: error E0116: 'self' can't be used in a constructor's precondition",
                      'Person p = Person("a");',
                      before="class Person {\n\tpublic string name;\n\t@requires(self.name.length > 0)\n"
                             "\tpublic Person(string name) { self.name = name; }\n}\n\n", corpus="Gallery")
-        _, pre_super = self.run_program(
-            "Sub s = Sub(0);",
-            before="class Base { public i64 v; public Base(i64 v) { self.v = v; } }\n"
-                   "class Sub extends Base {\n\t@requires(n > 0)\n\tpublic Sub(i64 n) { super(i64(10) / n); }\n}\n\n")
-        self.assertEqual(pre_super.returncode, 1)
-        self.assertEqual(pre_super.stderr.splitlines(),
-                         ["precondition failed in Sub.Sub: n > 0 (Gallery.Program, line 3)"])
         self.reports(
             "Program.btrc:2:10: error E0119: this may have no value: check it with `!= null` first",
             "bad(i64(1));",

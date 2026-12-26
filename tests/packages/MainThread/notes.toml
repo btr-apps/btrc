@@ -1,0 +1,6 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_main_queue.MainQueues.test_the_address_sanitizer_finds_nothing" = "it compiles the program with a sanitizer; the btrc form shows the result, not a race"
+"test_main_queue.MainQueues.test_the_thread_sanitizer_finds_nothing" = "it compiles the program with a sanitizer; the btrc form shows the result, not a race"

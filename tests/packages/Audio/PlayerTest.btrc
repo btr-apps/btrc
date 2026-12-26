@@ -1,4 +1,4 @@
-//! Moved from test_audio_players.PlayerTest.
+//! The players that a `SignalGraph`, an `AudioBusMixer` and an `EffectChain` give an audio thread, and the errors for a wrong use of them.
 
 import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;

@@ -1,0 +1,33 @@
+# What a person says about the tests of this package that were in Python: see tests/packages/notes.toml.
+
+# Tests written by hand, each beside the Python one that it takes the place of.
+[written]
+
+# Tests that stay in Python.
+[stays]
+"test_net_client_certificates.TestClientCertificates.test_the_thread_sanitizer_finds_nothing" = "it builds with the thread sanitizer"
+"test_net_trust.TestTrust.test_the_thread_sanitizer_finds_nothing" = "it builds with the thread sanitizer"
+"test_net_trust.TestTrust.test_what_the_settings_of_macos_mean" = "it goes inside a copy of the library"
+"test_net_trust.TestTrust.test_settings_of_macos_are_read" = "it goes inside a copy of the library"
+"test_net_https_server.TestHTTPSServer.test_protocols" = "OpenSSL and curl are the clients"
+"test_net_https_server.TestHTTPSServer.test_a_key_that_signs_with_one_hash_only" = "OpenSSL is the client"
+"test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener" = "a client that resets its connection needs SO_LINGER, which Library.Net doesn't have"
+"test_net_sockets.TestNames.test_a_caller_can_stop_waiting_for_a_name" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_a_name_without_addresses_is_not_found" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_a_silent_address_costs_a_quarter_of_a_second" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_an_address_that_refuses_costs_nothing" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_all_addresses_refuse" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_all_addresses_are_silent" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_the_families_take_turns" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_an_address_that_answers_late_still_wins" = "it changes how a copy of the library asks for names"
+"test_net_sockets.TestNames.test_a_name_with_no_address_at_all" = "it changes how a copy of the library asks for names"
+"test_net_trust_windows.TestTrustOnWindows.test_windows_policy_the_chain_and_our_own_check_have_to_agree" = "it goes inside a copy of the library, in Wine"
+"test_net_windows.TestNetOnWindows.test_on_windows" = "it goes inside a copy of the library, in Wine"
+"test_net_windows.TestNetOnWindows.test_on_phones" = "it builds for phones and looks at what C says"
+"test_net_windows.TestNetOnWindows.test_on_this_machine" = "it goes inside a copy of the library"
+"test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only" = "it builds for other systems and looks at the C"
+"test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server" = "OpenSSL is the other side"
+"test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own" = "OpenSSL is the client"
+"test_stdlib_tls_records.TestRecordPath.test_nothing_is_allocated_for_records_of_one_length" = "it goes inside a copy of the library"
+"test_stdlib_tls_records.TestRecordPath.test_nothing_is_allocated_for_records_of_different_lengths" = "it goes inside a copy of the library"
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_web_target_sends_over_a_transport_and_says_that_it_cannot_connect" = "it runs in Node"

@@ -1,0 +1,112 @@
+//! Comparisons, checksums and UTF-16, against a loop over single bytes.
+
+import Library.Core.Bytes.CRC16;
+import Library.Core.Bytes.CRC8;
+import Library.Core.Bytes.Hex;
+import Library.Core.Math.Random;
+import Library.Core.Text.UTF8;
+import Library.Testing.Test;
+
+void check(string what, bool isRight) {
+	if (!isRight) {
+		throw StateError(what);
+	}
+}
+
+bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
+	return a.memoryRange() == b.memoryRange();
+}
+
+i64 plainCompare(MemoryRange<u8> a, MemoryRange<u8> b) {
+	for (i64 i = 0; i < Math.min(a.length, b.length); i += 1) {
+		if (a[i] != b[i]) {
+			return a[i] < b[i] ? -1 : 1;
+		}
+	}
+	return a.length - b.length;
+}
+
+i64 sign(i64 number) {
+	return number < 0 ? -1 : number > 0 ? 1 : 0;
+}
+
+u32 plainCRC(MemoryRange<u8> bytes, u32 width, u32 polynomial) {
+	u32 top = u32(1) << (width - 1);
+	u32 crc = 0;
+	for byte in bytes {
+		crc ^= u32(byte) << (width - 8);
+		for (i64 bit = 0; bit < 8; bit += 1) {
+			crc = (crc & top) != 0 ? (crc << 1) ^ polynomial : crc << 1;
+		}
+		crc &= (top << 1) - 1;
+	}
+	return crc;
+}
+
+@test(timeoutMs = 60000) void bytesDoWhatLoopsDo() {
+	Test.prints(["37 -1 38 -1", "80 9 40 100", "65256 244", "004100e920acd83dde00", "A𐀀�B��", "half of a UTF-16 surrogate pair is missing", "half of a UTF-16 surrogate pair is missing", "half of a UTF-16 surrogate pair is missing", "UTF-16 has an even number of bytes"]);
+	Random random = Random(7);
+	MemoryRange<u8> all = MemoryRange.allocate<u8>(200);
+	for (i64 round = 0; round < 3000; round += 1) {
+		// Few different values, so that most ranges begin with the same ones.
+		i64 kinds = round % 2 == 0 ? 2 : 256;
+		if (round % 50 < 2) {
+			for (i64 i = 0; i < all.length; i += 1) {
+				all[i] = u8(random.nextRange(0, kinds) / (kinds == 2 ? 2 : 1));
+			}
+		}
+		all[random.nextRange(0, 200)] = u8(random.nextRange(0, kinds));
+		i64 from = random.nextRange(0, 100);
+		i64 other = random.nextRange(0, 100);
+		MemoryRange<u8> a = all.subrange(from, random.nextRange(0, 100));
+		MemoryRange<u8> b = all.subrange(other, random.nextRange(0, 100));
+		check("compare", sign(a.compare(b)) == sign(plainCompare(a, b)) && a.compare(a.clone()) == 0);
+		check("==", (a == b) == (plainCompare(a, b) == 0) && a == a.clone());
+		string text = string.fromSystemBytes(a);
+		string its = string.fromSystemBytes(b);
+		check("strings", (text == its) == (a == b) && (text < its) == (plainCompare(a, b) < 0) && text == string.fromSystemBytes(a.clone()));
+		bool starts = b.length >= a.length && b.sliceTo(a.length) == a;
+		bool ends = b.length >= a.length && b.sliceFrom(b.length - a.length) == a;
+		check("startsWith", its.startsWith(text) == starts && its.endsWith(text) == ends);
+		check("CRC8", u32(CRC8.compute(a)) == plainCRC(a, 8, 0x07));
+		CRC16 sum = CRC16();
+		sum.update(a.sliceTo(a.length / 3));
+		sum.update(a.sliceFrom(a.length / 3));
+		check("CRC16", u32(CRC16.compute(a)) == plainCRC(a, 16, 0x8005) && sum.finish() == CRC16.compute(a));
+	}
+	// Short texts of few bytes, some of them above 127, so that many begin alike and some are the same.
+	Vector<u8> few = [0, 1, 255];
+	for (i64 round = 0; round < 5000; round += 1) {
+		MemoryRange<u8> a = MemoryRange.allocate<u8>(random.nextRange(0, 10));
+		MemoryRange<u8> b = MemoryRange.allocate<u8>(random.nextRange(0, 10));
+		for (i64 i = 0; i < a.length; i += 1) {
+			a[i] = few[random.nextRange(0, 3) * (round >> i & 1)];
+		}
+		for (i64 i = 0; i < b.length; i += 1) {
+			b[i] = random.nextRange(0, 5) > 0 && i < a.length ? a[i] : few[random.nextRange(0, 3)];
+		}
+		string text = string.fromSystemBytes(a);
+		string its = string.fromSystemBytes(b);
+		check("short", (text < its) == (plainCompare(a, b) < 0) && (its < text) == (plainCompare(b, a) < 0) && (text == its) == (a == b));
+		check("short start", its.startsWith(text) == (b.length >= a.length && b.sliceTo(a.length) == a));
+	}
+	MemoryRange<u8> zeros = MemoryRange.allocate<u8>(40);
+	zeros[37] = 9;
+	Console.print(f"{zeros.indexOf(9)} {zeros.indexOf(9, 38)} {zeros.indexOf(0, 37)} {zeros.indexOf(3)}");
+	MemoryRange<u8> grown = zeros.grown(41);
+	Console.print(f"{grown.length} {grown[37]} {zeros.grown(40).length} {zeros.grown(100).length}");
+	Console.print(f"{CRC16.compute("123456789".toBytes())} {CRC8.compute("123456789".toBytes())}");
+
+	string text = "Aé€😀";
+	Console.print(Hex.encode(UTF8.encodeUTF16BE(text)));
+	check("UTF-16", UTF8.decodeUTF16BE(UTF8.encodeUTF16BE(text)) == text && UTF8.decodeUTF16LE(UTF8.encodeUTF16LE(text)) == text);
+	Console.print(UTF8.decodeUTF16BE(Hex.decode("0041d800dc00d8000042dc0000"), true));
+	Vector<string> parts = ["d800", "dc00", "d8000041", "00"];
+	for broken in parts {
+		try {
+			Console.print(UTF8.decodeUTF16BE(Hex.decode(broken)));
+		} catch (FormatError error) {
+			Console.print(error.message());
+		}
+	}
+}

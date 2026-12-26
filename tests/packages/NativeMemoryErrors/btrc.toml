@@ -1,0 +1,5 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error. Only a package with `native = true` can use what they do.
+[package]
+name = "NativeMemoryErrors"
+native = true
+stdlib = ["Library.Core"]

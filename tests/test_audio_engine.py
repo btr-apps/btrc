@@ -300,13 +300,25 @@ void main() {
 	until(devices, "music in the call", () => music.state == AudioStreamState.Running);
 	devices.tell(AudioSystemEvent.Returned);
 	until(devices, "the synth", bothRun);
+	devices.tell(AudioSystemEvent.PutAway);
+	until(devices, "a quiet phone", () => music.state == AudioStreamState.Interrupted && synth.state == AudioStreamState.Interrupted);
+	devices.tell(AudioSystemEvent.Interrupted); // A call that comes and ends meanwhile makes nothing play.
+	devices.tell(AudioSystemEvent.Resumed(true));
+	AudioStreamControls late = audio.open(playing(), Steady(0.25));
+	late.start();
+	until(devices, "a stream that waits too", () => late.state == AudioStreamState.Interrupted);
+	Console.print(states(music, synth));
+	late.close();
+	devices.tell(AudioSystemEvent.Returned);
+	until(devices, "the app back", bothRun);
 	Console.print(largestStep(devices.played("virtual", 0)) < 0.01);
 }
 """, imports="import Library.Audio.Devices.{AudioPurpose, AudioSystemEvents};\n")
         self.assertEqual(lines, [
             "AudioStreamState.Interrupted true '', AudioStreamState.Interrupted true ''",
             "AudioStreamState.Stopped false '', AudioStreamState.Running true ''",
-            "AudioStreamState.Stopped false '', AudioStreamState.Running true ''", "true"])
+            "AudioStreamState.Stopped false '', AudioStreamState.Running true ''",
+            "AudioStreamState.Interrupted true '', AudioStreamState.Interrupted true ''", "true"])
 
     def test_a_guitar_whose_interface_goes_waits_for_a_start_before_it_plays_through_a_speaker(self):
         lines = self.run_lines("""

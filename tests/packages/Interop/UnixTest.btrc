@@ -1,0 +1,173 @@
+//! What a program does with functions of Unix, through a binding of its own.
+//! Written by hand.
+
+import InteropTests.{Unix, UnixFolders};
+import Library.System.{Directory, File, Path};
+import Library.Testing.{Expect, Test};
+
+@test void bytesGoThroughAPipeOfASecondDescriptor() {
+	Expect.greaterThan(getpid(), 0);
+	var (from, to) = pipe();
+	i32 again = dup(from);
+	Expect.equal(write(to, "btrc-ok".toNullTerminatedBytes().subrange(0, 7)), 7);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16);
+	i64 count = read(again, bytes.subrange(0, 7));
+	Expect.equal(string.fromBytes(bytes, count), "btrc-ok");
+	close(again);
+	close(from);
+	close(to);
+}
+
+@test void aNumberThatIsAnErrorThrowsWithTheNameOfTheFunction() {
+	string operation = "";
+	try {
+		close(-1);
+	} catch (PlatformError error) {
+		operation = error.operation;
+		Expect.greaterThan(error.code, 0);
+	}
+	Expect.equal(operation, "close");
+}
+
+@test void aStreamOfCOpensAndCloses() {
+	CFile? file = fopen("/dev/null", "r");
+	const bool isOpen = file != null;
+	if (file != null) {
+		file.close();
+	}
+	Expect.isTrue(isOpen);
+}
+
+@test void aTaskCanReadTheAddressOfItsOwnDirectoryStream() {
+	var task = spawn(() => {
+		DirectoryStream stream = opendir(".");
+		try {
+			return stream.rawAddress() != 0;
+		} finally {
+			stream.close();
+		}
+	});
+	Expect.isTrue(task.join());
+}
+
+/// The manifest takes the mark of `usleep` away, and `getpid` has none.
+@ui i32 press() {
+	usleep(1);
+	return getpid();
+}
+
+@test void aManifestCanTakeTheMarkOfAFunctionThatWaitsAway() {
+	Expect.greaterThan(press(), 0);
+}
+
+/// The code of the system's error, or 0 if there was none.
+i32 errorOf(Function<void()> call) {
+	try {
+		call();
+	} catch (PlatformError error) {
+		return error.code;
+	}
+	return 0;
+}
+
+/// `readdir` gives null for the end and for an error, and `errno` says which it is.
+@test void theEndOfAFolderIsNoError() {
+	Test.needs(TestNeed.Folders);
+	string folder = Directory.makeTempDir();
+	try {
+		File.writeText(Path.join(folder, "file"), "");
+		i64 count = 0;
+		DirectoryStream stream = opendir(folder);
+		try {
+			direntView? entry = readdir(stream);
+			while (entry != null) {
+				count += 1;
+				entry = readdir(stream);
+			}
+		} finally {
+			stream.close();
+		}
+		Expect.equal(count, 3, "the file, '.' and '..'");
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+/// The descriptor of the stream gets a file that is no folder.
+@test void aFolderThatCannotBeReadIsAnError() {
+	i32 code = 0;
+	DirectoryStream stream = opendir(".");
+	try {
+		CFile? file = fopen("/dev/null", "r");
+		if (file != null) {
+			try {
+				dup2(fileno(file), dirfd(stream));
+			} finally {
+				file.close();
+			}
+		}
+		code = errorOf(() => {
+			readdir(stream);
+		});
+	} finally {
+		stream.close();
+	}
+	Expect.containsItem([20, 22], i64(code), "ENOTDIR of Linux, or EINVAL of macOS");
+}
+
+/// `sysconf` gives -1 for what has no limit and for an error. No system here can trace a program, which it says with -1.
+@test void minusOneIsAnErrorOnlyIfErrnoSaysSo() {
+	Expect.greaterThan(sysconf(i32(SC_OPEN_MAX())), 0);
+	Expect.equal(sysconf(i32(SC_TRACE())), -1);
+	Expect.equal(errorOf(() => {
+		sysconf(-1);
+	}), 22, "EINVAL");
+}
+
+@test void anAddressOfMinusOneIsAnError() {
+	i32 how = i32(MAP_PRIVATE()) | i32(MAP_ANONYMOUS());
+	ForeignReadView page = mmap(null, 4096, i32(PROT_READ()), how, -1, 0);
+	Expect.equal(page.length(), 4096);
+	Expect.equal(page.readByteAt(4095), 0);
+	Expect.equal(errorOf(() => {
+		mmap(null, 0, i32(PROT_READ()), how, -1, 0);
+	}), 22, "EINVAL");
+}
+
+/// The lowest number that no open file has. The system gives it to the next one.
+i32 lowestFree() {
+	i32 number = dup(0);
+	close(number);
+	return number;
+}
+
+/// Closes a folder by hand, and then opens another file, which gets its descriptor.
+i32 openAfterAClosedFolder() {
+	Folder? folder = openFolder(".");
+	if (folder != null) {
+		closedir(folder);
+	}
+	return dup(0);
+}
+
+/// If the class ended the folder too, the descriptor of the other file would be closed.
+@test void aFolderThatIsClosedByHandIsNotClosedAgain() {
+	i32 before = lowestFree();
+	i32 other = openAfterAClosedFolder();
+	Expect.equal(other, before, "the folder was closed");
+	Expect.equal(errorOf(() => {
+		close(other);
+	}), 0, "the other file is still open");
+}
+
+/// Returns the lowest free number while a folder is open that nothing closes.
+i32 lowestBesideAFolder() {
+	Folder? kept = openFolder(".");
+	return kept != null ? lowestFree() : -1;
+}
+
+@test void aFolderThatNobodyClosesEndsWithItsOwner() {
+	i32 before = lowestFree();
+	Expect.greaterThan(lowestBesideAFolder(), before);
+	Expect.equal(lowestFree(), before);
+}

@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, conventions, jobs as bjobs
+from bound import bound
+from btrc import conventions, jobs as bjobs
 from foreign_files import found
 from header_text import HeaderReader, compiles, spent
 from test_preprocessor import read_c_headers
@@ -24,7 +25,6 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         loaded = bjobs.language({"language": str(ROOT / "spec"), "identity": "bind-c-decl-test"})
-        cls.surf = conventions.load_surface(loaded)
         cls.convs = conventions.load_conventions(loaded)
         mac = bjobs.language({"language": str(ROOT / "spec"), "identity": "bind-c-decl-test", "target": "macos"})
         cls.convs["apple"] = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
@@ -34,8 +34,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
     def _classify(self, conv_name: str, hdr: str, syms: list[str], fname: str = "t.h"):
         r = HeaderReader(self.convs[conv_name], type_ranges=self.tr)
         r.read_text(hdr)
-        return r, bind_classify.Classifier(
-            "Mod.T", self.convs[conv_name], self.surf, r.unit, {}).classify_all(syms, [(fname, False)])
+        return r, bound(self.convs[conv_name], r.unit, syms)
 
     def _refused(self, conv_name: str, hdr: str) -> None:
         """Checks that no program gets a wrong binding of `hdr`, whose last line has a function. The binder refuses it, or C
@@ -47,7 +46,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertFalse(compiles(self.convs[conv_name], hdr), f"neither the binder nor C refuses {hdr}")
         if compiles(self.convs[conv_name], KNOWN[conv_name] + hdr):
             _, plain = self._classify(conv_name, hdr.splitlines()[-1] + "\n", ["f"])
-            self.assertEqual(plain.functions, mod.functions, hdr)
+            self.assertEqual(plain, mod, hdr)
 
     def test_shadowed_known_types_bare_qualifiers_and_c11_validator_soundness(self) -> None:
         for cn, hdr in (
@@ -312,9 +311,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         ):
             self._refused(cn, hdr)
         # A condition inside an enumerator's value: only the lines that count are read.
-        _, mod = self._classify("windows", "typedef enum { E1 = (\n#ifdef FOO\n1)\n#else\n2)\n#endif\n} HANDLE;\n"
+        r_if, mod = self._classify("windows", "typedef enum { E1 = (\n#ifdef FOO\n1)\n#else\n2)\n#endif\n} HANDLE;\n"
                                 "void f(HANDLE h);\n", ["f", "E1"])
-        self.assertEqual(("i32", "2"), (mod.functions[0].params[0].btrc_type, mod.consts[0].value))
+        self.assertIn("public void f(i32 h)", mod)
+        self.assertEqual("2", r_if.unit.consts["E1"].value)
         # Bare qualifier before parenthesized typedef / pointer out-param / fnptr param.
         r_str = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_str.read_text("typedef int __strong (CFBadRef);\n")
@@ -440,7 +440,9 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertEqual(r_init.unit.consts["X"].value, "10")
         self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
         self.assertEqual([f.name for f in r_init.unit.tags["RealU"].fields], ["p"])
-        self._refused("apple", "union RealU { void *p; } __attribute__((__transparent_union__));\nvoid f(union RealU x);\n")
+        _, real_u = self._classify("apple", "union RealU { void *p; } __attribute__((__transparent_union__));\nvoid f(union RealU x);\n", ["f"])
+        self.assertIn("public class RealU {", real_u)
+        self.assertIn('raw_f(@abiInside("union RealU") Address<u8> x)', real_u)
         # Round-38: depth-0 `{` scan in split_fn_proto preserves return ownership/nullability/avail and rejects `= 0`.
         r_fn = HeaderReader(self.convs["apple"], type_ranges=self.tr)
         r_fn.read_text(
@@ -564,11 +566,12 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("S2", r_sc.unit.consts)
 
     def read_beside_plain(self, target, text, names=()):
-        """What the reader made of `text`, the processor time it took, and the time for 4,000 plain typedefs measured beside it: the
-        load of the computer makes both slower. Each is the best of three. The plain ones take 60 ms on an M1 Max."""
+        """What the reader made of `text`, the processor time it took, and the time for 16,000 plain typedefs measured beside it: the
+        load of the computer makes both slower. Each is the best of three. The plain ones take 120 ms on the PC, whose clock for a
+        process has steps of 10 ms."""
         took = {}
         for _ in range(3):
-            for each in ("\n".join(f"typedef int T_{i};" for i in range(4000)) + "\n", text):
+            for each in ("\n".join(f"typedef int T_{i};" for i in range(16000)) + "\n", text):
                 t0 = spent()
                 reader = HeaderReader(self.convs[target], type_ranges=self.tr)
                 reader.read_text(each, names=names if each is text else [])
@@ -588,7 +591,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
             _, took, plain = self.read_beside_plain("apple", src)
-            self.assertLess(took, plain * 8, src[:40])
+            self.assertLess(took, plain * 4, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
@@ -790,7 +793,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
             r, took, plain = self.read_beside_plain(cn, src, [check_c[0]] if check_c else [])  # as a binding does
-            self.assertLess(took, plain * 8, label)
+            self.assertLess(took, plain * 4, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
         # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.
@@ -813,8 +816,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                     for fb in clean:  # the name of a class or of a parameter is no typedef, and no typedef is empty
                         self.assertTrue((known := r.unit.types.get(fb)) is None or known.target.base, (nm, fb))
                     if syms:
-                        bind_classify.Classifier(
-                            f"M.{nm}", self.convs["apple"], self.surf, r.unit, {}).classify_all(syms, [(f"{nm}.h", False)])
+                        bound(self.convs["apple"], r.unit, syms)
             u_ak = read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
             for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError"):
                 self.assertNotIn(fb, u_ak.types)
@@ -882,16 +884,11 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 rc_td = HeaderReader(self.convs["windows"], type_ranges=self.tr)
                 rc_td.read_text(tsrc)
                 self.assertEqual(rc_td.unit.types["Y"].target.array_len, exp_len, tsrc)
-            bind_classify.Classifier(
-                "M.CG", self.convs["apple"], self.surf, u_cg, {}).classify_all(
-                ["CGColorSpaceCreateDeviceRGB", "kCGColorSpaceSRGB"], [("CoreGraphics/CoreGraphics.h", True)])
+            bound(self.convs["apple"], u_cg, ["CGColorSpaceCreateDeviceRGB", "kCGColorSpaceSRGB"])
             fn_ax = u_ak.functions["NSAccessibilityPostNotificationWithUserInfo"]
             self.assertEqual((len(fn_ax.params), fn_ax.params[2].name, fn_ax.params[2].type.base,
                               fn_ax.params[2].type.pointers), (3, "userInfo", "NSDictionary", 1))
-            bind_classify.Classifier(
-                "M.AK", self.convs["apple"], self.surf, u_ak, {}).classify_all(
-                ["NSProtocolChecker.target", "NSObject.attemptRecoveryFromError:optionIndex:"],
-                [("AppKit/AppKit.h", True)])
+            bound(self.convs["apple"], u_ak, ["NSProtocolChecker.target", "NSObject.attemptRecoveryFromError:optionIndex:"])
 
 
 if __name__ == "__main__":
