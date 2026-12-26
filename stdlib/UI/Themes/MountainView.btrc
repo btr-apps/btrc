@@ -378,7 +378,7 @@ public class MountainView extends DrawnTheme {
 		switch (change) {
 			case Change.Place:
 				// What a person drags stays under the finger.
-				return part.isPressed && piece == Piece.SliderThumb ? Move.none() : isLarge ? self.form : self.fastForm;
+				return part.isPressed && (piece == Piece.SliderThumb || piece == Piece.SliderFill) ? Move.none() : isLarge ? self.form : self.fastForm;
 			case Change.Form, Change.Room, Change.Arrive, Change.Leave:
 				return isLarge ? self.form : self.fastForm;
 			case Change.Color, Change.Text, Change.Depth, Change.Focus, Change.FadeIn, Change.FadeOut:
