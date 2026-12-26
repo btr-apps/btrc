@@ -1,8 +1,6 @@
 //! Moved from test_concurrency.Concurrency.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.Thread;
 import Library.Testing.Test;
 
         @realtime i64 rtBump(Atomic<i64> a) {
@@ -125,48 +123,6 @@ import Library.Testing.Test;
 	live = null;
 	t1.join(); t2.join();
 	Console.print(holder.ref == null && saw.get() >= 0 ? "stress:ok" : "stress:bad");
-}
-
-        i64 fib(i64 n) {
-            if (n <= 1) { return n; }
-            return fib(n - 1) + fib(n - 2);
-        }
-
-        i64 compute42() { return 42; }
-
-        class Job {
-            public i64 base;
-            public Job(i64 base) { self.base = base; }
-            @send public i64 run() { return self.base * 3; }
-        }
-
-        class Boxed {
-            public string tag;
-            public Boxed(string tag) { self.tag = tag; }
-        }
-
-@test void spawnValueAndVoidTasks() {
-	Test.prints(["55", "55", "1", "42", "21", "hello", "lit:99", "cpus:ok"]);
-	var worker = spawn(() => fib(10));
-	i64 answer = worker.join();
-	Console.print(f"{answer}");
-	Console.print(f"{worker.join()}");
-	var done = Atomic<i64>(0);
-	var bg = spawn(() => { done.add(1); });
-	bg.join();
-	Console.print(f"{done.get()}");
-	var t1 = spawn(compute42);
-	Console.print(f"{t1.join()}");
-	var job = Job(7);
-	var t2 = spawn(job.run);
-	Console.print(f"{t2.join()}");
-	var t3 = spawn(() => Boxed("hello"));
-	Console.print(t3.join().tag);
-	Task<i64> t4 = spawn(() => 99);
-	Console.print(f"lit:{t4.join()}");
-	var dropped = spawn(() => fib(12));
-	var droppedVoid = spawn(() => { done.add(10); });
-	Console.print(Thread.cpuCount() >= 1 ? "cpus:ok" : "cpus:bad");
 }
 
         class WorkerError implements IError {

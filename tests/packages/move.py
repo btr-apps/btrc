@@ -11,6 +11,7 @@ here deletes one. Modules that somebody has written by hand stay as they are.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -30,7 +31,7 @@ from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
 MOVED = PACKAGES / "moved.toml"
-NEEDS = tomllib.loads(MOVED.read_text()).get("needs", {}) if MOVED.exists() else {}  # names of TestNeed, by Python test
+NEEDS = tomllib.loads((PACKAGES / "needs.toml").read_text())  # what a test needs that not every system has
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
 MOST_LINES = 700  # of a module: the repository allows 1,000
 WIDTH = 110
@@ -467,9 +468,9 @@ def main(package: str, files: list[str]) -> None:
     all_moved[package] = {test: names for test, names in moved.items() if test not in out}
     all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
     text = ["# The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.\n"
-            "# move.py writes this file, but for what a test needs that not every system has: a person writes that.\n",
-            "\n[needs]\n", *(f"{json.dumps(test)} = {json.dumps(needs)}\n" for test, needs in sorted(NEEDS.items()))]
-    for table, packages in (("moved", all_moved), ("left", all_left)):
+            "# move.py writes this file. `digests` has what each Python test built and expected when it was moved.\n"]
+    digests = known.get("digests", {}) | {package: {each.name: digest(each) for each in whole if each.name in all_moved[package]}}
+    for table, packages in (("moved", all_moved), ("left", all_left), ("digests", digests)):
         for name, tests_of in sorted(packages.items()):
             text.append(f"\n[{table}.{name}]\n")
             text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests_of.items()]
@@ -479,5 +480,24 @@ def main(package: str, files: list[str]) -> None:
         print(f"  not moved: {test}: {why}")
 
 
+def digest(test: Literal) -> str:
+    """What a test builds and expects, and what the moved one needs."""
+    made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
+             each.errors, each.printed, each.code, each.data) for each in test.made]
+    return hashlib.sha256(repr((made, NEEDS.get(test.name))).encode()).hexdigest()[:16]
+
+
+def changed() -> int:
+    """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
+    known = tomllib.loads(MOVED.read_text())
+    old = {test: (package, seen) for package, tests in known["digests"].items() for test, seen in tests.items()}
+    now = {each.name: "" if each.why else digest(each) for each in literal.every(sorted({test.partition(".")[0] for test in old}))}
+    other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
+    for package, test in other:
+        print(f"{package}: {test} isn't what was moved. Again: python3 -B tests/packages/move.py {package}")
+    print(f"{len(old)} moved tests, {len(other)} changed since")
+    return 1 if other else 0
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2:])
+    sys.exit(changed() if sys.argv[1:] == ["--changed"] else main(sys.argv[1], sys.argv[2:]))

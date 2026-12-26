@@ -1,5 +1,7 @@
 # The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.
-# move.py writes this file.
+# move.py writes this file, but for what a test needs that not every system has: a person writes that.
+
+[needs]
 
 [moved.Audio]
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = ["Audio aBlockLongerThanThePreparedOneIsWhole"]
@@ -33,18 +35,15 @@
 
 [moved.Concurrency]
 "test_threads.Threads.test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes" = ["Concurrency aClosureWithAnAtomicCanChangeTheObjectsThatItMakes"]
-"test_threads.Threads.test_a_guard_protects_what_a_thread_keeps" = ["Concurrency aGuardProtectsWhatAThreadKeeps"]
 "test_threads.Threads.test_a_number_changes_under_a_lock_for_one_statement" = ["Concurrency aNumberChangesUnderALockForOneStatement"]
 "test_threads.Threads.test_a_spawned_closure_can_change_what_it_makes_beside_what_it_was_given" = ["Concurrency aSpawnedClosureCanChangeWhatItMakesBesideWhatItWasGiven"]
 "test_threads.Threads.test_a_task_can_use_the_objects_that_it_makes" = ["Concurrency aTaskCanUseTheObjectsThatItMakes"]
 "test_threads.Threads.test_code_can_change_what_a_thread_used_once_its_task_is_joined" = ["Concurrency codeCanChangeWhatAThreadUsedOnceItsTaskIsJoined"]
 "test_threads.Threads.test_each_call_of_a_parallel_loop_gets_a_part_of_its_own" = ["Concurrency eachCallOfAParallelLoopGetsAPartOfItsOwn"]
-"test_threads.Threads.test_the_program_says_what_a_dropped_task_did" = ["Concurrency theProgramSaysWhatADroppedTaskDid"]
 "test_threads.Threads.test_threads_can_count_with_the_same_static_cell" = ["Concurrency threadsCanCountWithTheSameStaticCell"]
 "test_concurrency.Concurrency.test_atomic_operations_and_contention" = ["Concurrency atomicOperationsAndContention"]
 "test_concurrency.Concurrency.test_concurrent_task_join_and_lockfree_weak_load_in_realtime" = ["Concurrency concurrentTaskJoinAndLockfreeWeakLoadInRealtime"]
 "test_concurrency.Concurrency.test_parallel_for_contextual_names_and_weak_rc_stress" = ["Concurrency parallelForContextualNamesAndWeakRcStress"]
-"test_concurrency.Concurrency.test_spawn_value_and_void_tasks" = ["Concurrency spawnValueAndVoidTasks"]
 "test_concurrency.Concurrency.test_task_and_parallel_error_propagation" = ["Concurrency taskAndParallelErrorPropagation"]
 "test_jobs.Jobs.test_a_cancelled_job_frees_its_room_and_its_object" = ["Concurrency aCancelledJobFreesItsRoomAndItsObject"]
 "test_jobs.Jobs.test_a_moved_job_belongs_to_the_lanes_generation_of_now" = ["Concurrency aMovedJobBelongsToTheLanesGenerationOfNow"]
@@ -75,6 +74,7 @@
 "test_app_effects.AppEffects.test_the_words_are_still_names" = ["Concurrency theWordsAreStillNames"]
 "test_realtime_release.RealtimeRelease.test_a_call_through_a_table_or_a_value_ends_nothing" = ["Concurrency aCallThroughATableOrAValueEndsNothing"]
 "test_realtime_release.RealtimeRelease.test_a_function_that_realtime_code_is_given_ends_nothing" = ["Concurrency aFunctionThatRealtimeCodeIsGivenEndsNothing"]
+"test_realtime_release.RealtimeRelease.test_a_function_with_data_independent_timing_gives_one_too" = ["Concurrency aFunctionWithDataIndependentTimingGivesOneToo"]
 "test_realtime_release.RealtimeRelease.test_an_inline_function_ends_what_it_overwrites_at_once" = ["Concurrency anInlineFunctionEndsWhatItOverwritesAtOnce"]
 "test_realtime_release.RealtimeRelease.test_an_operator_or_a_proven_call_of_a_known_object_ends_nothing" = ["Concurrency anOperatorOrAProvenCallOfAKnownObjectEndsNothing"]
 "test_realtime_release.RealtimeRelease.test_realtime_code_leaves_it_to_ordinary_code" = ["Concurrency realtimeCodeLeavesItToOrdinaryCode"]
@@ -769,6 +769,21 @@
 [left.Audio]
 
 [left.Concurrency]
+"test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"
+"test_app_effects.AppEffects.test_a_function_type_has_a_rule" = "changes another package"
+"test_app_effects.AppEffects.test_a_program_that_keeps_its_rules_builds" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_forbids_one_kind_of_blocking" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_forbids_the_languages_own_effects" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_is_checked_through_every_call" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_lists_effects_and_not_rules" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_and_a_function_can_have_one_name" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_is_declared_once" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_that_no_module_in_sight_declares" = "changes another package"
+"test_app_effects.AppEffects.test_an_error_names_a_rule_that_its_module_doesnt_import" = "changes another package"
+"test_app_effects.AppEffects.test_an_implementation_keeps_the_rule_of_its_interface" = "changes another package"
+"test_concurrency.Concurrency.test_spawn_value_and_void_tasks" = "spawnValueAndVoidTasks: it writes to its error output: the program ended while tasks that nothing had joined still ran: 2, started in spawnValueAndVoidTasks"
+"test_threads.Threads.test_a_guard_protects_what_a_thread_keeps" = "aGuardProtectsWhatAThreadKeeps: it writes to its error output: the program ended while tasks that nothing had joined still ran: 1, started in aGuardProtectsWhatAThreadKeeps"
+"test_threads.Threads.test_the_program_says_what_a_dropped_task_did" = "theProgramSaysWhatADroppedTaskDid: it writes to its error output: unhandled error in a task that 'Shelf.before' started: after 0 unhandled error in a task that 'Shelf.late' started: after 100 the program ended while tasks that nothing had joined still ran: 20, started in Shelf.slow"
 
 [left.Core]
 "test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = "a program that Python makes, too long for a module"

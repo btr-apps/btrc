@@ -79,6 +79,22 @@ i64 deeper(i64 level) {
 	Test.needs(TestNeed.Windows);
 }
 
+@test void warns() { Console.printError("this isn't right"); }
+
+i64 sumTo(i64 count) {
+	i64 sum = 0;
+	for (i64 i = 0; i < count; i += 1) { sum ^= i * i; }
+	return sum;
+}
+
+@test void comparesTimes() {
+	i64 all = 0;
+	Function<void()> plain = () => { all += sumTo(1000000); };
+	Function<void()> hard = () => { all += sumTo(20000000); };
+	Expect.takesAtMost(200.0, hard, plain);
+	Expect.throws(() => { Expect.takesAtMost(2.0, hard, plain); }, "times the");
+}
+
 @test void measures() {
 	Test.needs(TestNeed.Alone);
 	Expect.isFalse(File.exists("data/busy"));
@@ -134,12 +150,16 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(self.code, 1)
         failed = sorted(line.split(": ")[0] for line in self.lines if line.startswith("FAILED "))
         self.assertEqual(failed, sorted(f"FAILED {each}" for each in (
-            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.btrc:5", "Some.btrc:7")), self.lines)
+            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.warns", "Some.btrc:5", "Some.btrc:7")),
+            self.lines)
         for test in ("Some.crashes", "Some.subtracts"):
             self.assertTrue(self.failure(test).endswith(f"Again: btrc-build test ./Right {test}"), self.failure(test))
 
     def test_a_test_that_hangs_is_ended(self):
         self.assertIn("it didn't end in 300", self.failure("Some.hangs"))
+
+    def test_a_test_that_writes_an_error_fails(self):
+        self.assertIn("this isn't right", self.failure("Some.warns"))
 
     def test_a_crash_ends_only_its_own_test(self):
         self.assertRegex(self.failure("Some.crashes"), r"signal \d+ ended it|it ended with exit code \d+")
@@ -153,7 +173,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
-        self.assertRegex(self.lines[-1], r"^8 passed, 6 failed, 1 ran nowhere, in ")
+        self.assertRegex(self.lines[-1], r"^9 passed, 7 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "needsTwoSystems")
         self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
         code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")
@@ -162,9 +182,9 @@ class TestRunner(unittest.TestCase):
     def test_an_unchanged_program_runs_again_only_where_it_failed_or_needs_something(self):
         code, lines = self.run_tests("Right")
         self.assertEqual(code, 1)
-        self.assertRegex(lines[-1], r"^7 passed \(5 of them before, with the same program\), 4 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^8 passed \(6 of them before, with the same program\), 5 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "--all")
-        self.assertRegex(lines[-1], r"^7 passed, 4 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^8 passed, 5 failed, 1 ran nowhere, in ")
         (self.folder / "Right" / "data" / "word.txt").write_text("other")
         self.addCleanup((self.folder / "Right" / "data" / "word.txt").write_text, "hello")
         code, lines = self.run_tests("Right")

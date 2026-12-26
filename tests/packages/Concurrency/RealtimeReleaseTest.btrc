@@ -198,6 +198,19 @@ string inherited(Function<Clearer(Counter)> make) {
 	Console.print(f"ordinary {d.timing}");
 }
 
+void plain(More more) { render(more.clear); }
+
+@dataIndependentTiming void steady(More more) { render(more.clear); }
+
+@test void aFunctionWithDataIndependentTimingGivesOneToo() {
+	Test.prints(["given 0101"]);
+	Counter a = Counter();
+	plain(More(a));
+	Counter b = Counter();
+	steady(More(b));
+	Console.print(f"given {a.timing}{b.timing}");
+}
+
 @test void anInlineFunctionEndsWhatItOverwritesAtOnce() {
 	Test.prints(["1 1 1 1", "1 1 1 1"]);
 	fillAll();

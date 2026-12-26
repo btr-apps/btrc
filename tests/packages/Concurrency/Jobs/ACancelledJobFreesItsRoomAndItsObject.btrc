@@ -1,7 +1,6 @@
 //! Moved from test_jobs.Jobs.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.Task;
 import Library.Core.Concurrency.{Atomic, JobQueue, Mutex, Parallel};
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
@@ -262,80 +261,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 @test void movedAndCancelledJobsRunInTheOrderOfAModel() {
 	Test.prints(["200"]);
 	Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));
-}
-
-class Turn {
-	private JobQueue<Turn> queue;
-	private Tally tally;
-	private bool goesBack;
-	private Ends ends;
-	@send Turn(JobQueue<Turn> queue, Tally tally, bool goesBack) {
-		self.queue = queue;
-		self.tally = tally;
-		self.goesBack = goesBack;
-		self.ends = tally.make();
-	}
-	@send void give() {
-		self.tally.given.add(1);
-		if (self.queue.add(self).isNone) { self.tally.refused.add(1); }
-	}
-	@send void run() {
-		if (self.goesBack) { self.give(); }
-	}
-}
-
-class Tally {
-	const Atomic<i64> given = Atomic<i64>(0);
-	const Atomic<i64> refused = Atomic<i64>(0);
-	const Atomic<i64> made = Atomic<i64>(0);
-	const Atomic<i64> ended = Atomic<i64>(0);
-	Tally() {}
-	@send Ends make() {
-		self.made.add(1);
-		return Ends(self.ended);
-	}
-}
-
-/// Closes a queue in each round, while `turns` jobs go back there after each run and `threads` threads outside give jobs. Prints how many
-/// jobs and queues are left, how many jobs the groups still count as waiting, and how many times more jobs were given than the groups
-/// and the handles say.
-void closeWhileJobsCome(i64 rounds, i64 turns, i64 threads) {
-	Tally tally = Tally();
-	i64 waiting = 0;
-	i64 counted = 0;
-	for (i64 round = 0; round < rounds; round += 1) {
-		JobGroup group = JobGroup();
-		Ends ofQueue = tally.make();
-		JobQueue<Turn> queue = JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
-			turn.run();
-			ofQueue.keep();
-		});
-		for (i64 i = 0; i < turns; i += 1) { Turn(queue, tally, true).give(); }
-		Atomic<i64> begun = Atomic<i64>(0);
-		Vector<VoidTask> outside = [];
-		for (i64 i = 0; i < threads; i += 1) {
-			outside.push(spawn(() => {
-				begun.add(1);
-				for (i64 job = 0; job < 200; job += 1) { Turn(queue, tally, false).give(); }
-			}));
-		}
-		while (begun.get() < threads) {}
-		// Another moment in each round.
-		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
-		while (Clock.monotonicNanos() < until) {}
-		queue.close();
-		for each in outside { each.join(); }
-		waiting += group.waitingCount;
-		counted += group.doneCount + group.droppedCount;
-	}
-	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) { Clock.sleepMillis(10); }
-	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
-}
-
-@test void noJobStaysInAQueueThatClosesWhileItComes() {
-	Test.prints(["0 0 0", "0 0 0"]);
-	closeWhileJobsCome(3000, 8, 0);
-	closeWhileJobsCome(3000, 0, 2);
 }
 
 @test void placesOfQueuesAreUsedAgain() {
