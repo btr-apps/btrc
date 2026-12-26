@@ -1,0 +1,150 @@
+//! What a window asks a person: on a system with a question of its own, with a theme, and as a driver sees it.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// A system that has questions of its own, and shows them to nobody.
+class AskingBackend extends DrawnUIBackend implements IUIQuestions {
+	i64 shown = 0;
+	i64 closed = 0;
+
+	AskingBackend() {
+		super(400, 300, ThemeMode.Dark, 1.0);
+	}
+
+	public bool showQuestion(Question _question) {
+		self.shown += 1;
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.closed += 1;
+	}
+}
+
+/// A window with a field and three commands.
+class Asked {
+	const AskingBackend backend = AskingBackend();
+	const UISession session;
+	const State<string> name = State("song");
+	i64 cleared = 0;
+	i64 restarted = 0;
+
+	Asked() {
+		UISession session = UISession.withBackend(self.backend, 400.0, 300.0, 120.0);
+		self.session = session;
+		session.commands.register(Command("song.clear", "Clear", "All tracks go.", destructive = true, needsConfirmation = true), (_args) => {
+			self.cleared += 1;
+			return JSONValue.Null;
+		});
+		session.commands.register(Command("song.restart", "Restart", needsConfirmation = true), (_args) => {
+			self.restarted += 1;
+			return JSONValue.Null;
+		});
+		session.commands.register(Command("song.save", "Save"), (_args) => {
+			throw StateError("the disk is full");
+			return JSONValue.Null;
+		});
+		UI.window("Song", 400, 300).body(UI.column([UI.textField(self.name).id("name"), UI.toggle(State(false)).id("loud")])).mount(session.host);
+		session.sync();
+		session.host.setFocus(session.tree.findByTag("name"));
+	}
+
+	/// What the window asks, how many dialogs the library shows, and what has run.
+	string state() {
+		self.session.sync();
+		Question? question = self.session.question;
+		i64 dialogs = 0;
+		for node in self.session.inspectTree() {
+			dialogs += node.kind == ControlKind.Dialog ? 1 : 0;
+		}
+		string asks = question == null ? "nothing" : f"{question.title} [{question.text}] {question.answers.map((answer) => f"{answer.label}:{answerRoleName(answer.role)}").join(" ")}";
+		string focus = self.session.tree.isValid(self.session.host.focusedHandle) ? self.session.tree.tagOf(self.session.host.focusedHandle) : "none";
+		return f"{asks}, dialogs {dialogs}, focus {focus}, cleared {self.cleared}, restarted {self.restarted}";
+	}
+
+	bool key(string chord) {
+		return self.session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
+	}
+}
+
+@test void theSystemAsksAndTheWindowBehindTakesNothing() {
+	Test.prints([
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0",
+		"shown 1, has a dialog true, turns false, focus false",
+		"true true false", "nothing, dialogs 0, focus name, cleared 1, restarted 0", "has a dialog false, turns true",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Console.print(app.state());
+	Handle<View> loud = app.session.tree.findByTag("loud");
+	Console.print(f"shown {app.backend.shown}, has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}, focus {app.session.host.setFocus(loud)}");
+	Question? question = app.session.question;
+	Console.print(f"{question != null} {app.session.dispatchEvent(UISyntheticEvent.Answer(1))} {question != null && question.answer(1)}");
+	Console.print(app.state());
+	Console.print(f"has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}");
+	app.session.close();
+}
+
+@test void aKeyBeforeTheSystemShowsItAnswersToo() {
+	Test.prints([
+		"true", "nothing, dialogs 0, focus name, cleared 0, restarted 0",
+		"false", "Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0",
+		"true", "nothing, dialogs 0, focus name, cleared 0, restarted 1",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Console.print(f"{app.key("Escape")}");
+	Console.print(app.state());
+	app.session.commands.press("song.clear");
+	Console.print(f"{app.key("Return")}");
+	Console.print(app.state());
+	app.session.commands.press("song.restart");
+	Console.print(f"{app.key("Return")}");
+	Console.print(app.state());
+	app.session.close();
+}
+
+@test void theNextQuestionTakesThePlaceAndAClosedWindowAsksNothing() {
+	Test.prints([
+		"Save didn't work [the disk is full] OK:usual, dialogs 0, focus none, cleared 0, restarted 0", "false, shown 2, closed 1",
+		"true, shown 2, closed 2", "false, closed 3",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Question? first = app.session.question;
+	app.session.commands.press("song.save");
+	Console.print(app.state());
+	Console.print(f"{first != null && first.answer(1)}, shown {app.backend.shown}, closed {app.backend.closed}");
+	Console.print(f"{app.key("Escape")}, shown {app.backend.shown}, closed {app.backend.closed}");
+	app.session.commands.press("song.clear");
+	Question? last = app.session.question;
+	app.session.close();
+	Console.print(f"{last != null && last.answer(1)}, closed {app.backend.closed}");
+}
+
+@test void anAppWithAThemeAsksInADialogOfItsOwnLook() {
+	Test.prints([
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 1, focus , cleared 0, restarted 0", "shown 0",
+		"true", "nothing, dialogs 0, focus name, cleared 1, restarted 0",
+	]);
+	Asked app = Asked();
+	app.session.useTheme(Theme());
+	app.session.commands.press("song.clear");
+	Console.print(app.state());
+	Console.print(f"shown {app.backend.shown}");
+	Console.print(f"{app.session.dispatchEvent(UISyntheticEvent.Answer(1))}");
+	Console.print(app.state());
+	app.session.close();
+}
