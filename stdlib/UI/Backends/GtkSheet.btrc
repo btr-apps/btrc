@@ -1,0 +1,67 @@
+//! GtkSheet: a popover of a narrow window as libadwaita's sheet, which comes in at the lower edge.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkSignals};
+import Library.UI.RawGtk;
+
+/// An `AdwBottomSheet` over the window, which moves the sheet, makes the window behind it darker, and takes the swipe that closes it.
+class GtkSheet {
+	/// What is in the sheet.
+	const PlacedBox content;
+	private const GtkObject widget;
+	private const PlacedBox window;
+	private const PlacedChild place;
+	private const Vector<KeptHandler> handlers = [];
+	/// Whether the app shows it. A person can close it before the app knows.
+	private bool isShown = false;
+
+	/// Puts a closed sheet over all that is in `window`. `leave` runs when a person has closed it.
+	GtkSheet(PlacedBox window, PlacingCalls calls, @ui Function<void()> leave) {
+		PlacedBox content = PlacedBox(calls);
+		GtkObject widget = need(adw_bottom_sheet_new(), "adw_bottom_sheet_new");
+		adw_bottom_sheet_set_sheet(widget, content.widget);
+		self.content = content;
+		self.widget = widget;
+		self.window = window;
+		self.place = window.add(widget);
+		self.takePresses(false);
+		self.handlers.push(KeptHandler(GtkHandler.tell(widget, "notify::open", () => {
+			GtkSheet? sheet = @weak(self);
+			if (sheet != null && sheet.isShown && !sheet.isOpen) {
+				sheet.isShown = false;
+				sheet.takePresses(false);
+				leave();
+			}
+		})));
+	}
+
+	bool isOpen { get => adw_bottom_sheet_get_open(self.widget) != 0; }
+
+	/// A closed sheet still covers the window, and leaves the presses to what is behind it.
+	private void takePresses(bool isTaking) {
+		gtk_widget_set_can_target(self.widget, isTaking ? 1 : 0);
+	}
+
+	/// Opens or closes it, as libadwaita moves a sheet.
+	void show(bool isShown) {
+		if (isShown != self.isShown) {
+			self.isShown = isShown;
+			self.takePresses(isShown);
+			adw_bottom_sheet_set_open(self.widget, isShown ? 1 : 0);
+		}
+	}
+
+	/// Makes the sheet as large as `size` in a window with a content of `around`.
+	void resize(Size around, Size size) {
+		self.content.setLeast(size);
+		self.window.move(self.place, Rect(0.0, 0.0, around.width, around.height));
+	}
+
+	@noThrow void end() {
+		closeAll(self.handlers);
+		try {
+			self.window.remove(self.place);
+		} catch (IError ignored) {}
+		self.content.end();
+	}
+}

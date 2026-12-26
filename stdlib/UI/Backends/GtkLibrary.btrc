@@ -8,6 +8,8 @@ const u32 GTK_MAJOR = 4;
 const u32 GTK_LEAST_MINOR = 12;
 /// The first with a setting for the contrast and for light and dark.
 const u32 GTK_CONTRAST_MINOR = 20;
+/// The version from which on GTK knows that a person wants less motion.
+const u32 GTK_MOTION_MINOR = 22;
 
 /// `made`, or an error if GTK didn't make the `what` that was asked for.
 GtkObject need(GtkObject? made, string what) {
@@ -36,6 +38,15 @@ i32 numberOf(GtkObject object, string property) {
 	return g_value_get_int(propertyOf(object, property));
 }
 
+/// The value of a `property` that is an enum.
+i32 choiceOf(GtkObject object, string property) {
+	return g_value_get_enum(propertyOf(object, property));
+}
+
+bool flagOf(GtkObject object, string property) {
+	return g_value_get_boolean(propertyOf(object, property)) != 0;
+}
+
 void setNumber(GtkObject object, string property, i32 number) {
 	GtkValue value = propertyOf(object, property);
 	g_value_set_int(value, number);
@@ -62,6 +73,7 @@ public class Gtk {
 	private static bool wasOpened = false;
 	private static bool foundAdwaita = false;
 	private static bool foundToggleGroup = false;
+	private static bool foundSheet = false;
 	/// Why GTK can't be used, once that is known.
 	private static GtkProblem problem = GtkProblem.NotTried;
 
@@ -78,6 +90,11 @@ public class Gtk {
 	/// Whether libadwaita has its control for several choices beside each other, which is new in 1.7.
 	static bool hasToggleGroup() {
 		return Gtk.foundToggleGroup;
+	}
+
+	/// Whether libadwaita has its sheet at the lower edge of a window, which is new in 1.6.
+	static bool hasSheet() {
+		return Gtk.foundSheet;
 	}
 
 	/// Whether GTK is at least 4.`minor`. Only for a GTK that is open.
@@ -137,6 +154,7 @@ public class Gtk {
 		}
 		Gtk.foundAdwaita = RawGtkLibrary.has(RawGtkFunction.adw_init);
 		Gtk.foundToggleGroup = RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
+		Gtk.foundSheet = RawGtkLibrary.has(RawGtkFunction.adw_bottom_sheet_new);
 		if (Gtk.foundAdwaita) {
 			adw_init();
 		}

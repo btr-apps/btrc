@@ -2,7 +2,8 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSignals};
+import Library.Image.Color;
+import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSheet, GtkSignals, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Items.ShownItem;
@@ -10,13 +11,16 @@ import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
-import Library.UI.Virtual.ScrollAxis;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long a document of a scroll view is at most. GTK draws what is in it with 32-bit numbers, which are exact to a
 /// sixteenth of a point up to here.
 const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// The properties that its colors, its border and its font are made from.
+const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
 
 /// What a scroll view has besides itself.
 class ScrollPeer {
@@ -46,6 +50,14 @@ class ScrollPeer {
 		setPlace(self.acrossPlace, self.across);
 		setPlace(self.downPlace, self.down);
 	}
+}
+
+/// Shows the scroll bars of `view` for the directions in which `mode` scrolls.
+void showBars(GtkObject view, ViewportMode mode) {
+	bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+	bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+	// EXTERNAL shows no bar, and still lets the program scroll. NEVER would make the view as wide as its content.
+	gtk_scrolled_window_set_policy(view, code(isAcross ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()), code(isDown ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()));
 }
 
 /// Scrolls the document in the direction of `place` to where `axis` says. GTK learns the length of a document only when it places it,
@@ -126,12 +138,19 @@ class NodePeer {
 	PlacedChild? icon = null;
 	/// The sidebar among its children, once there is one.
 	SidebarPeer? sidebar = null;
+	/// The sheet that a popover of a narrow window is in.
+	GtkSheet? sheet = null;
+	/// Whether the app shows it.
+	bool isShown { get; private set; } = true;
+	private bool isLeaving = false;
 	/// The most lines that a label may show, or 0 without a limit, and how many it shows now.
 	i64 mostLines = 0;
 	private i64 lines = -1;
 	/// What a right click on it opens.
 	KeptMenu? menu = null;
 	SharedLook? look = null;
+	/// The style sheet of a node with colors of its own, once it has had any.
+	private OwnLook? ownLook = null;
 	private string material = "";
 	/// The classes that say what its text is for, and in which color of the theme.
 	private string font = "";
@@ -283,6 +302,20 @@ class NodePeer {
 		self.role = swapClass(self.widget, self.role, name);
 	}
 
+	/// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
+	void syncRow(ViewTree tree, Handle<View> node, u64 dirtyMask) {
+		bool isPicker = self.kind == ControlKind.Picker;
+		if (isPicker ? (dirtyMask & PROP_BIT_OPTIONS) == 0 : self.kind != ControlKind.Button || (dirtyMask & PROP_BIT_TITLE) == 0) {
+			return;
+		}
+		Handle<View> row = tree.parentOf(node);
+		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (isPicker || tree.titleOf(row).isEmpty);
+		self.setRole(isInRow ? "flat" : "");
+		if (isInRow && isPicker) {
+			putChoiceAtEnd(self.widget);
+		}
+	}
+
 	/// Whether the mark of the focus is around it. GTK's own controls show that themselves.
 	void setMarked(bool isMarked) {
 		self.mark = swapClass(self.widget, self.mark, isMarked && (self.kind == ControlKind.Viewport || self.kind == ControlKind.Canvas) ? "btrc-focus" : "");
@@ -291,6 +324,54 @@ class NodePeer {
 	/// Whether it shows that it destroys something, as the theme does.
 	void setDestructive(bool isDestructive) {
 		self.action = swapClass(self.widget, self.action, isDestructive ? "destructive-action" : "");
+	}
+
+	/// Shows the node or hides it. The window is shown by itself.
+	void show(bool isShown) {
+		self.isShown = isShown;
+		if (self.kind != ControlKind.Window) {
+			self.sheet?.show(isShown);
+			gtk_widget_set_visible(self.widget, isShown || self.sheet != null ? 1 : 0);
+		}
+	}
+
+	/// A node that goes is seen until it has faded, and is gone before for the pointer and for a screen reader. A sheet goes by itself.
+	void setLeaving(bool isLeaving) {
+		if (isLeaving != self.isLeaving) {
+			self.isLeaving = isLeaving;
+			gtk_widget_set_can_target(self.widget, isLeaving ? 0 : 1);
+			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), isLeaving);
+			self.sheet?.show(self.isShown && !isLeaving);
+		}
+	}
+
+	/// Gives a node its colors, its border and its font. What the theme has for them comes as a class or by its name, and follows the
+	/// theme by itself.
+	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks, f64 textScale) {
+		if ((dirtyMask & LOOK_BITS) == 0 || self.kind == ControlKind.Window) {
+			return;
+		}
+		TextFont font = tree.fontOf(node);
+		Color? textColor = tree.foregroundOf(node);
+		Ink? textInk = tree.foregroundInkOf(node);
+		bool isStrong = looks.isStrong;
+		bool isLabel = self.kind == ControlKind.Label;
+		if (isLabel) {
+			// A label has a color and a font of its own with its text, so that a color that changes all the time needs no style sheet.
+			self.setInk(inkClass(textInk));
+			gtk_label_set_attributes(self.widget, labelLooks(font, textInk == null ? textColor : null, textScale));
+		}
+		string background = cssColorOf(tree.backgroundOf(node), tree.backgroundInkOf(node), false, isStrong);
+		Color? border = tree.borderColorOf(node);
+		// Only what the app draws has the app's corners. All else keeps the theme's.
+		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel || font.role != null ? null : TextFont(font.size * textScale, font.weight));
+		self.setLook(looks, looks.take(look));
+		if (look.hasOwnColor && self.ownLook == null) {
+			self.ownLook = OwnLook(self.widget);
+		}
+		self.ownLook?.show(look.hasOwnColor ? look.rules() : "");
+		self.setDestructive(self.kind == ControlKind.Button && tree.isDestructive(node) && background.isEmpty && textColor == null && textInk == null);
 	}
 
 	void setLook(GtkLooks looks, SharedLook? look) {
@@ -320,6 +401,9 @@ class NodePeer {
 			self.box?.end();
 		}
 		self.setLook(looks, null);
+		self.ownLook?.end();
+		self.sheet?.end();
+		self.sheet = null;
 	}
 }
 

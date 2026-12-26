@@ -34,6 +34,8 @@ const f64 WINDOW_CORNER = 15.0;
 /// How high a row of its sidebars is at least, and the room above and below the text of a higher one.
 const f64 LEAST_ROW = 36.0;
 const f64 ROW_ROOM = 8.0;
+/// Below this width `AdwDialog` is a sheet.
+const f64 NARROW_WINDOW = 450.0;
 /// A dialog of libadwaita makes the window darker with the color of its shadows, twice as strong.
 const f64 DIALOG_SHADE = 2.0;
 
@@ -213,9 +215,12 @@ string materialClass(ControlKind kind, MaterialKind material) {
 	}
 }
 
+/// How each color of the app's own begins in a style sheet.
+const string OWN_COLOR = "rgba(";
+
 /// `color` as a style sheet writes it.
 string cssColor(Color color) {
-	return f"rgba({color.r},{color.g},{color.b},{f64(color.a) / 255.0})";
+	return f"{OWN_COLOR}{color.r},{color.g},{color.b},{f64(color.a) / 255.0})";
 }
 
 /// What a node has besides the look of its kind.
@@ -228,6 +233,9 @@ struct Look {
 	const f64 radius = 0.0;
 	/// A font of the app's own, whose size is in points of the screen.
 	const TextFont? font = null;
+
+	/// Whether it has a color of the app's own, or one on its way to another. All else is the theme's, and many nodes share it.
+	bool hasOwnColor { get => self.border != null || self.background.startsWith(OWN_COLOR) || self.text.startsWith(OWN_COLOR); }
 
 	bool isPlain { get => self.background.isEmpty && self.text.isEmpty && self.border == null && self.radius <= 0.0 && self.font == null; }
 
@@ -245,7 +253,9 @@ struct Look {
 		if (font != null) {
 			rules = f"{rules}font-size: {font.size}px;font-weight: {weightOf(font.weight)};";
 		}
-		return self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
+		rules = self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
+		// The theme would take its time for each color, and the window counts that itself.
+		return rules.isEmpty ? "" : f"{rules}transition: none;";
 	}
 }
 
@@ -255,6 +265,31 @@ string cssColorOf(Color? color, Ink? ink, bool isText, bool isStrong) {
 		return isText && ink == Ink.TextPrimary ? "" : cssInk(ink, isText, isStrong);
 	}
 	return color == null ? "" : cssColor(color);
+}
+
+/// A style sheet that only one widget has. Another one for the display makes GTK work out the style of every widget again, and that
+/// would be in each frame for a color on its way.
+class OwnLook {
+	private const GtkObject sheet;
+	private const GtkObject style;
+	private string rules = "";
+
+	OwnLook(GtkObject widget) {
+		self.sheet = need(gtk_css_provider_new(), "gtk_css_provider_new");
+		self.style = need(gtk_widget_get_style_context(widget), "gtk_widget_get_style_context");
+		gtk_style_context_add_provider(self.style, self.sheet, APP_PRIORITY);
+	}
+
+	void show(string rules) {
+		if (rules != self.rules) {
+			self.rules = rules;
+			gtk_css_provider_load_from_string(self.sheet, rules.isEmpty ? "" : f"* \{ {rules} \}");
+		}
+	}
+
+	void end() {
+		gtk_style_context_remove_provider(self.style, self.sheet);
+	}
 }
 
 /// A look that nodes have now, and how many.
@@ -330,9 +365,9 @@ class GtkLooks {
 		return sheet;
 	}
 
-	/// The class of `look`, for one more node. Null for a look that has nothing of its own.
+	/// The class of `look`, for one more node. Null for a look that has nothing of its own, or a color that no other node need have.
 	SharedLook? take(Look look) {
-		if (look.isPlain) {
+		if (look.isPlain || look.hasOwnColor) {
 			return null;
 		}
 		string rules = look.rules();
@@ -368,6 +403,18 @@ class GtkLooks {
 		return adw_style_manager_get_dark(manager) != 0 ? ThemeMode.Dark : ThemeMode.Light;
 	}
 
+	/// The settings of GTK that say whether things move.
+	static Vector<string> motionSettings() {
+		return Gtk.isAtLeast(GTK_MOTION_MINOR) ? ["gtk-enable-animations", "gtk-interface-reduced-motion"] : ["gtk-enable-animations"];
+	}
+
+	/// Whether the person wants less motion: GTK 4.22 knows that, and before it GNOME switched off all animations.
+	static bool reducesMotion() {
+		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+		bool wantsLess = Gtk.isAtLeast(GTK_MOTION_MINOR) && choiceOf(settings, "gtk-interface-reduced-motion") == code(GTK_REDUCED_MOTION_REDUCE());
+		return wantsLess || !flagOf(settings, "gtk-enable-animations");
+	}
+
 	/// Shows the program light, dark or with a high contrast. As long as that is the system's own setting, it follows the system.
 	void setTheme(ThemeMode mode) {
 		bool isDark = mode != ThemeMode.Light;
@@ -399,9 +446,10 @@ class GtkLooks {
 	}
 }
 
-/// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. A popover is the same in a window of any width.
-ViewLook roomLook(f64 lineHeight, f64 dimming) {
-	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = 0.0, dimming = dimming);
+/// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. Its dialogs are sheets in a window as narrow
+/// as that of a phone, which is wider with larger texts.
+ViewLook roomLook(f64 lineHeight, f64 textScale, f64 dimming) {
+	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = Gtk.hasSheet() ? NARROW_WINDOW * textScale : 0.0, dimming = dimming);
 }
 
 /// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.

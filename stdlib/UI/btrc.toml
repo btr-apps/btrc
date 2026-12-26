@@ -29,7 +29,8 @@ os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
 	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
-	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkSignals.btrc", "Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
+	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
+	"Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
 ]
 
@@ -510,7 +511,10 @@ symbols = [
 	"adw_overlay_split_view_set_show_sidebar", "adw_overlay_split_view_set_sidebar_width_unit", "ADW_LENGTH_UNIT_PX", "adw_style_manager_get_default",
 	"adw_style_manager_set_color_scheme", "adw_style_manager_get_dark", "adw_style_manager_get_high_contrast", "ADW_COLOR_SCHEME_FORCE_LIGHT",
 	"ADW_COLOR_SCHEME_FORCE_DARK", "adw_toggle_group_new", "adw_toggle_group_add", "adw_toggle_group_remove_all", "adw_toggle_group_set_active",
-	"adw_toggle_group_get_active", "adw_toggle_new", "adw_toggle_set_label", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
+	"adw_toggle_group_get_active", "adw_toggle_new", "adw_toggle_set_label", "adw_bottom_sheet_new", "adw_bottom_sheet_set_sheet",
+	"adw_bottom_sheet_set_open", "adw_bottom_sheet_get_open", "gtk_widget_set_can_target", "gtk_widget_allocate", "gsk_transform_translate",
+	"gtk_widget_get_style_context", "gtk_style_context_add_provider", "gtk_style_context_remove_provider", "g_value_get_enum", "g_value_get_boolean",
+	"GTK_REDUCED_MOTION_REDUCE", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
 	"gtk_get_micro_version", "g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach",
 	"g_main_context_find_source_by_id", "g_source_remove", "g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect",
 	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_set_int",
@@ -595,7 +599,7 @@ types = [
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
 	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
 	"AdwWindow", "AdwToolbarView", "AdwHeaderBar", "AdwWindowTitle", "AdwOverlaySplitView", "AdwStyleManager", "AdwToggleGroup",
-	"AdwToggle",
+	"AdwToggle", "AdwBottomSheet", "GtkStyleContext",
 ]
 ownership = "counted"
 retain = "g_object_ref_sink"
@@ -613,6 +617,7 @@ GtkPath = { types = ["GskPath"], release = "gsk_path_unref" }
 GtkPathBuilder = { types = ["GskPathBuilder"], release = "gsk_path_builder_unref" }
 # Any thread may make it ready.
 GtkSource = { types = ["GSource"], retain = "g_source_ref", release = "g_source_unref", send = true }
+GtkTransform = { types = ["GskTransform"], release = "gsk_transform_unref", nullable = true }
 GtkStroke = { types = ["GskStroke"], release = "gsk_stroke_free" }
 GtkDownloader = { types = ["GdkTextureDownloader"], release = "gdk_texture_downloader_free" }
 GtkTextLooks = { types = ["PangoAttrList"], retain = "pango_attr_list_ref", release = "pango_attr_list_unref" }
@@ -632,6 +637,9 @@ adw_overlay_split_view_new.thread = "ui"
 adw_style_manager_get_default.thread = "ui"
 adw_toggle_group_new.thread = "ui"
 adw_toggle_new.thread = "ui"
+adw_bottom_sheet_new.thread = "ui"
+gsk_transform_translate = { thread = "ui", parameters = { next = "null" } }
+gtk_widget_allocate = { parameters = { transform = "consumed" } }
 gtk_window_get_toplevels.thread = "ui"
 adw_init.thread = "ui"
 gtk_init_check.thread = "ui"

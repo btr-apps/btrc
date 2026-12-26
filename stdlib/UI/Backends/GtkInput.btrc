@@ -83,7 +83,9 @@ class GtkInput {
 		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
 		if (kind == code(GDK_BUTTON_PRESS())) {
 			if (gdk_event_triggers_context_menu(event) != 0) {
-				backend.openMenuAt(at);
+				if (self.isContent(at)) {
+					backend.openMenuAt(at);
+				}
 				return;
 			}
 			if (gdk_button_event_get_button(event) != LEFT_BUTTON) {
@@ -102,14 +104,15 @@ class GtkInput {
 		}
 	}
 
-	/// Whether the content is at the point `at`, and no scroll bar is over it.
+	/// Whether the content is at the point `at`, with neither a scroll bar over it nor the shade beside an open sheet.
 	private bool isContent(Point at) {
 		if (at.y < 0.0) {
 			return false;
 		}
 		GtkObject? there = gtk_widget_pick(self.window.root.widget, at.x, at.y, code(GTK_PICK_DEFAULT()));
 		while (there != null && there.rawAddress() != self.window.root.widget.rawAddress()) {
-			if (gtk_widget_get_css_name(there) == "scrollbar") {
+			string? name = gtk_widget_get_css_name(there);
+			if (name == "scrollbar" || name == "dimming") {
 				return false;
 			}
 			there = gtk_widget_get_parent(there);

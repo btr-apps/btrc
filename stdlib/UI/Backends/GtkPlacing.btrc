@@ -3,7 +3,7 @@
 //! GTK's own containers place their children by rules of their own, and `GtkFixed` makes a window at least as large as what is in
 //! it. A box with a `GtkCustomLayout` does neither: GTK asks the program for its size and tells it to place the children.
 
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
 import Library.UI.RawGtk;
 import Library.UI.Tree.Values;
@@ -12,6 +12,8 @@ import Library.UI.Tree.Values;
 class PlacedChild {
 	const GtkObject widget;
 	Rect frame = Rect();
+	/// How far from there it's seen while it moves to its place.
+	Point shift = Point();
 
 	PlacedChild(GtkObject widget) {
 		self.widget = widget;
@@ -122,6 +124,14 @@ class PlacedBox {
 		return true;
 	}
 
+	/// Shows `child` and all that is in it by `shift` from its frame, with the next frame. Its size stays, so nothing in it is placed anew.
+	void shift(PlacedChild child, Point shift) {
+		if (child.shift != shift) {
+			child.shift = shift;
+			gtk_widget_queue_allocate(self.widget);
+		}
+	}
+
 	/// Moves all children to `frame`.
 	void fill(Rect frame) {
 		for child in self.children {
@@ -150,7 +160,9 @@ class PlacedBox {
 			i32 givenWidth = Math.max(wide, leastWidth);
 			var (leastHeight, _naturalHeight) = gtk_widget_measure(child.widget, code(GTK_ORIENTATION_VERTICAL()), givenWidth);
 			i32 givenHeight = Math.max(high, leastHeight);
-			gtk_widget_size_allocate(child.widget, GdkRectangle(left - (givenWidth - wide) / 2, top - (givenHeight - high) / 2, givenWidth, givenHeight), -1);
+			f64 x = f64(left - (givenWidth - wide) / 2) + child.shift.x;
+			f64 y = f64(top - (givenHeight - high) / 2) + child.shift.y;
+			gtk_widget_allocate(child.widget, givenWidth, givenHeight, -1, gsk_transform_translate(graphene_point_t(f32(x), f32(y))));
 		}
 	}
 

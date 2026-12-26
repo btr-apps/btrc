@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -21,13 +21,11 @@ import Library.UI.Services.{GtkServices, Menu};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
-import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// Closer places in a content are the same one.
 const f64 SAME_PLACE = 0.01;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
-const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
 
 /// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
 public class GtkBackend implements IUIBackend, IFrameCapture {
@@ -93,9 +91,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		return self.looks.colorOf(ink);
 	}
 
-	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.looks.dimming); }
+	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming); }
 
 	public FormLook formLook { get => pageLook(); }
+
+	public bool reducesMotion { get => GtkLooks.reducesMotion(); }
 
 	/// Reads and uses the widgets, for a test.
 	public GtkReader shown { get => GtkReader(self); }
@@ -120,26 +120,25 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.showFrame(seenAt);
 		});
 		self.input = GtkInput(self, window);
-		self.hear(window.widget, "notify::focus-widget", (backend) => {
+		self.hear(window.widget, ["focus-widget"], (backend) => {
 			backend.followFocus();
 		});
-		self.hear(window.widget, "notify::is-active", (backend) => {
+		self.hear(window.widget, ["is-active"], (backend) => {
 			backend.followWindow(false);
 		});
 		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
-		for name in ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name"] {
-			self.hear(settings, f"notify::{name}", (backend) => {
-				backend.measureAgain();
-			});
-		}
+		self.hear(settings, ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name"], (backend) => {
+			backend.measureAgain();
+		});
+		self.hear(settings, GtkLooks.motionSettings(), (backend) => {
+			backend.readColorsAgain();
+		});
 		if (Gtk.hasAdwaita()) {
 			GtkObject manager = need(adw_style_manager_get_default(), "adw_style_manager_get_default");
-			for name in ["dark", "high-contrast"] {
-				self.hear(manager, f"notify::{name}", (backend) => {
-					backend.followTheme();
-				});
-			}
-			self.hear(manager, "notify::accent-color", (backend) => {
+			self.hear(manager, ["dark", "high-contrast"], (backend) => {
+				backend.followTheme();
+			});
+			self.hear(manager, ["accent-color"], (backend) => {
 				backend.readColorsAgain();
 			});
 		}
@@ -149,13 +148,16 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.followWindow(false);
 	}
 
-	private void hear(GtkObject sender, string signal, @ui Function<void(GtkBackend)> handle) {
-		self.handlers.push(KeptHandler(GtkHandler.tell(sender, signal, () => {
-			GtkBackend? backend = @weak(self);
-			if (backend != null && !backend.isClosed) {
-				handle(backend);
-			}
-		})));
+	/// Calls `handle` whenever one of these properties of `sender` has changed.
+	private void hear(GtkObject sender, Vector<string> properties, @ui Function<void(GtkBackend)> handle) {
+		for property in properties {
+			self.handlers.push(KeptHandler(GtkHandler.tell(sender, f"notify::{property}", () => {
+				GtkBackend? backend = @weak(self);
+				if (backend != null && !backend.isClosed) {
+					handle(backend);
+				}
+			})));
+		}
 	}
 
 	@noThrow private void detachWindow() {
@@ -245,7 +247,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// The person has chosen another accent color.
+	/// The person has chosen another accent color, or whether things move.
 	private void readColorsAgain() {
 		UISession? session = self.session;
 		self.looks.forgetColors();
@@ -360,7 +362,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (peer == null || place == null || rect == null) {
 			return;
 		}
-		Point origin = self.originIn(place.parent, node);
+		GtkSheet? sheet = peer.sheet;
+		Point origin = sheet == null ? self.originIn(place.parent, node) : Point(rect.x, rect.y);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
 		PlacedChild? child = place.child;
 		if (child != null) {
@@ -370,6 +373,10 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		Size shown = Size(Math.round(frame.right) - Math.round(frame.x), Math.round(frame.bottom) - Math.round(frame.y));
 		peer.drawing?.place(shown, self.backingScale);
 		peer.fillImage(shown);
+		if (sheet != null) {
+			Rect window = self.rectOf(self.windowNode) || rect;
+			sheet.resize(Size(window.width, window.height), shown);
+		}
 		SidebarPeer? sidebar = peer.sidebar;
 		if (sidebar != null) {
 			peer.box?.move(sidebar.place, Rect(0.0, 0.0, shown.width, shown.height));
@@ -676,9 +683,10 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.putInto(self.peers[parent].inner, parent, child);
 	}
 
-	/// Moves the widget of `child` into `box`, which belongs to `parent`.
-	private void putInto(PlacedBox? box, Handle<View> parent, Handle<View> child) {
+	/// Moves the widget of `child` into `room`, which belongs to `parent`, or into its sheet if it has one.
+	private void putInto(PlacedBox? room, Handle<View> parent, Handle<View> child) {
 		NodePeer? peer = self.peers[child];
+		PlacedBox? box = peer.sheet != null ? peer.sheet.content : room;
 		NodePlace? before = self.places[child];
 		if (box == null || peer == null || before == null || peer.kind == ControlKind.Window) {
 			return;
@@ -699,6 +707,22 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			place.box?.remove(held);
 			self.places[child] = NodePlace(Handle(), place.rect, null, null);
 		}
+	}
+
+	/// Shows the popover `handle` as a sheet of the window, or beside what is around it again.
+	private void syncSheet(Handle<View> handle, NodePeer peer, bool isSheet) {
+		GtkWindow? window = self.window;
+		if (isSheet == (peer.sheet != null) || window == null || window.isClosed) {
+			return;
+		}
+		bool isShown = peer.isShown;
+		peer.sheet?.end();
+		peer.sheet = !isSheet ? null : GtkSheet(window.root, self.placing, () => {
+			@weak(self).eventHost?.dismiss(handle);
+		});
+		Handle<View> parent = self.places[handle].parent || Handle();
+		self.putInto(self.peers[parent].inner, parent, handle);
+		self.showNode(handle, peer, isShown);
 	}
 
 	/// Shows `node`, which looks like a sidebar and is at the left edge of its parent from top to bottom, as the sidebar of an
@@ -823,20 +847,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_FONT) != 0) {
 			peer.setFont(fontClass(tree.fontOf(handle)));
 		}
-		if ((dirtyMask & LOOK_BITS) != 0 && kind != ControlKind.Window) {
-			self.syncLook(tree, handle, peer);
-		}
-		if (kind == ControlKind.Button && (dirtyMask & PROP_BIT_TITLE) != 0 || kind == ControlKind.Picker && (dirtyMask & PROP_BIT_OPTIONS) != 0) {
-			// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
-			Handle<View> row = tree.parentOf(handle);
-			bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (kind == ControlKind.Picker || tree.titleOf(row).isEmpty);
-			peer.setRole(isInRow ? "flat" : "");
-			if (isInRow && kind == ControlKind.Picker) {
-				putChoiceAtEnd(peer.widget);
-			}
-		}
+		peer.syncLook(tree, handle, dirtyMask, self.looks, self.labelTexts.textScale);
+		peer.syncRow(tree, handle, dirtyMask);
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {
-			peer.setMaterial(materialClass(kind, tree.materialOf(handle)));
+			self.syncSheet(handle, peer, tree.isSheet(handle));
+			peer.setMaterial(peer.sheet != null ? "" : materialClass(kind, tree.materialOf(handle)));
 		}
 		GtkDrawing? drawing = peer.drawing;
 		if (drawing != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0) {
@@ -848,40 +863,18 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			self.showFocus(handle, peer, tree.isFocused(handle));
 			peer.setMarked(tree.showsFocus(handle));
 		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			peer.setLeaving(tree.isLeaving(handle));
+			self.syncScroll(tree, handle, peer);
+		}
+	}
+
+	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer) {
 		ScrollPeer? scroll = peer.scroll;
-		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			self.syncScroll(tree, handle, peer, scroll);
+		if (scroll == null) {
+			return;
 		}
-	}
-
-	/// Gives a node its colors, its border and its font. What the theme has for them comes as a class or by its name, and follows the
-	/// theme by itself.
-	private void syncLook(ViewTree tree, Handle<View> handle, NodePeer peer) {
-		TextFont font = tree.fontOf(handle);
-		Color? textColor = tree.foregroundOf(handle);
-		Ink? textInk = tree.foregroundInkOf(handle);
-		bool isStrong = self.looks.isStrong;
-		bool isLabel = peer.kind == ControlKind.Label;
-		if (isLabel) {
-			// A label has a color and a font of its own with its text, so that a color that changes all the time needs no style sheet.
-			peer.setInk(inkClass(textInk));
-			gtk_label_set_attributes(peer.widget, labelLooks(font, textInk == null ? textColor : null, self.labelTexts.textScale));
-		}
-		string background = cssColorOf(tree.backgroundOf(handle), tree.backgroundInkOf(handle), false, isStrong);
-		Color? border = tree.borderColorOf(handle);
-		// Only what the app draws has the app's corners. All else keeps the theme's.
-		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(handle);
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(handle), radius, isLabel || font.role != null ? null : TextFont(font.size * self.labelTexts.textScale, font.weight));
-		peer.setLook(self.looks, self.looks.take(look));
-		peer.setDestructive(peer.kind == ControlKind.Button && tree.isDestructive(handle) && background.isEmpty && textColor == null && textInk == null);
-	}
-
-	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer, ScrollPeer scroll) {
-		ViewportMode mode = tree.viewportModeOf(handle);
-		bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
-		bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
-		// EXTERNAL shows no bar, and still lets the program scroll. NEVER would make the view as wide as its content.
-		gtk_scrolled_window_set_policy(peer.widget, code(isAcross ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()), code(isDown ? GTK_POLICY_AUTOMATIC() : GTK_POLICY_EXTERNAL()));
+		showBars(peer.widget, tree.viewportModeOf(handle));
 		f64 zoom = tree.viewportZoomOf(handle);
 		Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 		self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
@@ -896,9 +889,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			self.placeChildren(parent);
 			return;
 		}
-		if (peer.kind != ControlKind.Window) {
-			gtk_widget_set_visible(peer.widget, isShown ? 1 : 0);
-		}
+		peer.show(isShown);
 	}
 
 	private void syncSegments(ViewTree tree, Handle<View> handle, NodePeer peer, bool hasOptions) {
@@ -947,6 +938,17 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	/// Only the widget is seen somewhere else, on whole pixels, so that its texts stay sharp on the way.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		NodePlace? place = self.places[handle];
+		PlacedChild? child = place.child;
+		if (child != null) {
+			f64 scale = self.backingScale;
+			place.box?.shift(child, Point(Math.round(x * scale) / scale, Math.round(y * scale) / scale));
 		}
 	}
 
