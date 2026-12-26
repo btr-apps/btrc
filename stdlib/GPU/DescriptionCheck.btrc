@@ -95,6 +95,9 @@ void requireSamples(GPUTextureDesc desc, GPUFeatures features) {
 	if (desc.dimension != GPUTextureDimension.D2 && desc.dimension != GPUTextureDimension.D2Array) {
 		throw InvalidArgumentError("a texture with several samples has to be D2 or D2Array");
 	}
+	if (desc.dimension == GPUTextureDimension.D2Array && !features.multisampledArrays) {
+		throw InvalidArgumentError("this device has no D2Array texture with several samples: draw each layer from a D2 texture with several samples");
+	}
 	if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) == 0) {
 		throw InvalidArgumentError("a texture with several samples needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
 	}
@@ -112,6 +115,9 @@ void requireSamplerDesc(SamplerDesc desc, GPUFeatures features) {
 	}
 	if (desc.compareOp != null && !features.comparisonSamplers) {
 		throw InvalidArgumentError("this device has no samplers with a compareOp");
+	}
+	if (!features.borderColors && (desc.addressU == GPUAddressMode.ClampToBorder || desc.addressV == GPUAddressMode.ClampToBorder || desc.addressW == GPUAddressMode.ClampToBorder)) {
+		throw InvalidArgumentError("this device has no samplers with GPUAddressMode.ClampToBorder: use ClampToEdge, and give the texture a border of its own");
 	}
 	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
 		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");

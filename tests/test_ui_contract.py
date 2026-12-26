@@ -660,6 +660,55 @@ void main() {
 }
 """
 
+# Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
+QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("import Library.UI.Items.ItemLayout;", "import Library.UI.Items.{Item, ItemLayout};").replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
+	public i64 questions = 0;
+	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
+	public Asked() {}
+	@ui public f64 textScale { get => 1.5; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { self.questions += 1; return self.drawn.sizeOfControl(tree, control); }
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.questions += 1; return self.drawn.measure(label, text, font); }
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.questions += 1; return self.drawn.countLines(label, text, font, width); }
+}
+
+class Told""", 1) + """
+/// Shows 1000 songs and scrolls through 100 of them.
+void show(string name, ItemLayout layout, Selection? selection, @ui Function<View(Item<string>)> cell) {
+	Told backend = Told();
+	backend.lookLike(ViewLook(rowMargin = 16.0));
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
+		View list = UI.items<string>(songs, cell, layout, selection);
+		UI.window("Songs", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> row = tree.firstChildOf(list.handle);
+		Handle<View> text = tree.kindOf(row) == ControlKind.Label ? row : tree.firstChildOf(row);
+		Rect place = session.host.layout.frame.rectOf(tree, text) || Rect();
+		i64 nodes = (tree.nodeCount - 2) / tree.childCountOf(list.handle);
+		Asked? asked = backend.texts as Asked?;
+		i64 before = asked != null ? asked.questions : -1;
+		for (i64 i = 0; i < 100; i += 1) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 40.0));
+			session.sync();
+		}
+		i64 after = asked != null ? asked.questions : -1;
+		Console.print(f"{name}: {nodes} a row, the text from {place.x} to {place.right}, {place.height} high, asked {before == 0 ? "never" : "at first"} and {after == before ? "never" : "again"} while it scrolls");
+	} finally { session.close(); }
+}
+
+void main() {
+	ItemLayout rows = ItemLayout.Rows(40.0);
+	show("a list", rows, null, (song) => UI.label(song.value));
+	show("with a selection", rows, Selection(), (song) => UI.label(song.value));
+	show("with a color", rows, null, (song) => UI.label(song.value).background(Ink.Elevated));
+	show("with room around it", rows, null, (song) => UI.label(song.value).pad(4.0));
+	show("as high as its text", ItemLayout.FittedRows(40.0), null, (song) => UI.label(song.value));
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -724,6 +773,16 @@ class Contract(test_stdlib_ui.UiProgram):
             "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
             "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
             "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_text_in_a_row_is_the_row_and_nobody_measures_it(self):
+        """The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
+        box from side to side. Only a row that is as high as its text needs a measurement."""
+        self.assertEqual(self._run_ui_prog(QUESTIONS), [
+            "a list: 1 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a selection: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a color: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with room around it: 2 a row, the text from 20 to 180, 32 high, asked never and never while it scrolls",
+            "as high as its text: 1 a row, the text from 16 to 184, 18 high, asked at first and again while it scrolls"])
 
     def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
         """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have

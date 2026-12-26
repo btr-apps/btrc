@@ -185,6 +185,21 @@ class Workers(unittest.TestCase):
                 if "clang version" in said:  # gcc starts a compiler and an assembler, so its driver gets each file
                     self.assertEqual(toolchain.compile_c(jobs), alone)
 
+    def test_the_c_file_in_an_object_has_its_name_from_the_module(self) -> None:
+        """Apple's linker takes two files of one name for one file. And an object with the name of a parameter in it, or
+        of its text, would be another one after each change of a name, so the program would be linked again."""
+        if (cc := resolve_cc()) is None:
+            self.skipTest("there's no C compiler")
+
+        def made(module: str, text: str, *flags: str) -> bytes:
+            return toolchain.compile_c([{"module": module, "text": text, "cc": cc, "flags": flags, "command": None}])[0]
+
+        text = "int twice(int x) { return x + x; }\n"
+        self.assertEqual(made("Left.Tools", text, "-O1"), made("Left.Tools", text.replace("x", "side"), "-O1"))
+        both = [made(module, text, "-g", "-fdebug-prefix-map={directory}=.") for module in ("Left.Tools", "Right.Tools")]
+        self.assertNotEqual(*both)
+        self.assertFalse(any(toolchain.UNIT.encode() in each for each in both))
+
 
 if __name__ == "__main__":
     unittest.main()
