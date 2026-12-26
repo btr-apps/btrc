@@ -1,0 +1,192 @@
+//! Finger: what a person does with the views of this app, and what they and TalkBack read there. A touch goes the way of every touch, from
+//! the window to the view that is at its place, and typed text comes as from the app of a keyboard.
+
+import AndroidUI.RawFinger;
+import Library.Interop.Android.RawAndroidApp;
+
+/// `View.FIND_VIEWS_WITH_TEXT` and `FIND_VIEWS_WITH_CONTENT_DESCRIPTION`.
+const i32 BY_TEXT = 1;
+const i32 BY_NAME = 2;
+/// `MotionEvent.ACTION_DOWN`, `_UP` and `_MOVE`.
+const i32 DOWN = 0;
+const i32 UP = 1;
+const i32 MOVE = 2;
+/// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
+const i32 DONE = 6;
+
+T there<T>(T? given, string what) {
+	if (given == null) {
+		throw StateError(f"Android gives no {what}");
+	}
+	return given;
+}
+
+string textOf(CharSequence? from) {
+	return from != null ? CharSequence_toString(from) : "";
+}
+
+/// A text on the screen, and how far down it is.
+struct SeenText {
+	const i32 top;
+	const string text;
+	const SeenView view;
+}
+
+struct Finger {
+	private const Activity activity;
+	private const SeenView window;
+
+	Finger(Activity activity) {
+		self.activity = activity;
+		self.window = there(Window_getDecorView(there(Activity_getWindow(activity), "window")), "view of the window");
+	}
+
+	/// All views with `words` in what they show, or in the name that TalkBack says.
+	private Vector<SeenView> views(string words, i32 by) {
+		ArrayList list = ArrayList_new();
+		View_findViewsWithText(self.window, list, words, by);
+		Vector<SeenView> found = [];
+		for (i32 i = 0; i < ArrayList_size(list); i += 1) {
+			SeenView? each = ArrayList_get(list, i);
+			if (each != null && View_isShown(each)) {
+				found.push(each);
+			}
+		}
+		return found;
+	}
+
+	private (i32, i32) placeOf(SeenView view) {
+		I32Array place = I32Array.make(2);
+		View_getLocationInWindow(view, place);
+		return (place[0], place[1]);
+	}
+
+	/// The control that TalkBack calls `name`, if all of it is in the window.
+	private SeenView reach(string name, i32 by = BY_NAME) {
+		for view in self.views(name, by) {
+			var (left, top) = self.placeOf(view);
+			if (left < 0 || top < 0 || left + View_getWidth(view) > View_getWidth(self.window) || top + View_getHeight(view) > View_getHeight(self.window)) {
+				throw StateError(f"'{name}' is cut off");
+			}
+			return view;
+		}
+		throw StateError(f"there's no '{name}'");
+	}
+
+	private void touch(i32 action, i64 since, f64 x, f64 y) {
+		Activity_dispatchTouchEvent(self.activity, there(MotionEvent_obtain(since, SystemClock_uptimeMillis(), action, f32(x), f32(y), 0), "touch"));
+	}
+
+	private void tapView(SeenView view) {
+		var (left, top) = self.placeOf(view);
+		f64 x = f64(left) + f64(View_getWidth(view)) / 2.0;
+		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
+		i64 since = SystemClock_uptimeMillis();
+		self.touch(DOWN, since, x, y);
+		self.touch(UP, since, x, y);
+	}
+
+	/// Taps the control that TalkBack calls `name`.
+	void tap(string name) {
+		self.tapView(self.reach(name));
+	}
+
+	/// Taps what shows `words`.
+	void press(string words) {
+		self.tapView(self.reach(words, BY_TEXT));
+	}
+
+	/// Puts a finger on the knob of a slider, which is at the first of these parts of its way, and moves it to the others.
+	void slide(string slider, Vector<f64> parts) {
+		SeenView view = self.reach(slider);
+		var (left, top) = self.placeOf(view);
+		f64 start = f64(left + View_getPaddingLeft(view));
+		f64 way = f64(View_getWidth(view) - View_getPaddingLeft(view) - View_getPaddingRight(view));
+		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
+		i64 since = SystemClock_uptimeMillis();
+		self.touch(DOWN, since, start + parts[0] * way, y);
+		for part in parts {
+			self.touch(MOVE, since, start + part * way, y);
+		}
+		self.touch(UP, since, start + parts[parts.length - 1] * way, y);
+	}
+
+	/// Where the knob of a slider is, in percent.
+	i64 knobOf(string slider) {
+		SeenView view = self.reach(slider);
+		return i64(Math.round(f64(ProgressBar_getProgress(view)) / f64(ProgressBar_getMax(view)) * 100.0));
+	}
+
+	/// Chooses the entry `index` of a picker, as its list does, which is a window of its own.
+	void choose(string picker, i32 index) {
+		AbsSpinner_setSelection(self.reach(picker), index);
+	}
+
+	/// Types a word behind the `length` letters of a field, as a keyboard's app does: until the word is finished, each letter replaces all of it.
+	void type(string field, i32 length, string word) {
+		InputConnection keyboard = there(View_onCreateInputConnection(self.reach(field), EditorInfo_new()), "connection for the keyboard");
+		InputConnection_setSelection(keyboard, length, length);
+		string typed = "";
+		for letter in word.split("") {
+			typed = f"{typed}{letter}";
+			InputConnection_setComposingText(keyboard, typed, 1);
+		}
+		InputConnection_finishComposingText(keyboard);
+	}
+
+	void pressReturn(string field) {
+		InputConnection_performEditorAction(there(View_onCreateInputConnection(self.reach(field), EditorInfo_new()), "connection for the keyboard"), DONE);
+	}
+
+	bool hasKeyboard(string field) {
+		return View_isFocused(self.reach(field));
+	}
+
+	/// The view around `view` that Android scrolls.
+	private SeenView scrollerOf(SeenView view) {
+		SeenView? around = View_getParent(view);
+		while (around != null && textOf(View_getAccessibilityClassName(around)) != "android.widget.ScrollView") {
+			around = View_getParent(around);
+		}
+		return there(around, "view that scrolls");
+	}
+
+	/// Scrolls the list with the rows that begin with `start` to this part of its way.
+	void scroll(string start, f64 part) {
+		SeenView list = self.scrollerOf(self.views(start, BY_TEXT)[0]);
+		f64 way = f64(View_getHeight(there(ViewGroup_getChildAt(list, 0), "content")) - View_getHeight(list));
+		View_scrollTo(list, 0, i32(way * part));
+	}
+
+	/// The labels that begin with `start` and are at least partly in their list, from the top to the bottom.
+	Vector<SeenText> textsWith(string start) {
+		Vector<SeenText> found = [];
+		for view in self.views(start, BY_TEXT) {
+			SeenView list = self.scrollerOf(view);
+			var (_left, top) = self.placeOf(view);
+			var (_listLeft, listTop) = self.placeOf(list);
+			if (top + View_getHeight(view) > listTop && top < listTop + View_getHeight(list)) {
+				found.push(SeenText(top, textOf(TextView_getText(view)), view));
+			}
+		}
+		found.sortBy((a, b) => a.top - b.top);
+		return found;
+	}
+
+	/// What TalkBack knows of the row with the label `view`: which one it is, and of how many.
+	string spokenPlaceOf(SeenView view) {
+		i32 row = -1;
+		SeenView? around = View_getParent(view);
+		while (around != null) {
+			AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(around), "description");
+			CollectionItemInfo? item = AccessibilityNodeInfo_getCollectionItemInfo(info);
+			CollectionInfo? list = AccessibilityNodeInfo_getCollectionInfo(info);
+			row = row < 0 && item != null ? AccessibilityNodeInfo_CollectionItemInfo_getRowIndex(item) : row;
+			if (list != null) {
+				return f"{row + 1} of {AccessibilityNodeInfo_CollectionInfo_getRowCount(list)}";
+			}
+			around = View_getParent(around);
+		}
+		return "no list";
+	}
+}

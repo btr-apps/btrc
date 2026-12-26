@@ -1,0 +1,192 @@
+//! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
+//! rows as the second one says, "files" has buttons that save and open a file, and "contract" breaks a contract in its window.
+
+import AndroidUI.{Finger, RawFinger};
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.UI.Items.ItemLayout;
+import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.View.{UI, View, Window};
+
+/// Long enough for some frames, in which Android lays its views out and the list shows its rows.
+const i64 BETWEEN_STEPS_NANOS = 500000000;
+
+/// The number of a step, and the activity that a person sees then.
+struct StepTime {
+	const i64 number;
+	const Activity? activity;
+}
+
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error.
+class Steps implements IKeptByProgram {
+	private const MainQueue<StepTime> times;
+
+	Steps(Vector<@ui Function<void(Activity)>> steps) {
+		i64 count = steps.length;
+		MainQueue<StepTime> times = MainQueue<StepTime>((time) => {
+			Activity? activity = time.activity;
+			try {
+				if (activity == null) {
+					throw StateError("nobody sees the app");
+				}
+				steps[time.number](activity);
+				if (time.number == count - 1) {
+					Activity_finish(activity);
+				}
+			} catch (IError error) {
+				Console.print(f"> step {time.number + 1}: {error.message()}");
+				if (activity != null) {
+					Activity_finish(activity);
+				}
+			}
+		});
+		MainSender<StepTime> sender = times.sender;
+		self.times = times;
+		VoidTask sending = spawn(() => {
+			while (AndroidApp.activity() == null) {
+				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+			}
+			for (i64 i = 0; i < count; i += 1) {
+				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+				sender.send(StepTime(i, AndroidApp.activity()));
+			}
+		});
+		sending.detach();
+	}
+}
+
+/// Settings above a list, and what a person does with them.
+Window controls(Commands commands, i64 count) {
+	Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+	Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+	Flag muted = commands.flag("sound.muted", "Start Muted");
+	Text name = commands.text("sound.name", "Name", "Studio");
+	Command reset = commands.action("sound.reset", "Reset Sound", () => {
+		volume.reset();
+		muted.reset();
+	});
+	Vector<string> names = Vector<string>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	Selection selection = Selection();
+	@ui Function<void(Finger, string)> say = (finger, done) => {
+		Console.print(f"> {done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
+	};
+	@ui Function<void(Finger, string)> sayRows = (finger, done) => {
+		Vector<SeenText> shown = finger.textsWith("Row ");
+		SeenText last = shown[shown.length - 1];
+		Console.print(f"> {done}: {shown[0].text} to {last.text}, {shown.length < 40 ? "only those in the window" : "too many"}, the last is {finger.spokenPlaceOf(last.view)}");
+	};
+	MainThread.keep(Steps([
+		(activity) => { Finger(activity).tap("Start Muted"); },
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "switch");
+			finger.slide("Volume", [0.8, 0.7, 0.5, 0.3]);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "slider");
+			finger.choose("Output Device", 1);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "picker");
+			finger.tap("Name");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			Console.print(f"> keyboard: {finger.hasKeyboard("Name")}");
+			finger.type("Name", 6, " Two");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "word");
+			finger.pressReturn("Name");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, f"return, keyboard {finger.hasKeyboard("Name")}");
+			finger.press("Reset Sound");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "button");
+			sayRows(finger, "list");
+			finger.scroll("Row ", 0.5);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			sayRows(finger, "middle");
+			finger.scroll("Row ", 1.0);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			sayRows(finger, "end");
+			finger.press(f"Row {count - 1}");
+			Activity_recreate(activity);
+		},
+		(_activity) => {},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "another activity");
+			sayRows(finger, f"{selection.length} selected");
+			commands.undo();
+			commands.undo();
+		},
+		(activity) => { say(Finger(activity), "undo of both"); },
+	]));
+	return UI.window("Controls", 390.0, 800.0).body(UI.column([
+		UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
+		UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), selection).grow(),
+	]));
+}
+
+/// Two buttons, for a person who uses the system's list of files.
+Window files(Commands commands) {
+	State<string> said = State("nothing yet");
+	@ui Function<void(string)> say = (line) => {
+		said.value = line;
+		Console.print(f"> {line}");
+	};
+	Command open = commands.action("file.open", "Open File", () => {
+		FilePicker.open(FilePickerOptions(), (found) => {
+			PickedFile file = found[0];
+			bool isKept = file.keep() != null;
+			file.read((part) => { Console.print(f"> read '{string.fromBytes(part)}'"); }, () => {
+				say(f"opened {file.name}, {file.size || -1} bytes, kept {isKept}");
+			});
+		});
+	});
+	Command save = commands.action("file.save", "Save File", () => {
+		FilePicker.save(FilePickerOptions(defaultFileName = "btrc-ui-test.txt"), (file) => file.writeText("La la la"), (file) => {
+			say(f"saved {file.name}, {file.size || -1} bytes");
+		});
+	});
+	return UI.window("Files", 390.0, 800.0).body(UI.column([UI.button(save), UI.button(open), UI.label(said.value)], 12.0));
+}
+
+@requires(volume >= 0.0) f64 halfOf(f64 volume) {
+	return volume / 2.0;
+}
+
+void main() {
+	Vector<string> words = Runtime.args();
+	string part = words[1];
+	UI.run((commands) => {
+		if (part == "files") {
+			return [files(commands)];
+		}
+		if (part == "contract") {
+			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
+			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
+		}
+		return [controls(commands, words[2].parseI64() || 0)];
+	});
+}
