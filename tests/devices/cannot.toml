@@ -446,6 +446,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "iOS shows one app at a time, and this test runs btrc-drive beside the app that it drives"
+on = ["iphone"]
+tests = [
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
 why = "AppKit is the UI of macOS alone"
 on = ["iphone"]
 tests = [
