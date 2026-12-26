@@ -3,7 +3,7 @@
 import Library.Core.Concurrency.MainQueue;
 import Library.Interop.Qt.Qt;
 import Library.System.Env;
-import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, UIBackend};
+import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, QtWords, UIBackend};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.{QtServices, UIServices};
 import Library.UI.ThemeCatalog;
@@ -60,6 +60,7 @@ public class QtApplication implements IUIApplication {
 		}
 		Qt qt = startQt();
 		QApplication application = makeQApplication(qt);
+		QTranslator words = speakForPerson(qt);
 		QGuiApplication.setQuitOnLastWindowClosed(qt, false);
 		self.qt = qt;
 		self.another = another;
@@ -83,6 +84,7 @@ public class QtApplication implements IUIApplication {
 				connection.close();
 			}
 			self.end(end);
+			words.end();
 			application.end();
 		}
 		qt.settle();

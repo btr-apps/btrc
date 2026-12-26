@@ -67,6 +67,7 @@ modules = [
 	"Backends/QtPictures.btrc",
 	"Backends/QtText.btrc",
 	"Backends/QtWindow.btrc",
+	"Backends/QtWords.btrc",
 	"Services/QtServices.btrc",
 ]
 

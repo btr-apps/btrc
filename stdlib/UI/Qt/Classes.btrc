@@ -1,4 +1,7 @@
 //! The classes of a C++ library that this package uses. `btrc-build bind` wrote this file from the headers of version 6.12.0.
+//!
+//! Any function of C++ can call handlers and replaced functions of the program before it returns. When one of those throws, the function here
+//! that has called C++ throws that error, after C++ has done its work. So each can throw but the ones that read a field, and `on` and `as`.
 
 import Library.UI.Qt.Raw;
 import Library.Interop.Qt.{Qt, QtMemory, QtObject, QtTables, QtValue};
@@ -121,6 +124,20 @@ public class QCoreApplication extends QObject {
 	public static void quit(Qt qt) {
 		QCoreApplication_quit();
 		qt.settle();
+	}
+
+	/// `installTranslator(QTranslator * messageFile)`.
+	public static bool installTranslator(Qt qt, QTranslator? messageFile) {
+		bool answer = QCoreApplication_installTranslator(messageFile == null ? 0 : messageFile.address);
+		qt.settle();
+		return answer;
+	}
+
+	/// `translate(const char * context, const char * key, const char * disambiguation, int n)`.
+	public static string translate(Qt qt, string context, string key, string? disambiguation = null, i32 n = -1) {
+		QtWords3 answer = QCoreApplication_translate(context, key, disambiguation, n);
+		qt.settle();
+		return qt.takenText(answer.w0, answer.w1, answer.w2);
 	}
 
 }
@@ -510,6 +527,81 @@ u64 codeOfQWidgetPaintEvent(Qt qt) {
 public class QPaintDevice extends QtValue {
 	public QPaintDevice(QtMade made) {
 		super(made);
+	}
+
+}
+
+/// `QTranslator`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QTranslator extends QObject {
+	public QTranslator(QtMade made) {
+		super(made);
+	}
+
+	/// `load(const QLocale & locale, const QString & filename, const QString & prefix, const QString & directory, const QString & suffix)`.
+	@inline
+	public bool load(QLocale locale, string filename, string prefix = "", string directory = "", string suffix = "") {
+		u64 filenameText = self.qt.newText(filename);
+		u64 prefixText = self.qt.newText(prefix);
+		u64 directoryText = self.qt.newText(directory);
+		u64 suffixText = self.qt.newText(suffix);
+		bool answer = QTranslator_load(self.address, locale.address, filenameText, prefixText, directoryText, suffixText);
+		self.qt.endText(filenameText);
+		self.qt.endText(prefixText);
+		self.qt.endText(directoryText);
+		self.qt.endText(suffixText);
+		self.qt.settle();
+		return answer;
+	}
+
+}
+
+/// Makes an object with `QTranslator.QTranslator`.
+public QTranslator makeQTranslator(Qt qt, QObject? parent = null) {
+	u64 place = qt.space(16);
+	new_makeQTranslator(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QTranslator(QtMade.object(qt, place));
+}
+
+/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.
+public QtMade beginQTranslator(Qt qt, QObject? parent = null) {
+	u64 place = qt.space(16);
+	new_makeQTranslator(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QtMade.extended(qt, place, "QTranslator", 14, 3, 5, [(6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QLocale`.
+/// These functions are only in the headers of C++, so this can't have them: `swap(QLocale)`, `toShort(QString,bool*)`, `toUShort(QString,bool*)`, `toInt(QString,bool*)`, `toUInt(QString,bool*)`, `toLong(QString,bool*)`, `toULong(QString,bool*)`, `toLongLong(QString,bool*)`, `toULongLong(QString,bool*)`, `toFloat(QString,bool*)`, `toDouble(QString,bool*)`, `toString(long)`, `toString(ulong)`, `toString(short)`, `toString(ushort)`, `toString(int)`, `toString(uint)`, `toString(int,int,char32_t)`, `toString(uint,int,char32_t)`, `toString(long,int,char32_t)`, `toString(ulong(number),int,char32_t)`, `toString(short,int,char32_t)`, `toString(ushort,int,char32_t)`, `toString(float,char,int)`, `toString(QDateTime,QString)`, `toCurrencyString(short,QString)`, `toCurrencyString(ushort,QString)`, `toCurrencyString(int,QString)`, `toCurrencyString(uint,QString)`, `toCurrencyString(float,QString,int)`, `quoteString(QString,QuotationStyle)`.
+public class QLocale extends QtValue {
+	public QLocale(QtMade made) {
+		super(made);
+	}
+
+	/// `system()`.
+	public static QLocale system(Qt qt) {
+		QtWords3 answer = QLocale_system();
+		qt.settle();
+		u64 place = qt.space(8);
+		qt.memory.write(place + 0, answer.w0);
+		return QLocale(QtMade.value(qt, place, (u64 at) => endOfQLocale(at)));
+	}
+
+}
+
+/// `QLibraryInfo`.
+/// These functions are only in the headers of C++, so this can't have them: `location(LibraryLocation)`.
+public class QLibraryInfo extends QtValue {
+	public QLibraryInfo(QtMade made) {
+		super(made);
+	}
+
+	/// `path(LibraryPath p)`.
+	public static string path(Qt qt, QLibraryInfoLibraryPath p) {
+		QtWords3 answer = QLibraryInfo_path(i32(p));
+		qt.settle();
+		return qt.takenText(answer.w0, answer.w1, answer.w2);
 	}
 
 }
@@ -2271,6 +2363,9 @@ public QFontMetricsF makeQFontMetricsF(Qt qt, QFont font) {
 	qt.settle();
 	return QFontMetricsF(QtMade.value(qt, place, (u64 at) => endOfQFontMetricsF(at)));
 }
+
+/// `QLibraryInfo::LibraryPath`. `Qml2ImportsPath` is `QmlImportsPath`.
+public enum QLibraryInfoLibraryPath : i32 { PrefixPath = 0, DocumentationPath = 1, HeadersPath = 2, LibrariesPath = 3, LibraryExecutablesPath = 4, BinariesPath = 5, PluginsPath = 6, QmlImportsPath = 7, ArchDataPath = 8, DataPath = 9, TranslationsPath = 10, ExamplesPath = 11, TestsPath = 12, SettingsPath = 100 }
 
 /// `Qt::ColorScheme`.
 public enum QtColorScheme : i32 { Unknown = 0, Light = 1, Dark = 2 }
