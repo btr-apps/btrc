@@ -31,28 +31,6 @@ PlatformError unixPathError(PlatformError e, string path) {
 	return e.at(path);
 }
 
-/// Connects `sock` to a socket file, waiting as long as it takes.
-void connectUnixSocket(WinSocket sock, string path) {
-	try {
-		connect(sock.raw(), encodeUnixPath(path), i32(SOCKADDR_UN.byteSize()));
-		return;
-	} catch (PlatformError e) {
-		if (e.kind != ErrorKind.WouldBlock) {
-			throw e;
-		}
-	}
-	MemoryRange<WSAPOLLFD> waiting = MemoryRange.allocate<WSAPOLLFD>(1);
-	i16 happened = 0;
-	while (happened == 0) {
-		// Before version 2004 of Windows 10, `WSAPoll` doesn't tell of a connection that failed.
-		happened = sock.waitFor(waiting, i16(POLLOUT()), SocketDeadline.after(WIN_CONNECT_CHECK_MS));
-		i32 failed = sock.takeError();
-		if (failed != 0) {
-			throw PlatformError("connect", failed);
-		}
-	}
-}
-
 /// A socket together with the alarm that ends the waits at it.
 class WinUnixSocket {
 	@closes private const WinSocket sock;
@@ -133,14 +111,11 @@ class PlatformUnixStream {
 	}
 
 	static PlatformUnixStream connect(string path) {
+		SOCKADDR_UN address = encodeUnixPath(path);
 		try {
-			WinSocket sock = WinSocket.openUnix();
-			try {
-				connectUnixSocket(sock, path);
-			} catch (IError e) {
-				sock.close();
-				throw e;
-			}
+			WinSocket sock = WinSocket.openUnix((raw) => {
+				connect(raw, address, i32(SOCKADDR_UN.byteSize()));
+			});
 			return PlatformUnixStream(WinUnixSocket.own(sock), path);
 		} catch (PlatformError e) {
 			throw unixPathError(e, path);
@@ -226,14 +201,11 @@ class PlatformUnixListener {
 	}
 
 	static PlatformUnixListener bind(string path, i32 backlog) {
+		SOCKADDR_UN address = encodeUnixPath(path);
 		try {
-			WinSocket sock = WinSocket.openUnix();
-			try {
-				bind(sock.raw(), encodeUnixPath(path), i32(SOCKADDR_UN.byteSize()));
-			} catch (IError e) {
-				sock.close();
-				throw e;
-			}
+			WinSocket sock = WinSocket.openUnix((raw) => {
+				bind(raw, address, i32(SOCKADDR_UN.byteSize()));
+			});
 			PlatformUnixListener listener = PlatformUnixListener(WinUnixSocket.own(sock), path);
 			try {
 				// Nobody can connect before `listen`.

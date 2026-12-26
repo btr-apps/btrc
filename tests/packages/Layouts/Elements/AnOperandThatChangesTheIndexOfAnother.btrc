@@ -1,0 +1,27 @@
+//! Moved from test_array_elements.Elements.
+
+import Library.Testing.Test;
+
+class O { public i32 i = 0; public i32[4] a = [1, 2, 3, 4]; public i32[2][4] rows = [[1, 2, 3, 4], [5, 6, 7, 8]]; public O() {} }
+
+i32[4] later(O o) { o.i = 90000000; return [1, 2, 3, 4]; }
+
+i32 row(O o) { o.i = 90000000; return 1; }
+
+i32 next(O o) { o.i = 90000000; return 0; }
+
+void tell(string what, Function<i32()> code) { try { Console.print(f"{what} {code()}"); } catch (IndexError e) { Console.print(f"{what} caught {e.index}"); } }
+
+@test void anOperandThatChangesTheIndexOfAnother() {
+	Test.prints([
+		"array caught 90000000", "row caught 90000000", "sum 1", "both caught 90000000", "before 1", "write 0",
+		"part 0",
+	]);
+	tell("array", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return later(o)[o.i]; } return -1; });
+	tell("row", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.rows[row(o)][o.i]; } return -1; });
+	tell("sum", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i + next(o)]; } return -1; });
+	tell("both", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i] + next(o) + o.a[o.i]; } return -1; });
+	tell("before", () => { O o = O(); if (o.i >= 0 && o.i < 4) { return o.a[o.i] + next(o); } return -1; });
+	tell("write", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.a[o.i] = next(o); return o.a[0]; } return -1; });
+	tell("part", () => { O o = O(); if (o.i >= 0 && o.i < 4) { o.rows[1][o.i] = next(o); return o.rows[1][0]; } return -1; });
+}

@@ -194,6 +194,10 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// Fills the range with zeros, for keys and other secrets: the C compiler doesn't leave it out, even if nothing reads the
 	/// memory again. It allocates nothing, so a destructor can call it. `@wipe(self.state)` does it for an array in an object.
+	///
+	/// It reaches this memory alone. What was read out of it can have left copies in registers and on the stack, and
+	/// `@dataIndependentTiming` clears those. A secret number that is passed as an argument stays with the caller, above all in
+	/// builds without optimization: the default, debug and live ones. So a secret is passed as a `MemoryRange`.
 	@when(T : bitwise) @realtime @send @writes public void wipe() {
 		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), self.length * @sizeOf<T>());
 	}
