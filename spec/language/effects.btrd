@@ -86,6 +86,9 @@ Effect uiEffect();
 /// such as a `MemoryRange`, and a secret result is written to such memory. In a build for live reload, copies in the
 /// function's own variables stay too: only what it called is cleared there.
 ///
+/// A lambda that uses a secret variable of the function has a copy of it in memory of its own, which nobody wipes when the
+/// lambda is released.
+///
 /// An `@inline` function is code of its caller, so the caller has the annotation.
 @irreducible("@dataIndependentTiming")
 Effect dataIndependentTimingEffect();
