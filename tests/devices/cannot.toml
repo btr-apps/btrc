@@ -79,7 +79,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
 ]
@@ -216,6 +216,21 @@ tests = [
 	"tests.test_debugger.Debugger.test_threads",
 	"tests.test_debugger.Debugger.test_throw",
 	"tests.test_debugger.Debugger.test_values",
+]
+
+[[cannot]]
+why = "looks at this computer: runs the packages of btrc tests here. On a device it's `btrc-build test --on=<device>`"
+on = ["iphone", "iphone27", "ipad", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+run = false
+tests = [
+	"tests.test_btrc_tests.Packages.test_every_test_of_the_packages_passes",
+]
+
+[[cannot]]
+why = "reads settings that only macOS has"
+on = ["iphone", "iphone27", "ipad"]
+tests = [
+	"tests.test_net_trust.TestTrust.test_settings_of_macos_are_read",
 ]
 
 [[cannot]]
