@@ -21,8 +21,6 @@ const f64 LAYOUT_EPS = 0.001;
 
 const i64 MAX_SOLVER_TRACKS = 128;
 /// The room beside and above the text of a label.
-const f64 LABEL_ROOM_ACROSS = 8.0;
-const f64 LABEL_ROOM_DOWN = 4.0;
 /// How large a picture or what an app draws is, if the app doesn't say it.
 const Size UNKNOWN_SIZE = Size(80.0, 28.0);
 
@@ -325,13 +323,18 @@ public class LayoutEngine {
 	/// How high the label in slot `s` is with `lines` lines of its text.
 	@inline @ui private f64 labelHeight(NodeStorage st, i64 s, LaidText laid, i64 lines) {
 		i64 most = st.mostLines[s];
-		return Math.max(20.0, f64(most > 0 ? Math.min(most, lines) : lines) * laid.whole.lineHeight + LABEL_ROOM_DOWN);
+		return self.wholePixels(f64(most > 0 ? Math.min(most, lines) : lines) * laid.whole.lineHeight);
+	}
+
+	/// `length` in whole pixels, never less than it is. A label is as large as its text, so without this a text could lose its last
+	/// word to a rounding.
+	@inline @ui private f64 wholePixels(f64 length) {
+		return Math.ceil(length * self.solvedScale - COLUMN_EPS) / self.solvedScale;
 	}
 
 	/// Breaks the texts of the first `count` nodes for the widths that they got. Returns whether one has another height now.
 	@ui private bool breakLabels(NodeStorage st, i64 count, f64 scale) {
 		LayoutFrame fr = self.frame;
-		f64 inset = 2.0 * textInsetOf(ControlKind.Label);
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = fr.topoSlots[i];
@@ -344,11 +347,11 @@ public class LayoutEngine {
 			}
 			LaidText laid = self.laidText(st, s);
 			// As wide as the label is on the screen, in whole pixels.
-			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left - inset;
+			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left;
 			i64 lines = laid.whole.lines;
 			f64 broken = laid.width;
 			i64 brokenLines = laid.broken;
-			if (width > 0.0 && width < laid.whole.width) {
+			if (width > 0.0 && width < laid.whole.width - COLUMN_EPS) {
 				if (width != broken) {
 					broken = width;
 					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fonts[s], width);
@@ -393,7 +396,7 @@ public class LayoutEngine {
 				case ControlKind.Label:
 					LaidText laid = self.laidText(st, s);
 					least = mw > 0.0 ? mw : 0.0;
-					mw = mw > 0.0 ? mw : Math.max(24.0, laid.whole.width + LABEL_ROOM_ACROSS);
+					mw = mw > 0.0 ? mw : self.wholePixels(laid.whole.width);
 					mh = mh > 0.0 ? mh : self.labelHeight(st, s, laid, laid.lines);
 				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
 					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
@@ -795,13 +798,13 @@ public class LayoutEngine {
 			return 0;
 		}
 		self.solvedTree = null;
+		self.solvedScale = backingScale;
 		i64 dirty = self.solveAll(tree, rootSlot, viewportWidth, viewportHeight, backingScale);
 		self.solvedTree = tree;
 		self.solvedChanges = changes;
 		self.solvedRoot = rootHandle;
 		self.solvedWidth = viewportWidth;
 		self.solvedHeight = viewportHeight;
-		self.solvedScale = backingScale;
 		return dirty;
 	}
 
