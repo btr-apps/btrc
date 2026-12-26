@@ -112,8 +112,8 @@ public class ChannelStream {
 	}
 
 	/// How long `close` waits for room for the last frame, in milliseconds (null for no limit). It is two seconds at first.
-	public void setCloseTimeout(i32? timeoutMs) {
-		self.closeTimeoutMs = SocketDeadline.checked(timeoutMs);
+	@noThrow public void setCloseTimeout(i32? timeoutMs) {
+		self.closeTimeoutMs = timeoutMs;
 	}
 
 	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.

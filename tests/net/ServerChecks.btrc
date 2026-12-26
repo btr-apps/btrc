@@ -22,7 +22,7 @@ HTTPRoutes routesOfChecks() {
 		i64 count = 0;
 		return HTTPUpload((bytes) => {
 			count += bytes.length;
-		}, () => HTTPResponse.withText(200, count.toString()));
+		}, () => HTTPResponse.withText(200, f"{count}"));
 	});
 	routes.webSocket("/echo", (request, socket) => WebSocketListener((message) => {
 		socket.send(message.text);
@@ -52,7 +52,7 @@ void checkRequests(HTTPClient client, string url, string version) {
 	Expect.equal(good, THREADS * REQUESTS);
 	string got = client.get(f"{url}/long").bodyText();
 	Expect.isTrue(got == letters(LONG_BYTES), f"{got.length} bytes");
-	Expect.equal(client.postText(f"{url}/count", letters(LONG_BYTES)).bodyText(), LONG_BYTES.toString());
+	Expect.equal(client.postText(f"{url}/count", letters(LONG_BYTES)).bodyText(), f"{LONG_BYTES}");
 }
 
 /// Sends messages over a web socket, one when the answer to the one before has come.

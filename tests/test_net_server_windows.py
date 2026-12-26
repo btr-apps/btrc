@@ -36,7 +36,7 @@ class OnWindows:
         with real_headers.system("windows", test) as sdk:
             compiler = native_sdks._script(cls.tmp / "cc", sdk.compiler)
             with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
-                result = build(package, cls.tmp / "store", target="windows", processor=sdk.processor, jobs=4, profile=profile)
+                result = build(package, cls.tmp / "store", target="windows", jobs=4, profile=profile)
             if result.diagnostics:
                 raise AssertionError("\n".join(map(str, result.diagnostics)))
             sources = result.outputs or sorted(map(str, (package / "build").rglob("*.c")))

@@ -3,7 +3,6 @@
 import Library.Core.Bytes.ByteStream;
 import Library.Crypto.X509Certificate;
 import Library.Net.SocketAddr;
-import Library.Net.SocketDeadline;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSHandshake;
@@ -60,18 +59,18 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (null for no limit). `readExact` and `readAll` make many reads.
-	public void setReadTimeout(i32? timeoutMs) {
-		self.engine.setReadTimeout(SocketDeadline.checked(timeoutMs));
+	@noThrow public void setReadTimeout(i32? timeoutMs) {
+		self.engine.setReadTimeout(timeoutMs);
 	}
 
 	/// Limits how long one `write` or `writeAll` takes, in milliseconds (null for no limit), however slowly the peer reads.
-	public void setWriteTimeout(i32? timeoutMs) {
-		self.engine.setWriteTimeout(SocketDeadline.checked(timeoutMs));
+	@noThrow public void setWriteTimeout(i32? timeoutMs) {
+		self.engine.setWriteTimeout(timeoutMs);
 	}
 
 	/// Limits how long `close` waits for a peer that isn't reading, in milliseconds (null for no limit).
-	public void setCloseTimeout(i32? timeoutMs) {
-		self.engine.setCloseTimeout(SocketDeadline.checked(timeoutMs));
+	@noThrow public void setCloseTimeout(i32? timeoutMs) {
+		self.engine.setCloseTimeout(timeoutMs);
 	}
 
 	/// Reads decrypted application data into `buffer`, and returns 0 once the peer has ended its side with `close_notify`; any other end is an

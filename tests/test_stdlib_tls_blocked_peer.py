@@ -321,7 +321,7 @@ string run(string what, bool full, i32 writeTimeoutMs) {
 				ready(peer);
 				peer.setReadTimeout(1000);
 				stream.setReadTimeout(1000);
-				stream.setWriteTimeout(writeTimeoutMs);
+				stream.setWriteTimeout(writeTimeoutMs < 0 ? null : writeTimeoutMs);
 				i64 start = Clock.monotonicMillis();
 				string said = act(what, stream, peer, far, near);
 				i64 took = Clock.monotonicMillis() - start;

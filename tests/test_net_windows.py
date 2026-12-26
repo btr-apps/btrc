@@ -36,8 +36,8 @@ class TestNetOnWindows(unittest.TestCase):
         shutil.copytree(PROGRAM, self.dir / "NetChecks", ignore=shutil.ignore_patterns("build"))
         certificate(self, self.dir)
 
-    def build(self, target: str = "", processor: str = "") -> build.Result:
-        result = build.build(self.dir / "NetChecks", self.dir / "store", target=target, processor=processor, jobs=4)
+    def build(self, target: str = "") -> build.Result:
+        result = build.build(self.dir / "NetChecks", self.dir / "store", target=target, jobs=4)
         self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
         return result
 
@@ -51,7 +51,7 @@ class TestNetOnWindows(unittest.TestCase):
         with real_headers.system("windows", self) as sdk:
             compiler = native_sdks._script(self.dir / "cc", sdk.compiler)
             with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
-                result = self.build("windows", sdk.processor)
+                result = self.build("windows")
             sources = result.outputs or sorted(map(str, (self.dir / "NetChecks" / "build").rglob("*.c")))
             sdk.libraries += ("-lws2_32", "-lcrypt32")
             program = sdk.link(sources, self.dir, "net.exe")

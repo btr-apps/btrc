@@ -43,13 +43,13 @@ public class TCPStream extends ByteStream implements ITransport {
 	}
 
 	/// Limits how long one `read` waits for data, in milliseconds (null for no limit). `readExact` and `readAll` make many reads.
-	public void setReadTimeout(i32? timeoutMs) {
-		self.readTimeoutMs = SocketDeadline.checked(timeoutMs);
+	@noThrow public void setReadTimeout(i32? timeoutMs) {
+		self.readTimeoutMs = timeoutMs;
 	}
 
 	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (null for no limit), however slowly the peer reads.
-	public void setWriteTimeout(i32? timeoutMs) {
-		self.writeTimeoutMs = SocketDeadline.checked(timeoutMs);
+	@noThrow public void setWriteTimeout(i32? timeoutMs) {
+		self.writeTimeoutMs = timeoutMs;
 	}
 
 	/// Ends every read and write from now on at `deadlineNs`, a time of `Clock.monotonicNanos()`, also where its own time-out is longer. Null
