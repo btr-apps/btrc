@@ -1,6 +1,7 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
-# system could do it, but that the test doesn't look there. A test that has moved to tests/packages says there itself what it needs.
+# system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
+# passes there or not by chance. A test that has moved to tests/packages says there itself what it needs.
 
 [[cannot]]
 why = "iOS lets no app start another program"
@@ -20,9 +21,17 @@ tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started",
 	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
 	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
-	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
 	"tests.test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error",
 	"tests.test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path",
+]
+
+[[cannot]]
+why = "iOS lets no app start another program"
+on = ["iphone"]
+run = false
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
 ]
 
 [[cannot]]

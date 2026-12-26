@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import faulthandler
+import fcntl
 import functools
 import importlib
 import json
@@ -45,6 +46,7 @@ LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
+LEFT_OUT = "cannot.toml leaves it out"
 
 
 @functools.cache
@@ -256,13 +258,27 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             follow(given, room, Path(temporary))
 
 
+def listed(name: str) -> list[dict]:
+    """What `cannot.toml` says of this device."""
+    return [each for each in tomllib.loads(Path(__file__).with_name("cannot.toml").read_text())["cannot"] if name in each["on"]]
+
+
 def judged(name: str, how: str, test: str, why: str) -> list[str]:
     """How a test ended, seen by what `cannot.toml` says of it on this device."""
-    listed = tomllib.loads(Path(__file__).with_name("cannot.toml").read_text())["cannot"]
-    reason = next((each["why"] for each in listed if name in each["on"] and test in each["tests"]), "")
+    reason = next((each["why"] for each in listed(name) if test in each["tests"]), "")
     if reason and how == "passed":
         return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
-    return ["can't", test, reason] if reason and how == "FAILED" else [how, test, why]
+    return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
+
+
+def leave_out(name: str, classes: list[str]) -> None:
+    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing."""
+    for test in (test for each in listed(name) if not each.get("run", True) for test in each["tests"]):
+        of, _, method = test.rpartition(".")
+        if of in classes:
+            module, _, kind = of.rpartition(".")
+            kind = getattr(importlib.import_module(module), kind)
+            setattr(kind, method, unittest.skip(LEFT_OUT)(getattr(kind, method)))
 
 
 def replace_build(name: str) -> None:
@@ -366,6 +382,7 @@ def main(words: list[str]) -> int:
     if words[0] == "tests":
         replace_build(words[1])
         be_patient(words[2:])
+        leave_out(words[1], words[2:])
         if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
             spare_others(words[1])
         started(device(words[1]))
@@ -380,6 +397,8 @@ def main(words: list[str]) -> int:
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
+    using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
+    fcntl.flock(using, fcntl.LOCK_SH)
     again = [sys.executable, "-B", "-m", "tests.devices.suite"]
     if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
         return 1
@@ -390,14 +409,20 @@ def main(words: list[str]) -> int:
     gate, running = threading.Condition(), set()
 
     def tidy() -> None:
-        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it."""
+        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
+        runner has the store, it stays."""
         while True:
             added = [file for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours]
             if sum(file.stat().st_size for file in added if file.exists()) <= ROOM:
                 return
             if not running:
-                for file in added:
-                    file.unlink(missing_ok=True)
+                try:
+                    fcntl.flock(using, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    for file in added:
+                        file.unlink(missing_ok=True)
+                except BlockingIOError:
+                    pass
+                fcntl.flock(using, fcntl.LOCK_SH)
                 return
             gate.wait()
 
