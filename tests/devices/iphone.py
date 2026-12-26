@@ -200,6 +200,7 @@ class Simulator(Device):
                 if "SIMCTL_CHILD_TMPDIR" in variables:
                     variables["SIMCTL_CHILD_BTRC_TMPDIR"] = variables["SIMCTL_CHILD_TMPDIR"]
                 held.enter_context(alone(self.home / "screen"))
+                self.end_last()
                 held.enter_context(alone(shown))
                 for file in {output, errors}:
                     held.callback(lambda file=file: streams.write(file.read_bytes(), errors=file is not output) if file.exists() else None)
@@ -210,6 +211,7 @@ class Simulator(Device):
                 output.touch()
                 variables |= {"SIMCTL_CHILD_BTRC_OUTPUT": str(output), "SIMCTL_CHILD_BTRC_ERRORS": str(errors), "SIMCTL_CHILD_BTRC_GO": str(go)}
                 pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables).rpartition(" ")[2])
+                (self.home / "last").write_text(str(pid))
             with contextlib.closing(select.kqueue()) as queue:
                 queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD,
                                              select.KQ_NOTE_EXIT | NOTE_EXITSTATUS)], 0)
@@ -222,6 +224,14 @@ class Simulator(Device):
                     raise
             status = os.waitstatus_to_exitcode(ended[0].data)
             return status if status >= 0 else 128 - status
+
+    def end_last(self) -> None:
+        """Ends the last app if it still runs: a test that kills its program ends only the process here. Who has the screen calls it."""
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            pid = (self.home / "last").read_text()
+            running = subprocess.run(["/bin/ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout
+            if f"/{self.found()['udid']}/data/Containers/Bundle/Application/" in running:
+                os.kill(int(pid), signal.SIGKILL)
 
     def picture(self, file: Path) -> None:
         xcrun("simctl", "io", self.known, "screenshot", "--type=png", file)
