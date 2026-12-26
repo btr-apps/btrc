@@ -282,20 +282,11 @@ class AndroidMIDIListener {
 	}
 }
 
-/// Begins to listen once there is an app.
-@send void listenForDevices(Mutex<Vector<AndroidMIDIListener>> listeners, IMIDIChanges changes) {
-	MidiManager? manager = midiManager();
-	if (manager != null) {
-		MutexGuard<Vector<AndroidMIDIListener>> guard = listeners.lock();
-		if (guard.value.isEmpty) {
-			guard.value.push(AndroidMIDIListener(manager, changes));
-		}
-	}
-}
-
 /// Android's MIDI service. The app can come after it, since Android makes the activity when `main` has ended.
 class MIDIManagerBackend implements IMIDIBackend {
-	private const Mutex<Vector<AndroidMIDIListener>> listeners = Mutex<Vector<AndroidMIDIListener>>([]);
+	/// Who wants to hear of changes, and what hears them once there is an app.
+	private IMIDIChanges? changes = null;
+	private AndroidMIDIListener? listener = null;
 	private const Atomic<bool> isUsed = Atomic<bool>(true);
 
 	MIDIManagerBackend() {}
@@ -305,20 +296,31 @@ class MIDIManagerBackend implements IMIDIBackend {
 	}
 
 	@exclusive public Vector<MIDIDevice> devices() {
+		self.hear();
 		return androidPorts().map((each) => each.device);
 	}
 
 	public void listen(IMIDIChanges changes) {
-		Mutex<Vector<AndroidMIDIListener>> listeners = self.listeners;
 		Atomic<bool> isUsed = self.isUsed;
-		listenForDevices(listeners, changes);
+		self.changes = changes;
+		self.hear();
+		// The end of the listener waits for a call of Android's that still runs, and Android's main thread may not wait. So this function
+		// doesn't have it: whoever hears of a change asks for the devices, and `devices` listens then.
 		AndroidApp.whenShown(() => {
 			if (isUsed.get()) {
-				listenForDevices(listeners, changes);
 				changes.tell();
 			}
 			return isUsed.get();
 		});
+	}
+
+	/// Begins to listen once there is an app.
+	private void hear() {
+		IMIDIChanges? changes = self.changes;
+		MidiManager? manager = midiManager();
+		if (self.listener == null && changes != null && manager != null) {
+			self.listener = AndroidMIDIListener(manager, changes);
+		}
 	}
 
 	public i64? lookPause { get => null; }
