@@ -78,12 +78,12 @@ def _objc_encoding(surf: Surface, result: str, params: list[dict]) -> str:
 
 
 def _effects(surf: Surface, kind: str, spec: dict) -> tuple[str, dict[str, str]]:
-    """What a closure promises, and whether its end waits and says so, by the thread that C calls it on."""
+    """What a closure promises, and how its class says which thread C calls it on, and whether its end waits."""
     said = spec.get("thread", "")
     check_bind(bool(said) == bool(spec.get("realtime")), f"{kind} '{spec['name']}' {surf.main('thread')}")
-    waits = surf.part("cbEnd", said or "realtime")
+    waits, own = surf.part("cbEnd", said or "realtime"), surf.part("cbThread", said or "realtime")
     return surf.part("thread", said or "realtime"), {
-        "waits": waits, "wait_flag": surf.part("wrapper", "trueBool" if waits else "zeroBool")}
+        "waits": waits, "thread": own, "wait_flag": surf.part("wrapper", "trueBool" if waits else "zeroBool")}
 
 
 def _norm_closed(val, is_void: bool, surf: Surface) -> str:
@@ -205,8 +205,7 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> list[str]:
         what, cb, known, name, effects, "", "cb_handler", {"cbBlockCtx": "blk_ctx"} if is_block
         else {}, "staticTrampDecl" if no_ctx else "trampDecl", takes_context(cb))
     return [*blocks, surf.part("cb", "blkClass" if is_block else "cbStaticClass" if no_ctx else "cbClass").format(
-        name=name, fn_type=fn_type, tramp=f"_tramp_{name}", **waits,
-        rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool"))]
+        name=name, fn_type=fn_type, tramp=f"_tramp_{name}", **waits)]
 
 
 def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: RawUnit, called,
