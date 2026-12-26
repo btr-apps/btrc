@@ -3,7 +3,7 @@
 import Library.Fonts.GlyphOutline;
 
 /// How far a curve may be from the straight lines that it's drawn with, in pixels.
-const f32 TOLERANCE = 0.05;
+const f32 TOLERANCE = 0.01;
 const i64 MOST_STEPS = 64;
 /// No letter is drawn larger than this. A painter draws larger ones from the outline.
 const i64 MOST_SIDE = 4096;

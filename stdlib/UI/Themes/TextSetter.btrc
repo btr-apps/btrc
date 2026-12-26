@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
-import Library.Fonts.{FontFace, FontFamily, FontFile};
+import Library.Fonts.{FontFace, FontFamily, FontFile, KeySigns};
 import Library.Geometry.Rect;
 import Library.System.App;
 import Library.UI.Layout.TextLines;
@@ -14,6 +14,10 @@ const i64 ELLIPSIS = 0x2026;
 const f64 ANY_WIDTH = 1e12;
 /// A place that comes out this much too narrow, in points, still counts as wide enough: a layout adds and takes away what `measure` returned.
 const f64 ROUNDING = 0.01;
+/// The lines of the signs of keys are this wide, as part of the text's size, and so much wider with each of the steps from weight 100 to 900.
+const f64 KEY_PEN = 0.018;
+const f64 KEY_PEN_GROWS = 0.0155;
+const i64 KEY_WEIGHTS = 9;
 
 /// A text's letters in their places. Whoever shows a text keeps one and has it filled again when the text or its place changes, and then it asks
 /// for no memory unless the text is longer than all before.
@@ -54,8 +58,14 @@ public class TextSetter {
 	public const State<i64> changed = State<i64>(0);
 	private const Vector<LoadedFont> fonts = [];
 	private const Vector<LoadedFace> faces = [];
+	/// The signs of keys for texts of the weights 100 to 900.
+	private const Vector<KeySigns> signs = [];
 
-	public TextSetter() {}
+	public TextSetter() {
+		for (i64 step = 1; step <= KEY_WEIGHTS; step += 1) {
+			self.signs.push(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS));
+		}
+	}
 
 	/// How much room `text` takes. Its lines are at most `width` wide, and there are at most `lines` of them, or as many as it needs if that's 0.
 	/// The width is that of its longest line, without the space after its last letter. A text without letters has the height of a line.
@@ -95,8 +105,8 @@ public class TextSetter {
 			if (line.isCut) {
 				// The dots stand where they'd stand as a part of the line, so the line is set once more only as far as numbers go.
 				FontPen pen = penAfter(setting, text, at, line.end);
-				f64 place = pen.add(ELLIPSIS);
-				into.glyphs.push(PlacedGlyph(u16(pen.glyph), f32(area.x + left + place), f32(y), i32(line.end)));
+				pen.add(ELLIPSIS);
+				into.glyphs.push(pen.placed(area.x + left, y, line.end));
 			}
 			at = line.next;
 			count += 1;
@@ -115,7 +125,7 @@ public class TextSetter {
 		f64? asked = style.cut;
 		FontFace? face = self.faceFor(type.shipped.sourceFor(style.weight), fit.axis, own != null ? own : asked != null ? asked : style.size);
 		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
-		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits);
+		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.signsFor(style.weight));
 		if (face == null) {
 			return TextSetting(null, line, style.line * 0.75);
 		}
@@ -124,6 +134,11 @@ public class TextSetter {
 		f64 ascent = above != null ? above * style.size : face.ascent * size;
 		f64 descent = below != null ? below * style.size : face.descent * size;
 		return TextSetting(face, line, (style.line - ascent - descent) * 0.5 + ascent);
+	}
+
+	/// The signs of keys that go with a text as heavy as `weight`.
+	@ui private KeySigns signsFor(f64 weight) {
+		return self.signs[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
 	}
 
 	/// The font of `source` at a weight and a cut, or null while it's made.
