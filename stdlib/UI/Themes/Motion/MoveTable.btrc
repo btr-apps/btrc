@@ -49,8 +49,8 @@ public class MoveTable {
 		return self.steps[i64(number) - 1];
 	}
 
-	/// Works out what `seconds` do on each spring.
-	void begin(f64 seconds) {
+	/// Works out what `seconds` do on each spring, before the rows move by them.
+	public void begin(f64 seconds) {
 		for (i64 i = 0; i < self.moves.length; i += 1) {
 			Spring? spring = self.moves[i].spring;
 			if (spring != null) {

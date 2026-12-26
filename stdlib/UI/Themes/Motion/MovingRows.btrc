@@ -198,10 +198,9 @@ public class MovingRows {
 		}
 	}
 
-	/// Takes all rows that move on by `seconds`. A row that comes to rest with that is still among those that move until `endFrame`, so that
+	/// Takes all rows that move on by `seconds`, after the same `seconds` began in the table. A row that comes to rest with that is still among those that move until `endFrame`, so that
 	/// its last numbers are drawn too.
 	public void tick(f64 seconds) {
-		self.table.begin(seconds);
 		for (i64 i = 0; i < self.count; i += 1) {
 			i64 row = self.moving[i];
 			for (i64 group = 0; group < self.groups; group += 1) {

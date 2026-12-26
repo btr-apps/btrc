@@ -16,12 +16,12 @@ const f32 PART_REST = 1.0 / 2048.0;
 /// shadow grows out of nothing, as in CSS.
 ///
 /// ```btrc ignore
-/// rows.put(3, appearance.look(Piece.Button, part));
+/// rows.put(3, appearance.look(Piece.Button, part), part);
 /// part.isPressed = true;
 /// rows.go(3, appearance.look(Piece.Button, part), appearance, Piece.Button, part);
 /// // In each frame:
 /// rows.tick(seconds);
-/// for (i64 i = 0; i < rows.count; i += 1) { table[rows.movingAt(i)] = rows.row(rows.movingAt(i)); }
+/// for (i64 i = 0; i < rows.count; i += 1) { table[rows.movingAt(i)] = rows.rowOf(rows.movingAt(i)); }
 /// bool isNextNeeded = rows.endFrame();
 /// ```
 ///
@@ -42,9 +42,9 @@ public class LookRows {
 			limits[at] = isColorAt(at) ? COLOR_REST : at >= AT_WHOLE || at == AT_CONTENT || at == AT_NOISE ? PART_REST : POINT_REST;
 		}
 		self.rows = MovingRows(startsOfLook(), limits, self.table);
-		MemoryRange<f32> near = MemoryRange.allocate<f32>(SHAPE_WIDTH);
+		MemoryRange<f32> near = MemoryRange.allocate<f32>(SHAPE_VECTORS);
 		near.fill(PART_REST);
-		self.outlines = MovingRows([0, SHAPE_WIDTH], near, self.table);
+		self.outlines = MovingRows([0, SHAPE_VECTORS], near, self.table);
 	}
 
 	/// How many rows there are.
@@ -74,11 +74,10 @@ public class LookRows {
 		self.outlineOf = larger;
 	}
 
-	/// Lets `row` look like `look` at once, and forgets how it moved: a part that has just come into its place, a cell with another item, or what
-	/// a part comes from when it arrives.
-	public void put(i64 row, Look look, bool isRightToLeft = false) {
-		LookNumbers(self.mixing, isRightToLeft).write(look, self.rows.next);
-		self.rows.next[AT_CONTENT] = fourOf(1.0, 0.0, 0.0, 0.0);
+	/// Lets `row` look like `look`, which is that of `part`, at once, and forgets how it moved: a part that has just come into its place, a cell
+	/// with another item, or what a part comes from when it arrives.
+	public void put(i64 row, Look look, Part part) {
+		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.rows.put(row);
 		self.shape(row, look.shape, 0);
 	}
@@ -86,8 +85,7 @@ public class LookRows {
 	/// Lets `row` go to `look`, which is that of `part`. `appearance` says how each change of it moves. `whole` is `Change.Arrive` for a part that
 	/// has just come, whose row has what it comes from, and `Change.Leave` for one that goes.
 	public void go(i64 row, Look look, Appearance appearance, Piece piece, Part part, Change whole = Change.Form) {
-		LookNumbers(self.mixing, part.isRightToLeft).write(look, self.rows.next);
-		self.rows.next[AT_CONTENT] = fourOf(contentOf(look, part), 0.0, 0.0, 0.0);
+		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.settle(row);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
 			if (self.rows.isOther(row, group)) {
@@ -98,15 +96,6 @@ public class LookRows {
 		if (look.shape != null || self.outlineOf[row] >= 0) {
 			self.shape(row, look.shape, self.table.numberOf(appearance.move(Change.Form, piece, part, 0.0)));
 		}
-	}
-
-	/// How large what's on the surface is drawn, when it moves with the surface.
-	private static f64 contentOf(Look look, Part part) {
-		f64 side = Math.min(part.width, part.height);
-		if (!look.movesContent || side <= 0.0) {
-			return 1.0;
-		}
-		return Math.max(0.0, side == part.width ? 1.0 + look.wider / side : 1.0 + look.higher / side);
 	}
 
 	/// Which change the numbers of `group` are.
@@ -170,8 +159,8 @@ public class LookRows {
 		self.settleLine(row, AT_LINE, AT_LINE_FORM);
 		self.settlePaint(row, AT_TEXT);
 		self.settlePaint(row, AT_ICON);
-		self.settleLine(row, AT_INNER_RING, AT_INNER_RING + 3);
-		self.settleLine(row, AT_RING, AT_RING + 3);
+		self.settleLine(row, AT_INNER_RING, AT_INNER_RING + 4);
+		self.settleLine(row, AT_RING, AT_RING + 4);
 	}
 
 	/// Whether nothing of the paint `at` is in `next`, and whether nothing of it is seen now in `row`.
@@ -200,23 +189,23 @@ public class LookRows {
 
 	private void settlePaint(i64 row, i64 paint) {
 		MemoryRange<f32x4> next = self.rows.next;
-		i64 line = paint + 2;
-		f32x4 end = self.rows.endAt(row, line);
-		f32x4 to = next[line];
-		if (self.isGone(paint)) {
-			next[line] = end;
-		} else if (self.isUnseen(row, paint)) {
-			self.rows.set(row, line, to);
-		} else if (lieOf(to) == PAINT_FLAT && blendOf(to) == blendOf(end)) {
-			// One color looks the same wherever its ends lie, so the gradient that it was goes into it as it is.
-			next[line] = end;
-		} else if (to.w != end.w) {
+		i64 ends = paint + 2;
+		i64 way = paint + 3;
+		f32x4 was = self.rows.endAt(row, way);
+		f32x4 to = next[way];
+		bool isBlendOther = blendOf(to) != blendOf(was);
+		if (self.isGone(paint) || !isBlendOther && lieOf(to) == PAINT_FLAT && !self.isUnseen(row, paint)) {
+			// What goes keeps its form. One color looks the same wherever its ends lie, so a gradient goes into it as it is.
+			next[ends] = self.rows.endAt(row, ends);
+			next[way] = was;
+		} else if (isBlendOther || lieOf(to) != lieOf(was) || self.isUnseen(row, paint)) {
 			// A gradient and a light at the pointer have nothing between them, nor have two blends.
-			self.rows.set(row, line, to);
+			self.rows.set(row, ends, next[ends]);
+			self.rows.set(row, way, to);
 		} else {
 			// The shorter way around.
-			f64 turn = f64(to.x - end.x);
-			next[line] = f32x4(end.x + f32(turn - 360.0 * Math.round(turn / 360.0)), to.y, to.z, to.w);
+			f64 turn = f64(to.x - was.x);
+			next[way] = f32x4(was.x + f32(turn - 360.0 * Math.round(turn / 360.0)), to.y, 0.0, 0.0);
 		}
 	}
 
@@ -240,22 +229,123 @@ public class LookRows {
 		self.outlines.finish();
 	}
 
-	/// What the painter shows of `row` in this frame. `shapeTo` is the number of its outline plus one, whose distances `copyOutline` gives.
-	public LookRow row(i64 row) {
-		LookNumbers numbers = LookNumbers(self.mixing);
-		LookRow seen = LookRow();
-		seen.ground = self.colors(numbers, row, AT_GROUND);
-		seen.groundLine = self.line(row, AT_GROUND);
-		seen.groundPaint = self.paint(row, AT_GROUND);
-		seen.over = self.colors(numbers, row, AT_OVER);
-		seen.overLine = self.line(row, AT_OVER);
-		seen.overPaint = self.paint(row, AT_OVER);
-		seen.text = self.colors(numbers, row, AT_TEXT);
-		seen.textLine = self.line(row, AT_TEXT);
-		seen.textPaint = self.paint(row, AT_TEXT);
-		seen.icon = self.colors(numbers, row, AT_ICON);
-		seen.iconPaint = self.paint(row, AT_ICON);
-		self.showEdge(seen, numbers, row, i64(LINE_EDGE), AT_EDGE, AT_EDGE_FORM);
-		return seen;
+	/// What the painter shows of `row` in this frame. No width, blur or size is below 0, wherever a spring goes.
+	public LookRow rowOf(i64 row) {
+		LookNumbers numbers = LookNumbers(self.mixing, false);
+		LookRow look = LookRow();
+		look.ground = self.colorsOf(numbers, row, AT_GROUND);
+		look.groundLine = self.lineOf(row, AT_GROUND);
+		look.groundPaint = self.paintOf(row, AT_GROUND);
+		look.over = self.colorsOf(numbers, row, AT_OVER);
+		look.overLine = self.lineOf(row, AT_OVER);
+		look.overPaint = self.paintOf(row, AT_OVER);
+		look.text = self.colorsOf(numbers, row, AT_TEXT);
+		look.textLine = self.lineOf(row, AT_TEXT);
+		look.textPaint = self.paintOf(row, AT_TEXT);
+		look.icon = self.colorsOf(numbers, row, AT_ICON);
+		look.iconPaint = self.paintOf(row, AT_ICON);
+		for (i64 line = 0; line < 4; line += 1) {
+			i64 paint = line == i64(LINE_EDGE) ? AT_EDGE : line == i64(LINE_SECOND) ? AT_LINE : line == i64(LINE_INNER_RING) ? AT_INNER_RING : AT_RING;
+			f32x4 form = self.rows.shownAt(row, line == i64(LINE_EDGE) ? AT_EDGE_FORM : line == i64(LINE_SECOND) ? AT_LINE_FORM : paint + 4);
+			look.edges[line] = self.colorsOf(numbers, row, paint);
+			look.edgeLines[line] = self.lineOf(row, paint);
+			look.edgeForms[line] = EdgeForm(Math.max(form.x, f32(0.0)), form.y, form.z);
+			look.edgePaints[line] = self.paintOf(row, paint) + 65536 * u32(form.w);
+		}
+		f32x4 size = self.rows.shownAt(row, AT_SIZE);
+		look.corners = atLeast(self.rows.shownAt(row, AT_CORNERS), f32(0.0));
+		look.larger = size.xy;
+		look.melts = Math.max(size.z, f32(0.0));
+		look.smooth = Math.clamp01(size.w);
+		look.contentScale = Math.max(self.rows.shownAt(row, AT_CONTENT).x, f32(0.0));
+		f32x4 glass = self.rows.shownAt(row, AT_GLASS);
+		look.blur = Math.max(glass.x, f32(0.0));
+		look.saturation = Math.max(glass.y, f32(0.0));
+		look.bend = glass.z;
+		look.light = Math.max(glass.w, f32(0.0));
+		look.noise = Math.max(self.rows.shownAt(row, AT_NOISE).x, f32(0.0));
+		look.isMaterial = look.blur > 0.0 || look.bend != 0.0 || look.saturation != 1.0 ? 1 : 0;
+		f32x4 fade = self.rows.shownAt(row, AT_FADE);
+		look.opacity = Math.clamp01(fade.x);
+		look.softness = Math.max(fade.y, f32(0.0));
+		look.size = Math.max(self.rows.shownAt(row, AT_WHOLE).x, f32(0.0));
+		look.shift = self.rows.shownAt(row, AT_SHIFT).xy;
+		look.shape = u32(self.outlineOf[row] + 1);
+		return self.withShadows(look, numbers, row);
 	}
+
+	/// The same into the row of a table that is `into`, which is as long as one.
+	public void copy(i64 row, MemoryRange<f32x4> into) {
+		into.reinterpret<LookRow>()[0] = self.rowOf(row);
+	}
+
+	private PaintColors colorsOf(LookNumbers numbers, i64 row, i64 paint) {
+		f32x4 from = self.rows.shownAt(row, paint);
+		f32x4 to = self.rows.shownAt(row, paint + 1);
+		f32x4 seen = numbers.seen(from);
+		return PaintColors(seen, from == to ? seen : numbers.seen(to));
+	}
+
+	private PaintLine lineOf(i64 row, i64 paint) {
+		f32x4 ends = self.rows.shownAt(row, paint + 2);
+		f64 angle = f64(self.rows.shownAt(row, paint + 3).x) * Math.pi() / 180.0;
+		return PaintLine(f32x2(f32(Math.cos(angle)), f32(Math.sin(angle))), ends.x, ends.y, ends.z, ends.w);
+	}
+
+	/// The numbers of how a paint lies and how it blends. One whose two colors are the same is flat, wherever they lie.
+	private u32 paintOf(i64 row, i64 paint) {
+		f32x4 way = self.rows.shownAt(row, paint + 3);
+		bool isFlat = self.rows.shownAt(row, paint) == self.rows.shownAt(row, paint + 1);
+		return (isFlat ? PAINT_FLAT : lieOf(way)) + 256 * blendOf(way);
+	}
+
+	/// Gives `look` the shadows of `row`.
+	private LookRow withShadows(LookRow look, LookNumbers numbers, i64 row) {
+		LookRow next = look;
+		for (i64 i = 0; i < LOOK_SHADOWS + LOOK_INNER_SHADOWS; i += 1) {
+			f32x4 color = self.rows.shownAt(row, AT_SHADOWS + 2 * i);
+			if (color.w <= 0.0) {
+				continue;
+			}
+			f32x4 form = self.rows.shownAt(row, AT_SHADOWS + 2 * i + 1);
+			ShadowRow shadow = ShadowRow(numbers.seen(color), form.xy, Math.max(form.z, f32(0.0)), form.w);
+			if (i < LOOK_SHADOWS) {
+				next.shadows[i] = shadow;
+				next.shadowCount = u32(i + 1);
+			} else {
+				next.innerShadows[i - LOOK_SHADOWS] = shadow;
+				next.innerShadowCount = u32(i - LOOK_SHADOWS + 1);
+			}
+		}
+		return next;
+	}
+
+	/// The outlines that a painter needs as rows of a table: `LookRow.shape` is the number of one plus one. Those that moved in this frame are
+	/// the ones that `movingOutlineAt` gives, until `endFrame`.
+	public i64 outlineLength { get => self.outlines.length; }
+	public i64 outlineCount { get => self.outlines.count; }
+
+	public i64 movingOutlineAt(i64 place) {
+		return self.outlines.movingAt(place);
+	}
+
+	/// Writes the distances of `outline` into `into`, four in each vector.
+	public void copyOutline(i64 outline, MemoryRange<f32x4> into) {
+		for (i64 at = 0; at < SHAPE_VECTORS; at += 1) {
+			into[at] = atLeast(self.outlines.shownAt(outline, at), f32(0.0));
+		}
+	}
+}
+
+/// How a paint lies and how it blends, from the fourth vector of its numbers.
+@inline u32 lieOf(f32x4 way) {
+	return u32(way.y) % 256;
+}
+
+@inline u32 blendOf(f32x4 way) {
+	return u32(way.y) / 256;
+}
+
+@inline @realtime f32x4 atLeast(f32x4 v, f32 least) {
+	return f32x4(Math.max(v.x, least), Math.max(v.y, least), Math.max(v.z, least), Math.max(v.w, least));
 }

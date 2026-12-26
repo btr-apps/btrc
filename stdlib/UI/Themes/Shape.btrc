@@ -5,8 +5,8 @@ import Library.Geometry.Point;
 
 /// In how many directions a shape has its distance, and how many vectors of four numbers that makes. All shapes have the same directions, so
 /// that every one can go over into every other, and the painter needs only one way to draw them.
-public const i64 SHAPE_DIRECTIONS = 360;
-public const i64 SHAPE_WIDTH = 90;
+const i64 SHAPE_DIRECTIONS = 360;
+const i64 SHAPE_VECTORS = 90;
 
 /// How many straight lines stand for the arc of a corner, and for the curve from a side into it.
 const i64 ARC_STEPS = 12;
@@ -46,7 +46,7 @@ public struct ShapePoint {
 /// }
 /// ```
 public class Shape {
-	private const MemoryRange<f32x4> distances = MemoryRange.allocate<f32x4>(SHAPE_WIDTH);
+	private const MemoryRange<f32x4> distances = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
 
 	/// The shape with these distances, which are as many as you like, equally far from each other.
 	public Shape(Vector<f64> distances) {
@@ -137,7 +137,7 @@ public class Shape {
 
 	/// Writes the distances into `row`, four in each vector.
 	public void write(MemoryRange<f32x4> row) {
-		row.copyRange(0, self.distances, 0, SHAPE_WIDTH);
+		row.copyRange(0, self.distances, 0, SHAPE_VECTORS);
 	}
 }
 
