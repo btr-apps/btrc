@@ -69,9 +69,6 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.look = look;
 		self.measurer = AndroidTextMeasurer(look);
 		self.measurer.sizeOfView = (handle) => @weak(self)?.sizeOf(handle) || Size(FINGER, FINGER);
-		self.asked.report = (error) => {
-			@weak(self)?.live?.report(error);
-		};
 		self.events = AndroidEvents(self);
 		self.menus = AndroidMenus((view) => @weak(self)?.nodeOf(view) || Handle());
 		self.input = AndroidInput((at) => @weak(self)?.openMenu(at) == true);
@@ -144,6 +141,7 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
+		self.asked.session = session;
 		self.isCalm = self.reducesMotion;
 		self.followWindow();
 	}

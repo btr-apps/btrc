@@ -4,7 +4,7 @@ import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.AndroidLook;
 import Library.UI.Question;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Values;
+import Library.UI.Tree.{Session, Values};
 
 /// `DialogInterface.BUTTON_POSITIVE`, `BUTTON_NEGATIVE` and `BUTTON_NEUTRAL`. Android has no more. The first stands at the end of their line,
 /// the second before it, and the third at the start.
@@ -40,9 +40,7 @@ class AndroidQuestion {
 	private AndroidAnswers? answers = null;
 	private AndroidLeaving? leaving = null;
 	/// Tells the app of an error in what it does with an answer.
-	@ui Function<void(IError)> report = (error) => {
-		tellOfError(error);
-	};
+	@weak UISession? session = null;
 
 	/// Whether a dialog of Android is over the window.
 	bool isShown { get => self.dialog != null; }
@@ -76,7 +74,6 @@ class AndroidQuestion {
 			return;
 		}
 		Vector<i32> buttons = buttonsFor(question);
-		@ui Function<void(IError)> report = self.report;
 		AndroidAnswers answers = AndroidAnswers((_dialog, button) => {
 			try {
 				for (i64 place = 0; place < buttons.length; place += 1) {
@@ -86,7 +83,7 @@ class AndroidQuestion {
 					}
 				}
 			} catch (IError error) {
-				report(error);
+				@weak(self)?.tell(error);
 			}
 		});
 		self.answers = answers;
@@ -95,7 +92,7 @@ class AndroidQuestion {
 			try {
 				question.leave();
 			} catch (IError error) {
-				report(error);
+				@weak(self)?.tell(error);
 			}
 		});
 		self.leaving = leaving;
@@ -135,6 +132,15 @@ class AndroidQuestion {
 		if (button != null) {
 			View_setFocusedByDefault(button, true);
 			View_requestFocus(button);
+		}
+	}
+
+	@noThrow private void tell(IError error) {
+		UISession? session = self.session;
+		if (session != null) {
+			session.report(error);
+		} else {
+			tellOfError(error);
 		}
 	}
 
