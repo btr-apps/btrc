@@ -141,10 +141,10 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
 			preferred = host;
 		}
-		bool apart = alignedByteLength > VK_ZEROS_BYTES && !memory.blocks.types.reachesAll && (usage & (BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE)) == 0;
+		bool apart = alignedByteLength > VK_ZEROS_BYTES && !memory.blocks.types.reachesAll() && (usage & (BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE)) == 0;
 		VkPlace at = apart ? memory.placeBuffer(buf, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : memory.placeBuffer(buf, preferred, host);
 		placed = at;
-		return VkBufferEntry(buf, at, at.block.mapped, byteLength, alignedByteLength);
+		return VkBufferEntry(buf, at, apart ? null : at.block.mapped, byteLength, alignedByteLength);
 	} catch (IError err) {
 		vkDestroyBuffer(memory.device, buf);
 		if (placed != null) {

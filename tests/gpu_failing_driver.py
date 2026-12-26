@@ -139,6 +139,22 @@ void makeBuffer(GPUDevice dev) {
 	} finally { made.close(); }
 }
 
+/// Reads what is new, so that zeros come first, and writes to a buffer that is too large for the memory that the CPU can
+/// reach on some cards.
+void useNew(Rig rig) {
+	GPUDevice dev = rig.dev;
+	GPUTexture texture = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, COPY_BOTH); try {
+	GPUBuffer large = dev.createBuffer(131072, BUFFER_USAGE_STORAGE | COPIED); try {
+		GPUCommandEncoder enc = dev.createCommandEncoder();
+		enc.copyTextureToBuffer(TextureRegion(texture.id, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256));
+		enc.copyBufferToBuffer(large.id, 0, rig.pixels.id, 2048, 64);
+		large.writeBytes(16, floats([1.0]));
+		dev.queue.submit(enc.finish());
+		large.writeBytes(0, floats([2.0]));
+		large.readBytes(0, 64);
+	} finally { large.close(); } } finally { texture.close(); }
+}
+
 void makeTextures(Rig rig) {
 	GPUDevice dev = rig.dev;
 	GPUTexture stored = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 2); try {
@@ -397,6 +413,7 @@ void failEverything(Function<IStage()> open, Function<Kernels()> kernels, Vector
 		Operation("open a device", (rig) => openDevice(rig)),
 		Operation("make a buffer", (rig) => makeBuffer(rig.dev)),
 		Operation("make textures", (rig) => makeTextures(rig)),
+		Operation("use what is new", (rig) => useNew(rig)),
 		Operation("make pipelines", (rig) => makePipelines(rig.dev, rig.kernels())),
 		Operation("compile shaders", (rig) => compileShaders(rig)),
 		Operation("make a swapchain", (rig) => makeSwapchain(rig)),

@@ -113,7 +113,9 @@ class VulkanFailureTests(unittest.TestCase):
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
             cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE", "-isystem", str(include)]
-            program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread"])
+            # lavapipe's memory can all be reached by the CPU. Without this, no buffer would lie apart, as large ones do on a card.
+            apart = Changed("Library.GPU.VulkanMemory", {"VkMemoryTypes__reachesAll": "return false;"})
+            program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own, apart], cc, ["-lm", "-lpthread"])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader), **vulkan_layer(tmp)}
             cls.output, _ = run_tool([str(program)], timeout=600, env=env)
             log = tmp / "layer.txt"
