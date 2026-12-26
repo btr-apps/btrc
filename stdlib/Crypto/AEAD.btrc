@@ -1,0 +1,131 @@
+//! AEAD: encryption that also shows any change to a text or to the data beside it, as AES-GCM and ChaCha20-Poly1305 do it.
+
+import Library.Core.Bytes.Bytes;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+
+/// How many bytes the tag behind a sealed text has.
+public const i64 AEAD_TAG_BYTES = 16;
+
+/// A cipher with its key and all the memory that it needs: `AESGCM(key).seal(nonce, text, aad)`.
+///
+/// A sealed text is as long as the text and the tag behind it. Additional data, `aad`, is checked with it and isn't in it. A nonce must never
+/// be used for two texts under one key. The object wipes its key when it ends, and isn't for two threads at once.
+public abstract class AEAD {
+	/// The cipher's name, for the text of an error.
+	const string title;
+	/// The length of a nonce.
+	public const i64 nonceBytes;
+	/// The longest text that the cipher's counter allows.
+	private const i64 maxTextBytes;
+
+	AEAD(string title, i64 nonceBytes, i64 maxTextBytes) {
+		self.title = title;
+		self.nonceBytes = nonceBytes;
+		self.maxTextBytes = maxTextBytes;
+	}
+
+	/// Starts a text under the key and a nonce.
+	abstract void start(const MemoryRange<u8> nonce);
+
+	/// Encrypts or decrypts the text in place.
+	abstract void xor(MemoryRange<u8> text);
+
+	/// The tag of the encrypted text and of `aad`, as two words with the first byte the lowest.
+	abstract (u64, u64) tag(const MemoryRange<u8> text, const MemoryRange<u8> aad);
+
+	/// Wipes what a text left behind.
+	@noThrow abstract void forget();
+
+	private void requireText(i64 length) {
+		if (length > self.maxTextBytes) {
+			throw InvalidArgumentError(f"a text for {self.title} is longer than its counter allows");
+		}
+	}
+
+	/// How many bytes of text `sealed` has in front of its tag.
+	private i64 textLength(const MemoryRange<u8> sealed) {
+		i64 length = sealed.length - AEAD_TAG_BYTES;
+		if (length < 0) {
+			throw AuthenticationError(f"a text sealed with {self.title} is shorter than its tag");
+		}
+		self.requireText(length);
+		return length;
+	}
+
+	/// Encrypts `buffer` in place, all but its last 16 bytes, which get the tag. Allocates nothing.
+	@dataIndependentTiming public void sealInPlace(const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
+		i64 length = buffer.length - AEAD_TAG_BYTES;
+		if (length < 0) {
+			throw InvalidArgumentError("the buffer has no room for a tag");
+		}
+		self.requireText(length);
+		MemoryRange<u8> text = buffer.sliceTo(length);
+		self.start(nonce);
+		self.xor(text);
+		var (low, high) = self.tag(text, aad);
+		Bytes.writeU64LE(buffer, length, low);
+		Bytes.writeU64LE(buffer, length + 8, high);
+	}
+
+	/// Whether the last 16 bytes of `sealed` are the tag of the `length` before them. Starts the cipher, and wipes its state if they aren't.
+	private bool isGenuine(const MemoryRange<u8> nonce, const MemoryRange<u8> sealed, i64 length, const MemoryRange<u8> aad) {
+		self.start(nonce);
+		var (low, high) = self.tag(sealed.sliceTo(length), aad);
+		u64 difference = (low ^ Bytes.readU64LE(sealed, length)) | (high ^ Bytes.readU64LE(sealed, length + 8));
+		bool genuine = ConstantTime.isZeroU64(difference) == 1;
+		if (!genuine) {
+			self.forget();
+		}
+		return genuine;
+	}
+
+	/// Checks the tag in the last 16 bytes of `buffer`, and only then decrypts what is before it, in place. Allocates nothing.
+	/// Throws `AuthenticationError` if the tag is wrong, and leaves the buffer as it was.
+	@dataIndependentTiming public void openInPlace(const MemoryRange<u8> nonce, MemoryRange<u8> buffer, const MemoryRange<u8> aad) {
+		i64 length = self.textLength(buffer);
+		if (!self.isGenuine(nonce, buffer, length, aad)) {
+			throw AuthenticationError(f"a text sealed with {self.title} or its additional data was changed");
+		}
+		self.xor(buffer.sliceTo(length));
+	}
+
+	/// Writes the encrypted `text` and its tag to the first bytes of `out`, which may be where `text` is. Allocates nothing.
+	@dataIndependentTiming public void sealInto(const MemoryRange<u8> nonce, const MemoryRange<u8> text, const MemoryRange<u8> aad, MemoryRange<u8> out) {
+		if (out.length - AEAD_TAG_BYTES < text.length) {
+			throw InvalidArgumentError("the output has no room for the text and its tag");
+		}
+		out.copyFrom(text);
+		self.sealInPlace(nonce, out.sliceTo(text.length + AEAD_TAG_BYTES), aad);
+	}
+
+	/// Checks the tag of `sealed`, and only then decrypts its text to the first bytes of `out`, which may be where `sealed` is.
+	/// Throws `AuthenticationError` if the tag is wrong, and leaves zeros in `out`. Allocates nothing.
+	@dataIndependentTiming public void openInto(const MemoryRange<u8> nonce, const MemoryRange<u8> sealed, const MemoryRange<u8> aad, MemoryRange<u8> out) {
+		i64 length = self.textLength(sealed);
+		if (out.length < length) {
+			throw InvalidArgumentError("the output has no room for the text");
+		}
+		MemoryRange<u8> text = out.sliceTo(length);
+		if (!self.isGenuine(nonce, sealed, length, aad)) {
+			text.wipe();
+			throw AuthenticationError(f"a text sealed with {self.title} or its additional data was changed");
+		}
+		text.copyFrom(sealed);
+		self.xor(text);
+	}
+
+	/// The encrypted `text` and its tag.
+	public MemoryRange<u8> seal(const MemoryRange<u8> nonce, const MemoryRange<u8> text, const MemoryRange<u8> aad) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(text.length + AEAD_TAG_BYTES);
+		self.sealInto(nonce, text, aad, out);
+		return out;
+	}
+
+	/// The text of `sealed`. Throws `AuthenticationError` if it or `aad` was changed.
+	public MemoryRange<u8> open(const MemoryRange<u8> nonce, const MemoryRange<u8> sealed, const MemoryRange<u8> aad) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.textLength(sealed));
+		self.openInto(nonce, sealed, aad, out);
+		return out;
+	}
+}

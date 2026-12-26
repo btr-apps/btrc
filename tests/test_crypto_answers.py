@@ -82,7 +82,7 @@ GCM_NONCES = [
 
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, ASN1, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, Legacy, NISTCurve, SHA256, SHA3, SHA512, X25519};
+import Library.Crypto.{AEAD, AESGCM, ASN1, BLAKE2b, BLAKE2s, ChaCha20, ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, Legacy, NISTCurve, SHA256, SHA3, SHA512, X25519};
 import Library.System.Terminal;
 
 MemoryRange<u8> bytes(i64 index) {
@@ -90,6 +90,13 @@ MemoryRange<u8> bytes(i64 index) {
 }
 
 /// Encrypts and decrypts `length` bytes of a pattern as `cipher`, in place and into another buffer, and shows the result.
+AEAD cipherWith(bool aes, MemoryRange<u8> key) {
+	if (aes) {
+		return AESGCM(key);
+	}
+	return ChaCha20Poly1305(key);
+}
+
 void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryRange<u8> nonce) {
 	MemoryRange<u8> plain = MemoryRange.allocate<u8>(length);
 	for (i64 i = 0; i < length; i += 1) {
@@ -101,26 +108,14 @@ void seal(string cipher, i64 length, i64 aadLength, MemoryRange<u8> key, MemoryR
 	work.copyRange(0, plain, 0, length);
 	MemoryRange<u8> apart = MemoryRange.allocate<u8>(length + 16);
 	MemoryRange<u8> back = MemoryRange.allocate<u8>(length);
-	if (cipher == "chacha") {
-		ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, plain, aad, apart, scratch);
-		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, work.subrange(0, length), aad, work, scratch);
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, apart, aad, back, scratch);
-		bool alike = ConstantTime.equals(work, apart);
-		ChaCha20Poly1305.openIntoWithScratch(key, nonce, work, aad, work.subrange(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
-		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
-	} else {
-		AESGCMKey aes = AESGCMKey(key);
-		AESGCMScratch scratch = AESGCMScratch();
-		AESGCM.sealIntoWithScratch(aes, nonce, plain, aad, apart, scratch);
-		AESGCM.sealIntoWithScratch(aes, nonce, work.subrange(0, length), aad, work, scratch);
-		AESGCM.openIntoWithScratch(aes, nonce, apart, aad, back, scratch);
-		bool alike = ConstantTime.equals(work, apart);
-		AESGCM.openIntoWithScratch(aes, nonce, work, aad, work.subrange(0, length), scratch);
-		alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
-		Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
-	}
+	AEAD made = cipherWith(cipher != "chacha", key);
+	made.sealInto(nonce, plain, aad, apart);
+	made.sealInto(nonce, work.subrange(0, length), aad, work);
+	made.openInto(nonce, apart, aad, back);
+	bool alike = ConstantTime.equals(work, apart);
+	made.openInto(nonce, work, aad, work.subrange(0, length));
+	alike = alike && ConstantTime.equals(back, plain) && ConstantTime.equals(work.subrange(0, length), plain);
+	Stdio.writeStdout(f"{alike} {Hex.encode(apart)}\\n");
 }
 
 /// Hashes and signs the first `n` bytes of `text` for every `n`, with the same objects throughout and in pieces of 1, 2, 3 and more bytes.
@@ -252,9 +247,9 @@ void run(string what) {
 			}
 		}
 	} else if (what == "gcm") {
-		MemoryRange<u8> sealed = AESGCM.seal(bytes(2), bytes(3), bytes(4), bytes(5));
+		MemoryRange<u8> sealed = AESGCM(bytes(2)).seal(bytes(3), bytes(4), bytes(5));
 		Console.print(Hex.encode(sealed));
-		Console.print(Hex.encode(AESGCM.open(bytes(2), bytes(3), sealed, bytes(5))));
+		Console.print(Hex.encode(AESGCM(bytes(2)).open(bytes(3), sealed, bytes(5))));
 	} else if (what == "der") {
 		for (i64 i = 2; i < Runtime.args().length; i += 1) {
 			try {
@@ -573,8 +568,8 @@ class TestKeysStayInside(LimitsTestCase):
         for number, (module, statement, says) in enumerate((
             ("AESBlocks", "Console.print(AESRoundKeys(key).rounds);", "E0115"),
             ("GHASH", "GHASHKey(key).wipe();", "E0115"),
-            ("AESGCM", "Console.print(AESGCMKey(key).round.rounds);", "E0115"),
-            ("AESGCM", "Console.print(AESGCMKey(key).hash.powers.length);", "E0115"),
+            ("AESGCM", "Console.print(AESGCM(key).key.round.rounds);", "E0115"),
+            ("AESGCM", "Console.print(AESGCM(key).key.hash.powers.length);", "E0115"),
         )):
             with self.subTest(statement), self.assertRaisesRegex(AssertionError, says):
                 self.build(f"Outside{number}", f"import Library.Crypto.{module};\n\nvoid main() {{ {key}{statement} }}\n")

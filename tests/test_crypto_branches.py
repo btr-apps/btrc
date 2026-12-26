@@ -40,7 +40,7 @@ BigInt number(i64 index) {
 
 MemoryRange<u8> seal(bool aes, MemoryRange<u8> key, MemoryRange<u8> text) {
 	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
-	return aes ? AESGCM.seal(key, nonce, text, nonce) : ChaCha20Poly1305.seal(key, nonce, text, nonce);
+	return aes ? AESGCM(key).seal(nonce, text, nonce) : ChaCha20Poly1305(key).seal(nonce, text, nonce);
 }
 
 MemoryRange<u8> push(MemoryRange<u8> key, MemoryRange<u8> text) {
@@ -59,7 +59,7 @@ MemoryRange<u8> refuse(bool aes, MemoryRange<u8> key, MemoryRange<u8> text, i64 
 	i64 at = text.length + changed;
 	sealed[at] ^= 1;
 	try {
-		return aes ? AESGCM.open(key, nonce, sealed, nonce) : ChaCha20Poly1305.open(key, nonce, sealed, nonce);
+		return aes ? AESGCM(key).open(nonce, sealed, nonce) : ChaCha20Poly1305(key).open(nonce, sealed, nonce);
 	} catch (AuthenticationError e) {
 		return "refused".toBytes();
 	}

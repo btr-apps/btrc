@@ -397,24 +397,23 @@ void main() {
 		&& RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA512, msg, pss512);
 	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98 && crtOk);
 
-	// 5. Zero-alloc AESGCMScratch & ChaCha20Poly1305Scratch parity with one-shot AEAD + TLSRecordCipher openRecordInto
+	// 5. Sealing into given memory and one-shot agree + TLSRecordCipher openRecordInto
 	MemoryRange<u8> key32 = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
 	MemoryRange<u8> nonce12 = Hex.decode("a0a1a2a3a4a5a6a7a8a9aaab");
 	MemoryRange<u8> aad = "tls-aad".toBytes();
 	MemoryRange<u8> pt = "zero-alloc-aead-payload-test".toBytes();
-	AESGCMKey aesKey = AESGCMKey(key32);
-	AESGCMScratch aesSc = AESGCMScratch();
+	AESGCM aes = AESGCM(key32);
 	MemoryRange<u8> aesOut = MemoryRange.allocate<u8>(pt.length + 16);
 	MemoryRange<u8> aesDec = MemoryRange.allocate<u8>(pt.length);
-	AESGCM.sealIntoWithScratch(aesKey, nonce12, pt, aad, aesOut, aesSc);
-	AESGCM.openIntoWithScratch(aesKey, nonce12, aesOut, aad, aesDec, aesSc);
-	bool aesParity = ConstantTime.equals(aesOut, aesKey.seal(nonce12, pt, aad)) && ConstantTime.equals(aesDec, pt);
-	ChaCha20Poly1305Scratch ccSc = ChaCha20Poly1305Scratch();
+	aes.sealInto(nonce12, pt, aad, aesOut);
+	aes.openInto(nonce12, aesOut, aad, aesDec);
+	bool aesParity = ConstantTime.equals(aesOut, AESGCM(key32).seal(nonce12, pt, aad)) && ConstantTime.equals(aesDec, pt);
+	ChaCha20Poly1305 chacha = ChaCha20Poly1305(key32);
 	MemoryRange<u8> ccOut = MemoryRange.allocate<u8>(pt.length + 16);
 	MemoryRange<u8> ccDec = MemoryRange.allocate<u8>(pt.length);
-	ChaCha20Poly1305.sealIntoWithScratch(key32, nonce12, pt, aad, ccOut, ccSc);
-	ChaCha20Poly1305.openIntoWithScratch(key32, nonce12, ccOut, aad, ccDec, ccSc);
-	bool ccParity = ConstantTime.equals(ccOut, ChaCha20Poly1305.seal(key32, nonce12, pt, aad)) && ConstantTime.equals(ccDec, pt);
+	chacha.sealInto(nonce12, pt, aad, ccOut);
+	chacha.openInto(nonce12, ccOut, aad, ccDec);
+	bool ccParity = ConstantTime.equals(ccOut, ChaCha20Poly1305(key32).seal(nonce12, pt, aad)) && ConstantTime.equals(ccDec, pt);
 	Console.print(aesParity && ccParity);
 }
 """,

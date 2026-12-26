@@ -69,17 +69,16 @@ void record(TLSCipherSuite suite, MemoryRange<u8> secret, MemoryRange<u8> buffer
 
 void aes(MemoryRange<u8> key, MemoryRange<u8> text) {
 	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
-	AESGCMScratch scratch = AESGCMScratch();
-	AESGCMKey made = AESGCMKey(key);
-	AESGCM.sealInPlace(made, nonce, text, nonce, scratch);
-	AESGCM.openInPlace(made, nonce, text, nonce, scratch);
+	AESGCM cipher = AESGCM(key);
+	cipher.sealInPlace(nonce, text, nonce);
+	cipher.openInPlace(nonce, text, nonce);
 }
 
 void chacha(MemoryRange<u8> key, MemoryRange<u8> text) {
 	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
-	ChaCha20Poly1305Scratch scratch = ChaCha20Poly1305Scratch();
-	ChaCha20Poly1305.sealInPlace(key, nonce, text, nonce, scratch);
-	ChaCha20Poly1305.openInPlace(key, nonce, text, nonce, scratch);
+	ChaCha20Poly1305 cipher = ChaCha20Poly1305(key);
+	cipher.sealInPlace(nonce, text, nonce);
+	cipher.openInPlace(nonce, text, nonce);
 }
 
 /// Has four words of the secret in the variables of its caller.
@@ -191,9 +190,9 @@ void refused(string what, MemoryRange<u8> key, MemoryRange<u8> text) {
 	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
 	try {
 		if (what == "aes") {
-			AESGCM.openInPlace(AESGCMKey(key), nonce, text, nonce, AESGCMScratch());
+			AESGCM(key).openInPlace(nonce, text, nonce);
 		} else {
-			ChaCha20Poly1305.openInPlace(key, nonce, text, nonce, ChaCha20Poly1305Scratch());
+			ChaCha20Poly1305(key).openInPlace(nonce, text, nonce);
 		}
 		throw StateError("it was opened");
 	} catch (AuthenticationError error) {
@@ -288,7 +287,7 @@ MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
 	} else if (words[0] == "refused") {
 		refused(words[1], key, text);
 	} else if (words[0] == "xchacha") {
-		XChaCha20Poly1305.seal(key, fixed.subrange(0, 24), text, fixed).wipe();
+		XChaCha20Poly1305(key).seal(fixed.subrange(0, 24), text, fixed).wipe();
 	} else if (words[0] == "poly1305") {
 		Poly1305.compute(key, text).wipe();
 	} else if (words[0] == "equals") {
