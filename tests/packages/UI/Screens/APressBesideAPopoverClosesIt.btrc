@@ -113,6 +113,29 @@ class Page {
 	}
 }
 
+@test void thePressAfterOneThatIsNoClickOpensThePopoverAgain() {
+	Test.prints([
+		"dragged off its opener: open false false, others 0, name song", "pressed again: open true false, others 0, name song",
+		"the right button on its opener: open false false, others 0, name song", "pressed after that: open true false, others 0, name song",
+	]);
+	Page page = Page();
+	UISession session = page.session;
+	try {
+		press(session, "opener");
+		Point opener = middleOf(session, "opener");
+		drag(session, opener, beside());
+		page.say("dragged off its opener");
+		press(session, "opener");
+		page.say("pressed again");
+		drag(session, opener, opener, MouseButton.Secondary);
+		page.say("the right button on its opener");
+		press(session, "opener");
+		page.say("pressed after that");
+	} finally {
+		session.close();
+	}
+}
+
 @test void aPressClosesOnlyThePopoversThatItIsBeside() {
 	Test.prints([
 		"both: open true true, others 0, name song", "in the first one: open true false, others 0, name song",

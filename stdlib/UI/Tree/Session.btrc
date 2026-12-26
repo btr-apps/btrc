@@ -579,6 +579,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		Pointer now = self.pressing;
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
+		self.host.focus.beginInput();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
 		return self.host.cancelSliderGesture(held) || dragged || pressed;
@@ -627,9 +628,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
+			host.focus.beginInput(); // no click comes of this press, so the next one on the same view counts
 			return false;
 		}
-		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick);
+		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick || pointer.kind == PointerKind.Finger);
 	}
 
 	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
