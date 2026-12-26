@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_game.TestStdlibGame.
+//! Game programs for clocks, collisions, cameras, scenes, tilemaps, input and rendering.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Error;

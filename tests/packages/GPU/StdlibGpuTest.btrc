@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_gpu.TestStdlibGpu.
+//! End-to-end tests for declarative `Library.GPU` (Step 17 Branch A).
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.Handle;
