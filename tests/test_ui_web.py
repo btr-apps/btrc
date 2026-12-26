@@ -342,17 +342,17 @@ class UIWebTest(ChromeTest):
             style("input[type=text]") + ".caretColor", style(".segments label") + ".backgroundColor",
             "[...document.querySelector('canvas').getContext('2d').getImageData(20, 20, 1, 1).data].slice(0, 3).join()"]) + "]")
         light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
-        chrome.prefer(color_scheme="light")
+        chrome.prefer(prefers_color_scheme="light")
         self.shows(chrome, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
         self.assertEqual(chrome.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
                          ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
-        chrome.prefer(color_scheme="dark")
+        chrome.prefer(prefers_color_scheme="dark")
         self.shows(chrome, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
-        chrome.prefer(color_scheme="dark", forced_colors="active")
+        chrome.prefer(prefers_color_scheme="dark", forced_colors="active")
         system = chrome.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
                             "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
         self.shows(chrome, style("input[type=range]") + ".accentColor", system)
-        chrome.prefer(color_scheme="light")
+        chrome.prefer(prefers_color_scheme="light")
         self.press(chrome, "Other Look")
         self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
         self.assertNotIn(light, chrome.ask(look))
