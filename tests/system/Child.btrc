@@ -2,8 +2,8 @@
 
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
-import Library.System.{Directory, Env, File, Path, Process, StdioStream, Terminal};
-import SystemChecks.{ConsoleWindow, SignalChecks};
+import Library.System.{Directory, Env, File, Path, Process, Signal, SignalListener, StdioStream, Terminal};
+import SystemChecks.{ConsoleWindow, GuardChecks, SignalChecks};
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
 const i64 LONGEST_READ_MILLIS = 300000;
@@ -47,8 +47,18 @@ void echo(StdioStream stream) {
 public i32 child(string mode, Vector<string> args, string own) {
 	if (mode == "code") {
 		return i32(args[0].parseI64() || 0);
+	} else if (mode == "parentOfThree") {
+		return parentOfThree(own, args[0]);
 	} else if (mode == "signals") {
 		return signalChild(own);
+	} else if (mode == "endRequest") {
+		return endRequestChild();
+	} else if (mode == "both") {
+		// By turns to its two output streams.
+		for (i64 i = 0; i < 3; i += 1) {
+			Stdio.writeStdout(f"out {i}\n");
+			Stdio.writeStderr(f"error {i}\n");
+		}
 	} else if (mode == "args") {
 		for arg in args {
 			Console.print(f"[{arg}]");
@@ -75,6 +85,17 @@ public i32 child(string mode, Vector<string> args, string own) {
 		while (!text.isEmpty) {
 			Stdio.writeStdout(text);
 			text = Stdio.readStdin(65536);
+		}
+	} else if (mode == "stubborn") {
+		// Is told to end and doesn't. It says when it listens.
+		SignalListener signals = SignalListener([Signal.SIGTERM]);
+		try {
+			Stdio.writeStdout("ready");
+			for (i64 i = 0; i < 1000; i += 1) {
+				signals.next(1000);
+			}
+		} finally {
+			signals.close();
 		}
 	} else if (mode == "echo") {
 		StdioStream stream = Stdio.stream();
@@ -144,11 +165,14 @@ public i32 child(string mode, Vector<string> args, string own) {
 		File.writeText(args[0], "here");
 		Console.print("late");
 	} else if (mode == "beat") {
-		string beats = "x";
-		while (true) {
-			File.writeText(args[0], beats);
-			beats += "x";
-			Clock.sleepMillis(20);
+		File file = File.openAppend(args[0]);
+		try {
+			while (true) {
+				file.writeAll("x".toBytes());
+				Clock.sleepMillis(20);
+			}
+		} finally {
+			file.close();
 		}
 	} else if (mode == "runs") {
 		Console.print(Process.run(own, args).stdout.trim());

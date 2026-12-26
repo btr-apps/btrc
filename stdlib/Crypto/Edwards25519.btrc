@@ -1,6 +1,7 @@
 //! Edwards25519: points of the curve of Ed25519 (RFC 8032), with arithmetic that takes the same time for every secret.
 
 import Library.Crypto.ConstantTime;
+import Library.Crypto.Ed25519Points;
 import Library.Crypto.Field25519;
 import Library.Crypto.Limbs;
 
@@ -8,6 +9,9 @@ import Library.Crypto.Limbs;
 const Field25519 ED25519_D = Field25519([0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]);
 const Field25519 ED25519_2D = Field25519([0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]);
 const Field25519 ED25519_ROOT_OF_MINUS_1 = Field25519([0x61b274a0ea0b0, 0x0d5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]);
+
+/// How many bits of a scalar lie between two that are used at the same doubling: an eighth of 256.
+const i64 ED25519_COMB = 32;
 
 /// A point in extended coordinates `(X : Y : Z : T)`, with `x = X/Z`, `y = Y/Z` and `x y = T/Z`. One without coordinates is the identity.
 struct EdPoint {
@@ -38,6 +42,19 @@ struct EdPoint {
 		Field25519 zz = self.z * q.z;
 		Field25519 d = zz + zz;
 		return EdPoint.finished(b - a, d - c, d + c, b + a);
+	}
+
+	/// This and a multiple of the base point, which has 1 as its `Z`.
+	@dataIndependentTiming @realtime EdPoint plusBase(EdBasePoint q) {
+		Field25519 a = (self.y - self.x) * q.difference;
+		Field25519 b = (self.y + self.x) * q.sum;
+		Field25519 c = self.t * q.product;
+		Field25519 d = self.z + self.z;
+		return EdPoint.finished(b - a, d - c, d + c, b + a);
+	}
+
+	@realtime EdPoint negated() {
+		return EdPoint(Field25519() - self.x, self.y, self.z, Field25519() - self.t);
 	}
 
 	/// The point's 32 bytes.
@@ -91,39 +108,72 @@ struct EdPoint {
 	}
 }
 
-/// The base point `B`, whose `y` is 4/5.
-const EdPoint ED25519_BASE = EdPoint(Field25519([0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]), Field25519([0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]), Field25519([1, 0, 0, 0, 0]), Field25519([0x68ab3a5b7dda3, 0x0eea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7]));
+/// A multiple of the base point as the table has it: `y - x`, `y + x` and `2 d x y`.
+struct EdBasePoint {
+	Field25519 difference = FIELD25519_ONE;
+	Field25519 sum = FIELD25519_ONE;
+	Field25519 product = Field25519();
+}
 
-/// A multiple of a point, worked out with memory that it wipes itself.
+/// `a B + b p` for the base point `B`, worked out with memory that it wipes itself, in the same time for all scalars.
+///
+/// Four bits of `b` choose a multiple of `p` for every fourth doubling. Of `a`, whose bits lie evenly spread in two tables of sums, eight are
+/// used at each of the last 32 doublings, so that `a B` alone takes only those (the comb of Lim and Lee).
 class EdMultiple {
-	/// 0 to 15 times the point.
+	/// 0 to 15 times `p`.
 	private EdPoint[LIMB_CHOICES] multiples = [EdPoint(); LIMB_CHOICES];
 	private EdPoint sum = EdPoint();
 
-	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
-	@dataIndependentTiming EdMultiple(const MemoryRange<u8> scalar, EdPoint p) {
-		if (scalar.length != 32) {
+	/// Scalars are little-endian and have 256 bits. Null leaves out either product: `a`, or `b` and `p`.
+	@dataIndependentTiming EdMultiple(const MemoryRange<u8>? a, const MemoryRange<u8>? b = null, EdPoint? p = null) {
+		if ((a != null && a.length != 32) || (b != null && b.length != 32)) {
 			throw InvalidArgumentError("a scalar for Ed25519 has 32 bytes");
 		}
-		for (i64 i = 1; i < LIMB_CHOICES; i += 1) {
-			self.multiples[i] = self.multiples[i - 1] + p;
+		if (p != null) {
+			for (i64 i = 1; i < LIMB_CHOICES; i += 1) {
+				self.multiples[i] = self.multiples[i - 1] + p;
+			}
 		}
-		for (i64 at = 63; at >= 0; at -= 1) {
-			self.sum = self.sum.doubled().doubled().doubled().doubled();
-			u8 choice = (scalar[at >> 1] >> u8((at & 1) * 4)) & 15;
-			self.sum = self.sum + self.pick(u64(choice));
+		for (i64 i = (p == null ? ED25519_COMB : 8 * ED25519_COMB) - 1; i >= 0; i -= 1) {
+			self.sum = self.sum.doubled();
+			if (a != null && i < ED25519_COMB) {
+				for (i64 side = 0; side < 2; side += 1) {
+					u64 choice = 0;
+					for (i64 j = 0; j < 4; j += 1) {
+						i64 bit = i + ED25519_COMB * (side + 2 * j);
+						choice |= u64((a[bit >> 3] >> u8(bit & 7)) & 1) << u64(j);
+					}
+					self.sum = self.sum.plusBase(EdMultiple.pickBase(side, choice));
+				}
+			}
+			if (b != null && p != null && (i & 3) == 0) {
+				self.sum = self.sum + self.pick(u64((b[i >> 3] >> u8(i & 4)) & 15));
+			}
 		}
 	}
 
-	~EdMultiple() {
+	@send ~EdMultiple() {
 		self.wipe();
 	}
 
-	/// `choice` times the point. Every multiple is read, so the memory accesses don't tell which one it was.
+	/// The entry with the number `choice` of the base point's table `side`, 0 or 1. Every entry is read, so the memory accesses don't tell which.
+	@realtime private static EdBasePoint pickBase(i64 side, u64 choice) {
+		EdBasePoint picked = EdBasePoint(Field25519(), Field25519(), Field25519());
+		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
+			i64 at = (side * LIMB_CHOICES + i) & 31;
+			picked.difference = Field25519(ED25519_POINTS[at][0]).addedIf(mask, picked.difference);
+			picked.sum = Field25519(ED25519_POINTS[at][1]).addedIf(mask, picked.sum);
+			picked.product = Field25519(ED25519_POINTS[at][2]).addedIf(mask, picked.product);
+		}
+		return picked;
+	}
+
+	/// `choice` times `p`. Every multiple is read, so the memory accesses don't tell which one it was.
 	@realtime private EdPoint pick(u64 choice) {
 		EdPoint picked = EdPoint(Field25519(), Field25519(), Field25519(), Field25519());
 		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
 			picked.x = self.multiples[i].x.addedIf(mask, picked.x);
 			picked.y = self.multiples[i].y.addedIf(mask, picked.y);
 			picked.z = self.multiples[i].z.addedIf(mask, picked.z);
@@ -132,15 +182,12 @@ class EdMultiple {
 		return picked;
 	}
 
-	/// The point itself, for public scalars only.
-	@realtime EdPoint point { get => self.sum; }
-
 	/// The point's 32 bytes.
 	@dataIndependentTiming MemoryRange<u8> toBytes() {
 		return self.sum.toBytes();
 	}
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.sum);
 		@wipe(self.multiples);
 	}

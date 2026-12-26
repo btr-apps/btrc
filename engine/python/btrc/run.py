@@ -101,7 +101,7 @@ class Run:
                     raise BuildError("E0900", self.no_compiler())
                 same = self.last and self.last["environment"] == self.inputs.environment and not turn
                 stamps = self.last["tools"][0] if same else {}
-                self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
+                self.unsure = self.inputs.cc[0] in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
             stale, graph = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
@@ -409,7 +409,7 @@ class Run:
         key with their paths, for commands that name them, and one without, for what the commands make."""
         (process, self.asked), cc = (self.asked, None), self.inputs.cc
         names, paths = toolchain.Background(lambda: toolchain.ask(cc, self.store, process)).result() or (
-            [digest(Path(cc).read_bytes())], [cc])
+            [digest(Path(cc[0]).read_bytes()), *cc[1:]], cc[:1])
         compiler = key("cc", self.inputs.environment, names)
         return [{path: stamp_of(path) for path in paths}, key("cc", paths, compiler), compiler]
 
@@ -419,7 +419,7 @@ class Run:
         if self.unsure or self.tools is None:
             last, self.tools = self.tools, self.answering and self.answering.result() or self.answer()
             if last not in (None, self.tools):
-                raise Again(self.inputs.cc)
+                raise Again(self.inputs.cc[0])
         self.unsure = False
 
     def compiler_leaf(self):
@@ -435,7 +435,8 @@ class Run:
         job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
                "program": self.probe, "ext": self.target.probe_ext}
         known = key("toolchain", self.code("toolchain.py"), said, job)
-        return {**json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True))), "said": said}
+        made = json.loads((yield Job("probe", "cc", toolchain.probe, job, known, process=True)))
+        return {**made, "why": made["why"] and f"{made['why']}. {self.advice}", "said": said}
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
@@ -448,7 +449,7 @@ class Run:
         busy = self.engine.pool.ready  # then waiting for a faster way to compile costs nothing
         [tools] = yield [("toolchain",)] if self.foreign else (Untracked if busy else Peek)([("toolchain",)])
         if self.foreign and not tools.get("ok", True):
-            return {"path": made["path"], "cross": tools["why"] or "it can't"}
+            return {"path": made["path"], "cross": tools["why"]}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,
                "command": None if inc_dirs else (tools and tools["compile"])}

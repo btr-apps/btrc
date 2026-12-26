@@ -5,6 +5,7 @@ import Library.Core.Time.Clock;
 import Library.System.ProcessFacts;
 import Library.System.ProcessTable;
 import Library.System.RawPosix;
+import Library.System.Signal;
 
 /// How long to look for processes that start faster than they're ended.
 const i64 TREE_SEARCH_NANOS = 1000000000;
@@ -13,9 +14,9 @@ const i64 TREE_SEARCH_NANOS = 1000000000;
 class ProcessTree {
 	private ProcessFacts own;
 	private ProcessFacts child;
-	/// The ends of the child's output pipes that this program reads, and the names of these pipes.
+	/// The ends of the child's output pipes that this program reads, and the numbers of these pipes.
 	private Vector<i32> outputs;
-	private Vector<string> pipes = [];
+	private Vector<i64> pipes = [];
 	/// Processes that couldn't say whether they belong to the run.
 	private Vector<ProcessFacts> unclear = [];
 	/// Processes that this program may not end.
@@ -29,7 +30,7 @@ class ProcessTree {
 		self.child = child;
 		self.outputs = outputs;
 		for fd in outputs {
-			self.pipes.push(pipeName(fd));
+			self.pipes.push(pipeNumber(fd));
 		}
 	}
 
@@ -79,9 +80,10 @@ class ProcessTree {
 		if (one.hasEnded) {
 			self.lookAgainAfter(one);
 		} else if (!self.notOurs.contains(one)) {
-			if (endProcess(one)) {
+			try {
+				signalProcess(one, Signal.SIGKILL, inGroup = true);
 				self.hasEndedOne = true;
-			} else {
+			} catch (PlatformError refused) {
 				self.notOurs.push(one);
 			}
 		}

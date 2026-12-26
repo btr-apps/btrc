@@ -1,21 +1,26 @@
-//! InfoPlist: what an iPhone and an iPad want to know of an app before it runs, in the file Info.plist of its folder.
+//! InfoPlist: what Apple's systems want to know of an app before it runs, in the file Info.plist of its folder.
 
 import AppFacts.{AppFacts, Asks};
 
-/// The file of an app whose program is `program`, for `platform`, which is `iPhoneOS` or `iPhoneSimulator`, from the system `oldest` on.
+/// What the names of the files with the icon begin with.
+public const string APP_ICON = "AppIcon";
+/// The folder with the files that an app brings. It keeps them apart from what the system looks for by itself.
+public const string APP_FILES = "Files";
+/// The scene that each window of an app is in.
+const string SCENES = "<dict><key>UIWindowSceneSessionRoleApplication</key><array><dict><key>UISceneConfigurationName</key><string>Window</string></dict></array></dict>";
+
+/// The file of an app whose program is `program`, for `platform`, which is `MacOSX`, `iPhoneOS` or `iPhoneSimulator`, from the system
+/// `oldest` on.
 public string writeInfoPlist(AppFacts app, string program, string platform, string oldest) {
 	Vector<string> lines = [
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<plist version=\"1.0\">", "<dict>",
 		textEntry("CFBundleIdentifier", app.identifier), textEntry("CFBundleName", app.name), textEntry("CFBundleDisplayName", app.name),
 		textEntry("CFBundleExecutable", program), textEntry("CFBundlePackageType", "APPL"),
 		textEntry("CFBundleShortVersionString", app.version), textEntry("CFBundleVersion", f"{app.build}"),
-		entry("CFBundleSupportedPlatforms", f"<array>{textValue(platform)}</array>"), textEntry("MinimumOSVersion", oldest),
-		entry("LSRequiresIPhoneOS", "<true/>"), entry("UIDeviceFamily", "<array><integer>1</integer><integer>2</integer></array>"),
-		entry("UILaunchScreen", "<dict/>"),
-		// Always there, so that the running program can tell a no from a program that no tool has packed.
-		entry("UIApplicationSceneManifest", f"<dict>{entry("UIApplicationSupportsMultipleScenes", app.hasManyWindows ? "<true/>" : "<false/>")}</dict>"),
+		entry("CFBundleSupportedPlatforms", f"<array>{textValue(platform)}</array>"),
 	];
-	if (app.hasBackgroundSound) {
+	lines.extend(platform == "MacOSX" ? forMac(app, oldest) : forPhone(app, oldest));
+	if (app.hasBackgroundSound && platform != "MacOSX") {
 		lines.push(entry("UIBackgroundModes", f"<array>{textValue("audio")}</array>"));
 	}
 	for word, reason in app.asks {
@@ -26,6 +31,62 @@ public string writeInfoPlist(AppFacts app, string program, string platform, stri
 	}
 	lines.extend(["</dict>", "</plist>"]);
 	return string.join(lines, "\n") + "\n";
+}
+
+Vector<string> forMac(AppFacts app, string oldest) {
+	Vector<string> lines = [
+		textEntry("LSMinimumSystemVersion", oldest), textEntry("NSPrincipalClass", "NSApplication"), entry("NSHighResolutionCapable", "<true/>"),
+	];
+	if (!app.icon.isEmpty) {
+		lines.push(textEntry("CFBundleIconFile", APP_ICON));
+	}
+	if (!app.fonts.isEmpty) {
+		// macOS takes the fonts in this folder and in all folders below it.
+		lines.push(textEntry("ATSApplicationFontsPath", APP_FILES));
+	}
+	return lines;
+}
+
+/// What an iPhone and an iPad want to know.
+Vector<string> forPhone(AppFacts app, string oldest) {
+	Vector<string> lines = [
+		textEntry("MinimumOSVersion", oldest), entry("LSRequiresIPhoneOS", "<true/>"),
+		entry("UIDeviceFamily", "<array><integer>1</integer><integer>2</integer></array>"),
+		// Without it, an app gets the size of an old iPhone's display.
+		entry("UILaunchScreen", "<dict/>"),
+		// Whether there are many windows is always there, so that the running program can tell a no from a program that no tool has packed.
+		// From iOS 27 on, an app doesn't start if no scene is named here.
+		entry("UIApplicationSceneManifest", f"<dict>{entry("UIApplicationSupportsMultipleScenes", app.hasManyWindows ? "<true/>" : "<false/>")}{entry("UISceneConfigurations", SCENES)}</dict>"),
+		// An iPad turns in every direction, and nobody holds an iPhone upside down.
+		entry("UISupportedInterfaceOrientations", directions(["Portrait", "LandscapeLeft", "LandscapeRight"])),
+		entry("UISupportedInterfaceOrientations~ipad", directions(["Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight"])),
+		// An iPhone otherwise shows no more than 60 pictures a second, whatever its display can do.
+		entry("CADisableMinimumFrameDurationOnPhone", "<true/>"),
+		// Clicks and scrolls of a mouse come as what they are, and not as touches.
+		entry("UIApplicationSupportsIndirectInputEvents", "<true/>"),
+	];
+	if (!app.icon.isEmpty) {
+		lines.push(entry("CFBundleIcons", iconFiles([f"{APP_ICON}60x60"])));
+		lines.push(entry("CFBundleIcons~ipad", iconFiles([f"{APP_ICON}60x60", f"{APP_ICON}76x76", f"{APP_ICON}83.5x83.5"])));
+	}
+	if (!app.fonts.isEmpty) {
+		lines.push(entry("UIAppFonts", listOf(app.fonts.map<string>((font) => f"{APP_FILES}/{font.name}"))));
+	}
+	return lines;
+}
+
+/// The names of the files with the icon. The system adds `@2x`, `~ipad` and `.png`.
+string iconFiles(Vector<string> names) {
+	return f"<dict>{entry("CFBundlePrimaryIcon", f"<dict>{entry("CFBundleIconFiles", listOf(names))}</dict>")}</dict>";
+}
+
+/// The ways to hold the device in which an app turns with it.
+string directions(Vector<string> names) {
+	return listOf(names.map<string>((name) => f"UIInterfaceOrientation{name}"));
+}
+
+string listOf(Vector<string> texts) {
+	return f"<array>{string.join(texts.map<string>((text) => textValue(text)), "")}</array>";
 }
 
 string entry(string key, string value) {

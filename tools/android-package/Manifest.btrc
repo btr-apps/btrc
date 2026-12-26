@@ -85,7 +85,7 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, JavaClass
 		]));
 	}
 	inApp.push(Element("activity", [
-		nameOf(classNameOf(activity)), Attribute.ofTruth("exported", 0x01010010, true), Attribute.ofNumber("launchMode", 0x0101001D, 2),
+		nameOf(classNameOf(activity)), Attribute.ofTruth("exported", 0x01010010, true),
 		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
 	], [
 		Element("intent-filter", [], [

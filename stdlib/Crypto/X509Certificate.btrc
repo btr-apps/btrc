@@ -22,6 +22,30 @@ const i64 X509_TBS_MIN_FIELDS = 6;
 const i64 X509_KEY_USAGE_DIGITAL_SIG_BIT = 0;
 const i64 X509_KEY_USAGE_KEY_CERT_SIGN_BIT = 5;
 
+/// Purposes of a key, as far as a check of a chain has to tell them apart.
+struct X509Purposes {
+	/// Every purpose there is.
+	const bool all = false;
+	const bool server = false;
+	const bool client = false;
+	/// Some that are none of these.
+	const bool others = false;
+
+	@inline @realtime bool isEmpty { get => !self.all && !self.server && !self.client && !self.others; }
+
+	/// The purpose `oid`.
+	static X509Purposes named(string oid) {
+		bool all = oid == OID_EKU_ANY;
+		bool server = oid == OID_EKU_SERVER_AUTH;
+		bool client = oid == OID_EKU_CLIENT_AUTH;
+		return X509Purposes(all, server, client, !all && !server && !client);
+	}
+
+	@inline @realtime X509Purposes with(X509Purposes more) {
+		return X509Purposes(self.all || more.all, self.server || more.server, self.client || more.client, self.others || more.others);
+	}
+}
+
 /// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {
 	/// Complete original DER encoding of this certificate.
@@ -49,7 +73,7 @@ public class X509Certificate {
 	public const X509PublicKey publicKey;
 	/// Outer and TBS signature algorithm (verified byte-identical at parse time).
 	public const X509SignatureAlgorithm signatureAlgorithm;
-	/// Parsed RSA-PSS salt length (`-1` for non-PSS algorithms).
+	/// How long the salt of a signature with RSASSA-PSS is, and 0 for the other algorithms.
 	public const i64 pssSaltLen;
 	/// Raw signature bytes extracted from the outer `BIT STRING`.
 	public const MemoryRange<u8> signatureBytes;
@@ -77,7 +101,12 @@ public class X509Certificate {
 	public Vector<const MemoryRange<u8>> sanIPAddresses = Vector<const MemoryRange<u8>>();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
 	public Vector<string> sanDirectoryNames = Vector<string>();
-	/// Tags of the other kinds of `GeneralName` that this certificate has, in `SubjectAltName` or, for a mail address, in its subject.
+	/// Mail addresses in the `SubjectAltName` (`rfc822Name`), as they are written there.
+	public Vector<string> sanMailAddresses = Vector<string>();
+	/// URIs in the `SubjectAltName`, as they are written there.
+	public Vector<string> sanURIs = Vector<string>();
+	/// Tags of the kinds of `GeneralName` that this certificate has and whose constraints a chain's check doesn't know, so that it refuses any:
+	/// all but the first three above. A mail address in the subject counts too.
 	public Vector<u8> sanOtherTags = Vector<u8>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
 	public Optional<const MemoryRange<u8>> subjectKeyId = null;
@@ -87,10 +116,10 @@ public class X509Certificate {
 	public X509NameConstraints? nameConstraints = null;
 	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).
 	public string unsupportedCriticalOID = "";
-	/// OpenSSL `TRUSTED CERTIFICATE` aux permitted trust purpose OIDs (empty means unrestricted).
-	public Vector<string> auxTrustOIDs = Vector<string>();
-	/// OpenSSL `TRUSTED CERTIFICATE` aux explicitly distrusted purpose OIDs.
-	public Vector<string> auxRejectOIDs = Vector<string>();
+	/// What a `TRUSTED CERTIFICATE` of OpenSSL says that it is trusted for. Without a purpose it is for all of them.
+	X509Purposes trusted = X509Purposes();
+	/// What it is rejected for, whatever else says that it is trusted.
+	X509Purposes rejected = X509Purposes();
 	/// What its policy extensions say.
 	X509Policies policies = X509Policies();
 	/// Whether subject and issuer are the same name.
@@ -162,7 +191,7 @@ public class X509Certificate {
 			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
 		}
 		if (subject.hasMailAddress) {
-			self.sanOtherTags.push(X509_GN_MAIL_TAG);
+			self.addOtherTag(X509_GN_MAIL_TAG);
 		}
 		// What may follow comes in this order: issuerUniqueID, subjectUniqueID, the extensions.
 		u8 last = 0;
@@ -278,18 +307,31 @@ public class X509Certificate {
 	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSANExtension = true;
 		for name in ASN1.parseItems(value, "SubjectAltName") {
-			if (name.tag == X509_GN_DNS_TAG) {
-				self.sanDNSNames.push(name.asIA5Text());
-			} else if (name.tag == X509_GN_IP_TAG) {
-				if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
-					throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
-				}
-				self.sanIPAddresses.push(name.content);
-			} else if (name.tag == X509_GN_DIRECTORY_NAME_TAG) {
-				self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
-			} else if (!self.sanOtherTags.contains(name.tag)) {
-				self.sanOtherTags.push(name.tag);
+			switch (name.tag) {
+				case X509_GN_DNS_TAG:
+					self.sanDNSNames.push(name.asIA5Text());
+				case X509_GN_IP_TAG:
+					if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
+						throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
+					}
+					self.sanIPAddresses.push(name.content);
+				case X509_GN_DIRECTORY_NAME_TAG:
+					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
+				case X509_GN_MAIL_TAG:
+					self.sanMailAddresses.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
+				case X509_GN_URI_TAG:
+					self.sanURIs.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
+				default:
+					self.addOtherTag(name.tag);
 			}
+		}
+	}
+
+	private void addOtherTag(u8 tag) {
+		if (!self.sanOtherTags.contains(tag)) {
+			self.sanOtherTags.push(tag);
 		}
 	}
 
@@ -309,8 +351,14 @@ public class X509Certificate {
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		for list in sequence.children() {
 			if (list.tag == ASN1_TAG_SEQUENCE || list.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
+				X509Purposes purposes = X509Purposes();
 				for purpose in list.children() {
-					(list.tag == ASN1_TAG_SEQUENCE ? self.auxTrustOIDs : self.auxRejectOIDs).push(purpose.asOIDString());
+					purposes = purposes.with(X509Purposes.named(purpose.asOIDString()));
+				}
+				if (list.tag == ASN1_TAG_SEQUENCE) {
+					self.trusted = self.trusted.with(purposes);
+				} else {
+					self.rejected = self.rejected.with(purposes);
 				}
 			}
 		}
@@ -337,11 +385,13 @@ public class X509Certificate {
 	public static X509Certificate parsePEM(string pemText, bool forTrustAnchor = false) {
 		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText);
 		for blk in blocks {
-			if (blk.label == "CERTIFICATE") {
-				return X509Certificate.parseDER(blk.der, forTrustAnchor);
-			}
-			if (blk.label == "TRUSTED CERTIFICATE") {
-				return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+			switch (blk.label) {
+				case "CERTIFICATE":
+					return X509Certificate.parseDER(blk.der, forTrustAnchor);
+				case "TRUSTED CERTIFICATE":
+					return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+				default:
+					break;
 			}
 		}
 		throw FormatError("no CERTIFICATE PEM block found");
@@ -358,10 +408,13 @@ public class X509Certificate {
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for block in blocks {
 			try {
-				if (block.label == "TRUSTED CERTIFICATE") {
-					out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
-				} else if (block.label == "CERTIFICATE") {
-					out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+				switch (block.label) {
+					case "CERTIFICATE":
+						out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+					case "TRUSTED CERTIFICATE":
+						out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
+					default:
+						break;
 				}
 			} catch (IError e) {
 				if (problems == null) {
@@ -375,50 +428,37 @@ public class X509Certificate {
 
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {
-		self.auxRejectOIDs.push(OID_EKU_ANY);
+		self.rejected = self.rejected.with(X509Purposes.named(OID_EKU_ANY));
 	}
 
 	/// Whether this certificate is explicitly distrusted for all purposes (`anyExtendedKeyUsage` in OpenSSL aux reject).
 	public bool isUniversallyDistrusted() {
-		return self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all;
 	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {
-		return self.auxRejectOIDs.contains(OID_EKU_SERVER_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all || self.rejected.server;
 	}
 
 	/// Whether this certificate explicitly rejects `clientAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForClientAuth() {
-		return self.auxRejectOIDs.contains(OID_EKU_CLIENT_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all || self.rejected.client;
 	}
 
 	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
 	public bool allowsServerAuth() {
-		if (self.isDistrustedForServerAuth()) {
-			return false;
-		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_SERVER_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
-			return false;
-		}
-		if (!self.hasExtendedKeyUsage) {
-			return true;
-		}
-		return self.extendedKeyUsages.contains(OID_EKU_SERVER_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
+		return !self.isDistrustedForServerAuth() && (self.trusted.isEmpty || self.trusted.all || self.trusted.server) && self.hasPurpose(OID_EKU_SERVER_AUTH);
 	}
 
 	/// Whether this certificate permits TLS client authentication (`clientAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
 	public bool allowsClientAuth() {
-		if (self.isDistrustedForClientAuth()) {
-			return false;
-		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_CLIENT_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
-			return false;
-		}
-		if (!self.hasExtendedKeyUsage) {
-			return true;
-		}
-		return self.extendedKeyUsages.contains(OID_EKU_CLIENT_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
+		return !self.isDistrustedForClientAuth() && (self.trusted.isEmpty || self.trusted.all || self.trusted.client) && self.hasPurpose(OID_EKU_CLIENT_AUTH);
+	}
+
+	/// Whether the certificate's own list of purposes has `oid`, or every purpose, or it has no list.
+	private bool hasPurpose(string oid) {
+		return !self.hasExtendedKeyUsage || self.extendedKeyUsages.contains(oid) || self.extendedKeyUsages.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).

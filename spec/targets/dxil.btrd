@@ -4,11 +4,11 @@
 //! the container, record, metadata node and `dx.op` function is declared here, as macros in its forms.
 //!
 //! The parts are `SFI0` (features), `ISG1` and `OSG1` (what comes in and goes out), `PSV0` (what the
-//! pipeline checks) and `DXIL`, an LLVM 3.7 bitcode module. A buffer parameter is a byte address buffer
-//! in the register of its slot, and a value parameter a constant buffer in the register of its slot.
-//! A vertex shader that reads an index also has a constant buffer in register 0 of space 1, which holds
-//! the draw's first vertex, or the base vertex of an indexed draw, and then its first instance: Direct3D
-//! leaves both out of the indices.
+//! pipeline checks), `DXIL`, an LLVM 3.7 bitcode module, and for a shader with textures `PRIV` (what it
+//! reads them for). A buffer parameter is a byte address buffer in the register of its slot, and a value
+//! parameter a constant buffer in the register of its slot. A vertex shader that reads an index also has
+//! a constant buffer in register 0 of space 1, which holds the draw's first vertex, or the base vertex of
+//! an indexed draw, and then its first instance: Direct3D leaves both out of the indices.
 
 @partial
 @format(bitstream)
@@ -72,8 +72,10 @@ helper dxilShared;
 
 /// Textures: `(texture slot shape type)` and `(sampler slot)` declare one in the register of its slot. `fetched` reads a
 /// texel at whole numbers, and `sampled` and `leveled` filter it, with the third coordinate and its offset for those that
-/// have one. A layer counts as a coordinate.
-@emit("", helpers = "(pointer texture class.Texture)\n(pointer sampler struct.SamplerState)\n(macro texture ($slot $shape $type) (mem texture %t_void (resource srv texture 0 (count srv.md) $slot 0 3 (mi $shape) (mi 0) (node %md.texel.$type (mi 0) (mi $type)))))\n(macro sampler ($slot) (mem sampler %t_void (resource sampler sampler 3 (count sampler.md) $slot 0 1 (mi 0) 0)))\n(extern textureLoad.i32 2 %t_ret.i32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern textureLoad.f32 2 %t_ret.f32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern sample.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(extern sampleLevel.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(def %t_dimensions ty types (rec 19 ascii:dx.types.Dimensions) (rec 20 0 %t_i32 %t_i32 %t_i32 %t_i32))\n(extern getDimensions 2 %t_dimensions %t_handle %t_i32)\n(macro four ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2) (op 26 $r 3)))\n(macro fetched ($n $t $level $at ($z (undef %t_i32))) (four (dx textureLoad.$n 66 $t $level (part $at 0) (part $at 1) $z (undef %t_i32) (undef %t_i32) (undef %t_i32))))\n(macro sampled ($t $s $at ($z (undef %t_f32)) ($by (undef %t_i32))) (four (dx sample.f32 60 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by (undef %t_f32))))\n(macro leveled ($t $s $level $at ($z (undef %t_f32)) ($by (undef %t_i32))) (four (dx sampleLevel.f32 62 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by $level)))\n(macro fetched.3 ($n $t $level $at) (fetched $n $t $level $at (part $at 2)))\n(macro sampled.3 ($t $s $at) (sampled $t $s $at (part $at 2) (i 0)))\n(macro leveled.3 ($t $s $level $at) (leveled $t $s $level $at (part $at 2) (i 0)))\n(macro measured ($t $level) (dx getDimensions 72 $t $level))\n(macro two ($r) (parts (op 26 $r 0) (op 26 $r 1)))\n(macro three ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2)))")
+/// have one. A layer counts as a coordinate. `read.n` is what the container says of texture n: a bit for each sampler that it
+/// is read with, 16 bits above them the type of its numbers, and 24 bits above them its shape. `(canvas slot type)` declares a
+/// texture that `painted` writes.
+@emit("", helpers = "(pointer texture class.Texture)\n(pointer sampler struct.SamplerState)\n(macro texture ($slot $shape $type) (flags textures 1) (flags read.$slot $type 16) (flags read.$slot $shape 24) (placed $slot (mem texture %t_void (resource srv texture 0 (count srv.md) $slot 0 3 (mi $shape) (mi 0) (node %md.texel.$type (mi 0) (mi $type))))))\n(macro sampler ($slot) (placed $slot (mem sampler %t_void (resource sampler sampler 3 (count sampler.md) $slot 0 1 (mi 0) 0))))\n(macro placed ($slot $r) (flags slot.$r $slot) $r)\n(macro joined ($t $s) (joins (flags slot.$t) (flags slot.$s)))\n(macro joins ($t $s) (flags read.$t 1 $s))\n(extern textureLoad.i32 2 %t_ret.i32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern textureLoad.f32 2 %t_ret.f32 %t_handle %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32 %t_i32)\n(extern sample.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(extern sampleLevel.f32 2 %t_ret.f32 %t_handle %t_handle %t_f32 %t_f32 %t_f32 %t_f32 %t_i32 %t_i32 %t_i32 %t_f32)\n(def %t_dimensions ty types (rec 19 ascii:dx.types.Dimensions) (rec 20 0 %t_i32 %t_i32 %t_i32 %t_i32))\n(extern getDimensions 2 %t_dimensions %t_handle %t_i32)\n(macro four ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2) (op 26 $r 3)))\n(macro fetched ($n $t $level $at ($z (undef %t_i32))) (four (dx textureLoad.$n 66 $t $level (part $at 0) (part $at 1) $z (undef %t_i32) (undef %t_i32) (undef %t_i32))))\n(macro sampled ($t $s $at ($z (undef %t_f32)) ($by (undef %t_i32))) (joined $t $s) (four (dx sample.f32 60 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by (undef %t_f32))))\n(macro leveled ($t $s $level $at ($z (undef %t_f32)) ($by (undef %t_i32))) (joined $t $s) (four (dx sampleLevel.f32 62 $t $s (part $at 0) (part $at 1) $z (undef %t_f32) (i 0) (i 0) $by $level)))\n(macro fetched.3 ($n $t $level $at) (fetched $n $t $level $at (part $at 2)))\n(macro sampled.3 ($t $s $at) (sampled $t $s $at (part $at 2) (i 0)))\n(macro leveled.3 ($t $s $level $at) (leveled $t $s $level $at (part $at 2) (i 0)))\n(macro canvas ($slot $type) (mem texture %t_void (resource uav texture 1 (count uav.md) $slot 0 6 (mi 2) (no) (no) (no) (node %md.texel.$type (mi 0) (mi $type)))))\n(extern textureStore.f32 3 %void %t_handle %t_i32 %t_i32 %t_i32 %t_f32 %t_f32 %t_f32 %t_f32 %t_i8)\n(macro painted ($t $at $c) (do textureStore.f32 67 $t (part $at 0) (part $at 1) (undef %t_i32) (part $c 0) (part $c 1) (part $c 2) (part $c 3) (b 15)))\n(macro measured ($t $level) (dx getDimensions 72 $t $level))\n(macro two ($r) (parts (op 26 $r 0) (op 26 $r 1)))\n(macro three ($r) (parts (op 26 $r 0) (op 26 $r 1) (op 26 $r 2)))")
 helper dxilTextures;
 
 /// A row of a signature, in `ISG1` or `OSG1`, in `PSV0` and in the metadata: an `element` that the system names, or a
@@ -97,7 +99,8 @@ helper dxilModule;
 
 /// The container: its parts, their offsets and the digest over all that follows it. `reach` is 1 when a vertex shader
 /// writes a position. A flag says that there are more than 8 buffers to write to, and another that a vertex shader has one.
-@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro writes.cs ())\n(macro writes.ps ())\n(macro writes.vs () (given uav.0 ((property 0x10000) (flags features 4)) ()))\n(macro container ($stage $entry $kind $model $reach *props) (given uav.8 ((property 0x8000) (flags features 8)) ()) (writes.$stage) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) 5 (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv sampler.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each sampler.psv) (each srv.psv) (each uav.psv) (span texts.end texts) (mark texts) (bytes 0) (each texts) (bytes 0 0 0) (mark texts.end) (given signature ((count indices) (each indices) 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (mark file.end))")
+/// Direct3D leaves the part `PRIV` to the program: DXILReflect.btrc reads there what the shader does with its textures.
+@emit("", helpers = "(macro chunk ($t *body) (mark $t) (bytes ascii:$t) (span $t.end $t.at) (mark $t.at) *body (mark $t.end))\n(macro writes.cs ())\n(macro writes.ps ())\n(macro writes.vs () (given uav.0 ((property 0x10000) (flags features 4)) ()))\n(macro container ($stage $entry $kind $model $reach *props) (given uav.8 ((property 0x8000) (flags features 8)) ()) (writes.$stage) (mark file) (bytes ascii:DXBC) (digest framed) 1 (span file.end file) (given textures (6) (5)) (span SFI0 file) (span ISG1 file) (span OSG1 file) (span PSV0 file) (span DXIL file) (given textures ((span PRIV file)) ()) (chunk SFI0 (flags features) 0) (chunk ISG1 (count ISG1.rows) 8 (each ISG1.rows) (each ISG1.names)) (chunk OSG1 (count OSG1.rows) 8 (each OSG1.rows) (each OSG1.names)) (chunk PSV0 36 $reach 0 0 0 0 0xFFFFFFFF $kind (bytes (count ISG1.rows) (count OSG1.rows) 0 (count ISG1.rows)) (bytes (count OSG1.rows) 0 0 0) (count cbv.psv sampler.psv srv.psv uav.psv) (given resources (16) ()) (each cbv.psv) (each sampler.psv) (each srv.psv) (each uav.psv) (span texts.end texts) (mark texts) (bytes 0) (each texts) (bytes 0 0 0) (mark texts.end) (given signature ((count indices) (each indices) 16) (0)) (each ISG1.psv) (each OSG1.psv) (each table)) (flags model $model) (flags model (flags minor)) (flags language 0x100) (flags language (flags minor)) (chunk DXIL (flags model) (span DXIL.end DXIL.at 4) (bytes ascii:DXIL) (flags language) 16 (span DXIL.end code) (mark code) 0xDEC04342 (module $stage $entry *props)) (given textures ((chunk PRIV (bytes ascii:btrc) (flags read.0) (flags read.1) (flags read.2) (flags read.3) (flags read.4) (flags read.5) (flags read.6) (flags read.7) (flags read.8) (flags read.9) (flags read.10) (flags read.11) (flags read.12) (flags read.13) (flags read.14) (flags read.15))) ()) (mark file.end))")
 helper dxilContainer;
 
 /// All of the above, which an entry point needs.
@@ -172,6 +175,7 @@ type Mat3;
 @emit("%t_{name}", stride = "{T.m4stride}", align = "{T.stride4}", eqOp = "{T.eqOp}",
 	layouts = "(type %t_{name} ({Vec4<T>} 0) ({Vec4<T>} {T.stride4}) ({Vec4<T>} {T.column2}) ({Vec4<T>} {T.column3}))")
 type Mat4;
+@when(T, gpuBuffer, gpuTexture) @partial type FixedArray;
 @emit("%t_{name}", stride = "{stride}", align = "{align}", layouts = "(array %t_{name} {T} {N} {stride})")
 type FixedArray;
 @when(T, i32, u32) @emit("{T}", stride = "4") type GPUAtomic;
@@ -183,6 +187,10 @@ type FixedArray;
 @emit("%t_{name}") type Texture2DArray;
 @emit("%t_{name}") type Texture3D;
 @emit("%t_sampler") type Sampler;
+@emit("%t_{name}") type WriteTexture2D;
+@emit("%t_f32", unit = "14") type rgba8unorm;
+@emit("%t_f32", unit = "9") type rgba16float;
+@emit("%t_f32", unit = "9") type rgba32float;
 
 // Declarations and entry points.
 
@@ -261,6 +269,7 @@ irreducible structDeclaration;
 @emit("", resource = "(lazy %v_{name} (texture {n} 7 {E.sign}))") irreducible gpuTexture2DArrayParam;
 @emit("", resource = "(lazy %v_{name} (texture {n} 4 {E.sign}))") irreducible gpuTexture3DParam;
 @emit("", resource = "(lazy %v_{name} (sampler {n}))") irreducible gpuSamplerParam;
+@emit("", resource = "(lazy %v_{name} (canvas {n} {F.unit}))") irreducible gpuWriteTexture2DParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {T} (at (mem cb {T} (cbv {n} 0 {T.stride})))) %v))") irreducible gpuValueParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {T} {T.take}) %v))") irreducible gpuVertexOutputParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {T} (at (mem raw {T} (srv {n})) (mul %vertex (i {T.stride})))) %v))") irreducible gpuVertexInput;
@@ -489,6 +498,8 @@ irreducible conditional;
 @emit("(leveled {texture} {sampler} {level} {at} (op 3 {layer} %t_f32 5))") irreducible sampleLevel2DArray;
 @emit("(leveled.3 {texture} {sampler} {level} {at})") irreducible sampleLevel3D;
 @emit("(two (measured {texture} {level}))") irreducible size2D;
+@emit("(two (measured {texture} (undef %t_i32)))") irreducible sizeWrite2D;
+@emit("(painted {texture} {at} {color})") irreducible store2D;
 @emit("(two (measured {texture} {level}))") irreducible size2DArray;
 @emit("(three (measured {texture} {level}))") irreducible size3D;
 @emit("(op 26 (measured {texture} (i 0)) 2)") irreducible layers2DArray;
@@ -552,3 +563,4 @@ irreducible sharedMemory;
 @emit("(do discard 82 (int %t_i1 1))") irreducible discardPixel;
 @when(T, value) @emit("(int %t_i64 {T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(int %t_i64 {T.align})") irreducible alignOf;
+@emit("(int %t_i64 {fieldOffset})") irreducible offsetOf;

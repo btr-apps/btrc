@@ -288,15 +288,13 @@ class Convention:
     type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
-    foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
-    char_unsigned: bool = False  # whether a plain `char` has no sign
     store: str = ""  # the one that has the tools that read declarations
 
-    def compiled_for(self, targets: dict, system: str, flags: list[str], foreign="", processor="") -> Convention:
+    def compiled_for(self, targets: dict, system: str, flags: list[str], processor="") -> Convention:
         """The convention with the macros that a compiler for `system` has before the first line, and a command that
-        gives them to the compiler of this computer, whose own target is one of `targets` too. It's `foreign` if the
-        program is for another system. Without a `processor` it's for the first one that the target names."""
+        gives them to the compiler of this computer, whose own target is one of `targets` too. Without a `processor`
+        it's for the first one that the target names."""
         tables = [(name, row.named.get("processor", ""), _macros(row))
                   for name, each in targets.items() for row in each.target.all("predefined")]
         processor = processor or next((own for name, own, _ in tables if name == system and own), "")
@@ -307,13 +305,14 @@ class Convention:
         sign = "-funsigned-char" if "__CHAR_UNSIGNED__" in names else "-fsigned-char"
         folders = tuple(each.format(processor=processor) for each in self.syntax.get("sdk_folders", ()))
         return replace(self, syntax={**self.syntax, "predefined": tuple(given), "sdk_folders": folders},
-                       foreign=foreign, command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
+                       command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
                            f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
 
-    def with_char(self, unsigned: bool) -> Convention:
-        """The convention where a plain `char` has no sign, or has one."""
-        maps = {k: {**each, "to": each.get("unsigned", each["to"])} for k, each in self.type_maps.items()}
-        return replace(self, type_maps=maps, char_unsigned=True) if unsigned else self
+    def with_macros(self, macros: list[str]) -> Convention:
+        """The convention with the types that a compiler has: one with this macro in `when` is `then` there."""
+        maps = {name: {**each, "to": each["then"]} if each.get("when") in macros else each
+                for name, each in self.type_maps.items()}
+        return replace(self, type_maps=maps)
 
     def element_type(self, base: str) -> str:
         """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""

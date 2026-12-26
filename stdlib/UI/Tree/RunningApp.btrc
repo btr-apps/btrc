@@ -1,18 +1,26 @@
 //! RunningApp: the app that `UI.run` has started, with its windows.
 
-import Library.Commands.Commands;
+import Library.Commands.{Command, Commands};
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Text.ConsoleOutput;
 import Library.UI.Backends.UIBackend;
-import Library.UI.Services.Menu;
-import Library.UI.Tree.Session;
+import Library.UI.Input.Keymap;
+import Library.UI.Services.{Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.Tree.{Session, Values};
 import Library.UI.View.Window;
 
+/// The command that opens one more window.
+const string NEW_WINDOW = "window.new";
+
+/// A session, and what the app has said about its window.
 struct OpenSession {
 	const UISession session;
+	const Window window;
 
-	@noThrow OpenSession(@closes UISession session) {
+	@noThrow OpenSession(@closes UISession session, Window window) {
 		self.session = session;
+		self.window = window;
 	}
 }
 
@@ -20,25 +28,44 @@ struct OpenSession {
 class RunningApp implements IKeptByProgram {
 	private const IUIApplication system;
 	private const Commands commands = Commands();
-	private const @ui Function<Vector<Window>(Commands)> make;
-	private const @ui Function<void()>? atEnd;
+	private const Function<Vector<Window>(Commands)> make;
+	private const Function<void()>? atEnd;
+	private const Function<Window(Commands)>? newWindow;
+	private const @ui Function<Theme?()> theme;
 	private Vector<OpenSession> windows = [];
 	/// The window that a person used last.
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
 
-	RunningApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
+		self.newWindow = newWindow;
+		self.theme = theme;
 	}
 
 	/// Opens all windows, each with its content in the first picture.
 	void open() {
+		IUIApplication system = self.system;
+		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
+		bool canOpenMore = self.newWindow != null && self.system.hasManyWindows;
+		if (canOpenMore) {
+			// It stands first in its menu, so it comes before the commands of the app.
+			self.offerWindow("");
+		}
 		Vector<Window> wanted = self.make(self.commands);
 		if (wanted.isEmpty) {
 			throw InvalidArgumentError("UI.run needs at least one window");
+		}
+		bool hasMany = self.newWindow != null || wanted.length > 1;
+		bool? isPacked = system.isPackedForManyWindows;
+		if (isPacked != null && isPacked != hasMany) {
+			throw StateError(isPacked ? "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`" : "the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]");
+		}
+		if (canOpenMore) {
+			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
 		}
 		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
@@ -48,14 +75,52 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
+	/// Adds the command for one more window, or gives it another shortcut.
+	private void offerWindow(string shortcut) {
+		IUIApplication system = self.system;
+		self.commands.action(NEW_WINDOW, "New Window", () => {
+			system.askForWindow();
+		}, shortcut = shortcut, menu = "File", section = "New", ofApp = true);
+	}
+
+	/// Opens one more window, for which the system has a place now. An error is told, and the other windows go on.
+	void openAnother() {
+		Function<Window(Commands)>? make = self.newWindow;
+		if (make == null || self.hasEnded) {
+			return;
+		}
+		try {
+			self.openWindow(make(self.commands));
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
 	private void openWindow(Window window) {
 		OpenedWindow place = self.system.openWindow(window.title, window.width, window.height);
-		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, null, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands));
+		try {
+			self.show(window, place);
+		} catch (IError error) {
+			for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+				if (self.windows[i].window === window) {
+					self.windows[i].session.closeAtOnce();
+				}
+			}
+			place.backend.closeWindow();
+			throw error;
+		}
+	}
+
+	private void show(Window window, OpenedWindow place) {
+		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands), window);
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
+		window.session = session;
+		session.followTheme(self.theme);
 		window.mount(session.host);
 		session.sync();
+		self.use(session);
 		place.backend.attachSession(session);
 		place.backend.showWindow();
 	}
@@ -68,26 +133,32 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
-	/// Lets go of a window that is closed.
+	/// Lets go of a window that is closed. The commands go on with the window that was used last, or with another one if it's that.
 	void forget(UISession session) {
 		for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
 			if (self.windows[i].session === session) {
 				self.windows.removeAt(i);
 			}
 		}
+		UISession? next = self.used !== session ? self.used : null;
+		if (next == null && !self.windows.isEmpty) {
+			next = self.windows[self.windows.length - 1].session;
+		}
 		self.used = null;
-		if (!self.windows.isEmpty) {
-			self.use(self.windows[self.windows.length - 1].session);
+		if (next != null) {
+			self.use(next);
 		}
 	}
 
+	/// Does what the app wants to do at its end, closes the windows, and waits for the commands that still work, such as one that
+	/// saves a file.
 	void end() {
 		if (self.hasEnded) {
 			return;
 		}
 		self.hasEnded = true;
 		try {
-			@ui Function<void()>? atEnd = self.atEnd;
+			Function<void()>? atEnd = self.atEnd;
 			if (atEnd != null) {
 				atEnd();
 			}
@@ -97,21 +168,52 @@ class RunningApp implements IKeptByProgram {
 				self.windows.pop();
 				last.session.closeAtOnce();
 			}
+			self.commands.waitForRuns(CLOSING_NANOS);
 			self.bar?.close();
 			MainThread.letGo(self);
 		}
 	}
 }
 
+/// The first of `shortcuts` that none of `commands` has, or none. One that the system keeps for itself is as good as none.
+string freeShortcut(Commands commands, Vector<string> shortcuts) {
+	for shortcut in shortcuts {
+		KeyChord? wanted = KeyChord.parse(shortcut);
+		bool isFree = wanted != null;
+		for command in commands.all() {
+			KeyChord? taken = KeyChord.parse(command.shortcut);
+			if (wanted != null && taken != null && taken.matches(wanted, true) && taken.matches(wanted, false)) {
+				isFree = false;
+			}
+		}
+		if (isFree) {
+			return shortcut;
+		}
+	}
+	return "";
+}
+
 /// Starts an app on `system`, as `UI.run` says.
-void startApp(IUIApplication system, @ui Function<Vector<Window>(Commands)> make, @ui Function<void()>? atEnd) {
-	RunningApp app = RunningApp(system, make, atEnd);
+void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null) {
+	useApplication(system);
+	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();
-	system.run(() => {
-		@weak(app)?.open();
-	}, () => {
-		@weak(app)?.end();
-	});
+	Function<void()>? another = null;
+	if (newWindow != null) {
+		another = () => {
+			@weak(app)?.openAnother();
+		};
+	}
+	try {
+		system.run(() => {
+			@weak(app)?.open();
+		}, another, () => {
+			@weak(app)?.end();
+		});
+	} catch (IError error) {
+		MainThread.letGo(app);
+		throw error;
+	}
 }

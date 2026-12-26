@@ -1,103 +1,200 @@
-//! Files on the web, where a program has none that it could read or write at once.
+//! Files on the web. A page has none. A host that runs a program with WASI's functions can give it folders, as the page of a test does.
 
+import Library.Core.Concurrency.Atomic;
+import Library.Interop.Web.RawFiles;
 import Library.System.File;
 
-/// The error for every call on files.
+/// The descriptor of the first folder that the host gives a program.
+const i32 FIRST_FOLDER = 3;
+
+/// The error for every call on files that WASI or a page doesn't have.
 PlatformError noFiles(string operation, string path = "") {
-	return PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "host filesystem is not supported on WebAssembly");
+	return PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "a page has no files");
 }
 
-/// Nothing can open one.
-class PlatformFileHandle {
-	const bool isClosed = true;
+/// The error of a call on `path`. Without any folder from the host it's the one above.
+PlatformError fileError(PlatformError error, string operation, string path) {
+	try {
+		fstat(FIRST_FOLDER);
+		return error.at(path);
+	} catch (PlatformError ignored) {
+		return noFiles(operation, path);
+	}
+}
 
-	PlatformFileHandle() {}
+FileInfo webInfo(stat info) {
+	u32 kind = u32(info.st_mode) & u32(S_IFMT());
+	return FileInfo(info.st_size, kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), u32(info.st_mode), info.st_mtim.tv_sec, 0, u32(info.st_mtim.tv_nsec));
+}
+
+/// An open file, by its descriptor.
+class PlatformFileHandle {
+	/// It's -1 once the file is closed, which any thread can do.
+	private const Atomic<i32> descriptor;
+	private const string path;
+
+	PlatformFileHandle(i32 fd, string path) {
+		self.descriptor = Atomic<i32>(fd);
+		self.path = path;
+	}
+
+	@send ~PlatformFileHandle() {
+		self.close();
+	}
+
+	@inline @realtime private i32 fd { get => self.descriptor.get(); }
+
+	private static PlatformFileHandle opened(string operation, string path, i64 flags, u32 mode) {
+		try {
+			return PlatformFileHandle(open(path, i32(flags), mode), path);
+		} catch (PlatformError e) {
+			throw fileError(e, operation, path);
+		}
+	}
 
 	static PlatformFileHandle openRead(string path) {
-		throw noFiles("File.openRead", path);
+		return PlatformFileHandle.opened("File.openRead", path, O_RDONLY(), 0);
 	}
 
 	static PlatformFileHandle openReadWrite(string path) {
-		throw noFiles("File.openReadWrite", path);
+		return PlatformFileHandle.opened("File.openReadWrite", path, O_RDWR(), 0);
 	}
 
 	static PlatformFileHandle openWrite(string path, u32 mode) {
-		throw noFiles("File.openWrite", path);
+		return PlatformFileHandle.opened("File.openWrite", path, O_WRONLY() | O_CREAT() | O_TRUNC(), mode);
 	}
 
 	static PlatformFileHandle openAppend(string path, u32 mode) {
-		throw noFiles("File.openAppend", path);
+		return PlatformFileHandle.opened("File.openAppend", path, O_WRONLY() | O_CREAT() | O_APPEND(), mode);
 	}
 
 	static PlatformFileHandle create(string path, u32 mode) {
-		throw noFiles("File.create", path);
+		return PlatformFileHandle.opened("File.create", path, O_CREAT() | O_RDWR() | O_TRUNC(), mode);
 	}
 
 	static PlatformFileHandle createNew(string path, u32 mode) {
-		throw noFiles("File.createNew", path);
+		return PlatformFileHandle.opened("File.createNew", path, O_CREAT() | O_EXCL() | O_RDWR(), mode);
 	}
 
+	@inline @realtime bool isClosed { get => self.fd < 0; }
+
 	i64 read(MemoryRange<u8> buffer) {
-		throw noFiles("File.read");
+		try {
+			return read(self.fd, buffer);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	i64 readAt(i64 offset, MemoryRange<u8> buffer) {
-		throw noFiles("File.readAt");
+		try {
+			return pread(self.fd, buffer, offset);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	i64 writeAt(i64 offset, const MemoryRange<u8> data) {
-		throw noFiles("File.writeAt");
+		try {
+			return pwrite(self.fd, data, offset);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	i64 write(const MemoryRange<u8> data) {
-		throw noFiles("File.write");
+		try {
+			return write(self.fd, data);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	i64 seek(i64 offset, SeekFrom from) {
-		throw noFiles("File.seek");
+		try {
+			return lseek(self.fd, offset, i32(from == SeekFrom.Start ? SEEK_SET() : from == SeekFrom.Current ? SEEK_CUR() : SEEK_END()));
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	void sync() {
-		throw noFiles("File.sync");
+		try {
+			fsync(self.fd);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	void truncate(i64 length) {
-		throw noFiles("File.truncate");
+		try {
+			ftruncate(self.fd, length);
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	FileInfo fileInfo() {
-		throw noFiles("File.fileInfo");
+		try {
+			return webInfo(fstat(self.fd));
+		} catch (PlatformError e) {
+			throw e.at(self.path);
+		}
 	}
 
 	FileId fileId() {
-		throw noFiles("File.fileId");
+		throw noFiles("File.fileId", self.path);
 	}
 
-	@closes @noThrow void close() {}
+	@closes @noThrow @send void close() {
+		i32 last = self.descriptor.get();
+		if (last >= 0 && self.descriptor.trySet(last, -1)) {
+			close(last);
+		}
+	}
 }
 
-void platformCopyMark(string from, PlatformFileHandle to) {
-	throw noFiles("File.copy");
-}
+void platformCopyMark(string from, PlatformFileHandle to) {}
 
 bool platformFileExists(string path) {
-	return false;
+	try {
+		statPath(path);
+		return true;
+	} catch (PlatformError ignored) {
+		return false;
+	}
 }
 
 FileInfo platformFileInfo(string path) {
-	throw noFiles("File.info", path);
+	try {
+		return webInfo(statPath(path));
+	} catch (PlatformError e) {
+		throw fileError(e, "File.info", path);
+	}
 }
 
 FileInfo platformFileLinkInfo(string path) {
-	throw noFiles("File.linkInfo", path);
+	try {
+		return webInfo(lstat(path));
+	} catch (PlatformError e) {
+		throw fileError(e, "File.linkInfo", path);
+	}
 }
 
 void platformFileRemove(string path) {
-	throw noFiles("File.remove", path);
+	try {
+		unlink(path);
+	} catch (PlatformError e) {
+		throw fileError(e, "File.remove", path);
+	}
 }
 
 void platformFileRename(string from, string to) {
-	throw noFiles("File.rename", to);
+	try {
+		rename(from, to);
+	} catch (PlatformError e) {
+		throw fileError(e, "File.rename", to);
+	}
 }
 
 void platformFileSetPermissions(string path, u32 mode) {

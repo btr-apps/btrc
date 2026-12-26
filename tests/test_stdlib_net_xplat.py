@@ -106,10 +106,10 @@ void main() {
 }
 """,
             )
-            res = build_pkg(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertTrue(res.outputs)
             with real_headers.system("web", self) as web:
+                res = build_pkg(pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
+                self.assertEqual(res.diagnostics, [], res.diagnostics)
+                self.assertTrue(res.outputs)
                 program = web.link(res.outputs, tmp, "net.wasm")
             with self.subTest(run="WASI"):
                 out = real_headers.run_wasi(program, timeout=15)

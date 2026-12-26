@@ -46,6 +46,11 @@ class MainValues<T> {
 		return self.isEnded.get() ? null : self.waiting.takeAtOnce();
 	}
 
+	/// The oldest value, or `null` if there is none or the queue has ended. It waits for a thread that uses the queue right now.
+	T? take() {
+		return self.isEnded.get() ? null : self.waiting.tryPop();
+	}
+
 	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
 
 	@noThrow void end() {
@@ -63,13 +68,20 @@ class MainReceiver<T> implements IMainReceiver {
 		self.take = take;
 	}
 
-	public bool takeOne() {
+	public TakenValue takeOne() {
 		T? value = self.values.takeAtOnce();
 		if (value == null) {
-			return self.values.isEmpty;
+			return self.values.isEmpty ? TakenValue.Nothing : TakenValue.Busy;
 		}
 		self.take(value);
-		return true;
+		return TakenValue.One;
+	}
+
+	public void waitForOne() {
+		T? value = self.values.take();
+		if (value != null) {
+			self.take(value);
+		}
 	}
 }
 
@@ -79,7 +91,10 @@ public class MainThread {
 	private static bool isTaking = false;
 	/// The queue whose value has to be tried again, or 0.
 	private static i64 next = 0;
-	private static bool isBehind = false;
+	/// Whether another thread used a queue just when a value was to be taken from it.
+	private static bool isBusy = false;
+	/// Whether a function that takes a value has asked for the next ones, as in the loop of a dialog. They wait until it has returned.
+	private static bool isWanted = false;
 
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
@@ -89,26 +104,63 @@ public class MainThread {
 	/// gives to a `Background` before begins with this.
 	public static i64 takeAll() {
 		if (MainThread.isTaking) {
+			MainThread.isWanted = true;
 			return 0;
 		}
 		Pool.ofProgram().begin();
 		if (!Runtime.hasThreads()) {
 			Timer.callDue();
 		}
-		IError? failed = null;
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
-		// Another thread uses a queue for a moment only.
-		do {
+		IError? failed = null;
+		while (taken < waiting) {
 			try {
-				taken += MainThread.takeAtOnce();
+				MainThread.waitForNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-		} while (MainThread.isBehind);
+			taken += 1;
+		}
 		if (failed != null) {
 			throw failed;
 		}
 		return taken;
+	}
+
+	/// How many values there are to take now. Jobs can send faster than the main thread takes, so nothing counts again before these are
+	/// done: it might never end.
+	private static i64 countWaiting() {
+		MainThread.isBusy = false;
+		MainThread.isWanted = false;
+		return Pool.ofProgram().posts.look() + (MainThread.next != 0 ? 1 : 0);
+	}
+
+	/// Gives the next value to the function of its queue, if that hasn't ended. Returns false if another thread uses the queue, so that
+	/// this has to be called again.
+	private static bool takeNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.takeAtOnce() || 0;
+		MainThread.isBusy = number == 0;
+		MainThread.isTaking = true;
+		try {
+			MainThread.isBusy = MainThread.isBusy || Pool.receivers().takeOne(number) == TakenValue.Busy;
+		} finally {
+			MainThread.isTaking = false;
+			MainThread.next = MainThread.isBusy ? number : 0;
+		}
+		return !MainThread.isBusy;
+	}
+
+	/// Does the same, but waits for the other thread. So it takes as long as that one has the queue, however many threads send.
+	private static void waitForNext() {
+		i64 number = MainThread.next != 0 ? MainThread.next : Pool.ofProgram().posts.take() || 0;
+		MainThread.next = 0;
+		MainThread.isTaking = true;
+		try {
+			Pool.receivers().waitForOne(number);
+		} finally {
+			MainThread.isTaking = false;
+		}
 	}
 
 	/// Starts the threads that work in the background, for a program in which only the system calls from then on, as on a phone. A
@@ -117,38 +169,41 @@ public class MainThread {
 		Pool.ofProgram().beginAll();
 	}
 
-	/// Whether the last `takeAtOnce` has left a value, because another thread used its queue at that moment. Then call it again soon.
+	/// Whether the last `takeAtOnce` may have left a value. Another thread used its queue at that moment, or it came while a function
+	/// ran that has a loop of the system in it, such as one that shows a dialog. Then call it again soon.
 	public static bool hasLeft() {
-		return MainThread.isBehind;
+		return !MainThread.isTaking && (MainThread.isBusy || MainThread.isWanted);
+	}
+
+	/// Tells `watcher` of each job that is given, on a system without threads. There the system's loop does the jobs with `runNextJob`
+	/// when it has time, as nobody else does. Elsewhere this does nothing.
+	public static void tellOfJobs(@exclusive IJobWatcher watcher) {
+		Pool.ofProgram().tellOfJobs(watcher);
+	}
+
+	/// Whether a job waits that a call of `runNextJob` would do now.
+	public static bool hasJobs() {
+		return Pool.ofProgram().hasJobs();
 	}
 
 	/// Does what `takeAll` does, but never waits for another thread and starts none, so that a function which the system calls can
 	/// use it. `hasLeft` says whether it has to be called again.
 	public static i64 takeAtOnce() {
 		if (MainThread.isTaking) {
+			MainThread.isWanted = true;
 			return 0;
 		}
-		MainPosts posts = Pool.ofProgram().posts;
-		i64 waiting = posts.look() + (MainThread.next != 0 ? 1 : 0);
+		i64 waiting = MainThread.countWaiting();
 		i64 taken = 0;
 		IError? failed = null;
-		MainThread.isBehind = false;
-		while (taken < waiting) {
-			i64 number = MainThread.next != 0 ? MainThread.next : posts.takeAtOnce() || 0;
-			bool isFree = number != 0;
-			MainThread.isTaking = true;
+		bool isTaken = true;
+		while (isTaken && taken < waiting) {
 			try {
-				isFree = isFree && Pool.receivers().takeOne(number);
+				isTaken = MainThread.takeNext();
 			} catch (IError error) {
 				failed = failed || error;
 			}
-			MainThread.isTaking = false;
-			MainThread.next = isFree ? 0 : number;
-			if (!isFree) {
-				MainThread.isBehind = true;
-				break;
-			}
-			taken += 1;
+			taken += isTaken ? 1 : 0;
 		}
 		if (failed != null) {
 			throw failed;
@@ -181,8 +236,14 @@ public class MainThread {
 		Pool.receivers().letGo(thing);
 	}
 
+	/// The first thing that `keep` has got and that `isWanted` is true for, or null.
+	public static IKeptByProgram? kept(Function<bool(IKeptByProgram)> isWanted) {
+		return Pool.receivers().find(isWanted);
+	}
+
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all
-	/// values that come until the next `takeAll`. A backend whose window sleeps there gives its function here.
+	/// values that come until the next `takeAll`, and at once if some wait already. A backend whose window sleeps there gives its
+	/// function here.
 	public static void wakeWith(@ui @send Function<void()>? wake) {
 		Pool.ofProgram().posts.wakeWith(wake);
 	}
@@ -230,10 +291,10 @@ public class MainQueue<T> {
 		self.close();
 	}
 
-	/// Gives the oldest value to the function now, for code that doesn't wait for the next frame. Returns false if there is
-	/// none.
+	/// Gives the oldest value to the function now, for code that doesn't wait for the next frame. Returns false if there is none, or if
+	/// another thread adds one at this moment.
 	public bool takeOne() {
-		return self.receiver.takeOne();
+		return self.receiver.takeOne() == TakenValue.One;
 	}
 
 	/// Takes no more values, and drops those that nobody has taken. It never waits.

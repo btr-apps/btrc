@@ -1,0 +1,68 @@
+//! AppSignature: signs an app with a certificate in the keychain of this Mac. Apple's codesign does that, and asks the keychain itself.
+
+import AppFacts.AppFacts;
+import Library.Core.Text.UTF8;
+import Library.System.{Directory, File, Path, Process};
+
+const string RIGHTS = "<key>Entitlements</key>";
+const string APP_RIGHT = "<key>application-identifier</key>";
+
+/// Who signs an app.
+public struct Signer {
+	/// The name of a certificate, such as `Apple Development: Jo Smith (ABCDE12345)`, or "" to sign nothing.
+	public const string identity;
+	/// Apple's file that lets devices run the app, whose name ends in .mobileprovision, or "". A Mac and the simulator need none.
+	public const string provisioning;
+
+	public Signer(string identity = "", string provisioning = "") {
+		self.identity = identity;
+		self.provisioning = provisioning;
+	}
+}
+
+/// Signs the app in the folder `out`, and first the `libraries` in it. An app for a device takes what it may do from the file of `signer`.
+void signApp(AppFacts app, string out, Vector<string> libraries, Signer signer, bool isOnDevice) {
+	for library in libraries {
+		codesign(["--force", "--sign", signer.identity, library]);
+	}
+	if (!isOnDevice) {
+		codesign(["--force", "--sign", signer.identity, out]);
+		return;
+	}
+	MemoryRange<u8> given = File.readBytes(signer.provisioning);
+	File.writeBytes(Path.join(out, "embedded.mobileprovision"), given);
+	string room = Directory.makeTempDir("btrc_sign_");
+	try {
+		string rights = Path.join(room, "rights.plist");
+		File.writeText(rights, rightsIn(UTF8.decodeLossy(given), app.identifier));
+		codesign(["--force", "--sign", signer.identity, "--entitlements", rights, "--generate-entitlement-der", out]);
+	} finally {
+		Directory.removeAll(room);
+	}
+}
+
+void codesign(Vector<string> args) {
+	ProcessOutput said = Process.run("/usr/bin/codesign", args);
+	if (said.exitCode != 0) {
+		throw StateError(f"the app isn't signed: {said.stderr.trim()}");
+	}
+}
+
+/// What the app `identifier` may do, from the text of Apple's file: a list of properties with a signature around it. The file can be for
+/// all apps of a team, and then has a `*` where the app's own name goes.
+string rightsIn(string provisioning, string identifier) {
+	i64 start = provisioning.indexOf("<dict>", Math.max(0, provisioning.indexOf(RIGHTS)));
+	i64 end = provisioning.indexOf("</dict>", Math.max(0, start));
+	i64 named = provisioning.indexOf(APP_RIGHT);
+	if (start < 0 || end < 0 || named < start || named > end) {
+		throw FormatError("the file for --provisioning doesn't say what an app may do: is it Apple's, with a name that ends in .mobileprovision?");
+	}
+	string rights = provisioning.slice(start, end);
+	i64 from = provisioning.indexOf("<string>", named) + "<string>".length;
+	string allowed = provisioning.slice(from, provisioning.indexOf("</string>", from));
+	string own = f"{allowed.slice(0, Math.max(0, allowed.indexOf(".")))}.{identifier}";
+	if (allowed != own && !(allowed.endsWith("*") && own.startsWith(allowed.slice(0, allowed.length - 1)))) {
+		throw StateError(f"the file for --provisioning is for the app {allowed}, and this one is {own}: `identifier` under [app] in btrc.toml says that");
+	}
+	return f"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">{rights.replace(f"<string>{allowed}</string>", f"<string>{own}</string>")}</dict></plist>\n";
+}

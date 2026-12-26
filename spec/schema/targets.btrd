@@ -54,8 +54,10 @@ annotation separator;
 /// that running the compiler and the linker directly gives the same bytes as running them through
 /// the `cc` command. Optional `extension` sets the linked executable suffix (for example `"exe"`
 /// or `"wasm"`). What `processor` says comes before the program in a build with `--processor`, with
-/// the name of that one for `{processor}`, and a compiler for another one refuses it.
-@on(target) @takes(1) @named(extension, processor)
+/// the name of that one for `{processor}`, and a compiler for another one refuses it. Where the build's compiler makes no
+/// program for the target, the error ends with `compiler`: who has one that does, and what to set, with the name of this
+/// computer's system for `{system}`.
+@on(target) @takes(1) @named(compiler, extension, processor)
 annotation probe;
 
 /// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`

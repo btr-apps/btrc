@@ -27,7 +27,7 @@ public class Ed25519 {
 
 	/// The encoding of `scalar * B`.
 	private static MemoryRange<u8> multiplyBase(const MemoryRange<u8> scalar) {
-		return EdMultiple(scalar, ED25519_BASE).toBytes();
+		return EdMultiple(scalar).toBytes();
 	}
 
 	/// Derives the 32-byte Ed25519 public key from a 32-byte private seed.
@@ -78,14 +78,14 @@ public class Ed25519 {
 	}
 
 	/// Package-internal signing fast path for validated 64-byte `seed || publicKey` buffers derived by `keyPairFromSeed`.
-	@dataIndependentTiming static MemoryRange<u8> signVerified(const MemoryRange<u8> secretKey64, const MemoryRange<u8> message) {
+	@exclusive @dataIndependentTiming static MemoryRange<u8> signVerified(const MemoryRange<u8> secretKey64, const MemoryRange<u8> message) {
 		if (secretKey64.length != 64) {
 			throw InvalidKeyError("Ed25519 verified signing key must be 64 bytes");
 		}
 		return Ed25519.signChecked(secretKey64, message, true);
 	}
 
-	@dataIndependentTiming private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
+	@exclusive @dataIndependentTiming private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
 		const MemoryRange<u8> seed = seedOrSecretKey.subrange(0, 32);
 		MemoryRange<u8> h = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(0);
@@ -176,8 +176,7 @@ public class Ed25519 {
 		if (key == null) {
 			return false;
 		}
-		EdPoint? r = Ed25519.decodeTrusted(rEnc);
-		if (r == null) {
+		if (Ed25519.decodeTrusted(rEnc) == null) {
 			return false;
 		}
 		SHA512 kHash = SHA512();
@@ -188,9 +187,7 @@ public class Ed25519 {
 		order.reduceInto(Limbs.fromLittleEndian(kHash.finish(), 2 * ED25519_SCALAR_LIMBS), k);
 		order.leaveInto(k, k);
 
-		// s B == R + k A
-		EdPoint left = EdMultiple(sEnc, ED25519_BASE).point;
-		EdPoint right = r + EdMultiple(Limbs.toLittleEndian(k, 32), key).point;
-		return ConstantTime.equals(left.toBytes(), right.toBytes());
+		// s B - k A == R. Each point has one encoding, and R came in it.
+		return ConstantTime.equals(EdMultiple(sEnc, Limbs.toLittleEndian(k, 32), key.negated()).toBytes(), rEnc);
 	}
 }

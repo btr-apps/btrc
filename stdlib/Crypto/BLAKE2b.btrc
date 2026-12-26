@@ -35,12 +35,14 @@ public class BLAKE2b implements IDigest {
 	private u64[BLAKE2B_WORK_WORDS] v = [0; BLAKE2B_WORK_WORDS];
 	/// The block. Bytes go straight into its words, the first byte the lowest.
 	private u64[BLAKE2B_WORK_WORDS] m = [0; BLAKE2B_WORK_WORDS];
-	/// The first block of a digest with a key, or zeros.
-	private u64[BLAKE2B_WORK_WORDS] keyBlock = [0; BLAKE2B_WORK_WORDS];
 	private i64 outLen;
-	private i64 keyLen = 0;
 	private i64 blockLen = 0;
 	private u64 totalBytes = 0;
+	/// What `reset()` goes back to. The last whole block is still in it, since only the next byte shows that it isn't the end.
+	private u64[BLAKE2B_STATE_WORDS] startState = [0; BLAKE2B_STATE_WORDS];
+	private u64[BLAKE2B_WORK_WORDS] startBlock = [0; BLAKE2B_WORK_WORDS];
+	private i64 startLen = 0;
+	private u64 startBytes = 0;
 
 	/// Creates a BLAKE2b hasher with `outLen` bytes (`1..64`) and optional `key` (`0..64` bytes).
 	@dataIndependentTiming public BLAKE2b(i64 outLen = 64, const MemoryRange<u8>? key = null) {
@@ -48,6 +50,7 @@ public class BLAKE2b implements IDigest {
 			throw InvalidArgumentError("BLAKE2b output length must be between 1 and 64 bytes");
 		}
 		self.outLen = outLen;
+		i64 keyLen = 0;
 		if (key != null) {
 			if (key.length > BLAKE2B_MAX_KEY_BYTES) {
 				throw InvalidKeyError("BLAKE2b key length must be at most 64 bytes");
@@ -55,31 +58,40 @@ public class BLAKE2b implements IDigest {
 			for (i64 i = 0; i < key.length; i += 1) {
 				self.put(i, key[i]);
 			}
-			self.keyLen = key.length;
-			self.keyBlock = self.m;
+			keyLen = key.length;
+			self.blockLen = keyLen > 0 ? BLAKE2B_BLOCK_BYTES : 0;
 		}
-		self.reset();
+		self.h = SHA512_START;
+		self.h[0] ^= BLAKE2B_PARAM_BASE ^ (u64(keyLen) << 8) ^ u64(outLen);
+		self.rememberState();
 	}
 
-	~BLAKE2b() {
+	@send ~BLAKE2b() {
 		@wipe(self.h);
-		@wipe(self.keyBlock);
-		self.wipeBlock();
-	}
-
-	@noThrow @realtime private void wipeBlock() {
+		@wipe(self.startState);
+		@wipe(self.startBlock);
 		@wipe(self.v);
 		@wipe(self.m);
 	}
 
-	/// Resets this hasher to its initial (possibly keyed) state without reallocating buffers.
+	/// Goes back to the initial state, which a key is part of, or to the one that `rememberState()` kept. Allocates nothing.
 	@dataIndependentTiming @realtime public void reset() {
-		self.wipeBlock();
-		self.h = SHA512_START;
-		self.h[0] ^= BLAKE2B_PARAM_BASE ^ (u64(self.keyLen) << 8) ^ u64(self.outLen);
-		self.totalBytes = 0;
-		self.m = self.keyBlock;
-		self.blockLen = self.keyLen > 0 ? BLAKE2B_BLOCK_BYTES : 0;
+		@wipe(self.v);
+		self.h = self.startState;
+		self.m = self.startBlock;
+		self.blockLen = self.startLen;
+		self.totalBytes = self.startBytes;
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	@dataIndependentTiming public void rememberState() {
+		if ((self.blockLen & 127) != 0) {
+			throw StateError("a digest can only go back to the end of a block");
+		}
+		self.startState = self.h;
+		self.startBlock = self.m;
+		self.startLen = self.blockLen;
+		self.startBytes = self.totalBytes;
 	}
 
 	/// Configured digest output length in bytes (`1..64`).

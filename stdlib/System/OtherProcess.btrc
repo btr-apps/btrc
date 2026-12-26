@@ -1,0 +1,69 @@
+//! OtherProcess: a process that this program didn't start itself.
+
+import Library.System.ProcessBackend;
+import Library.System.ProcessFacts;
+import Library.System.ProcessTable;
+import Library.System.Signal;
+
+/// A process that another program started, such as the one that a debugger runs. The system gives a number out again some time after its
+/// process has ended. This stays the process that it was, also when that starts another program in its own place, and it's never the one
+/// that gets the number next.
+///
+/// ```btrc
+/// import Library.System.OtherProcess;
+/// import Library.System.Process;
+///
+/// void main() {
+/// 	OtherProcess? own = OtherProcess.find(Process.pid());
+/// 	Console.print(own != null && own.isRunning); // => true
+/// }
+/// ```
+///
+/// iOS, iPadOS and WebAssembly show a program no other process, and Android shows an app only its own.
+public class OtherProcess {
+	private const ProcessFacts seen;
+
+	private OtherProcess(ProcessFacts seen) {
+		self.seen = seen;
+	}
+
+	/// The process with the number `pid`, or `null` if there is none or if the system doesn't show it to this program. macOS and Windows
+	/// don't show some that belong to another user.
+	public static OtherProcess? find(i32 pid) {
+		// `kill` takes 0 and less for groups of processes.
+		ProcessFacts? found = pid > 0 ? readProcessFacts(pid) : null;
+		return found == null || found.hasEnded ? null : OtherProcess(found);
+	}
+
+	/// The number that the system gave it.
+	public i32 pid { get => self.seen.pid; }
+
+	/// Whether it hasn't ended yet.
+	public bool isRunning {
+		get {
+			ProcessFacts? now = readProcessFacts(self.seen.pid);
+			return now != null && !now.hasEnded && now == self.seen;
+		}
+	}
+
+	/// From now on the process ends when this program does, however it ends, and so does what it has started, as `Process.run` says for a
+	/// child. A debugger asks for this, whose program is the child of another process. Returns false where nothing sees to that: in a
+	/// library that another program has loaded.
+	///
+	/// Throws `ErrorKind.PermissionDenied` if this program may not end the process, as with most processes of another user.
+	public bool endWithThisProgram() {
+		return platformTakeProcess(self.seen);
+	}
+
+	/// Sends it `sig`, as `ChildProcess.kill` does for a child: `SIGTERM` asks it to end, and `SIGKILL` ends it at once. This doesn't wait
+	/// for the end. What the process has started itself goes on. If it has ended before, nothing happens.
+	///
+	/// Throws `ErrorKind.PermissionDenied` if this program may not do that, as with most processes of another user. Windows ends the
+	/// process for a signal that ends one by default, and this throws `ErrorKind.Unsupported` there for any other.
+	///
+	/// On macOS before 14.2 and on Linux before 5.3, a process that ends in the few microseconds between the last look and the signal could
+	/// leave its number to another, which would get the signal.
+	public void kill(Signal sig = Signal.SIGTERM) {
+		signalProcess(self.seen, sig);
+	}
+}

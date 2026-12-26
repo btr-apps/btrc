@@ -112,11 +112,11 @@ class LimitsTestCase(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
 
     @classmethod
-    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "") -> Path:
-        """Builds a program from `main`; `copies` are changed packages to use in place of the ones with these names."""
+    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({}), profile: str = "", uses: str = "Core Crypto System Net") -> Path:
+        """Builds a program from `main`, which `uses` these libraries; `copies` are changed packages to use in place of the ones with these names."""
         package = cls.tmp / name
         package.mkdir()
-        used = [other for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net") if other not in copies]
+        used = [f"Library.{other}" for other in uses.split() if f"Library.{other}" not in copies]
         (package / "btrc.toml").write_text(manifest(name, *used, folders=copies))
         (package / "Main.btrc").write_text(main)
         result = build(package, cls.tmp / "store", jobs=4, profile=profile)
@@ -178,7 +178,7 @@ import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSS
 import Library.Core.Time.Clock;
 import Library.System.File;
 
-/// Turned on, it leaves no room in the connection's buffer before the next write.
+/// Turned on, it leaves no room in the connection's buffer before the next write, whose time counts from `startNs`.
 class Stuffing {
 	bool on = false;
 	i64 startNs = 0;
@@ -194,19 +194,25 @@ class StuffedTransport implements ITransport {
 		self.stuffing = stuffing;
 	}
 
-	private void stuff() {
+	/// How many nanoseconds that took.
+	private i64 stuff() {
+		i64 start = Clock.monotonicNanos();
 		if (self.stuffing.on) {
 			self.stuffing.on = false;
+			// As much as fits, until not even a byte does. The network of an emulated phone goes on taking what is there for a while.
+			while (self.fits(16777216) || self.fits(1)) {}
 			self.stuffing.startNs = Clock.monotonicNanos();
-			// First as much as fits, then a byte at a time until not even one does.
-			Vector<i64> sizes = [16777216, 1];
-			for size in sizes {
-				try {
-					while (true) {
-						self.tcp.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 300000000);
-					}
-				} catch (PlatformError e) {}
-			}
+			return self.stuffing.startNs - start;
+		}
+		return 0;
+	}
+
+	private bool fits(i64 size) {
+		try {
+			self.tcp.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 300000000);
+			return true;
+		} catch (PlatformError e) {
+			return false;
 		}
 	}
 
@@ -237,8 +243,8 @@ class StuffedTransport implements ITransport {
 	}
 
 	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
-		self.stuff();
-		self.tcp.writeAllBefore(data, deadlineNs);
+		i64 tookNs = self.stuff();
+		self.tcp.writeAllBefore(data, deadlineNs == null ? null : deadlineNs + tookNs);
 	}
 
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
@@ -267,7 +273,9 @@ void main() {
 	TLSConfig config = TLSConfig("localhost");
 	config.verifyCertificates = false;
 	if (limit > 0) {
-		config.handshakeTimeoutMs = limit;
+		if (step != "tls-close") {
+			config.handshakeTimeoutMs = limit;
+		}
 		config.closeTimeoutMs = limit;
 	}
 	Ed25519SigningKey own = Ed25519SigningKey.fromSeed(MemoryRange.allocate<u8>(32));

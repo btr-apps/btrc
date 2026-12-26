@@ -94,6 +94,11 @@ class Control(TypeWriter):
         self.asks.add(text := replaced.asking(names, calls))
         return f"\1{text}\1"
 
+    def final(self, function: dict) -> str:
+        """The text that is 1 if no class overrides a method. A new version of a program that runs can do so."""
+        return "0" if self.reached is None else self.asked((), [(
+            function["module"], function.get("declared_in", function["name"]) + "#", function["n"])])
+
     def hold_temp(self, type_name: str, text: str, retain: bool, stays: str = "") -> str:
         """Keeps an object expression alive in a statement temporary until the statement ends, unless its place does."""
         self.temporaries += 1
@@ -132,16 +137,17 @@ class Control(TypeWriter):
         return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
             self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
 
-    def hoist_call(self, core: Core, text: str, flag: str, throws: bool = True) -> tuple[str, int, str]:
+    def hoist_call(self, core: Core, text: str, flag: str, throws: bool = True, given=()) -> tuple[str, int, str]:
         """Puts a call that may throw before its statement, with a test of whether it did: of its own flag,
         which has the number `flag`, or of the thread's error, unless the function's own declaration
-        in the target says that its code never throws. A call that takes a variable over goes there too."""
+        in the target says that its code never throws. A call that takes a variable over goes there too, and the lines
+        in `given` that empty the variable follow it at once: the statement can give the variable another object."""
         self.temporaries += not flag
         num, h_emit = flag or str(self.temporaries), self.handler_emit()
         self.includes.update(h_emit.includes)
         void, function = core.type is None or self.types[core.type].void, releases.called(core)
         known = function and not core.feature.default_argument and not any(function.get(each) for each in (
-            "virtual", "abstract", "overrides", "inline", "constructor", "names"))
+            "abstract", "overrides", "inline", "constructor", "names"))
         name = next((self.value(core, p, v, Slot(p.name))[0] for p, v in zip(
             core.feature.parameters, core.values) if known and v is function), "")
         failed = self.fill(h_emit.named["failed"])  # what it needs comes before this function, which can be inline
@@ -149,13 +155,15 @@ class Control(TypeWriter):
             h_emit.named["flagged" if flag else "known"], n=num, expr=name)
         fails, self.fails = self.fails, set()
         unwind = self.unwind(False) if throws else []
-        if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
+        if name and self.fails and function["module"] == self.own["module"] and not (
+                function["generics"] or function.get("virtual")):
             self.fails = {(function.get("declared_in", function["name"]), function["n"])}
         self.fails |= fails
-        self.statements[-1][0].append(self.fill(
+        del self.statements[-1][1][:len(given)]
+        self.statements[-1][0].extend([self.fill(
             h_emit.named[("hoist" if throws else "quiet") + ("Void" if void else "Value")], expr=text, n=num,
             ret="" if void else self.type(core.type, None), unwind=unwind, check=check,
-            before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
+            before=self.fill(h_emit.named["flag"], n=num) if flag else ""), *given])
         return self.hoisted_value(core, h_emit, n=num)
 
     def hoisted_value(self, core: Core, emit: Emit, types: dict | None = None, **values) -> tuple[str, int, str]:

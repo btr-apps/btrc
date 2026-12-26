@@ -2,14 +2,17 @@
 
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import ide  # noqa: E402
+from manifests import tables  # noqa: E402
 from test_build import Workspace  # noqa: E402
 
 
@@ -44,6 +47,24 @@ class IdeTests(unittest.TestCase):
         h_after = server.hover("Broken.btrc", 12, 10)
         self.assertIsNotNone(h_after)
         self.assertEqual(h_after["type"], "i64")
+
+    def test_without_the_headers_of_a_target_the_other_files_are_checked(self):
+        """What is missing stands where a file imports the binding. This computer's compiler makes no WebAssembly."""
+        ws = Workspace(self)
+        tables(ws.package, '[[native.bindings]]\nmodule = "Hello.Raw"\nconventions = "posix"\nsdk-header = ["unistd.h"]\n'
+                           'symbols = ["getpid"]\n')
+        ws.write("System.btrc", "import Hello.Raw;\n\npublic i64 number() { return i64(getpid()); }\nbool wrong() { return 1; }\n")
+        ws.write("Own.btrc", "import Hello.System;\n\ni64 next() { return number() + 1; }\nbool wrong() { return next(); }\n")
+        with mock.patch.dict(os.environ, SDKROOT="", BTRC_CC=""):
+            server = ide.IdeWorkspace(ws.package, ws.store, ws.language, target="web")
+            self.addCleanup(server.shutdown)
+            [missing, own] = server.diagnostics("System.btrc")
+            self.assertEqual((missing["line"], missing["column"], missing["code"]), (1, 8, "E0147"))
+            self.assertEqual((own["line"], own["code"]), (4, "E0103"))
+            self.assertRegex(missing["message"], "makes no programs for it: .*not WebAssembly.*BTRC_CC=")
+            self.assertEqual([(each["line"], each["code"]) for each in server.diagnostics("Own.btrc")], [(4, "E0103")])
+            self.assertEqual(server.hover("Own.btrc", 3, 23)["type"], "i64 number()")
+            self.assertIn("number", [each["label"] for each in server.completions("Own.btrc", 3, 21)])
 
     def test_one_error_for_a_broken_line_inside_a_class(self):
         ws = Workspace(self)

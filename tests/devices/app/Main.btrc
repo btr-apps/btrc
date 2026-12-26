@@ -1,0 +1,20 @@
+//! Writes the APK `<out>` of the app `btrc.run`, signed with the key in `<key>`, which is made if there's none. Android starts its activity with
+//! a script in place of the app's code, and from then on that script starts the programs of tests/devices/android.py.
+
+import AndroidPackage.{Archive, BinaryXML, Signature};
+import Library.Core.Memory.Runtime;
+import Library.System.File;
+
+Attribute nameOf(string name) {
+	return Attribute.ofText("name", 0x01010003, name);
+}
+
+void main() {
+	Element activity = Element("activity", [nameOf("android.app.NativeActivity"), Attribute.ofTruth("exported", 0x01010010, true)]);
+	Element app = Element("application", [Attribute.ofTruth("hasCode", 0x0101000C, false), Attribute.ofTruth("debuggable", 0x0101000F, true)], [activity]);
+	Element sdk = Element("uses-sdk", [Attribute.ofNumber("minSdkVersion", 0x0101020C, 29), Attribute.ofNumber("targetSdkVersion", 0x01010270, 36)]);
+	Element network = Element("uses-permission", [nameOf("android.permission.INTERNET")]);
+	Archive archive = Archive();
+	archive.add("AndroidManifest.xml", BinaryXML.bytesOf(Element("manifest", [Attribute.ofText("package", 0, "btrc.run")], [sdk, network, app])));
+	File.atomicWrite(Runtime.arg(1), DebugKey.keptIn(Runtime.arg(2)).sign(archive));
+}

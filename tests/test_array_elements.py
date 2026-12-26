@@ -357,11 +357,29 @@ void main() {
 	tell("reserve", (all) => { all.reserve(90); });
 	tell("resize", (all) => { all.resize(1, Slot(9)); });
 	tell("sortBy", (all) => { all.sortBy((a, b) => a.n - b.n); });
+	tell("exchange", (all) => { all.exchangeWith([Slot(9)]); });
+	tell("exchange with", (all) => { Vector<Slot> other = [Slot(9)]; other.exchangeWith(all); });
 	tell("reverse", (all) => { all.reverse(); });
 	tell("set", (all) => { all[0] = Slot(9); });
 }
 """, [*(f"{name} refused 3 3" for name in ("push", "pop", "insert", "removeAt", "swapRemove", "clear", "reserve",
-                                          "resize", "sortBy")), "reverse 1", "set 9"])
+                                          "resize", "sortBy", "exchange", "exchange with")), "reverse 1", "set 9"])
+
+    def test_two_lists_exchange_their_values(self):
+        self.prints("""void main() {
+	Vector<string> one = ["a", "b", "c"];
+	Vector<string> two = Vector<string>(100);
+	two.push("d");
+	one.exchangeWith(two);
+	two.push("e");
+	one.push("f");
+	Console.print(f"{one[0]}{one[1]} {one.length}, {two[0]}{two[1]}{two[2]}{two[3]} {two.length}");
+	one.exchangeWith(one);
+	Console.print(f"{one[0]}{one[1]} {one.length}");
+	MemoryRange<string> held = one.memoryRange();
+	try { two.exchangeWith(one); } catch (RangeOpenError error) { Console.print(f"refused {two.length} {held[0]}"); }
+}
+""", ["df 2, abce 4", "df 2", "refused 4 d"])
 
     def test_a_method_changes_the_list_that_its_struct_is_in(self):
         """Its `self` is an element then, so a store into the list ends what was known about its fields."""
@@ -489,6 +507,46 @@ void main() {
 	Console.print(f"{counter.live}");
 }
 """, ["index 2 out of range for length 2", "4 5 sslot 2", "0"])
+
+    def test_one_value_of_a_large_element_is_read_in_place(self):
+        """The element isn't copied, unless other code can run between the two. What was read lasts, whatever happens to the
+        list after that."""
+        name = self.prints("""struct Row { public string[2] names = ["a" + "", "b" + ""]; public i32[4] all = [1, 2, 3, 4]; }
+class Rows {
+	public Vector<Row> list = [Row(), Row()];
+	public Vector<i32[4]> plain = [[1, 2, 3, 4], [5, 6, 7, 8]];
+	public i64 next = 0;
+	public Rows() {}
+	public Vector<Row> fresh { get { return [Row(), Row()]; } }
+	i64 step() { self.next += 1; self.list = []; self.plain = [[9; 4], [8; 4]]; return self.next; }
+	void fill() { self.list = [Row(), Row()]; self.plain = [[1, 2, 3, 4], [5, 6, 7, 8]]; }
+}
+i32 total(Rows r) {
+	i32 sum = 0;
+	for (i64 i = 0; i < r.plain.length; i += 1) { for (i64 j = 0; j < 4; j += 1) { sum += r.plain[i][j]; } }
+	return sum;
+}
+string nameOf(Rows r, i64 i, i64 j) { return r.list[i].names[j]; }
+string lent(string name, Rows r) { r.list = []; return name; }
+i32 row(Rows r, i64 i) { return r.plain[i][r.step()]; }
+i32 before(Rows r, i64 i) { return r.plain[i][2] * 100 + i32(r.step()); }
+i32 after(Rows r, i64 i) { return i32(r.step()) * 100 + r.plain[i][2]; }
+void main() {
+	Rows r = Rows();
+	Console.print(total(r));
+	Console.print(f"{nameOf(r, 1, 0)} {lent(r.list[1].names[1], r)} {lent(r.fresh[0].names[0], r)} {Rows().list[0].names[1]}");
+	Console.print(row(r, 1)); r.fill();
+	Console.print(before(r, 1)); r.fill();
+	Console.print(after(r, 1)); r.fill();
+	string kept = r.list[0].names[1]; r.list = []; Console.print(kept);
+	Vector<i64> places = [0, 5];
+	for at in places { try { Console.print(r.plain[at][r.next + 9]); } catch (IError e) { Console.print(e.message()); } }
+}
+""", ["36", "a b a b", "6", "702", "308", "b", "index 12 out of range for length 4", "index 5 out of range for length 2"])
+        code = self.code(name)
+        for function, copies in ("total", False), ("nameOf", False), ("before", False), ("row", True):
+            [body] = re.findall(rf"(?ms)^[^\n;]*{name}__Main__{function}\([^\n;]*\) \{{$.*?^\}}", code)
+            self.assertEqual(copies, "__Vector__place" not in body, body)
 
     def test_a_language_file_that_names_no_shorthand(self):
         for file, old, new, feature in (("operators", "part = elementPlace", "part = nope", "indexSet"),

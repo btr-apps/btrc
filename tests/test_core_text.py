@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import for_one_line, without_sanitizer  # noqa: E402
 
 
 class Text(unittest.TestCase):
@@ -104,6 +105,7 @@ void main() {
         self.assertEqual((lines, (self.package / "a").exists(), (self.package / "c").exists()), (["refused"], True, False))
 
     def test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released(self):
+        without_sanitizer("it keeps freed memory for a while, and this looks at how much the program has")
         lines = self.run_program("NulList", """
 import NulList.Raw;
 
@@ -371,6 +373,69 @@ void main() {
 }
 """), ["size=42 size=42 size 42 2", "index 3 out of range for length 3", "é: <42>, <none>.", "\\1 \\1", "-n-é-", "true"])
 
+    def test_a_search_that_is_kept_allocates_nothing(self):
+        """And one pattern in a static field serves several threads, each with a search of its own."""
+        self.assertEqual(self.run_program("Searches", """
+import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Core.Text.Regex;
+
+class Patterns {
+	static Regex Pair = Regex.compile("(\\\\w+)=(\\\\d+)?");
+}
+
+const string LINE = "é: size=42, name=, =, last=7";
+
+/// The sum of the places of all matches and their second groups.
+i64 places(RegexSearch pair, i64 rounds) {
+	i64 sum = 0;
+	for (i64 i = 0; i < rounds; i += 1) {
+		for (bool isFound = pair.find(LINE); isFound; isFound = pair.findNext()) {
+			(i64, i64)? number = pair.groupSpan(2);
+			sum += pair.start * 100 + pair.end;
+			if (number != null) {
+				var (from, to) = number;
+				sum += (from * 100 + to) * 10000;
+			}
+		}
+	}
+	return sum;
+}
+
+void main() {
+	RegexSearch pair = RegexSearch(Patterns.Pair);
+	i64 first = places(pair, 1);
+	i64 before = Runtime.allocationCount();
+	i64 more = places(pair, 100);
+	Console.print(f"{Runtime.allocationCount() - before} {first} {more == first * 100}");
+	Console.print(f"{pair.isMatch(LINE)} {pair.findNext()} {pair.group(0) == null} {pair.find(LINE, 13)} {pair.group(1) || ""} {pair.group(2) == null}");
+	RegexMatch kept = pair.match();
+	Console.print(f"{pair.findNext()} {pair.group(0) || ""} {kept.text} {pair.findNext()} {pair.find(LINE, 100)}");
+	try {
+		Console.print(pair.start);
+	} catch (StateError error) {
+		Console.print(error.message());
+	}
+	Vector<Task<i64>> tasks = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		tasks.push(spawn(() => places(RegexSearch(Patterns.Pair), 1000)));
+	}
+	for task in tasks {
+		Console.print(task.join() == first * 1000);
+	}
+	// What a match can start with, and where a match can take nothing.
+	for pattern in ["[^a-y]", "é", "x*", "$", "\\\\bz", "\\\\D9", "."] {
+		string places = "";
+		for match in Regex.compile(pattern).findAll("abc é\\n9 zz") {
+			places = f"{places} {match.start}";
+		}
+		Console.print(f"{pattern}:{places}");
+	}
+}
+"""), ["0 37404058 true", "true false true true name true", "true last=7 name= false false", "the last search found no match",
+       "true", "true", "true", "true",
+       "[^a-y]: 3 4 6 7 8 9 10", "é: 4", "x*: 0 1 2 3 4 6 7 8 9 10 11", "$: 11", "\\bz: 9", "\\D9: 6", ".: 0 1 2 3 4 7 8 9 10"])
+
 
 class Data(Text):
     maxDiff = None
@@ -602,7 +667,8 @@ i32 main(Vector<string> args) {
 	return 0;
 }
 """)
-        return [bytes.fromhex(line[1:]) if line.startswith("=") else line for line in self.run_again([stream.hex() for stream in streams])]
+        return [bytes.fromhex(line[1:]) if line.startswith("=") else line
+                for part in for_one_line([stream.hex() for stream in streams]) for line in self.run_again(part)]
 
     def words(self, words: list[tuple[int, int, int]]) -> bytes:
         """What comes out of streams that only name words of the dictionary, each with its size in the output, its own length and its number."""

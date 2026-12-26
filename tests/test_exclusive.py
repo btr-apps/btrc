@@ -76,12 +76,22 @@ class Count {
 	private Atomic<i64> n = Atomic<i64>(0);
 	@send void add() { self.n.add(1); }
 }
-class Part {
+class Label {
 	const Count count;
-	Part(Count count) { self.count = count; }
+	Label(Count count) { self.count = count; }
+}
+class Part extends Label {
+	i64 uses = 0;
+	Part(Count count) { super(count); }
 }
 class Shelf {
 	Count count = Count();
+	Slot<Label> labels = Slot<Label>();
+	void fineLabelThatNothingChanges() {
+		Label label = Label(self.count);
+		self.labels.put(label);
+		self.labels.put(label);
+	}
 	Slot<Part> parts = Slot<Part>();
 	void wrongPart() {
 		Part part = Part(self.count);
@@ -552,6 +562,34 @@ class Exclusive(Programs):
             slot.take();
             Console.print("branch");
             Console.print("end");""", before=ENDING)
+
+    def test_a_variable_gets_what_was_made_of_its_own_object(self):
+        self.prints(["ended", "b", "ended", "round 0", "ended", "round 1", "ended", "branch", "ended", "ended", "c", "failed", "8",
+                     "ended", "refused", "end", "ended", "ended"], """
+            Item item = Item("a");
+            item = renamed(item, "b");
+            Console.print(item.name);
+            for (i64 at = 0; at < 2; at += 1) {
+                item = renamed(item, f"round {at}");
+                Console.print(item.name);
+            }
+            item = item.size == 3 ? renamed(item, "branch") : item;
+            Console.print(item.name);
+            item = renamed(renamed(item, "never"), "c");
+            Console.print(item.name);
+            try { item = renamed(item, f"{fail()}"); } catch (IError error) { Console.print(error.message()); }
+            Sealed sealed = Sealed();
+            i64 both = sealed.length();
+            sealed = same(sealed);
+            both += sealed.length();
+            Console.print(both);
+            Item other = Item("other");
+            try { other = refused(other); } catch (IError error) { Console.print(error.message()); }
+            Console.print("end");""", before=ENDING + """
+@exclusive Item renamed(@exclusive Item old, string name) { return Item(name); }
+@exclusive Item refused(@exclusive Item old) { throw InvalidArgumentError("refused"); }
+@exclusive Sealed same(@exclusive Sealed sealed) { return sealed; }
+""")
 
     def test_an_object_ends_on_every_way_through_a_function(self):
         self.prints(["ended", "taken", "ended", "left", "4", "ended", "round", "4", "ended", "round", "4", "ended", "caught",

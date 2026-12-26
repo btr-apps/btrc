@@ -4,76 +4,75 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 
 /// Streaming and one-shot RFC 2104 HMAC supporting any `HashAlgorithm`.
+///
+/// Both digests remember the state after their half of the key, so a message costs no more than its own blocks and one for the tag.
 public class HMAC {
 	private IDigest inner;
 	private IDigest outer;
-	private MemoryRange<u8> ipad;
-	private MemoryRange<u8> opad;
-	/// Whether both digests have taken in their pads, which costs a block each and waits for the message.
-	private bool begun = false;
+	/// The digest of the message, which the outer digest takes in.
+	private MemoryRange<u8> between;
 
 	/// Initializes a reusable HMAC context with `algo` and `key`.
 	@dataIndependentTiming public HMAC(HashAlgorithm algo, const MemoryRange<u8> key) {
-		IDigest innerDigest = createDigest(algo);
-		IDigest outerDigest = createDigest(algo);
-		i64 blockLen = innerDigest.blockSize;
-		// Allocate both pads before copying the key. The inner pad holds the padded key until both masks are applied.
-		MemoryRange<u8> ipadBuf = MemoryRange.allocate<u8>(blockLen);
-		MemoryRange<u8> opadBuf = MemoryRange.allocate<u8>(blockLen);
-		if (key.length > blockLen) {
-			MemoryRange<u8> hashed = hashWith(algo, key);
-			ipadBuf.copyFrom(hashed);
-			hashed.wipe();
-		} else {
-			ipadBuf.copyFrom(key);
+		IDigest inner = createDigest(algo);
+		IDigest outer = createDigest(algo);
+		MemoryRange<u8> pad = MemoryRange.allocate<u8>(inner.blockSize);
+		try {
+			if (key.length > pad.length) {
+				inner.update(key);
+				inner.finishInto(pad);
+			} else {
+				pad.copyFrom(key);
+			}
+			HMAC.takeIn(pad, 0x36, inner);
+			HMAC.takeIn(pad, 0x36 ^ 0x5c, outer);
+		} finally {
+			pad.wipe();
 		}
-		for (i64 i = 0; i < blockLen; i += 1) {
-			opadBuf[i] = ipadBuf[i] ^ 0x5c;
-			ipadBuf[i] = ipadBuf[i] ^ 0x36;
-		}
-		self.inner = innerDigest;
-		self.outer = outerDigest;
-		self.ipad = ipadBuf;
-		self.opad = opadBuf;
+		self.inner = inner;
+		self.outer = outer;
+		self.between = MemoryRange.allocate<u8>(inner.digestSize);
 	}
 
-	~HMAC() {
-		self.ipad.wipe();
-		self.opad.wipe();
+	@send ~HMAC() {
+		self.between.wipe();
 	}
 
-	/// Resets this HMAC context for a new message under the same key without reallocating pads.
+	/// Has `digest` start after `pad` with `mask` in each byte.
+	private static void takeIn(MemoryRange<u8> pad, u8 mask, IDigest digest) {
+		for (i64 i = 0; i < pad.length; i += 1) {
+			pad[i] ^= mask;
+		}
+		digest.update(pad);
+		digest.rememberState();
+	}
+
+	/// Starts a new message under the same key. The end of a message does that too.
 	public void reset() {
 		self.inner.reset();
 		self.outer.reset();
-		self.begun = false;
-	}
-
-	private void begin() {
-		if (!self.begun) {
-			self.inner.update(self.ipad);
-			self.outer.update(self.opad);
-			self.begun = true;
-		}
 	}
 
 	/// Absorbs `data` into the HMAC calculation.
 	@dataIndependentTiming public void update(const MemoryRange<u8> data) {
-		self.begin();
 		self.inner.update(data);
+	}
+
+	/// Writes the MAC tag to `out`, which has at least `tagSize` bytes, and starts a new message. Allocates nothing.
+	@dataIndependentTiming public void finishInto(MemoryRange<u8> out) {
+		if (out.length < self.between.length) {
+			throw InvalidArgumentError(f"an HMAC tag has {self.between.length} bytes");
+		}
+		self.inner.finishInto(self.between);
+		self.outer.update(self.between);
+		self.between.wipe();
+		self.outer.finishInto(out);
 	}
 
 	/// Finalizes and returns the MAC tag, resetting the context for reuse.
 	@dataIndependentTiming public MemoryRange<u8> finish() {
-		self.begin();
-		MemoryRange<u8> innerDigest = self.inner.finish();
-		try {
-			self.outer.update(innerDigest);
-		} finally {
-			innerDigest.wipe();
-		}
-		MemoryRange<u8> tag = self.outer.finish();
-		self.reset();
+		MemoryRange<u8> tag = MemoryRange.allocate<u8>(self.between.length);
+		self.finishInto(tag);
 		return tag;
 	}
 

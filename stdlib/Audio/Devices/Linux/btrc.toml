@@ -61,7 +61,7 @@ symbols = [
 	"snd_pcm_hw_params_get_buffer_size", "snd_pcm_hw_params_get_channels_max", "snd_pcm_hw_params_set_buffer_size_near",
 	"snd_pcm_hw_params", "snd_pcm_prepare", "snd_pcm_start", "snd_pcm_drop", "snd_pcm_wait", "snd_pcm_recover", "snd_pcm_state",
 	"SND_PCM_STATE_PREPARED", "SND_PCM_STATE_RUNNING",
-	"snd_pcm_writei", "snd_pcm_readi", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
+	"writeWithRoom", "readWithSound", "snd_pcm_delay", "SND_PCM_STREAM_PLAYBACK", "SND_PCM_STREAM_CAPTURE", "SND_PCM_NONBLOCK",
 	"SND_PCM_ACCESS_RW_INTERLEAVED", "SND_PCM_FORMAT_FLOAT_LE",
 	"snd_pcm_info", "snd_pcm_info_get_subdevices_count", "snd_pcm_get_chmap", "snd_pcm_chmap_print",
 ]
@@ -114,10 +114,12 @@ snd_pcm_prepare = { blocking = "io", status = "none" }
 snd_pcm_start = { blocking = "io", status = "none" }
 snd_pcm_drop = { blocking = "threadWait", status = "none" }
 snd_pcm_wait = { blocking = "io", status = "none" }
-snd_pcm_delay = { status = "none", parameters = { arg1 = "out" } }
+# The thread of a stream calls the three with `realtime` once the device has sound or room for it, so they copy and return. ALSA has a lock
+# for each PCM, and no other thread uses this one meanwhile.
+snd_pcm_delay = { status = "none", realtime = true, parameters = { arg1 = "out" } }
 snd_pcm_recover = { blocking = "io", status = "none" }
-snd_pcm_writei = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
-snd_pcm_readi = { blocking = "io", status = "none", parameters = { arg1 = "raw_buffer" } }
+writeWithRoom = { of = "snd_pcm_writei", status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
+readWithSound = { of = "snd_pcm_readi", status = "none", realtime = true, parameters = { arg1 = "raw_buffer" } }
 
 [[native.libraries]]
 os = ["linux"]

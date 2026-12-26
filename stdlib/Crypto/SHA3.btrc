@@ -41,20 +41,32 @@ class KeccakSponge {
 	const u8 domain;
 	private i64 pos = 0;
 	private bool squeezing = false;
+	/// What `reset()` goes back to.
+	private u64[25] start = [0; 25];
+	private i64 startPos = 0;
 
 	KeccakSponge(i64 rate, u8 domain) {
 		self.rate = rate;
 		self.domain = domain;
 	}
 
-	~KeccakSponge() {
+	@send ~KeccakSponge() {
 		@wipe(self.state);
+		@wipe(self.start);
 	}
 
 	@realtime void reset() {
-		@wipe(self.state);
-		self.pos = 0;
+		self.state = self.start;
+		self.pos = self.startPos;
 		self.squeezing = false;
+	}
+
+	void rememberState() {
+		if (self.squeezing) {
+			throw StateError("a digest can't go back to where its result is read");
+		}
+		self.start = self.state;
+		self.startPos = self.pos;
 	}
 
 	private void permute() {
@@ -173,8 +185,14 @@ public class SHA3_256 implements IDigest {
 
 	public SHA3_256() {}
 
+	/// Goes back to the initial state, or to the one that `rememberState()` kept. Allocates nothing.
 	@realtime public void reset() {
 		self.sponge.reset();
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far.
+	public void rememberState() {
+		self.sponge.rememberState();
 	}
 
 	@inline @realtime @range(min = 1) public i64 digestSize { get => 32; }
@@ -232,8 +250,14 @@ public class SHA3_512 implements IDigest {
 
 	public SHA3_512() {}
 
+	/// Goes back to the initial state, or to the one that `rememberState()` kept. Allocates nothing.
 	@realtime public void reset() {
 		self.sponge.reset();
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far.
+	public void rememberState() {
+		self.sponge.rememberState();
 	}
 
 	@inline @realtime @range(min = 1) public i64 digestSize { get => 64; }

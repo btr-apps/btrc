@@ -14,6 +14,7 @@ from . import tools
 from .bind_shared import check_bind, check_lit
 from .conventions import (BindingError, Convention, MissingHeader, RawConst, RawFunc, RawParam, RawType, RawTypeRef,
                           RawUnit)
+from .toolchain import answered
 
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
@@ -68,10 +69,10 @@ def sdk_folders(conv: Convention, role: str) -> list[Path]:
             and p.is_relative_to(root)]
 
 
-def sdk_flags(conv: Convention, cc: str, is_sdk: bool = True) -> list[str]:
+def sdk_flags(conv: Convention, cc: list[str], is_sdk: bool = True) -> list[str]:
     """What tells a compiler for another system where the headers in `$SDKROOT` are, and the ones that come with any
     compiler, such as stddef.h."""
-    basic = subprocess.run([cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
+    basic = subprocess.run([*cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
     folders = [(flag, str(each)) for flag, role in (("-isystem", "sdk_folders"), ("-iframework", "sdk_frameworks"))
                for each in sdk_folders(conv, role)] if is_sdk else []
     return [part for pair in [*folders, ("-isystem", basic)] for part in pair]
@@ -97,18 +98,18 @@ def words(conv: Convention) -> str:
     shown = {**{name: name for name in sorted(kept)},
              **{each: rule["word"] for rule in conv.rules_of("spelling") for each in rule["words"].split(",")}}
     only_here = conv.syntax["only_here"] if "-nostdinc" in conv.command else ()  # the compiler is for another system
-    first = [*(f"#undef {name}\n" for name in only_here),
+    first = [*conv.syntax["before_headers"], *(f"#undef {name}\n" for name in only_here),
              *(conv.syntax["include_if_there"][0].format(name=name) for name in header)]
     return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
 
 
-def rows(path: str) -> list[str]:
+def rows(path: str) -> dict[str, str]:
     """What `btrc-build bind` wrote: a library's declarations, one for each name."""
     try:
-        found = [*map(str, tomllib.loads(Path(path).read_text()).values())]
+        found = {name: str(row) for name, row in tomllib.loads(Path(path).read_text()).items()}
     except ValueError as err:
         raise BindingError(f"{Path(path).name}: {err}") from None
-    if any(FORBIDDEN_DECL.search(line) for line in found):
+    if any(map(FORBIDDEN_DECL.search, found.values())):
         raise BindingError(f"{Path(path).name}: forbidden preprocessor directive in declarations")
     return found
 
@@ -118,9 +119,12 @@ def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
     has declarations, and stands there itself: the first line of it is a comment."""
     text = ""
     for line, (name, is_sdk, path) in enumerate(files, 1):
-        text += "\n".join([f'#line 2 "{check_lit(name, "file")}"', *rows(path), f'#line {line + 1} "{MANIFEST}"', ""]
-                          ) if path else conv.syntax["include_system" if is_sdk else "include_own"][0].format(
-            name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n"
+        if path:
+            text += "\n".join([f'#line 2 "{check_lit(name, "file")}"', *rows(path).values(),
+                               f'#line {line + 1} "{MANIFEST}"\n'])
+        else:
+            text += conv.syntax["include_system" if is_sdk else "include_own"][0].format(
+                name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n"
     return text
 
 
@@ -138,8 +142,8 @@ class Source:
         with tempfile.TemporaryFile() as given:
             given.write(whole.encode())
             given.seek(0)
-            ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
-                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
+            ran = answered(subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
+                                          env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/"))
         said = ran.stderr.decode(errors="replace")
         errors = [line for line in said.splitlines() if FAILED.search(line)]
         self.text, self.error = ran.stdout, "" if ran.returncode == 0 else next(
@@ -183,8 +187,9 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     def read(*sources: Source) -> tuple[dict, list]:
         # The tool itself uses functions of C, and it can't read their declarations before it's built.
         if stands_here and os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
-            macros = re.findall(r"(?m)^#define (\w+)", sources[0].text.decode())
-            return {"included": [[]], "macros": macros}, [known.read_bytes()]
+            macros = dict(re.findall(r"(?m)^#define (\w+) ?(.*)", sources[0].text.decode()))
+            held = [f"{name}={body}" for name, body in macros.items()]
+            return {"included": [[]], "macros": macros, "held": held}, [known.read_bytes()]
         found, *kinds = ask(conv, "header-reader", asked, *(each.text for each in sources))
         found = json.loads(found)
         for each, included in zip(sources, found["included"]):
@@ -216,4 +221,4 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     if statements is not None:
         statements.update(*(Rows(each).items() for each in kinds[5:]))
     conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(said["macros"])})  # what the compiler really has
-    return conv.with_char("__CHAR_UNSIGNED__" in unit.macros), unit
+    return conv.with_macros(said["held"]), unit

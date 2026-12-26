@@ -1,0 +1,137 @@
+//! AndroidText: how large the text of a label is on Android and where it breaks into lines, and how large controls are.
+//!
+//! `StaticLayout` breaks a text where a text view does. A text that fits into one line asks it nothing.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Text.UTF8;
+import Library.Geometry.Rect;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// For how many more letters than it has now a label gets room.
+const i64 MORE_LETTERS = 32;
+
+/// The letters of a text as Java counts them, in memory that the next text uses again.
+class JavaLetters {
+	private const Vector<u16> units = Vector<u16>(MORE_LETTERS);
+	private MemoryRange<u16> kept = MemoryRange.allocate<u16>(MORE_LETTERS);
+
+	MemoryRange<u16> of(string text) {
+		self.units.clear();
+		UTF8.pushUTF16Units(self.units, text);
+		i64 count = self.units.length;
+		if (count > self.kept.length) {
+			self.kept = MemoryRange.allocate<u16>(count + MORE_LETTERS);
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			self.kept[i] = self.units[i];
+		}
+		return self.kept.subrange(0, count);
+	}
+}
+
+/// What the view of a label shows, in an array of Java that it keeps. Another text for a row that comes into view goes into the same array, so
+/// it makes no text in Java.
+class ShownLetters {
+	private U16Array letters = U16Array.make(MORE_LETTERS);
+	private i64 room = MORE_LETTERS;
+
+	void show(AndroidView view, const MemoryRange<u16> units) {
+		if (units.length > self.room) {
+			self.room = units.length + MORE_LETTERS;
+			self.letters = U16Array.make(self.room);
+		}
+		self.letters.write(units);
+		TextView_setText_1(view, self.letters, 0, i32(units.length));
+	}
+}
+
+/// The text of one label, and how it was broken last. All lengths are in pixels.
+class MeasuredText {
+	private const string text;
+	private const AndroidFont font;
+	/// The widest line, and how many there are, when only the breaks count that the text has itself.
+	const f64 widest;
+	const i64 ownLines;
+	private f64 width = -1.0;
+	private i64 lines = 0;
+
+	MeasuredText(string text, AndroidFont font) {
+		self.text = text;
+		self.font = font;
+		// A text view cuts off what a pixel has no room for.
+		self.widest = text.isEmpty ? 0.0 : Math.ceil(f64(Layout_getDesiredWidth(text, font.paint)));
+		i64 lines = 1;
+		for (i64 i = 0; i < text.length; i += 1) {
+			lines += text.byteAt(i) == '\n' ? 1 : 0;
+		}
+		self.ownLines = lines;
+	}
+
+	i64 linesIn(f64 width) {
+		if (width >= self.widest) {
+			return self.ownLines;
+		}
+		if (width != self.width) {
+			i32 length = i32(UTF8.encodeUTF16Units(self.text).length);
+			StaticLayoutBuilder made = StaticLayout_Builder_obtain(self.text, 0, length, self.font.paint, i32(Math.max(1.0, width)));
+			StaticLayout_Builder_setIncludePad(made, false);
+			StaticLayout_Builder_setBreakStrategy(made, 0);
+			StaticLayout_Builder_setHyphenationFrequency(made, 0);
+			self.lines = i64(Layout_getLineCount(StaticLayout_Builder_build(made)));
+			self.width = width;
+		}
+		return self.lines;
+	}
+}
+
+/// Measures the texts and the controls as Android shows them.
+class AndroidTextMeasurer implements ITextMeasurer {
+	/// The look whose fonts count. After a change of it all texts are measured again.
+	AndroidLook look { get; private set; }
+	private HandleMap<View, MeasuredText> texts = HandleMap<View, MeasuredText>();
+	/// How large the view of a control likes to be.
+	@ui Function<Size(Handle<View>)>? sizeOfView = null;
+
+	AndroidTextMeasurer(AndroidLook look) {
+		self.look = look;
+	}
+
+	@ui public f64 textScale { get => self.look.textScale; }
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		AndroidFont found = self.look.fontOf(font);
+		MeasuredText made = MeasuredText(text, found);
+		self.texts[label] = made;
+		return TextExtent(made.widest / self.look.density, made.ownLines, found.lineHeight / self.look.density, found.leading / self.look.density);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
+		MeasuredText? known = self.texts[label];
+		MeasuredText made = known || MeasuredText(text, self.look.fontOf(font));
+		if (known == null) {
+			self.texts[label] = made;
+		}
+		// The width comes from points and ends in a rounding error.
+		return made.linesIn(Math.round(width * self.look.density));
+	}
+
+	@ui public Size sizeOfControl(ViewTree _tree, Handle<View> control) {
+		@ui Function<Size(Handle<View>)>? sizeOfView = self.sizeOfView;
+		return sizeOfView != null ? sizeOfView(control) : Size();
+	}
+
+	/// Forgets `label`, which has another text now or is gone.
+	@noThrow void forget(Handle<View> label) {
+		self.texts.remove(label);
+	}
+
+	void setLook(AndroidLook look) {
+		self.look = look;
+		self.texts.clear();
+	}
+}

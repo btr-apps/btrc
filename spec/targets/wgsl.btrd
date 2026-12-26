@@ -48,6 +48,7 @@ target wgsl;
 type Mat3;
 @emit("mat4x4<{T}>")
 type Mat4;
+@when(T, gpuTexture) @partial type FixedArray;
 @emit("array<{T}, {N}>", fill = "btrc_qfill_{name}")
 type FixedArray;
 @when(T, i32, u32) @emit("atomic<{T}>") type GPUAtomic;
@@ -109,10 +110,12 @@ irreducible gpuVertexInput;
 	wgslInit = "var {name}: {T} = {enclosing}_qb{n}[btrc_qiid_qin];")
 irreducible gpuInstanceInput;
 
+@when(T, gpuTexture) @partial irreducible field;
 @when(T, bool) @emit("{name}: {type},", start = "(*made).{name} = {value};") irreducible field;
 @when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};") irreducible field;
 @when(T, gpuInterpolated) @emit("{next}", start = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
 @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", vary = "@location({fieldIndex}) @interpolate(flat) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible field;
+@when(T, gpuTexture) @partial irreducible uninitializedField;
 @when(T, bool) @emit("{name}: {type},", start = "") irreducible uninitializedField;
 @when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "") irreducible uninitializedField;
 @when(T, gpuInterpolated) @emit("{next}", start = "{next}", vary = "@location({fieldIndex}) @align({fieldAlign}) @size({fieldSize}) {name}: {type},") irreducible uninitializedField;

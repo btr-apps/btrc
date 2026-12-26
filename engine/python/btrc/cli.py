@@ -160,10 +160,10 @@ def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
 
 def failures() -> tuple:
     """What a command reports in one line. Python only asks when something was raised."""
-    from subprocess import TimeoutExpired
     from .reader import LanguageError
     from .run import BuildError
-    return BuildError, LanguageError, OSError, TimeoutExpired
+    from .toolchain import Stopped
+    return BuildError, LanguageError, OSError, Stopped
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -200,7 +200,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
             print(f"btrc-build: {res.why}", file=sys.stderr)
         elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
-                  f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
+                  f"{os.path.dirname(res.outputs[0])}: {res.why}", file=sys.stderr)
         if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":

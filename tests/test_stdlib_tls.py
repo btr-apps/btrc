@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +19,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
+from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
@@ -201,16 +202,6 @@ class TestStdlibTls13(unittest.TestCase):
         (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return build(pkg, self._store, jobs=4).diagnostics
-
-    def _wait_port(self, proc: subprocess.Popen[str], port_file: Path, label: str, timeout: float = 10.0) -> str:
-        deadline = time.monotonic() + timeout
-        while not port_file.exists() and time.monotonic() < deadline:
-            if proc.poll() is not None:
-                so, se = proc.communicate(timeout=5)
-                self.fail(f"{label} exited early: out={so!r} err={se!r}")
-            time.sleep(0.02)
-        self.assertTrue(port_file.exists(), f"{label} did not publish port within {timeout:.0f}s")
-        return port_file.read_text().strip()
 
     def test_adversarial_memory_transport_tls_and_http_framing(self):
         lines = self._run(
@@ -543,7 +534,7 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 /// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
 class RetryingServer implements ITransport {
@@ -732,7 +723,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509Certificate, X509Identity};
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
-import Library.System.File;
+import Library.System.{File, Terminal};
 
 u16 parsePortArg(string s) {
 	i64 n = 0;
@@ -755,13 +746,12 @@ void main() {
 	string sc = Runtime.arg(2);
 	if (role == "server") {
 		TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(3)), File.readText(Runtime.arg(4)));
-		string portFile = Runtime.arg(5);
 		SocketAddr bindAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
 		if (sc == "s1_mtls") {
 			cfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
 			cfg.supportedGroups = [TLSNamedGroup.X25519];
 			cfg.alpnProtocols = ["http/1.1", "h2"];
-			cfg.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(6)));
+			cfg.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(5)));
 			cfg.requireClientCert = true;
 		} else if (sc == "s2_p384_v6") {
 			cfg.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
@@ -775,7 +765,7 @@ void main() {
 		} else if (sc == "timeout") {
 			TCPListener rawL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 			try {
-				File.atomicWriteText(portFile, f"{rawL.localAddr().port}");
+				Stdio.writeStdout(f"{rawL.localAddr().port}\\n");
 				TCPStream peer = rawL.accept();
 				try {
 					MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
@@ -791,7 +781,7 @@ void main() {
 		}
 		TLSServer srv = TLSServer.bind(bindAddr, cfg);
 		try {
-			File.atomicWriteText(portFile, f"{srv.localAddr().port}");
+			Stdio.writeStdout(f"{srv.localAddr().port}\\n");
 			if (sc == "alpn_fail") {
 				bool gotNoAlpn = false;
 				try {
@@ -924,15 +914,12 @@ void main() {
         ]
         for sc, cert_p, key_p, root_p, extra_srv, extra_cli in scenarios:
             with self.subTest(loopback=sc):
-                port_file = Path(self._tmp.name) / f"lb_{sc}.port"
-                if port_file.exists():
-                    port_file.unlink()
                 srv_proc = subprocess.Popen(
-                    [exe, "server", sc, str(cert_p), str(key_p), str(port_file), *extra_srv],
+                    [exe, "server", sc, str(cert_p), str(key_p), *extra_srv],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 try:
-                    port_str = self._wait_port(srv_proc, port_file, f"server({sc})")
+                    port_str = first_line(srv_proc)
                     cli_proc = subprocess.run(
                         [exe, "client", sc, port_str, str(root_p), *extra_cli],
                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
@@ -964,7 +951,8 @@ void main() {
             apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
             for tgt in (*apple, "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
+                    with real_headers.for_target(tgt, self):
+                        res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
             win_sdk = native_sysroot("windows", td / "win_sdk")
             if win_sdk is None:
