@@ -29,10 +29,13 @@ def receive(file):
 
 
 def only(*kept: int) -> None:
-    """Closes every file but the standard ones and these: a pipe ends when all processes have closed it."""
-    ends = [2, *sorted(kept), max(map(int, os.listdir("/dev/fd"))) + 1]
-    for low, high in zip(ends, ends[1:]):
-        os.closerange(low + 1, high)
+    """Has every file but the standard ones and these lead to nothing, since a pipe ends when no process has it open any
+    more. Their numbers stay taken: whatever held them before the copy closes them when Python collects it, and would
+    close a file that was opened since under the same number."""
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for each in map(int, os.listdir("/dev/fd")):
+        if each > 2 and each not in (*kept, nothing):
+            os.dup2(nothing, each, inheritable=False)
 
 
 def perform(store: Store, jobs: list[tuple]) -> list[tuple]:

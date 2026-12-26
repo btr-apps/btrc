@@ -173,6 +173,7 @@ SocketAddr freedAddress(bool ipv6) {
 void refuses(bool ipv6) {
 	SocketAddr address = freedAddress(ipv6);
 	Expect.equal(failureOf(() => TCPStream.connect(address, LIMIT_MS).close()), "connection refused");
+	Expect.throws(() => TCPListener.bind(ownAddress(ipv6), 0).close(), "backlog must be positive");
 }
 
 public void checkTCP(Report report, bool ipv6) {
