@@ -298,8 +298,8 @@ class Writer(Control):
                 [local] = flow_analysis.declared(core)
                 return (closure_emit.lent(self, self.enclosing, self.item_number) if slot.name == "lent"
                         else str(int(local in self.only_called))), 0, ""
-            if slot.name in ("owner", "inside"):
-                return ownership.owner_slot(self, core, slot), 0, ""
+            if slot.name in ("owner", "inside", "final"):
+                return self.final(self.own) if slot.name == "final" else ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.places[id(core)] if slot.name == "place"
@@ -309,9 +309,6 @@ class Writer(Control):
                 names = ["failed", "never"] if self.fails else ["never"]
                 return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
                     ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
-            if slot.name == "final":  # a new version of the program can override a method while it runs
-                name = self.own.get("declared_in", self.own["name"]) + "#"
-                return "0" if self.reached is None else self.asked((), [(self.own["module"], name, self.own["n"])]), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []

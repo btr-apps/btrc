@@ -258,6 +258,14 @@ class Fields:
             place = value
 
 
+def keys(names: Iterable[str]) -> Iterator[tuple]:
+    """The keys of some types and of their type arguments, for those that a module has."""
+    for head, arguments in map(split, names):
+        module, _, word = head.rpartition(".")
+        yield from [(module, f"{word}#", 0, *arguments)] * bool(module)
+        yield from keys(arguments)
+
+
 def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Callable[[tuple], bool]) -> Callable:
     """Whether other code can change what the `@send` code of a type reads or hands out, for the types of a program, or,
     with the name of one of its fields, whether anything gets the closure in that and can run it later. `below` has what
@@ -265,12 +273,6 @@ def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Cal
     fields: dict[tuple, dict[str, list[tuple]]] = {}  # a generic type's own, by its key without arguments, too
     for type, name, kind, objects in facts:
         fields.setdefault(type, {}).setdefault(name, []).append((kind, objects))
-
-    def keys(names: Iterable[str]) -> Iterator[tuple]:
-        for head, arguments in map(split, names):
-            module, _, word = head.rpartition(".")
-            yield from [(module, f"{word}#", 0, *arguments)] * bool(module)
-            yield from keys(arguments)
 
     def ask(type: tuple, field: str = "") -> bool:
         if field:

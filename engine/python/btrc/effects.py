@@ -20,6 +20,7 @@ WRITE = "="  # in a summary, beside the effects of the code: it changes an objec
 STATIC = "~"  # what a function does that reaches a static field whose object the program changes
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
+CLASS = "@"  # before the class of the object that a call has, as the last of its type arguments
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
@@ -39,7 +40,8 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
-    `calls` are what it calls, each as [module, label, n, caught + OWN + SELF, token, type arguments...]. Some
+    `calls` are what it calls, each as [module, label, n, caught + OWN + SELF, token, type arguments...], and at the
+    end the class of the object if that inherits the method. Some
     labels are more than a declaration: `Vector.push#` is whichever method a call of `Vector.push`
     can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
@@ -112,7 +114,11 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             *(core.resolve(each)[1] for each in function.get("generics", ())))
         on = next((each for each in core.values if isinstance(each, Core | Local)), None)
         me = on and (on if isinstance(on, Local) else variable(on))
-        return target(module, name + mark, n, given, caught + SELF * (me is not None and me is checker.object))
+        itself = me is not None and me is checker.object
+        chain = [] if itself or on is None else types.chain(on.type)
+        inherited = any((each.module, each.word) == (module, name.partition(".")[0]) for each in chain[1:])
+        return *target(module, name + mark, n, given, caught + SELF * itself), *[
+            CLASS + each.name for each in chain[:inherited]]
 
     def dropped(each: Core | str) -> list[tuple]:
         """The keys of what losing the last reference to an object of a type, or to a call's result, runs."""
