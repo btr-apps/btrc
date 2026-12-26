@@ -1,0 +1,295 @@
+//! Finger: what a person does with the controls of UIKit that this app shows, and what they read.
+//!
+//! No program can make a touch of UIKit's own. So it looks which view gets a touch at a place, and calls that one as UIKit does then.
+
+import Library.Core.Text.UTF8;
+import PhoneApp.RawFinger;
+
+const u64 UTF8_TEXT = 4;
+const u64 TOUCH_UP_INSIDE = 1 << 6;
+const u64 VALUE_CHANGED = 1 << 12;
+/// `UIKeyModifierShift`.
+const i64 SHIFT = 0x20000;
+/// How thick the mark of the focus is, and how far around a control at most.
+const f64 RING_WIDTH = 3.0;
+const f64 MOST_GAP = 6.0;
+
+NSString textForUIKit(string text) {
+	return NSString_stringWithCharacters_length(UTF8.encodeUTF16Units(text));
+}
+
+string textFromUIKit(NSString? from) {
+	NSData? data = from != null ? NSString_dataUsingEncoding_allowLossyConversion(from, UTF8_TEXT, true) : null;
+	if (data == null || NSData_length(data) == 0) {
+		return "";
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
+	NSData_getBytes_length(data, bytes);
+	return string.fromBytes(bytes);
+}
+
+/// The titles of all windows that the system shows for this app or keeps for it, in no order. One without a title is "<null>".
+string titlesOfScenes() {
+	NSArray scenes = NSSet_allObjects(UIApplication_connectedScenes(UIApplication_sharedApplication()));
+	return textFromUIKit(NSArray_componentsJoinedByString(NSArray_valueForKey(scenes, textForUIKit("title")), textForUIKit(", ")));
+}
+
+/// All views in `view`, from the back to the front, without the hidden ones.
+void collect(UIView view, Vector<UIView> into) {
+	if (UIView_isHidden(view)) {
+		return;
+	}
+	into.push(view);
+	NSArray inside = UIView_subviews(view);
+	for (u64 i = 0; i < NSArray_count(inside); i += 1) {
+		UIView? each = NSArray_objectAtIndex(inside, i);
+		if (each != null) {
+			collect(each, into);
+		}
+	}
+}
+
+/// What VoiceOver reads for `element`, with "nothing" for one that has no words any more.
+string wordsOf(UIView element) {
+	string words = textFromUIKit(UIView_accessibilityLabel(element));
+	return words.isEmpty ? "nothing" : words;
+}
+
+bool isSame(UIView a, UIView b) {
+	return UIView_isDescendantOfView(a, b) && UIView_isDescendantOfView(b, a);
+}
+
+/// A text on the screen, and how far down it is.
+struct SeenText {
+	const f64 top;
+	const string text;
+}
+
+struct Finger {
+	private const UIView window;
+
+	Finger() {
+		UIView? window = UIApplication_keyWindow(UIApplication_sharedApplication());
+		if (window == null) {
+			throw StateError("the app has no window");
+		}
+		self.window = window;
+	}
+
+	private Vector<UIView> views {
+		get {
+			Vector<UIView> all = [];
+			collect(self.window, all);
+			return all;
+		}
+	}
+
+	/// The control that VoiceOver calls `spoken`, if all of it is in the window and a touch in its middle gets to it.
+	private UIView reach(string spoken) {
+		CGRect whole = UIView_bounds(self.window);
+		for view in self.views {
+			if (!UIView_isUserInteractionEnabled(view) || textFromUIKit(UIView_accessibilityLabel(view)) != spoken) {
+				continue;
+			}
+			CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+			f64 right = at.origin.x + at.size.width;
+			f64 bottom = at.origin.y + at.size.height;
+			if (at.origin.x < 0.0 || at.origin.y < 0.0 || right > whole.size.width || bottom > whole.size.height) {
+				throw StateError(f"'{spoken}' is cut off: it ends at {right}, {bottom}");
+			}
+			UIView? hit = UIView_hitTest_withEvent(self.window, CGPoint(at.origin.x + at.size.width / 2.0, at.origin.y + at.size.height / 2.0), null);
+			if (hit == null || !UIView_isDescendantOfView(hit, view)) {
+				throw StateError(f"a touch on '{spoken}' gets to something else");
+			}
+			return view;
+		}
+		throw StateError(f"there's no control '{spoken}'");
+	}
+
+	void press(string button) {
+		UIControl_sendActionsForControlEvents(self.reach(button), TOUCH_UP_INSIDE);
+	}
+
+	void flip(string flag) {
+		UIView view = self.reach(flag);
+		UISwitch_setOn_animated(view, !UISwitch_isOn(view), true);
+		UIControl_sendActionsForControlEvents(view, VALUE_CHANGED);
+	}
+
+	/// Moves the knob of a slider to each of these values.
+	void slide(string slider, Vector<f64> values) {
+		UIView view = self.reach(slider);
+		for value in values {
+			UISlider_setValue_animated(view, f32(value), false);
+			UIControl_sendActionsForControlEvents(view, VALUE_CHANGED);
+		}
+	}
+
+	/// Where the knob of a slider is, in percent.
+	i64 knobOf(string slider) {
+		return i64(Math.round(f64(UISlider_value(self.reach(slider))) * 100.0));
+	}
+
+	/// Chooses the entry `title` of the menu that a tap on `picker` opens.
+	void choose(string picker, string title) {
+		UIMenuElement? menu = UIButton_menu(self.reach(picker));
+		if (menu == null) {
+			throw StateError(f"'{picker}' has no menu");
+		}
+		NSArray entries = UIMenu_children(menu);
+		for (u64 i = 0; i < NSArray_count(entries); i += 1) {
+			UIMenuElement? entry = NSArray_objectAtIndexedSubscript(entries, i);
+			if (entry != null && textFromUIKit(UIMenuElement_title(entry)) == title) {
+				UIMenuLeaf_performWithSender_target(entry, null, null);
+				return;
+			}
+		}
+		throw StateError(f"'{picker}' has no entry '{title}'");
+	}
+
+	/// Taps a field and types into it.
+	void type(string field, string text) {
+		UIView view = self.reach(field);
+		UIResponder_becomeFirstResponder(view);
+		for letter in text.split("") {
+			UIKeyInput_insertText(view, textForUIKit(letter));
+		}
+	}
+
+	/// Presses Return. For a key of the keyboard UIKit asks the field's delegate, and for `insertText` with a line break it doesn't, even
+	/// if the field has the keyboard. So this asks the delegate itself.
+	void pressReturn(string field) {
+		UIView view = self.reach(field);
+		UITextFieldDelegate? delegate = UITextField_delegate(view);
+		if (delegate == null) {
+			throw StateError(f"nobody hears of Return in '{field}'");
+		}
+		UITextFieldDelegate_textFieldShouldReturn(delegate, view);
+	}
+
+	/// Gives a field the keyboard, as a tap on it does.
+	void focus(string field) {
+		UIResponder_becomeFirstResponder(self.reach(field));
+	}
+
+	/// Presses Tab, or Shift+Tab. A key with a command goes to the first one that has it, from the view with the keys outwards.
+	void pressTab(bool isBack = false) {
+		UIView? at = UIWindow_rootViewController(self.window);
+		for view in self.views {
+			at = UIResponder_isFirstResponder(view) ? view : at;
+		}
+		while (at != null) {
+			NSArray? commands = UIResponder_keyCommands(at);
+			for (u64 i = 0; commands != null && i < NSArray_count(commands); i += 1) {
+				UIMenuElement? command = NSArray_objectAtIndexedSubscript(commands, i);
+				if (command == null) {
+					continue;
+				}
+				i64 held = UIKeyCommand_modifierFlags(command);
+				ObjcSel? action = UIKeyCommand_action(command);
+				if (action != null && textFromUIKit(UIKeyCommand_input(command)) == "\t" && held == (isBack ? SHIFT : 0)) {
+					UIApplication_sendAction_to_from_forEvent(UIApplication_sharedApplication(), action, at, command, null);
+					return;
+				}
+			}
+			at = UIResponder_nextResponder(at);
+		}
+		throw StateError("nobody takes Tab");
+	}
+
+	/// What VoiceOver calls the control that has the mark of the focus, or "nothing".
+	string marked() {
+		for ring in self.views {
+			if (CALayer_borderWidth(UIView_layer(ring)) != RING_WIDTH) {
+				continue;
+			}
+			CGRect around = UIView_convertRect_toView(ring, UIView_bounds(ring), self.window);
+			for view in self.views {
+				string spoken = textFromUIKit(UIView_accessibilityLabel(view));
+				CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+				f64 left = at.origin.x - around.origin.x;
+				f64 right = around.size.width - at.size.width - left;
+				if (!spoken.isEmpty && left >= 0.0 && left <= MOST_GAP && right >= 0.0 && right <= MOST_GAP && Math.abs(at.origin.y - around.origin.y) <= MOST_GAP) {
+					return spoken;
+				}
+			}
+		}
+		return "nothing";
+	}
+
+	bool hasKeyboard(string field) {
+		return UIResponder_isFirstResponder(self.reach(field));
+	}
+
+	/// Scrolls the list to this part of its way. The form above it scrolls too, but it has less in it.
+	void scroll(f64 part) {
+		UIView? list = null;
+		f64 longest = 0.0;
+		for view in self.views {
+			f64 way = class_getName(object_getClass(view)) == "UIScrollView" ? UIScrollView_contentSize(view).height - UIView_bounds(view).size.height : 0.0;
+			if (way > longest) {
+				list = view;
+				longest = way;
+			}
+		}
+		if (list == null) {
+			throw StateError("nothing scrolls");
+		}
+		UIScrollView_setContentOffset(list, CGPoint(0.0, part * longest));
+	}
+
+	/// The elements that VoiceOver finds in the cells of the list, from the top to the bottom. It asks for them in the same way.
+	Vector<UIView> elements() {
+		Vector<UIView> found = [];
+		for view in self.views {
+			UIView? list = UIView_superview(view);
+			if (list == null || class_getName(object_getClass(list)) != "UIScrollView") {
+				continue;
+			}
+			NSArray? inside = UIView_accessibilityElements(view);
+			for (u64 i = 0; inside != null && i < NSArray_count(inside); i += 1) {
+				UIView? each = NSArray_objectAtIndex(inside, i);
+				if (each != null) {
+					found.push(each);
+				}
+			}
+		}
+		found.sortBy((a, b) => self.topOf(a) < self.topOf(b) ? -1 : self.topOf(a) > self.topOf(b) ? 1 : 0);
+		return found;
+	}
+
+	private f64 topOf(UIView view) {
+		return UIView_convertRect_toView(view, UIView_bounds(view), self.window).origin.y;
+	}
+
+	/// How far below the top of the window the middle of the label `text` is.
+	f64 middleOf(string text) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == "UILabel" && textFromUIKit(UILabel_text(view)) == text) {
+				return self.topOf(view) + UIView_bounds(view).size.height / 2.0;
+			}
+		}
+		throw StateError(f"there's no label '{text}'");
+	}
+
+	/// How wide the window is.
+	f64 width { get => UIView_bounds(self.window).size.width; }
+
+	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
+	Vector<string> textsWith(string start) {
+		f64 bottom = UIView_bounds(self.window).size.height;
+		Vector<SeenText> found = [];
+		for view in self.views {
+			if (class_getName(object_getClass(view)) != "UILabel") {
+				continue;
+			}
+			string text = textFromUIKit(UILabel_text(view));
+			CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
+			if (text.startsWith(start) && at.origin.y + at.size.height > 0.0 && at.origin.y < bottom) {
+				found.push(SeenText(at.origin.y, text));
+			}
+		}
+		found.sortBy((a, b) => a.top < b.top ? -1 : a.top > b.top ? 1 : 0);
+		return found.map<string>((each) => each.text);
+	}
+}

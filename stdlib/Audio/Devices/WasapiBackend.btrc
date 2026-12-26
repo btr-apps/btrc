@@ -9,6 +9,7 @@
 import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue, Task};
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.Windows.RawWasapi;
 import Library.Audio.Devices.Windows.RawWasapiAvrt;
@@ -263,7 +264,7 @@ class WasapiRequest {
 		self.duration = duration;
 		self.name = request.name == "" ? null : UTF8.encodeUTF16UnitsNullTerminated(request.name);
 		// A recording of music is better without the echo cancellation and the volume control that are made for speech.
-		self.wantsRaw = request.isInput && !request.exclusive && request.purpose == AudioPurpose.Music;
+		self.wantsRaw = request.isInput && !request.exclusive && wantsPlainInput(request.purpose);
 		AudioClientProperties usual = AudioClientProperties();
 		usual.cbSize = u32(AudioClientProperties.byteSize());
 		usual.eCategory = wasapiCategory(request.purpose);
@@ -694,11 +695,11 @@ class WasapiStream extends DeviceStream {
 		self.urgent.set(opened.isUrgent, MemoryOrder.Release);
 	}
 
-	~WasapiStream() {
+	@send ~WasapiStream() {
 		self.close();
 	}
 
-	override bool deviceIsLost() {
+	@send override bool deviceIsLost() {
 		return self.link.isLost;
 	}
 
@@ -707,7 +708,7 @@ class WasapiStream extends DeviceStream {
 		self.link.ask(WasapiOrder.Start);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
 		try {
 			self.link.ask(WasapiOrder.Stop);
 		} catch (IError deviceLost) {}
@@ -715,7 +716,7 @@ class WasapiStream extends DeviceStream {
 	}
 
 	/// The thread stops the device and releases everything of COM's before it ends.
-	@closes @noThrow public override void close() {
+	@closes @noThrow @send public override void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -727,12 +728,19 @@ class WasapiStream extends DeviceStream {
 	}
 }
 
-/// Counts the changes of the devices that Windows reports.
+/// Passes on that Windows reported a change of the devices.
+@noThrow @send void tellDevices(AudioSystemNews news) {
+	try {
+		news.tell(AudioSystemEvent.Devices);
+	} catch (IError outOfMemory) {}
+}
+
+/// Has Windows report the changes of the devices.
 class WasapiWatch {
-	Atomic<i64> changes = Atomic<i64>(1);
+	const AudioSystemNews news = AudioSystemNews();
 	/// Keeps COM's multithreaded apartment alive without a thread in it. That keeps the reports coming, and lets the app's
 	/// threads that are in no apartment use COM.
-	COMMtaUsage apartment;
+	private COMMtaUsage? apartment;
 	IMMDeviceEnumerator? devices = null;
 	WasapiNotifySink? sink = null;
 
@@ -746,23 +754,23 @@ class WasapiWatch {
 
 	/// Asks Windows for the reports.
 	void begin() {
-		Atomic<i64> counter = self.changes;
+		AudioSystemNews news = self.news;
 		IMMDeviceEnumerator watched = WasapiFactory().enumerator();
 		WasapiNotifySink listener = WasapiNotifySink((u64 id, u32 state) => {
-			counter.add(1, MemoryOrder.Release);
+			tellDevices(news);
 			return i32(0);
 		}, (u64 id) => {
-			counter.add(1, MemoryOrder.Release);
+			tellDevices(news);
 			return i32(0);
 		}, (u64 id) => {
-			counter.add(1, MemoryOrder.Release);
+			tellDevices(news);
 			return i32(0);
 		}, (u32 flow, u32 role, u64 id) => {
-			counter.add(1, MemoryOrder.Release);
+			tellDevices(news);
 			return i32(0);
 		}, (u64 id, u64 key) => {
 			// A new name or another format.
-			counter.add(1, MemoryOrder.Release);
+			tellDevices(news);
 			return i32(0);
 		});
 		try {
@@ -776,7 +784,7 @@ class WasapiWatch {
 	}
 
 	/// Ends the reports, and waits for one that is under way.
-	@noThrow void end() {
+	@noThrow @send void end() {
 		IMMDeviceEnumerator? watched = self.devices;
 		WasapiNotifySink? listener = self.sink;
 		self.devices = null;
@@ -790,13 +798,13 @@ class WasapiWatch {
 	}
 
 	/// Call it after `end`, once nothing of COM's is left here.
-	@noThrow void leave() {
-		self.apartment.close();
+	@noThrow @send void leave() {
+		self.apartment = null;
 	}
 }
 
 /// Native Windows backend. Another one, such as ASIO's, is a class of its own for `AudioDeviceHost.withBackend`.
-public class WasapiBackend implements IAudioDeviceBackend {
+public class WasapiBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.Wasapi;
 	WasapiWatch watch = WasapiWatch();
 
@@ -804,7 +812,7 @@ public class WasapiBackend implements IAudioDeviceBackend {
 		self.watch.begin();
 	}
 
-	~WasapiBackend() {
+	@send ~WasapiBackend() {
 		self.watch.end();
 		self.watch.leave();
 	}
@@ -816,8 +824,14 @@ public class WasapiBackend implements IAudioDeviceBackend {
 	}
 
 	public i64 deviceVersion() {
-		return self.watch.changes.get(MemoryOrder.Acquire);
+		return self.watch.news.changeCount;
 	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.watch.news.listen(told);
+	}
+
+	public bool isListening { get => true; }
 
 	public bool runsTogether(DeviceRequest request) {
 		return false;

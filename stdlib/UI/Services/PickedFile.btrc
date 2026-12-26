@@ -1,0 +1,236 @@
+//! PickedFile: a file or folder that a person has chosen in a dialog of the system, and how an app reads and writes it.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Reactive.Background;
+import Library.System.{File, Path};
+
+/// How many bytes are read at once.
+const i64 PART_BYTES = 1048576;
+
+/// How a system reads and writes a file that a person has chosen. Each call returns at once, and its `Run` ends when the work is
+/// done, or with the error. The parts go one after the other to `take` and come from `next`, in a job where the system has threads.
+/// A browser gives them when it has them.
+public interface IPickedContent {
+	/// Gives `take` the bytes from `offset` on, `length` of them or all for null, but none behind the end. Then it calls `done`.
+	Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done);
+
+	/// Puts what `next` gives until null in place of the whole content. Then it calls `done`. If it fails, the old content stays
+	/// where the system can do that.
+	Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done);
+
+	/// A text with which `platformReopen` finds the file again after the next start of the app, or null if the system can't.
+	string? keep();
+}
+
+/// What has to happen around each use of a file on a system that opens it only between two calls, such as an iPhone. Both are called in
+/// the job: `begin` before the file is opened, and `end` after it was closed.
+public interface IFileAccess {
+	@send void begin();
+	@noThrow @send void end();
+}
+
+/// The content of a file that has a path.
+public class PathContent implements IPickedContent {
+	private const string path;
+	private const string? kept;
+	private const IFileAccess? access;
+
+	/// `kept` is what `keep` gives, unless that is the path.
+	public PathContent(string path, string? kept = null, IFileAccess? access = null) {
+		self.path = path;
+		self.kept = kept;
+		self.access = access;
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		string path = self.path;
+		IFileAccess? access = self.access;
+		return Run.start<bool>(() => {
+			access?.begin();
+			try {
+				readParts(path, offset, length || I64_MAX, take);
+			} finally {
+				access?.end();
+			}
+			return true;
+		}, (_isRead) => {
+			done();
+		});
+	}
+
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
+		string path = self.path;
+		IFileAccess? access = self.access;
+		return Run.start<bool>(() => {
+			access?.begin();
+			try {
+				File.replace(path, () => next());
+			} finally {
+				access?.end();
+			}
+			return true;
+		}, (_isWritten) => {
+			done();
+		});
+	}
+
+	public string? keep() {
+		return self.kept || self.path;
+	}
+}
+
+@send void readParts(string path, i64 offset, i64 length, @send Function<void(const MemoryRange<u8>)> take) {
+	File file = File.openRead(path);
+	try {
+		file.seek(offset);
+		MemoryRange<u8> room = MemoryRange.allocate<u8>(Math.min(PART_BYTES, length));
+		i64 left = length;
+		i64 got = left > 0 ? file.read(room) : 0;
+		while (got > 0) {
+			take(room.subrange(0, got));
+			left -= got;
+			got = left > 0 ? file.read(room.subrange(0, Math.min(room.length, left))) : 0;
+		}
+	} finally {
+		file.close();
+	}
+}
+
+/// A file or folder that a person has chosen. Not every system gives a path for it: a browser has none, and Android has an address
+/// that only it understands. So an app reads and writes it here, which works everywhere.
+///
+/// ```btrc
+/// import Library.UI.Services.FilePicker;
+///
+/// void main() {
+/// 	FilePicker.open(FilePickerOptions(allowedExtensions = ["txt"]), (files) => {
+/// 		files[0].read((part) => { Console.print(part.length); }, () => { Console.print("read"); });
+/// 	});
+/// }
+/// ```
+public class PickedFile {
+	/// Its name without a folder, for a person to read.
+	public const string name;
+	/// How many bytes it has, or null if the system doesn't know, or if there is no such file yet.
+	public const i64? size;
+	/// Its path, or null if the system gives none. An app that only works with a path doesn't work on every system.
+	public const string? path;
+	public const bool isFolder;
+	private const IPickedContent content;
+
+	public PickedFile(string name, IPickedContent content, i64? size = null, string? path = null, bool isFolder = false) {
+		self.name = name;
+		self.content = content;
+		self.size = size;
+		self.path = path;
+		self.isFolder = isFolder;
+	}
+
+	/// Reads the file and gives its bytes to `take` in order, one part after the other, in a job where the system has threads. `take`
+	/// copies what it needs, since the next part uses the same memory. Then `done` is called on the main thread.
+	///
+	/// `length` bytes are read from `offset` on, or all for null. If `take` throws, the reading ends with that error.
+	public Run read(@send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done, i64 offset = 0, i64? length = null) {
+		if (offset < 0 || length != null && length < 0) {
+			throw InvalidArgumentError("a file is read from an offset and with a length that aren't negative");
+		}
+		return self.content.read(offset, length, take, done);
+	}
+
+	/// Puts what `next` gives in place of the whole content, one part after the other until null, in a job where the system has
+	/// threads. Then `done` is called on the main thread. If it fails, the old content stays where the system can do that.
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()>? done = null) {
+		return self.content.write(next, () => {
+			if (done != null) {
+				done();
+			}
+		});
+	}
+
+	/// Puts `text` in place of the whole content, as UTF-8.
+	public Run writeText(string text, @ui Function<void()>? done = null) {
+		TextPart part = TextPart(text);
+		return self.write(() => part.next(), done);
+	}
+
+	/// A text that the app can store, and with which `FilePicker.reopen` opens the same file after the next start of the app. Null if
+	/// the system can't do that.
+	public string? keep() {
+		return self.content.keep();
+	}
+}
+
+/// A text as the one part of a file.
+class TextPart {
+	private const string text;
+	private const Atomic<i64> given = Atomic<i64>(0);
+
+	TextPart(string text) {
+		self.text = text;
+	}
+
+	@send const MemoryRange<u8>? next() {
+		return self.given.add(1) > 0 ? null : self.text.toBytes();
+	}
+}
+
+/// What the system says about a path that a person has chosen.
+struct PathFacts {
+	const string path;
+	const i64? size;
+	const bool isFolder;
+	const bool isThere;
+}
+
+@send PathFacts factsOf(string path) {
+	if (!File.exists(path)) {
+		return PathFacts(path, null, false, false);
+	}
+	FileInfo info = File.info(path);
+	return PathFacts(path, info.isFile ? info.size : null, info.isDirectory, true);
+}
+
+/// Gives `answer` the files at `paths`, for a system whose dialogs give paths. A job looks at them first, since a disk can take its time.
+/// With `isThere`, only those that exist.
+void answerPaths(Vector<string> paths, bool isThere, @ui Function<void(Vector<PickedFile>)> answer) {
+	// A text can't change, so the job may have it. No path has a zero in it.
+	string all = string.join(paths, "\0");
+	Run.start<Vector<PathFacts>>(() => {
+		Vector<PathFacts> found = [];
+		for path in all.split("\0") {
+			if (path != "") {
+				found.push(factsOf(path));
+			}
+		}
+		return found;
+	}, (found) => {
+		Vector<PickedFile> files = [];
+		for facts in found {
+			if (facts.isThere || !isThere) {
+				files.push(PickedFile(Path.fileName(facts.path), PathContent(facts.path), facts.size, facts.path, facts.isFolder));
+			}
+		}
+		answer(files);
+	});
+}
+
+/// Lets `write` write the file at `path`, and then gives it to `answer`, for a system that has asked for the place already. For null,
+/// the person has chosen none.
+void saveAtPath(string? path, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+	if (path == null) {
+		answer(null, "");
+		return;
+	}
+	answerPaths([path], false, (files) => {
+		write(files[0]).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			} else {
+				// Now it's there, and has another size.
+				answerPaths([path], false, (saved) => {
+					answer(saved[0], "");
+				});
+			}
+		});
+	});
+}

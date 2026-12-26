@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.ASCII;
 import Library.Image.{Color, Image};
+import Library.UI.Layout.TextLines;
 
 /// How many dots a letter is wide and high.
 public const i64 BITMAP_FONT_WIDTH = 5;
@@ -91,8 +92,9 @@ public class BitmapFont {
 	}
 
 	/// Draws `text` in `color` over `image`, with the top left corner of its first letter at `(startX, startY)`. Each dot of a letter
-	/// is `scale` pixels wide and high. Only the pixels from `(clipX0, clipY0)` to before `(clipX1, clipY1)` change.
-	@realtime public static void drawText5x7(Image image, i64 startX, i64 startY, string text, Color color, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = I64_MAX, i64 clipY1 = I64_MAX) {
+	/// is `scale` pixels wide and high. Only the pixels from `(clipX0, clipY0)` to before `(clipX1, clipY1)` change. It draws the
+	/// bytes from `from` to before `to`. A letter that the font doesn't have leaves its place empty.
+	public static void drawText5x7(Image image, i64 startX, i64 startY, string text, Color color, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = I64_MAX, i64 clipY1 = I64_MAX, i64 from = 0, i64 to = I64_MAX) {
 		if (text.isEmpty || color.a == 0) {
 			return;
 		}
@@ -111,11 +113,11 @@ public class BitmapFont {
 			return;
 		}
 		i64 cursorX = startX;
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (cursorX >= x1) {
-				break;
-			}
-			i64 glyph = BitmapFont.placeOf(text.byteAt(i));
+		i64 at = from;
+		while (at < Math.min(to, text.length) && cursorX < x1) {
+			TextLetter letter = letterAt(text, at);
+			i64 glyph = BitmapFont.placeOf(text.byteAt(at));
+			at = letter.end;
 			if (cursorX + glyphW > x0 && glyph >= 0 && glyph < GLYPHS.length) {
 				for (i64 row = 0; row < BITMAP_FONT_HEIGHT; row += 1) {
 					u8 dots = GLYPHS[glyph][row];
@@ -132,7 +134,7 @@ public class BitmapFont {
 					}
 				}
 			}
-			cursorX += advance;
+			cursorX += advance * letter.columns;
 		}
 	}
 }

@@ -1,0 +1,27 @@
+# Android's views and services, for the backend `Library.UI.Backends.AndroidBackend`.
+#
+# It's a package of its own, since `declarations` of a binding in stdlib/UI/btrc.toml can only hold C. Names, superclasses and
+# descriptors come from android.jar of the SDK that SDKROOT names, so a row here says only which class and which method.
+[package]
+name = "Library.UI.Android"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "Library.UI.Android.RawAndroid"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/app/Activity.setContentView(Landroid/view/View;)V", "android/app/Activity.requestWindowFeature",
+	"android/widget/TextView.new(Landroid/content/Context;)V", "android/widget/TextView.setText(Ljava/lang/CharSequence;)V",
+]
+
+# The system makes the activity, and calls all of these on the main thread. What they reach may use a lock, as the app's start does.
+[[native.bindings.delegates]]
+name = "AndroidActivity"
+made-by = "system"
+thread = "caller"
+super = "android/app/Activity"
+methods = [
+	{ name = "onCreate", selector = "onCreate", super = "first" },
+	{ name = "onDestroy", selector = "onDestroy", super = "first" },
+]

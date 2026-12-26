@@ -1,0 +1,114 @@
+//! AudioWriter: writes a WAV or FLAC file part by part, for sound that is longer than memory should hold. The file is whole after
+//! each part, so nothing but the last one is lost if the program crashes.
+//! ```btrc
+//! import Library.Audio.{AudioReader, AudioWriter, SampleFormat};
+//!
+//! void main() {
+//! 	AudioStoreInMemory file = AudioStoreInMemory(); // A file on a disk is an `AudioFileStore`.
+//! 	IAudioWriter sound = createAudio(file, AudioFileKind.WAV, 48000.0, 1, SampleFormat.I24);
+//! 	Vector<MemoryRange<f32>> part = [MemoryRange.allocate<f32>(480)];
+//! 	for (i64 i = 0; i < 100; i += 1) { sound.write(part, 0, 480); }
+//! 	Console.print(openAudio(AudioBytesInMemory(file.bytes)).frameCount); // => 48000
+//! 	sound.finish();
+//! }
+//! ```
+
+import Library.Audio.FLACWriter;
+import Library.Audio.SampleFormat;
+import Library.Audio.WAVWriter;
+import Library.Core.Bytes.ByteWriter;
+
+/// The bytes of a file that a writer makes.
+public interface IAudioStore {
+	/// Writes all of `bytes` from `offset` on, over what is there. The file grows if it has to.
+	void writeAt(i64 offset, const MemoryRange<u8> bytes);
+}
+
+/// A file in memory.
+public class AudioStoreInMemory implements IAudioStore {
+	private const ByteWriter out;
+
+	/// An empty file, with room for `capacity` bytes before it has to take more memory.
+	public AudioStoreInMemory(i64 capacity = 0) {
+		self.out = ByteWriter(capacity);
+	}
+
+	/// A copy of the file as it is now.
+	public MemoryRange<u8> bytes { get => self.out.toMemoryRange(); }
+
+	public void writeAt(i64 offset, const MemoryRange<u8> bytes) {
+		if (offset < 0 || offset > self.out.length) {
+			throw InvalidArgumentError(f"a file of {self.out.length} bytes can't go on at byte {offset}");
+		}
+		i64 there = Math.min(self.out.length - offset, bytes.length);
+		for (i64 i = 0; i < there; i += 1) {
+			self.out[offset + i] = bytes[i];
+		}
+		self.out.writeBytes(bytes.sliceFrom(there));
+	}
+}
+
+/// The kinds of files that a writer writes.
+public enum AudioFileKind {
+	/// The samples as they are, for every program that knows sound. A file of more than 4 GB is an RF64 file (EBU Tech 3306), which
+	/// not all of them read.
+	WAV,
+	/// The same samples in less room, for 1 to 8 channels of whole numbers.
+	FLAC,
+}
+
+/// Writes the sound of a file, to which each call adds a part.
+public interface IAudioWriter {
+	/// Samples per second of each channel.
+	f64 sampleRate { get; }
+	i64 channels { get; }
+
+	/// Samples of each channel that were written. A FLAC file has them in blocks, so up to 4,095 of them wait for more or for `finish`.
+	i64 frameCount { get; }
+
+	/// Adds `frames` frames. `samples` has a range for each channel, which is read from `offset` on. The loudest sample that a format of
+	/// whole numbers has room for is 1.
+	void write(Vector<MemoryRange<f32>> samples, i64 offset, i64 frames);
+
+	/// Writes what still waits. Nothing can be added after that.
+	void finish();
+}
+
+/// Begins a file, whose header it writes at once. `speakers` says where the speaker of each channel stands, as in `IAudioReader`; 0
+/// says nothing. It throws when a file of that kind can't have such samples.
+public IAudioWriter createAudio(IAudioStore store, AudioFileKind kind, f64 sampleRate, i64 channels, SampleFormat format = SampleFormat.I24, u32 speakers = 0) {
+	switch (kind) {
+		case AudioFileKind.WAV:
+			return WAVWriter(store, sampleRate, channels, format, speakers);
+		case AudioFileKind.FLAC:
+			if (sampleFormatIsFloat(format)) {
+				throw InvalidArgumentError("a FLAC file has whole numbers for samples, and this asks for floating point");
+			}
+			return FLACWriter(store, sampleRate, channels, sampleFormatBitDepth(format));
+	}
+}
+
+/// Checks what a writer gets, and returns how many samples a second there are as a whole number.
+i64 checkedRate(f64 sampleRate, i64 channels, f64 mostRate, i64 mostChannels, string kind) {
+	if (!Math.isFinite(sampleRate) || sampleRate < 1.0 || sampleRate > mostRate) {
+		throw InvalidArgumentError(f"a {kind} file can have 1 to {i64(mostRate)} samples a second, and not {sampleRate}");
+	}
+	if (channels < 1 || channels > mostChannels) {
+		throw InvalidArgumentError(f"a {kind} file can have 1 to {mostChannels} channels, and not {channels}");
+	}
+	return i64(Math.round(sampleRate));
+}
+
+/// Checks a part that a writer gets.
+void requirePart(Vector<MemoryRange<f32>> samples, i64 channels, i64 offset, i64 frames, bool isFinished) {
+	if (isFinished) {
+		throw StateError("the sound file is finished");
+	}
+	bool isThere = samples.length == channels && offset >= 0 && frames >= 0;
+	for channel in samples {
+		isThere = isThere && frames <= channel.length - offset;
+	}
+	if (!isThere) {
+		throw InvalidArgumentError(f"a part needs {frames} samples from {offset} on for each of {channels} channels");
+	}
+}

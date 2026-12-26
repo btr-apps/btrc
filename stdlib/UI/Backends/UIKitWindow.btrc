@@ -1,0 +1,320 @@
+//! UIKitWindow: a window of an iPhone or an iPad that a `UIKitBackend` fills, and the display that it's on.
+//!
+//! On an iPhone a window is as large as the display. On an iPad a person makes it as large as they like, and UIKit tells its size.
+
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys};
+import Library.UI.Input.Keymap;
+import Library.UI.Services.UIKitMenuBar;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Values;
+import Library.UI.UIKit.RawUIKit;
+
+/// `UIViewLayoutRegionAdaptivityAxisVertical`: what the system has in a corner of the window makes room above the content.
+const u64 BELOW_CORNERS = 2;
+/// `UIUserInterfaceActiveAppearanceInactive`.
+const i64 LOOKS_INACTIVE = 0;
+
+/// Calls `changed` from UIKit, which can't take an error.
+@noThrow void quietly(@ui Function<void()> changed) {
+	try {
+		changed();
+	} catch (IError error) {
+		tellOfError(error);
+	}
+}
+
+/// What a window tells whoever fills it.
+class UIKitWindowEvents {
+	/// Its size, its display or what covers it may be others.
+	const @ui Function<void()> changed;
+	/// The person has chosen the light or the dark appearance of the system, or the keys go to this window now or to another one.
+	const @ui Function<void()> looksChanged;
+	/// A key was pressed that no field took. Returns whether it was for something.
+	const @ui Function<bool(KeyChord)> keyPressed;
+
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(KeyChord)> keyPressed) {
+		self.changed = changed;
+		self.looksChanged = looksChanged;
+		self.keyPressed = keyPressed;
+	}
+}
+
+/// What the person has chosen in the system, as `traits` say it.
+ThemeMode modeOf(UITraitCollection traits) {
+	if (UITraitCollection_accessibilityContrast(traits) == CONTRAST_HIGH) {
+		return ThemeMode.HighContrast;
+	}
+	return UITraitCollection_userInterfaceStyle(traits) == STYLE_DARK ? ThemeMode.Dark : ThemeMode.Light;
+}
+
+class UIKitWindow {
+	private const UIView win;
+	const UIKitHost host;
+	/// Tab and Shift+Tab, as UIKit asks for them.
+	private const NSArray tabKeys;
+	/// The view that holds all others. It's as large as the window.
+	const UIView root;
+	UIKitWindowEvents? events = null;
+	private const string title;
+	/// What the system keeps of the scene that the window has, or had.
+	private UISceneSession? kept = null;
+	/// The system's name for that scene, or "" before the first one.
+	string sceneName { get; private set; } = "";
+	/// Whether the system has taken the scene away.
+	private bool isLeft = false;
+	/// What an iPad calls if it keeps a window that should close.
+	private UIKitSceneRefused? refused = null;
+	/// How far the keyboard reaches into the window from below.
+	private f64 keyboard = 0.0;
+	/// The theme that the app has chosen for the window, or null while the window has that of the system.
+	private ThemeMode? chosen = null;
+	/// Whether the window has asked for its place on the display.
+	private bool isShown = false;
+	private bool isClosed = false;
+
+	/// Makes a window in `scene`. Without one it waits for `moveTo`.
+	UIKitWindow(UIWindowScene? scene, string title) {
+		self.title = title;
+		UIView? made = scene != null ? UIWindow_alloc() : UIWindow_new();
+		UIView? root = UIView_new();
+		if (made == null || root == null) {
+			throw PlatformError("UIWindow.alloc", -1);
+		}
+		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
+		self.root = root;
+		self.tabKeys = tabCommands();
+		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
+		UIKitHost host = UIKitHost(() => {
+			@weak(self)?.tellChanged();
+		}, () => {
+			@weak(self)?.tellChanged();
+		}, (_before) => {
+			UIKitWindowEvents? events = @weak(self).events;
+			if (events != null) {
+				quietly(events.looksChanged);
+			}
+		}, () => true, (presses, event) => {
+			@weak(self)?.press(presses, event);
+		}, (row) => {
+			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
+		}, (row) => {
+			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
+		}, () => @weak(self).tabKeys, (command) => {
+			quietly(() => {
+				bool isBack = command != null && (UIKeyCommand_modifierFlags(command) & UIKIT_SHIFT) != 0;
+				@weak(self)?.takeKey(KeyChord(KeyName.of("tab"), shift = isBack));
+			});
+		});
+		self.host = host;
+		try {
+			UIViewController_setView(host, root);
+			UIWindow_setRootViewController(self.win, host);
+			if (scene != null) {
+				self.nameScene(scene);
+			}
+		} catch (IError error) {
+			host.close();
+			throw error;
+		}
+	}
+
+	@noThrow private void tellChanged() {
+		UIKitWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.changed);
+		}
+	}
+
+	/// Gives a key to the session, or else to the next one in UIKit's order, as a controller does that takes no keys.
+	@noThrow private void press(NSSet? presses, UIEvent? event) {
+		try {
+			UIPress? pressed = presses != null ? NSArray_firstObject(NSSet_allObjects(presses)) : null;
+			UIKey? key = pressed != null ? UIPress_key(pressed) : null;
+			KeyChord? chord = key != null ? chordOf(key) : null;
+			bool isTaken = chord != null && self.takeKey(chord);
+			UIView? next = isTaken ? null : UIView_superview(self.root);
+			if (next != null && presses != null) {
+				UIResponder_pressesBegan_withEvent(next, presses, event);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Gives a key to the session. Returns whether it was for something.
+	@noThrow private bool takeKey(KeyChord pressed) {
+		UIKitWindowEvents? events = self.events;
+		try {
+			return events != null && events.keyPressed(pressed);
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	/// The scene that the window is in, or null while it waits for one.
+	UIWindowScene? scene { get => UIWindow_windowScene(self.win); }
+
+	private void nameScene(UIWindowScene scene) {
+		UIScene_setTitle(scene, makeNSString(self.title));
+		self.kept = UIScene_session(scene);
+		self.sceneName = nameOfScene(scene);
+	}
+
+	/// Whether the window needs a scene: it has asked for its first one, or the system has taken the last one away.
+	bool isWaiting { get => self.isLeft || self.scene == null; }
+
+	/// Whether the keys of a keyboard go to this window, of all that are on the display.
+	bool isActive { get => !self.isWaiting && UITraitCollection_activeAppearance(UIView_traitCollection(self.root)) != LOOKS_INACTIVE; }
+
+	/// Takes note that the system has taken the scene away, from an app in the background or because a person has closed it.
+	void leaveScene() {
+		self.isLeft = true;
+		self.tellChanged();
+	}
+
+	/// Whether the system still has the scene, or keeps it to bring it back.
+	bool isKept {
+		get {
+			UISceneSession? kept = self.kept;
+			return kept == null || NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
+		}
+	}
+
+	/// Puts the window into `scene`.
+	void moveTo(UIWindowScene scene) {
+		UIWindow_setWindowScene(self.win, scene);
+		self.isLeft = false;
+		self.nameScene(scene);
+		if (self.isShown) {
+			UIWindow_makeKeyAndVisible(self.win);
+		}
+		self.tellChanged();
+	}
+
+	/// The refresh rate and the scale of the display that the window is on, or null for both while it's on none.
+	(f64?, f64?) display {
+		get {
+			UIWindowScene? scene = self.scene;
+			if (scene == null) {
+				return (null, null);
+			}
+			f64 rate = f64(UIScreen_maximumFramesPerSecond(UIWindowScene_screen(scene)));
+			f64 scale = UITraitCollection_displayScale(UIView_traitCollection(self.root));
+			return (rate > 0.0 ? rate : null, scale > 0.0 ? scale : null);
+		}
+	}
+
+	Size contentSize {
+		get {
+			CGSize size = UIView_bounds(self.win).size;
+			return Size(size.width, size.height);
+		}
+	}
+
+	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover.
+	Insets safeArea {
+		get {
+			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.win, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.win);
+			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.keyboard));
+		}
+	}
+
+	/// Takes where the keyboard ends up, in the coordinates of the display.
+	void setKeyboard(CGRect frame) {
+		CGRect here = UIWindow_convertRect_fromWindow(self.win, frame, null);
+		CGSize size = UIView_bounds(self.win).size;
+		// A keyboard that floats, or that is small as next to a hardware keyboard, covers nothing on its way.
+		bool isDocked = here.origin.y + here.size.height >= size.height && here.size.width >= size.width;
+		f64 covered = isDocked ? Math.clamp(size.height - here.origin.y, 0.0, size.height) : 0.0;
+		if (covered != self.keyboard) {
+			self.keyboard = covered;
+			self.tellChanged();
+		}
+	}
+
+	/// What the window shows: what the app has chosen, or else what the person has in the system.
+	ThemeMode theme { get => self.chosen || modeOf(self.traits); }
+
+	/// What decides which colors the system's own colors are now. More contrast is there in the light and in the dark appearance.
+	/// The controller has the new ones when it tells of a change, and the views in it get them later.
+	UITraitCollection traits { get => UIViewController_traitCollection(self.host); }
+
+	bool isDark { get => UITraitCollection_userInterfaceStyle(self.traits) == STYLE_DARK; }
+
+	/// Shows the window in `theme`, and follows the system from now on if that's what it has.
+	void setTheme(ThemeMode theme) {
+		if (theme == self.theme) {
+			return;
+		}
+		UIWindowScene? scene = self.scene;
+		self.chosen = scene != null && theme == modeOf(UIWindowScene_traitCollection(scene)) ? null : theme;
+		UIView_setOverrideUserInterfaceStyle(self.win, self.chosen == null ? STYLE_OF_SYSTEM : theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+	}
+
+	/// Paints the ground, and gives the controls in the window the accent of the app, or the system's.
+	void paint(InkColors inks) {
+		Color? accent = inks.ownOf(Ink.Accent);
+		UIView_setBackgroundColor(self.root, inks.shown(Ink.Canvas));
+		UIView_setTintColor(self.win, accent != null ? uiColorOf(accent) : null);
+	}
+
+	/// Asks an iPad to take the window away. An iPhone has one window for an app, and keeps it.
+	void askToClose() {
+		UIApplication app = UIApplication_sharedApplication();
+		UIWindowScene? scene = self.scene;
+		if (scene != null && UIApplication_supportsMultipleScenes(app)) {
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			self.refused = refused;
+			UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
+		}
+	}
+
+	/// Shows the window, and lets it hear of keys.
+	void show() {
+		self.isShown = true;
+		if (self.scene != null) {
+			UIWindow_makeKeyAndVisible(self.win);
+			self.takeKeys();
+		}
+	}
+
+	/// Sends the keys to the window itself, and to no field any more.
+	void takeKeys() {
+		UIViewController_becomeFirstResponder(self.host);
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.events = null;
+		try {
+			UIView_setHidden(self.win, true);
+			UIWindow_setRootViewController(self.win, null);
+			UIWindow_setWindowScene(self.win, null);
+		} catch (IError ignored) {}
+		self.refused?.close();
+		self.host.close();
+	}
+
+	~UIKitWindow() {
+		self.close();
+	}
+}
+
+/// Tab and Shift+Tab as commands that go before what iPadOS does with them, also while a field has the keys.
+NSArray tabCommands() {
+	NSArray commands = NSMutableArray_arrayWithCapacity(2);
+	for held in [0, UIKIT_SHIFT] {
+		UIMenuElement command = UIKeyCommand_keyCommandWithInput_modifierFlags_action(makeNSString("\t"), held, sel_registerName("onTab:"));
+		UIKeyCommand_setWantsPriorityOverSystemBehavior(command, true);
+		NSMutableArray_addObject(commands, command);
+	}
+	return commands;
+}
+
+/// The system's name for `scene`, which stays the same when it takes the scene away and brings it back.
+string nameOfScene(UIWindowScene scene) {
+	return textOf(UISceneSession_persistentIdentifier(UIScene_session(scene)));
+}

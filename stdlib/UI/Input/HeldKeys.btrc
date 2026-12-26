@@ -1,0 +1,14 @@
+//! HeldKeys: the modifier keys that a person holds down while using the pointer.
+
+/// Which modifier keys are held down. `alt` is Option on a Mac, and `meta` is Command there and the Windows key elsewhere.
+public struct HeldKeys {
+	public const bool shift = false;
+	public const bool ctrl = false;
+	public const bool alt = false;
+	public const bool meta = false;
+
+	/// Whether the key is held that a shortcut names `Primary`: Command on Apple's systems, and Control elsewhere.
+	@inline @realtime public bool isPrimary(bool isApple) {
+		return isApple ? self.meta : self.ctrl;
+	}
+}

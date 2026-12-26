@@ -1,0 +1,294 @@
+//! AudioEngine: the sound of an app with a window. Nothing that the app calls here waits for a device.
+//!
+//! An `AudioStream` belongs to a thread that may wait. An engine has its streams and devices in jobs on the program's threads, and
+//! hands what a window shows to the main thread, where a view follows it.
+//! ```btrc
+//! import Library.Audio.Devices.{AudioBlock, AudioEngine, AudioStream, AudioStreamControls, VirtualAudioBackend};
+//! import Library.Core.Concurrency.{Atomic, MainQueue};
+//!
+//! /// A sine wave with a knob.
+//! class Tone implements IAudioCallback {
+//! 	const Atomic<f64> pitch;
+//! 	f64 phase = 0.0;
+//!
+//! 	Tone(Atomic<f64> pitch) { self.pitch = pitch; }
+//!
+//! 	@dsp public void process(AudioBlock block) {
+//! 		Vector<MemoryRange<f32>> outputs = block.outputs;
+//! 		for (i64 i = 0; i < block.frames; i += 1) {
+//! 			self.phase += self.pitch.get() / block.sampleRate;
+//! 			self.phase -= Math.floor(self.phase);
+//! 			for (i64 c = 0; c < outputs.length; c += 1) {
+//! 				MemoryRange<f32> samples = outputs[c];
+//! 				if (i < samples.length) { samples[i] = f32(0.25 * Math.sin(Math.tau() * self.phase)); }
+//! 			}
+//! 		}
+//! 	}
+//! }
+//!
+//! void main() {
+//! 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128); // An app leaves this out and gets its system's.
+//! 	AudioEngine audio = AudioEngine(connect = () => devices);
+//! 	Atomic<f64> pitch = Atomic<f64>(440.0);
+//! 	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Tone(pitch));
+//! 	sound.start();
+//! 	pitch.set(660.0); // The next block sounds higher.
+//! 	while (sound.state != AudioStreamState.Running) { MainThread.waitForValues(1000000000); } // A window needs no such loop.
+//! 	Console.print(sound.status.outputName); // => Virtual virtual
+//! }
+//! ```
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioPlayer;
+import Library.Audio.Devices.AudioRecorder;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.AudioStreamControls;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.PlatformAudio;
+import Library.Audio.Devices.SoundTape;
+import Library.Audio.Devices.StreamSignals;
+import Library.Audio.SampleFormat;
+import Library.Core.Concurrency.{AtomicSlot, JobQueue, MainQueue};
+import Library.Core.Memory.WeakRef;
+import Library.Core.Reactive.{State, StateList};
+
+/// Opens, starts, stops and closes streams for the main thread, and moves them when a device comes or goes.
+///
+/// Make one when the window is made, and keep it, or keep only the controls of its streams, which keep the engine. When the last of
+/// them ends, and when the program ends, the sound fades out, and the main thread doesn't wait for that.
+///
+/// A stream with an input asks the user first whether the app may record, if the system wants that. Until there is an answer it's
+/// `Asking`, and after a no it's `Failed`; `microphone` says the same for the app as a whole. The stream goes on by itself if the
+/// user allows it later in the settings. On macOS and iOS the app's Info.plist has to say why it records, in
+/// `NSMicrophoneUsageDescription`. On Android the app asks for `RECORD_AUDIO` itself, and there are no inputs before it has that.
+public class AudioEngine {
+	private const EngineLink link;
+	private const UnstartedJobQueue<EngineRequest> requests;
+	private const MainQueue<EngineReport> reports;
+	private const StateList<AudioDevice> outputList = StateList<AudioDevice>();
+	private const StateList<AudioDevice> inputList = StateList<AudioDevice>();
+	private const State<MicrophoneAccess> access = State(MicrophoneAccess.Undecided);
+	private const State<string> whyNoMicrophone = State("");
+	/// Who has asked for the microphone and has no answer yet, in the order of the questions.
+	private Vector<@ui Function<void(MicrophoneAccess)>> asked = [];
+	private Vector<WeakRef<AudioStreamControls>> streams = [];
+	private i64 streamCount = 0;
+	private bool isWatching = false;
+	private bool isWatchingMicrophone = false;
+	@weak IUndoLog? log;
+
+	/// `records` says that the app also uses inputs: iOS lists them only for such an app. `connect` gives other devices than those of
+	/// this system, such as a `VirtualAudioBackend`. A job calls it. With `log`, which the app's `Commands` are, another device that a
+	/// command chooses is a step of undo.
+	public AudioEngine(bool records = false, @send Function<IAudioDeviceBackend()>? connect = null, IUndoLog? log = null) {
+		MainQueue<EngineReport> reports = MainQueue<EngineReport>((report) => {
+			@weak(self)?.show(report);
+		});
+		MainSender<EngineReport> sender = reports.sender;
+		// The audio threads ask for these jobs, which don't wait for one that opens a device.
+		UnstartedJobQueue<i64> levels = UnstartedJobQueue<i64>(JobGroup(), REQUEST_ROOM, (i64 stream, RunningJob job) => {
+			sender.send(EngineReport.Levels(stream));
+		});
+		EngineLink link = EngineLink(sender);
+		UnstartedJobQueue<EngineRequest> requests = engineQueue(link, connect || () => createPlatformAudioBackend(records), levels);
+		self.link = link;
+		self.log = log;
+		self.reports = reports;
+		self.requests = requests;
+		requests.add(EngineRequest.Begin(requests), JobPriority.Critical);
+	}
+
+	public ~AudioEngine() {
+		self.end();
+	}
+
+	/// Opens a stream, which `start` lets run. It returns before the devices are open, and `state` says how that goes. If a device isn't
+	/// there or can't do what was asked, the stream is `Failed`, with the reason in `failure`, until it can.
+	///
+	/// The stream has the callback alone from then on. What the app wants to change or read while the sound plays is an object
+	/// that both have and that any thread can use, such as an `Atomic`.
+	public AudioStreamControls open(AudioStreamConfig config, @exclusive IAudioCallback callback) {
+		AudioStreamControls controls = self.newStream(config.output, config.input);
+		AtomicSlot<StreamOpening> slot = AtomicSlot<StreamOpening>();
+		slot.tryPut(StreamOpening(config.copy(), callback, controls.signals));
+		self.request(EngineRequest.Open(controls.number, slot));
+		return controls;
+	}
+
+	/// Plays the WAV or FLAC file at `path` when `play` is called, on the default device and at the file's own rate. It returns before the
+	/// file is open: `duration` is 0.0 until then, and `failure` says why it can't be. `whenEnded` is called when the last sample has
+	/// passed the speaker, such as to go on with the next file of a list.
+	public AudioPlayer openFile(string path, @ui Function<void()>? whenEnded = null) {
+		return AudioPlayer(self.newStream(AudioEndpoint(), null), self.requests, path, whenEnded);
+	}
+
+	/// Records what a microphone or an instrument gives into a new WAV or FLAC file, as the end of `path` says, from now until `stop`. Without
+	/// `input` it's the default device. It returns before the device is open. `whenSaved` is called when the file is finished, such
+	/// as to show it in a list. A name that is taken already is refused, in `failure`.
+	///
+	/// `AudioStreamControls.record` records a stream that is there anyway, such as the one of a guitar amplifier.
+	public AudioRecorder recordFile(string path, AudioEndpoint? input = null, SampleFormat format = SampleFormat.I24, @ui Function<void()>? whenSaved = null) {
+		AudioStreamControls stream = self.open(AudioStreamConfig(input = input || AudioEndpoint()), ListeningCallback());
+		AudioRecorder recorder = self.record(stream, true, path, RecordedSound.Input, null, format, whenSaved);
+		stream.start();
+		return recorder;
+	}
+
+	AudioRecorder record(AudioStreamControls stream, bool isItsOwn, string path, RecordedSound sound, Vector<i64>? channels, SampleFormat format, @ui Function<void()>? whenSaved) {
+		return AudioRecorder(stream, isItsOwn, self.requests, path, sound, channels, format, whenSaved);
+	}
+
+	/// The devices that play. The list follows what is plugged in and which one is the default, from the first time that somebody
+	/// reads it.
+	public IItems<AudioDevice> outputs {
+		get {
+			self.watch();
+			return self.outputList;
+		}
+	}
+
+	/// The devices that record.
+	public IItems<AudioDevice> inputs {
+		get {
+			self.watch();
+			return self.inputList;
+		}
+	}
+
+	/// Whether the user lets the app record. It's `Undecided` until the system has said so, which it's asked for when somebody reads this
+	/// or a stream records. Reading it doesn't ask the user.
+	public MicrophoneAccess microphone {
+		get {
+			if (!self.isWatchingMicrophone && !self.link.isOver) {
+				self.isWatchingMicrophone = true;
+				self.request(EngineRequest.WatchMicrophone);
+			}
+			return self.access.value;
+		}
+	}
+
+	/// Why the app may not record, or "" if nothing speaks against it. It's there after a no, and when the system couldn't ask.
+	public string microphoneFailure { get => self.whyNoMicrophone.value; }
+
+	/// Asks the user whether the app may record, such as when a "Record" button is pressed for the first time, and calls `answered` once
+	/// with the answer. It returns at once. A stream with an input asks by itself, so an app needs this only to ask earlier, or to
+	/// do something else after a no.
+	///
+	/// The answer is `Allowed` or `Refused`, or `Undecided` if the system couldn't show its question; `microphoneFailure` then says why. If
+	/// the user has said yes before, and on a system that doesn't ask, such as Linux and Windows, it comes without a question. macOS and
+	/// iOS ask only once: after a no the user has to change it in the settings.
+	public void askForMicrophone(@ui Function<void(MicrophoneAccess)> answered) {
+		if (self.link.isOver) {
+			throw StateError("the audio engine is closed");
+		}
+		self.request(EngineRequest.AskForMicrophone);
+		self.asked.push(answered);
+	}
+
+	/// Fades out and closes all streams, and lets go of the devices.
+	public void close() {
+		for reference in self.streams.clone() {
+			reference.value?.close();
+		}
+		self.end();
+	}
+
+	/// Controls for a stream that is still to be opened.
+	AudioStreamControls newStream(AudioEndpoint? output, AudioEndpoint? input) {
+		if (self.link.isOver) {
+			throw StateError("the audio engine is closed");
+		}
+		self.streamCount += 1;
+		AudioStreamControls controls = AudioStreamControls(self, self.streamCount, StreamSignals(), output?.copy(), input?.copy());
+		self.streams.removeWhere((each) => each.value == null);
+		self.streams.push(WeakRef<AudioStreamControls>(controls));
+		return controls;
+	}
+
+	/// Gives the jobs something to do. They do it in the order in which it comes.
+	void request(EngineRequest request) {
+		if (self.requests.add(request, JobPriority.Critical).isNone) {
+			throw StateError(BUSY_DEVICES);
+		}
+	}
+
+	void move(i64 stream, AudioEndpoint? output, AudioEndpoint? input) {
+		AtomicSlot<StreamMove> slot = AtomicSlot<StreamMove>();
+		slot.tryPut(StreamMove(output == null ? null : output.copy(), input == null ? null : input.copy()));
+		self.request(EngineRequest.Move(stream, slot));
+	}
+
+	@noThrow void closeStream(i64 stream) {
+		self.requests.add(EngineRequest.Close(stream), JobPriority.Critical);
+	}
+
+	@noThrow private void end() {
+		if (self.link.end()) {
+			// If there's no room for this one, the first of those that wait does it.
+			self.requests.add(EngineRequest.End, JobPriority.Critical);
+		}
+	}
+
+	private void watch() {
+		if (!self.isWatching && !self.link.isOver) {
+			self.isWatching = true;
+			self.request(EngineRequest.Watch);
+		}
+	}
+
+	private AudioStreamControls? find(i64 number) {
+		for reference in self.streams {
+			AudioStreamControls? each = reference.value;
+			if (each != null && each.number == number && !each.signals.isOver) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	private void show(EngineReport report) {
+		switch (report) {
+			case EngineReport.Stream(number, status):
+				self.find(number)?.show(status);
+			case EngineReport.Halt(number, start):
+				self.find(number)?.halt(start);
+			case EngineReport.Levels(number):
+				self.find(number)?.showLevels();
+			case EngineReport.Microphone(access):
+				self.access.value = access;
+				self.whyNoMicrophone.value = access == MicrophoneAccess.Refused ? REFUSED_MICROPHONE : "";
+			case EngineReport.Answered(access, failure):
+				if (failure != "") {
+					self.whyNoMicrophone.value = failure;
+				}
+				self.asked.removeAt(0)(access);
+			case EngineReport.Devices(devices):
+				followDevices(self.outputList, devices.filter((device) => device.outputs.count > 0));
+				followDevices(self.inputList, devices.filter((device) => device.inputs.count > 0));
+		}
+	}
+}
+
+/// Changes `list` into `devices`. A device that was there keeps its key, so that it stays selected.
+void followDevices(StateList<AudioDevice> list, Vector<AudioDevice> devices) {
+	for (i64 i = list.length - 1; i >= 0; i -= 1) {
+		string id = list[i].id;
+		if (devices.filter((device) => device.id == id).isEmpty) {
+			list.removeItem(list.keyAt(i));
+		}
+	}
+	for (i64 i = 0; i < devices.length; i += 1) {
+		AudioDevice device = devices[i];
+		i64 at = -1;
+		for (i64 j = 0; j < list.length; j += 1) {
+			at = list[j].id == device.id ? j : at;
+		}
+		if (at < 0) {
+			list.insert(Math.min(i, list.length), device);
+		} else {
+			list.changeItem(list.keyAt(at), (_old) => device);
+		}
+	}
+}
