@@ -161,6 +161,13 @@ class Pane implements IWriteWatcher {
 		self.isTold = true;
 	}
 
+	void close() {
+		for view in self.views {
+			view.inner?.end();
+			view.end();
+		}
+	}
+
 	void watch() {
 		self.isWatching = true;
 		self.isTold = true;
@@ -218,7 +225,9 @@ string run(i64 seed, i64 steps) {
 				try {
 					view.begin(random);
 					pane.views.push(view);
-				} catch (IError ignored) {}
+				} catch (IError ignored) {
+					view.inner?.end();
+				}
 			}
 		} else if (what == 14) {
 			did = "a view less";
@@ -264,10 +273,7 @@ string run(i64 seed, i64 steps) {
 					panes[i] = Pane();
 				}
 			}
-			for view in pane.views {
-				view.inner?.end();
-				view.end();
-			}
+			pane.close();
 		} else {
 			// More writes than are kept in order.
 			did = "many writes";
@@ -289,6 +295,7 @@ string run(i64 seed, i64 steps) {
 		if (!each.isRight) {
 			return f"seed {seed}: a window shows something else at the end";
 		}
+		each.close();
 	}
 	return "";
 }

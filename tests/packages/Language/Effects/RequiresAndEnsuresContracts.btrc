@@ -1,0 +1,44 @@
+//! Checked effects, how overrides pass them on, and conditions before and after a call.
+
+import Library.Testing.Test;
+
+class Box {
+	public i64 n;
+	@requires(n >= 0)
+	@ensures(self.n >= 0)
+	public Box(i64 n) { self.n = n; }
+	~Box() { Console.print(-self.n); }
+}
+
+@requires(x != null)
+@ensures(result > 0)
+@realtime
+i64 bump(i64? x) {
+	return x + 1;
+}
+
+@requires(n > 0)
+@ensures(result.n == n)
+Box makeBox(i64 n) {
+	try {
+		return Box(n);
+	} finally {
+		Console.print(i64(50));
+	}
+}
+
+@inline
+@requires(x >= 0)
+@ensures(result == x * 2)
+i64 dbl(i64 x) { return x * 2; }
+
+@test void requiresAndEnsuresContracts() {
+	Test.prints(["6", "50", "4", "-4", "14"]);
+	i64? v = 5;
+	Console.print(bump(v));
+	{
+		Box b = makeBox(4);
+		Console.print(b.n);
+	}
+	Console.print(dbl(7));
+}

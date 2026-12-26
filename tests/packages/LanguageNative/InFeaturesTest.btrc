@@ -1,0 +1,115 @@
+//! An error that the program's own code throws where a feature runs it: a hash, a comparison, a text or the end of an object.
+
+import Library.Testing.Test;
+
+public class Trace {
+    public static i64 steps = 0;
+}
+
+public u64 hashOf<T>(T a) { return @hashWith<IHashable>(a); }
+
+public u64 hashes<T>(T a) { u64 made = hashOf<T>(a); Trace.steps += 1; return made; }
+
+@inline public u64 inlined<T>(T a) { return @hashWith<IHashable>(a); }
+
+public u64 inlines<T>(T a) { u64 made = inlined<T>(a); Trace.steps += 1; return made; }
+
+public u64 goesOn<T>(T a) { u64 made = @hashWith<IHashable>(a); Trace.steps += 1; return made; }
+
+public bool same<T : IEquatable>(T a, T b) { return a == b; }
+
+public bool sames<T : IEquatable>(T a, T b) { bool made = same<T>(a, b); Trace.steps += 1; return made; }
+
+public string shown(IFormattable a) { return f"<{a}>"; }
+
+public string showns(IFormattable a) { string made = shown(a); Trace.steps += 1; return made; }
+
+public void add<T : IKey>(Set<T> set, T key) { set.add(key); }
+
+public void adds<T : IKey>(Set<T> set, T key) { add<T>(set, key); Trace.steps += 1; }
+
+public class Bad implements IHashable, IFormattable {
+    public u64 hashCode() { throw StateError("hash"); }
+    public bool operator ==(Bad other) { throw StateError("equal"); }
+    public string toString() { throw StateError("text"); }
+}
+
+public struct Pair {
+    public Bad one;
+    public i64 two;
+    public bool operator ==(Pair other) { return self.one == other.one; }
+}
+
+@test void aComparison1() {
+	Test.prints(["equal", "0", "equal", "0"]);
+	try { sames<Bad>(Bad(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { same<Bad>(Bad(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aComparisonOfStructuresThatHaveTheObject1() {
+	Test.prints(["equal", "0", "equal", "0"]);
+	try { sames<Pair>(Pair(Bad(), 2), Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { same<Pair>(Pair(Bad(), 2), Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aHash1() {
+	Test.prints(["hash", "0", "hash", "0"]);
+	try { hashes<Bad>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { hashOf<Bad>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aHashInAnInlineFunction1() {
+	Test.prints(["hash", "0", "hash", "0"]);
+	try { inlines<Bad>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { inlined<Bad>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aHashOfAStructureThatHasTheObject1() {
+	Test.prints(["hash", "0", "hash", "0"]);
+	try { hashes<Pair>(Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { hashOf<Pair>(Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aHashOfATupleAndOfAnOptional1() {
+	Test.prints(["hash", "0", "hash", "0", "hash", "0"]);
+	try { hashes<(Bad, i64)>((Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { hashOf<(Bad, i64)>((Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { hashes<Bad?>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aKeyOfASet1() {
+	Test.prints(["hash", "0", "hash", "0", "hash", "0"]);
+	try { Set<Bad>().add(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { add<Bad>(Set<Bad>(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { adds<Bad>(Set<Bad>(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aStatementAfterAHash1() {
+	Test.prints(["hash", "0"]);
+	try { goesOn<Bad>(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}
+
+@test void aText1() {
+	Test.prints(["text", "0", "text", "0"]);
+	try { showns(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { shown(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}

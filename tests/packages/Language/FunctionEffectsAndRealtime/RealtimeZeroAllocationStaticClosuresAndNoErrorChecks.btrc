@@ -1,0 +1,36 @@
+//! Effects of functions that are values, and closures in realtime code.
+
+import Library.Testing.Test;
+
+@realtime i64 addOne(i64 x) { return x + 1; }
+
+class Math {
+	@realtime public static i64 square(i64 x) { return x * x; }
+}
+
+@realtime i64 apply(@realtime Function<i64(i64)> cb, i64 v) {
+	return cb(v);
+}
+
+@realtime i64 runAll(i64 x) {
+	var a = apply((i64 v) => v * 2, x);
+	var b = apply(addOne, a);
+	var c = apply(Math.square, b);
+	return c;
+}
+
+@realtime Function<i64(i64)> makeAdder(i64 k) {
+	return (i64 x) => x + k;
+}
+
+@noThrow @alloc(none) i64 stacked(@noThrow @alloc(none) Function<i64(i64)> f, i64 x) {
+	return f(x);
+}
+
+@test void realtimeZeroAllocationStaticClosuresAndNoErrorChecks() {
+	Test.prints(["81", "15", "9"]);
+	Console.print(runAll(4));
+	var plusTen = makeAdder(10);
+	Console.print(apply(plusTen, 5));
+	Console.print(stacked((i64 v) => v + 2, 7));
+}

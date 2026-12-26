@@ -1,0 +1,19 @@
+//! What a name is, and names that C can't use as they are.
+
+import Library.Testing.Test;
+
+class Note {
+	public i64 pitch = 3;
+
+	public i64 destroy() {
+		return self.pitch;
+	}
+
+	~Note() {
+	}
+}
+
+@test void aMethodCanHaveTheNameOfAFunctionThatTheTargetMakes5() {
+	Test.prints(["3"]);
+	Console.print(Note().destroy());
+}

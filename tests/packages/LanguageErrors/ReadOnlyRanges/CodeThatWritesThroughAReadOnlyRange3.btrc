@@ -1,0 +1,86 @@
+//! `const MemoryRange<T>`: a range that its holder reads and doesn't write.
+
+import Library.Core.Math;
+
+class Held {
+	const MemoryRange<f32> kept;
+	public Held(MemoryRange<f32> r) {
+		self.kept = r;
+	}
+	public const MemoryRange<f32> all { get => self.kept; }
+	public const MemoryRange<f32> from(i64 at) {
+		return self.kept.sliceFrom(at);
+	}
+}
+
+struct Picture {
+	MemoryRange<u8> bytes;
+	public Picture(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+	@writes public void clear() {
+		self.bytes.fill(0);
+	}
+	public u8 at(i64 i) {
+		return self.bytes[i];
+	}
+}
+
+struct Named {
+	public const MemoryRange<f32> data;
+	public const i64 at;
+}
+
+interface IShape {
+	i64 sides();
+}
+
+class Square implements IShape {
+	public i64 sides() {
+		return 4;
+	}
+}
+
+class Triangle implements IShape {
+	public i64 sides() {
+		return 3;
+	}
+}
+
+@realtime f32 peak(const MemoryRange<f32> block) {
+	f32 most = 0.0;
+	for (i64 i = 0; i < block.length; i += 1) {
+		most = Math.max(most, block[i]);
+	}
+	return most;
+}
+
+f32 maybe(const MemoryRange<f32>? r = null) {
+	return r == null ? -1.0 : r[0];
+}
+
+void takes(MemoryRange<f32> r) {}
+
+i64 count(Vector<IShape> shapes) {
+	i64 n = 0;
+	for s in shapes {
+		n += s.sides();
+	}
+	return n;
+}
+
+i64 total(Vector<const MemoryRange<f32>> parts) {
+	i64 n = 0;
+	for p in parts {
+		n += p.length;
+	}
+	return n;
+}
+
+void f(const MemoryRange<f32> r) {
+	r.subrange(0, 1).fill(1.0); // 19: error E0108: 'fill' writes, and a 'const MemoryRange<f32>' refuses that
+}
+
+void codeThatWritesThroughAReadOnlyRange3() {
+	Console.print("1");
+}

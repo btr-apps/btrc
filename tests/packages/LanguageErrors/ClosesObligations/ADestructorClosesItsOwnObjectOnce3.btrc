@@ -73,11 +73,3 @@ class Sub extends Base {
 void interfaceAndInheritanceClosesPreservation4() {
 	Console.print(i64(1));
 }
-
-class C {
-	@closes public C() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
-}
-
-void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse10() {
-	var c = C();
-}

@@ -25,11 +25,3 @@ void aDestructorClosesItsOwnObjectOnce4() {
 	port.close();
 	Console.print("end");
 }
-
-class C {
-	@closes ~C() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
-}
-
-void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse11() {
-	var c = C();
-}

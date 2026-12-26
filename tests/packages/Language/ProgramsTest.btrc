@@ -1,0 +1,76 @@
+//! Programs of several modules.
+
+import Hello.Geometry;
+import Library.Testing.Test;
+
+@test void aBlockHasItsOwnVariables1() {
+	Test.prints(["11", "1"]);
+	i32 x = 1;
+	{
+		i32 x = x + 10;
+		Console.print(x);
+	}
+	Console.print(x);
+}
+
+@test void aBlockHasItsOwnVariables2() {
+	Test.prints(["2"]);
+	{
+		{
+			i32 x = 1;
+		}
+	}
+	i32 x = 2;
+	Console.print(x);
+}
+
+@test void aBlockHasItsOwnVariables3() {
+	Test.prints(["5"]);
+	{
+		for (i32 i = 0; i < 1; i += 1) {
+		}
+	}
+	i32 i = 5;
+	Console.print(i);
+}
+
+/// The target uses fwrite and fflush, and numbers arguments as a__1, a__2, ...
+@test void aNameFromAFunctionThatTheTargetSuppliesIsReservedBeforeAnythingCallsIt() {
+	Test.prints(["6"]);
+	i32 fwrite = 1;
+	i32 fflush = 2;
+	i32 a = 3;
+	Console.print(fwrite + fflush + a);
+}
+
+@test void aNameThatCReservesIsWrittenWithANumber() {
+	Test.prints(["10", "true"]);
+	i32 int = 1;
+	i32 stdin = 2;
+	i32 EOF = 3;
+	i32 stderr = 4;
+	Console.print(int + stdin + EOF + stderr);
+	Console.print(true);
+}
+
+@test void anOperatorGetsParenthesesOnlyWhereCNeedsThemOrClangAsksForThem() {
+	Test.prints(["1", "2", "false", "0", "true", "true", "5"]);
+	bool lhs = true;
+	bool rhs = false;
+	i32 x = 1;
+	i32 y = 2;
+	if (lhs && rhs || x < y) {
+		Console.print(x);
+	}
+	if ((lhs || rhs) && !(x == y)) {
+		Console.print(y);
+	}
+	if (x < y == y < x) {
+		Console.print(lhs);
+	}
+	Console.print(lhs && rhs || !lhs);
+	Console.print(x - (y - x));
+	Console.print(x < 3 && x < 4 && (x < 5 && x < 6));
+	Console.print(!(x < 1) && !!lhs);
+	Console.print(-(x - 5) * x - -x);
+}

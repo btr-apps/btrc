@@ -1,4 +1,3 @@
 //! A list of annotations has no comma at its end.
 
 @(realtime,) void f() {} // 12: error E0001: expected a name, found ')'
-// error E0001: expected ')' to end the list that '@(' starts

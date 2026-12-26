@@ -20,8 +20,13 @@ class Rests {
 	public i64 shown = 0;
 
 	public Rests() {
+		State<i64> own = self.own;
 		self.bindings.add(() => {
-			self.shown = self.own.value;
+			i64 now = own.value;
+			Rests? shows = @weak(self);
+			if (shows != null) {
+				shows.shown = now;
+			}
 		});
 		self.bindings.watchWrites(self.told);
 		self.bindings.settle(2);

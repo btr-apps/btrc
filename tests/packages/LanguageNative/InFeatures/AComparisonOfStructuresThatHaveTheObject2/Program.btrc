@@ -1,0 +1,24 @@
+//! An error that the program's own code throws where a feature runs it: a hash, a comparison, a text or the end of an object.
+
+import LanguageNativeTests.InFeatures.AComparisonOfStructuresThatHaveTheObject2.Parts;
+import Library.Testing.Test;
+
+public class Bad implements IHashable, IFormattable {
+    public u64 hashCode() { throw StateError("hash"); }
+    public bool operator ==(Bad other) { throw StateError("equal"); }
+    public string toString() { throw StateError("text"); }
+}
+
+public struct Pair {
+    public Bad one;
+    public i64 two;
+    public bool operator ==(Pair other) { return self.one == other.one; }
+}
+
+@test void aComparisonOfStructuresThatHaveTheObject2() {
+	Test.prints(["equal", "0", "equal", "0"]);
+	try { sames<Pair>(Pair(Bad(), 2), Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+	try { same<Pair>(Pair(Bad(), 2), Pair(Bad(), 2)); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	Console.print(Trace.steps);
+}

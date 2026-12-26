@@ -1,0 +1,19 @@
+public class Trace {
+    public static i64 steps = 0;
+}
+
+public u64 hashOf<T>(T a) { return @hashWith<IHashable>(a); }
+public u64 hashes<T>(T a) { u64 made = hashOf<T>(a); Trace.steps += 1; return made; }
+
+@inline public u64 inlined<T>(T a) { return @hashWith<IHashable>(a); }
+public u64 inlines<T>(T a) { u64 made = inlined<T>(a); Trace.steps += 1; return made; }
+public u64 goesOn<T>(T a) { u64 made = @hashWith<IHashable>(a); Trace.steps += 1; return made; }
+
+public bool same<T : IEquatable>(T a, T b) { return a == b; }
+public bool sames<T : IEquatable>(T a, T b) { bool made = same<T>(a, b); Trace.steps += 1; return made; }
+
+public string shown(IFormattable a) { return f"<{a}>"; }
+public string showns(IFormattable a) { string made = shown(a); Trace.steps += 1; return made; }
+
+public void add<T : IKey>(Set<T> set, T key) { set.add(key); }
+public void adds<T : IKey>(Set<T> set, T key) { add<T>(set, key); Trace.steps += 1; }

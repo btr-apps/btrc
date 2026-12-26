@@ -7,3 +7,4 @@ stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System", "
 Hello = { path = "../../corpus/Hello" }
 Neighbor = { path = "../../corpus/Neighbor" }
 Objects = { path = "../../corpus/Objects" }
+Shapes = { path = "../../corpus/Shapes" }

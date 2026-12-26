@@ -1,0 +1,57 @@
+//! Faults of functions as values that were found once.
+
+import Library.Testing.Test;
+
+class Base { public i64 v; public Base(i64 v) { self.v = v; } }
+
+class Sub extends Base { public Sub(i64 v) { super(v); } }
+
+i64 doubleVal(i64 x) { return x * 2; }
+
+i64 runShadowParam(Function<i64(i64)> doubleVal) { return doubleVal(5); }
+
+const i64 LIMIT = 10;
+
+i64 useDefaultShadow(Function<i64(i64)> doubleVal = doubleVal) { return doubleVal(4); }
+
+@realtime i64 runRt(@realtime @noThrow Function<i64()> f) { return f(); }
+
+@test void shadowingContextConversionsOverlappingEffectsAndNoDeadCells1() {
+	Test.prints(["50", "30", "70", "11", "8", "10", "7", "9", "5", "6", "12", "15", "20", "caught"]);
+	Console.print(runShadowParam((x) => x * 10));
+	Function<i64(i64)> doubleVal = (x) => x * 10;
+	Console.print(doubleVal(3));
+	{ var triple = doubleVal; Console.print(triple(7)); }
+	{ i64 LIMIT = LIMIT + 1; Console.print(LIMIT); }
+	Console.print(useDefaultShadow());
+	{ var (LIMIT, _) = (LIMIT, i64(0)); Console.print(LIMIT); }
+	Function<Base()> f1 = () => Sub(7);
+	Console.print(f1().v);
+	Function<IError()> f2 = () => Error("oops");
+	Console.print(f2().message().length + 5);
+	Function<i64?()> f3 = () => i64(5);
+	Console.print(f3() || 0);
+	Function<i64()> f4 = () => i32(6);
+	Console.print(f4());
+	Function<i64(i64)> f5 = (i64 x) => i32(x + 2);
+	Console.print(f5(10));
+	@realtime Function<i64()>? f6 = () => i64(15);
+	if (f6 != null) { Console.print(runRt(f6)); }
+	@realtime Function<void()>? f6v = () => {};
+	if (f6v != null) { f6v(); }
+	Function<@realtime Function<i64()>()> f7 = () => () => i64(20);
+	Console.print(runRt(f7()));
+	@noThrow @realtime Function<void()> ov1 = () => {};
+	@realtime @noThrow Function<void()> ov2 = () => {};
+	ov1(); ov2();
+	Function<i64()> f8 = () => { throw Error("boom"); };
+	try { Console.print(f8()); } catch (Error e) { Console.print("caught"); }
+}
+
+/// Immutable captures must not emit dead `btrc__cell__` structs.
+@test void shadowingContextConversionsOverlappingEffectsAndNoDeadCells2() {
+	Test.prints(["42"]);
+	i64 k = 40;
+	var add = (i64 x) => x + k;
+	Console.print(add(2));
+}

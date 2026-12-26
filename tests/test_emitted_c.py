@@ -165,10 +165,10 @@ class EmittedC(unittest.TestCase):
         self.assertNotIn("ArithmeticError__ArithmeticError", c)
 
     def test_an_error_is_a_variable_of_the_thread_and_no_jump(self):
-        c = self.c("Throwing")
-        self.assertIn("_Thread_local void *btrc__error__", c)
-        self.assertNotIn("setjmp", c)
-        self.assertNotIn("longjmp", c)
+        self.assertIn("_Thread_local void *btrc__error__", self.c("Program"))
+        for module in ("Program", "Throwing"):
+            self.assertNotIn("setjmp", self.c(module))
+            self.assertNotIn("longjmp", self.c(module))
 
     def test_no_check_follows_a_call_that_cannot_throw(self):
         for name in ("caller", "apply"):
@@ -192,10 +192,14 @@ class EmittedC(unittest.TestCase):
     def test_an_optional_object_is_the_reference_or_none(self):
         self.assertNotIn("Optional", self.c("Objects"))
 
-    def test_a_structure_that_is_a_key_is_never_an_object(self):
-        made = [line.strip() for path in (self.workspace.package / "build").rglob("*.c") for line in path.read_text().splitlines()
-                if "Key__box__new__" in line]
+    def test_a_map_makes_no_object_of_a_structure_that_is_its_key(self):
+        """The lookup and the test for the same key call the structure's own functions."""
+        files = [path for path in (self.workspace.package / "build").rglob("*.c") if path.stem.endswith((".Map", ".KeyTable"))]
+        maps = "\n".join(path.read_text() for path in files)
+        self.assertIn("Keys__Key__hash__(", maps)
+        made = [line.strip() for line in maps.splitlines() if "Key__box__new__" in line]
         self.assertTrue(all(line.startswith("Gallery__Keys__Key__box__ *") and line.endswith(";") for line in made), made)
+        self.assertNotIn("Key__box__new__", self.body("Keys", "keys"))
 
     def test_the_caller_has_the_code_of_an_inline_function(self):
         c = self.c("Program")

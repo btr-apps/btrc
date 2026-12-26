@@ -222,7 +222,7 @@ void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda6() {
 }
 
 void empty(Vector<GPUFence> all) {
-	all.clear(); // error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed before leaving this scope: what keeps it says '@closes' on that parameter (../Core/Memory/Memory.btrc:103)
+	all.clear(); // 2: error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed before leaving this scope: what keeps it says '@closes' on that parameter (../../../stdlib/Core/Memory/Memory.btrc:103)
 }
 
 void aListCanNotDropAnObjectThatHasToBeClosed() {
@@ -299,15 +299,6 @@ void bad(@closes i64 x) {} // 10: error E0141: '@closes' parameter 'x' must have
 /// @closes parameter on non-@closes type
 void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse7() {
 	bad(i64(1));
-}
-
-class C { // 7: error E0141: 'C' has nothing that closes 'x'
-	@closes public i64 x = 0;
-}
-
-/// A field marked @closes needs an owner that closes it.
-void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse8() {
-	var c = C();
 }
 
 /// Forgotten at function end

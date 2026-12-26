@@ -1,0 +1,246 @@
+//! Plain enums, those with a size, and those whose values have data.
+
+import Library.Core.Error;
+import Library.Testing.Test;
+
+enum Edit {
+	Trim(i64 start, i64 end), Cut(i64 end), Undo, Name(string text), Label(i64 at, string text), Mark(string text)
+}
+
+i64 endOf(Edit edit) {
+	switch (edit) {
+		case Edit.Trim(_, end), Edit.Cut(end):
+			end += 1;
+			return end;
+		case Edit.Name(_), Edit.Undo, Edit.Label(_, _), Edit.Mark(_): return 0;
+	}
+}
+
+string textOf(Edit edit) {
+	switch (edit) {
+		case Edit.Label(_, text), Edit.Name(text), Edit.Mark(text):
+			Function<void()> add = () => { text += "!"; };
+			add();
+			return text;
+		default: return "none";
+	}
+}
+
+@test void aBranchForSeveralValuesThatHaveValues() {
+	Test.prints(["6", "4", "0", "0", "0", "a!", "b!", "c!", "none"]);
+	Console.print(endOf(Edit.Trim(2, 5)));
+	Console.print(endOf(Edit.Cut(3)));
+	Console.print(endOf(Edit.Undo));
+	Console.print(endOf(Edit.Name("a")));
+	Console.print(endOf(Edit.Label(1, "b")));
+	Console.print(textOf(Edit.Name("a")));
+	Console.print(textOf(Edit.Label(1, "b")));
+	Console.print(textOf(Edit.Mark("c")));
+	Console.print(textOf(Edit.Undo));
+}
+
+enum Color : u8 { Red = 0, Green = 1, Blue = 7 }
+
+enum Wide : u64 { One = 1, Top = 0xFFFFFFFFFFFFFFFF }
+
+enum Signed : i32 { Low = -5, High = 9 }
+
+enum Plain { First, Second }
+
+class Calls {
+	public i64 count = 0;
+	public Calls() {}
+	public u8 next() { self.count += 1; return 7; }
+}
+
+void attempt(Function<void()> body) {
+	try { body(); Console.print("fine"); }
+	catch (InvalidArgumentError error) { Console.print(error.message()); }
+}
+
+@test void aNumberAsAnEnumValue() {
+	Test.prints([
+		"1", "7", "-5", "1", "1", "this enum has no value with this number", "this enum has no value with this number",
+		"fine", "this enum has no value with this number", "fine", "this enum has no value with this number", "fine",
+		"this enum has no value with this number",
+	]);
+	Calls calls = Calls();
+	Console.print(i64(Color(u8(1))));
+	Console.print(i64(Color(calls.next())));
+	Console.print(i64(Signed(i8(-5))));
+	Console.print(calls.count);
+	Console.print(i64(Plain(i64(1))));
+	attempt(() => { Color(u8(2)); });
+	attempt(() => { Color(i64(256)); });
+	attempt(() => { Color(i64(7)); });
+	i64 below = -1;
+	u64 top = 0xFFFFFFFFFFFFFFFF;
+	attempt(() => { Wide(below); });
+	attempt(() => { Wide(top); });
+	attempt(() => { Signed(u32(4294967291)); });
+	attempt(() => { Signed(i64(-5)); });
+	attempt(() => { Plain(i32(-1)); });
+}
+
+class Tracked {
+	public i64 id;
+	public Tracked(i64 id) { self.id = id; }
+	~Tracked() { Console.print(-self.id); }
+}
+
+enum PlainEdit {
+	Trim(f64 start, f64 end = 10.0),
+	Gain(f64 start),
+	Reverse
+}
+
+enum ClipEdit {
+	Hold(Tracked item, i64 tag = 7),
+	Pair((i64, Tracked) both),
+	Empty
+}
+
+ClipEdit keep(ClipEdit e) {
+	return e;
+}
+
+@test void dataEnumsPlainAndReferenceCountedWithDefaultsAndNamedArgs() {
+	Test.prints(["-1", "10", "-2", "20", "-3", "30", "-4"]);
+	PlainEdit p1 = PlainEdit.Trim(1.0);
+	PlainEdit p2 = PlainEdit.Trim(end = 5.0, start = 2.0);
+	PlainEdit p3 = PlainEdit.Gain(3.0);
+	PlainEdit p4 = PlainEdit.Reverse;
+	ClipEdit.Hold(Tracked(1));
+	Console.print(i64(10));
+	var e1 = ClipEdit.Hold(Tracked(2));
+	var e2 = keep(e1);
+	e1 = ClipEdit.Empty;
+	e2 = ClipEdit.Empty;
+	Console.print(i64(20));
+	var e3 = ClipEdit.Pair((i64(9), Tracked(3)));
+	e3 = ClipEdit.Hold(tag = 99, item = Tracked(4));
+	Console.print(i64(30));
+}
+
+enum Quality { Draft, Full }
+
+const Quality DEFAULT_Q = Quality.Draft;
+
+enum Big : i64 { Low = -9223372036854775808, High = 9223372036854775807 }
+
+enum PosByte : i8 { P0 = 0, P1 = 1, P2 = 2, P3 = 3, P4 = 4, P5 = 5, P6 = 6, P7 = 7, P8 = 8, P9 = 9, P10 = 10, P11 = 11, P12 = 12, P13 = 13, P14 = 14, P15 = 15, P16 = 16, P17 = 17, P18 = 18, P19 = 19, P20 = 20, P21 = 21, P22 = 22, P23 = 23, P24 = 24, P25 = 25, P26 = 26, P27 = 27, P28 = 28, P29 = 29, P30 = 30, P31 = 31, P32 = 32, P33 = 33, P34 = 34, P35 = 35, P36 = 36, P37 = 37, P38 = 38, P39 = 39, P40 = 40, P41 = 41, P42 = 42, P43 = 43, P44 = 44, P45 = 45, P46 = 46, P47 = 47, P48 = 48, P49 = 49, P50 = 50, P51 = 51, P52 = 52, P53 = 53, P54 = 54, P55 = 55, P56 = 56, P57 = 57, P58 = 58, P59 = 59, P60 = 60, P61 = 61, P62 = 62, P63 = 63, P64 = 64, P65 = 65, P66 = 66, P67 = 67, P68 = 68, P69 = 69, P70 = 70, P71 = 71, P72 = 72, P73 = 73, P74 = 74, P75 = 75, P76 = 76, P77 = 77, P78 = 78, P79 = 79, P80 = 80, P81 = 81, P82 = 82, P83 = 83, P84 = 84, P85 = 85, P86 = 86, P87 = 87, P88 = 88, P89 = 89, P90 = 90, P91 = 91, P92 = 92, P93 = 93, P94 = 94, P95 = 95, P96 = 96, P97 = 97, P98 = 98, P99 = 99, P100 = 100, P101 = 101, P102 = 102, P103 = 103, P104 = 104, P105 = 105, P106 = 106, P107 = 107, P108 = 108, P109 = 109, P110 = 110, P111 = 111, P112 = 112, P113 = 113, P114 = 114, P115 = 115, P116 = 116, P117 = 117, P118 = 118, P119 = 119, P120 = 120, P121 = 121, P122 = 122, P123 = 123, P124 = 124, P125 = 125, P126 = 126, P127 = 127 }
+
+enum FullSigned : i8 { N0 = -128, N1 = -127, N2 = -126, N3 = -125, N4 = -124, N5 = -123, N6 = -122, N7 = -121, N8 = -120, N9 = -119, N10 = -118, N11 = -117, N12 = -116, N13 = -115, N14 = -114, N15 = -113, N16 = -112, N17 = -111, N18 = -110, N19 = -109, N20 = -108, N21 = -107, N22 = -106, N23 = -105, N24 = -104, N25 = -103, N26 = -102, N27 = -101, N28 = -100, N29 = -99, N30 = -98, N31 = -97, N32 = -96, N33 = -95, N34 = -94, N35 = -93, N36 = -92, N37 = -91, N38 = -90, N39 = -89, N40 = -88, N41 = -87, N42 = -86, N43 = -85, N44 = -84, N45 = -83, N46 = -82, N47 = -81, N48 = -80, N49 = -79, N50 = -78, N51 = -77, N52 = -76, N53 = -75, N54 = -74, N55 = -73, N56 = -72, N57 = -71, N58 = -70, N59 = -69, N60 = -68, N61 = -67, N62 = -66, N63 = -65, N64 = -64, N65 = -63, N66 = -62, N67 = -61, N68 = -60, N69 = -59, N70 = -58, N71 = -57, N72 = -56, N73 = -55, N74 = -54, N75 = -53, N76 = -52, N77 = -51, N78 = -50, N79 = -49, N80 = -48, N81 = -47, N82 = -46, N83 = -45, N84 = -44, N85 = -43, N86 = -42, N87 = -41, N88 = -40, N89 = -39, N90 = -38, N91 = -37, N92 = -36, N93 = -35, N94 = -34, N95 = -33, N96 = -32, N97 = -31, N98 = -30, N99 = -29, N100 = -28, N101 = -27, N102 = -26, N103 = -25, N104 = -24, N105 = -23, N106 = -22, N107 = -21, N108 = -20, N109 = -19, N110 = -18, N111 = -17, N112 = -16, N113 = -15, N114 = -14, N115 = -13, N116 = -12, N117 = -11, N118 = -10, N119 = -9, N120 = -8, N121 = -7, N122 = -6, N123 = -5, N124 = -4, N125 = -3, N126 = -2, N127 = -1, N128 = 0, N129 = 1, N130 = 2, N131 = 3, N132 = 4, N133 = 5, N134 = 6, N135 = 7, N136 = 8, N137 = 9, N138 = 10, N139 = 11, N140 = 12, N141 = 13, N142 = 14, N143 = 15, N144 = 16, N145 = 17, N146 = 18, N147 = 19, N148 = 20, N149 = 21, N150 = 22, N151 = 23, N152 = 24, N153 = 25, N154 = 26, N155 = 27, N156 = 28, N157 = 29, N158 = 30, N159 = 31, N160 = 32, N161 = 33, N162 = 34, N163 = 35, N164 = 36, N165 = 37, N166 = 38, N167 = 39, N168 = 40, N169 = 41, N170 = 42, N171 = 43, N172 = 44, N173 = 45, N174 = 46, N175 = 47, N176 = 48, N177 = 49, N178 = 50, N179 = 51, N180 = 52, N181 = 53, N182 = 54, N183 = 55, N184 = 56, N185 = 57, N186 = 58, N187 = 59, N188 = 60, N189 = 61, N190 = 62, N191 = 63, N192 = 64, N193 = 65, N194 = 66, N195 = 67, N196 = 68, N197 = 69, N198 = 70, N199 = 71, N200 = 72, N201 = 73, N202 = 74, N203 = 75, N204 = 76, N205 = 77, N206 = 78, N207 = 79, N208 = 80, N209 = 81, N210 = 82, N211 = 83, N212 = 84, N213 = 85, N214 = 86, N215 = 87, N216 = 88, N217 = 89, N218 = 90, N219 = 91, N220 = 92, N221 = 93, N222 = 94, N223 = 95, N224 = 96, N225 = 97, N226 = 98, N227 = 99, N228 = 100, N229 = 101, N230 = 102, N231 = 103, N232 = 104, N233 = 105, N234 = 106, N235 = 107, N236 = 108, N237 = 109, N238 = 110, N239 = 111, N240 = 112, N241 = 113, N242 = 114, N243 = 115, N244 = 116, N245 = 117, N246 = 118, N247 = 119, N248 = 120, N249 = 121, N250 = 122, N251 = 123, N252 = 124, N253 = 125, N254 = 126, N255 = 127 }
+
+class Box<T> {
+	public T value;
+	public Box(T value) { self.value = value; }
+}
+
+enum Tree {
+	Leaf(Tracked? item),
+	Pair((i64, Tracked) entry),
+	Node(Box<Tree> left, Tracked tag = Tracked(99)),
+	Empty
+}
+
+const Tree DEFAULT_TREE = Tree.Empty;
+
+i64 pickDiscrete<T : discrete>(T x) {
+	switch (x) {
+		default: return 7;
+	}
+}
+
+i64 pickTagged<T : tagged>(T x) {
+	switch (x) {
+		default: return 8;
+	}
+}
+
+i64 pickInt<T : integer>(T x) {
+	switch (x) {
+		case 0: return 10;
+		default: return 20;
+	}
+}
+
+i64 inspectTree(Tree? maybe) {
+	Tree t = maybe || Tree.Empty;
+	switch (t) {
+		case Tree.Leaf(item): return item != null ? item.id : 0;
+		case Tree.Pair(entry):
+			var (n, tr) = entry;
+			return n + tr.id;
+		case Tree.Node(left, tag):
+			return inspectTree(left.value) + tag.id;
+		case Tree.Empty: return 1;
+	}
+}
+
+@test void genericSwitchAndEdgeCaseEnumsAndRcDefaults() {
+	Test.prints(["true", "true", "true", "true", "7", "8", "10", "20", "1", "-2", "105", "-3", "-99", "1"]);
+	Console.print(DEFAULT_Q == Quality.Draft);
+	Big b = Big.Low;
+	Console.print(b == Big.Low);
+	PosByte? pb = null;
+	Console.print((pb || PosByte.P0) == PosByte.P0);
+	FullSigned? fs = FullSigned.N0;
+	Console.print(fs == FullSigned.N0);
+	Console.print(pickDiscrete(Quality.Full));
+	Console.print(pickTagged(DEFAULT_TREE));
+	Console.print(pickInt(i64(0)));
+	Console.print(pickInt(i8(5)));
+	Console.print(inspectTree(null));
+	Tree.Leaf(Tracked(2));
+	var root = Tree.Node(Box<Tree>(Tree.Pair((i64(3), Tracked(3)))));
+	Console.print(inspectTree(root));
+	root = Tree.Empty;
+	Console.print(inspectTree(root));
+}
+
+@test void optionalPlainEnumUsesSpareValueAndFallsBackWhenFull1() {
+	Test.prints(["false", "true", "true", "true", "false"]);
+	Quality? q = null;
+	Console.print(q != null);
+	Console.print((q || Quality.Draft) == Quality.Draft);
+	q = Quality.Full;
+	Console.print(q != null);
+	Console.print(q == Quality.Full);
+	Console.print(q == Quality.Draft);
+}
+
+enum FullByte : u8 { V0 = 0, V1 = 1, V2 = 2, V3 = 3, V4 = 4, V5 = 5, V6 = 6, V7 = 7, V8 = 8, V9 = 9, V10 = 10, V11 = 11, V12 = 12, V13 = 13, V14 = 14, V15 = 15, V16 = 16, V17 = 17, V18 = 18, V19 = 19, V20 = 20, V21 = 21, V22 = 22, V23 = 23, V24 = 24, V25 = 25, V26 = 26, V27 = 27, V28 = 28, V29 = 29, V30 = 30, V31 = 31, V32 = 32, V33 = 33, V34 = 34, V35 = 35, V36 = 36, V37 = 37, V38 = 38, V39 = 39, V40 = 40, V41 = 41, V42 = 42, V43 = 43, V44 = 44, V45 = 45, V46 = 46, V47 = 47, V48 = 48, V49 = 49, V50 = 50, V51 = 51, V52 = 52, V53 = 53, V54 = 54, V55 = 55, V56 = 56, V57 = 57, V58 = 58, V59 = 59, V60 = 60, V61 = 61, V62 = 62, V63 = 63, V64 = 64, V65 = 65, V66 = 66, V67 = 67, V68 = 68, V69 = 69, V70 = 70, V71 = 71, V72 = 72, V73 = 73, V74 = 74, V75 = 75, V76 = 76, V77 = 77, V78 = 78, V79 = 79, V80 = 80, V81 = 81, V82 = 82, V83 = 83, V84 = 84, V85 = 85, V86 = 86, V87 = 87, V88 = 88, V89 = 89, V90 = 90, V91 = 91, V92 = 92, V93 = 93, V94 = 94, V95 = 95, V96 = 96, V97 = 97, V98 = 98, V99 = 99, V100 = 100, V101 = 101, V102 = 102, V103 = 103, V104 = 104, V105 = 105, V106 = 106, V107 = 107, V108 = 108, V109 = 109, V110 = 110, V111 = 111, V112 = 112, V113 = 113, V114 = 114, V115 = 115, V116 = 116, V117 = 117, V118 = 118, V119 = 119, V120 = 120, V121 = 121, V122 = 122, V123 = 123, V124 = 124, V125 = 125, V126 = 126, V127 = 127, V128 = 128, V129 = 129, V130 = 130, V131 = 131, V132 = 132, V133 = 133, V134 = 134, V135 = 135, V136 = 136, V137 = 137, V138 = 138, V139 = 139, V140 = 140, V141 = 141, V142 = 142, V143 = 143, V144 = 144, V145 = 145, V146 = 146, V147 = 147, V148 = 148, V149 = 149, V150 = 150, V151 = 151, V152 = 152, V153 = 153, V154 = 154, V155 = 155, V156 = 156, V157 = 157, V158 = 158, V159 = 159, V160 = 160, V161 = 161, V162 = 162, V163 = 163, V164 = 164, V165 = 165, V166 = 166, V167 = 167, V168 = 168, V169 = 169, V170 = 170, V171 = 171, V172 = 172, V173 = 173, V174 = 174, V175 = 175, V176 = 176, V177 = 177, V178 = 178, V179 = 179, V180 = 180, V181 = 181, V182 = 182, V183 = 183, V184 = 184, V185 = 185, V186 = 186, V187 = 187, V188 = 188, V189 = 189, V190 = 190, V191 = 191, V192 = 192, V193 = 193, V194 = 194, V195 = 195, V196 = 196, V197 = 197, V198 = 198, V199 = 199, V200 = 200, V201 = 201, V202 = 202, V203 = 203, V204 = 204, V205 = 205, V206 = 206, V207 = 207, V208 = 208, V209 = 209, V210 = 210, V211 = 211, V212 = 212, V213 = 213, V214 = 214, V215 = 215, V216 = 216, V217 = 217, V218 = 218, V219 = 219, V220 = 220, V221 = 221, V222 = 222, V223 = 223, V224 = 224, V225 = 225, V226 = 226, V227 = 227, V228 = 228, V229 = 229, V230 = 230, V231 = 231, V232 = 232, V233 = 233, V234 = 234, V235 = 235, V236 = 236, V237 = 237, V238 = 238, V239 = 239, V240 = 240, V241 = 241, V242 = 242, V243 = 243, V244 = 244, V245 = 245, V246 = 246, V247 = 247, V248 = 248, V249 = 249, V250 = 250, V251 = 251, V252 = 252, V253 = 253, V254 = 254, V255 = 255 }
+
+@test void optionalPlainEnumUsesSpareValueAndFallsBackWhenFull2() {
+	Test.prints(["false", "true", "true", "true"]);
+	FullByte? b = null;
+	Console.print(b != null);
+	b = FullByte.V255;
+	Console.print(b != null);
+	Console.print(b == FullByte.V255);
+	Console.print((b || FullByte.V0) == FullByte.V255);
+}
+
+enum Opcode : u8 { Nop = 0x00, Load = 0x1F, Jump = 0xC3 }
+
+enum Feature : u64 { Avx512 = 0x8000000000000000 }
+
+enum Offset : i8 { Back = -2, Prev, Zero, Forward }
+
+@test void plainAndSizedEnumsEqualityAndMapKeys() {
+	Test.prints(["true", "false", "true", "true", "true", "true", "fast", "best"]);
+	var q = Quality.Draft;
+	Console.print(q == Quality.Draft);
+	Console.print(q == Quality.Full);
+	Console.print(q != Quality.Full);
+	Opcode op = Opcode.Jump;
+	Console.print(op == Opcode.Jump);
+	Feature f = Feature.Avx512;
+	Console.print(f == Feature.Avx512);
+	Offset o = Offset.Prev;
+	Console.print(o != Offset.Zero);
+	var labels = {Quality.Draft: "fast", Quality.Full: "best"};
+	Console.print(labels[Quality.Draft] || "none");
+	Console.print(labels[Quality.Full] || "none");
+}

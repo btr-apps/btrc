@@ -1,0 +1,15 @@
+//! Functions with type parameters.
+
+import LanguageTests.Generics.ArgumentsOfTwoTypesGiveTheTypeParameterTheWiderOne.Geometry;
+import Library.Testing.Test;
+
+/// An i32 and an i64 are both an i64, so this is `larger<i64>`, whichever comes first.
+@test void argumentsOfTwoTypesGiveTheTypeParameterTheWiderOne() {
+	Test.prints(["3000000000", "3000000000", "3"]);
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(larger(small, big));
+	Console.print(larger(big, small));
+	u8 byte = 2;
+	Console.print(larger(byte, small));
+}

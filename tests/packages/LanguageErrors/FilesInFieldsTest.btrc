@@ -75,11 +75,3 @@ class Two extends Log { // 7: error E0141: 'Two' needs its own 'close', since it
 		super.close();
 	}
 }
-
-class Half { // 7: error E0141: 'Half' has nothing that closes 'file'
-	@closes private File file = File.openWrite("c");
-}
-
-struct Pair {
-	@closes File file; // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
-}

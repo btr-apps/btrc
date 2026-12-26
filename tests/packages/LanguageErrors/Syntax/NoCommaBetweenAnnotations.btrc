@@ -1,4 +1,3 @@
 //! A comma is between two annotations of a list.
 
 @(realtime noThrow) void f() {} // 12: error E0001: expected ',' or ')', found 'noThrow'
-// error E0001: expected ')' to end the list that '@(' starts

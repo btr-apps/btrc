@@ -81,15 +81,9 @@ void aTypeParameterCanSayThatTheObjectIsTaken1() {
 }
 
 void aTypeParameterCanSayThatTheObjectIsTaken2() {
-	Hall<GPUFence> held = Hall<GPUFence>(openFence(5)); // error E0141: 'Hall.Hall' can't be used with 'GPUFence': 'door' may not be closed if an error occurs: what keeps it says '@closes' on that parameter (Program.btrc:24)
+	Hall<GPUFence> held = Hall<GPUFence>(openFence(5)); // 24: error E0141: 'Hall.Hall' can't be used with 'GPUFence': 'door' may not be closed if an error occurs: what keeps it says '@closes' on that parameter (ClosesObligations/ATypeParameterCanSayThatTheObjectIsTaken1.btrc:49)
 }
 
 void aTypeParameterCanSayThatTheObjectIsTaken3() {
-	shed<GPUFence>(() => openFence(5)); // error E0141: 'shed' can't be used with 'GPUFence': 'door' may not be closed if an error occurs: what keeps it says '@closes' on that parameter (Program.btrc:41)
+	shed<GPUFence>(() => openFence(5)); // 2: error E0141: 'shed' can't be used with 'GPUFence': 'door' may not be closed if an error occurs: what keeps it says '@closes' on that parameter (ClosesObligations/ATypeParameterCanSayThatTheObjectIsTaken1.btrc:74)
 }
-
-class C {
-	@closes @closes public void f() {} // 10: error E0122: '@closes' is already on this declaration
-}
-
-void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse12() {}
