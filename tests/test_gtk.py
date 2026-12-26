@@ -264,7 +264,7 @@ void main() {
 
 # A bus that starts no programs, so that none of the computer's own services come up.
 BUS = """<busconfig><type>session</type><listen>unix:path={path}</listen>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the backend of GTK is Linux's")
