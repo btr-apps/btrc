@@ -126,6 +126,10 @@
 //!   `coversWindow` is true, is as large as the window, also under the bars of the system and the app's tool bar. So it can go beyond the
 //!   edges of its parent, which must not cut it off. The dialog in it keeps off the safe area and `ViewLook.padding` more.
 //! - Questions: a system that has a question of its own shows it. Its backend implements `IUIQuestions`, which says what belongs to it.
+//! - Sliders and progress: a slider for which `isKnob(tree, node)` is true is a round knob where the system has one, and `PROP_BIT_ROUND` says so before
+//!   its first picture. `sizeOfControl` says how large it is. Elsewhere it's a short line. A progress bar for which `isEndless(tree, node)` is true
+//!   moves in the system's own way, which also says to a screen reader that it's busy, and stops when it has a share again. The system
+//!   moves it, so no frame of the window is for that, and one with less motion does what the system does.
 //! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
 //!   system's own set. `PROP_BIT_ICON` says that it's another one.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when

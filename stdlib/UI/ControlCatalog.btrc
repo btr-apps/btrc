@@ -76,6 +76,8 @@ public const u64 PROP_BIT_GIVES = u64(1) << 33;
 public const u64 PROP_BIT_PURPOSE = u64(1) << 34;
 /// Whether a press on a button opens its menu, which `opensMenu` says.
 public const u64 PROP_BIT_OPENS_MENU = u64(1) << 35;
+/// Whether a slider is a round knob, which `isKnob` says. 36 is kept for `busy`.
+public const u64 PROP_BIT_ROUND = u64(1) << 37;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
