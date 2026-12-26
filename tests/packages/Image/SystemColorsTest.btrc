@@ -29,17 +29,18 @@ const string PROFILES = "/System/Library/ColorSync/Profiles";
 	Test.needs(TestNeed.MacOS);
 	Image image = Image.allocate(8, 8, PixelFormat.RGB8, ColorSpace.DisplayP3);
 	for (i64 y = 0; y < 8; y += 1) {
-		for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(204, 100, 50)); }
+		for (i64 x = 0; x < 8; x += 1) {
+			image.setColorAt(x, y, Color(204, 100, 50));
+		}
 	}
-	RGB wanted = asSRGB(RGB(204, 100, 50), P3_PRIMARIES, (v) => srgbDecoded(v));
+	RGB wanted = asSRGB(RGB(204, 100, 50), displayP3Primaries(), (v) => srgbDecoded(v));
 	TestDir folder = TestDir.create();
 	try {
 		folder.writeBytes("p3.png", PNGCodec.encode(image));
 		folder.writeBytes("p3.jpg", JPEGCodec.encode(image, 100));
 		for name in ["p3.png", "p3.jpg"] {
 			Expect.contains(Process.run("/usr/bin/sips", ["-g", "profile", folder.path(name)]).stdout, "profile: Display P3", name);
-			ProcessOutput result = Process.run("/usr/bin/sips",
-				["-s", "format", "png", "--matchTo", f"{PROFILES}/sRGB Profile.icc", folder.path(name), "--out", folder.path("srgb.png")]);
+			ProcessOutput result = Process.run("/usr/bin/sips", ["-s", "format", "png", "--matchTo", f"{PROFILES}/sRGB Profile.icc", folder.path(name), "--out", folder.path("srgb.png")]);
 			Expect.equal(result.exitCode, 0, result.stderr);
 			Color color = PNGCodec.decode(folder.readBytes("srgb.png")).colorAt(0, 0);
 			Expect.lessOrEqual(wanted.distanceTo(f"{color.r} {color.g} {color.b}"), 2, f"{name}: {color.r} {color.g} {color.b}, not {wanted.shown}");

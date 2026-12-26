@@ -40,7 +40,9 @@ MemoryRange<u8> compressed(const MemoryRange<u8> plain, bool isPlain = true) {
 	MemoryRange<u8> text = source.words(40000);
 	MemoryRange<u8> noise = source.bytes(200000);
 	MemoryRange<u8> letters = MemoryRange.allocate<u8>(200000);
-	for (i64 i = 0; i < letters.length; i += 1) { letters[i] = u8(97 + i % 3); }
+	for (i64 i = 0; i < letters.length; i += 1) {
+		letters[i] = u8(97 + i % 3);
+	}
 	MemoryRange<u8> zeros = MemoryRange.allocate<u8>(200000);
 	for size in [i64(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 32767, 32768, 32769, 65534, 65535, 65536, 131070, 131071] {
 		for bytes in [text, noise, zeros, letters] {
@@ -58,7 +60,9 @@ MemoryRange<u8> compressed(const MemoryRange<u8> plain, bool isPlain = true) {
 	while (all.length < 2 * part) {
 		all.writeBytes(text.sliceTo(Math.min(text.length, 2 * part - all.length)));
 	}
-	for (i64 i = 0; i < 4; i += 1) { all.writeBytes(noise); }
+	for (i64 i = 0; i < 4; i += 1) {
+		all.writeBytes(noise);
+	}
 	all.writeBytes(MemoryRange.allocate<u8>(part));
 	MemoryRange<u8> bytes = all.toMemoryRange();
 	i64 last = 0;
@@ -103,9 +107,13 @@ MemoryRange<u8> compressed(const MemoryRange<u8> plain, bool isPlain = true) {
 	}
 	Vector<u8> symbols = [];
 	for (i64 symbol = 0; symbol < counts.length; symbol += 1) {
-		for (i64 i = 0; i < counts[symbol]; i += 1) { symbols.push(u8(symbol)); }
+		for (i64 i = 0; i < counts[symbol]; i += 1) {
+			symbols.push(u8(symbol));
+		}
 	}
-	for (i64 i = 0; i < 55000; i += 1) { symbols.push(u8(50 + source.below(200))); }
+	for (i64 i = 0; i < 55000; i += 1) {
+		symbols.push(u8(50 + source.below(200)));
+	}
 	for (i64 i = symbols.length - 1; i > 0; i -= 1) {
 		i64 other = source.below(i + 1);
 		u8 kept = symbols[i];
@@ -113,7 +121,9 @@ MemoryRange<u8> compressed(const MemoryRange<u8> plain, bool isPlain = true) {
 		symbols[other] = kept;
 	}
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(symbols.length);
-	for (i64 i = 0; i < symbols.length; i += 1) { bytes[i] = symbols[i]; }
+	for (i64 i = 0; i < symbols.length; i += 1) {
+		bytes[i] = symbols[i];
+	}
 	Expect.equal(kindOfBlock(compressed(bytes)), OWN);
 }
 

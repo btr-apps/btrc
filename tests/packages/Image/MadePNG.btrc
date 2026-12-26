@@ -75,12 +75,18 @@ i64 guess(i64 mode, const MemoryRange<u8> row, const MemoryRange<u8> above, i64 
 	i64 corner = i >= step ? i64(above[i - step]) : 0;
 	i64 up = i64(above[i]);
 	switch (mode) {
-		case 0: return 0;
-		case 1: return left;
-		case 2: return up;
-		case 3: return (left + up) / 2;
-		case 4: return paeth(left, up, corner);
-		default: throw StateError(f"a PNG has no filter {mode}");
+		case 0:
+			return 0;
+		case 1:
+			return left;
+		case 2:
+			return up;
+		case 3:
+			return (left + up) / 2;
+		case 4:
+			return paeth(left, up, corner);
+		default:
+			throw StateError(f"a PNG has no filter {mode}");
 	}
 }
 
@@ -128,7 +134,9 @@ class ReadPNG {
 		i64 at = 8;
 		while (at < file.length) {
 			i64 size = 0;
-			for (i64 i = 0; i < 4; i += 1) { size = size * 256 + i64(file[at + i]); }
+			for (i64 i = 0; i < 4; i += 1) {
+				size = size * 256 + i64(file[at + i]);
+			}
 			string name = string.fromBytes(file.subrange(at + 4, 4));
 			const MemoryRange<u8> content = file.subrange(at + 8, size);
 			if (chunk(name, content) != file.subrange(at, 12 + size)) {

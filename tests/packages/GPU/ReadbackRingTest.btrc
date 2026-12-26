@@ -12,9 +12,12 @@ i64 submitEmpty(GPUDevice dev) {
 
 string polled(ReadbackRing ring, i64 ticket, MemoryRange<u8> into) {
 	switch (ring.pollReadback(ticket, into)) {
-		case ReadbackPollResult.Ready(n): return f"{n} ready";
-		case ReadbackPollResult.Pending: return "pending";
-		case ReadbackPollResult.Unknown: return "unknown";
+		case ReadbackPollResult.Ready(n):
+			return f"{n} ready";
+		case ReadbackPollResult.Pending:
+			return "pending";
+		case ReadbackPollResult.Unknown:
+			return "unknown";
 	}
 }
 
@@ -32,89 +35,96 @@ string polled(ReadbackRing ring, i64 ticket, MemoryRange<u8> into) {
 		"0 stale readbacks, 0 active",
 	]);
 	SlowGPU gpu = SlowGPU();
-	GPUDevice dev = gpu.open(); try {
-	GPUBuffer src = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE); try {
-		src.writeBytes(0, filled(64, 9));
-		ReadbackRing ring = ReadbackRing(dev, 2, 64);
-		MemoryRange<u8> got = MemoryRange.allocate<u8>(64);
-		// A dropped encoder: the ticket never becomes ready, and its slot is free again.
-		GPUCommandEncoder unused = dev.createCommandEncoder();
-		i64 dropped = ring.requestCopy(unused, src, 0, 64) || 0;
-		i64 waiting = ring.activeCount;
-		unused.reset();
-		submitEmpty(dev);
-		Console.print(f"{ring.isReady(dropped)} {ring.cancel(dropped)}, {waiting} and {ring.activeCount} active");
-		// Submitted, but cancelled: the GPU may write to the slot until it is done.
-		gpu.follow(dev, 0);
-		GPUCommandEncoder enc = dev.createCommandEncoder();
-		i64 first = ring.requestCopy(enc, src, 0, 64) || 0;
-		i64 second = ring.requestCopy(enc, src, 0, 32) || 0;
-		dev.queue.submit(enc.finish());
-		Console.print(f"{ring.isReady(first)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
-		GPUCommandEncoder next = dev.createCommandEncoder();
-		Console.print(f"{ring.requestCopy(next, src, 0, 4) == null} {ring.pollNextReady(got) == null}");
-		gpu.follow(dev, 0);
-		Console.print(f"{ring.isReady(first)} {ring.isReady(second)} {ring.requestCopy(next, src, 0, 4) != null}");
-		var (which, _, length) = ring.pollNextReady(got) || (0, 0, 0);
-		Console.print(f"{which == second} {length} {got[31]} {got[32]}");
-		next.reset();
-		// Two submitted copies from different offsets. Only the first fence passes.
-		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16);
-		for (i64 i = 0; i < 8; i += 1) {
-			bytes[i] = u8(10 + i);
-			bytes[8 + i] = u8(40 + i);
-		}
-		src.writeBytes(4, bytes);
-		GPUCommandEncoder one = dev.createCommandEncoder();
-		i64 asked = ring.requestCopy(one, src, 4, 8, 101) || 0;
-		dev.queue.submit(one.finish());
-		GPUCommandEncoder two = dev.createCommandEncoder();
-		i64 later = ring.requestCopy(two, src, 12, 8, 102) || 0;
-		dev.queue.submit(two.finish());
-		got.fill(61);
-		string early = polled(ring, asked, got);
-		Console.print(f"{early}, {ring.activeCount} active, untouched {got == filled(64, 61)}");
-		gpu.follow(dev, 1);
-		string ready = polled(ring, asked, got);
-		string consumed = polled(ring, asked, got);
-		bool blocked = ring.pollNextReady(got) == null;
-		Console.print(f"{ready}, {consumed}, {got[0]} {got[7]} {got[8]}, next pending {blocked}, {ring.activeCount} active");
-		gpu.follow(dev, 0);
-		var (arrived, tag, count) = ring.pollNextReady(got) || (0, 0, 0);
-		Console.print(f"{arrived == later} {tag} {count}, {got[0]} {got[7]} {got[8]}, empty {ring.pollNextReady(got) == null}, {ring.activeCount} active");
-		// Cancel both copies. The second was submitted first, and only its fence passes.
-		one.reset();
-		two.reset();
-		i64 a = ring.requestCopy(one, src, 0, 4) || 0;
-		i64 b = ring.requestCopy(two, src, 4, 4) || 0;
-		i64 fence = dev.queue.submit(two.finish());
-		dev.queue.submit(one.finish());
-		bool cancelled = ring.cancel(a) && ring.cancel(b);
-		i64 before = Runtime.allocationCount();
-		bool busy = ring.requestCopy(next, src, 0, 4) == null;
-		gpu.done = fence;
-		// Nothing else polls the queue. The next request must find the finished slot on its own.
-		i64 replacement = ring.requestCopy(next, src, 0, 4) || 0;
-		bool reused = replacement != 0 && replacement != b && ring.requestCopy(next, src, 0, 4) == null;
-		i64 allocations = Runtime.allocationCount() - before;
-		Console.print(f"{cancelled} {busy} {reused}, {polled(ring, b, got)}, {ring.activeCount} active, {allocations} allocations");
-		next.reset();
-		gpu.follow(dev, 0);
-		// Five turns around both slots. A copy is asked for while the one before it waits, and each brings its own bytes.
-		i64 stale = 0;
-		for (i64 turn = 0; turn <= 10; turn += 1) {
-			if (turn < 10) {
-				src.writeBytes(0, filled(64, u8(100 + turn)));
-				GPUCommandEncoder around = dev.createCommandEncoder();
-				ring.requestCopy(around, src, 0, 64, turn);
-				dev.queue.submit(around.finish());
+	GPUDevice dev = gpu.open();
+	try {
+		GPUBuffer src = dev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+		try {
+			src.writeBytes(0, filled(64, 9));
+			ReadbackRing ring = ReadbackRing(dev, 2, 64);
+			MemoryRange<u8> got = MemoryRange.allocate<u8>(64);
+			// A dropped encoder: the ticket never becomes ready, and its slot is free again.
+			GPUCommandEncoder unused = dev.createCommandEncoder();
+			i64 dropped = ring.requestCopy(unused, src, 0, 64) || 0;
+			i64 waiting = ring.activeCount;
+			unused.reset();
+			submitEmpty(dev);
+			Console.print(f"{ring.isReady(dropped)} {ring.cancel(dropped)}, {waiting} and {ring.activeCount} active");
+			// Submitted, but cancelled: the GPU may write to the slot until it is done.
+			gpu.follow(dev, 0);
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			i64 first = ring.requestCopy(enc, src, 0, 64) || 0;
+			i64 second = ring.requestCopy(enc, src, 0, 32) || 0;
+			dev.queue.submit(enc.finish());
+			Console.print(f"{ring.isReady(first)} {ring.cancel(first)} {ring.cancel(first)} {ring.activeCount}");
+			GPUCommandEncoder next = dev.createCommandEncoder();
+			Console.print(f"{ring.requestCopy(next, src, 0, 4) == null} {ring.pollNextReady(got) == null}");
+			gpu.follow(dev, 0);
+			Console.print(f"{ring.isReady(first)} {ring.isReady(second)} {ring.requestCopy(next, src, 0, 4) != null}");
+			var (which, _, length) = ring.pollNextReady(got) || (0, 0, 0);
+			Console.print(f"{which == second} {length} {got[31]} {got[32]}");
+			next.reset();
+			// Two submitted copies from different offsets. Only the first fence passes.
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16);
+			for (i64 i = 0; i < 8; i += 1) {
+				bytes[i] = u8(10 + i);
+				bytes[8 + i] = u8(40 + i);
 			}
-			gpu.follow(dev, turn < 10 ? 1 : 0);
-			if (turn > 0) {
-				var (_, number, size) = ring.pollNextReady(got) || (0, -1, 0);
-				stale += number == turn - 1 && size == 64 && got == filled(64, u8(99 + turn)) ? 0 : 1;
+			src.writeBytes(4, bytes);
+			GPUCommandEncoder one = dev.createCommandEncoder();
+			i64 asked = ring.requestCopy(one, src, 4, 8, 101) || 0;
+			dev.queue.submit(one.finish());
+			GPUCommandEncoder two = dev.createCommandEncoder();
+			i64 later = ring.requestCopy(two, src, 12, 8, 102) || 0;
+			dev.queue.submit(two.finish());
+			got.fill(61);
+			string early = polled(ring, asked, got);
+			Console.print(f"{early}, {ring.activeCount} active, untouched {got == filled(64, 61)}");
+			gpu.follow(dev, 1);
+			string ready = polled(ring, asked, got);
+			string consumed = polled(ring, asked, got);
+			bool blocked = ring.pollNextReady(got) == null;
+			Console.print(f"{ready}, {consumed}, {got[0]} {got[7]} {got[8]}, next pending {blocked}, {ring.activeCount} active");
+			gpu.follow(dev, 0);
+			var (arrived, tag, count) = ring.pollNextReady(got) || (0, 0, 0);
+			Console.print(f"{arrived == later} {tag} {count}, {got[0]} {got[7]} {got[8]}, empty {ring.pollNextReady(got) == null}, {ring.activeCount} active");
+			// Cancel both copies. The second was submitted first, and only its fence passes.
+			one.reset();
+			two.reset();
+			i64 a = ring.requestCopy(one, src, 0, 4) || 0;
+			i64 b = ring.requestCopy(two, src, 4, 4) || 0;
+			i64 fence = dev.queue.submit(two.finish());
+			dev.queue.submit(one.finish());
+			bool cancelled = ring.cancel(a) && ring.cancel(b);
+			i64 before = Runtime.allocationCount();
+			bool busy = ring.requestCopy(next, src, 0, 4) == null;
+			gpu.done = fence;
+			// Nothing else polls the queue. The next request must find the finished slot on its own.
+			i64 replacement = ring.requestCopy(next, src, 0, 4) || 0;
+			bool reused = replacement != 0 && replacement != b && ring.requestCopy(next, src, 0, 4) == null;
+			i64 allocations = Runtime.allocationCount() - before;
+			Console.print(f"{cancelled} {busy} {reused}, {polled(ring, b, got)}, {ring.activeCount} active, {allocations} allocations");
+			next.reset();
+			gpu.follow(dev, 0);
+			// Five turns around both slots. A copy is asked for while the one before it waits, and each brings its own bytes.
+			i64 stale = 0;
+			for (i64 turn = 0; turn <= 10; turn += 1) {
+				if (turn < 10) {
+					src.writeBytes(0, filled(64, u8(100 + turn)));
+					GPUCommandEncoder around = dev.createCommandEncoder();
+					ring.requestCopy(around, src, 0, 64, turn);
+					dev.queue.submit(around.finish());
+				}
+				gpu.follow(dev, turn < 10 ? 1 : 0);
+				if (turn > 0) {
+					var (_, number, size) = ring.pollNextReady(got) || (0, -1, 0);
+					stale += number == turn - 1 && size == 64 && got == filled(64, u8(99 + turn)) ? 0 : 1;
+				}
 			}
+			Console.print(f"{stale} stale readbacks, {ring.activeCount} active");
+		} finally {
+			src.close();
 		}
-		Console.print(f"{stale} stale readbacks, {ring.activeCount} active");
-	} finally { src.close(); } } finally { dev.close(); }
+	} finally {
+		dev.close();
+	}
 }

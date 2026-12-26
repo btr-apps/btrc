@@ -36,7 +36,9 @@ Image waves(Color low, Color high, PixelFormat format) {
 @test void quality100GivesBackNoiseAndTheLargestCoefficients() {
 	Image noise = Image.allocate(37, 29);
 	Noise random = Noise(1);
-	for (i64 i = 0; i < noise.bytes.length; i += 1) { noise.bytes[i] = i % 4 == 3 ? 255 : u8(random.below(256)); }
+	for (i64 i = 0; i < noise.bytes.length; i += 1) {
+		noise.bytes[i] = i % 4 == 3 ? 255 : u8(random.below(256));
+	}
 	Expect.lessOrEqual(worst(noise), 3);
 	Expect.lessOrEqual(worst(noise.toFormat(PixelFormat.Gray8)), 1);
 	Expect.lessOrEqual(worst(waves(Color(0, 0, 0), Color(255, 255, 255), PixelFormat.Gray8)), 1);
@@ -49,7 +51,9 @@ string decoded(MemoryRange<u8> file, i64 least) {
 	Image image = JPEGCodec.decodeScaled(file, least, 1);
 	i64 rows = image.width * 12 / 5;
 	u64 sum = 0;
-	for (i64 at = 0; at < rows * image.width * 4; at += 1) { sum = sum * 31 + u64(image.bytes[at]); }
+	for (i64 at = 0; at < rows * image.width * 4; at += 1) {
+		sum = sum * 31 + u64(image.bytes[at]);
+	}
 	string? problem = image.problem;
 	return f"{image.width}, {rows} rows, {sum}{problem == null ? "" : f", {problem.split(", so only")[0]}, {Math.min(image.completeRows, rows)}"}";
 }
@@ -75,14 +79,18 @@ i64 comparesThreads(i64 h, i64 v, JPEGLayout layout, bool isDamaged) {
 		i64 end = many.length * 2 / 3;
 		pairs.push(many.sliceTo(end));
 		pairs.push(one.sliceTo(Math.min(end, one.length)));
-		for each in [many, one] { pairs.push(swapped(each)); }
+		for each in [many, one] {
+			pairs.push(swapped(each));
+		}
 	}
 	i64 errors = 0;
 	for (i64 i = 0; i < pairs.length; i += 2) {
 		for least in [i64(1000), 60, 1] {
 			string alone = decoded(pairs[i + 1], least);
 			errors += alone.contains("JPEG: ") ? 1 : 0;
-			for (i64 again = 0; again < 5; again += 1) { Expect.equal(decoded(pairs[i], least), alone, f"{h} x {v}, {layout.restart}, pair {i / 2}"); }
+			for (i64 again = 0; again < 5; again += 1) {
+				Expect.equal(decoded(pairs[i], least), alone, f"{h} x {v}, {layout.restart}, pair {i / 2}");
+			}
 		}
 	}
 	return errors;
@@ -132,7 +140,9 @@ f64 smoothed(Plane plane, i64 x, i64 y) {
 	Vector<Plane> planes = [
 		Plane(width, height, (x, y) => i64(Math.round(128.0 + 70.0 * Math.sin(f64(x) / 11.0) + 40.0 * Math.cos(f64(y) / 9.0))), 2, 2),
 	];
-	for sign in [f64(60.0), -60.0] { planes.push(Plane(width / 2, height / 2, (x, y) => i64(Math.round(120.0 + sign * Math.sin(f64(x + y) / 7.0))))); }
+	for sign in [f64(60.0), -60.0] {
+		planes.push(Plane(width / 2, height / 2, (x, y) => i64(Math.round(120.0 + sign * Math.sin(f64(x + y) / 7.0)))));
+	}
 	for layout in [JPEGLayout(), JPEGLayout(restart = 3), JPEGLayout(progressive = true, restart = 5)] {
 		// Components that are stored directly as red, green and blue, two of them at half the size.
 		MemoryRange<u8> file = jpeg(planes, layout, [adobe(0)]);
@@ -145,7 +155,9 @@ f64 smoothed(Plane plane, i64 x, i64 y) {
 		for step in [i64(8), 4, 2, 1] {
 			Image image = JPEGCodec.decodeScaled(file, (width + step - 1) / step, 1);
 			// The final partial blocks also produce opaque pixels.
-			for (i64 i = 3; i < image.bytes.length; i += 4) { Expect.equal(image.bytes[i], 255); }
+			for (i64 i = 3; i < image.bytes.length; i += 4) {
+				Expect.equal(image.bytes[i], 255);
+			}
 			for (i64 y = 0; y < height / step; y += 1) {
 				for (i64 x = 0; x < width / step; x += 1) {
 					Color got = image.colorAt(x, y);

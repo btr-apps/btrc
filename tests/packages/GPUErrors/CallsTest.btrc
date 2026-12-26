@@ -7,11 +7,17 @@ import Library.Core.GPU.GPUArguments;
 	return sample(picture, smooth, f32x2(0.5, 0.5)) * amount;
 }
 
-@gpu(compute) void clear(ReadWriteBuffer<f32x4> output) { output[GPU.globalId().x] = f32x4(0.0); }
+@gpu(compute) void clear(ReadWriteBuffer<f32x4> output) {
+	output[GPU.globalId().x] = f32x4(0.0);
+}
 
-class Stored { Stored() {} }
+class Stored {
+	Stored() {}
+}
 
-i32 same(i32 x) { return x; }
+i32 same(i32 x) {
+	return x;
+}
 
 void show(GPUCall _call) {}
 

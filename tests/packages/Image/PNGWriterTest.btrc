@@ -15,7 +15,9 @@ i64 stepOf(PixelFormat format) {
 /// `bytes` with the two bytes of each number in the other order: a PNG has the high one first.
 MemoryRange<u8> swapped(const MemoryRange<u8> bytes) {
 	MemoryRange<u8> out = zeros(bytes.length);
-	for (i64 i = 0; i < bytes.length; i += 1) { out[i] = bytes[i ^ 1]; }
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		out[i] = bytes[i ^ 1];
+	}
 	return out;
 }
 
@@ -90,7 +92,9 @@ MemoryRange<u8> filtered(const MemoryRange<u8> raw, i64 stride, i64 step, i64 mo
 		i64 least = I64_MAX;
 		for (i64 tried = 0; tried < 5 && mode == 5; tried += 1) {
 			i64 left = 0;
-			for byte in filteredRow(tried, row, above, step) { left += Math.min(i64(byte), 256 - i64(byte)); }
+			for byte in filteredRow(tried, row, above, step) {
+				left += Math.min(i64(byte), 256 - i64(byte));
+			}
 			if (left < least) {
 				least = left;
 				used = tried;
@@ -136,7 +140,9 @@ MemoryRange<u8> filtered(const MemoryRange<u8> raw, i64 stride, i64 step, i64 mo
 				MemoryRange<u8> lines = ReadPNG(PNGCodec.encode(image, modes[mode])).lines;
 				Expect.isTrue(lines == filtered(raw, stride, step, mode), f"{format.name}, {width} wide, mode {mode}");
 				if (mode == 5) {
-					for (i64 y = 0; y < 13; y += 1) { chosen.add(i64(lines[y * (stride + 1)])); }
+					for (i64 y = 0; y < 13; y += 1) {
+						chosen.add(i64(lines[y * (stride + 1)]));
+					}
 				}
 			}
 		}

@@ -33,5 +33,9 @@ void onEachGPU(Function<void(GPUDevice)> body) {
 
 /// Runs `body` with this system's own GPU and the software device.
 void onBoth(Function<void(GPUDevice, GPUDevice)> body) {
-	onOwnGPU((device) => { onSoftware((software) => { body(device, software); }); });
+	onOwnGPU((device) => {
+		onSoftware((software) => {
+			body(device, software);
+		});
+	});
 }

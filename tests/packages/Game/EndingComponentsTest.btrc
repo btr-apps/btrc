@@ -57,8 +57,12 @@ class Item {
 
 	Scene other = Scene();
 	Handle<Entity> stranger = other.spawn();
-	Expect.throws(() => { store.set(other, stranger, Item("d", notes)); }, "another scene");
-	Expect.throws(() => { store.set(scene, stranger, Item("e", notes)); }, "doesn't live");
+	Expect.throws(() => {
+		store.set(other, stranger, Item("d", notes));
+	}, "another scene");
+	Expect.throws(() => {
+		store.set(scene, stranger, Item("e", notes));
+	}, "doesn't live");
 	store.clear();
 	store.set(other, stranger, Item("f", notes));
 	Expect.isTrue(store.length == 1 && store.has(stranger));

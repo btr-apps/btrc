@@ -32,8 +32,7 @@ MemoryRange<u8> cutAfter(MemoryRange<u8> file, i64 marker, i64 more = 9) {
 	MemoryRange<u8> color = jpeg([lightPlane(), colorPlane(), colorPlane()], JPEGLayout(restart = 3));
 	Expect.equal(compared(color, cutAfter(color, 3)), f"47 rows, then nothing: {early(47)}");
 	i64 sixth = placeOf(gray, bytesOf([0xFF, 0xD5]));
-	Expect.equal(compared(gray, replaced(gray, sixth, sixth + 2, bytesOf([0xFF, 0xD1]))),
-		"48 rows, then 48 more: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole");
+	Expect.equal(compared(gray, replaced(gray, sixth, sixth + 2, bytesOf([0xFF, 0xD1]))), "48 rows, then 48 more: JPEG: mismatched restart marker sequence, so only 48 of 96 rows are whole");
 	Expect.equal(compared(gray, gray.sliceTo(scansOf(gray)[0] + 14)), ends);
 	string noEnd = "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)";
 	Expect.equal(compared(gray, gray.sliceTo(gray.length - 2)), noEnd);
@@ -46,8 +45,7 @@ MemoryRange<u8> cutAfter(MemoryRange<u8> file, i64 marker, i64 more = 9) {
 	Expect.equal(compared(fine, cutAfter(fine, 11 + 5)), f"40 rows, then less detail: {early(40)}");
 	Expect.equal(compared(fine, cutAfter(fine, 4, 1)), f"0 rows, then less detail: {early(0)}");
 	Expect.equal(compared(fine, fine.sliceTo(fine.length - 2)), "96 rows, then nothing: JPEG: the file ends without an end marker (EOI)");
-	Expect.equal(compared(fine, replaced(fine, second, second + 5, bytesOf([0xFF, 0xDA, 0, 3, 1]))),
-		"0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole");
+	Expect.equal(compared(fine, replaced(fine, second, second + 5, bytesOf([0xFF, 0xDA, 0, 3, 1]))), "0 rows, then less detail: JPEG: truncated SOS header, so only 0 of 96 rows are whole");
 	MemoryRange<u8> soft = jpeg([lightPlane(), colorPlane(), colorPlane()], JPEGLayout(progressive = true));
 	Expect.equal(compared(soft, soft.sliceTo(scansOf(soft)[1] + 60)), f"0 rows, then less detail: {early(0)}");
 }
@@ -55,7 +53,9 @@ MemoryRange<u8> cutAfter(MemoryRange<u8> file, i64 marker, i64 more = 9) {
 /// The chunks of a PNG's data, 700 bytes in each.
 Vector<MemoryRange<u8>> dataChunks(MemoryRange<u8> data) {
 	Vector<MemoryRange<u8>> parts = [];
-	for (i64 at = 0; at < data.length; at += 700) { parts.push(chunk("IDAT", data.subrange(at, Math.min(700, data.length - at)))); }
+	for (i64 at = 0; at < data.length; at += 700) {
+		parts.push(chunk("IDAT", data.subrange(at, Math.min(700, data.length - at))));
+	}
 	return parts;
 }
 
@@ -65,12 +65,13 @@ Vector<MemoryRange<u8>> dataChunks(MemoryRange<u8> data) {
 	MemoryRange<u8> data = storedZlib(unfiltered(rows));
 	MemoryRange<u8> head = pngHead(40, 30, PNG_RGB);
 	Vector<const MemoryRange<u8>> parts = [head];
-	parts.extend(dataChunks(data));
+	for chunk in dataChunks(data) {
+		parts.push(chunk);
+	}
 	parts.push(pngEnd());
 	MemoryRange<u8> whole = joined(parts);
 	string early = "PNG: its data ends before the image does";
-	Function<string(i64, i64)> shown = (count, others) =>
-		f"so only {count} of 30 rows are whole, and no checksum confirms {others} others that are shown";
+	Function<string(i64, i64)> shown = (count, others) => f"so only {count} of 30 rows are whole, and no checksum confirms {others} others that are shown";
 	i64 third = head.length + 2 * (700 + 12);
 	Expect.equal(compared(whole, flipped(whole, third + 100)), f"11 rows, then less detail: PNG: chunk CRC-32 mismatch, {shown(11, 19)}");
 	Expect.equal(compared(whole, whole.sliceTo(third)), f"11 rows, then nothing: {early}, so only 11 of 30 rows are whole");
@@ -85,7 +86,9 @@ Vector<MemoryRange<u8>> dataChunks(MemoryRange<u8> data) {
 	string header = compared(one, one.sliceTo(20));
 	Expect.isTrue(header.startsWith("PNG: ") || header.startsWith("PNGHeader"), header);
 	Vector<i64> smooth = [];
-	for (i64 i = 0; i < 40 * 30 * 3; i += 1) { smooth.push((i / 3 % 40 * 3 + i / 120 * 2) % 256); }
+	for (i64 i = 0; i < 40 * 30 * 3; i += 1) {
+		smooth.push((i / 3 % 40 * 3 + i / 120 * 2) % 256);
+	}
 	MemoryRange<u8> passes = pngOfKind(40, 30, smooth, PNG_RGB, 8, true);
 	string found = compared(passes, passes.sliceTo(passes.length - 150));
 	Expect.isTrue(found.contains(" rows, then less detail: PNG: ") && found.endsWith(shown(0, 30)), found);
@@ -95,7 +98,9 @@ Vector<MemoryRange<u8>> dataChunks(MemoryRange<u8> data) {
 	Vector<MemoryRange<u8>> parts = dataChunks(storedZlib(unfiltered(noiseRows(6, 120, 30))));
 	Function<MemoryRange<u8>(Vector<MemoryRange<u8>>)> file = (data) => {
 		Vector<const MemoryRange<u8>> all = [pngHead(40, 30, PNG_RGB)];
-		all.extend(data);
+		for chunk in data {
+			all.push(chunk);
+		}
 		all.push(pngEnd());
 		return joined(all);
 	};
@@ -104,8 +109,7 @@ Vector<MemoryRange<u8>> dataChunks(MemoryRange<u8> data) {
 	MemoryRange<u8> second = parts[1];
 	parts[1] = replaced(second, 0, 2, bytesOf([0, 1]));
 	MemoryRange<u8> long = file(parts);
-	string wanted = "5 rows, then something else: PNG: a chunk is longer than the file, so only 5 of 30 rows are whole, "
-		+ "and no checksum confirms 7 others that are shown";
+	string wanted = "5 rows, then something else: PNG: a chunk is longer than the file, so only 5 of 30 rows are whole, " + "and no checksum confirms 7 others that are shown";
 	Expect.equal(compared(whole, long), wanted);
 	Expect.equal(compared(whole, joined([long, bytesOf([10])])), wanted);
 	Expect.equal(compared(whole, joined([whole, bytesOf([10])])), "30 rows, then nothing: whole");
@@ -128,7 +132,9 @@ MemoryRange<u8> withEnd(MemoryRange<u8> file, f64 share) {
 		}
 		if (tag == 273 || tag == 324) {
 			// The directory comes first now, and the data after it.
-			for (i64 i = 0; i < count; i += 1) { tail.copyRange(place + 4 * i, le32([le32At(tail, place + 4 * i) + tail.length]), 0, 4); }
+			for (i64 i = 0; i < count; i += 1) {
+				tail.copyRange(place + 4 * i, le32([le32At(tail, place + 4 * i) + tail.length]), 0, 4);
+			}
 		}
 	}
 	return joined([file.sliceTo(4), le32([8]), tail, file.subrange(8, kept - 8)]);
@@ -150,7 +156,9 @@ i64 rowsOfCut(string name, TIFFLayout layout, string rest, bool hasSum = false, 
 }
 
 @test void aCutTiffGivesTheRowsThatAreThere() {
-	Function<void(string, i64)> some = (name, rows) => { Expect.isTrue(rows >= 16 && rows < 48, f"{name}: {rows} rows"); };
+	Function<void(string, i64)> some = (name, rows) => {
+		Expect.isTrue(rows >= 16 && rows < 48, f"{name}: {rows} rows");
+	};
 	some("in one strip", rowsOfCut("in one strip", TIFFLayout(), "nothing"));
 	some("in strips", rowsOfCut("in strips", TIFFLayout(rows = 8), "nothing"));
 	some("LZW", rowsOfCut("LZW", TIFFLayout(compression = TIFF_LZW, rows = 16), "nothing"));
@@ -174,14 +182,15 @@ MemoryRange<u8> qoi(i64 width, i64 height, Vector<MemoryRange<u8>> rows, bool ha
 				out.writeBytes(row.subrange(x * 3, 3));
 			}
 		}
-		if (hasEnd) { out.writeBytes(bytesOf([0, 0, 0, 0, 0, 0, 0, 1])); }
+		if (hasEnd) {
+			out.writeBytes(bytesOf([0, 0, 0, 0, 0, 0, 0, 1]));
+		}
 	});
 }
 
 @test void aCutQoiGivesTheRowsBeforeTheCut() {
 	MemoryRange<u8> file = qoi(20, 48, noiseRows(7, 60, 48));
-	Expect.equal(compared(file, file.sliceTo(14 + 80 * 30 + 33)),
-		"30 rows, then nothing: QOI: the file ends without its end marker, so only 30 of 48 rows are whole");
+	Expect.equal(compared(file, file.sliceTo(14 + 80 * 30 + 33)), "30 rows, then nothing: QOI: the file ends without its end marker, so only 30 of 48 rows are whole");
 	Expect.equal(compared(file, file.sliceTo(file.length - 8)), "48 rows, then nothing: QOI: the file ends without its end marker");
 }
 
@@ -189,7 +198,9 @@ MemoryRange<u8> qoi(i64 width, i64 height, Vector<MemoryRange<u8>> rows, bool ha
 	i64 width = 16;
 	MemoryRange<u8> pixels = Noise(3).bytes(width * 24);
 	Vector<f64> values = [];
-	for byte in pixels { values.push(f64(byte)); }
+	for byte in pixels {
+		values.push(f64(byte));
+	}
 	MemoryRange<u8> strips = tiff(width, 24, values, 8, 1, TIFFLayout(compression = TIFF_DEFLATE, rows = 16));
 	MemoryRange<u8> tiles = tiff(width, 24, values, 8, 1, TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 16));
 	MemoryRange<u8> first = storedZlib(pixels.sliceTo(16 * width));
@@ -199,19 +210,14 @@ MemoryRange<u8> qoi(i64 width, i64 height, Vector<MemoryRange<u8>> rows, bool ha
 	string unsure = "TIFF: Zlib Adler-32 checksum mismatch, so only 16 of 24 rows are whole, and no checksum confirms 8 others that are shown";
 	Expect.equal(compared(tiles, withBlocks(tiles, [first, flipped(second, 7 + 100)])), f"16 rows, then less detail: {unsure}");
 	Expect.equal(compared(tiles, withBlocks(tiles, [first, flipped(second, 7 + 250)])), f"16 rows, then 8 more: {unsure}");
-	Expect.equal(compared(strips, withBlocks(strips, [first, flipped(storedZlib(joined([rest, bytesOf([1])])), 7 + 100)])),
-		f"16 rows, then less detail: {unsure}");
+	Expect.equal(compared(strips, withBlocks(strips, [first, flipped(storedZlib(joined([rest, bytesOf([1])])), 7 + 100)])), f"16 rows, then less detail: {unsure}");
 	// A block of 5 rows, and then one of a kind that Deflate doesn't have. The last of these rows isn't given any more.
 	MemoryRange<u8> five = storedZlib(pixels.sliceTo(5 * width));
 	five[2] = 0;
 	Vector<i64> sevens = [];
 	sevens.resize(40, 7);
-	Expect.equal(compared(strips, withBlocks(strips, [joined([five.sliceTo(five.length - 4), bytesOf(sevens)]), storedZlib(rest)])),
-		"0 rows, then something else: TIFF: reserved Deflate block type 3, so only 0 of 24 rows are whole, "
-		+ "and no checksum confirms 4 others that are shown");
-	Expect.equal(compared(tiles, withBlocks(tiles, [first, second.sliceTo(second.length - 200)])),
-		"16 rows, then 3 more: TIFF: unexpected end of byte-aligned stream, so only 16 of 24 rows are whole, "
-		+ "and no checksum confirms 3 others that are shown");
+	Expect.equal(compared(strips, withBlocks(strips, [joined([five.sliceTo(five.length - 4), bytesOf(sevens)]), storedZlib(rest)])), "0 rows, then something else: TIFF: reserved Deflate block type 3, so only 0 of 24 rows are whole, " + "and no checksum confirms 4 others that are shown");
+	Expect.equal(compared(tiles, withBlocks(tiles, [first, second.sliceTo(second.length - 200)])), "16 rows, then 3 more: TIFF: unexpected end of byte-aligned stream, so only 16 of 24 rows are whole, " + "and no checksum confirms 3 others that are shown");
 }
 
 /// A chunk whose checksum is wrong in one bit.
@@ -226,8 +232,7 @@ MemoryRange<u8> wrongChunk(string kind, MemoryRange<u8> content) {
 	MemoryRange<u8> data = chunk("IDAT", storedZlib(unfiltered(rows)));
 	MemoryRange<u8> whole = joined([head, data, pngEnd()]);
 	string rest = "8 rows, then nothing: ";
-	Expect.equal(compared(whole, joined([head, chunk("IDAT", storedZlib(joined([unfiltered(rows), bytesOf([1])]))), pngEnd()])),
-		rest + "PNG: its data has more bytes than the image");
+	Expect.equal(compared(whole, joined([head, chunk("IDAT", storedZlib(joined([unfiltered(rows), bytesOf([1])]))), pngEnd()])), rest + "PNG: its data has more bytes than the image");
 	Expect.equal(compared(whole, joined([head, data, chunk("IEND", "end".toBytes())])), rest + "PNG: the end chunk (IEND) isn't empty");
 	Expect.equal(compared(whole, joined([head, data, wrongChunk("IEND", zeros(0))])), rest + "PNG: the end chunk (IEND) has a wrong checksum");
 	Expect.equal(compared(whole, joined([head, data, chunk("tRNS", zeros(6)), pngEnd()])), rest + "PNG: transparency (tRNS) after the image isn't used");
@@ -235,11 +240,8 @@ MemoryRange<u8> wrongChunk(string kind, MemoryRange<u8> content) {
 	string unused = "PNG: a chunk (tEXt) with a wrong checksum isn't used";
 	Expect.equal(compared(whole, joined([head, title, data, pngEnd()])), rest + unused);
 	Expect.equal(compared(whole, joined([head, data, title, pngEnd()])), rest + unused);
-	Expect.equal(compared(whole, joined([head, wrongChunk("gAMA", be32([100000])), data, pngEnd()])),
-		rest + "PNG: a chunk (gAMA) with a wrong checksum isn't used");
+	Expect.equal(compared(whole, joined([head, wrongChunk("gAMA", be32([100000])), data, pngEnd()])), rest + "PNG: a chunk (gAMA) with a wrong checksum isn't used");
 	Expect.equal(compared(whole, joined([whole, bytesOf([10])])), rest + "whole");
 	MemoryRange<u8> other = qoi(8, 8, rows);
-	Expect.equal(compared(other, joined([qoi(8, 8, rows, false), bytesOf([0xC0, 0, 0, 0, 0, 0, 0, 0, 1])])),
-		"0 rows, then 8 more: QOI: its data has more bytes than the image, so only 0 of 8 rows are whole, "
-		+ "and no checksum confirms 8 others that are shown");
+	Expect.equal(compared(other, joined([qoi(8, 8, rows, false), bytesOf([0xC0, 0, 0, 0, 0, 0, 0, 0, 1])])), "0 rows, then 8 more: QOI: its data has more bytes than the image, so only 0 of 8 rows are whole, " + "and no checksum confirms 8 others that are shown");
 }

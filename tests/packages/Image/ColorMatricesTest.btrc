@@ -24,9 +24,15 @@ void follows(ColorSpace space, Rows toXYZ) {
 	Primaries wide = Primaries(Point(0.708, 0.292), Point(0.170, 0.797), Point(0.131, 0.046));
 	Primaries adobe = Primaries(Point(0.64, 0.33), Point(0.21, 0.71), Point(0.15, 0.06));
 	Primaries photo = Primaries(Point(0.7347, 0.2653), Point(0.1596, 0.8404), Point(0.0366, 0.0001), Point(0.3457, 0.3585));
-	for space in [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.Oklab] { follows(space, SRGB_PRIMARIES.toXYZ()); }
-	for space in [ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3] { follows(space, P3_PRIMARIES.toXYZ()); }
-	for space in [ColorSpace.Rec2020, ColorSpace.Rec2020PQ, ColorSpace.Rec2020HLG] { follows(space, wide.toXYZ()); }
+	for space in [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.Oklab] {
+		follows(space, sRGBPrimaries().toXYZ());
+	}
+	for space in [ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3] {
+		follows(space, displayP3Primaries().toXYZ());
+	}
+	for space in [ColorSpace.Rec2020, ColorSpace.Rec2020PQ, ColorSpace.Rec2020HLG] {
+		follows(space, wide.toXYZ());
+	}
 	follows(ColorSpace.AdobeRGB, adobe.toXYZ());
 	follows(ColorSpace.ProPhotoRGB, adaptation(photo.white.light(), daylight()).with(photo.toXYZ()));
 	follows(ColorSpace.XYZ_D65, scaling(Light(1.0, 1.0, 1.0)));

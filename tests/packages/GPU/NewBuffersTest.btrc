@@ -69,7 +69,8 @@ class Buffers {
 	/// How many new buffers of `sizes` bytes give something else than zeros to a command that comes right after them.
 	i64 copied(i64[7] sizes) {
 		i64 wrong = 0;
-		GPUBuffer to = self.device.createBuffer(LONGEST, self.usage); try {
+		GPUBuffer to = self.device.createBuffer(LONGEST, self.usage);
+		try {
 			for size in sizes {
 				i64 length = size - size % 4;
 				if (length > 0) {
@@ -84,7 +85,9 @@ class Buffers {
 					wrong += isZero(bytes) ? 0 : 1;
 				}
 			}
-		} finally { to.close(); }
+		} finally {
+			to.close();
+		}
 		return wrong;
 	}
 
@@ -92,7 +95,8 @@ class Buffers {
 	/// the first bytes, before the write or after it.
 	i64 written(i64[7] sizes) {
 		i64 wrong = 0;
-		GPUBuffer to = self.device.createBuffer(4096, self.usage); try {
+		GPUBuffer to = self.device.createBuffer(4096, self.usage);
+		try {
 			for size in sizes {
 				for commandFirst in [true, false] {
 					if (size < 4096 + 1000) {
@@ -116,7 +120,9 @@ class Buffers {
 					wrong += kept && isZero(bytes) ? 0 : 1;
 				}
 			}
-		} finally { to.close(); }
+		} finally {
+			to.close();
+		}
 		return wrong;
 	}
 
@@ -128,29 +134,36 @@ class Buffers {
 		MemoryRange<u8> found = self.found.sliceTo(length);
 		bool right = true;
 		i64 random = 7;
-		GPUBuffer to = self.device.createBuffer(length, self.usage); try {
-		GPUBuffer from = self.device.createBuffer(length, self.usage); try {
-			for (i64 write = 0; write < 400; write += 1) {
-				random = (random * 48271) % 2147483647;
-				i64 size = 1 + random % (write % 4 == 0 ? 1500000 : 3000);
-				random = (random * 48271) % 2147483647;
-				MemoryRange<u8> part = wanted.subrange(random % (length - size), size);
-				part.fill(u8(1 + write % 255));
-				from.writeBytes(random % (length - size), part);
-				if (write == 250) {
-					GPUCommandEncoder encoder = self.device.createCommandEncoder();
-					encoder.copyBufferToBuffer(from.id, 0, to.id, 0, length);
-					self.device.queue.submit(encoder.finish());
-					from.readInto(0, found);
-					right = right && found == wanted;
-					self.before.copyFrom(wanted);
+		GPUBuffer to = self.device.createBuffer(length, self.usage);
+		try {
+			GPUBuffer from = self.device.createBuffer(length, self.usage);
+			try {
+				for (i64 write = 0; write < 400; write += 1) {
+					random = (random * 48271) % 2147483647;
+					i64 size = 1 + random % (write % 4 == 0 ? 1500000 : 3000);
+					random = (random * 48271) % 2147483647;
+					MemoryRange<u8> part = wanted.subrange(random % (length - size), size);
+					part.fill(u8(1 + write % 255));
+					from.writeBytes(random % (length - size), part);
+					if (write == 250) {
+						GPUCommandEncoder encoder = self.device.createCommandEncoder();
+						encoder.copyBufferToBuffer(from.id, 0, to.id, 0, length);
+						self.device.queue.submit(encoder.finish());
+						from.readInto(0, found);
+						right = right && found == wanted;
+						self.before.copyFrom(wanted);
+					}
 				}
+				from.readInto(0, found);
+				right = right && found == wanted;
+				to.readInto(0, found);
+				right = right && found == self.before;
+			} finally {
+				from.close();
 			}
-			from.readInto(0, found);
-			right = right && found == wanted;
-			to.readInto(0, found);
-			right = right && found == self.before;
-		} finally { from.close(); } } finally { to.close(); }
+		} finally {
+			to.close();
+		}
 		return right;
 	}
 }
@@ -202,25 +215,37 @@ const u32 READBACK = BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ;
 const u32 VERTICES = BUFFER_USAGE_VERTEX | BUFFER_USAGE_INDEX;
 
 @test(timeoutMs = 60000) void newBuffersOfTheSoftwareDeviceHaveZeros() {
-	for usage in [COPIED, UPLOAD, READBACK, VERTICES] { onSoftware((device) => { check(device, usage); }); }
+	for usage in [COPIED, UPLOAD, READBACK, VERTICES] {
+		onSoftware((device) => {
+			check(device, usage);
+		});
+	}
 }
 
 @test(timeoutMs = 60000) void newBuffersThatCommandsUseHaveZeros() {
 	Test.needs(TestNeed.GPU);
-	onOwnGPU((device) => { check(device, COPIED); });
+	onOwnGPU((device) => {
+		check(device, COPIED);
+	});
 }
 
 @test(timeoutMs = 60000) void newBuffersThatTheProcessorWritesHaveZeros() {
 	Test.needs(TestNeed.GPU);
-	onOwnGPU((device) => { check(device, UPLOAD); });
+	onOwnGPU((device) => {
+		check(device, UPLOAD);
+	});
 }
 
 @test(timeoutMs = 60000) void newBuffersThatTheProcessorReadsHaveZeros() {
 	Test.needs(TestNeed.GPU);
-	onOwnGPU((device) => { check(device, READBACK); });
+	onOwnGPU((device) => {
+		check(device, READBACK);
+	});
 }
 
 @test(timeoutMs = 60000) void newBuffersOfVerticesHaveZeros() {
 	Test.needs(TestNeed.GPU);
-	onOwnGPU((device) => { check(device, VERTICES); });
+	onOwnGPU((device) => {
+		check(device, VERTICES);
+	});
 }

@@ -86,7 +86,9 @@ string converted(i64 colorType, Vector<i64> values, MemoryRange<u8> profile) {
 	try {
 		Image shown = image.toColorSpace(ColorSpace.SRGB);
 		Vector<string> pixels = [];
-		for (i64 x = 0; x < width; x += 1) { pixels.push(pixelAt(shown, x)); }
+		for (i64 x = 0; x < width; x += 1) {
+			pixels.push(pixelAt(shown, x));
+		}
 		string line = string.join(pixels, ", ");
 		string? problem = shown.problem;
 		return problem == null ? line : f"{line}: {problem}";
@@ -110,20 +112,17 @@ string shownAll(Vector<RGB> colors) {
 
 @test void theCurveOfAGrayProfileCanGiveLightness() {
 	Vector<i64> values = [0, 5, 60, 128, 200, 255];
-	Function<MemoryRange<u8>(string, MemoryRange<u8>)> gray = (connection, curve) =>
-		icc("Gray", SRGB_PRIMARIES, curve, ICCKind(isGray = true, connection = connection));
+	Function<MemoryRange<u8>(string, MemoryRange<u8>)> gray = (connection, curve) => icc("Gray", sRGBPrimaries(), curve, ICCKind(isGray = true, connection = connection));
 	Function<f64(f64)> power = gammaOf(1.8);
 	Expect.equal(converted(PNG_GRAY, values, gray("XYZ ", gammaCurve(1.8))), shownAll(values.map((v) => {
 		i64 light = i64(Math.round(255.0 * srgbEncoded(power(f64(v) / 255.0))));
 		return RGB(light, light, light);
 	})));
-	Expect.equal(converted(PNG_GRAY, values, gray("Lab ", tableCurve([0, 65535]))),
-		shownAll(values.map((v) => srgbOfLab(Light(100.0 * f64(v) / 255.0, 0.0, 0.0)))));
-	Expect.equal(converted(PNG_GRAY, values, gray("Lab ", gammaCurve(1.8))),
-		shownAll(values.map((v) => srgbOfLab(Light(100.0 * power(f64(v) / 255.0), 0.0, 0.0)))));
+	Expect.equal(converted(PNG_GRAY, values, gray("Lab ", tableCurve([0, 65535]))), shownAll(values.map((v) => srgbOfLab(Light(100.0 * f64(v) / 255.0, 0.0, 0.0)))));
+	Expect.equal(converted(PNG_GRAY, values, gray("Lab ", gammaCurve(1.8))), shownAll(values.map((v) => srgbOfLab(Light(100.0 * power(f64(v) / 255.0), 0.0, 0.0)))));
 	string other = "the profile can't be read: it connects through Luv, not XYZ or Lab";
 	Expect.equal(converted(PNG_GRAY, values, gray("Luv ", gammaCurve(1.8))), other);
-	Expect.equal(converted(PNG_RGB, [204, 100, 50], icc("Matrix", P3_PRIMARIES, gammaCurve(2.2), ICCKind(connection = "Luv "))), other);
+	Expect.equal(converted(PNG_RGB, [204, 100, 50], icc("Matrix", displayP3Primaries(), gammaCurve(2.2), ICCKind(connection = "Luv "))), other);
 }
 
 /// The color of values from 0 to 1, after the curve of the first one.
@@ -144,21 +143,19 @@ Light labOfColor(f64 r, f64 g, f64 b) {
 	MemoryRange<u8> small = colorTable("mft1", [2, 2, 2], (v) => storedLab(labOfColor(v[0], v[1], v[2])));
 	MemoryRange<u8> large = colorTable("mft2", [5, 5, 5], (v) => storedLab16(labOfColor(v[0], v[1], v[2])));
 	MemoryRange<u8> curves = colorTable("mAB ", [2, 3, 2], (v) => storedLab(labOfColor(v[0], v[1], v[2])));
-	Function<MemoryRange<u8>(i64, string, MemoryRange<u8>)> with = (version, tag, table) =>
-		icc("Table", P3_PRIMARIES, gammaCurve(2.2), ICCKind(version = version, connection = "Lab ", tables = [ICCTag(tag, table)]));
+	Function<MemoryRange<u8>(i64, string, MemoryRange<u8>)> with = (version, tag, table) => icc("Table", displayP3Primaries(), gammaCurve(2.2), ICCKind(version = version, connection = "Lab ", tables = [ICCTag(tag, table)]));
 	near("mft1", converted(PNG_RGB, values, with(2, "A2B0", small)), straight, 3);
 	near("mft2", converted(PNG_RGB, values, with(2, "A2B0", large)), straight, 1);
 	near("mAB", converted(PNG_RGB, values, with(4, "A2B0", curves)), curved, 1);
 	// A gray one has a table of one input.
 	MemoryRange<u8> ramp = colorTable("mft2", [2], (v) => storedLab16(Light(100.0 * v[0], 0.0, 0.0)));
-	near("gray", converted(PNG_GRAY, [0, 60, 128, 255], icc("Gray", P3_PRIMARIES, gammaCurve(2.2),
-		ICCKind(version = 2, isGray = true, connection = "Lab ", tables = [ICCTag("A2B0", ramp)]))), [0, 60, 128, 255].map((v) => {
-			f64 part = f64(v) / 255.0;
-			return srgbOfLab(Light(100.0 * part * part, 0.0, 0.0));
-		}), 1);
+	near("gray", converted(PNG_GRAY, [0, 60, 128, 255], icc("Gray", displayP3Primaries(), gammaCurve(2.2), ICCKind(version = 2, isGray = true, connection = "Lab ", tables = [ICCTag("A2B0", ramp)]))), [i64(0), 60, 128, 255].map((v) => {
+		f64 part = f64(v) / 255.0;
+		return srgbOfLab(Light(100.0 * part * part, 0.0, 0.0));
+	}), 1);
 	// A table of how the colors measure only counts if there are no curves.
 	MemoryRange<u8> beside = with(4, "A2B1", large);
-	near("beside", converted(PNG_RGB, [204, 100, 50], beside), [asSRGB(RGB(204, 100, 50), P3_PRIMARIES, gammaOf(2.2))], 1);
+	near("beside", converted(PNG_RGB, [204, 100, 50], beside), [asSRGB(RGB(204, 100, 50), displayP3Primaries(), gammaOf(2.2))], 1);
 	near("measured", converted(PNG_RGB, values, withoutMatrix(beside)), straight, 1);
 }
 
@@ -175,11 +172,10 @@ MemoryRange<u8> withoutMatrix(MemoryRange<u8> profile) {
 	Vector<RGB> matrix = [];
 	for (i64 i = 0; i < values.length; i += 3) {
 		through.push(srgbOfLab(throughCurves(Light(f64(values[i]) / 255.0, f64(values[i + 1]) / 255.0, f64(values[i + 2]) / 255.0)), BLACK_OF_CURVES));
-		matrix.push(asSRGB(RGB(values[i], values[i + 1], values[i + 2]), P3_PRIMARIES, gammaOf(2.2)));
+		matrix.push(asSRGB(RGB(values[i], values[i + 1], values[i + 2]), displayP3Primaries(), gammaOf(2.2)));
 	}
 	MemoryRange<u8> table = colorTable("mAB ", [2, 2, 2], (v) => Light(v[0], v[1], v[2]));
-	Function<MemoryRange<u8>(MemoryRange<u8>, bool)> with = (content, isGray) =>
-		icc("P", P3_PRIMARIES, gammaCurve(2.2), ICCKind(isGray = isGray, connection = "Lab ", tables = [ICCTag("A2B0", content)]));
+	Function<MemoryRange<u8>(MemoryRange<u8>, bool)> with = (content, isGray) => icc("P", displayP3Primaries(), gammaCurve(2.2), ICCKind(isGray = isGray, connection = "Lab ", tables = [ICCTag("A2B0", content)]));
 	// The positions of the grid and of the curves before it are 0 if there are none.
 	string bare = converted(PNG_RGB, values, with(replaced(table, 24, 32, zeros(8)), false));
 	Expect.isFalse(bare.contains(": "), bare);
@@ -193,6 +189,6 @@ MemoryRange<u8> withoutMatrix(MemoryRange<u8> profile) {
 	Expect.isTrue(alone.startsWith("the profile can't be read: ") && (alone.contains("cut off") || alone.contains("truncated")), alone);
 	string gray = converted(PNG_GRAY, [0, 60, 255], with(table.sliceTo(60), true));
 	Function<f64(f64)> power = gammaOf(2.2);
-	near("gray", gray, [0, 60, 255].map((v) => srgbOfLab(Light(100.0 * power(f64(v) / 255.0), 0.0, 0.0))), 1);
+	near("gray", gray, [i64(0), 60, 255].map((v) => srgbOfLab(Light(100.0 * power(f64(v) / 255.0), 0.0, 0.0))), 1);
 	Expect.contains(gray, ": the table of the profile can't be used: ");
 }

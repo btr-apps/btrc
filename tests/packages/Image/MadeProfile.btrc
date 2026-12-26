@@ -36,8 +36,7 @@ struct Rows {
 	}
 
 	public Light times(Light v) {
-		return Light(self.a.x * v.x + self.a.y * v.y + self.a.z * v.z, self.b.x * v.x + self.b.y * v.y + self.b.z * v.z,
-			self.c.x * v.x + self.c.y * v.y + self.c.z * v.z);
+		return Light(self.a.x * v.x + self.a.y * v.y + self.a.z * v.z, self.b.x * v.x + self.b.y * v.y + self.b.z * v.z, self.c.x * v.x + self.c.y * v.y + self.c.z * v.z);
 	}
 
 	public Light column(i64 i) {
@@ -50,11 +49,14 @@ struct Rows {
 
 	public Rows inverse() {
 		f64 whole = 0.0;
-		for (i64 c = 0; c < 3; c += 1) { whole += self.at(0, c) * self.minor(0, c); }
+		for (i64 c = 0; c < 3; c += 1) {
+			whole += self.at(0, c) * self.minor(0, c);
+		}
 		return Rows(
 			Light(self.minor(0, 0) / whole, self.minor(1, 0) / whole, self.minor(2, 0) / whole),
 			Light(self.minor(0, 1) / whole, self.minor(1, 1) / whole, self.minor(2, 1) / whole),
-			Light(self.minor(0, 2) / whole, self.minor(1, 2) / whole, self.minor(2, 2) / whole));
+			Light(self.minor(0, 2) / whole, self.minor(1, 2) / whole, self.minor(2, 2) / whole),
+		);
 	}
 
 	private f64 minor(i64 row, i64 column) {
@@ -89,9 +91,17 @@ struct Primaries {
 	}
 }
 
-const Primaries SRGB_PRIMARIES = Primaries(Point(0.64, 0.33), Point(0.30, 0.60), Point(0.15, 0.06));
-const Primaries P3_PRIMARIES = Primaries(Point(0.68, 0.32), Point(0.265, 0.69), Point(0.15, 0.06));
-const Primaries APPLE_PRIMARIES = Primaries(Point(0.625, 0.34), Point(0.28, 0.595), Point(0.155, 0.07));
+Primaries sRGBPrimaries() {
+	return Primaries(Point(0.64, 0.33), Point(0.30, 0.60), Point(0.15, 0.06));
+}
+
+Primaries displayP3Primaries() {
+	return Primaries(Point(0.68, 0.32), Point(0.265, 0.69), Point(0.15, 0.06));
+}
+
+Primaries applePrimaries() {
+	return Primaries(Point(0.625, 0.34), Point(0.28, 0.595), Point(0.155, 0.07));
+}
 
 /// The white of every profile, as the format writes it.
 Light profileWhite() {
@@ -141,7 +151,7 @@ struct RGB {
 
 /// Linear light of `daylight()` as sRGB.
 RGB srgbOf(Light xyz) {
-	Light linear = SRGB_PRIMARIES.toXYZ().inverse().times(xyz);
+	Light linear = sRGBPrimaries().toXYZ().inverse().times(xyz);
 	return RGB(i64(Math.round(255.0 * srgbEncoded(linear.x))), i64(Math.round(255.0 * srgbEncoded(linear.y))), i64(Math.round(255.0 * srgbEncoded(linear.z))));
 }
 
@@ -163,7 +173,11 @@ RGB srgbOfLab(Light lab, f64 black = 0.0) {
 
 /// Numbers in steps of 1/65536.
 MemoryRange<u8> fixed(Vector<f64> values) {
-	return made((out) => { for value in values { out.writeI32BE(i32(Math.round(value * 65536.0))); } });
+	return made((out) => {
+		for value in values {
+			out.writeI32BE(i32(Math.round(value * 65536.0)));
+		}
+	});
 }
 
 /// A curve of the kind `para` that is only a power.
@@ -207,7 +221,9 @@ MemoryRange<u8> profileOf(string device, string kind, string connection, i64 ver
 		table.writeString(tag.name);
 		table.writeBytes(be32([start + data.length, tag.content.length]));
 		data.writeBytes(tag.content);
-		while (data.length % 4 != 0) { data.writeU8(0); }
+		while (data.length % 4 != 0) {
+			data.writeU8(0);
+		}
 	}
 	return joined([
 		be32([start + data.length]), zeros(4), be32([version << 24]), device.toBytes(), kind.toBytes(), connection.toBytes(),
@@ -227,15 +243,15 @@ struct ICCKind {
 
 /// A profile that gives colors by a matrix, after `curve`.
 MemoryRange<u8> icc(string name, Primaries primaries, MemoryRange<u8> curve, ICCKind kind = ICCKind()) {
-	MemoryRange<u8> description = kind.version == 4
-		? made((out) => {
-			out.writeString("mluc");
-			out.writeBytes(be32([0, 1, 12]));
-			out.writeString("enUS");
-			out.writeBytes(be32([name.length * 2, 28]));
-			for (i64 i = 0; i < name.length; i += 1) { out.writeU16BE(u16(name.byteAt(i))); }
-		})
-		: joined(["desc".toBytes(), be32([0, name.length + 1]), name.toBytes(), zeros(1 + 4 + 4 + 2 + 1 + 67)]);
+	MemoryRange<u8> description = kind.version == 4 ? made((out) => {
+		out.writeString("mluc");
+		out.writeBytes(be32([0, 1, 12]));
+		out.writeString("enUS");
+		out.writeBytes(be32([name.length * 2, 28]));
+		for (i64 i = 0; i < name.length; i += 1) {
+			out.writeU16BE(u16(name.byteAt(i)));
+		}
+	}) : joined(["desc".toBytes(), be32([0, name.length + 1]), name.toBytes(), zeros(1 + 4 + 4 + 2 + 1 + 67)]);
 	Vector<ICCTag> tags = [
 		ICCTag("desc", description), ICCTag("wtpt", joined(["XYZ ".toBytes(), zeros(4), fixed([0.9642, 1.0, 0.8249])])),
 	];
@@ -261,7 +277,9 @@ MemoryRange<u8> colorTable(string kind, Vector<i64> sizes, Function<Light(Vector
 	i64 inputs = sizes.length;
 	Vector<f64> values = [];
 	i64 count = 1;
-	for size in sizes { count *= size; }
+	for size in sizes {
+		count *= size;
+	}
 	for (i64 n = 0; n < count; n += 1) {
 		// The last input changes with each value.
 		Vector<f64> at = [];
@@ -284,7 +302,9 @@ MemoryRange<u8> colorTable(string kind, Vector<i64> sizes, Function<Light(Vector
 		MemoryRange<u8> numbers = be16(wide);
 		MemoryRange<u8> grid = joined([bytesOf(sizes), zeros(16 - inputs), bytesOf([2, 0, 0, 0]), numbers, zeros((4 - numbers.length % 4) % 4)]);
 		ByteWriter first = ByteWriter();
-		for (i64 i = 0; i < inputs; i += 1) { first.writeBytes(powerCurve(i == 0 ? 2.0 : 1.0)); }
+		for (i64 i = 0; i < inputs; i += 1) {
+			first.writeBytes(powerCurve(i == 0 ? 2.0 : 1.0));
+		}
 		i64 at = 32;
 		Vector<i64> offsets = [];
 		for part in [last, matrix, middle, grid, first.toMemoryRange()] {
@@ -306,7 +326,9 @@ MemoryRange<u8> colorTable(string kind, Vector<i64> sizes, Function<Light(Vector
 	}
 	if (isShort) {
 		Vector<i64> line = [];
-		for (i64 i = 0; i < 768; i += 1) { line.push(i % 256); }
+		for (i64 i = 0; i < 768; i += 1) {
+			line.push(i % 256);
+		}
 		return joined([head, bytesOf(curves), bytesOf(values.map((v) => i64(Math.round(255.0 * v)))), bytesOf(line)]);
 	}
 	return joined([head, be16([256, 2]), be16(curves), be16(wide), be16([0, 65535, 0, 65535, 0, 65535])]);

@@ -14,15 +14,24 @@ i64 stored(i64 turn, i64 x, i64 y) {
 	i64 w = 3;
 	i64 h = 2;
 	switch (turn) {
-		case 1: return y * w + x;
-		case 2: return y * w + w - 1 - x;
-		case 3: return (h - 1 - y) * w + w - 1 - x;
-		case 4: return (h - 1 - y) * w + x;
-		case 5: return x * w + y;
-		case 6: return x * w + w - 1 - y;
-		case 7: return (h - 1 - x) * w + w - 1 - y;
-		case 8: return (h - 1 - x) * w + y;
-		default: throw StateError(f"there is no orientation {turn}");
+		case 1:
+			return y * w + x;
+		case 2:
+			return y * w + w - 1 - x;
+		case 3:
+			return (h - 1 - y) * w + w - 1 - x;
+		case 4:
+			return (h - 1 - y) * w + x;
+		case 5:
+			return x * w + y;
+		case 6:
+			return x * w + w - 1 - y;
+		case 7:
+			return (h - 1 - x) * w + w - 1 - y;
+		case 8:
+			return (h - 1 - x) * w + y;
+		default:
+			throw StateError(f"there is no orientation {turn}");
 	}
 }
 
@@ -58,9 +67,13 @@ MemoryRange<u8> turnedTIFF(MemoryRange<u8> file, i64 turn) {
 		Vector<f64> values = [];
 		for (i64 y = 0; y < down; y += 1) {
 			Vector<i64> row = [];
-			for (i64 x = 0; x < across; x += 1) { row.extend(colorsAt(stored(turn, x, y))); }
+			for (i64 x = 0; x < across; x += 1) {
+				row.extend(colorsAt(stored(turn, x, y)));
+			}
 			rows.push(bytesOf(row));
-			for value in row { values.push(f64(value)); }
+			for value in row {
+				values.push(f64(value));
+			}
 		}
 		MemoryRange<u8> file = png(across, PNG_RGB, rows, [chunk("eXIf", oriented(turn))]);
 		Image image = PNGCodec.decode(file);
@@ -79,15 +92,13 @@ MemoryRange<u8> turnedTIFF(MemoryRange<u8> file, i64 turn) {
 }
 
 @test void theExifOfAPictureGoesIntoANewFile() {
-	MemoryRange<u8> photo = jpeg([flat(8, 8, 90), flat(8, 8, 100), flat(8, 8, 110)], JPEGLayout(),
-		[segment(0xE1, joined(["Exif\0\0".toBytes(), oriented(6)]))]);
+	MemoryRange<u8> photo = jpeg([flat(8, 8, 90), flat(8, 8, 100), flat(8, 8, 110)], JPEGLayout(), [segment(0xE1, joined(["Exif\0\0".toBytes(), oriented(6)]))]);
 	var (image, metadata) = JPEGCodec.decodeWithMetadata(photo);
 	Expect.equal(image.orientation, 6);
 	Expect.equal(JPEGCodec.decodeScaled(photo, 1, 1).orientation, 6);
 	Expect.equal(JPEGCodec.readInfo(photo).orientation, 6);
 	Expect.equal(image.toFormat(PixelFormat.RGBA32F).orientation, 6);
-	Function<i64(Image, bool)> written = (each, hasExif) =>
-		JPEGCodec.decode(JPEGCodec.encode(each, 90, false, hasExif ? metadata.exifPayload : null)).orientation;
+	Function<i64(Image, bool)> written = (each, hasExif) => JPEGCodec.decode(JPEGCodec.encode(each, 90, false, hasExif ? metadata.exifPayload : null)).orientation;
 	// The EXIF that goes with a decoded picture into a new file says how that is stored.
 	Expect.equal(written(image, true), 6);
 	Expect.equal(written(image.upright(), true), 1);

@@ -7,8 +7,7 @@ import Library.Testing.{Expect, Test};
 import GPUTests.{Devices, SharedMemory};
 
 /// 8 bits: neighbours are written at the same time, and what doesn't fit wraps.
-@gpu(compute)
-void bytes(ReadBuffer<u8> text, ReadWriteBuffer<u8> turned, WriteBuffer<i32> sums) {
+@gpu(compute) void bytes(ReadBuffer<u8> text, ReadWriteBuffer<u8> turned, WriteBuffer<i32> sums) {
 	@shared u8[64] near;
 	@shared i8[64] signs;
 	u32 first = GPU.workgroupId().x * 64;
@@ -21,8 +20,7 @@ void bytes(ReadBuffer<u8> text, ReadWriteBuffer<u8> turned, WriteBuffer<i32> sum
 	sums[first + me] = i32(signs[other]) * 1000 + i32(near[other]);
 }
 
-@gpu(compute)
-void halves(ReadBuffer<u32> input, WriteBuffer<u32> output) {
+@gpu(compute) void halves(ReadBuffer<u32> input, WriteBuffer<u32> output) {
 	@shared u16[64] near;
 	@shared i16[64] signs;
 	u32 first = GPU.workgroupId().x * 64;
@@ -34,8 +32,7 @@ void halves(ReadBuffer<u32> input, WriteBuffer<u32> output) {
 	output[first + me] = u32(i32(signs[other]) * 3) + u32(near[other]);
 }
 
-@gpu(compute)
-void smallFloats(ReadBuffer<u32> input, WriteBuffer<f32> output) {
+@gpu(compute) void smallFloats(ReadBuffer<u32> input, WriteBuffer<f32> output) {
 	@shared f16[64] near;
 	u32 first = GPU.workgroupId().x * 64;
 	u32 me = GPU.localId().x;
@@ -44,8 +41,7 @@ void smallFloats(ReadBuffer<u32> input, WriteBuffer<f32> output) {
 	output[first + me] = f32(near[63 - me]) * 2.0;
 }
 
-@gpu(compute)
-void doubles(ReadBuffer<u32> input, WriteBuffer<u32> output) {
+@gpu(compute) void doubles(ReadBuffer<u32> input, WriteBuffer<u32> output) {
 	@shared u64[64] near;
 	u32 first = GPU.workgroupId().x * 64;
 	u32 me = GPU.localId().x;
@@ -71,44 +67,57 @@ class Runner {
 		MemoryRange<u8> second = given.length > 1 ? given[1] : unused;
 		MemoryRange<u8> third = given.length > 2 ? given[2] : unused;
 		u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
-		GPUBuffer a = self.device.createBuffer(given[0].length, usage); try {
-		GPUBuffer b = self.device.createBuffer(second.length, usage); try {
-		GPUBuffer c = self.device.createBuffer(third.length, usage); try {
-			a.writeBytes(0, given[0]);
-			b.writeBytes(0, second);
-			c.writeBytes(0, third);
-			GPUCommandEncoder encoder = self.device.createCommandEncoder();
-			encoder.beginComputePass();
-			self.shaders.dispatch(encoder, call(a, b, c), size.x, size.y, size.z);
-			encoder.endComputePass();
-			self.device.queue.submit(encoder.finish());
-			return [a.readBytes(0, given[0].length), b.readBytes(0, second.length), c.readBytes(0, third.length)];
-		} finally { c.close(); } } finally { b.close(); } } finally { a.close(); }
+		GPUBuffer a = self.device.createBuffer(given[0].length, usage);
+		try {
+			GPUBuffer b = self.device.createBuffer(second.length, usage);
+			try {
+				GPUBuffer c = self.device.createBuffer(third.length, usage);
+				try {
+					a.writeBytes(0, given[0]);
+					b.writeBytes(0, second);
+					c.writeBytes(0, third);
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.beginComputePass();
+					self.shaders.dispatch(encoder, call(a, b, c), size.x, size.y, size.z);
+					encoder.endComputePass();
+					self.device.queue.submit(encoder.finish());
+					return [a.readBytes(0, given[0].length), b.readBytes(0, second.length), c.readBytes(0, third.length)];
+				} finally {
+					c.close();
+				}
+			} finally {
+				b.close();
+			}
+		} finally {
+			a.close();
+		}
 	}
 }
 
 /// Runs a function on each GPU and on the CPU, and compares every word that the buffers hold afterwards. `any` is the word of the first
 /// buffer that any thread may win: only whether one did is compared.
 void compares(Vector<MemoryRange<u8>> given, i32x3 size, Function<GPUCall(GPUBuffer, GPUBuffer, GPUBuffer)> call, i64 any = -1) {
-	onEachGPU((gpu) => { onSoftware((cpu) => {
-		Vector<MemoryRange<u8>> wanted = Runner(cpu).run(given, size, call);
-		Vector<MemoryRange<u8>> made = Runner(gpu).run(given, size, call);
-		i64 words = 0;
-		i64 wrong = 0;
-		string first = "";
-		for (i64 n = 0; n < wanted.length; n += 1) {
-			for (i64 at = 0; at < wanted[n].length / 4; at += 1) {
-				u32 want = Bytes.readU32LE(wanted[n], at * 4);
-				u32 got = Bytes.readU32LE(made[n], at * 4);
-				words += 1;
-				if (n == 0 && at == any ? (want == 0) != (got == 0) : want != got) {
-					wrong += 1;
-					first = first.isEmpty ? f", first word {at} of buffer {n}: {got}, not {want}" : first;
+	onEachGPU((gpu) => {
+		onSoftware((cpu) => {
+			Vector<MemoryRange<u8>> wanted = Runner(cpu).run(given, size, call);
+			Vector<MemoryRange<u8>> made = Runner(gpu).run(given, size, call);
+			i64 words = 0;
+			i64 wrong = 0;
+			string first = "";
+			for (i64 n = 0; n < wanted.length; n += 1) {
+				for (i64 at = 0; at < wanted[n].length / 4; at += 1) {
+					u32 want = Bytes.readU32LE(wanted[n], at * 4);
+					u32 got = Bytes.readU32LE(made[n], at * 4);
+					words += 1;
+					if (n == 0 && at == any ? (want == 0) != (got == 0) : want != got) {
+						wrong += 1;
+						first = first.isEmpty ? f", first word {at} of buffer {n}: {got}, not {want}" : first;
+					}
 				}
 			}
-		}
-		Expect.equal(wrong, 0, f"{wrong} of {words} words are wrong on {gpu.adapterInfo.name}{first}");
-	}); });
+			Expect.equal(wrong, 0, f"{wrong} of {words} words are wrong on {gpu.adapterInfo.name}{first}");
+		});
+	});
 }
 
 const i64 COUNT = 200000;
@@ -142,8 +151,7 @@ const i32x3 LINE = i32x3(9600, 1, 1);
 
 @test void everyOperationOnAnAtomicNumber() {
 	Test.needs(TestNeed.GPU);
-	compares([numbers(9, (n) => n == 1 || n == 2 || n == 4 ? U32_MAX : 0), numbers(6, (n) => n == 1 ? U32_MAX - 999 : 0)],
-		i32x3(GROUPS * 4, 2, 2), (a, b, _c) => GPU.call(operations, a.argument(), b.argument()), 7);
+	compares([numbers(9, (n) => n == 1 || n == 2 || n == 4 ? U32_MAX : 0), numbers(6, (n) => n == 1 ? U32_MAX - 999 : 0)], i32x3(GROUPS * 4, 2, 2), (a, b, _c) => GPU.call(operations, a.argument(), b.argument()), 7);
 }
 
 @test void sharedStructuresAndMatricesInLoopsWithWaits() {

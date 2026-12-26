@@ -92,11 +92,15 @@ Vector<Stream> streams() {
 	MemoryRange<u8> noise = source.bytes(70000);
 	MemoryRange<u8> run = MemoryRange.allocate<u8>(200000);
 	MemoryRange<u8> high = MemoryRange.allocate<u8>(100000);
-	for (i64 i = 0; i < run.length; i += 1) { run[i] = u8(97 + i % 2); }
+	for (i64 i = 0; i < run.length; i += 1) {
+		run[i] = u8(97 + i % 2);
+	}
 	high.fill(255);
 	// Copies of every distance up to 32768, over places where a read ends too.
 	Vector<const MemoryRange<u8>> far = [noise.sliceTo(32768)];
-	for (i64 at = 0; at < 32400; at += 50) { far.push(noise.subrange(at, 300)); }
+	for (i64 at = 0; at < 32400; at += 50) {
+		far.push(noise.subrange(at, 300));
+	}
 	far.push(noise.sliceTo(32768));
 	far.push(noise.sliceTo(32768));
 	for plain in [run.sliceTo(0), run.sliceTo(1), run, source.words(40000), noise, inOrder(far), high] {
@@ -144,18 +148,24 @@ MemoryRange<u8> withMore(const MemoryRange<u8> stream) {
 	for (i64 distance = 1; distance <= 20; distance += 1) {
 		PlainDeflate stream = PlainDeflate();
 		stream.plain(source.bytes(distance));
-		for length in lengths { stream.copy(length, distance); }
+		for length in lengths {
+			stream.copy(length, distance);
+		}
 		made.push(stream.finish());
 	}
 	PlainDeflate far = PlainDeflate();
 	far.plain(source.bytes(32768));
 	for length in lengths {
-		for distance in [i64(32768), 32767, 32761, 1] { far.copy(length, distance); }
+		for distance in [i64(32768), 32767, 32761, 1] {
+			far.copy(length, distance);
+		}
 	}
 	made.push(far.finish());
 	PlainDeflate any = PlainDeflate();
 	any.plain(source.bytes(40000));
-	for (i64 i = 0; i < 3000; i += 1) { any.copy(3 + source.below(256), 1 + source.below(32768)); }
+	for (i64 i = 0; i < 3000; i += 1) {
+		any.copy(3 + source.below(256), 1 + source.below(32768));
+	}
 	made.push(any.finish());
 	for stream in made {
 		PlainInflate reader = PlainInflate(stream);
@@ -177,7 +187,9 @@ Vector<Stream> short(i64 words, i64 noise) {
 	MemoryRange<u8> plain = inOrder([source.words(400).sliceTo(words), source.bytes(noise), source.words(400).sliceTo(words)]);
 	PlainDeflate fixed = PlainDeflate();
 	fixed.plain(plain.sliceTo(plain.length / 2));
-	for (i64 at = plain.length / 2; at < plain.length; at += 1) { fixed.plain(plain.subrange(at, 1)); }
+	for (i64 at = plain.length / 2; at < plain.length; at += 1) {
+		fixed.plain(plain.subrange(at, 1));
+	}
 	return [Stream(plain, Deflate.compress(plain)), Stream(plain, stored(plain, 700)), Stream(plain, fixed.finish())];
 }
 
@@ -223,8 +235,12 @@ Vector<Stream> short(i64 words, i64 noise) {
 	Inflater stream = Inflater.zlib([packed]);
 	MemoryRange<u8> into = MemoryRange.allocate<u8>(100);
 	Expect.equal(stream.read(into), 100);
-	Expect.equal(Expect.throws(() => { stream.read(into); }), "Zlib Adler-32 checksum mismatch");
-	Expect.equal(Expect.throws(() => { stream.read(into); }), "the stream is damaged");
+	Expect.equal(Expect.throws(() => {
+		stream.read(into);
+	}), "Zlib Adler-32 checksum mismatch");
+	Expect.equal(Expect.throws(() => {
+		stream.read(into);
+	}), "the stream is damaged");
 }
 
 @test void theLimitOnWhatComesOut() {

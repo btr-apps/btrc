@@ -30,7 +30,9 @@ class HighBits {
 	}
 
 	MemoryRange<u8> finish() {
-		while (self.count > 0) { self.add(0, 1); }
+		while (self.count > 0) {
+			self.add(0, 1);
+		}
 		return self.out.toMemoryRange();
 	}
 }
@@ -67,7 +69,9 @@ MemoryRange<u8> lzw(const MemoryRange<u8> data) {
 			width += 1;
 		}
 	}
-	if (word >= 0) { out.add(word, width); }
+	if (word >= 0) {
+		out.add(word, width);
+	}
 	out.add(257, width + (count + 1 == 1 << width ? 1 : 0));
 	return out.finish();
 }
@@ -79,7 +83,9 @@ MemoryRange<u8> packBits(const MemoryRange<u8> data) {
 		i64 at = 0;
 		while (at < data.length) {
 			i64 run = 1;
-			while (run < 128 && at + run < data.length && data[at + run] == data[at]) { run += 1; }
+			while (run < 128 && at + run < data.length && data[at + run] == data[at]) {
+				run += 1;
+			}
 			out.writeI8(i8(1 - run));
 			out.writeU8(data[at]);
 			at += run;
@@ -143,7 +149,9 @@ class TIFFMaker {
 		i64 size = self.bits / 8;
 		if (self.bits < 8) {
 			HighBits all = HighBits();
-			for value in row { all.add(value, self.bits); }
+			for value in row {
+				all.add(value, self.bits);
+			}
 			out.writeBytes(all.finish());
 			return;
 		}
@@ -151,25 +159,38 @@ class TIFFMaker {
 			// The highest bytes of all values, then the next ones, and each less the one of the pixel before it.
 			Vector<i64> line = [];
 			for (i64 k = size - 1; k >= 0; k -= 1) {
-				for value in row { line.push(value >> 8 * k & 255); }
+				for value in row {
+					line.push(value >> 8 * k & 255);
+				}
 			}
-			for (i64 i = 0; i < line.length; i += 1) { out.writeU8(u8(line[i] - (i >= step ? line[i - step] : 0) & 255)); }
+			for (i64 i = 0; i < line.length; i += 1) {
+				out.writeU8(u8(line[i] - (i >= step ? line[i - step] : 0) & 255));
+			}
 			return;
 		}
 		for (i64 i = 0; i < row.length; i += 1) {
 			i64 value = row[i];
-			if (self.layout.predictor == 2 && i >= step) { value = value - row[i - step] & (1 << self.bits) - 1; }
-			for (i64 k = 0; k < size; k += 1) { out.writeU8(u8(value >> 8 * (self.layout.isBig ? size - 1 - k : k) & 255)); }
+			if (self.layout.predictor == 2 && i >= step) {
+				value = value - row[i - step] & (1 << self.bits) - 1;
+			}
+			for (i64 k = 0; k < size; k += 1) {
+				out.writeU8(u8(value >> 8 * (self.layout.isBig ? size - 1 - k : k) & 255));
+			}
 		}
 	}
 
 	private MemoryRange<u8> packed(const MemoryRange<u8> data) {
 		switch (self.layout.compression) {
-			case 1: return data.clone();
-			case 5: return lzw(data);
-			case 8: return Zlib.compress(data);
-			case 32773: return packBits(data);
-			default: throw StateError("no such compression");
+			case 1:
+				return data.clone();
+			case 5:
+				return lzw(data);
+			case 8:
+				return Zlib.compress(data);
+			case 32773:
+				return packBits(data);
+			default:
+				throw StateError("no such compression");
 		}
 	}
 
@@ -206,7 +227,9 @@ class TIFFMaker {
 					offsets.push(8 + data.length);
 					sizes.push(stored.length);
 					data.writeBytes(stored);
-					if (stored.length % 2 == 1) { data.writeU8(0); }
+					if (stored.length % 2 == 1) {
+						data.writeU8(0);
+					}
 				}
 			}
 		}
@@ -229,12 +252,18 @@ class TIFFMaker {
 			tags.push(TIFFTag(278, 4, [blockHeight]));
 			tags.push(TIFFTag(279, 4, sizes));
 		}
-		if (self.layout.colorMap.length > 0) { tags.push(TIFFTag(320, 3, self.layout.colorMap)); }
-		if (self.layout.extra >= 0) { tags.push(TIFFTag(338, 3, [self.layout.extra])); }
+		if (self.layout.colorMap.length > 0) {
+			tags.push(TIFFTag(320, 3, self.layout.colorMap));
+		}
+		if (self.layout.extra >= 0) {
+			tags.push(TIFFTag(338, 3, [self.layout.extra]));
+		}
 		MemoryRange<u8>? profile = self.layout.profile;
 		if (profile != null) {
 			Vector<i64> bytes = [];
-			for byte in profile { bytes.push(i64(byte)); }
+			for byte in profile {
+				bytes.push(i64(byte));
+			}
 			tags.push(TIFFTag(34675, 7, bytes));
 		}
 		tags.sortByKey((each) => each.tag);
@@ -249,7 +278,9 @@ class TIFFMaker {
 			if (content.length > 4) {
 				table.writeBytes(self.numbers(4, [start + more.length]));
 				more.writeBytes(content);
-				if (content.length % 2 == 1) { more.writeU8(0); }
+				if (content.length % 2 == 1) {
+					more.writeU8(0);
+				}
 			} else {
 				table.writeBytes(content);
 				table.writeBytes(zeros(4 - content.length));
@@ -272,7 +303,9 @@ Vector<f64> valuesOf(i64 width, i64 height, i64 samples, Function<f64(i64, i64, 
 	Vector<f64> out = Vector<f64>(width * height * samples);
 	for (i64 y = 0; y < height; y += 1) {
 		for (i64 x = 0; x < width; x += 1) {
-			for (i64 c = 0; c < samples; c += 1) { out.push(at(x, y, c)); }
+			for (i64 c = 0; c < samples; c += 1) {
+				out.push(at(x, y, c));
+			}
 		}
 	}
 	return out;
@@ -311,7 +344,9 @@ MemoryRange<u8> withBlocks(const MemoryRange<u8> file, Vector<const MemoryRange<
 		for (i64 n = 0; n < count; n += 1) {
 			const MemoryRange<u8> block = blocks[Math.min(n, blocks.length - 1)];
 			out.copyRange(place + 4 * n, le32([tag == 273 || tag == 324 ? start : block.length]), 0, 4);
-			if (n < blocks.length - 1) { start += block.length; }
+			if (n < blocks.length - 1) {
+				start += block.length;
+			}
 		}
 	}
 	return out;

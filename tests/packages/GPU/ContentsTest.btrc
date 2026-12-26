@@ -61,7 +61,8 @@ class Scenes {
 
 	/// Fills all parts of a texture of this kind and closes it, so that the next one can get memory that isn't zero.
 	void leaveBytes(GPUTextureDesc desc) {
-		GPUTexture old = self.dev.createTextureWithDesc(desc); try {
+		GPUTexture old = self.dev.createTextureWithDesc(desc);
+		try {
 			self.submit((encoder) => {
 				for (i32 mip = 0; mip < desc.mipLevels; mip += 1) {
 					i32 layers = desc.dimension == GPUTextureDimension.D3 ? Math.max(1, desc.depthOrArrayLayers >> mip) : desc.depthOrArrayLayers;
@@ -79,7 +80,9 @@ class Scenes {
 				}
 			});
 			self.dev.queue.waitIdle();
-		} finally { old.close(); }
+		} finally {
+			old.close();
+		}
 		self.dev.queue.waitIdle();
 	}
 
@@ -88,12 +91,15 @@ class Scenes {
 		i32 width = Math.max(1, from.width >> mip);
 		i32 height = Math.max(1, from.height >> mip);
 		i64 row = i64(width) * i64(bytesPerPixel(from.format));
-		GPUBuffer to = self.dev.createBuffer(row * i64(height), BUFFER_USAGE_COPY_DST); try {
+		GPUBuffer to = self.dev.createBuffer(row * i64(height), BUFFER_USAGE_COPY_DST);
+		try {
 			self.submit((encoder) => encoder.copyTextureToBuffer(TextureRegion(from.id, 0, 0, width, height, mip, layer), BufferRows(to.id, 0, row)));
 			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(row * i64(height));
 			to.readInto(0, bytes);
 			return bytes;
-		} finally { to.close(); }
+		} finally {
+			to.close();
+		}
 	}
 
 	void copies() {
@@ -101,9 +107,12 @@ class Scenes {
 			for usage in [COPIED, DRAWN] {
 				GPUTextureDesc desc = GPUTextureDesc(60, 33, format, usage);
 				self.leaveBytes(desc);
-				GPUTexture made = self.dev.createTextureWithDesc(desc); try {
+				GPUTexture made = self.dev.createTextureWithDesc(desc);
+				try {
 					self.found.push(f"new {webgpuFormatName(format)}: {nonzero(self.copied(made))} from commands, {nonzero(made.readMipBytes())} read");
-				} finally { made.close(); }
+				} finally {
+					made.close();
+				}
 			}
 		}
 	}
@@ -114,7 +123,8 @@ class Scenes {
 			for usage in [COPIED, DRAWN] {
 				GPUTextureDesc desc = GPUTextureDesc(32, 32, GPUFormat.RGBA8Unorm, usage, dimension, 3, 6);
 				self.leaveBytes(desc);
-				GPUTexture made = self.dev.createTextureWithDesc(desc); try {
+				GPUTexture made = self.dev.createTextureWithDesc(desc);
+				try {
 					self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(made.id, 0, 0, 16, 16, 1, 2)));
 					string found = "";
 					for (i32 mip = 0; mip < 3; mip += 1) {
@@ -125,7 +135,9 @@ class Scenes {
 						}
 					}
 					self.found.push(f"parts of {i32(dimension)}:{found}");
-				} finally { made.close(); }
+				} finally {
+					made.close();
+				}
 			}
 		}
 	}
@@ -134,79 +146,123 @@ class Scenes {
 	void regions() {
 		GPUTextureDesc desc = GPUTextureDesc(64, 64, GPUFormat.RGBA8Unorm, COPIED);
 		self.leaveBytes(desc);
-		GPUTexture made = self.dev.createTextureWithDesc(desc); try {
+		GPUTexture made = self.dev.createTextureWithDesc(desc);
+		try {
 			self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(made.id, 8, 8, 16, 4)));
 			self.found.push(f"a rectangle: {nonzero(self.copied(made))}");
-		} finally { made.close(); }
+		} finally {
+			made.close();
+		}
 		self.leaveBytes(desc);
-		GPUTexture half = self.dev.createTextureWithDesc(desc); try {
+		GPUTexture half = self.dev.createTextureWithDesc(desc);
+		try {
 			self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(half.id, 0, 0, 64, 16)));
 			self.found.push(f"rows read back: {nonzero(half.readMipBytes())}");
 			self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(half.id, 0, 16, 64, 16)));
 			self.found.push(f"rows: {nonzero(self.copied(half))}");
-		} finally { half.close(); }
+		} finally {
+			half.close();
+		}
 	}
 
 	/// Attachments that a pass loads, with one sample and with four, and depth and stencil.
 	void loads() {
 		GPUTextureDesc one = GPUTextureDesc(48, 48, GPUFormat.RGBA8Unorm, DRAWN);
 		self.leaveBytes(one);
-		GPUTexture color = self.dev.createTextureWithDesc(one); try {
-			self.submit((encoder) => { encoder.beginRenderPass(ColorAttachmentDesc(color.id, GPULoadOp.Load)); encoder.endRenderPass(); });
+		GPUTexture color = self.dev.createTextureWithDesc(one);
+		try {
+			self.submit((encoder) => {
+				encoder.beginRenderPass(ColorAttachmentDesc(color.id, GPULoadOp.Load));
+				encoder.endRenderPass();
+			});
 			self.found.push(f"a loaded attachment: {nonzero(color.readMipBytes())}");
-		} finally { color.close(); }
+		} finally {
+			color.close();
+		}
 		GPUTextureDesc four = GPUTextureDesc(48, 48, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4);
 		self.leaveBytes(four);
-		GPUTexture samples = self.dev.createTextureWithDesc(four); try {
-		GPUTexture resolved = self.dev.createTextureWithDesc(one); try {
-			self.submit((encoder) => { encoder.beginRenderPass(ColorAttachmentDesc(samples.id, GPULoadOp.Load, GPUStoreOp.DontCare, resolveTargetId = resolved.id)); encoder.endRenderPass(); });
-			self.found.push(f"loaded samples: {nonzero(resolved.readMipBytes())}");
-		} finally { resolved.close(); } } finally { samples.close(); }
+		GPUTexture samples = self.dev.createTextureWithDesc(four);
+		try {
+			GPUTexture resolved = self.dev.createTextureWithDesc(one);
+			try {
+				self.submit((encoder) => {
+					encoder.beginRenderPass(ColorAttachmentDesc(samples.id, GPULoadOp.Load, GPUStoreOp.DontCare, resolveTargetId = resolved.id));
+					encoder.endRenderPass();
+				});
+				self.found.push(f"loaded samples: {nonzero(resolved.readMipBytes())}");
+			} finally {
+				resolved.close();
+			}
+		} finally {
+			samples.close();
+		}
 		for format in [GPUFormat.D32Float, GPUFormat.D32FloatStencil8] {
 			GPUTextureDesc deep = GPUTextureDesc(48, 48, format, TEXTURE_USAGE_RENDER_TARGET);
 			self.leaveBytes(deep);
-			GPUTexture depth = self.dev.createTextureWithDesc(deep); try {
-				self.submit((encoder) => { encoder.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, GPULoadOp.Load, stencilLoadOp = GPULoadOp.Load, stencilStoreOp = GPUStoreOp.Store))); encoder.endRenderPass(); });
+			GPUTexture depth = self.dev.createTextureWithDesc(deep);
+			try {
+				self.submit((encoder) => {
+					encoder.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, GPULoadOp.Load, stencilLoadOp = GPULoadOp.Load, stencilStoreOp = GPUStoreOp.Store)));
+					encoder.endRenderPass();
+				});
 				self.found.push(f"a loaded {webgpuFormatName(format)}: {nonzero(depth.readMipBytes())}");
 				// The stencil values are given away, and read as zeros. The depth of 1 has two bytes that aren't zero.
-				self.submit((encoder) => { encoder.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, stencilLoadOp = GPULoadOp.Clear, clearStencil = 7))); encoder.endRenderPass(); });
+				self.submit((encoder) => {
+					encoder.beginRenderPassWithDesc(RenderPassDesc([], DepthStencilAttachmentDesc(depth.id, stencilLoadOp = GPULoadOp.Clear, clearStencil = 7)));
+					encoder.endRenderPass();
+				});
 				self.found.push(f"only depth stored: {nonzero(depth.readMipBytes())}");
-			} finally { depth.close(); }
+			} finally {
+				depth.close();
+			}
 		}
 	}
 
 	/// What a shader reads from new textures: a color, a depth that nothing can draw into, and a storage texture.
 	void shaderReads() {
-		GPUSampler smooth = self.dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest)); try {
-		GPUTexture shown = self.dev.createTexture(32, 32, GPUFormat.RGBA32Float, DRAWN); try {
-			for format in [GPUFormat.RGBA8Unorm, GPUFormat.D32Float] {
-				bool deep = isDepth(format);
-				self.leaveBytes(GPUTextureDesc(32, 32, format, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED));
-				GPUTexture made = self.dev.createTexture(32, 32, format, TEXTURE_USAGE_SAMPLED, mipLevels = deep ? 1 : 3); try {
-					self.submit((encoder) => {
-						encoder.beginRenderPass(ColorAttachmentDesc(shown.id, clearColor = f64x4(0.5)));
-						self.shaders.draw(encoder, GPU.call(pictureCorner, f32x4(0.0, 0.0, 1.0, 1.0)), GPU.call(pictureColor, made.argument(), smooth.argument()), 6);
-						encoder.endRenderPass();
-					});
-					// A depth is red, and has an alpha of 1.
-					MemoryRange<u8> texels = shown.readMipBytes();
-					self.found.push(f"a sampled {webgpuFormatName(format)}: {Bytes.readF32LE(texels, 16)}");
-				} finally { made.close(); }
+		GPUSampler smooth = self.dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest));
+		try {
+			GPUTexture shown = self.dev.createTexture(32, 32, GPUFormat.RGBA32Float, DRAWN);
+			try {
+				for format in [GPUFormat.RGBA8Unorm, GPUFormat.D32Float] {
+					bool deep = isDepth(format);
+					self.leaveBytes(GPUTextureDesc(32, 32, format, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED));
+					GPUTexture made = self.dev.createTexture(32, 32, format, TEXTURE_USAGE_SAMPLED, mipLevels = deep ? 1 : 3);
+					try {
+						self.submit((encoder) => {
+							encoder.beginRenderPass(ColorAttachmentDesc(shown.id, clearColor = f64x4(0.5)));
+							self.shaders.draw(encoder, GPU.call(pictureCorner, f32x4(0.0, 0.0, 1.0, 1.0)), GPU.call(pictureColor, made.argument(), smooth.argument()), 6);
+							encoder.endRenderPass();
+						});
+						// A depth is red, and has an alpha of 1.
+						MemoryRange<u8> texels = shown.readMipBytes();
+						self.found.push(f"a sampled {webgpuFormatName(format)}: {Bytes.readF32LE(texels, 16)}");
+					} finally {
+						made.close();
+					}
+				}
+			} finally {
+				shown.close();
 			}
-		} finally { shown.close(); } } finally { smooth.close(); }
+		} finally {
+			smooth.close();
+		}
 	}
 
 	void shaderWrites() {
 		GPUTextureDesc stored = GPUTextureDesc(32, 32, GPUFormat.RGBA32Float, COPIED | TEXTURE_USAGE_STORAGE);
 		self.leaveBytes(stored);
-		GPUTexture written = self.dev.createTextureWithDesc(stored); try {
+		GPUTexture written = self.dev.createTextureWithDesc(stored);
+		try {
 			self.submit((encoder) => {
 				encoder.beginComputePass();
 				self.shaders.dispatch(encoder, GPU.call(corners, written.argument()), 32, 32);
 				encoder.endComputePass();
 			});
 			self.found.push(f"a shader's few texels: {nonzero(written.readMipBytes())}");
-		} finally { written.close(); }
+		} finally {
+			written.close();
+		}
 	}
 
 	/// The tickets and the copies say what the device did beyond the program's own commands.
@@ -214,30 +270,48 @@ class Scenes {
 		i64 before = self.dev.queue.fence.submittedValue;
 		i64 copies = self.dev.executed.copies;
 		i64 added = self.dev.added.copies;
-		GPUTexture drawn = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, DRAWN); try {
-		GPUTexture whole = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
-		GPUTexture bands = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
-			self.submit((encoder) => { encoder.beginRenderPass(ColorAttachmentDesc(drawn.id)); encoder.endRenderPass(); encoder.copyTextureToTexture(TextureRegion(drawn.id, 0, 0, 64, 64), TextureRegion(whole.id, 0, 0, 64, 64)); });
-			for (i32 y = 0; y < 64; y += 16) {
-				self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(bands.id, 0, y, 64, 16)));
+		GPUTexture drawn = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, DRAWN);
+		try {
+			GPUTexture whole = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED);
+			try {
+				GPUTexture bands = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED);
+				try {
+					self.submit((encoder) => {
+						encoder.beginRenderPass(ColorAttachmentDesc(drawn.id));
+						encoder.endRenderPass();
+						encoder.copyTextureToTexture(TextureRegion(drawn.id, 0, 0, 64, 64), TextureRegion(whole.id, 0, 0, 64, 64));
+					});
+					for (i32 y = 0; y < 64; y += 16) {
+						self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(bands.id, 0, y, 64, 16)));
+					}
+					added = self.dev.added.copies - added;
+					self.copied(drawn);
+					self.copied(whole);
+					self.copied(bands);
+					self.found.push(f"textures that are written whole: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
+					GPUTexture made = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED);
+					try {
+						before = self.dev.queue.fence.submittedValue;
+						copies = self.dev.executed.copies;
+						i64 first = self.dev.added.copies;
+						self.copied(made);
+						i64 second = self.dev.added.copies;
+						self.copied(made);
+						// Some devices add copies for the buffer that the texels go to, as many each time.
+						added = second - first - (self.dev.added.copies - second);
+						self.found.push(f"a texture that is read twice: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
+					} finally {
+						made.close();
+					}
+				} finally {
+					bands.close();
+				}
+			} finally {
+				whole.close();
 			}
-			added = self.dev.added.copies - added;
-			self.copied(drawn);
-			self.copied(whole);
-			self.copied(bands);
-			self.found.push(f"textures that are written whole: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
-			GPUTexture made = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
-				before = self.dev.queue.fence.submittedValue;
-				copies = self.dev.executed.copies;
-				i64 first = self.dev.added.copies;
-				self.copied(made);
-				i64 second = self.dev.added.copies;
-				self.copied(made);
-				// Some devices add copies for the buffer that the texels go to, as many each time.
-				added = second - first - (self.dev.added.copies - second);
-				self.found.push(f"a texture that is read twice: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
-			} finally { made.close(); }
-		} finally { bands.close(); } } finally { whole.close(); } } finally { drawn.close(); }
+		} finally {
+			drawn.close();
+		}
 	}
 
 	void wrong(string what, Function<void()> run) {
@@ -250,25 +324,50 @@ class Scenes {
 	}
 
 	void givenAway() {
-		GPUTexture color = self.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN); try {
-		GPUTexture other = self.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN); try {
-			TextureRegion all = TextureRegion(color.id, 0, 0, 16, 16);
-			// A refused submission changes nothing: `color` is still new.
-			self.wrong("in the same commands", () => { self.submit((encoder) => { giveAway(encoder, color.id); encoder.copyTextureToTexture(all, TextureRegion(other.id, 0, 0, 16, 16)); }); });
-			self.found.push(f"after it: {nonzero(self.copied(color))}");
-			self.submit((encoder) => giveAway(encoder, color.id));
-			self.wrong("loaded", () => { self.submit((encoder) => { encoder.beginRenderPass(ColorAttachmentDesc(color.id, GPULoadOp.Load)); encoder.endRenderPass(); }); });
-			self.wrong("copied", () => { self.copied(color); });
-			self.wrong("read", () => { color.readMipBytes(); });
-			self.wrong("written in part", () => { self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(color.id, 0, 0, 8, 8))); });
-			self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), all));
-			self.found.push(f"written whole: {nonzero(self.copied(color))}");
-		} finally { other.close(); } } finally { color.close(); }
+		GPUTexture color = self.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN);
+		try {
+			GPUTexture other = self.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN);
+			try {
+				TextureRegion all = TextureRegion(color.id, 0, 0, 16, 16);
+				// A refused submission changes nothing: `color` is still new.
+				self.wrong("in the same commands", () => {
+					self.submit((encoder) => {
+						giveAway(encoder, color.id);
+						encoder.copyTextureToTexture(all, TextureRegion(other.id, 0, 0, 16, 16));
+					});
+				});
+				self.found.push(f"after it: {nonzero(self.copied(color))}");
+				self.submit((encoder) => giveAway(encoder, color.id));
+				self.wrong("loaded", () => {
+					self.submit((encoder) => {
+						encoder.beginRenderPass(ColorAttachmentDesc(color.id, GPULoadOp.Load));
+						encoder.endRenderPass();
+					});
+				});
+				self.wrong("copied", () => {
+					self.copied(color);
+				});
+				self.wrong("read", () => {
+					color.readMipBytes();
+				});
+				self.wrong("written in part", () => {
+					self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(color.id, 0, 0, 8, 8)));
+				});
+				self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), all));
+				self.found.push(f"written whole: {nonzero(self.copied(color))}");
+			} finally {
+				other.close();
+			}
+		} finally {
+			color.close();
+		}
 	}
 
 	void frames() {
-		IGPUSwapchain chain = self.dev.createSwapchain(SwapchainDesc(40, 30)); try {
-			GPUBuffer to = self.dev.createBuffer(40 * 30 * 4, BUFFER_USAGE_COPY_DST); try {
+		IGPUSwapchain chain = self.dev.createSwapchain(SwapchainDesc(40, 30));
+		try {
+			GPUBuffer to = self.dev.createBuffer(40 * 30 * 4, BUFFER_USAGE_COPY_DST);
+			try {
 				MemoryRange<u8> bytes = MemoryRange.allocate<u8>(40 * 30 * 4);
 				string found = "";
 				// Two rounds over the frames of the swapchain: a pass fills each with ones after it was loaded and copied.
@@ -285,15 +384,21 @@ class Scenes {
 					found += f" {nonzero(bytes)}";
 				}
 				self.found.push(f"frames:{found}");
-			} finally { to.close(); }
+			} finally {
+				to.close();
+			}
 			self.dev.queue.drawFrame(chain, (encoder, frame) => {});
 			self.dev.queue.waitIdle();
 			SwapchainFrame? frame = chain.acquireNextDrawable(self.dev.queue.poll());
 			if (frame != null) {
 				self.wrong("a frame without content", () => chain.present(frame, self.submit((encoder) => {})));
-				self.wrong("a frame that was given away", () => { self.dev.queue.submitAndPresent(self.recorded((encoder) => giveAway(encoder, frame.textureId)), chain, frame); });
+				self.wrong("a frame that was given away", () => {
+					self.dev.queue.submitAndPresent(self.recorded((encoder) => giveAway(encoder, frame.textureId)), chain, frame);
+				});
 			}
-		} finally { chain.close(); }
+		} finally {
+			chain.close();
+		}
 	}
 
 	private GPUCommandBuffer recorded(Function<void(GPUCommandEncoder)> record) {
@@ -315,18 +420,25 @@ class Scenes {
 
 	/// The software device puts a pattern where a pass doesn't care, so that a program that relies on it looks wrong there.
 	void pattern() {
-		GPUTexture color = self.dev.createTexture(4, 2, GPUFormat.RGBA8Unorm, DRAWN); try {
-		GPUTexture depth = self.dev.createTexture(4, 2, GPUFormat.D32FloatStencil8, DRAWN); try {
-			self.submit((encoder) => {
-				encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id)], DepthStencilAttachmentDesc(depth.id, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store)));
-				encoder.endRenderPass();
-				encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, GPULoadOp.DontCare)], DepthStencilAttachmentDesc(depth.id, GPULoadOp.DontCare, stencilStoreOp = GPUStoreOp.Store)));
-				encoder.endRenderPass();
-			});
-			MemoryRange<u8> colors = color.readMipBytes();
-			MemoryRange<u8> depths = depth.readMipBytes();
-			self.found.push(f"pattern: {colors[0]} {colors[color.mipRowPitch(0)]} {Bytes.readF32LE(depths, 0)} {depths[4]}");
-		} finally { depth.close(); } } finally { color.close(); }
+		GPUTexture color = self.dev.createTexture(4, 2, GPUFormat.RGBA8Unorm, DRAWN);
+		try {
+			GPUTexture depth = self.dev.createTexture(4, 2, GPUFormat.D32FloatStencil8, DRAWN);
+			try {
+				self.submit((encoder) => {
+					encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id)], DepthStencilAttachmentDesc(depth.id, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store)));
+					encoder.endRenderPass();
+					encoder.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(color.id, GPULoadOp.DontCare)], DepthStencilAttachmentDesc(depth.id, GPULoadOp.DontCare, stencilStoreOp = GPUStoreOp.Store)));
+					encoder.endRenderPass();
+				});
+				MemoryRange<u8> colors = color.readMipBytes();
+				MemoryRange<u8> depths = depth.readMipBytes();
+				self.found.push(f"pattern: {colors[0]} {colors[color.mipRowPitch(0)]} {Bytes.readF32LE(depths, 0)} {depths[4]}");
+			} finally {
+				depth.close();
+			}
+		} finally {
+			color.close();
+		}
 	}
 }
 
@@ -338,7 +450,9 @@ void finds(GPUDevice device, Function<void(Scenes)> scene, Vector<string> expect
 }
 
 void checkCopies(GPUDevice device) {
-	finds(device, (scenes) => { scenes.copies(); }, [
+	finds(device, (scenes) => {
+		scenes.copies();
+	}, [
 		"new rgba8unorm: 0 from commands, 0 read", "new rgba8unorm: 0 from commands, 0 read", "new r32float: 0 from commands, 0 read", "new r32float: 0 from commands, 0 read",
 		"new rgba16float: 0 from commands, 0 read", "new rgba16float: 0 from commands, 0 read", "new r8unorm: 0 from commands, 0 read", "new r8unorm: 0 from commands, 0 read",
 	]);
@@ -354,7 +468,9 @@ void checkCopies(GPUDevice device) {
 }
 
 void checkParts(GPUDevice device) {
-	finds(device, (scenes) => { scenes.parts(); }, [
+	finds(device, (scenes) => {
+		scenes.parts();
+	}, [
 		"parts of 2: 1024 in level 1 of layer 2", "parts of 2: 1024 in level 1 of layer 2", "parts of 3: 1024 in level 1 of layer 2",
 		"parts of 3: 1024 in level 1 of layer 2", "parts of 4: 1024 in level 1 of layer 2", "parts of 4: 1024 in level 1 of layer 2",
 	]);
@@ -370,7 +486,9 @@ void checkParts(GPUDevice device) {
 }
 
 void checkRegions(GPUDevice device) {
-	finds(device, (scenes) => { scenes.regions(); }, ["a rectangle: 256", "rows read back: 4096", "rows: 8192"]);
+	finds(device, (scenes) => {
+		scenes.regions();
+	}, ["a rectangle: 256", "rows read back: 4096", "rows: 8192"]);
 }
 
 @test(timeoutMs = 60000) void theRestAroundARegionIsZeros() {
@@ -383,7 +501,9 @@ void checkRegions(GPUDevice device) {
 }
 
 void checkLoads(GPUDevice device) {
-	finds(device, (scenes) => { scenes.loads(); }, [
+	finds(device, (scenes) => {
+		scenes.loads();
+	}, [
 		"a loaded attachment: 0", "loaded samples: 0", "a loaded depth32float: 0", "only depth stored: 4608", "a loaded depth32float-stencil8: 0", "only depth stored: 4608",
 	]);
 }
@@ -398,7 +518,9 @@ void checkLoads(GPUDevice device) {
 }
 
 void checkShaderReads(GPUDevice device) {
-	finds(device, (scenes) => { scenes.shaderReads(); }, ["a sampled rgba8unorm: 0", "a sampled depth32float: 0"]);
+	finds(device, (scenes) => {
+		scenes.shaderReads();
+	}, ["a sampled rgba8unorm: 0", "a sampled depth32float: 0"]);
 }
 
 @test(timeoutMs = 60000) void shadersReadZerosFromNewTextures() {
@@ -411,7 +533,9 @@ void checkShaderReads(GPUDevice device) {
 }
 
 void checkShaderWrites(GPUDevice device) {
-	finds(device, (scenes) => { scenes.shaderWrites(); }, ["a shader's few texels: 128"]);
+	finds(device, (scenes) => {
+		scenes.shaderWrites();
+	}, ["a shader's few texels: 128"]);
 }
 
 @test(timeoutMs = 60000) void theTexelsThatAShaderLeftAreZeros() {
@@ -424,7 +548,9 @@ void checkShaderWrites(GPUDevice device) {
 }
 
 void checkCosts(GPUDevice device) {
-	finds(device, (scenes) => { scenes.costs(); }, ["textures that are written whole: 8 submissions, 8 copies, 0 added", "a texture that is read twice: 2 submissions, 2 copies, 1 added"]);
+	finds(device, (scenes) => {
+		scenes.costs();
+	}, ["textures that are written whole: 8 submissions, 8 copies, 0 added", "a texture that is read twice: 2 submissions, 2 copies, 1 added"]);
 }
 
 @test(timeoutMs = 60000) void texturesThatAreWrittenWholeCostNothingMore() {
@@ -437,7 +563,9 @@ void checkCosts(GPUDevice device) {
 }
 
 void checkGivenAway(GPUDevice device) {
-	finds(device, (scenes) => { scenes.givenAway(); }, [
+	finds(device, (scenes) => {
+		scenes.givenAway();
+	}, [
 		f"in the same commands: the copy's source {GONE} (command 2, copyTextureToTexture)", "after it: 0",
 		f"loaded: the color attachment {GONE} (command 0, beginRenderPass)", f"copied: the copy's texture {GONE} (command 0, copyTextureToBuffer)",
 		f"read: the texture {GONE}", f"written in part: the copy's texture {GONE} (command 0, copyBufferToTexture)", "written whole: 1024",
@@ -454,7 +582,9 @@ void checkGivenAway(GPUDevice device) {
 }
 
 void checkFrames(GPUDevice device) {
-	finds(device, (scenes) => { scenes.frames(); }, [
+	finds(device, (scenes) => {
+		scenes.frames();
+	}, [
 		"frames: 0 0 0 0 0 0 0 0",
 		"a frame without content: nothing was drawn into the frame to present: begin a render pass with it, or use GPUQueue.submitAndPresent, which fills it with zeros",
 		f"a frame that was given away: the frame to present {GONE}",
@@ -472,7 +602,11 @@ void checkFrames(GPUDevice device) {
 
 @test void theSoftwareDeviceHasAPatternWhereAPassDoesNotCare() {
 	// Its rows differ.
-	onSoftware((device) => { finds(device, (scenes) => { scenes.pattern(); }, ["pattern: 205 75 0.3 205"]); });
+	onSoftware((device) => {
+		finds(device, (scenes) => {
+			scenes.pattern();
+		}, ["pattern: 205 75 0.3 205"]);
+	});
 }
 
 /// Functions that a program registered, which don't say what they read and write.
@@ -487,21 +621,43 @@ void checkFrames(GPUDevice device) {
 			at.storeTexel2D(0, at.globalIdX, at.globalIdY, f32x4(1.0));
 		}
 	});
-	GPUDevice dev = GPUDevice.create(software, GPULimits()); try {
-	GPUComputePipeline adds = dev.createComputePipeline(ShaderModule.fromSoftware("adds", GPUShaderStage.Compute, 4, 4)); try {
-	GPUComputePipeline paints = dev.createComputePipeline(ShaderModule.fromSoftware("paints", GPUShaderStage.Compute, 4, 4)); try {
-	GPUTexture picture = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE); try {
-	GPUBuffer sums = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
-		Scenes scenes = Scenes(dev);
-		scenes.runOver(adds, picture, sums);
-		MemoryRange<u8> read = sums.readBytes(0, 64);
-		scenes.found.push(f"a registered function reads {Bytes.readF32LE(read, 0) - 1.0} {Bytes.readF32LE(read, 60) - 1.0} in a new texture");
-		GPUTexture painted = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_STORAGE); try {
-			scenes.runOver(paints, painted, sums);
-			scenes.found.push(f"a registered function's row: {nonzero(painted.readMipBytes())}");
-		} finally { painted.close(); }
-		scenes.submit((encoder) => giveAway(encoder, picture.id));
-		scenes.wrong("given to a registered function", () => scenes.runOver(adds, picture, sums));
-		Expect.equalItems(scenes.found, ["a registered function reads 0 0 in a new texture", "a registered function's row: 16", f"given to a registered function: the bound texture {GONE} (command 4, dispatch)"]);
-	} finally { sums.close(); } } finally { picture.close(); } } finally { paints.close(); } } finally { adds.close(); } } finally { dev.close(); }
+	GPUDevice dev = GPUDevice.create(software, GPULimits());
+	try {
+		GPUComputePipeline adds = dev.createComputePipeline(ShaderModule.fromSoftware("adds", GPUShaderStage.Compute, 4, 4));
+		try {
+			GPUComputePipeline paints = dev.createComputePipeline(ShaderModule.fromSoftware("paints", GPUShaderStage.Compute, 4, 4));
+			try {
+				GPUTexture picture = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE);
+				try {
+					GPUBuffer sums = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+					try {
+						Scenes scenes = Scenes(dev);
+						scenes.runOver(adds, picture, sums);
+						MemoryRange<u8> read = sums.readBytes(0, 64);
+						scenes.found.push(f"a registered function reads {Bytes.readF32LE(read, 0) - 1.0} {Bytes.readF32LE(read, 60) - 1.0} in a new texture");
+						GPUTexture painted = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_STORAGE);
+						try {
+							scenes.runOver(paints, painted, sums);
+							scenes.found.push(f"a registered function's row: {nonzero(painted.readMipBytes())}");
+						} finally {
+							painted.close();
+						}
+						scenes.submit((encoder) => giveAway(encoder, picture.id));
+						scenes.wrong("given to a registered function", () => scenes.runOver(adds, picture, sums));
+						Expect.equalItems(scenes.found, ["a registered function reads 0 0 in a new texture", "a registered function's row: 16", f"given to a registered function: the bound texture {GONE} (command 4, dispatch)"]);
+					} finally {
+						sums.close();
+					}
+				} finally {
+					picture.close();
+				}
+			} finally {
+				paints.close();
+			}
+		} finally {
+			adds.close();
+		}
+	} finally {
+		dev.close();
+	}
 }

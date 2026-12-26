@@ -18,7 +18,9 @@ struct Plane {
 		self.down = down;
 		Vector<i64> values = Vector<i64>(width * height);
 		for (i64 y = 0; y < height; y += 1) {
-			for (i64 x = 0; x < width; x += 1) { values.push(at(x, y)); }
+			for (i64 x = 0; x < width; x += 1) {
+				values.push(at(x, y));
+			}
 		}
 		self.values = values;
 	}
@@ -53,7 +55,9 @@ Vector<i64> zigzag() {
 		for (i64 k = 0; k <= diagonal; k += 1) {
 			i64 y = diagonal % 2 == 1 ? k : diagonal - k;
 			i64 x = diagonal - y;
-			if (x < 8 && y < 8) { order.push(y * 8 + x); }
+			if (x < 8 && y < 8) {
+				order.push(y * 8 + x);
+			}
 		}
 	}
 	return order;
@@ -73,7 +77,9 @@ class ScanBits {
 			self.count += 1;
 			if (self.count == 8) {
 				self.out.writeU8(u8(self.last));
-				if (self.last == 255) { self.out.writeU8(0); }
+				if (self.last == 255) {
+					self.out.writeU8(0);
+				}
 				self.last = 0;
 				self.count = 0;
 			}
@@ -82,13 +88,17 @@ class ScanBits {
 
 	/// Fills the last byte with ones.
 	void end() {
-		while (self.count > 0) { self.add(1, 1); }
+		while (self.count > 0) {
+			self.add(1, 1);
+		}
 	}
 
 	/// The number of bits that a coefficient takes.
 	static i64 sizeOf(i64 value) {
 		i64 size = 0;
-		while (Math.abs(value) >> size > 0) { size += 1; }
+		while (Math.abs(value) >> size > 0) {
+			size += 1;
+		}
 		return size;
 	}
 
@@ -128,14 +138,18 @@ class JPEGMaker {
 		for (i64 y = 0; y < 8; y += 1) {
 			for (i64 u = 0; u < 8; u += 1) {
 				f64 sum = 0.0;
-				for (i64 x = 0; x < 8; x += 1) { sum += f64(plane.at(blockX * 8 + x, blockY * 8 + y) - 128) * self.cosines[u * 8 + x]; }
+				for (i64 x = 0; x < 8; x += 1) {
+					sum += f64(plane.at(blockX * 8 + x, blockY * 8 + y) - 128) * self.cosines[u * 8 + x];
+				}
 				rows.push(sum);
 			}
 		}
 		Vector<i64> out = [];
 		for place in self.order {
 			f64 sum = 0.0;
-			for (i64 y = 0; y < 8; y += 1) { sum += rows[y * 8 + place % 8] * self.cosines[place / 8 * 8 + y]; }
+			for (i64 y = 0; y < 8; y += 1) {
+				sum += rows[y * 8 + place % 8] * self.cosines[place / 8 * 8 + y];
+			}
 			out.push(i64(Math.round(sum)));
 		}
 		return out;
@@ -162,7 +176,9 @@ class JPEGMaker {
 			bits.coefficient(block[k], size);
 			run = 0;
 		}
-		if (run > 0) { bits.add(0, 8); }
+		if (run > 0) {
+			bits.add(0, 8);
+		}
 	}
 
 	/// A scan over the blocks of one component, or over those of all of them if `only` is below 0.
@@ -204,7 +220,9 @@ class JPEGMaker {
 						bits.add(size, 4);
 						bits.coefficient(more, size);
 					}
-					if (hasOthers) { self.others(bits, block); }
+					if (hasOthers) {
+						self.others(bits, block);
+					}
 				}
 			}
 		}
@@ -227,11 +245,17 @@ class JPEGMaker {
 		Vector<i64> divisors = [0];
 		divisors.resize(65, 1);
 		Vector<i64> firstSizes = [0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-		for (i64 size = 0; size < 12; size += 1) { firstSizes.push(size); }
+		for (i64 size = 0; size < 12; size += 1) {
+			firstSizes.push(size);
+		}
 		Vector<i64> otherSizes = [16, 0, 0, 0, 0, 0, 0, 0, 176, 0, 0, 0, 0, 0, 0, 0, 0];
-		for (i64 run = 0; run < 16; run += 1) { otherSizes.push(run * 16); }
 		for (i64 run = 0; run < 16; run += 1) {
-			for (i64 size = 1; size < 11; size += 1) { otherSizes.push(run * 16 + size); }
+			otherSizes.push(run * 16);
+		}
+		for (i64 run = 0; run < 16; run += 1) {
+			for (i64 size = 1; size < 11; size += 1) {
+				otherSizes.push(run * 16 + size);
+			}
 		}
 		Vector<const MemoryRange<u8>> parts = [bytesOf([255, 0xD8])];
 		parts.extend(segments);
@@ -241,10 +265,14 @@ class JPEGMaker {
 		])));
 		parts.push(segment(0xC4, bytesOf(firstSizes)));
 		parts.push(segment(0xC4, bytesOf(otherSizes)));
-		if (self.layout.restart > 0) { parts.push(segment(0xDD, be16([self.layout.restart]))); }
+		if (self.layout.restart > 0) {
+			parts.push(segment(0xDD, be16([self.layout.restart])));
+		}
 		if (self.layout.progressive) {
 			parts.push(self.scan(-1, true, false, joined([bytesOf(every), zeros(3)])));
-			for (i64 c = 0; c < count; c += 1) { parts.push(self.scan(c, false, true, bytesOf([1, ids[c], 0, 1, 63, 0]))); }
+			for (i64 c = 0; c < count; c += 1) {
+				parts.push(self.scan(c, false, true, bytesOf([1, ids[c], 0, 1, 63, 0])));
+			}
 		} else {
 			parts.push(self.scan(-1, true, true, joined([bytesOf(every), bytesOf([0, 63, 0])])));
 		}
@@ -262,7 +290,9 @@ MemoryRange<u8> jpeg(Vector<Plane> planes, JPEGLayout layout = JPEGLayout(), Vec
 Vector<i64> restartsOf(const MemoryRange<u8> file) {
 	Vector<i64> found = [];
 	for (i64 at = 0; at + 1 < file.length; at += 1) {
-		if (file[at] == 255 && file[at + 1] >= 0xD0 && file[at + 1] <= 0xD7) { found.push(at); }
+		if (file[at] == 255 && file[at + 1] >= 0xD0 && file[at + 1] <= 0xD7) {
+			found.push(at);
+		}
 	}
 	return found;
 }
@@ -271,7 +301,9 @@ Vector<i64> restartsOf(const MemoryRange<u8> file) {
 Vector<i64> scansOf(const MemoryRange<u8> file) {
 	Vector<i64> found = [];
 	for (i64 at = 0; at + 1 < file.length; at += 1) {
-		if (file[at] == 255 && file[at + 1] == 0xDA) { found.push(at); }
+		if (file[at] == 255 && file[at + 1] == 0xDA) {
+			found.push(at);
+		}
 	}
 	return found;
 }

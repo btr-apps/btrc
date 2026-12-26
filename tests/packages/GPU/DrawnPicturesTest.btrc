@@ -70,7 +70,6 @@ f32x4 faded(f32x4 color, Vertex at) {
 	return point;
 }
 
-
 const i32 SIDE = 64;
 const u32 TARGET = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
 
@@ -229,21 +228,31 @@ void withScene(GPUDevice device, Function<void(Scene)> body) {
 }
 
 @test void theCPUDraws() {
-	onSoftware((device) => { withScene(device, draws); });
+	onSoftware((device) => {
+		withScene(device, draws);
+	});
 }
 
 @test void theCPUDoesNotReadPastABuffer() {
-	onSoftware((device) => { withScene(device, (scene) => {
-		Expect.throws(() => { scene.drawn(GPU.call(each, scene.points.argument()), GPU.call(plain, f32x4(1.0)), GPUFormat.RGBA8Unorm, 3, 5); }, "index 64 out of range for length 64");
-	}); });
+	onSoftware((device) => {
+		withScene(device, (scene) => {
+			Expect.throws(() => {
+				scene.drawn(GPU.call(each, scene.points.argument()), GPU.call(plain, f32x4(1.0)), GPUFormat.RGBA8Unorm, 3, 5);
+			}, "index 64 out of range for length 64");
+		});
+	});
 }
 
 @test void theGPUDrawsTheSame() {
 	Test.needs(TestNeed.GPU);
-	onBoth((gpu, cpu) => { withScene(gpu, (own) => { withScene(cpu, (right) => {
-		draws(own);
-		Expect.equal(apart(right.painted(0.0), own.painted(0.0), 1), 0, "flat sprites");
-		Expect.equal(apart(right.painted(3.0), own.painted(3.0), 2), 0, "sprites that lean");
-		Expect.equal(apart(right.numbered(), own.numbered(), 0), 0, "whole numbers");
-	}); }); });
+	onBoth((gpu, cpu) => {
+		withScene(gpu, (own) => {
+			withScene(cpu, (right) => {
+				draws(own);
+				Expect.equal(apart(right.painted(0.0), own.painted(0.0), 1), 0, "flat sprites");
+				Expect.equal(apart(right.painted(3.0), own.painted(3.0), 2), 0, "sprites that lean");
+				Expect.equal(apart(right.numbered(), own.numbered(), 0), 0, "whole numbers");
+			});
+		});
+	});
 }

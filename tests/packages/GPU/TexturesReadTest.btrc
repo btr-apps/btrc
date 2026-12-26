@@ -107,7 +107,8 @@ GPUTexture filled(GPUDevice dev, GPUTextureDesc desc) {
 	}
 	GPUTexture made = dev.createTextureWithDesc(desc);
 	try {
-		GPUBuffer from = dev.createBuffer(bytes.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+		GPUBuffer from = dev.createBuffer(bytes.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
 			from.writeBytes(0, bytes);
 			GPUCommandEncoder encoder = dev.createCommandEncoder();
 			for (i32 layer = 0; layer < desc.depthOrArrayLayers; layer += 1) {
@@ -117,7 +118,9 @@ GPUTexture filled(GPUDevice dev, GPUTextureDesc desc) {
 				encoder.generateMipmaps(made.id);
 			}
 			dev.queue.submit(encoder.finish());
-		} finally { from.close(); }
+		} finally {
+			from.close();
+		}
 	} catch (IError e) {
 		made.close();
 		throw e;
@@ -187,16 +190,22 @@ void formats(Rig own, Rig right) {
 			continue;
 		}
 		compare(webgpuFormatName(format), own, right, isSRGB(format) ? CLOSE : f32(0.0001), (rig) => {
-			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE)); try {
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE));
+			try {
 				return rig.run(GPU.call(texels, from.argument(), rig.to(), 0));
-			} finally { from.close(); }
+			} finally {
+				from.close();
+			}
 		});
 	}
 	for format in [GPUFormat.R16Uint, GPUFormat.R32Uint, GPUFormat.RG32Uint, GPUFormat.RGBA32Uint] {
 		compare(webgpuFormatName(format), own, right, 0.0, (rig) => {
-			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE)); try {
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE));
+			try {
 				return rig.run(GPU.call(numbers, from.argument(), rig.to(), 0));
-			} finally { from.close(); }
+			} finally {
+				from.close();
+			}
 		});
 	}
 }
@@ -210,10 +219,17 @@ void filters(Rig own, Rig right) {
 			}
 			SamplerDesc how = SamplerDesc(filter, filter, filter, mode, mode, mode, borderColor = GPUBorderColor.OpaqueWhite);
 			compare(f"address {i32(mode)}, filter {i32(filter)}", own, right, CLOSE, (rig) => {
-				GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE)); try {
-				GPUSampler sampler = rig.dev.createSampler(how); try {
-					return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 0.0));
-				} finally { sampler.close(); } } finally { from.close(); }
+				GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE));
+				try {
+					GPUSampler sampler = rig.dev.createSampler(how);
+					try {
+						return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 0.0));
+					} finally {
+						sampler.close();
+					}
+				} finally {
+					from.close();
+				}
 			});
 		}
 	}
@@ -221,84 +237,147 @@ void filters(Rig own, Rig right) {
 		// No level lies halfway between two, where a device may take either.
 		SamplerDesc how = SamplerDesc(mipFilter = mip, lodMinClamp = 0.6, lodMaxClamp = 2.4);
 		compare(f"levels, filter {i32(mip)}", own, right, CLOSE * 2.0, (rig) => {
-			GPUTexture from = filled(rig.dev, GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, USAGE, mipLevels = 5)); try {
-			GPUSampler sampler = rig.dev.createSampler(how); try {
-				return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 4.0));
-			} finally { sampler.close(); } } finally { from.close(); }
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, USAGE, mipLevels = 5));
+			try {
+				GPUSampler sampler = rig.dev.createSampler(how);
+				try {
+					return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 4.0));
+				} finally {
+					sampler.close();
+				}
+			} finally {
+				from.close();
+			}
 		});
 	}
 }
 
 void shapes(Rig own, Rig right) {
 	compare("layers", own, right, CLOSE * 3.0, (rig) => {
-		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 5)); try {
-		GPUSampler sampler = rig.dev.createSampler(); try {
-			return rig.run(GPU.call(layered, from.argument(), sampler.argument(), rig.to()));
-		} finally { sampler.close(); } } finally { from.close(); }
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 5));
+		try {
+			GPUSampler sampler = rig.dev.createSampler();
+			try {
+				return rig.run(GPU.call(layered, from.argument(), sampler.argument(), rig.to()));
+			} finally {
+				sampler.close();
+			}
+		} finally {
+			from.close();
+		}
 	});
 	compare("slices", own, right, CLOSE * 3.0, (rig) => {
-		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D3, 1, 6)); try {
-		GPUSampler sampler = rig.dev.createSampler(SamplerDesc(addressU = GPUAddressMode.Repeat, addressW = GPUAddressMode.MirrorRepeat)); try {
-			return rig.run(GPU.call(deep, from.argument(), sampler.argument(), rig.to()));
-		} finally { sampler.close(); } } finally { from.close(); }
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D3, 1, 6));
+		try {
+			GPUSampler sampler = rig.dev.createSampler(SamplerDesc(addressU = GPUAddressMode.Repeat, addressW = GPUAddressMode.MirrorRepeat));
+			try {
+				return rig.run(GPU.call(deep, from.argument(), sampler.argument(), rig.to()));
+			} finally {
+				sampler.close();
+			}
+		} finally {
+			from.close();
+		}
 	});
 	compare("two textures and two samplers", own, right, CLOSE * 5.0, (rig) => {
-		GPUTexture one = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE)); try {
-		GPUTexture two = filled(rig.dev, GPUTextureDesc(5, 7, GPUFormat.R8Unorm, USAGE)); try {
-		GPUSampler near = rig.dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest)); try {
-		GPUSampler smooth = rig.dev.createSampler(); try {
-			return rig.run(GPU.call(crossed, near.argument(), one.argument(), rig.to(), two.argument(), smooth.argument()));
-		} finally { smooth.close(); } } finally { near.close(); } } finally { two.close(); } } finally { one.close(); }
+		GPUTexture one = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE));
+		try {
+			GPUTexture two = filled(rig.dev, GPUTextureDesc(5, 7, GPUFormat.R8Unorm, USAGE));
+			try {
+				GPUSampler near = rig.dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest));
+				try {
+					GPUSampler smooth = rig.dev.createSampler();
+					try {
+						return rig.run(GPU.call(crossed, near.argument(), one.argument(), rig.to(), two.argument(), smooth.argument()));
+					} finally {
+						smooth.close();
+					}
+				} finally {
+					near.close();
+				}
+			} finally {
+				two.close();
+			}
+		} finally {
+			one.close();
+		}
 	});
 }
 
 /// Copies between textures and from one to a buffer, and a new texture, which has zeros.
 void copies(Rig own, Rig right) {
 	compare("a part of a copy in a new texture", own, right, 0.0001, (rig) => {
-		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 3)); try {
-		GPUTexture to = rig.dev.createTexture(20, 13, GPUFormat.RGBA8Unorm, USAGE); try {
-			GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
-			encoder.copyTextureToTexture(TextureRegion(from.id, 3, 2, 7, 5, 0, 2), TextureRegion(to.id, 9, 6, 7, 5));
-			rig.dev.queue.submit(encoder.finish());
-			return rig.run(GPU.call(texels, to.argument(), rig.to(), 0));
-		} finally { to.close(); } } finally { from.close(); }
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 3));
+		try {
+			GPUTexture to = rig.dev.createTexture(20, 13, GPUFormat.RGBA8Unorm, USAGE);
+			try {
+				GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
+				encoder.copyTextureToTexture(TextureRegion(from.id, 3, 2, 7, 5, 0, 2), TextureRegion(to.id, 9, 6, 7, 5));
+				rig.dev.queue.submit(encoder.finish());
+				return rig.run(GPU.call(texels, to.argument(), rig.to(), 0));
+			} finally {
+				to.close();
+			}
+		} finally {
+			from.close();
+		}
 	});
 	compare("bytes that are read back", own, right, 0.0, (rig) => {
-		GPUTexture from = filled(rig.dev, GPUTextureDesc(13, 9, GPUFormat.RG8Unorm, USAGE, GPUTextureDimension.D3, 1, 4)); try {
-		GPUBuffer rows = rig.dev.createBuffer(256 * 5, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC); try {
-			GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
-			encoder.copyTextureToBuffer(TextureRegion(from.id, 2, 3, 9, 5, 0, 3), BufferRows(rows.id, 0, 256));
-			rig.dev.queue.submit(encoder.finish());
-			Vector<f32> found = [];
-			MemoryRange<u8> copied = rows.readBytes(0, rows.byteLength);
-			MemoryRange<u8> read = from.readMipBytes(0, 2);
-			for (i64 i = 0; i < copied.length; i += 1) {
-				found.push(i % 256 < 18 ? f32(copied[i]) : f32(0.0));
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(13, 9, GPUFormat.RG8Unorm, USAGE, GPUTextureDimension.D3, 1, 4));
+		try {
+			GPUBuffer rows = rig.dev.createBuffer(256 * 5, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
+				encoder.copyTextureToBuffer(TextureRegion(from.id, 2, 3, 9, 5, 0, 3), BufferRows(rows.id, 0, 256));
+				rig.dev.queue.submit(encoder.finish());
+				Vector<f32> found = [];
+				MemoryRange<u8> copied = rows.readBytes(0, rows.byteLength);
+				MemoryRange<u8> read = from.readMipBytes(0, 2);
+				for (i64 i = 0; i < copied.length; i += 1) {
+					found.push(i % 256 < 18 ? f32(copied[i]) : f32(0.0));
+				}
+				for (i64 i = 0; i < 9 * 26; i += 1) {
+					found.push(f32(read[i / 26 * from.mipRowPitch(0) + i % 26]));
+				}
+				return found;
+			} finally {
+				rows.close();
 			}
-			for (i64 i = 0; i < 9 * 26; i += 1) {
-				found.push(f32(read[i / 26 * from.mipRowPitch(0) + i % 26]));
-			}
-			return found;
-		} finally { rows.close(); } } finally { from.close(); }
+		} finally {
+			from.close();
+		}
 	});
 }
 
 /// What every device refuses with the same words.
 void mistakes(Rig rig) {
-	GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA32Uint, USAGE)); try {
-		Expect.throws(() => { rig.run(GPU.call(texels, from.argument(), rig.to(), 0)); },
-			"the shader's texture 0 is rgba32uint, and the shader reads another kind of number");
-	} finally { from.close(); }
+	GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA32Uint, USAGE));
+	try {
+		Expect.throws(() => {
+			rig.run(GPU.call(texels, from.argument(), rig.to(), 0));
+		}, "the shader's texture 0 is rgba32uint, and the shader reads another kind of number");
+	} finally {
+		from.close();
+	}
 }
 
 /// Runs `body` with each GPU and the software device.
 void onRigs(Function<void(Rig, Rig)> body) {
-	onEachGPU((device) => { onSoftware((software) => {
-		Rig own = Rig(device); try {
-		Rig right = Rig(software); try {
-			body(own, right);
-		} finally { right.close(); } } finally { own.close(); }
-	}); });
+	onEachGPU((device) => {
+		onSoftware((software) => {
+			Rig own = Rig(device);
+			try {
+				Rig right = Rig(software);
+				try {
+					body(own, right);
+				} finally {
+					right.close();
+				}
+			} finally {
+				own.close();
+			}
+		});
+	});
 }
 
 @test(timeoutMs = 60000) void everyFormatIsReadAlike() {
@@ -323,5 +402,7 @@ void onRigs(Function<void(Rig, Rig)> body) {
 
 @test void aTextureOfAnotherKindOfNumberIsRefused() {
 	Test.needs(TestNeed.GPU);
-	onRigs((own, _right) => { mistakes(own); });
+	onRigs((own, _right) => {
+		mistakes(own);
+	});
 }

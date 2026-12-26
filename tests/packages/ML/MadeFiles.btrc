@@ -32,7 +32,11 @@ MemoryRange<u8> made(Function<void(ByteWriter)> write) {
 
 /// These parts, one after the other.
 MemoryRange<u8> joined(Vector<MemoryRange<u8>> parts) {
-	return made((out) => { for part in parts { out.writeBytes(part); } });
+	return made((out) => {
+		for part in parts {
+			out.writeBytes(part);
+		}
+	});
 }
 
 /// As many bytes of 0.
@@ -41,11 +45,17 @@ MemoryRange<u8> zeros(i64 count) {
 }
 
 MemoryRange<u8> u32Bytes(u32 value) {
-	return made((out) => { out.writeU32LE(value); });
+	return made((out) => {
+		out.writeU32LE(value);
+	});
 }
 
 MemoryRange<u8> f32Bytes(Vector<f32> values) {
-	return made((out) => { for value in values { out.writeF32LE(value); } });
+	return made((out) => {
+		for value in values {
+			out.writeF32LE(value);
+		}
+	});
 }
 
 /// A text of GGUF from its bytes: how many, and then these.

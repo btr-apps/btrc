@@ -31,7 +31,9 @@ Outcome decoded(MemoryRange<u8> whole, MemoryRange<u8> damaged) {
 				i64 y = block * 8 / image.width * 8 + i / 8;
 				isSame = isSame && image.colorAt(x, y).r == right.colorAt(x, y).r;
 			}
-			if (!isSame) { blocks.push(block); }
+			if (!isSame) {
+				blocks.push(block);
+			}
 		}
 		return Outcome(f"{image.completeRows} rows, {image.problem || "whole"}", blocks);
 	} catch (FormatError error) {
@@ -42,7 +44,9 @@ Outcome decoded(MemoryRange<u8> whole, MemoryRange<u8> damaged) {
 /// Where each interval of a file begins: the first one, with everything before it, and those after a restart marker.
 Vector<i64> startsOf(MemoryRange<u8> file) {
 	Vector<i64> starts = [0];
-	for at in restartsOf(file) { starts.push(at + 2); }
+	for at in restartsOf(file) {
+		starts.push(at + 2);
+	}
 	return starts;
 }
 
@@ -67,7 +71,9 @@ void losesIntervals(i64 restart, i64 first, Vector<i64> lost, bool progressive =
 	Expect.equal(found.said, f"{rows} rows, JPEG: expected restart marker, so only {rows} of 96 rows are whole", what);
 	Vector<i64> blocks = [];
 	for n in lost {
-		for (i64 block = n * restart; block < Math.min((n + 1) * restart, 72); block += 1) { blocks.push(block); }
+		for (i64 block = n * restart; block < Math.min((n + 1) * restart, 72); block += 1) {
+			blocks.push(block);
+		}
 	}
 	Expect.equalItems(found.blocks, blocks, what);
 }
@@ -96,7 +102,9 @@ void losesIntervals(i64 restart, i64 first, Vector<i64> lost, bool progressive =
 		Outcome found = decoded(whole, replaced(whole, markers[2] + 8, markers[3] - (damage.length > 0 ? 6 : 0), damage));
 		Expect.isTrue(found.said.startsWith("24 rows, JPEG: ") && found.said.endsWith(", so only 24 of 96 rows are whole"), found.said);
 		Expect.greaterThan(found.blocks.length, 0);
-		for block in found.blocks { Expect.isTrue(block >= 18 && block < 24, f"block {block}"); }
+		for block in found.blocks {
+			Expect.isTrue(block >= 18 && block < 24, f"block {block}");
+		}
 	}
 }
 
@@ -127,8 +135,7 @@ void losesIntervals(i64 restart, i64 first, Vector<i64> lost, bool progressive =
 	for file in [plain, marked, fine] {
 		looksWhole(file, file.sliceTo(file.length - 2), "96 rows, JPEG: the file ends without an end marker (EOI)");
 	}
-	Expect.equal(decoded(fine, replaced(fine, scans[scans.length - 2], scans[scans.length - 1], zeros(0))).said,
-		"0 rows, JPEG: a scan is missing, so only 0 of 96 rows are whole");
+	Expect.equal(decoded(fine, replaced(fine, scans[scans.length - 2], scans[scans.length - 1], zeros(0))).said, "0 rows, JPEG: a scan is missing, so only 0 of 96 rows are whole");
 	// The sixth scan of this file has the last bits of the coefficients whose bits before these are in the fourth.
 	MemoryRange<u8> file = File.readBytes("data/Libjpeg/progressive-gray.jpg");
 	Vector<i64> six = scansOf(file);
@@ -162,7 +169,6 @@ void losesIntervals(i64 restart, i64 first, Vector<i64> lost, bool progressive =
 	MemoryRange<u8> small = jpeg([flat(8, 8)]);
 	i64 frame = placeOf(small, bytesOf([0xFF, 0xC0]));
 	for marker in [i64(0xC9), 0xCA, 0xCD, 0xC5] {
-		Expect.equal(refused(replaced(small, frame + 1, frame + 2, bytesOf([marker]))),
-			marker == 0xC5 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
+		Expect.equal(refused(replaced(small, frame + 1, frame + 2, bytesOf([marker]))), marker == 0xC5 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
 	}
 }

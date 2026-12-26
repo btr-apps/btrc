@@ -4,7 +4,6 @@ import Library.Core.Math.Random;
 import Library.Image.{Color, Image, PixelFormat};
 import Library.Testing.Expect;
 
-
 f64 distance(f32x4 a, f32x4 b) {
 	f32x4 d = a - b;
 	return Math.max(Math.max(Math.abs(f64(d.r)), Math.abs(f64(d.g))), Math.max(Math.abs(f64(d.b)), Math.abs(f64(d.a))));

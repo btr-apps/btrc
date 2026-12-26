@@ -13,9 +13,13 @@ class LongFile implements IAudioStore, IAudioBytes {
 	public i64 length { get => self.size; }
 
 	public void writeAt(i64 offset, const MemoryRange<u8> bytes) {
-		if (offset > self.size) { throw StateError("a part is missing"); }
+		if (offset > self.size) {
+			throw StateError("a part is missing");
+		}
 		self.size = Math.max(self.size, offset + bytes.length);
-		for (i64 i = offset; i < Math.min(offset + bytes.length, self.front.length); i += 1) { self.front[i] = bytes[i - offset]; }
+		for (i64 i = offset; i < Math.min(offset + bytes.length, self.front.length); i += 1) {
+			self.front[i] = bytes[i - offset];
+		}
 		// A ring of the last bytes, which the header in front isn't one of.
 		for (i64 i = Math.max(Math.max(bytes.length - self.last.length, self.front.length - offset), 0); i < bytes.length; i += 1) {
 			self.last[(offset + i) % self.last.length] = bytes[i];
@@ -38,11 +42,15 @@ string found(LongFile file, i64 frames, i64 channels) {
 	file.readAt(0, name);
 	IAudioReader reader = openAudio(file);
 	Vector<MemoryRange<f32>> all = [];
-	for (i64 c = 0; c < channels; c += 1) { all.push(MemoryRange.allocate<f32>(8)); }
+	for (i64 c = 0; c < channels; c += 1) {
+		all.push(MemoryRange.allocate<f32>(8));
+	}
 	reader.seek(frames - 8);
 	bool isRight = reader.frameCount == frames && reader.read(all, 0, 8) == 8;
 	for (i64 c = 0; c < channels; c += 1) {
-		for (i64 i = 0; i < 8; i += 1) { isRight = isRight && all[c][i] == f32(frames - 8 + i - c); }
+		for (i64 i = 0; i < 8; i += 1) {
+			isRight = isRight && all[c][i] == f32(frames - 8 + i - c);
+		}
 	}
 	return f"{UTF8.decodeLossy(name)} {isRight}";
 }
@@ -57,7 +65,9 @@ string found(LongFile file, i64 frames, i64 channels) {
 	IAudioWriter writer = createAudio(file, AudioFileKind.WAV, 48000.0, channels, SampleFormat.F64);
 	i64 border = 4294967296 / frameBytes;
 	Vector<MemoryRange<f32>> part = [];
-	for (i64 c = 0; c < channels; c += 1) { part.push(MemoryRange.allocate<f32>(8192)); }
+	for (i64 c = 0; c < channels; c += 1) {
+		part.push(MemoryRange.allocate<f32>(8192));
+	}
 	Vector<string> seen = [];
 	while (writer.frameCount < border + 20) {
 		// Long parts up to the border, and single frames across it.
@@ -65,7 +75,9 @@ string found(LongFile file, i64 frames, i64 channels) {
 		count = count > 0 ? Math.min(count, 8192) : 1;
 		if (count == 1 || writer.frameCount + 8192 >= border - 20) {
 			for (i64 c = 0; c < channels; c += 1) {
-				for (i64 i = 0; i < count; i += 1) { part[c][i] = f32(writer.frameCount + i - c); }
+				for (i64 i = 0; i < count; i += 1) {
+					part[c][i] = f32(writer.frameCount + i - c);
+				}
 			}
 		}
 		writer.write(part, 0, count);

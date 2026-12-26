@@ -23,28 +23,21 @@ struct Bits {
 		i64 size = 12 * each.bits / 8;
 		for (i64 length = size - 1; length <= size + 1; length += 1) {
 			string head = "{" + entry("t", each.type, "3,4", 0, length) + "}";
-			Expect.equal(readSafetensors(safetensors(head, length)), length == size ? f"read t {size}"
-				: f"Safetensors: tensor 't' has {length} bytes, and its shape and type {each.type} take {size}");
+			Expect.equal(readSafetensors(safetensors(head, length)), length == size ? f"read t {size}" : f"Safetensors: tensor 't' has {length} bytes, and its shape and type {each.type} take {size}");
 		}
 	}
-	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F4", "3", 0, 2) + "}", 2)),
-		"Safetensors: tensor 't' has 3 values, which F4 can't store in whole bytes");
-	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F8", "3", 0, 3) + "}", 3)),
-		"Safetensors: tensor 't' has type F8, which the format doesn't have");
-	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F32", "1000000,1000000", 0, 4) + "}", 4)),
-		"Safetensors: tensor 't' has 4 bytes, and its shape and type F32 take 4000000000000");
-	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F32", "4294967296,4294967296", 0, 4) + "}", 4)),
-		"Safetensors: tensor element count overflow");
+	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F4", "3", 0, 2) + "}", 2)), "Safetensors: tensor 't' has 3 values, which F4 can't store in whole bytes");
+	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F8", "3", 0, 3) + "}", 3)), "Safetensors: tensor 't' has type F8, which the format doesn't have");
+	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F32", "1000000,1000000", 0, 4) + "}", 4)), "Safetensors: tensor 't' has 4 bytes, and its shape and type F32 take 4000000000000");
+	Expect.equal(readSafetensors(safetensors("{" + entry("t", "F32", "4294967296,4294967296", 0, 4) + "}", 4)), "Safetensors: tensor element count overflow");
 }
 
 @test void whatTheSafetensorsFormatForbidsIsRefused() {
 	string fields = "\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]";
 	string t = "\"t\":{" + fields + "}";
 	Expect.equal(readSafetensors(safetensors(" {" + t + "}", 4)), "Safetensors: the header doesn't start with '{'");
-	Expect.equal(readSafetensors(safetensors("{\"__metadata__\":{\"a\":\"1\"}," + t + ",\"__metadata__\":{\"b\":\"2\"}}", 4)),
-		"Safetensors: duplicate __metadata__");
-	Expect.equal(readSafetensors(safetensors("{\"__metadata__\":{\"a\":\"1\",\"a\":\"2\"}," + t + "}", 4)),
-		"Safetensors: duplicate metadata key 'a'");
+	Expect.equal(readSafetensors(safetensors("{\"__metadata__\":{\"a\":\"1\"}," + t + ",\"__metadata__\":{\"b\":\"2\"}}", 4)), "Safetensors: duplicate __metadata__");
+	Expect.equal(readSafetensors(safetensors("{\"__metadata__\":{\"a\":\"1\",\"a\":\"2\"}," + t + "}", 4)), "Safetensors: duplicate metadata key 'a'");
 	Expect.equal(readSafetensors(safetensors("{" + t + "," + t + "}", 4)), "Safetensors: duplicate tensor name 't'");
 	Map<string, string> again = {"dtype": "\"F32\"", "shape": "[1]", "data_offsets": "[0,4]", "note": "1"};
 	for name, value in again {
@@ -55,8 +48,7 @@ struct Bits {
 	// Two tensors of one name are wrong too where both ranges would fit beside each other.
 	Expect.equal(readSafetensors(safetensors("{" + t + "," + entry("t", "F32", "1", 4, 8) + "}", 8)), "Safetensors: duplicate tensor name 't'");
 	Expect.equal(readSafetensors(safetensors("{" + entry("a", "F32", "2", 0, 8) + "}", 4)), "Safetensors: tensor data_offsets out of bounds");
-	Expect.equal(readSafetensors(safetensors("{" + entry("a", "F32", "2", 0, 8) + "," + entry("b", "F32", "2", 4, 12) + "}", 12)),
-		"Safetensors: overlapping tensor data_offsets");
+	Expect.equal(readSafetensors(safetensors("{" + entry("a", "F32", "2", 0, 8) + "," + entry("b", "F32", "2", 4, 12) + "}", 12)), "Safetensors: overlapping tensor data_offsets");
 }
 
 /// A file with this many tensors of one number each, after `first` in its header.
@@ -84,9 +76,10 @@ MemoryRange<u8> manyTensors(i64 count, string first = "") {
 				found += 1;
 			}
 		}
-	}, () => { hash ^= Hash.ofBytes(file); });
+	}, () => {
+		hash ^= Hash.ofBytes(file);
+	});
 	Expect.equal(found, many);
 	Expect.equal(readSafetensors(manyTensors(many + 1)), "Safetensors: the header has more than 262144 tensors and metadata keys");
-	Expect.equal(readSafetensors(manyTensors(many, "\"__metadata__\":{\"a\":\"b\"},")),
-		"Safetensors: the header has more than 262144 tensors and metadata keys");
+	Expect.equal(readSafetensors(manyTensors(many, "\"__metadata__\":{\"a\":\"b\"},")), "Safetensors: the header has more than 262144 tensors and metadata keys");
 }

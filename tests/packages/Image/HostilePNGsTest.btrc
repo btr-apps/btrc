@@ -39,7 +39,9 @@ Image colorful() {
 @test void aDamagedPngIsRefusedOrSaysWhatIsMissing() {
 	MemoryRange<u8> file = PNGCodec.encode(colorful());
 	// A bit of the width, which the checksum of the header covers.
-	Expect.throws(() => { PNGCodec.decode(flipped(file, 16)); }, "CRC-32");
+	Expect.throws(() => {
+		PNGCodec.decode(flipped(file, 16));
+	}, "CRC-32");
 	Image cut = PNGCodec.decode(file.sliceTo(file.length - 10));
 	Expect.notNull(cut.problem);
 	Expect.equal(cut.completeRows, 9);
@@ -53,7 +55,9 @@ Image colorful() {
 	Expect.isTrue(isLimited, "a small file with a large image");
 	// The last byte of the data is one of its Adler-32, and the chunk has the right checksum for the wrong data.
 	Vector<MemoryRange<u8>> rows = [];
-	for (i64 y = 0; y < 9; y += 1) { rows.push(zeros(44)); }
+	for (i64 y = 0; y < 9; y += 1) {
+		rows.push(zeros(44));
+	}
 	MemoryRange<u8> data = storedZlib(unfiltered(rows));
 	Image unsure = PNGCodec.decode(joined([pngHead(11, 9, PNG_RGBA), chunk("IDAT", flipped(data, data.length - 1)), pngEnd()]));
 	Expect.notNull(unsure.problem);
@@ -63,7 +67,9 @@ Image colorful() {
 @test void whatBreaksTheOrderOfAPngIsRefused() {
 	// 272 bytes of data are under the limit of 512, and the 1,024 of the image aren't.
 	Vector<MemoryRange<u8>> rows = [];
-	for (i64 y = 0; y < 16; y += 1) { rows.push(zeros(16)); }
+	for (i64 y = 0; y < 16; y += 1) {
+		rows.push(zeros(16));
+	}
 	MemoryRange<u8> palette = chunk("PLTE", bytesOf([255, 0, 0]));
 	bool isLimited = false;
 	try {
@@ -78,10 +84,16 @@ Image colorful() {
 	MemoryRange<u8> data = chunk("IDAT", packed);
 	Image one = PNGCodec.decode(joined([head, data, pngEnd()]));
 	Expect.equal(one.problem || "whole", "whole");
-	Expect.throws(() => { PNGCodec.decode(joined([head, header, data, pngEnd()])); }, "PNG", "two headers");
+	Expect.throws(() => {
+		PNGCodec.decode(joined([head, header, data, pngEnd()]));
+	}, "PNG", "two headers");
 	Expect.throws(() => {
 		PNGCodec.decode(joined([head, chunk("IDAT", packed.sliceTo(2)), chunk("tEXt", zeros(0)), chunk("IDAT", packed.sliceFrom(2)), pngEnd()]));
 	}, "PNG", "a chunk between those of the data");
-	Expect.throws(() => { PNGCodec.decode(joined([head, data, palette, pngEnd()])); }, "PNG", "a palette after the data");
-	Expect.throws(() => { PNGCodec.decode(joined([head, chunk("sRGB", bytesOf([9])), data, pngEnd()])); }, "PNG", "no such intent");
+	Expect.throws(() => {
+		PNGCodec.decode(joined([head, data, palette, pngEnd()]));
+	}, "PNG", "a palette after the data");
+	Expect.throws(() => {
+		PNGCodec.decode(joined([head, chunk("sRGB", bytesOf([9])), data, pngEnd()]));
+	}, "PNG", "no such intent");
 }

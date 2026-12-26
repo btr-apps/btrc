@@ -5,7 +5,9 @@ import Library.Core.Bytes.ByteWriter;
 
 /// A stream that `PlainInflate` refuses.
 class PlainInflateError extends FormatError {
-	PlainInflateError(string text) { super(text); }
+	PlainInflateError(string text) {
+		super(text);
+	}
 }
 
 /// The codes of an alphabet from the length of each, as RFC 1951, 3.2.2 numbers them.
@@ -127,7 +129,9 @@ class PlainInflate {
 			lengths[order[i]] = self.bits(3);
 		}
 		i64 some = 0;
-		for length in lengths { some += length; }
+		for length in lengths {
+			some += length;
+		}
 		if (some == 0) {
 			throw PlainInflateError("too few codes");
 		}
@@ -147,7 +151,9 @@ class PlainInflate {
 			if (length < 0 || lengths.length + again > symbols + distances) {
 				throw PlainInflateError("lengths that repeat nothing, or too often");
 			}
-			for (i64 i = 0; i < again; i += 1) { lengths.push(length); }
+			for (i64 i = 0; i < again; i += 1) {
+				lengths.push(length);
+			}
 		}
 		if (lengths[256] == 0) {
 			throw PlainInflateError("no code for the end");
@@ -191,7 +197,9 @@ class PlainInflate {
 class Noise {
 	private u64 state;
 
-	Noise(u64 seed) { self.state = seed; }
+	Noise(u64 seed) {
+		self.state = seed;
+	}
 
 	/// A number from 0 to `count` - 1.
 	i64 below(i64 count) {
@@ -201,7 +209,9 @@ class Noise {
 
 	MemoryRange<u8> bytes(i64 count) {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		for (i64 i = 0; i < count; i += 1) { out[i] = u8(self.below(256)); }
+		for (i64 i = 0; i < count; i += 1) {
+			out[i] = u8(self.below(256));
+		}
 		return out;
 	}
 
@@ -210,12 +220,16 @@ class Noise {
 		Vector<MemoryRange<u8>> known = [];
 		for (i64 i = 0; i < 300; i += 1) {
 			MemoryRange<u8> word = MemoryRange.allocate<u8>(2 + self.below(7));
-			for (i64 k = 0; k < word.length; k += 1) { word[k] = u8(97 + self.below(26)); }
+			for (i64 k = 0; k < word.length; k += 1) {
+				word[k] = u8(97 + self.below(26));
+			}
 			known.push(word);
 		}
 		ByteWriter out = ByteWriter();
 		for (i64 i = 0; i < count; i += 1) {
-			if (i > 0) { out.writeU8(32); }
+			if (i > 0) {
+				out.writeU8(32);
+			}
 			out.writeBytes(known[self.below(300)]);
 		}
 		return out.toMemoryRange();
@@ -225,7 +239,9 @@ class Noise {
 /// These ranges, one after the other.
 MemoryRange<u8> inOrder(Vector<const MemoryRange<u8>> parts) {
 	ByteWriter out = ByteWriter();
-	for part in parts { out.writeBytes(part); }
+	for part in parts {
+		out.writeBytes(part);
+	}
 	return out.toMemoryRange();
 }
 
@@ -235,7 +251,9 @@ class PlainDeflate {
 	private i64 last = 0;
 	private i64 count = 0;
 
-	PlainDeflate() { self.number(3, 3); }
+	PlainDeflate() {
+		self.number(3, 3);
+	}
 
 	private void bit(i64 value) {
 		self.last += value << self.count;
@@ -249,23 +267,33 @@ class PlainDeflate {
 
 	/// A code, the highest bit first.
 	private void code(i64 value, i64 size) {
-		for (i64 n = size - 1; n >= 0; n -= 1) { self.bit(value >> n & 1); }
+		for (i64 n = size - 1; n >= 0; n -= 1) {
+			self.bit(value >> n & 1);
+		}
 	}
 
 	private void number(i64 value, i64 size) {
-		for (i64 n = 0; n < size; n += 1) { self.bit(value >> n & 1); }
+		for (i64 n = 0; n < size; n += 1) {
+			self.bit(value >> n & 1);
+		}
 	}
 
 	void plain(const MemoryRange<u8> bytes) {
 		for byte in bytes {
-			if (byte < 144) { self.code(0x30 + i64(byte), 8); } else { self.code(0x190 + i64(byte) - 144, 9); }
+			if (byte < 144) {
+				self.code(0x30 + i64(byte), 8);
+			} else {
+				self.code(0x190 + i64(byte) - 144, 9);
+			}
 		}
 	}
 
 	/// The number of bits after the first `kept` of `value`.
 	private static i64 bitsAfter(i64 value, i64 kept) {
 		i64 more = 0;
-		while (value >> more >= 1 << kept) { more += 1; }
+		while (value >> more >= 1 << kept) {
+			more += 1;
+		}
 		return more;
 	}
 
@@ -275,7 +303,11 @@ class PlainDeflate {
 		} else {
 			i64 more = PlainDeflate.bitsAfter(length - 3, 3);
 			i64 symbol = 257 + 4 * more + (length - 3 >> more);
-			if (symbol < 280) { self.code(symbol - 256, 7); } else { self.code(0b11000000 + symbol - 280, 8); }
+			if (symbol < 280) {
+				self.code(symbol - 256, 7);
+			} else {
+				self.code(0b11000000 + symbol - 280, 8);
+			}
 			self.number(length - 3 & (1 << more) - 1, more);
 		}
 		i64 more = PlainDeflate.bitsAfter(distance - 1, 2);
@@ -285,7 +317,9 @@ class PlainDeflate {
 
 	MemoryRange<u8> finish() {
 		self.code(0, 7);
-		while (self.count > 0) { self.bit(0); }
+		while (self.count > 0) {
+			self.bit(0);
+		}
 		return self.out.toMemoryRange();
 	}
 }

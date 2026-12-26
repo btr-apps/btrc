@@ -13,7 +13,8 @@ i64 submitEmpty(GPUDevice dev) {
 
 /// Rows of upload memory that are written one at a time arrive as a picture.
 void rows(GPUDevice dev) {
-	GPUTexture tex = dev.createTexture(70, 40, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC); try {
+	GPUTexture tex = dev.createTexture(70, 40, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC);
+	try {
 		UploadRing ring = UploadRing(dev, 65536, 32768);
 		GPUCommandEncoder enc = dev.createCommandEncoder("rows");
 		UploadSlice? to = ring.textureSlice(enc, GPUFormat.RGBA8Unorm, 64, 32);
@@ -25,10 +26,20 @@ void rows(GPUDevice dev) {
 				row.fill(u8(200 + y));
 				to.write(y * to.rowPitch + 128, row.sliceTo(128));
 			}
-			try { to.writeRow(32, row); Console.print("outside: accepted"); } catch (IError e) { Console.print(f"outside: {e.message()}"); }
+			try {
+				to.writeRow(32, row);
+				Console.print("outside: accepted");
+			} catch (IError e) {
+				Console.print(f"outside: {e.message()}");
+			}
 			to.copyToTexture(tex, 0, 0, 6, 8);
 			dev.queue.waitFor(dev.queue.submit(enc.finish()));
-			try { to.writeRow(0, row); Console.print("ended: accepted"); } catch (IError e) { Console.print(f"ended: {e.message()}"); }
+			try {
+				to.writeRow(0, row);
+				Console.print("ended: accepted");
+			} catch (IError e) {
+				Console.print(f"ended: {e.message()}");
+			}
 		}
 		MemoryRange<u8> got = tex.readMipBytes(0, 0);
 		i64 pitch = got.length / 40;
@@ -38,39 +49,48 @@ void rows(GPUDevice dev) {
 			wrong += i64(got[at]) == 100 + y && i64(got[at + 127]) == 100 + y && i64(got[at + 128]) == 200 + y && i64(got[at + 255]) == 200 + y ? 0 : 1;
 		}
 		Console.print(f"{wrong} wrong bytes");
-	} finally { tex.close(); }
+	} finally {
+		tex.close();
+	}
 }
 
 /// Jumps from place to place in a large picture, the last time to its corner, with two slots more than the view needs. A
 /// tile that is sharp stays so while it is in view, and no tile is made twice.
 void picture(GPUDevice dev) {
-	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 26, 16384, JobGroup(2, 1)); try {
-	Atomic<i64> made = Atomic<i64>(0);
-	TilePyramid pic = TilePyramid(store, 99990, 99990, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
-		made.add(tile.level == 0 ? 1 : 0);
-		paint(tile, stage, into, rowPitch);
-	}); try {
-		i64 wrong = 0;
-		i64 blurred = 0;
-		i64 needed = 0;
-		for (i64 place = 30; place >= 0; place -= 1) {
-			f64 x = 99930.0 - f64(place) * 1000.0;
-			Vector<bool> sharp = Vector<bool>();
-			sharp.resize(24, false);
-			for (i64 f = 0; f < 3000 && (f == 0 || !pic.isComplete); f += 1) {
-				frame(dev, store, pic, x, 99950.0, 86.0, 60.0, 1.0);
-				wrong += place == 0 ? wrongParts(pic, store, x, 99950.0, 86.0, 60.0, 1.0, 99990.0) : 0;
-				for (i64 i = 0; i < pic.drawCount; i += 1) {
-					TileDraw part = pic.drawAt(i);
-					bool now = part.mipLevel == 0 && Math.abs(part.width - (part.u1 - part.u0) * 16.0) < 0.01;
-					blurred += sharp[i] && !now ? 1 : 0;
-					sharp[i] = now;
+	TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 26, 16384, JobGroup(2, 1));
+	try {
+		Atomic<i64> made = Atomic<i64>(0);
+		TilePyramid pic = TilePyramid(store, 99990, 99990, (TileKey tile, TileLODState stage, MemoryRange<u8> into, i64 rowPitch) => {
+			made.add(tile.level == 0 ? 1 : 0);
+			paint(tile, stage, into, rowPitch);
+		});
+		try {
+			i64 wrong = 0;
+			i64 blurred = 0;
+			i64 needed = 0;
+			for (i64 place = 30; place >= 0; place -= 1) {
+				f64 x = 99930.0 - f64(place) * 1000.0;
+				Vector<bool> sharp = Vector<bool>();
+				sharp.resize(24, false);
+				for (i64 f = 0; f < 3000 && (f == 0 || !pic.isComplete); f += 1) {
+					frame(dev, store, pic, x, 99950.0, 86.0, 60.0, 1.0);
+					wrong += place == 0 ? wrongParts(pic, store, x, 99950.0, 86.0, 60.0, 1.0, 99990.0) : 0;
+					for (i64 i = 0; i < pic.drawCount; i += 1) {
+						TileDraw part = pic.drawAt(i);
+						bool now = part.mipLevel == 0 && Math.abs(part.width - (part.u1 - part.u0) * 16.0) < 0.01;
+						blurred += sharp[i] && !now ? 1 : 0;
+						sharp[i] = now;
+					}
 				}
+				needed += pic.drawCount;
 			}
-			needed += pic.drawCount;
+			Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn, {blurred} blurred again, {made.get() - needed} made again");
+		} finally {
+			pic.close();
 		}
-		Console.print(f"{wrong} wrong parts, complete {pic.isComplete}, {pic.drawCount} drawn, {blurred} blurred again, {made.get() - needed} made again");
-	} finally { pic.close(); } } finally { store.close(); }
+	} finally {
+		store.close();
+	}
 }
 
 /// A worker that has the memory of a tile, and writes it only when it's told to.
@@ -94,7 +114,9 @@ class Writer {
 				gate.pop();
 				into.fillRange(9, 0, into.length);
 				i64 wrong = 0;
-				for (i64 i = 0; i < into.length; i += 1) { wrong += into[i] == 9 ? 0 : 1; }
+				for (i64 i = 0; i < into.length; i += 1) {
+					wrong += into[i] == 9 ? 0 : 1;
+				}
 				written.push(wrong);
 			}
 		});
@@ -110,15 +132,21 @@ class Writer {
 	}
 
 	~Writer() {
-		try { self.gate.push(1); } catch (IError ignored) {}
+		try {
+			self.gate.push(1);
+		} catch (IError ignored) {}
 	}
 }
 
 /// A buffer that closes with it.
 class Other {
 	public GPUBuffer buffer;
-	public Other(@closes GPUBuffer buffer) { self.buffer = buffer; }
-	~Other() { self.buffer.close(); }
+	public Other(@closes GPUBuffer buffer) {
+		self.buffer = buffer;
+	}
+	~Other() {
+		self.buffer.close();
+	}
 }
 
 /// Closes the store, and the device too if `all`, while a worker still has the memory of a tile and writes it afterwards.
@@ -126,10 +154,14 @@ class Other {
 void closes(Function<GPUDevice()> open, bool all) {
 	Writer writer = Writer();
 	i64 wrong = 0;
-	GPUDevice dev = open(); try {
-		TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, JobGroup(1, 4), 2); try {
+	GPUDevice dev = open();
+	try {
+		TileStore store = TileStore(dev, 16, 16, GPUFormat.R8Unorm, 80, 4096, JobGroup(1, 4), 2);
+		try {
 			writer.start(dev, store);
-		} finally { store.close(); }
+		} finally {
+			store.close();
+		}
 		if (!all) {
 			MemoryRange<u8> sevens = MemoryRange.allocate<u8>(4096);
 			sevens.fill(7);
@@ -142,11 +174,17 @@ void closes(Function<GPUDevice()> open, bool all) {
 			wrong += writer.finish();
 			for other in others {
 				MemoryRange<u8> got = other.buffer.readBytes(0, sevens.length);
-				for (i64 i = 0; i < got.length; i += 1) { wrong += got[i] == 7 ? 0 : 1; }
+				for (i64 i = 0; i < got.length; i += 1) {
+					wrong += got[i] == 7 ? 0 : 1;
+				}
 			}
 		}
-	} finally { dev.close(); }
-	if (all) { wrong += writer.finish(); }
+	} finally {
+		dev.close();
+	}
+	if (all) {
+		wrong += writer.finish();
+	}
 	Console.print(f"{wrong} wrong bytes after closing");
 }
 

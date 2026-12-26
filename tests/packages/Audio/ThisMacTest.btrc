@@ -10,7 +10,9 @@ import Library.Testing.{Expect, Test};
 @test void theDefaultOutputCallsBackInStepWithTheClock() {
 	Test.needs(TestNeed.MacOS);
 	AudioDeviceHost host = AudioDeviceHost.system();
-	if (host.defaultOutput() == null) { return; }
+	if (host.defaultOutput() == null) {
+		return;
+	}
 	Counts counts = Counts();
 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), Silence(counts));
 	try {
@@ -54,7 +56,9 @@ Vector<i64> lateBlocks(AudioDeviceHost host) {
 		counts.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
 		stream.start();
 		// A busy machine plays fewer blocks in the same time, so this waits for the fourth late one and some after it.
-		for (i64 i = 0; i < 200 && counts.late < 4; i += 1) { Clock.sleepMillis(100); }
+		for (i64 i = 0; i < 200 && counts.late < 4; i += 1) {
+			Clock.sleepMillis(100);
+		}
 		Clock.sleepMillis(300);
 		stream.stop();
 		return [without, stream.xrunCount - without, counts.late];
@@ -67,7 +71,9 @@ Vector<i64> lateBlocks(AudioDeviceHost host) {
 	Test.needs(TestNeed.MacOS);
 	Test.needs(TestNeed.Alone);
 	AudioDeviceHost host = AudioDeviceHost.system();
-	if (host.defaultOutput() == null) { return; }
+	if (host.defaultOutput() == null) {
+		return;
+	}
 	Vector<i64> found = [];
 	// A busy machine can be late by itself once, not three times in a row.
 	for (i64 i = 0; i < 3 && found != [0, 4, 4]; i += 1) {

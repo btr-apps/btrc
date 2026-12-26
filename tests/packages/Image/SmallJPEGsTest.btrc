@@ -28,14 +28,18 @@ import ImageTests.{MadeBytes, MadeJPEG};
 	Test.needs(TestNeed.MacOS);
 	Image image = Image.allocate(24, 16);
 	for (i64 y = 0; y < 16; y += 1) {
-		for (i64 x = 0; x < 24; x += 1) { image.setColorAt(x, y, Color(u8(x * 10), u8(y * 15), 140)); }
+		for (i64 x = 0; x < 24; x += 1) {
+			image.setColorAt(x, y, Color(u8(x * 10), u8(y * 15), 140));
+		}
 	}
 	TestDir folder = TestDir.create();
 	try {
 		folder.writeBytes("half.jpg", JPEGCodec.encode(image, 90, true));
 		ProcessOutput result = Process.run("/usr/bin/sips", ["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", folder.path("half.jpg")]);
 		Expect.equal(result.exitCode, 0, result.stderr);
-		for said in ["pixelWidth: 24", "pixelHeight: 16", "format: jpeg"] { Expect.contains(result.stdout, said); }
+		for said in ["pixelWidth: 24", "pixelHeight: 16", "format: jpeg"] {
+			Expect.contains(result.stdout, said);
+		}
 	} finally {
 		folder.close();
 	}

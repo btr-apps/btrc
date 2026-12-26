@@ -14,18 +14,42 @@ const u32 COUNT = 8192;
 
 /// Sums and differences of products, which a GPU likes to fuse.
 @dsp u32 products(u32 which, u32 i) {
-	if (which == 0) { return bits(near(i) * near(i + 7) + near(i + 13)); } // scalar
-	if (which == 1) { return bits(near(i) * near(i + 7) - near(i + 5) * near(i + 13)); } // difference
-	if (which == 2) { return bits(Math.fma(near(i), near(i + 7), near(i + 13))); } // fma
-	if (which == 3) { return bits((lanes(i) * lanes(i + 7) + lanes(i + 13)).y); } // vector
-	if (which == 4) { return bits((lanes(i).xyz * near(i) - lanes(i + 13).xyz).z); } // vector3
-	if (which == 5) { return bits(dot(lanes(i).xy, lanes(i + 7).zw)); } // dot2
-	if (which == 6) { return bits(dot(lanes(i).xyz, lanes(i + 7).xyz)); } // dot3
-	if (which == 7) { return bits(dot(lanes(i), lanes(i + 7))); } // dot4
-	if (which == 8) { return bits(cross(lanes(i).xyz, lanes(i + 7).xyz).y); } // cross
-	if (which == 9) { return bits(reflect(lanes(i).xyz, lanes(i + 7).xyz).x); } // reflect
-	if (which == 10) { return bits(matmul(columns(i), lanes(i + 7)).x); } // matrix by vector
-	if (which == 11) { return bits((columns(i) * columns(i + 7))[2].w); } // matrix by matrix
+	if (which == 0) {
+		return bits(near(i) * near(i + 7) + near(i + 13));
+	} // scalar
+	if (which == 1) {
+		return bits(near(i) * near(i + 7) - near(i + 5) * near(i + 13));
+	} // difference
+	if (which == 2) {
+		return bits(Math.fma(near(i), near(i + 7), near(i + 13)));
+	} // fma
+	if (which == 3) {
+		return bits((lanes(i) * lanes(i + 7) + lanes(i + 13)).y);
+	} // vector
+	if (which == 4) {
+		return bits((lanes(i).xyz * near(i) - lanes(i + 13).xyz).z);
+	} // vector3
+	if (which == 5) {
+		return bits(dot(lanes(i).xy, lanes(i + 7).zw));
+	} // dot2
+	if (which == 6) {
+		return bits(dot(lanes(i).xyz, lanes(i + 7).xyz));
+	} // dot3
+	if (which == 7) {
+		return bits(dot(lanes(i), lanes(i + 7)));
+	} // dot4
+	if (which == 8) {
+		return bits(cross(lanes(i).xyz, lanes(i + 7).xyz).y);
+	} // cross
+	if (which == 9) {
+		return bits(reflect(lanes(i).xyz, lanes(i + 7).xyz).x);
+	} // reflect
+	if (which == 10) {
+		return bits(matmul(columns(i), lanes(i + 7)).x);
+	} // matrix by vector
+	if (which == 11) {
+		return bits((columns(i) * columns(i + 7))[2].w);
+	} // matrix by matrix
 	return 0;
 }
 
@@ -36,36 +60,96 @@ const u32 COUNT = 8192;
 
 /// Functions whose results every device can give exactly.
 @dsp u32 smallFunctions(u32 which, u32 i) {
-	if (which == 0) { return bits(abs(normal(i))); } // abs
-	if (which == 1) { return bits(floor(normal(i))); } // floor
-	if (which == 2) { return bits(ceil(normal(i))); } // ceil
-	if (which == 3) { return bits(trunc(normal(i))); } // trunc
-	if (which == 4) { return bits(round(normal(i))); } // round
-	if (which == 5) { return bits(fract(normal(i))); } // fract
-	if (which == 6) { return bits(sign(normal(i))); } // sign
-	if (which == 7) { return bits(min(normal(i), other(i))); } // min
-	if (which == 8) { return bits(max(normal(i), other(i))); } // max
-	if (which == 9) { return bits(clamp(normal(i), -1.5, 2.0)); } // clamp
-	if (which == 10) { return bits(step(normal(i), other(i))); } // step
-	if (which == 11) { return bits(mix(near(i), near(i + 7), abs(near(i + 13)) * 0.25)); } // mix
-	if (which == 12) { return bits(mix(near(i), near(i + 7), 1.0)); } // mix at 1
-	if (which == 13) { return bits(clamp(lanes(i), 0.0, 1.0).z); } // clamped lane
-	if (which == 14) { return bits(sqrt(normal(i))); } // sqrt
-	if (which == 15) { return bits(near(i) / near(i + 7)); } // quotient
-	if (which == 16) { return bits(length(lanes(i))); } // length
-	if (which == 17) { return bits(smoothstep(-4.0, 4.0, near(i))); } // smoothstep
-	if (which == 18) { return bits(unpackUnorm4x8(mixed(i)).y); } // unpacked unorm8
-	if (which == 19) { return bits(unpackSnorm4x8(mixed(i)).z); } // unpacked snorm8
-	if (which == 20) { return bits(unpackUnorm2x16(mixed(i)).y); } // unpacked unorm16
-	if (which == 21) { return bits(unpackSnorm2x16(mixed(i)).x); } // unpacked snorm16
-	if (which == 22) { return countOneBits(i * mixed(i)); } // ones
-	if (which == 23) { return countLeadingZeros(mixed(i) >> (i & 31) >> (i >> 5 & 1)); } // leading
-	if (which == 24) { return countTrailingZeros(mixed(i) << (i & 31) << (i >> 5 & 1)); } // trailing
-	if (which == 25) { return reverseBits(mixed(i)); } // reversed
-	if (which == 26) { return packUnorm4x8(f32x4(wide(i), near(i) * 0.5, normal(i), other(i))); } // unorm8
-	if (which == 27) { return packSnorm4x8(f32x4(wide(i), near(i) * 0.5, normal(i), other(i))); } // snorm8
-	if (which == 28) { return packUnorm2x16(f32x2(normal(i), near(i) * 0.5)); } // unorm16
-	if (which == 29) { return packSnorm2x16(f32x2(near(i) * 0.5, normal(i))); } // snorm16
+	if (which == 0) {
+		return bits(abs(normal(i)));
+	} // abs
+	if (which == 1) {
+		return bits(floor(normal(i)));
+	} // floor
+	if (which == 2) {
+		return bits(ceil(normal(i)));
+	} // ceil
+	if (which == 3) {
+		return bits(trunc(normal(i)));
+	} // trunc
+	if (which == 4) {
+		return bits(round(normal(i)));
+	} // round
+	if (which == 5) {
+		return bits(fract(normal(i)));
+	} // fract
+	if (which == 6) {
+		return bits(sign(normal(i)));
+	} // sign
+	if (which == 7) {
+		return bits(min(normal(i), other(i)));
+	} // min
+	if (which == 8) {
+		return bits(max(normal(i), other(i)));
+	} // max
+	if (which == 9) {
+		return bits(clamp(normal(i), -1.5, 2.0));
+	} // clamp
+	if (which == 10) {
+		return bits(step(normal(i), other(i)));
+	} // step
+	if (which == 11) {
+		return bits(mix(near(i), near(i + 7), abs(near(i + 13)) * 0.25));
+	} // mix
+	if (which == 12) {
+		return bits(mix(near(i), near(i + 7), 1.0));
+	} // mix at 1
+	if (which == 13) {
+		return bits(clamp(lanes(i), 0.0, 1.0).z);
+	} // clamped lane
+	if (which == 14) {
+		return bits(sqrt(normal(i)));
+	} // sqrt
+	if (which == 15) {
+		return bits(near(i) / near(i + 7));
+	} // quotient
+	if (which == 16) {
+		return bits(length(lanes(i)));
+	} // length
+	if (which == 17) {
+		return bits(smoothstep(-4.0, 4.0, near(i)));
+	} // smoothstep
+	if (which == 18) {
+		return bits(unpackUnorm4x8(mixed(i)).y);
+	} // unpacked unorm8
+	if (which == 19) {
+		return bits(unpackSnorm4x8(mixed(i)).z);
+	} // unpacked snorm8
+	if (which == 20) {
+		return bits(unpackUnorm2x16(mixed(i)).y);
+	} // unpacked unorm16
+	if (which == 21) {
+		return bits(unpackSnorm2x16(mixed(i)).x);
+	} // unpacked snorm16
+	if (which == 22) {
+		return countOneBits(i * mixed(i));
+	} // ones
+	if (which == 23) {
+		return countLeadingZeros(mixed(i) >> (i & 31) >> (i >> 5 & 1));
+	} // leading
+	if (which == 24) {
+		return countTrailingZeros(mixed(i) << (i & 31) << (i >> 5 & 1));
+	} // trailing
+	if (which == 25) {
+		return reverseBits(mixed(i));
+	} // reversed
+	if (which == 26) {
+		return packUnorm4x8(f32x4(wide(i), near(i) * 0.5, normal(i), other(i)));
+	} // unorm8
+	if (which == 27) {
+		return packSnorm4x8(f32x4(wide(i), near(i) * 0.5, normal(i), other(i)));
+	} // snorm8
+	if (which == 28) {
+		return packUnorm2x16(f32x2(normal(i), near(i) * 0.5));
+	} // unorm16
+	if (which == 29) {
+		return packSnorm2x16(f32x2(near(i) * 0.5, normal(i)));
+	} // snorm16
 	return 0;
 }
 
@@ -76,18 +160,42 @@ const u32 COUNT = 8192;
 
 /// Numbers that a whole type doesn't have: `wide` gives every exponent, both infinities and NaN.
 @dsp u32 limits(u32 which, u32 i) {
-	if (which == 0) { return u32(i32(wide(i))); } // i32
-	if (which == 1) { return u32(wide(i)); } // u32
-	if (which == 2) { return u32(i32(f32x2(wide(i), other(i)).y)); } // vector lane
-	if (which == 3) { return u32(i32(i8(wide(i)))); } // i8
-	if (which == 4) { return u32(u8(wide(i))); } // u8
-	if (which == 5) { return u32(i32(i16(wide(i)))); } // i16
-	if (which == 6) { return u32(u16(wide(i))); } // u16
-	if (which == 7) { return u32(i64(wide(i))); } // i64
-	if (which == 8) { return u32(i64(wide(i)) >> 32); } // i64 high
-	if (which == 9) { return u32(u64(wide(i))); } // u64
-	if (which == 10) { return u32(u64(wide(i)) >> 32); } // u64 high
-	if (which == 11) { return u32(i32(i8(f16(floor(clamp(normal(i), -1024.0, 1024.0)))))); } // i8 from f16
+	if (which == 0) {
+		return u32(i32(wide(i)));
+	} // i32
+	if (which == 1) {
+		return u32(wide(i));
+	} // u32
+	if (which == 2) {
+		return u32(i32(f32x2(wide(i), other(i)).y));
+	} // vector lane
+	if (which == 3) {
+		return u32(i32(i8(wide(i))));
+	} // i8
+	if (which == 4) {
+		return u32(u8(wide(i)));
+	} // u8
+	if (which == 5) {
+		return u32(i32(i16(wide(i))));
+	} // i16
+	if (which == 6) {
+		return u32(u16(wide(i)));
+	} // u16
+	if (which == 7) {
+		return u32(i64(wide(i)));
+	} // i64
+	if (which == 8) {
+		return u32(i64(wide(i)) >> 32);
+	} // i64 high
+	if (which == 9) {
+		return u32(u64(wide(i)));
+	} // u64
+	if (which == 10) {
+		return u32(u64(wide(i)) >> 32);
+	} // u64 high
+	if (which == 11) {
+		return u32(i32(i8(f16(floor(clamp(normal(i), -1024.0, 1024.0))))));
+	} // i8 from f16
 	return 0;
 }
 
@@ -98,18 +206,42 @@ const u32 COUNT = 8192;
 
 /// The functions that btrc computes itself, so that each device gives the same bits.
 @dsp u32 functions(u32 which, u32 i) {
-	if (which == 0) { return bits(exp(wide(i))); } // exp(x)
-	if (which == 1) { return bits(exp2(wide(i))); } // exp2(x)
-	if (which == 2) { return bits(log(wide(i))); } // log(x)
-	if (which == 3) { return bits(log2(wide(i))); } // log2(x)
-	if (which == 4) { return bits(sin(wide(i))); } // sin(x)
-	if (which == 5) { return bits(cos(wide(i))); } // cos(x)
-	if (which == 6) { return bits(tan(wide(i))); } // tan(x)
-	if (which == 7) { return bits(atan(wide(i))); } // atan(x)
-	if (which == 8) { return bits(tanh(wide(i))); } // tanh(x)
-	if (which == 9) { return bits(pow(wide(i), wide(mixed(i) & 8191))); } // pow(x, y)
-	if (which == 10) { return bits(pow(wide(i), whole(wide(mixed(i) & 8191)))); } // pow(x, whole(y))
-	if (which == 11) { return bits(atan2(wide(i), wide(mixed(i) & 8191))); } // atan2(x, y)
+	if (which == 0) {
+		return bits(exp(wide(i)));
+	} // exp(x)
+	if (which == 1) {
+		return bits(exp2(wide(i)));
+	} // exp2(x)
+	if (which == 2) {
+		return bits(log(wide(i)));
+	} // log(x)
+	if (which == 3) {
+		return bits(log2(wide(i)));
+	} // log2(x)
+	if (which == 4) {
+		return bits(sin(wide(i)));
+	} // sin(x)
+	if (which == 5) {
+		return bits(cos(wide(i)));
+	} // cos(x)
+	if (which == 6) {
+		return bits(tan(wide(i)));
+	} // tan(x)
+	if (which == 7) {
+		return bits(atan(wide(i)));
+	} // atan(x)
+	if (which == 8) {
+		return bits(tanh(wide(i)));
+	} // tanh(x)
+	if (which == 9) {
+		return bits(pow(wide(i), wide(mixed(i) & 8191)));
+	} // pow(x, y)
+	if (which == 10) {
+		return bits(pow(wide(i), whole(wide(mixed(i) & 8191))));
+	} // pow(x, whole(y))
+	if (which == 11) {
+		return bits(atan2(wide(i), wide(mixed(i) & 8191)));
+	} // atan2(x, y)
 	return 0;
 }
 
@@ -177,7 +309,9 @@ void compares(GPUDevice device, Vector<string> names, Function<GPUCall(GPUBuffer
 		"scalar", "difference", "fma", "vector", "vector3", "dot2", "dot3", "dot4", "cross", "reflect", "matrix by vector",
 		"matrix by matrix",
 	];
-	onEachGPU((device) => { compares(device, names, (output) => GPU.call(productsKernel, output.argument()), products); });
+	onEachGPU((device) => {
+		compares(device, names, (output) => GPU.call(productsKernel, output.argument()), products);
+	});
 }
 
 @test(timeoutMs = 60000) void smallFunctionsHaveTheBitsOfTheCPU() {
@@ -187,7 +321,9 @@ void compares(GPUDevice device, Vector<string> names, Function<GPUCall(GPUBuffer
 		"clamped lane", "sqrt", "quotient", "length", "smoothstep", "unpacked unorm8", "unpacked snorm8", "unpacked unorm16",
 		"unpacked snorm16", "ones", "leading", "trailing", "reversed", "unorm8", "snorm8", "unorm16", "snorm16",
 	];
-	onEachGPU((device) => { compares(device, names, (output) => GPU.call(smallFunctionsKernel, output.argument()), smallFunctions); });
+	onEachGPU((device) => {
+		compares(device, names, (output) => GPU.call(smallFunctionsKernel, output.argument()), smallFunctions);
+	});
 }
 
 @test(timeoutMs = 60000) void wholeTypesStopAtTheirLimits() {
@@ -195,7 +331,9 @@ void compares(GPUDevice device, Vector<string> names, Function<GPUCall(GPUBuffer
 	Vector<string> names = [
 		"i32", "u32", "vector lane", "i8", "u8", "i16", "u16", "i64", "i64 high", "u64", "u64 high", "i8 from f16",
 	];
-	onEachGPU((device) => { compares(device, names, (output) => GPU.call(limitsKernel, output.argument()), limits); });
+	onEachGPU((device) => {
+		compares(device, names, (output) => GPU.call(limitsKernel, output.argument()), limits);
+	});
 }
 
 @test(timeoutMs = 60000) void functionsHaveTheBitsOfTheCPU() {
@@ -204,5 +342,7 @@ void compares(GPUDevice device, Vector<string> names, Function<GPUCall(GPUBuffer
 		"exp(x)", "exp2(x)", "log(x)", "log2(x)", "sin(x)", "cos(x)", "tan(x)", "atan(x)", "tanh(x)", "pow(x, y)",
 		"pow(x, whole(y))", "atan2(x, y)",
 	];
-	onEachGPU((device) => { compares(device, names, (output) => GPU.call(functionsKernel, output.argument()), functions); });
+	onEachGPU((device) => {
+		compares(device, names, (output) => GPU.call(functionsKernel, output.argument()), functions);
+	});
 }

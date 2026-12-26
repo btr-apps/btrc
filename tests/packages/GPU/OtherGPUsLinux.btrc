@@ -20,7 +20,7 @@ GPUDevice? openedCUDA() {
 	try {
 		return GPUDevice.create(CUDABackend.open());
 	} catch (IError error) {
-		if (!error.message().contains("CUDA found no GPU") || (Env.get("BTRC_EXPECT_GPUS") ?? "").split(",").contains("cuda")) {
+		if (!error.message().contains("CUDA found no GPU") || (Env.get("BTRC_EXPECT_GPUS") || "").split(",").contains("cuda")) {
 			throw error;
 		}
 		return null;

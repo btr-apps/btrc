@@ -12,17 +12,22 @@ void reads(Noise random, i64 colorType, i64 depth, bool isInterlaced, bool isKey
 	i64 channels = channelsOf(colorType);
 	i64 top = (1 << depth) - 1;
 	Vector<i64> samples = [];
-	for (i64 i = 0; i < width * height * channels; i += 1) { samples.push(random.below(top + 1)); }
+	for (i64 i = 0; i < width * height * channels; i += 1) {
+		samples.push(random.below(top + 1));
+	}
 	bool hasPalette = colorType == PNG_PALETTE;
 	MemoryRange<u8> palette = random.bytes(hasPalette ? 3 << depth : 0);
 	MemoryRange<u8> alphas = random.bytes(2);
 	Vector<const MemoryRange<u8>> more = [];
-	if (hasPalette) { more.push(chunk("PLTE", palette)); }
-	if (isKeyed) { more.push(chunk("tRNS", hasPalette ? alphas : be16(samples.slice(0, channels)))); }
+	if (hasPalette) {
+		more.push(chunk("PLTE", palette));
+	}
+	if (isKeyed) {
+		more.push(chunk("tRNS", hasPalette ? alphas : be16(samples.slice(0, channels))));
+	}
 	bool hasAlpha = colorType == PNG_GRAY_ALPHA || colorType == PNG_RGBA;
 	bool hasColors = colorType == PNG_RGB || colorType == PNG_RGBA;
-	PixelFormat format = depth == 16 ? PixelFormat.RGBA16
-		: isKeyed || hasAlpha ? PixelFormat.RGBA8 : colorType == PNG_GRAY ? PixelFormat.Gray8 : colorType == PNG_RGB ? PixelFormat.RGB8 : PixelFormat.RGBA8;
+	PixelFormat format = depth == 16 ? PixelFormat.RGBA16 : isKeyed || hasAlpha ? PixelFormat.RGBA8 : colorType == PNG_GRAY ? PixelFormat.Gray8 : colorType == PNG_RGB ? PixelFormat.RGB8 : PixelFormat.RGBA8;
 	i64 scale = top < 255 ? 255 / top : 1;
 	MemoryRange<u8> wanted = made((out) => {
 		for (i64 at = 0; at < samples.length; at += channels) {
@@ -32,12 +37,17 @@ void reads(Noise random, i64 colorType, i64 depth, bool isInterlaced, bool isKey
 				pixel = [i64(palette[v * 3]), i64(palette[v * 3 + 1]), i64(palette[v * 3 + 2]), isKeyed && v < 2 ? i64(alphas[v]) : 255];
 			} else {
 				bool isKey = isKeyed;
-				for (i64 c = 0; c < channels; c += 1) { isKey = isKey && samples[at + c] == samples[c]; }
-				pixel = [v * scale, samples[at + (hasColors ? 1 : 0)] * scale, samples[at + (hasColors ? 2 : 0)] * scale,
-					(hasAlpha ? samples[at + channels - 1] : isKey ? 0 : top) * scale];
+				for (i64 c = 0; c < channels; c += 1) {
+					isKey = isKey && samples[at + c] == samples[c];
+				}
+				pixel = [v * scale, samples[at + (hasColors ? 1 : 0)] * scale, samples[at + (hasColors ? 2 : 0)] * scale, (hasAlpha ? samples[at + channels - 1] : isKey ? 0 : top) * scale];
 			}
 			for (i64 c = 0; c < (format == PixelFormat.Gray8 ? 1 : format == PixelFormat.RGB8 ? 3 : 4); c += 1) {
-				if (depth == 16) { out.writeU16LE(u16(pixel[c])); } else { out.writeU8(u8(pixel[c])); }
+				if (depth == 16) {
+					out.writeU16LE(u16(pixel[c]));
+				} else {
+					out.writeU8(u8(pixel[c]));
+				}
 			}
 		}
 	});
@@ -72,7 +82,9 @@ void reads(Noise random, i64 colorType, i64 depth, bool isInterlaced, bool isKey
 
 @test void sixteenBitsAreWrittenWhole() {
 	Image image = Image.allocate(5, 3, PixelFormat.RGBA16, ColorSpace.LinearDisplayP3);
-	for (i64 i = 0; i < image.bytes.length; i += 1) { image.bytes[i] = u8((i * 37 + i / 7) & 255); }
+	for (i64 i = 0; i < image.bytes.length; i += 1) {
+		image.bytes[i] = u8((i * 37 + i / 7) & 255);
+	}
 	MemoryRange<u8> file = PNGCodec.encode(image);
 	Image again = PNGCodec.decode(file);
 	Expect.equal(Expect.notNull(again.colorSpace).name, "Linear Display P3");
@@ -80,12 +92,15 @@ void reads(Noise random, i64 colorType, i64 depth, bool isInterlaced, bool isKey
 	ReadPNG read = ReadPNG(file);
 	Expect.equalItems([read.width, read.height, read.depth, read.colorType], [5, 3, 16, PNG_RGBA]);
 	MemoryRange<u8> pixels = unfilteredRows(read.lines, 40, 8);
-	for (i64 i = 0; i < 120; i += 1) { Expect.equal(pixels[i], image.bytes[i ^ 1], f"byte {i}, the high one of each number first"); }
+	for (i64 i = 0; i < 120; i += 1) {
+		Expect.equal(pixels[i], image.bytes[i ^ 1], f"byte {i}, the high one of each number first");
+	}
 	Image light = Image.allocate(1, 1, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
 	light.setPixelAt(0, 0, f32x4(0.001, 0.5, 1.0, 1.0));
 	f32x4 pixel = PNGCodec.decode(PNGCodec.encode(light.toFormat(PixelFormat.RGBA16))).pixelAt(0, 0);
 	Expect.equal(i64(Math.round(f64(pixel.r) * 65535.0)), 66);
 	Expect.equal(i64(Math.round(f64(pixel.g) * 65535.0)), 32768);
-	Expect.throws(() => { PNGCodec.encode(light); },
-		"a PNG has whole numbers of 8 or 16 bits with red first, not RGBA32F: convert the image with toFormat");
+	Expect.throws(() => {
+		PNGCodec.encode(light);
+	}, "a PNG has whole numbers of 8 or 16 bits with red first, not RGBA32F: convert the image with toFormat");
 }

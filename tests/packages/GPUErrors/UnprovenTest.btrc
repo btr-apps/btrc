@@ -1,10 +1,21 @@
 //! Nothing can throw in a shader, so an index or a divisor has to be proven where it's written, also in a function that a shader calls.
 //! `host` is right, because only the CPU uses it.
 
-u32 host(u32 a, u32 b) { return a / b; }
-u32 part(u32 a, u32 b) { return a / b; } // 37: error E0136: this divisor isn't proven not to be zero: compare it with 0
-T rest<T : unsigned>(T a, T b) { return a % b; } // 45: error E0136: this divisor isn't proven not to be zero: compare it with 0
-u32 pick(u32[4] all, u32 i) { return all[i]; } // 42: error E0136: this index isn't proven to be in range: compare it with the length
+u32 host(u32 a, u32 b) {
+	return a / b;
+}
+
+u32 part(u32 a, u32 b) {
+	return a / b;
+} // 37: error E0136: this divisor isn't proven not to be zero: compare it with 0
+
+T rest<T : unsigned>(T a, T b) {
+	return a % b;
+} // 45: error E0136: this divisor isn't proven not to be zero: compare it with 0
+
+u32 pick(u32[4] all, u32 i) {
+	return all[i];
+} // 42: error E0136: this index isn't proven to be in range: compare it with the length
 
 @gpu(compute) void helped(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
 	output[0] = part(given[0], given[1]) + rest(given[0], given[1]) + pick([1, 2, 3, 4], given[2]);
@@ -28,7 +39,9 @@ u32 pick(u32[4] all, u32 i) { return all[i]; } // 42: error E0136: this index is
 @gpu(compute) void proven(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
 	u32 by = given[0];
 	i32 least = i32(given[1]);
-	if (by == 0 || least == 0) { return; }
+	if (by == 0 || least == 0) {
+		return;
+	}
 	u32[4] all = [1, 2, 3, 4];
 	output[0] = all[given[2] % 4] / by + u32(i32(by) / least + i32(by) % 3);
 }

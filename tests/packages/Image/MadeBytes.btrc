@@ -11,7 +11,11 @@ MemoryRange<u8> made(Function<void(ByteWriter)> write) {
 
 /// These parts, one after the other.
 MemoryRange<u8> joined(Vector<const MemoryRange<u8>> parts) {
-	return made((out) => { for part in parts { out.writeBytes(part); } });
+	return made((out) => {
+		for part in parts {
+			out.writeBytes(part);
+		}
+	});
 }
 
 MemoryRange<u8> zeros(i64 count) {
@@ -19,24 +23,44 @@ MemoryRange<u8> zeros(i64 count) {
 }
 
 MemoryRange<u8> bytesOf(Vector<i64> values) {
-	return made((out) => { for value in values { out.writeU8(u8(value)); } });
+	return made((out) => {
+		for value in values {
+			out.writeU8(u8(value));
+		}
+	});
 }
 
 /// Numbers of 16 and 32 bits, the high byte first or the low one.
 MemoryRange<u8> be16(Vector<i64> values) {
-	return made((out) => { for value in values { out.writeU16BE(u16(value)); } });
+	return made((out) => {
+		for value in values {
+			out.writeU16BE(u16(value));
+		}
+	});
 }
 
 MemoryRange<u8> be32(Vector<i64> values) {
-	return made((out) => { for value in values { out.writeU32BE(u32(value)); } });
+	return made((out) => {
+		for value in values {
+			out.writeU32BE(u32(value));
+		}
+	});
 }
 
 MemoryRange<u8> le16(Vector<i64> values) {
-	return made((out) => { for value in values { out.writeU16LE(u16(value)); } });
+	return made((out) => {
+		for value in values {
+			out.writeU16LE(u16(value));
+		}
+	});
 }
 
 MemoryRange<u8> le32(Vector<i64> values) {
-	return made((out) => { for value in values { out.writeU32LE(u32(value)); } });
+	return made((out) => {
+		for value in values {
+			out.writeU32LE(u32(value));
+		}
+	});
 }
 
 /// Where `what` begins in `bytes` for the first time after `from`, which has to have it.
@@ -91,7 +115,9 @@ MemoryRange<u8> storedZlib(const MemoryRange<u8> plain) {
 class Noise {
 	private u64 state;
 
-	Noise(i64 seed) { self.state = u64(seed); }
+	Noise(i64 seed) {
+		self.state = u64(seed);
+	}
 
 	/// A number from 0 to `count` - 1.
 	i64 below(i64 count) {
@@ -101,7 +127,9 @@ class Noise {
 
 	MemoryRange<u8> bytes(i64 count) {
 		MemoryRange<u8> out = zeros(count);
-		for (i64 i = 0; i < count; i += 1) { out[i] = u8(self.below(256)); }
+		for (i64 i = 0; i < count; i += 1) {
+			out[i] = u8(self.below(256));
+		}
 		return out;
 	}
 }

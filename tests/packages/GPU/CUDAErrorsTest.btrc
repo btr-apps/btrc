@@ -36,38 +36,61 @@ void use(GPUDevice device, ShaderCalls shaders, GPUTexture from, GPUSampler how,
 }
 
 void saysWhatIsWrong(GPUDevice device) {
-	GPUBuffer to = device.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
-	GPUTexture good = device.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE); try {
-	GPUTexture layered = device.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE, arrayLayers = 2); try {
-	GPUTexture whole = device.createTexture(8, 8, GPUFormat.RGBA32Uint, USAGE); try {
-	GPUSampler how = device.createSampler(); try {
-		ShaderCalls shaders = ShaderCalls(device);
-		Expect.equal(told(() => use(device, shaders, good, how, to)), "fine");
-		Expect.equal(told(() => use(device, shaders, layered, how, to)), "the shader reads texture 0 as one of another dimension");
-		Expect.equal(told(() => use(device, shaders, whole, how, to)), "the shader's texture 0 is rgba32uint, and the shader reads another kind of number");
-		Expect.equal(told(() => device.createTexture(8, 8, GPUFormat.BGRA8Unorm, USAGE).close()),
-			"the texture needs bgra8unorm with the usage SAMPLED, which this device doesn't have");
-		Expect.equal(told(() => device.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET).close()),
-			"the texture needs rgba8unorm with the usage RENDER_TARGET, which this device doesn't have");
-		Expect.equal(told(() => device.createSampler(SamplerDesc(minFilter = GPUFilterMode.Nearest)).close()),
-			"this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same");
-		Expect.equal(told(() => device.createSampler(SamplerDesc(compareOp = GPUCompareOp.Less)).close()), "this device has no samplers with a compareOp");
-		ShaderModule wrong = ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("wrong", GPUShaderStage.Compute), WRONG_PTX.toBytes());
-		string refused = told(() => device.createComputePipeline(wrong).close());
-		Expect.isTrue(refused.startsWith("CUDA can't compile wrong: "), refused);
-		Expect.contains(refused, "line 5");
-		// Textures and samplers that are closed right after the work that uses them, and samplers that outlive it.
-		for (i32 i = 0; i < 300; i += 1) {
-			GPUTexture brief = device.createTexture(256, 256, GPUFormat.RGBA8Unorm, USAGE); try {
-			GPUSampler alone = device.createSampler(); try {
-				use(device, shaders, brief, alone, to, 20);
-				use(device, shaders, good, alone, to, 20);
-			} finally { alone.close(); } } finally { brief.close(); }
+	GPUBuffer to = device.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+	try {
+		GPUTexture good = device.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE);
+		try {
+			GPUTexture layered = device.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE, arrayLayers = 2);
+			try {
+				GPUTexture whole = device.createTexture(8, 8, GPUFormat.RGBA32Uint, USAGE);
+				try {
+					GPUSampler how = device.createSampler();
+					try {
+						ShaderCalls shaders = ShaderCalls(device);
+						Expect.equal(told(() => use(device, shaders, good, how, to)), "fine");
+						Expect.equal(told(() => use(device, shaders, layered, how, to)), "the shader reads texture 0 as one of another dimension");
+						Expect.equal(told(() => use(device, shaders, whole, how, to)), "the shader's texture 0 is rgba32uint, and the shader reads another kind of number");
+						Expect.equal(told(() => device.createTexture(8, 8, GPUFormat.BGRA8Unorm, USAGE).close()), "the texture needs bgra8unorm with the usage SAMPLED, which this device doesn't have");
+						Expect.equal(told(() => device.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET).close()), "the texture needs rgba8unorm with the usage RENDER_TARGET, which this device doesn't have");
+						Expect.equal(told(() => device.createSampler(SamplerDesc(minFilter = GPUFilterMode.Nearest)).close()), "this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same");
+						Expect.equal(told(() => device.createSampler(SamplerDesc(compareOp = GPUCompareOp.Less)).close()), "this device has no samplers with a compareOp");
+						ShaderModule wrong = ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("wrong", GPUShaderStage.Compute), WRONG_PTX.toBytes());
+						string refused = told(() => device.createComputePipeline(wrong).close());
+						Expect.isTrue(refused.startsWith("CUDA can't compile wrong: "), refused);
+						Expect.contains(refused, "line 5");
+						// Textures and samplers that are closed right after the work that uses them, and samplers that outlive it.
+						for (i32 i = 0; i < 300; i += 1) {
+							GPUTexture brief = device.createTexture(256, 256, GPUFormat.RGBA8Unorm, USAGE);
+							try {
+								GPUSampler alone = device.createSampler();
+								try {
+									use(device, shaders, brief, alone, to, 20);
+									use(device, shaders, good, alone, to, 20);
+								} finally {
+									alone.close();
+								}
+							} finally {
+								brief.close();
+							}
+						}
+						device.queue.waitIdle();
+						use(device, shaders, good, how, to);
+						Expect.equal(Bytes.readU32LE(to.readBytes(0, 16), 0), 0);
+					} finally {
+						how.close();
+					}
+				} finally {
+					whole.close();
+				}
+			} finally {
+				layered.close();
+			}
+		} finally {
+			good.close();
 		}
-		device.queue.waitIdle();
-		use(device, shaders, good, how, to);
-		Expect.equal(Bytes.readU32LE(to.readBytes(0, 16), 0), 0);
-	} finally { how.close(); } } finally { whole.close(); } } finally { layered.close(); } } finally { good.close(); } } finally { to.close(); }
+	} finally {
+		to.close();
+	}
 }
 
 /// It runs where a GPU with CUDA is.

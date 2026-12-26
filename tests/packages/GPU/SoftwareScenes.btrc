@@ -19,91 +19,130 @@ const u32 WORDS = BUFFER_USAGE_STORAGE | BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY
 class SceneRig {
 	GPUDevice device;
 	private Function<ShaderModule(string, GPUShaderStage)> moduleOf;
+	/// The vertex shader for points, which have a size on some GPUs.
+	private string points;
 
-	SceneRig(GPUDevice device, Function<ShaderModule(string, GPUShaderStage)> moduleOf) {
+	SceneRig(GPUDevice device, Function<ShaderModule(string, GPUShaderStage)> moduleOf, string points = "plain") {
 		self.device = device;
 		self.moduleOf = moduleOf;
+		self.points = points;
 	}
 
 	GPURenderPipeline pipeline(string pixel, GPUTopology topology, i32 samples = 1, ColorTargetState? target = null, DepthStencilState? depth = null) {
-		return self.device.createRenderPipeline(RenderPipelineDesc(self.moduleOf("plain", GPUShaderStage.Vertex), self.moduleOf(pixel, GPUShaderStage.Pixel),
-			colorTargets = [target || ColorTargetState()], depthStencil = depth, topology = topology, sampleCount = samples, label = pixel));
+		return self.device.createRenderPipeline(RenderPipelineDesc(self.moduleOf(topology == GPUTopology.PointList ? self.points : "plain", GPUShaderStage.Vertex), self.moduleOf(pixel, GPUShaderStage.Pixel), colorTargets = [target || ColorTargetState()], depthStencil = depth, topology = topology, sampleCount = samples, label = pixel));
 	}
 
 	/// Copies rows of texels without gaps into a mip level.
 	void upload(GPUTexture texture, i32 mip, i32 layer, MemoryRange<u8> texels) {
 		i32 width = Math.max(1, texture.width >> mip);
 		i32 height = Math.max(1, texture.height >> mip);
-		GPUBuffer from = self.device.createBuffer(texels.length, WORDS); try {
+		GPUBuffer from = self.device.createBuffer(texels.length, WORDS);
+		try {
 			from.writeBytes(0, texels);
 			GPUCommandEncoder encoder = self.device.createCommandEncoder();
 			encoder.copyBufferToTexture(BufferRows(from.id, 0, i64(width) * bytesPerPixel(texture.format)), TextureRegion(texture.id, 0, 0, width, height, mip, layer));
 			self.device.queue.submit(encoder.finish());
-		} finally { from.close(); }
+		} finally {
+			from.close();
+		}
 	}
 
 	/// Runs a compute shader once for each four numbers of `input`, which is at slot 0, with a texture at slot 1 and a sampler at slot 2,
 	/// and returns the buffer at slot 3.
 	MemoryRange<u8> eachItem(string shader, GPUTexture texture, SamplerDesc how, MemoryRange<u8> input) {
-		GPUComputePipeline pipeline = self.device.createComputePipeline(self.moduleOf(shader, GPUShaderStage.Compute)); try {
-		GPUSampler sampler = self.device.createSampler(how); try {
-		GPUBuffer given = self.device.createBuffer(input.length, WORDS); try {
-		GPUBuffer made = self.device.createBuffer(input.length, WORDS); try {
-			given.writeBytes(0, input);
-			GPUCommandEncoder encoder = self.device.createCommandEncoder();
-			encoder.beginComputePass();
-			encoder.setComputePipeline(pipeline.id);
-			encoder.bindBuffer(0, given.id);
-			encoder.bindTexture(1, texture.id);
-			encoder.bindSampler(2, sampler.id);
-			encoder.bindBuffer(3, made.id);
-			encoder.dispatch(i32(input.length / 16));
-			encoder.endComputePass();
-			self.device.queue.submit(encoder.finish());
-			return made.readBytes(0, input.length);
-		} finally { made.close(); } } finally { given.close(); } } finally { sampler.close(); } } finally { pipeline.close(); }
+		GPUComputePipeline pipeline = self.device.createComputePipeline(self.moduleOf(shader, GPUShaderStage.Compute));
+		try {
+			GPUSampler sampler = self.device.createSampler(how);
+			try {
+				GPUBuffer given = self.device.createBuffer(input.length, WORDS);
+				try {
+					GPUBuffer made = self.device.createBuffer(input.length, WORDS);
+					try {
+						given.writeBytes(0, input);
+						GPUCommandEncoder encoder = self.device.createCommandEncoder();
+						encoder.beginComputePass();
+						encoder.setComputePipeline(pipeline.id);
+						encoder.bindBuffer(0, given.id);
+						encoder.bindTexture(1, texture.id);
+						encoder.bindSampler(2, sampler.id);
+						encoder.bindBuffer(3, made.id);
+						encoder.dispatch(i32(input.length / 16));
+						encoder.endComputePass();
+						self.device.queue.submit(encoder.finish());
+						return made.readBytes(0, input.length);
+					} finally {
+						made.close();
+					}
+				} finally {
+					given.close();
+				}
+			} finally {
+				sampler.close();
+			}
+		} finally {
+			pipeline.close();
+		}
 	}
 
 	/// The first number of each four that a shader makes of `at`.
 	Vector<f32> firstOfEach(string shader, GPUTexture texture, SamplerDesc how, Vector<f32x4> at) {
 		Vector<f32> given = [];
-		for each in at { given.extend([each.x, each.y, each.z, each.w]); }
+		for each in at {
+			given.extend([each.x, each.y, each.z, each.w]);
+		}
 		MemoryRange<u8> got = self.eachItem(shader, texture, how, floatBytes(given));
 		Vector<f32> made = [];
-		for (i64 n = 0; n < at.length; n += 1) { made.push(Bytes.readF32LE(got, n * 16)); }
+		for (i64 n = 0; n < at.length; n += 1) {
+			made.push(Bytes.readF32LE(got, n * 16));
+		}
 		return made;
 	}
 
 	/// Records one draw with `vertices` at buffer slot 0, and more bindings and state as `with` sets them, and submits it.
 	void drawOnce(RenderPassDesc pass, GPURenderPipeline pipeline, MemoryRange<u8> vertices, Function<void(GPUCommandEncoder)>? with = null) {
-		GPUBuffer from = self.device.createBuffer(vertices.length, WORDS); try {
+		GPUBuffer from = self.device.createBuffer(vertices.length, WORDS);
+		try {
 			from.writeBytes(0, vertices);
 			GPUCommandEncoder encoder = self.device.createCommandEncoder();
 			encoder.beginRenderPassWithDesc(pass);
 			encoder.setRenderPipeline(pipeline.id);
 			encoder.bindBuffer(0, from.id, 0, SHADER_STAGE_VERTEX);
-			if (with != null) { with(encoder); }
+			if (with != null) {
+				with(encoder);
+			}
 			encoder.draw(i32(vertices.length / 32));
 			encoder.endRenderPass();
 			self.device.queue.submit(encoder.finish());
-		} finally { from.close(); }
+		} finally {
+			from.close();
+		}
 	}
 
 	/// Draws each `corners` vertices as one shape into a target of its own, and returns the rows of each picture without gaps.
-	Vector<MemoryRange<u8>> shapes(GPUTopology topology, i64 corners, Vector<f32> all, i32 size = i32(SIZE), i32 samples = 1, ColorTargetState? target = null,
-		string pixel = "shown", f64x4 under = f64x4(0.0, 0.0, 0.0, 0.0), Function<void(GPUCommandEncoder)>? with = null) {
+	Vector<MemoryRange<u8>> shapes(GPUTopology topology, i64 corners, Vector<f32> all, i32 size = i32(SIZE), i32 samples = 1, ColorTargetState? target = null, string pixel = "shown", f64x4 under = f64x4(0.0, 0.0, 0.0, 0.0), Function<void(GPUCommandEncoder)>? with = null) {
 		ColorTargetState state = target || ColorTargetState();
 		MemoryRange<u8> vertices = floatBytes(all);
 		Vector<MemoryRange<u8>> made = [];
-		GPURenderPipeline pipeline = self.pipeline(pixel, topology, samples, state); try {
-		GPUTexture picture = self.device.createTexture(size, size, state.format, DRAWN); try {
-		GPUTexture many = self.device.createTextureWithDesc(GPUTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = samples)); try {
-			for (i64 first = 0; first < vertices.length; first += corners * 32) {
-				ColorAttachmentDesc into = samples > 1 ? cleared(many.id, picture.id) : ColorAttachmentDesc(picture.id, clearColor = under);
-				self.drawOnce(RenderPassDesc([into]), pipeline, vertices.subrange(first, corners * 32), with);
-				made.push(texelsOf(picture));
+		GPURenderPipeline pipeline = self.pipeline(pixel, topology, samples, state);
+		try {
+			GPUTexture picture = self.device.createTexture(size, size, state.format, DRAWN);
+			try {
+				GPUTexture many = self.device.createTextureWithDesc(GPUTextureDesc(size, size, state.format, TEXTURE_USAGE_RENDER_TARGET, sampleCount = samples));
+				try {
+					for (i64 first = 0; first < vertices.length; first += corners * 32) {
+						ColorAttachmentDesc into = samples > 1 ? cleared(many.id, picture.id) : ColorAttachmentDesc(picture.id, clearColor = under);
+						self.drawOnce(RenderPassDesc([into]), pipeline, vertices.subrange(first, corners * 32), with);
+						made.push(texelsOf(picture));
+					}
+				} finally {
+					many.close();
+				}
+			} finally {
+				picture.close();
 			}
-		} finally { many.close(); } } finally { picture.close(); } } finally { pipeline.close(); }
+		} finally {
+			pipeline.close();
+		}
 		return made;
 	}
 
@@ -113,64 +152,105 @@ class SceneRig {
 			self.eachItem("stores", texture, SamplerDesc(), values);
 			return;
 		}
-		GPURenderPipeline pipeline = self.pipeline("picked", GPUTopology.TriangleList, 1, ColorTargetState(texture.format)); try {
-		GPUBuffer colors = self.device.createBuffer(values.length, WORDS); try {
-			colors.writeBytes(0, values);
-			self.drawOnce(RenderPassDesc([cleared(texture.id)]), pipeline, floatBytes(everywhere(f32x4(0.0))), (encoder) => { encoder.bindBuffer(0, colors.id, 0, SHADER_STAGE_PIXEL); });
-		} finally { colors.close(); } } finally { pipeline.close(); }
+		GPURenderPipeline pipeline = self.pipeline("picked", GPUTopology.TriangleList, 1, ColorTargetState(texture.format));
+		try {
+			GPUBuffer colors = self.device.createBuffer(values.length, WORDS);
+			try {
+				colors.writeBytes(0, values);
+				self.drawOnce(RenderPassDesc([cleared(texture.id)]), pipeline, floatBytes(everywhere(f32x4(0.0))), (encoder) => {
+					encoder.bindBuffer(0, colors.id, 0, SHADER_STAGE_PIXEL);
+				});
+			} finally {
+				colors.close();
+			}
+		} finally {
+			pipeline.close();
+		}
 	}
 
 	/// The texels that a format makes of these floats, four for each.
 	MemoryRange<u8> stored(GPUFormat format, Vector<f32> values) {
-		GPUTexture texture = self.device.createTexture(i32(values.length / 4), 1, format, usageOf(format)); try {
+		GPUTexture texture = self.device.createTexture(i32(values.length / 4), 1, format, usageOf(format));
+		try {
 			self.put(texture, floatBytes(values));
 			return texelsOf(texture);
-		} finally { texture.close(); }
+		} finally {
+			texture.close();
+		}
 	}
 
 	/// The floats that a shader loads from these texels.
 	MemoryRange<u8> loaded(GPUFormat format, MemoryRange<u8> raw) {
 		i64 count = raw.length / bytesPerPixel(format);
-		GPUTexture texture = self.device.createTexture(i32(count), 1, format, usageOf(format)); try {
+		GPUTexture texture = self.device.createTexture(i32(count), 1, format, usageOf(format));
+		try {
 			self.upload(texture, 0, 0, raw);
 			return self.eachItem("loads", texture, SamplerDesc(), MemoryRange.allocate<u8>(count * 16));
-		} finally { texture.close(); }
+		} finally {
+			texture.close();
+		}
 	}
 
 	/// The first number of each sample from a texture of one level, whose slices or faces these texels fill.
 	Vector<f32> sampledSlices(string shader, SamplerDesc how, GPUTextureDesc desc, MemoryRange<u8> texels, Vector<f32x4> at) {
-		GPUTexture texture = self.device.createTextureWithDesc(desc); try {
+		GPUTexture texture = self.device.createTextureWithDesc(desc);
+		try {
 			i64 size = i64(desc.width) * i64(desc.height) * bytesPerPixel(desc.format);
-			for (i64 n = 0; n * size < texels.length; n += 1) { self.upload(texture, 0, i32(n), texels.subrange(n * size, size)); }
+			for (i64 n = 0; n * size < texels.length; n += 1) {
+				self.upload(texture, 0, i32(n), texels.subrange(n * size, size));
+			}
 			return self.firstOfEach(shader, texture, how, at);
-		} finally { texture.close(); }
+		} finally {
+			texture.close();
+		}
 	}
 
 	/// Draws a triangle over 4 x 4 pixels of a depth texture, and gives that to `body`.
 	void withDepths(DepthStencilState state, f32 near, f32 far, Vector<f64> corners, Function<void(GPUTexture)> body) {
 		Vector<f32> vertices = [];
-		for (i64 n = 0; n < 9; n += 3) { addVertex(vertices, corners[n], corners[n + 1], corners[n + 2], 1.0, f32x4(1.0), 4.0); }
-		GPURenderPipeline pipeline = self.pipeline("shown", GPUTopology.TriangleList, 1, ColorTargetState(), state); try {
-		GPUTexture color = self.device.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN); try {
-		GPUTexture depth = self.device.createTexture(4, 4, state.format, DRAWN | TEXTURE_USAGE_SAMPLED); try {
-			self.drawOnce(RenderPassDesc([cleared(color.id)], DepthStencilAttachmentDesc(depth.id)), pipeline, floatBytes(vertices),
-				(encoder) => { encoder.setViewport(Rect(0.0, 0.0, 4.0, 4.0), near, far); });
-			body(depth);
-		} finally { depth.close(); } } finally { color.close(); } } finally { pipeline.close(); }
+		for (i64 n = 0; n < 9; n += 3) {
+			addVertex(vertices, corners[n], corners[n + 1], corners[n + 2], 1.0, f32x4(1.0), 4.0);
+		}
+		GPURenderPipeline pipeline = self.pipeline("shown", GPUTopology.TriangleList, 1, ColorTargetState(), state);
+		try {
+			GPUTexture color = self.device.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN);
+			try {
+				GPUTexture depth = self.device.createTexture(4, 4, state.format, DRAWN | TEXTURE_USAGE_SAMPLED);
+				try {
+					self.drawOnce(RenderPassDesc([cleared(color.id)], DepthStencilAttachmentDesc(depth.id)), pipeline, floatBytes(vertices), (encoder) => {
+						encoder.setViewport(Rect(0.0, 0.0, 4.0, 4.0), near, far);
+					});
+					body(depth);
+				} finally {
+					depth.close();
+				}
+			} finally {
+				color.close();
+			}
+		} finally {
+			pipeline.close();
+		}
 	}
 
 	/// The levels that the device makes of these texels, from the second one on.
 	Vector<MemoryRange<u8>> smallerLevels(GPUFormat format, i32 width, i32 height, MemoryRange<u8> texels) {
 		i32 count = 1;
-		while (Math.max(width, height) >> count > 0) { count += 1; }
+		while (Math.max(width, height) >> count > 0) {
+			count += 1;
+		}
 		Vector<MemoryRange<u8>> made = [];
-		GPUTexture texture = self.device.createTexture(width, height, format, DRAWN | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, count); try {
+		GPUTexture texture = self.device.createTexture(width, height, format, DRAWN | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, count);
+		try {
 			self.upload(texture, 0, 0, texels);
 			GPUCommandEncoder encoder = self.device.createCommandEncoder();
 			encoder.generateMipmaps(texture.id);
 			self.device.queue.submit(encoder.finish());
-			for (i32 mip = 1; mip < count; mip += 1) { made.push(texelsOf(texture, mip)); }
-		} finally { texture.close(); }
+			for (i32 mip = 1; mip < count; mip += 1) {
+				made.push(texelsOf(texture, mip));
+			}
+		} finally {
+			texture.close();
+		}
 		return made;
 	}
 }
@@ -186,8 +266,12 @@ void registerShaders(SoftwareBackend software) {
 		output.position = input.readBufferF32x4(0, i64(input.vertexId) * 32);
 		output.setVarying(0, input.readBufferF32x4(0, i64(input.vertexId) * 32 + 16));
 	});
-	software.registerPixelShader("shown", (SoftwareFragmentInput input) => { input.emit(input.varying(0)); });
-	software.registerPixelShader("picked", (SoftwareFragmentInput input) => { input.emit(input.readBufferF32x4(0, i64(input.fragCoord.x) * 16)); });
+	software.registerPixelShader("shown", (SoftwareFragmentInput input) => {
+		input.emit(input.varying(0));
+	});
+	software.registerPixelShader("picked", (SoftwareFragmentInput input) => {
+		input.emit(input.readBufferF32x4(0, i64(input.fragCoord.x) * 16));
+	});
 	software.registerPixelShader("textured", (SoftwareFragmentInput input) => {
 		f32x4 at = input.varying(0);
 		input.emit(input.sampleTexture2D(0, 1, at.x, at.y));
@@ -241,13 +325,17 @@ ColorAttachmentDesc cleared(Handle<GPUTexture> id, Handle<GPUTexture> into = Han
 
 MemoryRange<u8> floatBytes(Vector<f32> numbers) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
-	for (i64 n = 0; n < numbers.length; n += 1) { Bytes.writeF32LE(bytes, n * 4, numbers[n]); }
+	for (i64 n = 0; n < numbers.length; n += 1) {
+		Bytes.writeF32LE(bytes, n * 4, numbers[n]);
+	}
 	return bytes;
 }
 
 MemoryRange<u8> rangeOf(Vector<u8> bytes) {
 	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes.length);
-	for (i64 n = 0; n < bytes.length; n += 1) { made[n] = bytes[n]; }
+	for (i64 n = 0; n < bytes.length; n += 1) {
+		made[n] = bytes[n];
+	}
 	return made;
 }
 
@@ -257,7 +345,9 @@ MemoryRange<u8> texelsOf(GPUTexture texture, i32 mip = 0) {
 	i64 row = i64(Math.max(1, texture.width >> mip)) * bytesPerPixel(texture.format);
 	i64 height = i64(Math.max(1, texture.height >> mip));
 	MemoryRange<u8> made = MemoryRange.allocate<u8>(row * height);
-	for (i64 y = 0; y < height; y += 1) { made.copyRange(y * row, bytes, y * texture.mipRowPitch(mip), row); }
+	for (i64 y = 0; y < height; y += 1) {
+		made.copyRange(y * row, bytes, y * texture.mipRowPitch(mip), row);
+	}
 	return made;
 }
 
@@ -270,7 +360,9 @@ void addVertex(Vector<f32> to, f64 x, f64 y, f64 z, f64 w, f32x4 value, f64 size
 Vector<f32> cornersOf(Vector<Vector<i64>> shapes) {
 	Vector<f32> made = [];
 	for shape in shapes {
-		for (i64 n = 0; n < shape.length; n += 2) { addVertex(made, f64(shape[n]) / 256.0, f64(shape[n + 1]) / 256.0, 0.5, 1.0, f32x4(1.0)); }
+		for (i64 n = 0; n < shape.length; n += 2) {
+			addVertex(made, f64(shape[n]) / 256.0, f64(shape[n + 1]) / 256.0, 0.5, 1.0, f32x4(1.0));
+		}
 	}
 	return made;
 }
@@ -285,7 +377,9 @@ Vector<f32> everywhere(f32x4 value) {
 }
 
 /// A number from `low` up to and without `high`.
-f64 between(Random random, f64 low, f64 high) { return low + (high - low) * random.nextF64(); }
+f64 between(Random random, f64 low, f64 high) {
+	return low + (high - low) * random.nextF64();
+}
 
 /// Shapes of `corners` points in 1/256 pixel: some anywhere, some on pixels' centers and corners.
 Vector<Vector<i64>> shapesAt(i64 corners, i64 count, u64 seed) {
@@ -294,7 +388,9 @@ Vector<Vector<i64>> shapesAt(i64 corners, i64 count, u64 seed) {
 	for (i64 n = 0; n < count; n += 1) {
 		i64 step = n % 4 == 0 ? 1 : n % 4 == 1 ? 128 : n % 4 == 2 ? 64 : 256;
 		Vector<i64> shape = [];
-		for (i64 k = 0; k < corners * 2; k += 1) { shape.push(random.nextRange(-2 * CELL / step, (SIZE + 2) * CELL / step) * step); }
+		for (i64 k = 0; k < corners * 2; k += 1) {
+			shape.push(random.nextRange(-2 * CELL / step, (SIZE + 2) * CELL / step) * step);
+		}
 		made.push(shape);
 	}
 	return made;
@@ -304,14 +400,19 @@ Vector<Vector<i64>> shapesAt(i64 corners, i64 count, u64 seed) {
 Vector<f64> texelValues(i64 count, u64 seed) {
 	Random random = Random(seed);
 	Vector<f64> made = [];
-	for (i64 n = 0; n < count; n += 1) { made.push(f64(random.nextRange(0, 9)) / 8.0); }
+	for (i64 n = 0; n < count; n += 1) {
+		made.push(f64(random.nextRange(0, 9)) / 8.0);
+	}
 	return made;
 }
 
 /// Texels of RGBA16Float with these numbers as red.
 MemoryRange<u8> halves(Vector<f64> values) {
 	Vector<u8> made = [];
-	for value in values { made.extend(storedAs(GPUFormat.RG16Float, [value, 0.0, 0.0, 0.0])); made.extend([0, 0, 0, 0x3C]); }
+	for value in values {
+		made.extend(storedAs(GPUFormat.RG16Float, [value, 0.0, 0.0, 0.0]));
+		made.extend([0, 0, 0, 0x3C]);
+	}
 	return rangeOf(made);
 }
 
@@ -323,24 +424,35 @@ SamplerDesc samplerOf(GPUAddressMode mode, GPUFilterMode smaller, GPUFilterMode 
 /// Gives `body` a function that draws a picture whose coordinates grow by a step for each pixel, from a texture in which each level holds
 /// its own number. It returns the red of each pixel.
 void withNumberedLevels(SceneRig rig, Function<void(Function<Vector<f32>(string, TexelStep)>)> body) {
-	GPUTexture levels = rig.device.createTexture(64, 64, GPUFormat.RGBA16Float, PLAIN, 7); try {
-	GPUSampler sampler = rig.device.createSampler(); try {
-		for (i32 mip = 0; mip < 7; mip += 1) {
-			i64 count = i64(64 >> mip) * i64(64 >> mip);
-			Vector<f64> same = Vector<f64>(count);
-			for (i64 n = 0; n < count; n += 1) { same.push(f64(mip)); }
-			rig.upload(levels, mip, 0, halves(same));
+	GPUTexture levels = rig.device.createTexture(64, 64, GPUFormat.RGBA16Float, PLAIN, 7);
+	try {
+		GPUSampler sampler = rig.device.createSampler();
+		try {
+			for (i32 mip = 0; mip < 7; mip += 1) {
+				i64 count = i64(64 >> mip) * i64(64 >> mip);
+				Vector<f64> same = Vector<f64>(count);
+				for (i64 n = 0; n < count; n += 1) {
+					same.push(f64(mip));
+				}
+				rig.upload(levels, mip, 0, halves(same));
+			}
+			body((shader, step) => {
+				MemoryRange<u8> picture = rig.shapes(GPUTopology.TriangleList, 3, step.triangle(), target = ColorTargetState(GPUFormat.RGBA32Float), pixel = shader, with = (encoder) => {
+					encoder.bindTexture(0, levels.id, SHADER_STAGE_PIXEL);
+					encoder.bindSampler(1, sampler.id, SHADER_STAGE_PIXEL);
+				})[0];
+				Vector<f32> red = [];
+				for (i64 at = 0; at < picture.length; at += 16) {
+					red.push(Bytes.readF32LE(picture, at));
+				}
+				return red;
+			});
+		} finally {
+			sampler.close();
 		}
-		body((shader, step) => {
-			MemoryRange<u8> picture = rig.shapes(GPUTopology.TriangleList, 3, step.triangle(), target = ColorTargetState(GPUFormat.RGBA32Float), pixel = shader, with = (encoder) => {
-				encoder.bindTexture(0, levels.id, SHADER_STAGE_PIXEL);
-				encoder.bindSampler(1, sampler.id, SHADER_STAGE_PIXEL);
-			})[0];
-			Vector<f32> red = [];
-			for (i64 at = 0; at < picture.length; at += 16) { red.push(Bytes.readF32LE(picture, at)); }
-			return red;
-		});
-	} finally { sampler.close(); } } finally { levels.close(); }
+	} finally {
+		levels.close();
+	}
 }
 
 /// A step along the picture in texels of a texture that is 64 wide and high: right, and down.

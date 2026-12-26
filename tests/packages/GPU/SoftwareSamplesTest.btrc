@@ -3,30 +3,20 @@
 
 import GPUTests.{DrawingRules, SceneCases, SoftwareScenes};
 import Library.Core.Bytes.Bytes;
-import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, RenderPassDesc, Settings};
+import Library.GPU.{Device, Format, PipelineDesc, RenderPassDesc, Settings};
 import Library.Testing.Expect;
 
 /// The rounding of a few mixes of numbers from 0 to 1 in `f32`.
 const f64 ROUNDED = 1.0 / 4194304.0;
 
-/// Gives `body` a texture of the two levels that `levelTexels` has.
-void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
-	GPUTexture texture = rig.device.createTexture(WIDTH, HEIGHT, GPUFormat.RGBA16Float, PLAIN, 2); try {
-		Vector<Vector<f64>> levels = levelTexels();
-		for (i32 mip = 0; mip < 2; mip += 1) { rig.upload(texture, mip, 0, halves(levels[mip])); }
-		body(texture);
-	} finally { texture.close(); }
-}
-
 @test void aSampleTakesTheTexelsThatTheAddressModeNames() {
 	Vector<f32x4> at = coordinates();
 	withRig((rig) => {
 		withLevels(rig, (texture) => {
-			for mode in MODES {
-				for how in FILTERS {
+			for mode in addressModes() {
+				for how in filterModes() {
 					bool isLinear = how == GPUFilterMode.Linear;
 					Vector<f32> got = rig.firstOfEach("samples", texture, samplerOf(mode, how, how, how), at);
 					for (i64 n = 0; n < at.length; n += 1) {
@@ -58,8 +48,8 @@ void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
 	Vector<f32x4> at = volumePlaces();
 	withRig((rig) => {
 		for mode in [GPUAddressMode.Repeat, GPUAddressMode.ClampToBorder] {
-			for how in FILTERS {
-				Vector<f32> got = rig.sampledSlices("samples3D", samplerOf(mode, how, how, how), VOLUME, halves(volumeTexels()), at);
+			for how in filterModes() {
+				Vector<f32> got = rig.sampledSlices("samples3D", samplerOf(mode, how, how, how), volume(), halves(volumeTexels()), at);
 				for (i64 n = 0; n < at.length; n += 1) {
 					// Seven mixes of two numbers from 0 to 1, of which each can round to f32.
 					Expect.near(f64(got[n]), volumeSample(volumeTexels(), 3, 2, 4, at[n], mode, how == GPUFilterMode.Linear), ROUNDED, f"{mode}, {how} at {at[n]}");
@@ -71,22 +61,24 @@ void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
 
 @test void aSampleOfACubeGoesOnAroundEdgesAndCorners() {
 	Vector<f32x4> at = directions();
-	CubeRule cube = CubeRule(4, cubeTexels());
+	CubeRule rule = CubeRule(4, cubeTexels());
 	withRig((rig) => {
-		for how in FILTERS {
-			Vector<f32> got = rig.sampledSlices("samplesCube", samplerOf(GPUAddressMode.ClampToEdge, how, how, how), CUBE, halves(cubeTexels()), at);
-			for (i64 n = 0; n < at.length; n += 1) { Expect.near(f64(got[n]), cube.sample(at[n], how == GPUFilterMode.Linear), ROUNDED, f"{how} at {at[n]}"); }
+		for how in filterModes() {
+			Vector<f32> got = rig.sampledSlices("samplesCube", samplerOf(GPUAddressMode.ClampToEdge, how, how, how), cube(), halves(cubeTexels()), at);
+			for (i64 n = 0; n < at.length; n += 1) {
+				Expect.near(f64(got[n]), rule.sample(at[n], how == GPUFilterMode.Linear), ROUNDED, f"{how} at {at[n]}");
+			}
 		}
 	});
 }
 
 @test void aComparisonFiltersTheAnswersAndNotTheDepths() {
 	Vector<f32x4> at = comparedPlaces();
-	DepthCase slope = depthCases(GPUFormat.D32Float)[1];
-	Vector<f64> depths = depthsOf(slope).map((bits) => f64(Math.f32FromBits(bits)));
+	DepthCase slanted = depthCases(GPUFormat.D32Float)[1];
+	Vector<f64> depths = depthsOf(slanted).map((bits) => f64(Math.f32FromBits(bits)));
 	withRig((rig) => {
-		for how in FILTERS {
-			rig.withDepths(depthState(slope), 0.0, 1.0, SLOPE, (texture) => {
+		for how in filterModes() {
+			rig.withDepths(depthState(slanted), 0.0, 1.0, slope(), (texture) => {
 				Vector<f32> got = rig.firstOfEach("compares", texture, samplerOf(GPUAddressMode.ClampToEdge, how, how, how, GPUCompareOp.LessEqual), at);
 				for (i64 n = 0; n < at.length; n += 1) {
 					Expect.equal(f64(got[n]), comparedShare(depths, at[n], how == GPUFilterMode.Linear), f"{how} at {at[n]}");
@@ -99,12 +91,16 @@ void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
 @test void theLevelOfDetailFollowsTheCoordinates() {
 	withRig((rig) => {
 		withNumberedLevels(rig, (draw) => {
-			for step in STEPS {
+			for step in texelSteps() {
 				f64 wanted = Math.floor(step.level * 256.0 + 0.5) / 256.0;
-				for got in draw("textured", step) { Expect.equal(f64(got), wanted, f"{step.right} texels to the right and {step.down} down"); }
+				for got in draw("textured", step) {
+					Expect.equal(f64(got), wanted, f"{step.right} texels to the right and {step.down} down");
+				}
 			}
 			// The first sample is of level 1, so the second one's coordinates move by 4 texels, which is level 2.
-			for got in draw("chained", STEPS[1]) { Expect.equal(got, 2.0); }
+			for got in draw("chained", texelSteps()[1]) {
+				Expect.equal(got, 2.0);
+			}
 		});
 	});
 }
@@ -116,7 +112,9 @@ void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
 				rig.withDepths(depthState(each), each.near, each.far, each.corners, (texture) => {
 					MemoryRange<u8> texels = texelsOf(texture);
 					Vector<u32> got = [];
-					for (i64 n = 0; n < 16; n += 1) { got.push(Bytes.readU32LE(texels, n * 4) & (format == GPUFormat.D32Float ? 0xFFFFFFFF : 0xFFFFFF)); }
+					for (i64 n = 0; n < 16; n += 1) {
+						got.push(Bytes.readU32LE(texels, n * 4) & (format == GPUFormat.D32Float ? 0xFFFFFFFF : 0xFFFFFF));
+					}
 					Expect.equalItems(got, depthsOf(each), f"{format}, bias {each.units}, {each.slope}, {each.clamp}, from {each.near} to {each.far}");
 				});
 			}

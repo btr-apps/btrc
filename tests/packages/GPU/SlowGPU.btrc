@@ -10,13 +10,21 @@ class SlowGPU extends SoftwareBackend {
 	i64 refusalAllocations = 0;
 	bool refuses = false;
 
-	public SlowGPU() { super(); }
+	public SlowGPU() {
+		super();
+	}
 	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
-		if (self.refuses) { throw StateError("the GPU refuses it"); }
+		if (self.refuses) {
+			throw StateError("the GPU refuses it");
+		}
 		super.submitCommandBuffer(cmd, ticket, frame, zeros);
 	}
-	public override i64 pollCompletedFence() { return self.done; }
-	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
+	public override i64 pollCompletedFence() {
+		return self.done;
+	}
+	public override void waitForFence(i64 ticket) {
+		throw StateError("the frame waited for the GPU");
+	}
 
 	/// Makes the GPU `behind` submissions late, but never undoes what it has finished.
 	void follow(GPUDevice dev, i64 behind) {
@@ -28,7 +36,9 @@ class SlowGPU extends SoftwareBackend {
 	i64 submit(GPUDevice dev, GPUCommandEncoder enc, GPUCommandBuffer cmd) {
 		enc.finishInto(cmd);
 		i64 before = Runtime.allocationCount();
-		try { return dev.queue.submit(cmd); } catch (IError refused) {}
+		try {
+			return dev.queue.submit(cmd);
+		} catch (IError refused) {}
 		self.refusalAllocations += Runtime.allocationCount() - before;
 		return 0;
 	}

@@ -12,22 +12,27 @@ import ImageTests.{MadeBytes, MadeJPEG, MadePNG, MadeTIFF};
 	MemoryRange<u8> whole = tiff(3, 40, values, 8, 1, TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 64));
 	// The image needs 40 of the tile's 64 rows, and the data stops in the middle of the others.
 	MemoryRange<u8> rows = zeros(40 * 16);
-	for (i64 i = 0; i < 120; i += 1) { rows[i / 3 * 16 + i % 3] = u8(i * 7 % 256); }
+	for (i64 i = 0; i < 120; i += 1) {
+		rows[i / 3 * 16 + i % 3] = u8(i * 7 % 256);
+	}
 	MemoryRange<u8> packed = Zlib.compress(joined([rows, Noise(1).bytes(24 * 16)]));
 	Image image = TIFFCodec.decode(withBlocks(whole, [packed.sliceTo(packed.length - 200)]));
 	Expect.equal(f"{image.width} x {image.height}", "3 x 40");
-	for (i64 i = 0; i < 120; i += 1) { Expect.equal(i64(image.bytes[i]), i * 7 % 256, f"pixel {i}"); }
+	for (i64 i = 0; i < 120; i += 1) {
+		Expect.equal(i64(image.bytes[i]), i * 7 % 256, f"pixel {i}");
+	}
 }
 
 @test(timeoutMs = 60000) void aTiffUnpacksToALimit() {
 	// 30 tiles of 100,000,000 columns and one row, for an image with one column.
-	MemoryRange<u8> tall = tiff(1, 30, valuesOf(1, 30, 1, (_x, _y, _c) => 9.0), 8, 1,
-		TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 1));
+	MemoryRange<u8> tall = tiff(1, 30, valuesOf(1, 30, 1, (_x, _y, _c) => 9.0), 8, 1, TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 1));
 	MemoryRange<u8> wide = withBlocks(tall, [Zlib.compress(zeros(100000000))]);
 	Expect.lessThan(wide.length, 2000000);
 	i64 at = entryOf(wide, 322);
 	MemoryRange<u8> file = replaced(wide, at, at + 12, joined([le16([322, 4]), le32([1, 100000000])]));
-	Expect.throws(() => { TIFFCodec.decode(file); }, "TIFF: its strips and tiles unpack to more than 268435456 bytes");
+	Expect.throws(() => {
+		TIFFCodec.decode(file);
+	}, "TIFF: its strips and tiles unpack to more than 268435456 bytes");
 }
 
 /// How often the reader asks for memory.
@@ -89,7 +94,9 @@ string limited(MemoryRange<u8> file, i64 most) {
 	MemoryRange<u8> one = jpeg([flat(64, 64), flat(64, 64), flat(64, 64)]);
 	MemoryRange<u8> many = jpeg([flat(64, 64), flat(64, 64), flat(64, 64)], JPEGLayout(progressive = true));
 	Vector<MemoryRange<u8>> rows = [];
-	for (i64 y = 0; y < 64; y += 1) { rows.push(zeros(64)); }
+	for (i64 y = 0; y < 64; y += 1) {
+		rows.push(zeros(64));
+	}
 	MemoryRange<u8> gray = png(64, PNG_GRAY, rows);
 	MemoryRange<u8> strip = tiff(64, 64, valuesOf(64, 64, 1, (_x, _y, _c) => 1.0), 8, 1);
 	MemoryRange<u8> tiles = tiff(20, 20, valuesOf(20, 20, 1, (_x, _y, _c) => 1.0), 8, 1, TIFFLayout(tileWidth = 64, tileHeight = 16));
@@ -101,10 +108,24 @@ string limited(MemoryRange<u8> file, i64 most) {
 	for most in [i64(0), -1] {
 		// Each codec says it for itself: `Image.decode` only finds the kind of the file.
 		Vector<Function<void()>> calls = [
-			() => { JPEGCodec.decode(one, most); }, () => { JPEGCodec.decode(many, most); }, () => { PNGCodec.decode(gray, most); },
-			() => { TIFFCodec.decode(strip, most); }, () => { QOICodec.decode(qoi, most); }, () => { JPEGCodec.decodeLossless(one, most); },
+			() => {
+				JPEGCodec.decode(one, most);
+			}, () => {
+				JPEGCodec.decode(many, most);
+			}, () => {
+				PNGCodec.decode(gray, most);
+			},
+			() => {
+				TIFFCodec.decode(strip, most);
+			}, () => {
+				QOICodec.decode(qoi, most);
+			}, () => {
+				JPEGCodec.decodeLossless(one, most);
+			},
 		];
-		for call in calls { Expect.throws(call, "maxBytes must be positive"); }
+		for call in calls {
+			Expect.throws(call, "maxBytes must be positive");
+		}
 	}
 	Function<string(string, i64)> image = (kind, size) => f"{kind}: the image takes {size} bytes, and maxBytes allows 4095 ({size})";
 	Expect.equal(limited(one, 4095), image("JPEG", 16384));
@@ -112,8 +133,7 @@ string limited(MemoryRange<u8> file, i64 most) {
 	Expect.equal(limited(gray, 4095), image("PNG", 4096));
 	Expect.equal(limited(strip, 4095), image("TIFF", 4096));
 	Expect.equal(limited(qoi, 4095), image("QOI", 16384));
-	Function<string(string, i64)> work = (kind, size) =>
-		f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})";
+	Function<string(string, i64)> work = (kind, size) => f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})";
 	Expect.equal(limited(one, 16384), "whole");
 	Expect.equal(limited(many, 26111), work("JPEG", 26112));
 	Expect.equal(limited(many, 26112), "whole");

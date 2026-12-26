@@ -41,8 +41,7 @@ const u32 TILE = 8;
 }
 
 /// Four numbers of a picture: a texel, a filtered place between two, the size of level 1, and a texel of a layer.
-@gpu(compute) void looks(Texture2D<f32> picture, Sampler smooth, Texture2DArray<u32> numbers,
-	WriteBuffer<f32x4> output) {
+@gpu(compute) void looks(Texture2D<f32> picture, Sampler smooth, Texture2DArray<u32> numbers, WriteBuffer<f32x4> output) {
 	if (GPU.globalId().x > 0) {
 		return;
 	}
@@ -53,7 +52,6 @@ const u32 TILE = 8;
 	u32x4 whole = load(numbers, u32x2(0, 1), 1, 0);
 	output[3] = f32x4(f32(whole.x), f32(whole.y), f32(whole.z), f32(whole.w));
 }
-
 
 const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
 
@@ -110,8 +108,7 @@ void grids(GPUDevice device, ShaderCalls shaders, i64 width, i64 height) {
 }
 
 /// What `looks` sees in a picture of 2 by 2 texels, whose first row is black and white, and in two layers of numbers.
-Vector<string> look(GPUDevice device, ShaderCalls shaders, GPUTexture picture, GPUTexture numbers, GPUSampler smooth,
-	GPUBuffer output) {
+Vector<string> look(GPUDevice device, ShaderCalls shaders, GPUTexture picture, GPUTexture numbers, GPUSampler smooth, GPUBuffer output) {
 	MemoryRange<u8> rows = MemoryRange.allocate<u8>(1024);
 	for (i64 n = 4; n < 8; n += 1) {
 		rows[n] = 255;
@@ -183,7 +180,9 @@ MemoryRange<u8> tones(GPUDevice device, ShaderCalls shaders) {
 	}
 }
 
-const Vector<string> PICTURE = ["1 1 1 1", "0.5 0.5 0.5 0.5", "1 1 2 0", "8 9 10 11"];
+Vector<string> wantedPicture() {
+	return ["1 1 1 1", "0.5 0.5 0.5 0.5", "1 1 2 0", "8 9 10 11"];
+}
 
 /// Runs `body` with the calls of a device.
 void withCalls(GPUDevice device, Function<void(ShaderCalls)> body) {
@@ -201,7 +200,7 @@ void wholeFunctions(GPUDevice device) {
 		brightens(device, shaders);
 		grids(device, shaders, 100, 7);
 		grids(device, shaders, 1920, 1080);
-		Expect.equalItems(see(device, shaders, GPUFormat.RGBA32Uint), PICTURE);
+		Expect.equalItems(see(device, shaders, GPUFormat.RGBA32Uint), wantedPicture());
 	});
 }
 
@@ -215,21 +214,27 @@ void wholeFunctions(GPUDevice device) {
 }
 
 @test void theSoftwareDeviceThrowsWhatAFunctionDidWrong() {
-	onSoftware((device) => { withCalls(device, (shaders) => {
-		GPUBuffer small = device.createBuffer(256, USAGE);
-		try {
-			GPUBuffer other = device.createBuffer(256, USAGE);
+	onSoftware((device) => {
+		withCalls(device, (shaders) => {
+			GPUBuffer small = device.createBuffer(256, USAGE);
 			try {
-				Expect.throws(() => { run(device, shaders, GPU.call(past, small.argument(), other.argument()), 64); }, "index 256 out of range for length 256");
+				GPUBuffer other = device.createBuffer(256, USAGE);
+				try {
+					Expect.throws(() => {
+						run(device, shaders, GPU.call(past, small.argument(), other.argument()), 64);
+					}, "index 256 out of range for length 256");
+				} finally {
+					other.close();
+				}
 			} finally {
-				other.close();
+				small.close();
 			}
-		} finally {
-			small.close();
-		}
-		// A picture of floats in place of the numbers.
-		Expect.throws(() => { see(device, shaders, GPUFormat.RGBA32Float); }, "the texture at software shader slot 2 has other numbers than the function reads");
-	}); });
+			// A picture of floats in place of the numbers.
+			Expect.throws(() => {
+				see(device, shaders, GPUFormat.RGBA32Float);
+			}, "the texture at software shader slot 2 has other numbers than the function reads");
+		});
+	});
 }
 
 /// Vulkan and Direct3D let a driver round a quotient, so only Metal has to give the same bits.
@@ -237,6 +242,10 @@ void wholeFunctions(GPUDevice device) {
 	Test.needs(TestNeed.GPU);
 	Test.needs(TestNeed.MacOS);
 	onBoth((gpu, cpu) => {
-		withCalls(cpu, (onCPU) => { withCalls(gpu, (onGPU) => { Expect.isTrue(tones(cpu, onCPU) == tones(gpu, onGPU)); }); });
+		withCalls(cpu, (onCPU) => {
+			withCalls(gpu, (onGPU) => {
+				Expect.isTrue(tones(cpu, onCPU) == tones(gpu, onGPU));
+			});
+		});
 	});
 }

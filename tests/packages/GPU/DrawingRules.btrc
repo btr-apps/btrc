@@ -29,7 +29,9 @@ Vector<i64> samplePlaces(i32 samples) {
 /// Whether a triangle covers the point: it's inside, or on a top or a left edge.
 bool inTriangle(Vector<i64> shape, i64 x, i64 y) {
 	i64 area = (shape[2] - shape[0]) * (shape[5] - shape[1]) - (shape[3] - shape[1]) * (shape[4] - shape[0]);
-	if (area == 0) { return false; }
+	if (area == 0) {
+		return false;
+	}
 	// Clockwise on a screen whose y grows downwards.
 	Vector<i64> order = area > 0 ? [0, 1, 2] : [0, 2, 1];
 	for (i64 n = 0; n < 3; n += 1) {
@@ -40,7 +42,9 @@ bool inTriangle(Vector<i64> shape, i64 x, i64 y) {
 		i64 side = right * (y - shape[p + 1]) - down * (x - shape[p]);
 		bool isTop = down == 0 && right > 0;
 		bool isLeft = down < 0;
-		if (side < 0 || side == 0 && !(isTop || isLeft)) { return false; }
+		if (side < 0 || side == 0 && !(isTop || isLeft)) {
+			return false;
+		}
 	}
 	return true;
 }
@@ -58,7 +62,9 @@ bool onLine(Vector<i64> shape, i64 centerX, i64 centerY) {
 	i64 right = shape[2] - shape[0];
 	i64 down = shape[3] - shape[1];
 	bool isSteep = Math.abs(down) > Math.abs(right);
-	if (inDiamond(shape[2], shape[3], 1, centerX, centerY, isSteep)) { return false; }
+	if (inDiamond(shape[2], shape[3], 1, centerX, centerY, isSteep)) {
+		return false;
+	}
 	// The part of the line in the closed diamond, from first / firstBy to last / lastBy. The diamond is where all four sums are at most 128.
 	i64 first = 0;
 	i64 firstBy = 1;
@@ -70,7 +76,9 @@ bool onLine(Vector<i64> shape, i64 centerX, i64 centerY) {
 		i64 at = signX * (shape[0] - centerX) + signY * (shape[1] - centerY);
 		i64 slope = signX * right + signY * down;
 		if (slope == 0) {
-			if (at > 128) { return false; }
+			if (at > 128) {
+				return false;
+			}
 		} else if (slope > 0) {
 			if ((128 - at) * lastBy < last * slope) {
 				last = 128 - at;
@@ -81,11 +89,15 @@ bool onLine(Vector<i64> shape, i64 centerX, i64 centerY) {
 			firstBy = -slope;
 		}
 	}
-	if (first * lastBy > last * firstBy) { return false; }
+	if (first * lastBy > last * firstBy) {
+		return false;
+	}
 	Vector<i64> tops = [first, first * lastBy + last * firstBy, last];
 	Vector<i64> bys = [firstBy, 2 * firstBy * lastBy, lastBy];
 	for (i64 n = 0; n < 3; n += 1) {
-		if (inDiamond(shape[0] * bys[n] + right * tops[n], shape[1] * bys[n] + down * tops[n], bys[n], centerX, centerY, isSteep)) { return true; }
+		if (inDiamond(shape[0] * bys[n] + right * tops[n], shape[1] * bys[n] + down * tops[n], bys[n], centerX, centerY, isSteep)) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -119,7 +131,9 @@ f64 roundEven(f64 value) {
 
 /// A color as a whole number from 0 to `most`: NaN is 0, and a half goes up.
 i64 unorm(f64 value, i64 most) {
-	if (value != value || value <= 0.0) { return 0; }
+	if (value != value || value <= 0.0) {
+		return 0;
+	}
 	return value >= 1.0 ? most : i64(Math.floor(value * f64(most) + 0.5));
 }
 
@@ -129,14 +143,20 @@ f64 linearOf(i64 code) {
 }
 
 i64 codeOf(f64 value) {
-	if (value != value || value <= 0.0) { return 0; }
-	if (value >= 1.0) { return 255; }
+	if (value != value || value <= 0.0) {
+		return 0;
+	}
+	if (value >= 1.0) {
+		return 255;
+	}
 	return i64(Math.floor((value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1.0 / 2.4) - 0.055) * 255.0 + 0.5));
 }
 
 /// The whole number towards zero from a float. NaN is 0, and what doesn't fit the nearest number that does.
 i64 whole(f64 value, i64 low, i64 high) {
-	if (value != value) { return 0; }
+	if (value != value) {
+		return 0;
+	}
 	return value <= f64(low) ? low : value >= f64(high) ? high : i64(Math.trunc(value));
 }
 
@@ -144,10 +164,14 @@ i64 whole(f64 value, i64 low, i64 high) {
 i64 halfBits(f64 value) {
 	i64 sign = value < 0.0 ? 0x8000 : 0;
 	f64 size = Math.abs(value);
-	if (size >= 65536.0) { return sign | 0x7C00; }
+	if (size >= 65536.0) {
+		return sign | 0x7C00;
+	}
 	// Below 2 to the power of -14 the steps don't get smaller.
 	i64 exponent = -14;
-	while (exponent < 15 && size >= Math.pow(2.0, f64(exponent + 1))) { exponent += 1; }
+	while (exponent < 15 && size >= Math.pow(2.0, f64(exponent + 1))) {
+		exponent += 1;
+	}
 	i64 fraction = i64(roundEven(size * Math.pow(2.0, f64(10 - exponent))));
 	return sign | (exponent + 14) * 1024 + fraction;
 }
@@ -161,7 +185,9 @@ f64 halfOf(i64 code) {
 
 /// Adds the lowest `count` bytes of a number, the lowest first.
 void addBytes(Vector<u8> to, i64 value, i64 count) {
-	for (i64 n = 0; n < count; n += 1) { to.push(u8(value >> n * 8 & 255)); }
+	for (i64 n = 0; n < count; n += 1) {
+		to.push(u8(value >> n * 8 & 255));
+	}
 }
 
 /// The bytes in which a format stores four floats.
@@ -171,31 +197,49 @@ Vector<u8> storedAs(GPUFormat format, Vector<f64> v) {
 		case GPUFormat.R8Unorm:
 			addBytes(made, unorm(v[0], 255), 1);
 		case GPUFormat.RG8Unorm:
-			for k in [i64(0), 1] { addBytes(made, unorm(v[k], 255), 1); }
+			for k in [i64(0), 1] {
+				addBytes(made, unorm(v[k], 255), 1);
+			}
 		case GPUFormat.RGBA8Unorm:
-			for k in [i64(0), 1, 2, 3] { addBytes(made, unorm(v[k], 255), 1); }
+			for k in [i64(0), 1, 2, 3] {
+				addBytes(made, unorm(v[k], 255), 1);
+			}
 		case GPUFormat.BGRA8Unorm:
-			for k in [i64(2), 1, 0, 3] { addBytes(made, unorm(v[k], 255), 1); }
+			for k in [i64(2), 1, 0, 3] {
+				addBytes(made, unorm(v[k], 255), 1);
+			}
 		case GPUFormat.RGBA8UnormSRGB:
-			for k in [i64(0), 1, 2] { addBytes(made, codeOf(v[k]), 1); }
+			for k in [i64(0), 1, 2] {
+				addBytes(made, codeOf(v[k]), 1);
+			}
 			addBytes(made, unorm(v[3], 255), 1);
 		case GPUFormat.BGRA8UnormSRGB:
-			for k in [i64(2), 1, 0] { addBytes(made, codeOf(v[k]), 1); }
+			for k in [i64(2), 1, 0] {
+				addBytes(made, codeOf(v[k]), 1);
+			}
 			addBytes(made, unorm(v[3], 255), 1);
 		case GPUFormat.R16Unorm:
 			addBytes(made, unorm(v[0], 65535), 2);
 		case GPUFormat.RGBA16Unorm:
-			for k in [i64(0), 1, 2, 3] { addBytes(made, unorm(v[k], 65535), 2); }
+			for k in [i64(0), 1, 2, 3] {
+				addBytes(made, unorm(v[k], 65535), 2);
+			}
 		case GPUFormat.RGB10A2Unorm:
 			addBytes(made, unorm(v[0], 1023) | unorm(v[1], 1023) << 10 | unorm(v[2], 1023) << 20 | unorm(v[3], 3) << 30, 4);
 		case GPUFormat.RG16Float:
-			for k in [i64(0), 1] { addBytes(made, halfBits(v[k]), 2); }
+			for k in [i64(0), 1] {
+				addBytes(made, halfBits(v[k]), 2);
+			}
 		case GPUFormat.RGBA32Float:
-			for k in [i64(0), 1, 2, 3] { addBytes(made, i64(Math.f32ToBits(f32(v[k]))), 4); }
+			for k in [i64(0), 1, 2, 3] {
+				addBytes(made, i64(Math.f32ToBits(f32(v[k]))), 4);
+			}
 		case GPUFormat.R16Uint:
 			addBytes(made, whole(v[0], 0, 65535), 2);
 		case GPUFormat.RG32Uint:
-			for k in [i64(0), 1] { addBytes(made, whole(v[k], 0, 4294967295), 4); }
+			for k in [i64(0), 1] {
+				addBytes(made, whole(v[k], 0, 4294967295), 4);
+			}
 		case GPUFormat.R32Sint:
 			addBytes(made, whole(v[0], -2147483648, 2147483647) & 0xFFFFFFFF, 4);
 		default:
@@ -207,7 +251,9 @@ Vector<u8> storedAs(GPUFormat format, Vector<f64> v) {
 /// A whole number of `count` bytes, the lowest first.
 i64 numberAt(Vector<u8> bytes, i64 at, i64 count) {
 	i64 value = 0;
-	for (i64 n = 0; n < count; n += 1) { value |= i64(bytes[at + n]) << n * 8; }
+	for (i64 n = 0; n < count; n += 1) {
+		value |= i64(bytes[at + n]) << n * 8;
+	}
 	return value;
 }
 
@@ -220,16 +266,23 @@ Vector<f64> loadedFrom(GPUFormat format, Vector<u8> raw) {
 			case GPUFormat.R8Unorm:
 				made.extend([f64(raw[at]) / 255.0, 0.0, 0.0, 1.0]);
 			case GPUFormat.RGBA8Unorm:
-				for (i64 k = 0; k < 4; k += 1) { made.push(f64(raw[at + k]) / 255.0); }
+				for (i64 k = 0; k < 4; k += 1) {
+					made.push(f64(raw[at + k]) / 255.0);
+				}
 			case GPUFormat.RGBA8UnormSRGB:
-				for (i64 k = 0; k < 3; k += 1) { made.push(linearOf(i64(raw[at + k]))); }
+				for (i64 k = 0; k < 3; k += 1) {
+					made.push(linearOf(i64(raw[at + k])));
+				}
 				made.push(f64(raw[at + 3]) / 255.0);
-			case GPUFormat.RGB10A2Unorm: {
-				i64 word = numberAt(raw, at, 4);
-				made.extend([f64(word & 1023) / 1023.0, f64(word >> 10 & 1023) / 1023.0, f64(word >> 20 & 1023) / 1023.0, f64(word >> 30 & 3) / 3.0]);
-			}
+			case GPUFormat.RGB10A2Unorm:
+				{
+					i64 word = numberAt(raw, at, 4);
+					made.extend([f64(word & 1023) / 1023.0, f64(word >> 10 & 1023) / 1023.0, f64(word >> 20 & 1023) / 1023.0, f64(word >> 30 & 3) / 3.0]);
+				}
 			case GPUFormat.RGBA16Unorm:
-				for (i64 k = 0; k < 4; k += 1) { made.push(f64(numberAt(raw, at + k * 2, 2)) / 65535.0); }
+				for (i64 k = 0; k < 4; k += 1) {
+					made.push(f64(numberAt(raw, at + k * 2, 2)) / 65535.0);
+				}
 			case GPUFormat.RG16Float:
 				made.extend([halfOf(numberAt(raw, at, 2)), halfOf(numberAt(raw, at + 2, 2)), 0.0, 1.0]);
 			default:
@@ -321,7 +374,9 @@ struct Weighted {
 }
 
 /// The remainder that is never negative.
-i64 modulo(i64 value, i64 by) { return (value % by + by) % by; }
+i64 modulo(i64 value, i64 by) {
+	return (value % by + by) % by;
+}
 
 /// The texel for a number outside of a row, by the definitions in Vulkan's chapter on image operations. Null is the border.
 i64? wrapped(i64 at, i64 size, GPUAddressMode mode) {
@@ -330,10 +385,11 @@ i64? wrapped(i64 at, i64 size, GPUAddressMode mode) {
 			return Math.clamp(at, 0, size - 1);
 		case GPUAddressMode.Repeat:
 			return modulo(at, size);
-		case GPUAddressMode.MirrorRepeat: {
-			i64 there = modulo(at, 2 * size) - size;
-			return size - 1 - (there >= 0 ? there : -(1 + there));
-		}
+		case GPUAddressMode.MirrorRepeat:
+			{
+				i64 there = modulo(at, 2 * size) - size;
+				return size - 1 - (there >= 0 ? there : -(1 + there));
+			}
 		case GPUAddressMode.ClampToBorder:
 			return at >= 0 && at < size ? at : null;
 	}
@@ -342,7 +398,9 @@ i64? wrapped(i64 at, i64 size, GPUAddressMode mode) {
 /// The places in a row of texels that `scaled`, a coordinate times the row's length, takes. They can be outside of the row.
 Vector<Weighted> nearby(f64 scaled, bool isLinear) {
 	f64 at = scaled != scaled ? 0.0 : Math.clamp(scaled, -1099511627776.0, 1099511627776.0);
-	if (!isLinear) { return [Weighted(i64(Math.floor(at)), 1.0)]; }
+	if (!isLinear) {
+		return [Weighted(i64(Math.floor(at)), 1.0)];
+	}
 	i64 steps = i64(Math.floor((at - 0.5) * 256.0 + 0.5));
 	i64 part = modulo(steps, 256);
 	return [Weighted((steps - part) / 256, 1.0 - f64(part) / 256.0), Weighted((steps - part) / 256 + 1, f64(part) / 256.0)];
@@ -355,7 +413,9 @@ f64 sampleOf(Vector<Vector<f64>> levels, i64 width, i64 height, f32x4 at, GPUAdd
 	f64 total = 0.0;
 	for (i64 mip = 0; mip < 2; mip += 1) {
 		f64 share = f64(mip == 0 ? 256 - steps : steps) / 256.0;
-		if (share == 0.0) { continue; }
+		if (share == 0.0) {
+			continue;
+		}
 		i64 wide = Math.max(1, width >> mip);
 		i64 high = Math.max(1, height >> mip);
 		for x in nearby(f64(at.x) * f64(wide), isLinear) {
@@ -397,6 +457,15 @@ const i64[6][9] FACES = [
 	[0, 0, -1, -1, 0, 0, 0, -1, 0],
 ];
 
+/// What a direction into a cube gives.
+struct CubeLook {
+	const f64 color;
+	/// Whether it takes a texel from around an edge of the cube.
+	const bool isBeyondEdge;
+	/// Whether three faces meet between its texels.
+	const bool isAtCorner;
+}
+
 /// A cube whose faces have `side` texels along each side. Its texels are known by where their centers are, on a cube with sides of 2 * side.
 class CubeRule {
 	const i64 side;
@@ -426,7 +495,9 @@ class CubeRule {
 		i64 down = 2 * y + 1 - self.side;
 		i64 beyondX = Math.max(Math.abs(right) - self.side, 0);
 		i64 beyondY = Math.max(Math.abs(down) - self.side, 0);
-		if (beyondX > 0 && beyondY > 0) { return null; }
+		if (beyondX > 0 && beyondY > 0) {
+			return null;
+		}
 		i64 key = self.key(face, self.side - Math.max(beyondX, beyondY), Math.clamp(right, -self.side, self.side), Math.clamp(down, -self.side, self.side));
 		return self.centers[key];
 	}
@@ -434,6 +505,11 @@ class CubeRule {
 	/// What a direction into the cube gives. Of two that are as long, z counts before y, and y before x. The missing texel where three
 	/// faces meet is the average of the others.
 	f64 sample(f32x4 direction, bool isLinear) {
+		return self.look(direction, isLinear).color;
+	}
+
+	/// The same, with what it met on the way.
+	CubeLook look(f32x4 direction, bool isLinear) {
 		Vector<f64> at = [f64(direction.x), f64(direction.y), f64(direction.z)];
 		f64 longest = Math.max(Math.abs(at[0]), Math.max(Math.abs(at[1]), Math.abs(at[2])));
 		i64 axis = Math.abs(at[2]) == longest ? 2 : Math.abs(at[1]) == longest ? 1 : 0;
@@ -447,14 +523,17 @@ class CubeRule {
 		f64 across = (right / longest + 1.0) / 2.0 * f64(self.side);
 		f64 along = (down / longest + 1.0) / 2.0 * f64(self.side);
 		if (!isLinear) {
-			return self.texel(face, Math.min(self.side - 1, i64(Math.floor(across))), Math.min(self.side - 1, i64(Math.floor(along)))) ?? -1.0;
+			f64? texel = self.texel(face, Math.min(self.side - 1, i64(Math.floor(across))), Math.min(self.side - 1, i64(Math.floor(along))));
+			return CubeLook(texel || -1.0, false, false);
 		}
 		f64 total = 0.0;
 		f64 sum = 0.0;
 		f64 missing = 0.0;
 		i64 found = 0;
+		bool isBeyond = false;
 		for x in nearby(across, true) {
 			for y in nearby(along, true) {
+				isBeyond = isBeyond || Math.min(x.at, y.at) < 0 || Math.max(x.at, y.at) >= self.side;
 				f64? value = self.texel(face, x.at, y.at);
 				if (value == null) {
 					missing = x.share * y.share;
@@ -465,7 +544,7 @@ class CubeRule {
 				}
 			}
 		}
-		return total + missing * sum / f64(found);
+		return CubeLook(total + missing * sum / f64(found), isBeyond, found < 4);
 	}
 }
 
@@ -498,6 +577,11 @@ struct DepthCase {
 	const f32 near;
 	const f32 far;
 	const Vector<f64> corners;
+
+	/// The same with another number of units as the bias.
+	DepthCase withUnits(f32 units) {
+		return DepthCase(self.format, units, self.slope, self.clamp, self.near, self.far, self.corners);
+	}
 }
 
 /// The 16 depths that a case leaves, as the format stores them.
@@ -528,29 +612,44 @@ Vector<u32> depthsOf(DepthCase each) {
 	return made;
 }
 
-/// The texels of the next level: a linear sample of this one at each new texel's center.
-Vector<u8> smallerLevel(GPUFormat format, i64 width, i64 height, Vector<u8> raw) {
+/// The colors of the next level, four numbers for each texel: a linear sample of this one at each new texel's center. Those of 8 bits without
+/// a curve are in codes, so that a half is exactly one.
+Vector<f64> smallerColors(GPUFormat format, i64 width, i64 height, Vector<u8> raw) {
 	i64 wide = Math.max(1, width / 2);
 	i64 high = Math.max(1, height / 2);
-	bool isFloat = format == GPUFormat.R32Float;
-	Vector<u8> made = [];
+	Vector<f64> made = [];
 	for (i64 n = 0; n < wide * high; n += 1) {
-		for (i64 k = 0; k < (isFloat ? 1 : 4); k += 1) {
-			bool isCurved = format == GPUFormat.RGBA8UnormSRGB && k < 3;
-			// Of whole codes, so that a half is exactly one.
+		for (i64 k = 0; k < 4; k += 1) {
 			f64 total = 0.0;
 			for x in nearby(f64((2 * (n % wide) + 1) * width) / f64(2 * wide), true) {
 				for y in nearby(f64((2 * (n / wide) + 1) * height) / f64(2 * high), true) {
-					i64 from = Math.clamp(y.at, 0, height - 1) * width + Math.clamp(x.at, 0, width - 1);
-					f64 texel = isFloat ? f64(Math.f32FromBits(u32(numberAt(raw, from * 4, 4)))) : isCurved ? linearOf(i64(raw[from * 4 + k])) : f64(raw[from * 4 + k]);
+					i64 from = (Math.clamp(y.at, 0, height - 1) * width + Math.clamp(x.at, 0, width - 1)) * 4;
+					f64 texel = f64(raw[from + k]);
+					if (format == GPUFormat.R32Float) {
+						texel = k > 0 ? 0.0 : f64(Math.f32FromBits(u32(numberAt(raw, from, 4))));
+					} else if (format == GPUFormat.RGBA8UnormSRGB && k < 3) {
+						texel = linearOf(i64(raw[from + k])) * 255.0;
+					}
 					total += x.share * y.share * texel;
 				}
 			}
-			if (isFloat) {
-				addBytes(made, i64(Math.f32ToBits(f32(total))), 4);
-			} else {
-				made.push(u8(isCurved ? codeOf(total) : i64(Math.floor(total + 0.5))));
+			made.push(total);
+		}
+	}
+	return made;
+}
+
+/// The texels of the next level.
+Vector<u8> smallerLevel(GPUFormat format, i64 width, i64 height, Vector<u8> raw) {
+	Vector<f64> colors = smallerColors(format, width, height, raw);
+	Vector<u8> made = [];
+	for (i64 n = 0; n < colors.length; n += 1) {
+		if (format == GPUFormat.R32Float) {
+			if (n % 4 == 0) {
+				addBytes(made, i64(Math.f32ToBits(f32(colors[n]))), 4);
 			}
+		} else {
+			made.push(u8(format == GPUFormat.RGBA8UnormSRGB && n % 4 < 3 ? codeOf(colors[n] / 255.0) : i64(Math.floor(colors[n] + 0.5))));
 		}
 	}
 	return made;
@@ -566,4 +665,110 @@ f64 comparedShare(Vector<f64> depths, f32x4 at, bool isLinear) {
 		}
 	}
 	return total;
+}
+
+/// Whether moving an edge by `reach` along both axes can change its side for a point. Places are counted from the end of the edge that is
+/// nearer to the target, since the other one can be so far away that an `f64` has no digits left for the point.
+bool isBesideEdge(Vector<f64> corners, f64 x, f64 y, f64 reach) {
+	for (i64 n = 0; n < 3; n += 1) {
+		i64 p = n * 2;
+		i64 q = (n + 1) % 3 * 2;
+		i64 near = Math.abs(corners[p]) + Math.abs(corners[p + 1]) < Math.abs(corners[q]) + Math.abs(corners[q + 1]) ? p : q;
+		f64 right = corners[q] - corners[p];
+		f64 down = corners[q + 1] - corners[p + 1];
+		if (Math.abs(right * (y - corners[near + 1]) - down * (x - corners[near])) <= reach * (Math.abs(right) + Math.abs(down))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Whether a point that isn't beside an edge is on the inner side of all three.
+bool isInside(Vector<f64> corners, f64 x, f64 y) {
+	i64 sides = 0;
+	for (i64 n = 0; n < 3; n += 1) {
+		i64 p = n * 2;
+		i64 q = (n + 1) % 3 * 2;
+		i64 near = Math.abs(corners[p]) + Math.abs(corners[p + 1]) < Math.abs(corners[q]) + Math.abs(corners[q + 1]) ? p : q;
+		sides += (corners[q] - corners[p]) * (y - corners[near + 1]) - (corners[q + 1] - corners[p + 1]) * (x - corners[near]) > 0.0 ? 1 : 0;
+	}
+	return sides == 0 || sides == 3;
+}
+
+/// Whether a coordinate times the row's length is within 1/512 texel of the boundary between two texels.
+bool isNearBoundary(f64 scaled) {
+	return Math.abs(scaled - Math.floor(scaled + 0.5)) <= 1.0 / 512.0;
+}
+
+/// Whether a point is in the rectangle that is 1 pixel wide around a line, with its top and left edges.
+bool inRectangle(Vector<i64> shape, i64 x, i64 y) {
+	i64 right = shape[2] - shape[0];
+	i64 down = shape[3] - shape[1];
+	i64 long = right * right + down * down;
+	if (long == 0) {
+		return false;
+	}
+	i64 across = right * (y - shape[1]) - down * (x - shape[0]);
+	bool isBeside = isInHalf(across, long, right, down) && isInHalf(-across, long, -right, -down);
+	i64 toEnd = -(x - shape[2]) * right - (y - shape[3]) * down;
+	i64 fromStart = (x - shape[0]) * right + (y - shape[1]) * down;
+	return isBeside && (toEnd > 0 || toEnd == 0 && isTopLeft(-down, right)) && (fromStart > 0 || fromStart == 0 && isTopLeft(down, -right));
+}
+
+/// Whether an edge with this direction is a top or a left one of a shape whose corners go clockwise.
+bool isTopLeft(i64 right, i64 down) {
+	return down < 0 || down == 0 && right > 0;
+}
+
+/// Whether a point is at most half a pixel on the outer side of the line's middle.
+bool isInHalf(i64 across, i64 long, i64 right, i64 down) {
+	i64 most = 128 * 128 * long;
+	return across > 0 || across * across < most || across * across == most && isTopLeft(right, down);
+}
+
+/// The channels of a format whose numbers go from 0 to 1, from the lowest bits up: how many bits each has, and which color is in it, in turns.
+Vector<i64> channelsOf(GPUFormat format) {
+	switch (format) {
+		case GPUFormat.R8Unorm:
+			return [8, 0];
+		case GPUFormat.RG8Unorm:
+			return [8, 0, 8, 1];
+		case GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB:
+			return [8, 0, 8, 1, 8, 2, 8, 3];
+		case GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB:
+			return [8, 2, 8, 1, 8, 0, 8, 3];
+		case GPUFormat.R16Unorm:
+			return [16, 0];
+		case GPUFormat.RGBA16Unorm:
+			return [16, 0, 16, 1, 16, 2, 16, 3];
+		case GPUFormat.RGB10A2Unorm:
+			return [10, 0, 10, 1, 10, 2, 2, 3];
+		default:
+			throw InvalidArgumentError(f"{format} doesn't hold numbers from 0 to 1");
+	}
+}
+
+/// How far the greatest error of stored colors, four numbers for each, is in steps of the format.
+f64 stepsOff(GPUFormat format, Vector<u8> raw, Vector<f64> colors) {
+	Vector<i64> channels = channelsOf(format);
+	bool isCurved = format == GPUFormat.RGBA8UnormSRGB || format == GPUFormat.BGRA8UnormSRGB;
+	i64 size = bytesPerPixel(format);
+	f64 worst = 0.0;
+	for (i64 n = 0; n * size < raw.length; n += 1) {
+		// 64 bits hold any of these texels, with the highest channel at the sign.
+		u64 texel = u64(numberAt(raw, n * size, size));
+		for (i64 c = 0; c < channels.length; c += 2) {
+			i64 most = (i64(1) << channels[c]) - 1;
+			i64 code = i64(texel & u64(most));
+			texel = texel >> u64(channels[c]);
+			i64 k = channels[c + 1];
+			f64 value = colors[n * 4 + k];
+			value = value != value ? 0.0 : Math.clamp(value, 0.0, 1.0);
+			if (isCurved && k < 3) {
+				value = value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1.0 / 2.4) - 0.055;
+			}
+			worst = Math.max(worst, Math.abs(f64(code) - value * f64(most)));
+		}
+	}
+	return worst;
 }
