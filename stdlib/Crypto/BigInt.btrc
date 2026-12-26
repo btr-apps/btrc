@@ -92,6 +92,11 @@ public struct BigInt implements IHashable {
 		return BigInt.fromBigEndian(Hex.decode(clean));
 	}
 
+	/// The same number in memory of its own, for something that keeps it and doesn't want to lose it to a `wipe` of this one.
+	@exclusive BigInt clone() {
+		return BigInt(self.limbs.clone());
+	}
+
 	/// Encodes this integer as exactly `byteLen` big-endian bytes (throwing if it does not fit).
 	@exclusive public MemoryRange<u8> toBigEndian(i64 byteLen) {
 		if (byteLen < 0) {
@@ -160,7 +165,7 @@ public struct BigInt implements IHashable {
 	@inline @realtime i64 wideCount { get => (self.limbs.length + 1) >> 1; }
 
 	/// The low `count` limbs of 64 bits, with zeros above the highest one in use. A secret passes through here once, when its key is loaded.
-	MemoryRange<u64> toLimbs(i64 count) {
+	@exclusive MemoryRange<u64> toLimbs(i64 count) {
 		MemoryRange<u64> out = MemoryRange.allocate<u64>(count);
 		for (i64 i = 0; i < count; i += 1) {
 			out[i] = u64(self.limbAt(2 * i)) | (u64(self.limbAt(2 * i + 1)) << 32);
@@ -169,7 +174,7 @@ public struct BigInt implements IHashable {
 	}
 
 	/// The number in `limbs` of 64 bits, which must be public: the result has no leading zero limbs.
-	static BigInt fromLimbs(const MemoryRange<u64> limbs) {
+	@exclusive static BigInt fromLimbs(const MemoryRange<u64> limbs) {
 		MemoryRange<u32> halves = MemoryRange.allocate<u32>(limbs.length * 2);
 		for (i64 i = 0; i < limbs.length; i += 1) {
 			halves[2 * i] = u32(limbs[i] & 0xffffffff);

@@ -203,25 +203,37 @@ class RSAPrimes {
 		if (q.wideCount != width || n.wideCount > 2 * width || !p.isOdd || !q.isOdd || !dP.isOdd || !dQ.isOdd || dP.wideCount > width || dQ.wideCount > width || qInv.wideCount > width) {
 			return null;
 		}
-		RSAPrimes made = RSAPrimes(p, q, dP, dQ, qInv);
+		return RSAPrimes.belongTogether(n, p, q, qInv) ? RSAPrimes(p, q, dP, dQ, qInv) : null;
+	}
+
+	/// Whether `p q = n` and `q qInv = 1 mod p`, for primes with the same number of limbs.
+	@dataIndependentTiming private static bool belongTogether(BigInt n, BigInt p, BigInt q, BigInt qInv) {
+		i64 width = p.wideCount;
 		MontgomeryContext moduloP = MontgomeryContext(p);
+		MemoryRange<u64> one = p.toLimbs(width);
+		MemoryRange<u64> other = q.toLimbs(width);
+		MemoryRange<u64> inverse = qInv.toLimbs(width);
 		MemoryRange<u64> check = MemoryRange.allocate<u64>(width);
 		MemoryRange<u64> product = MemoryRange.allocate<u64>(2 * width);
 		try {
-			Limbs.mulAddInto(made.p, made.q, check, product);
-			moduloP.reduceInto(made.q, check);
-			moduloP.mulInto(check, made.qInverse, check);
-			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
-			return fits == 1 ? made : null;
+			Limbs.mulAddInto(one, other, check, product);
+			moduloP.reduceInto(other, check);
+			moduloP.mulInto(check, inverse, check);
+			return (Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width))) == 1;
 		} finally {
+			one.wipe();
+			other.wipe();
+			inverse.wipe();
 			check.wipe();
 			product.wipe();
 		}
 	}
 
 	/// The signature of a padded message, or null if it's a wrong one.
-	@send BigInt? sign(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
-		return RSAPrimes.signed(message, n, e, self.p, self.q, self.dP, self.dQ, self.qInverse);
+	@exclusive @send BigInt? sign(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
+		BigInt? made = RSAPrimes.signed(message, n, e, self.p, self.q, self.dP, self.dQ, self.qInverse);
+		// The compiler can't tell that the signature leads to nothing of the key. Of a copy it can.
+		return made == null ? null : made.clone();
 	}
 
 	private static BigInt? signed(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e, const MemoryRange<u64> p, const MemoryRange<u64> q, const MemoryRange<u64> dP, const MemoryRange<u64> dQ, const MemoryRange<u64> qInverse) {
@@ -258,25 +270,24 @@ public class RSAPrivateKey {
 	@range(min = 1) public const i64 modulusBytes;
 	/// `d - 1`, as `RSASigning` needs it.
 	private MemoryRange<u64> d;
-	private RSAPrimes? primes = null;
 
-	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
+	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`. The key has copies of them, so the caller
+	/// can wipe its own.
 	@dataIndependentTiming public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
 		self.modulusBytes = validateRSAModulusAndExponent(n, e);
 		if (!d.isOdd || d >= n) {
 			throw InvalidKeyError("RSA private exponent must be an odd integer with 1 <= d < n");
 		}
-		self.n = n;
-		self.e = e;
+		self.n = n.clone();
+		self.e = e.clone();
 		self.d = d.toLimbs(n.wideCount);
 		self.d[0] &= ~u64(1);
 	}
 
 	/// Creates an RSA private key with PKCS#1 CRT parameters. Ones that don't fit the key aren't used: it then signs with `d` alone.
 	@dataIndependentTiming public static RSAPrivateKey fromCRT(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
-		RSAPrivateKey key = RSAPrivateKey(n, e, d);
-		key.primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
-		return key;
+		RSAPrimes? primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
+		return primes == null ? RSAPrivateKey(n, e, d) : RSAPrivateKeyOfPrimes(n, e, d, primes);
 	}
 
 	@send ~RSAPrivateKey() {
@@ -289,8 +300,8 @@ public class RSAPrivateKey {
 	}
 
 	/// Extracts the corresponding `RSAPublicKey`.
-	public RSAPublicKey publicKey() {
-		return RSAPublicKey(self.n, self.e);
+	@exclusive @send public RSAPublicKey publicKey() {
+		return RSAPublicKey(self.n.clone(), self.e.clone());
 	}
 
 	/// `padded^d mod n` in `modulusBytes` bytes, for a padded message, which its signature gives to anyone.
@@ -299,13 +310,16 @@ public class RSAPrivateKey {
 		const MemoryRange<u64> message = Limbs.fromBigEndian(padded, width);
 		const MemoryRange<u64> n = self.n.toLimbs(width);
 		const MemoryRange<u64> e = self.e.toLimbs(width);
-		RSAPrimes? primes = self.primes;
-		BigInt? quick = primes == null ? null : primes.sign(message, n, e);
-		BigInt? made = quick || RSAPrivateKey.signedBy(self.d, message, n, e);
+		BigInt? made = self.quickly(message, n, e) || RSAPrivateKey.signedBy(self.d, message, n, e);
 		if (made == null) {
 			throw InvalidKeyError("RSA private exponent doesn't belong to the public key");
 		}
 		return made.toBigEndian(self.modulusBytes);
+	}
+
+	/// The signature in a quicker way than with `d`, or null if there is none or if it went wrong.
+	@send BigInt? quickly(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
+		return null;
 	}
 
 	@dataIndependentTiming private static BigInt? signedBy(const MemoryRange<u64> d, const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
@@ -314,6 +328,20 @@ public class RSAPrivateKey {
 		BigInt? made = signing.finish(raised);
 		raised.wipe();
 		return made;
+	}
+}
+
+/// A key that also has its primes, and signs with them.
+class RSAPrivateKeyOfPrimes extends RSAPrivateKey {
+	private const RSAPrimes primes;
+
+	RSAPrivateKeyOfPrimes(BigInt n, BigInt e, BigInt d, RSAPrimes primes) {
+		super(n, e, d);
+		self.primes = primes;
+	}
+
+	@send override BigInt? quickly(const MemoryRange<u64> message, const MemoryRange<u64> n, const MemoryRange<u64> e) {
+		return self.primes.sign(message, n, e);
 	}
 }
 
