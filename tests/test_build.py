@@ -218,6 +218,18 @@ class Incremental(unittest.TestCase):
         self.assertEqual(self.rebuild(), [])  # the program is the first build's again, and the cache has its link
         self.assertEqual([path for path in outputs if path.exists()], [])
 
+    def test_a_program_has_the_threads_of_core_when_a_form_needs_them(self):
+        (self.workspace.package / "btrc.toml").write_text(manifest("Hello", "Library.Core"))
+        self.workspace.main("i64 one = 1;", "Console.print(one);")
+        self.rebuild()
+        threads = self.workspace.package / "build" / here() / "Library.Core.Concurrency.Task.c"
+        self.assertFalse(threads.exists())
+        self.workspace.main("Task<i64> task = spawn(() => i64(3));", "Console.print(task.join());")
+        result = self.workspace.build()
+        self.assertEqual([], result.diagnostics)
+        self.assertEqual(["3"], self.workspace.output(result))
+        self.assertTrue(threads.exists())
+
     def test_an_error_is_reported_again_after_an_unrelated_edit(self):
         self.workspace.edit("Program.btrc", "void main() {", "void main() {\n\ti32 y = z;")
         first = self.workspace.build().diagnostics

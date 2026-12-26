@@ -68,9 +68,9 @@ class Modules:
         preludes = {root: [path for path, _ in package["modules"]
                            if path in modules and os.path.dirname(path) == root] * package["prelude"]
                     for root, package in packages.items()}
-        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
         return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
-                "language": [names[name] for name in sorted(named) if name in names],
+                "language": {each: names[name] for each in sorted(self.language.prelude.values())
+                             if (name := each.rpartition(".")[0]) in names},
                 "implicit": {root: [path for other in each for path in preludes[other]] for root, each in uses.items()},
                 "generated": generated, "companions": companions,
                 **{kind: {root: package[each] for root, package in packages.items()}

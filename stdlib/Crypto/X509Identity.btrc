@@ -8,25 +8,27 @@ import Library.Crypto.X509Key;
 /// A certificate chain and the private key of its first certificate, checked to belong together.
 public struct X509Identity {
 	/// The chain as DER: the identity's own certificate first, then each issuer.
-	public const Vector<const MemoryRange<u8>> chainDER;
+	public const MemoryRange<const MemoryRange<u8>> chainDER;
 	/// The private key of `chainDER[0]`.
 	public const X509PrivateKey privateKey;
 
-	/// Throws `InvalidKeyError` if `privateKey` isn't the key of the first certificate, and `FormatError` for a chain that is empty or
-	/// whose first certificate can't be read.
+	/// Keeps a copy of the chain. Throws `InvalidKeyError` if `privateKey` isn't the key of the first certificate, and `FormatError` for a
+	/// chain that is empty or whose first certificate can't be read.
 	public X509Identity(Vector<const MemoryRange<u8>> chainDER, X509PrivateKey privateKey) {
 		if (chainDER.isEmpty) {
 			throw FormatError("an identity needs at least one certificate");
 		}
-		if (!privateKey.belongsTo(X509Certificate.parseDER(chainDER[0]).publicKey)) {
+		const MemoryRange<const MemoryRange<u8>> own = chainDER.map<const MemoryRange<u8>>((each) => each.clone()).memoryRange();
+		if (!privateKey.belongsTo(X509Certificate.parseDER(own[0]).publicKey)) {
 			throw InvalidKeyError("the private key doesn't belong to the first certificate");
 		}
-		self.chainDER = chainDER;
+		self.chainDER = own;
 		self.privateKey = privateKey;
 	}
 
-	/// Reads the `CERTIFICATE` blocks of `chainPEM`, own certificate first, and the private key in `privateKeyPEM`.
-	public static X509Identity fromPEM(string chainPEM, string privateKeyPEM) {
+	/// Reads the `CERTIFICATE` blocks of `chainPEM`, own certificate first, and the private key in `privateKeyPEM`, whose bytes are the caller's
+	/// to wipe. `TLSConfig.readIdentity` in Library.Net does that for two files.
+	public static X509Identity fromPEM(string chainPEM, const MemoryRange<u8> privateKeyPEM) {
 		Vector<const MemoryRange<u8>> chain = Vector<const MemoryRange<u8>>();
 		for certificate in X509Certificate.parsePEMBundle(chainPEM) {
 			chain.push(certificate.rawDER);

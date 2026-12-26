@@ -1,0 +1,16 @@
+//! A shader is checked once more for the system that its text is for, also where it uses what the prelude declares.
+
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Testing.Test;
+
+public class Numbers { public Numbers() {} }
+
+/// `sin` of an `f32` is a function of `Math32`, which only the prelude names.
+@gpu(compute) public void sines(ReadWriteBuffer<f32> output) { output[GPU.localId().x] = sin(output[0]); }
+
+@test void aShaderUsesAFunctionOfThePrelude() {
+	Test.prints(["64 1 1"]);
+	u32x3 size = GPUArguments.workgroup(GPU.call(sines, GPUArguments.buffer(Handle<Numbers>())));
+	Console.print(f"{size.x} {size.y} {size.z}");
+}
