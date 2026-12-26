@@ -561,6 +561,7 @@ FormLook breezeFormLook() {
 	return FormLook(Insets.symmetric(18.0, 18.0), 36.0, Insets.symmetric(12.0, 6.0), mostWidth = 600.0, sectionGap = 18.0, headingGap = 8.0);
 }
 
+/// The numbers of Breeze. The lists of Qt color a selected row from one side to the other, and a `QMessageBox` asks in the usual font.
 ViewLook breezeViewLook(f64 barRoom) {
-	return ViewLook(gap = 6.0, padding = 12.0, toolbarInsets = Insets.uniform(6.0), smallCorner = 3.0, mediumCorner = BREEZE_CORNER, largeCorner = 8.0, sheetCorner = Corner.Medium, rowHeight = 32.0, dimming = 0.3, openerWidth = 24.0, barRoom = barRoom);
+	return ViewLook(gap = 6.0, padding = 12.0, toolbarInsets = Insets.uniform(6.0), smallCorner = 3.0, mediumCorner = BREEZE_CORNER, largeCorner = 8.0, sheetCorner = Corner.Medium, rowHeight = 32.0, dimming = 0.3, openerWidth = 24.0, barRoom = barRoom, rowMargin = 6.0, questionFont = Font.Body);
 }

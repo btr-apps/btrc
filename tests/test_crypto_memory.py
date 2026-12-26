@@ -319,7 +319,7 @@ TLSStream call(SocketAddr peer, Vector<TLSCipherSuite> suites) {
 TLSStream serve(SocketAddr peer, Vector<TLSCipherSuite> suites) {
 	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(Runtime.arg(6)), File.readText(Runtime.arg(7)));
 	config.cipherSuites = suites;
-	return TLSServer.handshakeOverTransport(TCPStream.connect(peer), config);
+	return TLSStream.serverOverTransport(TCPStream.connect(peer), config);
 }
 
 void main() {
