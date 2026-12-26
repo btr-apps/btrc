@@ -13,10 +13,20 @@ from tests.test_audio_apps import APP, GUITAR, SYNTH
 from tests.test_web_page import ChromeTest
 
 # Hears what goes to a speaker: `heard` has the blocks of the first channel, without those before the ear was there, and `contexts` what
-# plays them.
+# plays them. `microphones` has what the page records with, each of which takes a while to open.
 EAR = """
 window.heard = [];
 window.contexts = new Set();
+window.microphones = [];
+if (window.MediaDevices) {
+	const open = MediaDevices.prototype.getUserMedia;
+	MediaDevices.prototype.getUserMedia = async function (wanted) {
+		const stream = await open.call(this, wanted);
+		await new Promise((done) => setTimeout(done, 300));
+		microphones.push(...stream.getTracks());
+		return stream;
+	};
+}
 const connect = AudioNode.prototype.connect;
 AudioNode.prototype.connect = function (to, ...more) {
 	if (to instanceof AudioDestinationNode) {
@@ -109,11 +119,13 @@ void main() {
 	UI.run((commands) => [UI.window("Guitar", 400, 400).body(guitarView(commands, audio, ""))]);
 }
 """, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream")
-        chrome.wait_for("document.querySelector('button')", 120)
+        chrome.wait_for("document.querySelector('button') !== null", 120)
         chrome.click(*chrome.center("button"))
         self.text(chrome, "Default to Default")
         # Chrome's own microphone for tests beeps once a second.
         chrome.wait_for("heard.some((each) => Math.abs(each) > 0.1)", 60)
+        # The one that asked the person is off, and only the stream's is open.
+        self.assertEqual(chrome.ask("microphones.filter((each) => each.readyState === 'live').length"), 1)
 
     def test_a_no_of_the_person_is_said_in_the_window(self):
         chrome = self.hear("Refused", GUITAR + """
@@ -122,6 +134,6 @@ void main() {
 	UI.run((commands) => [UI.window("Guitar", 400, 400).body(guitarView(commands, audio, ""))]);
 }
 """, "--use-fake-device-for-media-stream", "--deny-permission-prompts")
-        chrome.wait_for("document.querySelector('button')", 120)
+        chrome.wait_for("document.querySelector('button') !== null", 120)
         chrome.click(*chrome.center("button"))
         self.text(chrome, "This app may not record.")

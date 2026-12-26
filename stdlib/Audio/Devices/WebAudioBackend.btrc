@@ -18,6 +18,9 @@ const i64 WEB_BLOCK = 128;
 const string DEFAULT_DEVICE = "default";
 const string CALL_DEVICE = "communications";
 
+/// How long an open microphone waits for the stream that asked for it.
+const i32 UNTAKEN_MILLIS = 5000;
+
 /// The browser's name for a no of the person's.
 const string NOT_ALLOWED = "NotAllowedError";
 
@@ -37,12 +40,18 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 	private Map<string, WebContext> contexts = {};
 	private Vector<WebDevice> listed = [];
 	private WebAnswer? listing = null;
-	private WebAnswer? asking = null;
+	/// What the browser was asked for and hasn't answered yet: microphones by their keys, and the question alone under "".
+	private Map<string, WebAnswer> asking = {};
+	/// Who waits for the answer to the question alone.
+	private Vector<@realtime @send Function<void(MicrophoneAccess)>> answering = [];
 	private WebAnswer? looking = null;
 	private OnPageEvent? changed = null;
 	private MicrophoneAccess access = MicrophoneAccess.Undecided;
-	/// The microphones that the browser has opened for streams that come next, by the device and the purpose.
+	/// The microphones that the browser has opened for streams that come next, by the device and the purpose. One that no stream has
+	/// taken after `UNTAKEN_MILLIS` is let go, since the browser shows that the page records for as long as it's there.
 	private Map<string, WebMicrophone> microphones = {};
+	private OnPageEvent? untaken = null;
+	private i32 lettingGo = 0;
 	/// Why the browser didn't open one, by the same keys, until the devices change.
 	private Map<string, string> missing = {};
 
@@ -223,12 +232,15 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 	/// Opens a microphone, which the browser does later. The streams that wait for it try again then.
 	private void openMicrophone(AudioDevice device, AudioPurpose purpose) {
 		string key = microphoneKey(device, purpose);
+		if (self.asking[key] != null) {
+			return;
+		}
 		bool isPlain = wantsPlainInput(purpose);
 		Map<string, JSONValue> wanted = {"echoCancellation": JSONValue.Bool(!isPlain), "noiseSuppression": JSONValue.Bool(!isPlain), "autoGainControl": JSONValue.Bool(!isPlain)};
 		if (device.id != DEFAULT_DEVICE) {
 			wanted["deviceId"] = JSONValue.Object({"exact": JSONValue.Text(device.id)});
 		}
-		self.askBrowser(wanted, (stream, error) => {
+		self.askBrowser(key, wanted, (stream, error) => {
 			WebMicrophone? opened = stream == null ? null : WebMicrophone(stream);
 			WebAudioBackend? live = @weak(self);
 			if (live == null) {
@@ -236,6 +248,7 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 			}
 			if (opened != null) {
 				live.microphones[key] = opened;
+				live.letGoLater();
 			} else {
 				live.missing[key] = error;
 			}
@@ -243,14 +256,40 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 		});
 	}
 
-	private void askBrowser(Map<string, JSONValue> wanted, Function<void(Result?, string)> take) {
+	/// Lets go of the microphones that nobody has taken by then.
+	private void letGoLater() {
+		self.stopLettingGo();
+		OnPageEvent untaken = self.untaken || OnPageEvent((_event) => {
+			try {
+				@weak(self)?.letGo();
+			} catch (IError ignored) {}
+		});
+		self.untaken = untaken;
+		self.lettingGo = hearTicks(untaken, UNTAKEN_MILLIS);
+	}
+
+	private void letGo() {
+		self.stopLettingGo();
+		self.microphones.clear();
+	}
+
+	private void stopLettingGo() {
+		if (self.lettingGo != 0) {
+			Page_clearInterval(self.lettingGo);
+			self.lettingGo = 0;
+		}
+	}
+
+	/// Asks for a sound that records, under `key` until the browser has answered.
+	private void askBrowser(string key, Map<string, JSONValue> wanted, Function<void(Result?, string)> take) {
 		MediaDevices? media = PageNavigator_mediaDevices(Page_navigator());
 		if (media == null) {
 			throw AudioUnsupportedError("a browser lets only a page from a safe address record, such as one with https");
 		}
-		self.asking = WebAnswer(MediaDevices_getUserMedia(media, optionsOf({"audio": JSONValue.Object(wanted)})), (stream, error) => {
+		self.asking[key] = WebAnswer(MediaDevices_getUserMedia(media, optionsOf({"audio": JSONValue.Object(wanted)})), (stream, error) => {
 			WebAudioBackend? live = @weak(self);
 			if (live != null) {
+				live.asking.remove(key);
 				live.access = stream != null ? MicrophoneAccess.Allowed : error == NOT_ALLOWED ? MicrophoneAccess.Refused : live.access;
 			}
 			take(stream, error);
@@ -261,20 +300,33 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 
 	/// The browser asks when a page wants a microphone, so this opens one and lets it go. From then on the devices have names.
 	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
-		self.askBrowser({}, (stream, _error) => {
-			if (stream != null) {
-				endTracks(stream);
-			}
-			WebAudioBackend? live = @weak(self);
-			if (live != null) {
-				live.list();
-				answered(live.access);
-			}
-		});
+		if (self.asking[""] == null) {
+			self.askBrowser("", {}, (stream, _error) => {
+				if (stream != null) {
+					endTracks(stream);
+				}
+				WebAudioBackend? live = @weak(self);
+				if (live != null) {
+					live.list();
+					Vector<@realtime @send Function<void(MicrophoneAccess)>> answering = live.answering;
+					live.answering = [];
+					for each in answering {
+						each(live.access);
+					}
+				}
+			});
+		}
+		self.answering.push(answered);
 	}
 
 	~WebAudioBackend() {
 		self.changed?.close();
+		self.untaken?.close();
+		if (self.lettingGo != 0) {
+			try {
+				Page_clearInterval(self.lettingGo);
+			} catch (IError gone) {}
+		}
 	}
 }
 
