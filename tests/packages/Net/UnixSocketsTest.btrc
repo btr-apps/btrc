@@ -1,12 +1,15 @@
+//! Sockets with a file for their address, on every system but the web.
+
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
 import Library.Net.UnixSocket;
-import Library.System.{Env, File, TargetOS};
-import Library.Testing.Expect;
-import NetChecks.Report;
+import Library.System.File;
+import Library.Testing.{Expect, Test};
 
+/// How long one step may take. The computer can be busy with other tests.
+const i32 LIMIT_MS = 60000;
 /// More than any system keeps of a connection that nobody reads.
-const i64 UNIX_CHECK_BYTES = 4194304;
+const i64 LONG_FRAME_BYTES = 4194304;
 
 /// Has `use` get both ends of a connection over the socket file `path`, which nobody may have made before.
 void withBoth(string path, Function<void(UnixStream, UnixStream)> use) {
@@ -32,41 +35,6 @@ void withBoth(string path, Function<void(UnixStream, UnixStream)> use) {
 	}
 }
 
-/// Lines in both directions, and the end.
-void talksOver(string path) {
-	withBoth(path, (client, server) => {
-		Expect.isTrue(File.exists(path));
-		client.sendLine("hello");
-		Expect.equal(server.recvLine() || "", "hello");
-		server.sendLine("and back");
-		Expect.equal(client.recvLine() || "", "and back");
-		Expect.isFalse(server.pollReadable(1));
-		Expect.isTrue(kindOf(() => {
-			server.recvLine(timeoutMs = 20);
-		}) == ErrorKind.TimedOut);
-		client.disconnect();
-		Expect.isTrue(server.recvLine() == null);
-	});
-	Expect.isFalse(File.exists(path));
-}
-
-/// A frame that is longer than what the system keeps of a connection, so that the writer waits for the reader.
-MemoryRange<u8> longFrame() {
-	MemoryRange<u8> made = MemoryRange.allocate<u8>(UNIX_CHECK_BYTES);
-	for (i64 i = 0; i < made.length; i += 1) {
-		made[i] = u8(i * 7 & 0xff);
-	}
-	return made;
-}
-
-/// Both ends are this program, so each has the same user as the other.
-void knowsItsUser(string path) {
-	withBoth(path, (client, server) => {
-		server.requireSameUser();
-		client.requireSameUser();
-	});
-}
-
 /// The kind of error that `use` ends with, or null if it ends without one.
 ErrorKind? kindOf(Function<void()> use) {
 	try {
@@ -77,17 +45,12 @@ ErrorKind? kindOf(Function<void()> use) {
 	}
 }
 
-/// A socket file that another program has left behind stays there and is in the way, as on every system.
-void leavesOldFiles(string path) {
-	File.writeText(path, "");
-	try {
-		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
-		Expect.isTrue(File.exists(path));
-	} finally {
-		File.remove(path);
+MemoryRange<u8> longFrame() {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(LONG_FRAME_BYTES);
+	for (i64 i = 0; i < made.length; i += 1) {
+		made[i] = u8(i * 7 & 0xff);
 	}
-	Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.NotFound);
-	Expect.isTrue(kindOf(() => UnixListener.bind(f"none/{path}").close()) == ErrorKind.NotFound);
+	return made;
 }
 
 /// A listener that several threads wait at. It closes when none has it any more.
@@ -117,7 +80,7 @@ class SharedListener {
 	}
 }
 
-/// A client that one thread reads from while another ends it.
+/// A client that one thread uses while another ends it.
 class SharedClient {
 	private const UnixStream stream;
 
@@ -142,7 +105,28 @@ class SharedClient {
 	}
 }
 
-void sendsMoreThanFits(string path) {
+@test void linesGoBothWaysUntilOneEndLeaves() {
+	Test.needs(TestNeed.Sockets);
+	string path = "lines.socket";
+	withBoth(path, (client, server) => {
+		Expect.isTrue(File.exists(path));
+		client.sendLine("hello");
+		Expect.equal(server.recvLine() || "", "hello");
+		server.sendLine("and back");
+		Expect.equal(client.recvLine() || "", "and back");
+		Expect.isFalse(server.pollReadable(1));
+		Expect.isTrue(kindOf(() => {
+			server.recvLine(timeoutMs = 20);
+		}) == ErrorKind.TimedOut);
+		client.disconnect();
+		Expect.isTrue(server.recvLine() == null);
+	});
+	Expect.isFalse(File.exists(path));
+}
+
+@test void aWriterWaitsForItsReader() {
+	Test.needs(TestNeed.Sockets);
+	string path = "frame.socket";
 	UnixListener listener = UnixListener.bind(path);
 	try {
 		SharedClient client = SharedClient(path);
@@ -164,8 +148,34 @@ void sendsMoreThanFits(string path) {
 	}
 }
 
+/// Both ends are this program, so each has the same user as the other.
+@test void eachEndKnowsTheUserOfTheOther() {
+	Test.needs(TestNeed.Sockets);
+	withBoth("user.socket", (client, server) => {
+		server.requireSameUser();
+		client.requireSameUser();
+	});
+}
+
+/// A socket file that another program has left behind stays there and is in the way.
+@test void aFileThatIsThereAlreadyStays() {
+	Test.needs(TestNeed.Sockets);
+	string path = "old.socket";
+	File.writeText(path, "");
+	try {
+		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
+		Expect.isTrue(File.exists(path));
+	} finally {
+		File.remove(path);
+	}
+	Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.NotFound);
+	Expect.isTrue(kindOf(() => UnixListener.bind(f"none/{path}").close()) == ErrorKind.NotFound);
+}
+
 /// `disconnect` ends a read that has no time limit, and `stop` the wait of each thread.
-void wakesWhoWaits(string path) {
+@test void whoWaitsIsWoken() {
+	Test.needs(TestNeed.Sockets);
+	string path = "wait.socket";
 	SharedListener listener = SharedListener(path);
 	Expect.isTrue(listener.waitsInVain(20));
 	SharedClient client = SharedClient(path);
@@ -181,25 +191,21 @@ void wakesWhoWaits(string path) {
 	Expect.isTrue(one.join() && other.join());
 }
 
-void checkOn(Report report, string path, string name, Function<void(string)> check) {
-	report.check(f"Unix sockets: {name}", () => {
-		try {
-			check(path);
-		} catch (PlatformError e) {
-			if (PlatformInfo.current().target != TargetOS.Android || e.kind != ErrorKind.PermissionDenied) {
-				throw e;
-			}
-			report.leaveOut("Unix sockets on Android, where a program of adb's shell may not make one, and an app may");
-		}
-	});
-}
-
-public void checkUnixSockets(Report report) {
-	// The path is short and begins in the program's own folder: a phone's folder for temporary files has a longer one than an address can have.
-	string path = "net.socket";
-	checkOn(report, path, "both directions and the end", talksOver);
-	checkOn(report, path, "a frame of 4 MB", sendsMoreThanFits);
-	checkOn(report, path, "each end knows the other's user", knowsItsUser);
-	checkOn(report, path, "a file that is there already", leavesOldFiles);
-	checkOn(report, path, "disconnect and stop wake who waits", wakesWhoWaits);
+/// The file of a program that was ended, which couldn't remove it: it's there, and nobody listens at it.
+@test void aFileWithoutAListenerRefuses() {
+	Test.needs(TestNeed.Sockets);
+	string path = "left.socket";
+	UnixListener listener = UnixListener.bind("moved.socket");
+	try {
+		File.rename("moved.socket", path);
+	} finally {
+		listener.close();
+	}
+	try {
+		Expect.isTrue(File.exists(path));
+		Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.ConnectionRefused);
+		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
+	} finally {
+		File.remove(path);
+	}
 }
