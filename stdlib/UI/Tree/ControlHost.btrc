@@ -58,6 +58,8 @@ public class ControlHost {
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
 	public const Bindings bindings = Bindings();
+	/// Another number after all texts were measured again, for a view that keeps sizes of its own.
+	i64 measurement = 0;
 	/// The room at the edges of the window that `leaveFree` keeps free.
 	Insets safeArea = Insets();
 	/// The field whose text was changed, until the change has ended.

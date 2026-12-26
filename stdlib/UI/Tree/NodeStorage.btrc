@@ -7,6 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.{GridTrack, LayoutAlign, TextMeasurer};
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
@@ -117,7 +118,10 @@ class NodeStorage {
 	MemoryRange<f64> opacities;
 	MemoryRange<f64> borderWidths;
 	MemoryRange<f64> cornerRadii;
-	Vector<TextFont> fonts;
+	/// What the view of each node says of its font. `fontOf` has the font that a person sees.
+	private Vector<TextFont> fonts;
+	/// The look of the app's own, if it has one.
+	Theme? theme = null;
 	MemoryRange<LaidText> laidTexts;
 	/// The most lines that a label shows, or 0 without a limit.
 	MemoryRange<i64> mostLines;
@@ -440,6 +444,19 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.optionLists[s] = null;
+	}
+
+	/// The font of the text in slot `s`, with what the theme says of it. Whoever measures, breaks or draws a text takes it from here.
+	@inline @ui TextFont fontOf(i64 s) {
+		TextFont said = self.fonts[s];
+		return self.theme?.fontOf(said) || said;
+	}
+
+	/// Gives the text in slot `s` a font, and returns whether it had another one.
+	bool setFont(i64 s, TextFont font) {
+		bool isOther = self.fonts[s] != font;
+		self.fonts[s] = font;
+		return isOther;
 	}
 
 	/// What the label in slot `s` of `storage` shows: its text, or without one its title.

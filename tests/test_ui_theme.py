@@ -89,6 +89,63 @@ void main() {
 }
 """
 
+# A system with one wide family, whose texts are twice as large as the others.
+MEASURED = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].replace("class Told", """import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.TextLines;
+
+TextExtent drawnAs(string text, TextFont font) {
+	return drawnTextExtent(text, font.family == "Wide" ? font.size * 2.0 : font.size);
+}
+
+class Families implements ITextMeasurer {
+	public Families() {}
+	@ui public f64 textScale { get => 1.0; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return desktopControlSize(tree, control, (text, font) => drawnAs(text, font)); }
+	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) { return drawnAs(text, font); }
+	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
+		return countTextLines(text, i64(width / drawnAs("a", font).width + 0.001));
+	}
+}
+
+class Told""", 1).replace("get => DrawnTextMeasurer();", "get => Families();") + """
+/// Whether the layout has the room for what the backend draws, and how large that is.
+string roomFor(UISession session, Handle<View> node, bool isBroken) {
+	ViewTree tree = session.tree;
+	Rect place = session.host.layout.frame.rectOf(tree, node) || Rect();
+	string text = tree.kindOf(node) == ControlKind.Button ? tree.titleOf(node) : tree.textOf(node);
+	TextExtent drawn = drawnAs(text, tree.fontOf(node));
+	i64 lines = isBroken ? countTextLines(text, i64(place.width / drawnAs("a", tree.fontOf(node)).width + 0.001)) : drawn.lines;
+	bool fits = (isBroken || place.width >= drawn.width) && place.height >= drawn.heightOf(lines);
+	return f"{fits} {place.width} x {place.height}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 500.0, 600.0, 60.0);
+	try {
+		Command press = session.commands.action("press", "Press this", () => {});
+		StateList<string> songs = StateList<string>(["one", "two\\nlines", "three"]);
+		Vector<View> rows = [];
+		View title = UI.label("Large title").font(Font.LargeTitle).align(LayoutAlign.Start);
+		View body = UI.label("a text of some words that takes more than one line in the window").width(300.0);
+		View button = UI.button(press).align(LayoutAlign.Start);
+		View list = UI.items<string>(songs, (song) => {
+			View row = UI.label(song.value);
+			rows.push(row);
+			return row;
+		}, ItemLayout.FittedRows(20.0)).height(300.0);
+		UI.window("Texts", 500.0, 600.0).body(UI.column([title, body, button, list])).mount(session.host);
+		for name in ["the system's", "wide", "the system's again"] {
+			session.useTheme(name == "wide" ? Theme().family("Wide") : null);
+			session.sync();
+			Rect second = session.host.layout.frame.rectOf(session.tree, rows[1].handle) || Rect();
+			Rect third = session.host.layout.frame.rectOf(session.tree, rows[2].handle) || Rect();
+			Console.print(f"{name}: title {roomFor(session, title.handle, false)}, text {roomFor(session, body.handle, true)}, button {roomFor(session, button.handle, false)}, rows {roomFor(session, rows[0].handle, false)}, {roomFor(session, rows[1].handle, false)}, below each other {third.y >= second.y + second.height}");
+		}
+	} finally { session.close(); }
+}
+"""
+
 
 def unreadable(ink: str, ground: str, mode: str, text: str, contrast: float, behind: str, better: str) -> str:
     return (f"Ink.{ink} can't be read on Ink.{ground} in the mode ThemeMode.{mode}: {text} has a contrast of {contrast} to {behind}, "
@@ -112,6 +169,14 @@ class Themes(test_stdlib_ui.UiProgram):
             f"still: #78C8FF for Ink.Accent, Ink.TextSecondary, corner 14, {fonts}",
             "without: #4C9AFF for Ink.Accent, Ink.TextSecondary, corner 8, the system's 28 FontWeight.Bold for Font.LargeTitle, "
             "the system's 13 FontWeight.Regular for Font.Body"])
+
+    def test_a_text_has_the_room_that_its_family_needs(self):
+        """The layout measures each text in the font that the theme gives it, before and after another theme, also in the rows of a list."""
+        said = self._run_ui_prog(MEASURED)
+        self.assertEqual(len(said), 3)
+        self.assertEqual([line.count("true") for line in said], [6, 6, 6], said)
+        self.assertEqual(said[0].split(": ")[1], said[2].split(": ")[1])
+        self.assertNotEqual(said[0].split(": ")[1], said[1].split(": ")[1])
 
     def test_all_windows_of_an_app_follow_its_theme(self):
         """From their first picture on. An app whose theme has a text that can't be read doesn't start."""
