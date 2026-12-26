@@ -37,7 +37,8 @@ LOOK = """look() {{
     before=$(find . -name '*.png' -size 0)
 }}
 """
-RUN = LOOK + """mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
+RUN = LOOK + """umask 022
+mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
 while sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 looking=$!
 sh {0}/command
