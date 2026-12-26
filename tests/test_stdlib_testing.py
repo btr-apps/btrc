@@ -623,8 +623,8 @@ void main() {
 		bool threw = false;
 		try {
 			cv.wait(guard);
-		} catch (StateError e) {
-			threw = e.message().contains("unsupported");
+		} catch (PlatformError e) {
+			threw = e.kind == ErrorKind.Unsupported;
 		}
 		Expect.isTrue(threw);
 	}

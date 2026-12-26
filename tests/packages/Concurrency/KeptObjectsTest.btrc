@@ -1,0 +1,106 @@
+//! What a thread can go on using after the function that started it: an object of which nothing changes that its `@send` code reads.
+//! `sum`, `last` and `count` aren't `@send`, so the functions that get the objects are asked about them.
+
+import Library.Core.Concurrency.Task;
+import Library.Testing.Expect;
+import Library.Testing.Test;
+
+/// Its bytes are a copy, so the destructor wipes what no other object has.
+class WipedCopy {
+	private MemoryRange<u8> bytes;
+
+	WipedCopy(const MemoryRange<u8> from) {
+		self.bytes = from.clone();
+	}
+
+	@send ~WipedCopy() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	i64 sum() {
+		MemoryRange<u8> bytes = self.bytes;
+		return i64(bytes[0]) + i64(self.bytes[0]);
+	}
+}
+
+/// Its bytes are new, and only it has them.
+class WipedRoom {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1);
+
+	WipedRoom() {}
+
+	~WipedRoom() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	i64 last() {
+		MemoryRange<u8> bytes = self.bytes;
+		return i64(bytes[bytes.length - 1]);
+	}
+}
+
+/// Has copies of two lists. The numbers and texts that go out of them lead back to neither.
+class CopiedLists {
+	private const Vector<i64> numbers;
+	private const Vector<string> names;
+
+	CopiedLists(Vector<i64> numbers, Vector<string> names) {
+		self.numbers = numbers.clone();
+		self.names = names.clone();
+	}
+
+	@send i64 number(i64 at) {
+		return self.numbers[at];
+	}
+
+	@send string name(i64 at) {
+		return self.names[at];
+	}
+
+	i64 count() {
+		return self.numbers.contains(3) ? 0 : self.numbers.length + self.names.length;
+	}
+}
+
+Task<i64> readLater(WipedCopy it) {
+	return spawn(() => it.first());
+}
+
+Task<i64> readRoomLater(WipedRoom it) {
+	return spawn(() => it.first());
+}
+
+Task<string> askLater(CopiedLists it) {
+	return spawn(() => f"{it.name(0)} {it.number(1)}");
+}
+
+@test void anObjectThatOnlyItsDestructorWipesCanGoToAThread() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1);
+	bytes[0] = 7;
+	Expect.equal(readLater(WipedCopy(bytes)).join(), 7);
+	Expect.equal(i64(bytes[0]), 7);
+	Expect.equal(WipedCopy(bytes).sum(), 14);
+}
+
+@test void anObjectWithNewBytesCanGoToAThread() {
+	WipedRoom room = WipedRoom();
+	Expect.equal(readRoomLater(room).join() + room.last(), 0);
+}
+
+@test void anObjectWithCopiesOfListsCanGoToAThread() {
+	Vector<i64> numbers = [1, 2];
+	Vector<string> names = ["one"];
+	Expect.equal(CopiedLists(numbers, names).count(), 3);
+	Task<string> asked = askLater(CopiedLists(numbers, names));
+	numbers.clear();
+	names.clear();
+	Expect.equal(asked.join(), "one 2");
+}

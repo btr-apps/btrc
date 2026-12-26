@@ -12,7 +12,8 @@ COPIES = ("text", "copy", "str_array")
 LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or a plain address
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
-              "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
+              "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam",
+              "inside": "abiInsideParam"}
 
 
 def _indented(blocks: list[str]) -> str:
@@ -165,6 +166,10 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
     if fn.method:
         missing = wp("noMethod").format(**_where(fn), of=args[0])
         rt_guards.append(missing) if fn.realtime else preps.append(wp("mustHave").format(missing=missing, op=fn.name))
+    elif fn.newer and fn.kind == "objc_msg":
+        missing, why = wp("noSelector").format(of=args[0], selector=args[1]), surf.part("library", "tooOld")
+        rt_guards.append(missing) if fn.realtime else preps.append(surf.part("library", "check").format(
+            absent=missing, op=fn.name, why=why.format(system=fn.newer)))
     lines = list(decls)
     body_lines: list[str] = []
     if has_c and preps:
@@ -320,6 +325,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                     preludes.add(rule["role"])
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
+    blocks += [surf.part("module", "respondsBridge")] * any(fn.newer and fn.kind == "objc_msg" for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
     blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release), conv.reader != "java") for h in classes
                   if not h.module)

@@ -31,7 +31,7 @@ FOR = {system: rf'{who} has a compiler that does: .*BTRC_CC="\S*{command}"' for 
     ("web", "Zig", "zig cc -target wasm32-wasi-musl"), ("windows", "Zig", "zig cc -target x86_64-windows-gnu"),
     ("macos", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk macosx clang"),
     ("ios", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk iphoneos clang"),
-    ("android", "The NDK", f"/prebuilt/{os.uname().sysname.lower()}-x86_64/bin/aarch64-linux-android28-clang"))}
+    ("android", "The NDK", f"/prebuilt/{os.uname().sysname.lower()}-x86_64/bin/aarch64-linux-android29-clang"))}
 BOX_RULES = (
     "//! Box rules.\n\n@extends(c) @reader(c)\nconvention box;\n\n"
     '@map(pattern = "^Box\\\\s*\\\\*$", name = "BoxHandle", ownership = "unique", release = "box_close")\n'
