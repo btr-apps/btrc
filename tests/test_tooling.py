@@ -7,6 +7,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -150,6 +152,35 @@ class ToolingTests(unittest.TestCase):
         ws.edit("LiveMod.btrc", "bump(20)", "bump(10)")
         self.assertEqual(run.ended(), (0, "11\n21\n11\n", ""))
         self.assertEqual(run.names(), ["start", "patch", "patch"])
+
+    def test_a_file_that_is_being_written(self):
+        """Many editors empty a file, and then write it. No build in between says that something is wrong. Who really
+        empties a file hears of what is missing then."""
+        ws = Workspace(self)
+        ws.main("Console.print(version());", before="import Hello.LiveMod;\n\n")
+        path, texts = ws.package / "LiveMod.btrc", [f"public i64 version() {{\n\treturn {n};\n}}\n" for n in range(21)]
+        path.write_text(texts[0])
+        self.assertEqual(ws.build().diagnostics, [])
+        done = threading.Event()
+
+        def edit() -> None:
+            for text in texts[1:]:
+                with path.open("w") as file:
+                    time.sleep(0.05)
+                    file.write(text)
+                time.sleep(0.01)
+            done.set()
+
+        writer = threading.Thread(target=edit)
+        writer.start()
+        self.addCleanup(writer.join)
+        while not done.is_set():
+            self.assertEqual(ws.build().diagnostics, [])
+        made = ws.build()
+        self.assertEqual(made.diagnostics, [])
+        self.assertEqual(subprocess.run([made.executable], capture_output=True, text=True, check=True).stdout, "20\n")
+        path.write_text("")
+        self.assertIn("E0101", "".join(ws.build().diagnostics))
 
     def test_check_reports_cross_module_effects_duplicate_entry_and_empty_flag_value(self):
         # Empty `--opt=` does not swallow the next positional arg.

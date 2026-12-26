@@ -98,7 +98,11 @@ public void printFacts(const MemoryRange<u8> code) {
 \t\t\tConsole.print(f"binding {each.slot} compares: {compares}");
 \t\t}
 \t}
-\tfor each in found.inputs {
+\tVector<ShaderVariable>? inputs = found.inputs;
+\tif (inputs == null) {
+\t\tthrow StateError("the inputs aren't known");
+\t}
+\tfor each in inputs {
 \t\tConsole.print(f"input {each.location} is flat: {each.isFlat}");
 \t}
 \tConsole.print(f"shares {found.workgroupBytes} bytes");
@@ -267,7 +271,7 @@ class SpirvFacts(unittest.TestCase):
         gpu = copy_gpu(self.tmp)
         (gpu / "SpirvFacts.btrc").write_text(FACTS_SRC)
         with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
-            self.assertEqual(self.lines(self.program("Facts", FACTS_MAIN)), FACTS)
+            self.assertCountEqual(self.lines(self.program("Facts", FACTS_MAIN)), FACTS)  # each glslang numbers the bindings in its own order
 
     def test_the_errors_name_what_does_not_fit(self) -> None:
         loader = find_vulkan_loader()

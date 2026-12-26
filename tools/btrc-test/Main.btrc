@@ -91,7 +91,7 @@ i32 test(CommandArguments args) {
 	}
 	KeptResults kept = KeptResults(store);
 	Report report = Report(showsOutput = !words.isEmpty);
-	SuiteOptions options = SuiteOptions(words, listed(args, "without"), args.text("profile"), args.flag("all", false), jobs, listed(args, "on"));
+	SuiteOptions options = SuiteOptions(words, listed(args, "without"), args.text("profile"), args.flag("all", false), jobs, listed(args, "on"), args.flag("forget", false), args.flag("only-check", false), args.flag("reword", false));
 	if (options.devices.isEmpty) {
 		Suite(packages, options, kept, report).run();
 		kept.sweep(Clock.unixSeconds());
@@ -115,6 +115,9 @@ i32 main(Vector<string> args) {
 		CommandParameter("on", ParameterKind.List, description = "Devices of tests/devices, such as android,chrome: all tests run there in place of this computer", fallback = none),
 		CommandParameter("results", description = "A file that gets a line for each test: how it ended, on which device, its package and name, its milliseconds, and why", fallback = JSONValue.Text("")),
 		CommandParameter("all", ParameterKind.Flag, false, "Runs tests that passed before with the same program too"),
+		CommandParameter("forget", ParameterKind.Flag, false, "For a run that isn't repeated: deletes after each build what the next one would start from, up to 260 MB for each package"),
+		CommandParameter("only-check", ParameterKind.Flag, false, "Checks the packages for errors of the compiler, and builds and runs nothing. A package without errors counts as one that passed"),
+		CommandParameter("reword", ParameterKind.Flag, false, "After the text of an error has changed: writes the new one into the comments beside the mistakes, on lines that have the same errors as before. Read the diff. A new error, or one less, still fails"),
 		CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = none),
 		CommandParameter("profile", description = "The target's profile", fallback = JSONValue.Text("debug")),
 	]), (given) => {
