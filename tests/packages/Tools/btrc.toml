@@ -4,4 +4,6 @@ name = "ToolsTests"
 stdlib = ["Library.Core", "Library.System", "Library.Testing"]
 
 [dependencies]
+BtrcDocs = { path = "../../../tools/btrc-docs" }
 BtrcTest = { path = "../../../tools/btrc-test" }
+EngineClient = { path = "../../../tools/engine-client" }

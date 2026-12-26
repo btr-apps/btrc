@@ -36,3 +36,5 @@
 "test_crypto_machine_code.TestNoJumpOnSecrets.test_mlkem" = "it reads the machine code"
 "test_crypto_machine_code.TestNoJumpOnSecrets.test_private_keys" = "it reads the machine code"
 "test_crypto_machine_code.TestNoJumpOnSecrets.test_what_hides_a_value_does_so_on_windows" = "it reads the machine code"
+"test_crypto_aead.TestCiphersOfACopy.test_a_text_that_is_too_long_and_steps_in_a_wrong_order_are_refused" = "it changes the limits in a copy of the library and calls what only the package can call"
+"test_crypto_pqc.TestPostQuantumCrypto.test_mlkem768_with_openssl" = "OpenSSL is the other side"

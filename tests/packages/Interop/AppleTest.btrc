@@ -1,0 +1,68 @@
+//! What a program does with C functions of Apple's frameworks, through bindings of its own and through Library.Interop.Apple.
+//! Written by hand.
+
+import InteropTests.CFOnly;
+import InteropTests.DispatchAndSec;
+import InteropTests.Lists;
+import InteropTests.PowerProvider;
+import Library.Interop.Apple.PowerAssertion;
+import Library.Testing.{Expect, Test};
+
+@test void aTextOfCoreFoundationHasItsLength() {
+	var text = CFStringCreateWithCString(null, "antigravity", kCFStringEncodingUTF8());
+	Expect.equal(CFStringGetLength(Expect.notNull(text)), 11);
+}
+
+/// A computer without power sources gives null, so this only says that the call gives an object of its class.
+@test void theListOfPowerSourcesIsAnObject() {
+	CFType? info = IOPSCopyPowerSourcesInfo();
+	Expect.isTrue(info == null || info.rawAddress() != 0);
+}
+
+@test void aQueueIsMade() {
+	DispatchQueue? queue = dispatch_queue_create("btrc.test", null);
+	Expect.isTrue(queue != null);
+}
+
+@test void aTimeHasTheTypesOfTheHeader() {
+	u64 soon = dispatch_time(0, i64(1000));
+	u64 never = DISPATCH_TIME_FOREVER();
+	Expect.isTrue(soon > 0);
+	Expect.isTrue(never > soon);
+}
+
+/// The header's `CFErrorRef *` is a second result. This only asks what the types are: nothing here has a certificate.
+@test void aFunctionWithAnErrorGivesTwoResults() {
+	Function<(CFData?, CFError?)(SecCertificate)> read = (certificate) => SecCertificateCopySerialNumberData(certificate);
+	Vector<SecCertificate> certificates = [];
+	for each in certificates {
+		var (number, error) = read(each);
+		Expect.isTrue(number == null || error == null);
+	}
+}
+
+@test void anAssertionThatKeepsTheDisplayOnIsOpenUntilItIsClosed() {
+	bool isOpen = false;
+	try {
+		PowerAssertion assertion = PowerAssertion.preventDisplaySleep("btrc-interop-test");
+		try {
+			isOpen = !assertion.isClosed;
+		} finally {
+			assertion.close();
+		}
+	} catch (PlatformError error) {
+		isOpen = error.code != 0;
+	}
+	Expect.isTrue(isOpen);
+}
+
+/// The class of this binding holds what C and what Objective-C counts. The second turn shows that neither ended twice.
+@test void aClassHoldsObjectsOfCoreFoundationAndOfObjectiveC() {
+	for (i64 i = 0; i < 2; i += 1) {
+		Any path = Expect.notNull(NSString_stringWithUTF8String("/no such file"));
+		var (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);
+		Expect.isTrue(text == null);
+		Any? described = CFCopyDescription(Expect.notNull(error));
+		Expect.isTrue(described != null);
+	}
+}

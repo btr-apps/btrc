@@ -1,0 +1,24 @@
+//! Methods of Metal that take and give structures, and a function and a variable that only its headers declare. No C file can
+//! include those headers, so the binding's C declares their structures itself.
+//! Written by hand.
+
+import InteropTests.Metal;
+import Library.Testing.{Expect, Test};
+
+@test void aMethodTakesAndGivesAStructure() {
+	MTLRenderPassDescriptor pass = MTLRenderPassDescriptor_renderPassDescriptor();
+	MTLRenderPassColorAttachmentDescriptor first = MTLRenderPassColorAttachmentDescriptorArray_objectAtIndexedSubscript(
+		MTLRenderPassDescriptor_colorAttachments(pass), 0,
+	);
+	MTLRenderPassColorAttachmentDescriptor_setClearColor(first, MTLClearColor(0.25, 0.5, 0.75, 1.0));
+	MTLClearColor color = MTLRenderPassColorAttachmentDescriptor_clearColor(first);
+	Expect.equal(f"{color.red} {color.green} {color.blue} {color.alpha}", "0.25 0.5 0.75 1");
+}
+
+/// MTLPixelFormatRGBA8Unorm is 70 in MTLPixelFormat.h.
+@test void anEnumOfTheHeaderGoesInAndComesBack() {
+	MTLTextureDescriptor flat = MTLTextureDescriptor_texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+		MTLPixelFormatRGBA8Unorm(), 4, 4, false,
+	);
+	Expect.equal(MTLTextureDescriptor_pixelFormat(flat), 70);
+}
