@@ -438,8 +438,10 @@ def be_patient(names: list[str]) -> None:
                 try:
                     return original(self, *words, **options)
                 except subprocess.TimeoutExpired:
-                    if options["timeout"] < PATIENCE or not list(Lines.started.parent.glob(f"{Lines.started.name}.busy-*")):
+                    if (options.get("timeout") or 0) < PATIENCE or not list(Lines.started.parent.glob(f"{Lines.started.name}.busy-*")):
                         raise
+                    words = ()  # the program has its input already
+                    options.pop("input", None)
 
         setattr(subprocess.Popen, name, longer)
     for name in names:

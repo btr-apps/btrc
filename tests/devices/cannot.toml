@@ -619,6 +619,36 @@ on = ["windows"]
 tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
+	"tests.test_gpu_shared.OnDevices.test_vulkan",
+]
+
+[[cannot]]
+why = "open: a shader for Direct3D 12 can't have a constant with `@specialize` yet, and the compiler says so"
+on = ["windows"]
+tests = [
+	"tests.test_gpu_specialize.Specialized.test_the_cpu_uses_them",
+	"tests.test_gpu_specialize.Specialized.test_the_gpu_uses_them",
+]
+
+[[cannot]]
+why = "the guest has no NVIDIA card"
+on = ["windows"]
+tests = [
+	"tests.test_gpu_shared.OnDevices.test_cuda",
+]
+
+[[cannot]]
+why = "tests what reads USB devices on Linux"
+on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_hardware_layouts.HardwareProviderTests.test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others",
+]
+
+[[cannot]]
+why = "looks at this computer: gives its C compiler an option, and a build for Windows uses zig"
+on = ["windows"]
+tests = [
+	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
 ]
 
 [[cannot]]
