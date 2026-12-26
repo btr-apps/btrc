@@ -12,18 +12,16 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
+import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, PointerTargets, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
-const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
-const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
 /// How far an arrow key scrolls.
 const f64 KEY_SCROLL = 40.0;
 const f64 NANOS_PER_SECOND = 1.0e9;
@@ -40,16 +38,13 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public const ControlHost host;
 	public const Commands commands;
 	public const Keymap keymap;
-	public const GestureRecognizer gestures;
-	/// The view that a press was on or in and that takes a drag, and where the press was.
-	Handle<View> draggedNode = Handle();
-	Point dragStart = Point();
+	/// What a mouse, a finger or a pen does in the window.
+	const PointerInput pointing;
+	public GestureRecognizer gestures { get => self.pointing.gestures; }
 	/// The mouse, finger or pen as the system has told of it last, also when no view wanted that.
-	public Pointer pointer { get; private set; } = Pointer();
-	/// The pointer that presses, as it was last.
-	private Pointer pressing = Pointer();
-	/// The view that hears where the pointer is, while it is over it.
-	private Handle<View> hoveredNode = Handle();
+	public Pointer pointer { get => self.pointing.last; }
+	/// The node that is pressed now, or none. It isn't a state.
+	public Handle<View> pressedNode { get => self.pointing.pressedNode; }
 	/// The dialog that asks whether a command should run, or none.
 	Handle<View> question = Handle();
 	f64 viewportW;
@@ -98,7 +93,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.host = host;
 		self.commands = commands;
 		self.keymap = Keymap();
-		self.gestures = GestureRecognizer();
+		self.pointing = PointerInput(host);
 		self.viewportW = width;
 		self.viewportH = height;
 		self.display = Display(displayRefreshHz, host.pixels);
@@ -466,55 +461,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	private void see(Pointer pointer) {
-		self.pointer = pointer;
-		self.host.held = pointer.held;
-	}
-
-	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
-	/// click. Another button than the primary one clicks nothing, and while one finger presses, the others are for the system's own gestures.
-	private bool press(Pointer pointer) {
-		ControlHost host = self.host;
-		self.useCommands();
-		if (pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
-			return false;
-		}
-		f64 x = pointer.at.x;
-		f64 y = pointer.at.y;
-		self.closeBeside(host.hitTest(x, y));
-		if (pointer.button != MouseButton.Primary) {
-			host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
-			return false;
-		}
-		Handle<View> hit = host.hitTest(x, y);
-		if (hit.isNone || !host.isInteractable(hit)) {
-			return false;
-		}
-		host.focus.press(host, hit);
-		if (!host.isInteractable(hit)) {
-			// The change of a text has ended, and its handler took the node away.
-			return false;
-		}
-		self.draggedNode = dragTakerOf(host, hit);
-		self.dragStart = pointer.at;
-		self.pressing = pointer;
-		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
-			return false;
-		}
-		host.capturedHandle = hit;
-		if (host.tree.kindOf(hit) == ControlKind.Slider) {
-			f64 low = host.tree.minValueOf(hit);
-			f64 high = host.tree.maxValueOf(hit);
-			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
-			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
-			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
-			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
-			return host.beginSliderGesture(hit);
-		}
-		self.gestures.pointerDown(hit, x, y);
-		return true;
-	}
-
 	/// Closes the popovers that a person leaves with a press on `pressed`, or on none, and keeps what was changed in them. A press that the session
 	/// gets does it by itself. A backend calls it for one that a control of the system gets, before the control does something with it.
 	public void closeBeside(Handle<View> pressed) {
@@ -523,126 +469,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Whether `pointer` is the finger or the button that presses now.
-	private bool isPressing(Pointer pointer) {
-		return pointer.finger == self.pressing.finger && pointer.button == MouseButton.Primary;
-	}
-
-	/// Sends the view that is dragged how far the drag is, and returns whether it took it.
-	private bool drag(DragPhase phase, Pointer pointer) {
-		Handle<View> dragged = self.draggedNode;
-		if (phase != DragPhase.Move) {
-			self.draggedNode = Handle();
-		}
-		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, pointer));
-	}
-
-	/// Tells the views that follow a pointer which isn't pressed where it is, or for null that it's gone. Only the nearest one from the pointer
-	/// outwards hears of it, and the one before that it has left.
-	private bool hover(Pointer? pointer) {
-		ControlHost host = self.host;
-		Handle<View> node = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
-		while (host.isInteractable(node) && host.handlers[node].hover == null) {
-			ControlKind kind = host.tree.kindOf(node);
-			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);
-		}
-		Handle<View> before = self.hoveredNode;
-		self.hoveredNode = host.isInteractable(node) ? node : Handle();
-		@ui Function<void(Pointer?)>? leave = before != self.hoveredNode && host.tree.isValid(before) ? host.handlers[before].hover : null;
-		if (leave != null) {
-			leave(null);
-		}
-		@ui Function<void(Pointer?)>? follow = host.isInteractable(self.hoveredNode) ? host.handlers[self.hoveredNode].hover : null;
-		if (follow != null) {
-			follow(pointer);
-		}
-		return follow != null;
-	}
-
 	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
 	/// in it, or the change of a field's text.
 	private bool cancel() {
-		if (self.cancelPress()) {
+		if (self.pointing.cancel()) {
 			return true;
 		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
 		bool edited = self.host.cancelTextEditing();
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
-	}
-
-	/// Ends the press that is going on as if it had never been, and returns whether there was one.
-	private bool cancelPress() {
-		bool moved = self.gestures.phase == GesturePhase.Dragging;
-		bool pressed = self.gestures.cancel() != GestureActionKind.None;
-		// Where the drag began, so nothing is moved.
-		Pointer now = self.pressing;
-		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
-		self.draggedNode = Handle();
-		self.host.focus.beginInput();
-		Handle<View> held = self.host.capturedHandle;
-		self.host.capturedHandle = Handle();
-		return self.host.cancelSliderGesture(held) || dragged || pressed;
-	}
-
-	/// The node that is pressed now, or none. It isn't a state.
-	public Handle<View> pressedNode {
-		get {
-			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
-			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
-		}
-	}
-
-	/// Ends the press where `pointer` is, and returns whether something took it: a slider that was dragged, or the node that was
-	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click. A press ends early,
-	/// without one, when its node is removed, hidden or disabled.
-	private bool release(Pointer pointer) {
-		ControlHost host = self.host;
-		if (!self.isPressing(pointer)) {
-			return false;
-		}
-		f64 x = pointer.at.x;
-		f64 y = pointer.at.y;
-		Handle<View> pressed = self.pressedNode;
-		// Some systems count the clicks with the press alone.
-		GestureActionKind ended = self.gestures.pointerUp(x, y, pointer.time, Math.max(pointer.clicks, self.pressing.clicks));
-		host.capturedHandle = Handle();
-		if (pressed.isNone) {
-			host.endSliderGesture(self.gestures.activeTarget);
-			return false;
-		}
-		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
-			if (ended == GestureActionKind.DragCommit) {
-				bool committed = host.dispatchSlider(pressed, self.gestures.previewValue, true);
-				host.endSliderGesture(pressed);
-				return committed;
-			}
-			host.endSliderGesture(pressed);
-			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
-		}
-		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
-			return self.drag(DragPhase.End, pointer);
-		}
-		self.draggedNode = Handle();
-		Handle<View> taker = host.pressedBy(pressed);
-		Handle<View> over = host.hitTest(x, y);
-		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
-			host.focus.beginInput(); // no click comes of this press, so the next one on the same view counts
-			return false;
-		}
-		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick || pointer.kind == PointerKind.Finger);
-	}
-
-	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
-	/// and the second one opens nothing again. With a key held a click only selects.
-	private bool click(Handle<View> target, bool isSecond, bool isOneEnough) {
-		ControlHost host = self.host;
-		bool opens = isOneEnough && host.opensAt(target) ? !isSecond && host.held == HeldKeys() : isSecond;
-		// The press may have closed what this would open again.
-		bool isDue = opens && host.focus.closer.isNone;
-		bool isTaken = host.dispatchClick(target);
-		return isDue && host.dispatchDoubleClick(target) || isTaken;
 	}
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
@@ -769,65 +605,29 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
 				self.closeBeside(target);
-				return self.click(target, false, self.gestures.opensWithOneClick);
+				return self.pointing.click(target, false, self.gestures.opensWithOneClick);
 			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
 					return false;
 				}
 				return self.host.dispatchDoubleClick(target);
 			case UISyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
-				if (!self.host.isSlider(target)) {
-					self.draggedNode = self.host.isInteractable(target) ? dragTakerOf(self.host, target) : Handle();
-					self.dragStart = Point(startX, startY);
-					Pointer end = Pointer(Point(endX, endY));
-					bool taken = self.drag(DragPhase.Move, end);
-					return taken && (!commit || self.drag(DragPhase.End, end));
-				}
-				f64 lo = self.host.tree.minValueOf(target);
-				f64 hi = self.host.tree.maxValueOf(target);
-				f64 cur = self.host.tree.valueOf(target);
-				f64 span = hi - lo;
-				f64 vpp = span > 0.0 ? (span / DEFAULT_DRAG_SWEEP_PX) : DEFAULT_VALUE_PER_PIXEL;
-				self.gestures.pointerDown(target, startX, startY, cur, lo, hi, vpp);
-				self.gestures.pointerMove(endX, endY, optionFine);
-				if (commit) {
-					self.gestures.pointerUp(endX, endY, 3);
-					return self.host.dispatchSlider(target, self.gestures.previewValue, true);
-				}
-				return self.host.dispatchSlider(target, self.gestures.previewValue, false);
+				return self.pointing.dragFrom(target, Point(startX, startY), Point(endX, endY), optionFine, commit);
 			case UISyntheticEvent.PointerDown(pointer):
-				self.see(pointer);
-				return self.press(pointer);
+				self.useCommands();
+				return self.pointing.press(pointer);
 			case UISyntheticEvent.PointerMove(pointer):
-				self.see(pointer);
-				Handle<View> active = self.pressedNode;
-				if (active.isNone || !self.isPressing(pointer)) {
-					return false;
-				}
-				self.pressing = pointer;
-				GestureActionKind moveAct = self.gestures.pointerMove(pointer.at.x, pointer.at.y, pointer.held.alt);
-				if (moveAct == GestureActionKind.DragPreview && self.host.tree.kindOf(active) == ControlKind.Slider) {
-					return self.host.dispatchSlider(active, self.gestures.previewValue, false);
-				}
-				if (moveAct == GestureActionKind.DragPreview) {
-					self.drag(DragPhase.Move, pointer);
-				}
-				return true;
+				return self.pointing.move(pointer);
 			case UISyntheticEvent.PointerUp(pointer):
-				self.see(pointer);
-				return self.release(pointer);
+				return self.pointing.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
-				return self.isPressing(pointer) && self.cancelPress();
+				return self.pointing.isPressing(pointer) && self.pointing.cancel();
 			case UISyntheticEvent.Hover(pointer):
-				if (pointer != null) {
-					self.see(pointer);
-				}
-				return self.hover(pointer);
+				return self.pointing.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y):
-				self.see(pointer);
-				return turnWheel(self.host, pointer, x, y);
+				return self.pointing.wheel(pointer, x, y);
 			case UISyntheticEvent.Pinch(x, y, factor, turn, moved):
-				return pinchAt(self.host, Pinch(Point(x, y), factor, turn, moved));
+				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved));
 			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
 				return pressed != null && !self.typesInField(pressed) && self.pressKey(pressed);

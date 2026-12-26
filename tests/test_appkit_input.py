@@ -21,7 +21,7 @@ sdk-header = [
 ]
 symbols = [
 	"CGEventCreateMouseEvent", "CGEventCreateScrollWheelEvent2", "CGEventSetLocation", "CGEventSetIntegerValueField", "CGEventSetDoubleValueField",
-	"CGMainDisplayID", "CGDisplayBounds", "NSEvent.eventWithCGEvent:", "NSWindow.frame",
+	"CGMainDisplayID", "CGDisplayBounds", "NSEvent.eventWithCGEvent:", "NSEvent.windowNumber", "NSEvent.type", "NSWindow.frame",
 	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.windowNumber",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.stringWithCharacters:length:",
 	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
@@ -120,14 +120,23 @@ CGPoint onDisplay(f64 x, f64 y) {
 	return CGPoint(frame.origin.x + x, CGDisplayBounds(CGMainDisplayID()).size.height - frame.origin.y - HEIGHT + y);
 }
 
-/// CoreGraphics' number for the field with the window that an event is for.
-const u32 WINDOW_FIELD = 51;
-
-/// Puts an event of CoreGraphics into the program's own queue. No other program gets it.
+/// Puts an event of CoreGraphics into the program's own queue. No other program gets it. The fields are the window that the event is for,
+/// the one under the pointer, and the one under the pointer that takes the event. AppKit doesn't say which it reads for which event.
 void postOwn(CGEvent? event) {
 	if (event == null) { throw StateError("no event"); }
-	CGEventSetIntegerValueField(event, WINDOW_FIELD, window());
-	post(NSEvent_eventWithCGEvent(event));
+	Vector<u32> fields = [51, 91, 92];
+	for field in fields { CGEventSetIntegerValueField(event, field, window()); }
+	NSEvent? made = NSEvent_eventWithCGEvent(event);
+	if (made == null || NSEvent_windowNumber(made) != window()) {
+		Console.print(f"an event of the kind {made != null ? NSEvent_type(made) : 0} is for the window {made != null ? NSEvent_windowNumber(made) : 0}, not {window()}");
+	}
+	post(made);
+}
+
+/// Moves the pointer without a press.
+void moveTo(f64 x, f64 y) {
+	post(NSEvent_mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+		5, CGPoint(x, HEIGHT - y), 0, now(), window(), null, 0, 0, 0.0));
 }
 
 /// An event of the mouse with the button of this number, and how many clicks it makes.
@@ -193,7 +202,7 @@ void use(AppKitBackend backend, UISession session) {
 	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? "over" : "left"); });
 	session.host.onWheel(pad, (_pointer, x, y) => { Console.print(f"wheel {x} {y}"); });
 	session.sync();
-	postOwn(pressed(5, 30.0, 40.0, 0, 0));
+	moveTo(30.0, 40.0);
 	go(backend, session);
 	tell("moved", session);
 	postOwn(pressed(1, 30.0, 40.0, 0, 1));
