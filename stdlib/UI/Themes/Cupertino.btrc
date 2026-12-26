@@ -7,7 +7,8 @@ import Library.Image.Color;
 import Library.UI.Symbols.Lucide.LucideSymbols;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
+import Library.UI.Themes.CupertinoGlass;
+import Library.UI.Themes.{DrawnTheme, Glass, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
 
 /// Texts, fills and lines are black or white with a part of their strength, so they take on the color of what they lie on.
 const Tone LABEL = Tone(0x000000D8, 0xFFFFFFD8, 0xFFFFFFFF);
@@ -25,11 +26,10 @@ const Tone FIELD = Tone(0xFFFFFFFA, 0x171717FA, 0x000000FF);
 const Tone FIELD_LINE = Tone(0x00000026, 0xFFFFFF17, 0xFFFFFFFF);
 const Tone GLASS_LINE = Tone(0x00000030, 0x00000060, 0xFFFFFFFF);
 
-/// One blue, which has another shade in each use: on a control, on one that is held, below a selected row, in glass, and around the focus.
+/// One blue, which has another shade in each use: on a control, on one that is held, below a selected row, and around the focus.
 const Tone BLUE = Tone(0x0277F9FF, 0x117DFFFF);
 const Tone BLUE_HELD = Tone(0x0061E5FF, 0x2E93FFFF);
 const Tone BLUE_ROW = Tone(0x0064E1FF, 0x0059D1FF);
-const Tone BLUE_GLASS = Tone(0x0060D5E6, 0x0080FFD9, 0x0080FFFF);
 const Tone BLUE_BAR = Tone(0x007AFFFF, 0x007AFFFF);
 const Tone SYMBOL = Tone(0x0076FFFF, 0x0090FFFF);
 const Tone FOCUS = Tone(0x0067F47F, 0x1AA9FF7F, 0x1AA9FFFF);
@@ -41,19 +41,28 @@ const Tone RED_FILL = Tone(0xFF383C40, 0xFF424540, 0xFF616540);
 const Tone RED_WORDS = Tone(0xFF393CFF, 0xF01D14FF, 0xFF6165FF);
 const Tone ORANGE = Tone(0xFF8D28FF, 0xFF9230FF, 0xFFA056FF);
 const Tone GREEN = Tone(0x34C759FF, 0x30D158FF, 0x4AD968FF);
+/// The forms of the four colors that this maker publishes for more contrast. Small symbols have them, and the grounds of badges with white
+/// numbers, for which the plain ones are too bright.
+const Tone CLEAR_BLUE = Tone(0x1E6EF4FF, 0x5CB8FFFF);
+const Tone CLEAR_RED = Tone(0xE9152DFF, 0xFF6165FF);
+const Tone CLEAR_ORANGE = Tone(0xC55300FF, 0xFFA056FF);
+const Tone CLEAR_GREEN = Tone(0x008932FF, 0x4AD968FF);
+/// Glass over a picture is darkened, so that white can be read on it above any picture.
+const Color PICTURE_TINT = Color(0, 0, 0, 90);
+const Tone PICTURE_FILL = Tone(0x0000008C, 0x0000008C, 0x000000FF);
 const Tone ON_GLASS_BLUE = Tone(0xEFFFFFFF, 0xEFFFFFFF);
 
-/// What lies over the blurred picture behind each kind of glass, and what stands in for it when nothing shines through.
-const Tone CLEAR_TINT = Tone(0xFFFFFF66, 0x1E1E1E73, 0x000000FF);
+/// What stands in for each kind of glass when nothing may shine through.
 const Tone CLEAR_SOLID = Tone(0xFFFFFFFF, 0x2A2A2CFF, 0x000000FF);
-const Tone PANEL_TINT = Tone(0xF2F2F2A0, 0x2D2D2D99, 0x000000FF);
 const Tone PANEL_SOLID = Tone(0xF0F0F1FF, 0x282829FF, 0x000000FF);
-const Tone MENU_TINT = Tone(0xF7F7F7A6, 0x1E1E1E99, 0x000000FF);
 const Tone MENU_SOLID = Tone(0xF7F7F7FF, 0x2A2A2CFF, 0x000000FF);
 const Tone BAR_TINT = Tone(0xFFFFFFCC, 0x282828CC, 0x000000FF);
 const Tone BAR_SOLID = Tone(0xFFFFFFFF, 0x1E1E1EFF, 0x000000FF);
 /// Half of the window's ground over the window, and then black with a fifth of its strength.
 const Tone BEHIND_DIALOG = Tone(0xAAAAAA99, 0x14141499, 0x000000CC);
+
+/// In how many steps a glass follows the person's setting between clear and tinted.
+const i64 TINT_STEPS = 5;
 
 /// How much a piece of glass grows under a finger.
 const f64 PRESSED = 1.045;
@@ -71,14 +80,14 @@ const f64 HELD_SLIDER_HEIGHT = 1.243;
 /// Controls on the page itself are plain: a fill with a tenth of black or white, or blue for the main one. A thumb that is held turns from
 /// white into a lens. What is selected is filled with blue, and gray where the list hasn't got the keys.
 public class Cupertino extends DrawnTheme {
+	/// The shadows of the plain surfaces that stand in for glass. A glass has its own.
 	private const Vector<Shadow> menuDepth = [Shadow(10.0, 24.0, Color(0, 0, 0, 54))];
 	private const Vector<Shadow> menuDarkDepth = [Shadow(10.0, 24.0, Color(0, 0, 0, 61))];
 	private const Vector<Shadow> dialogDepth = [Shadow(4.0, 16.0, Color(0, 0, 0, 34))];
 	private const Vector<Shadow> dialogDarkDepth = [Shadow(4.0, 16.0, Color(0, 0, 0, 42))];
-	/// Below a small piece of glass there is hardly a shadow. The one inside makes its lower side look thicker.
+	/// Below a small piece there is hardly a shadow. The one inside makes its lower side look thicker.
 	private const Vector<Shadow> glassDepth = [Shadow(8.0, 4.0, Color(0, 0, 0, 3)), Shadow(-2.0, 5.0, Color(0, 0, 0, 15), isInside = true)];
 	private const Vector<Shadow> thumbDepth = [Shadow(1.0, 5.0, Color(0, 0, 0, 34))];
-	private const Vector<Shadow> heldDepth = [Shadow(8.0, 6.0, Color(0, 0, 0, 26))];
 
 	/// Its springs are given as the time of one swing and how much of it is damped.
 	private const Move smooth = Move.on(Spring(0.5, 0.0));
@@ -100,6 +109,8 @@ public class Cupertino extends DrawnTheme {
 
 	/// The system's own font where this look comes from, and elsewhere the free one that is closest to it.
 	private const Typeface sans = Typeface(inter(), onApple = ".AppleSystemUIFont", ascent = 0.9668, descent = 0.2109);
+	/// The kinds of glass that were asked for so far, by `GlassKind`, by light and dark, and by how tinted the person wants them.
+	private const Map<i64, Glass> kinds = {};
 	private const Typeface code = Typeface(robotoMono(), onApple = ".AppleSystemUIFontMonospaced");
 
 	public Cupertino() {
@@ -224,17 +235,23 @@ public class Cupertino extends DrawnTheme {
 		Look look = Look();
 		if (part.role == Role.Quiet) {
 			look = Look.bare(self.letters(part, part.place == Place.Picture ? Tone(0xFFFFFFFF, 0xFFFFFFFF) : LABEL));
-			return part.isPressed || part.isHovered || part.isOpen || part.isOn ? look.light(self.ink(part, FIRST_FILL)) : look;
+			return part.isPressed || part.isHovered || part.isOpen || part.isOn ? look.light(self.ink(part, part.place == Place.Picture ? PICTURE_FILL : FIRST_FILL)) : look;
 		}
 		if (part.role == Role.Main) {
 			Paint text = part.isPressed ? Paint.flat(Color.white) : self.letters(part, ON_GLASS_BLUE);
-			look = Look.on(Paint.through(self.tintedGlass(part)), text, 0.0);
+			look = Look.on(self.glass(part, GlassKind.Blue, BLUE), text, 0.0);
 			if (part.isPressed) {
 				look = look.light(self.gathered(part.isDark ? Color(0, 255, 0, 74) : Color(0, 65, 255, 33)));
 			}
 		} else {
-			Paint text = part.role == Role.Danger ? self.letters(part, RED_WORDS) : part.place == Place.Picture ? Paint.flat(Color.white) : self.letters(part, LABEL);
-			look = Look.on(Paint.through(self.clearGlass(part)), text, 0.0);
+			Paint text = part.place == Place.Picture ? Paint.flat(Color.white) : self.letters(part, part.role == Role.Danger ? RED_WORDS : LABEL);
+			Paint ground = self.glass(part, GlassKind.Clear, CLEAR_SOLID);
+			if (part.place == Place.Picture) {
+				Part dark = part;
+				dark.mode = ThemeMode.Dark;
+				ground = Paint.through(Material.of(self.kindOf(dark, GlassKind.Clear), Color(42, 42, 44, 255), PICTURE_TINT));
+			}
+			look = Look.on(ground, text, 0.0);
 			if (part.isPressed) {
 				look = look.light(self.gathered(Color(255, 255, 255, 5)));
 			}
@@ -251,7 +268,7 @@ public class Cupertino extends DrawnTheme {
 
 	/// A capsule of glass.
 	public override Look searchField(Part part) {
-		Look look = Look.on(Paint.through(self.clearGlass(part)), self.letters(part, LABEL), 0.0).withQuiet(self.letters(part, SECOND_LABEL));
+		Look look = Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).withQuiet(self.letters(part, SECOND_LABEL));
 		look.icon = self.letters(part, SECOND_LABEL);
 		look = look.light(self.ink(part, CARD_FILL)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
 		return self.ringed(look.round(Corners.all(part.height / 2.0, 1.0)), part);
@@ -287,17 +304,21 @@ public class Cupertino extends DrawnTheme {
 
 	/// White at rest. While it's held the white is gone, and what's left is a larger lens that bends the track below it.
 	public override Look switchThumb(Part part) {
-		return self.thumb(part, HELD_SWITCH_WIDTH, HELD_SWITCH_HEIGHT);
+		return self.thumb(part, GlassKind.SwitchLens, HELD_SWITCH_WIDTH, HELD_SWITCH_HEIGHT);
 	}
 
 	public override Look sliderThumb(Part part) {
-		return self.ringed(self.thumb(part, HELD_SLIDER_WIDTH, HELD_SLIDER_HEIGHT), part);
+		return self.ringed(self.thumb(part, GlassKind.SliderLens, HELD_SLIDER_WIDTH, HELD_SLIDER_HEIGHT), part);
 	}
 
-	private Look thumb(Part part, f64 wider, f64 higher) {
+	private Look thumb(Part part, GlassKind lens, f64 wider, f64 higher) {
 		bool isHeld = part.isPressed && part.isEnabled && !part.isHighContrast;
-		Look look = Look.on(Paint.through(self.lens(part)), self.letters(part, LABEL), 0.0);
-		look = look.light(Paint.flat(isHeld ? Color.white.withAlpha(0) : Color.white)).shadowed(isHeld ? self.heldDepth : self.thumbDepth);
+		Paint ground = Paint.flat(Color.white);
+		if (isHeld) {
+			// A lens only bends. It has no color and blurs nothing.
+			ground = Paint.through(Material(0.0, Color.white.withAlpha(0), Color.white, bend = 1.0, light = 1.0, glass = self.kindOf(part, lens)));
+		}
+		Look look = Look.on(ground, self.letters(part, LABEL), 0.0).shadowed(self.thumbDepth);
 		f64 height = isHeld ? part.height * higher : part.height;
 		look = look.round(Corners.all(height / 2.0));
 		return isHeld ? look.grown(part.width * (wider - 1.0), part.height * (higher - 1.0)) : look;
@@ -322,7 +343,7 @@ public class Cupertino extends DrawnTheme {
 
 	public override Look segmentTrack(Part part) {
 		if (self.isOnGlass(part)) {
-			return Look.on(Paint.through(self.clearGlass(part)), self.letters(part, LABEL), 0.0).round(self.controlCorner(part)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
+			return Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).round(self.controlCorner(part)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
 		}
 		return Look.on(self.ink(part, part.isEnabled ? SECOND_FILL : OFF_FILL), self.letters(part, LABEL), 0.0).round(self.controlCorner(part));
 	}
@@ -344,7 +365,7 @@ public class Cupertino extends DrawnTheme {
 	}
 
 	public override Look menu(Part part) {
-		Look look = Look.on(Paint.through(self.menuGlass(part)), self.letters(part, LABEL), 0.0).round(Corners.all(part.isTouched ? 34.0 : 12.0, 1.0));
+		Look look = Look.on(self.glass(part, GlassKind.Menu, MENU_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(part.isTouched ? 34.0 : 12.0, 1.0));
 		return look.bordered(self.glassLine(part)).shadowed(part.isDark ? self.menuDarkDepth : self.menuDepth);
 	}
 
@@ -399,8 +420,7 @@ public class Cupertino extends DrawnTheme {
 
 	/// A panel from the upper to the lower side of the window, which takes a wide and weak light from what's behind it.
 	public override Look sidebar(Part part) {
-		f64 shorter = Math.min(part.width, part.height);
-		Look look = Look.on(Paint.through(Material(0.35 * shorter, part.color(PANEL_TINT), part.color(PANEL_SOLID), 1.5, bend = 20.0, light = 0.5)), self.letters(part, LABEL), 0.0);
+		Look look = Look.on(self.glass(part, GlassKind.Panel, PANEL_SOLID), self.letters(part, LABEL), 0.0);
 		return look.lined(Edge(self.ink(part, SEPARATOR), 0.5, span = EdgeSpan.End));
 	}
 
@@ -413,7 +433,7 @@ public class Cupertino extends DrawnTheme {
 	}
 
 	public override Look dialog(Part part) {
-		Look look = Look.on(Paint.through(self.menuGlass(part)), self.letters(part, LABEL), 0.0).round(Corners.all(26.0, 1.0));
+		Look look = Look.on(self.glass(part, GlassKind.Dialog, MENU_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(26.0, 1.0));
 		return look.bordered(self.glassLine(part)).shadowed(part.isDark ? self.dialogDarkDepth : self.dialogDepth);
 	}
 
@@ -427,14 +447,19 @@ public class Cupertino extends DrawnTheme {
 
 	/// This maker has no such part. Here it's a capsule of glass, which melts with other glass that is near.
 	public override Look message(Part part) {
-		Look look = Look.on(Paint.through(self.clearGlass(part)), self.letters(part, LABEL), 0.0).round(Corners.all(part.height / 2.0, 1.0));
+		Look look = Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(part.height / 2.0, 1.0));
 		look.icon = self.meaning(part);
 		return look.bordered(self.glassLine(part)).shadowed(self.glassDepth).melting(20.0);
 	}
 
 	/// A number has no ground, unless it's about something that needs attention.
 	public override Look badge(Part part) {
-		return part.meaning == Meaning.None ? Look.bare(self.letters(part, SECOND_LABEL)) : Look.on(self.meaning(part), Paint.flat(Color.white), part.height / 2.0);
+		if (part.meaning == Meaning.None) {
+			return Look.bare(self.letters(part, SECOND_LABEL));
+		}
+		Part light = part;
+		light.mode = part.isHighContrast ? part.mode : ThemeMode.Light;
+		return Look.on(self.meaning(light), Paint.flat(Color.white), part.height / 2.0);
 	}
 
 	private Paint meaning(Part part) {
@@ -442,13 +467,13 @@ public class Cupertino extends DrawnTheme {
 			case Meaning.None:
 				return self.letters(part, LABEL);
 			case Meaning.Info:
-				return self.ink(part, BLUE);
+				return self.ink(part, CLEAR_BLUE);
 			case Meaning.Done:
-				return self.ink(part, GREEN);
+				return self.ink(part, CLEAR_GREEN);
 			case Meaning.Warning:
-				return self.ink(part, ORANGE);
+				return self.ink(part, CLEAR_ORANGE);
 			case Meaning.Failed:
-				return self.ink(part, RED);
+				return self.ink(part, CLEAR_RED);
 		}
 	}
 
@@ -613,8 +638,7 @@ public class Cupertino extends DrawnTheme {
 	/// White on a color. A disabled one has less of both.
 	private Look filled(Part part, Tone ground, f64 strength) {
 		f64 kept = part.isHighContrast ? 1.0 : strength;
-		Look look = Look.on(self.ink(part, ground).faded(kept), Paint.flat(faded(Color.white, part.isEnabled ? 1.0 : 0.5)), 0.0);
-		return look.withQuiet(Paint.flat(faded(Color.white, 0.75)));
+		return Look.on(self.ink(part, ground).faded(kept), Paint.flat(faded(Color.white, part.isEnabled ? 1.0 : 0.5)), 0.0);
 	}
 
 	/// Light at the pointer, half as strong away from it.
@@ -635,29 +659,21 @@ public class Cupertino extends DrawnTheme {
 		return part.isFocused ? look.focused(Edge(self.ink(part, FOCUS), 3.0, EdgeSide.Outside)) : look;
 	}
 
-	/// Glass bends by half of its shorter side at most. A larger piece blurs more of what's behind it.
-	private Material clearGlass(Part part) {
-		f64 shorter = Math.min(part.width, part.height);
-		f64 large = Math.clamp((shorter - 64.0) / 96.0, 0.0, 1.0);
-		return Material(5.0 + 3.0 * large, self.tinted(part, part.color(CLEAR_TINT)), part.color(CLEAR_SOLID), 1.2, bend = Math.min(shorter / 2.0, 60.0), light = 1.0);
+	/// A ground of glass, and `solid` in its place when the person wants to see nothing through it.
+	private Paint glass(Part part, GlassKind kind, Tone solid) {
+		return Paint.through(Material.of(self.kindOf(part, kind), part.color(solid)));
 	}
 
-	private Material tintedGlass(Part part) {
-		return Material(5.0, faded(part.color(BLUE_GLASS), part.isEnabled ? 1.0 : 0.5), part.color(BLUE), 1.2, bend = Math.min(part.height / 2.0, 60.0), light = 1.0);
-	}
-
-	private Material menuGlass(Part part) {
-		return Material(8.0, self.tinted(part, part.color(MENU_TINT)), part.color(MENU_SOLID), 1.1, light = 1.0);
-	}
-
-	/// A lens only bends. It has no color and blurs nothing.
-	private Material lens(Part part) {
-		return Material(0.0, Color.transparent, Color.white, bend = part.height * 0.375, light = 0.4);
-	}
-
-	/// The person's own setting makes all glass more solid, up to half of the way.
-	private Color tinted(Part part, Color tint) {
-		f64 has = f64(tint.a) / 255.0;
-		return tint.withAlpha(u8(i64((has + (1.0 - has) * 0.5 * Math.clamp(part.tinted, 0.0, 1.0)) * 255.0 + 0.5)));
+	/// The glass of a kind. It's made when it's asked for the first time.
+	private Glass kindOf(Part part, GlassKind kind) {
+		i64 step = i64(Math.round(Math.clamp(part.tinted, 0.0, 1.0) * f64(TINT_STEPS - 1)));
+		i64 place = (i64(kind) * 2 + (part.isDark ? 1 : 0)) * TINT_STEPS + step;
+		Glass? there = self.kinds[place];
+		if (there != null) {
+			return there;
+		}
+		Glass made = CupertinoGlass(part.isDark, f64(step) / f64(TINT_STEPS - 1)).of(kind);
+		self.kinds[place] = made;
+		return made;
 	}
 }
