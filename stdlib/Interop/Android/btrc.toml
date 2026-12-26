@@ -20,17 +20,35 @@ module = "Library.Interop.Android.RawAndroidApp"
 os = ["android"]
 sdk-jar = ["platforms/android-36/android.jar"]
 symbols = [
-	"android/content/Context.checkSelfPermission", "android/content/Context.getApplicationContext", "android/app/Activity.getApplication",
-	"android/app/Activity.isDestroyed", "android/app/Application.registerActivityLifecycleCallbacks",
-	"android/content/pm/PackageManager.PERMISSION_GRANTED",
+	"android/content/Context.checkSelfPermission", "android/content/Context.getPackageManager", "android/content/Context.getPackageName",
+	"android/content/pm/PackageManager.PERMISSION_GRANTED", "android/content/pm/PackageManager.GET_META_DATA",
+	"android/content/pm/PackageManager.getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
+	"java/lang/Object.getClass", "java/lang/Class.getField", "java/lang/reflect/Field.get",
+	"android/os/BaseBundle.getString(Ljava/lang/String;)Ljava/lang/String;", "java/lang/System.identityHashCode",
+	"android/app/Activity.getApplication", "android/app/Application.registerActivityLifecycleCallbacks",
+	"android/app/Activity.requestPermissions([Ljava/lang/String;I)V", "android/app/Activity.shouldShowRequestPermissionRationale(Ljava/lang/String;)Z",
+	"android/os/Looper.getMainLooper", "android/os/Handler.new(Landroid/os/Looper;)V", "android/os/Handler.post",
+	"android/app/AlertDialog$Builder.new(Landroid/content/Context;)V", "android/app/AlertDialog$Builder.setMessage(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setPositiveButton(ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setNegativeButton(ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setOnDismissListener", "android/app/AlertDialog$Builder.show", "android/R$string.ok", "android/R$string.cancel",
 ]
 
 # Java's objects belong to no thread. What needs the main thread is in their methods.
 [native.bindings.resources]
 Activity = { types = ["Landroid/app/Activity;"], send = true }
-Context = { types = ["Landroid/content/Context;", "Landroid/view/ContextThemeWrapper;"], send = true }
+Context = { types = ["Landroid/content/Context;", "Landroid/view/ContextThemeWrapper;", "Landroid/app/Application;"], send = true }
+Handler = { types = ["Landroid/os/Handler;"], send = true }
+# What a field holds is an `Object` for Java, whatever it is.
+JavaObject = { types = ["Ljava/lang/Object;", "Landroid/content/pm/ApplicationInfo;", "Landroid/os/BaseBundle;", "Landroid/os/Bundle;"] }
 
-# Android calls these on the main thread.
+# What Java's types leave open.
+[native.bindings.overrides]
+"java/lang/System.identityHashCode" = { parameters = { arg0 = "handle:Activity" } }
+"android/app/AlertDialog$Builder.new(Landroid/content/Context;)V" = { parameters = { arg0 = "handle:Activity" } }
+"android/app/AlertDialog$Builder.setNegativeButton(ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;" = { parameters = { arg1 = "nullable_handle:AndroidClick" } }
+
+# Android calls all of these on the main thread.
 [[native.bindings.delegates]]
 name = "AndroidActivityEvents"
 thread = "worker"
@@ -45,6 +63,24 @@ methods = [
 	{ name = "destroyed", selector = "onActivityDestroyed" },
 ]
 
+[[native.bindings.delegates]]
+name = "AndroidWork"
+thread = "worker"
+protocols = ["java/lang/Runnable"]
+methods = [{ name = "run", selector = "run" }]
+
+[[native.bindings.delegates]]
+name = "AndroidClick"
+thread = "worker"
+protocols = ["android/content/DialogInterface$OnClickListener"]
+methods = [{ name = "clicked", selector = "onClick" }]
+
+[[native.bindings.delegates]]
+name = "AndroidDismissal"
+thread = "worker"
+protocols = ["android/content/DialogInterface$OnDismissListener"]
+methods = [{ name = "dismissed", selector = "onDismiss" }]
+
 [[platform.modules]]
 os = ["android"]
-modules = ["AndroidApp.btrc", "AndroidLog.btrc"]
+modules = ["AndroidApp.btrc", "AndroidAppState.btrc", "AndroidLog.btrc"]

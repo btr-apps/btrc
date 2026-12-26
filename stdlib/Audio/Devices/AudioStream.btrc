@@ -7,12 +7,22 @@ import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.BlockRunner;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.InputBridge;
+import Library.Audio.Devices.PlayingStreams;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Concurrency.Slot;
 
 /// What a stream is doing. A `Failed` one has lost a device: `AudioDeviceHost.update` starts it again when the device is
-/// back, or on the next default device.
-public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3 }
+/// back, or on the next default device. Only a stream of an `AudioEngine` can be `Opening`, while its devices are being opened,
+/// `Asking`, while the system asks the user whether the app may record, or `Interrupted`, while a call or another app has the
+/// sound: it goes on by itself afterwards.
+public enum AudioStreamState : u8 { Stopped = 0, Running = 1, Closed = 2, Failed = 3, Opening = 4, Asking = 5, Interrupted = 6 }
+
+/// The shortest blocks that `leastDelay` asks for, in seconds. Sound takes as long to go 34 centimeters, so nobody hears what a
+/// shorter one would win, and each half costs twice as many calls.
+const f64 LEAST_BLOCK_SECONDS = 0.001;
+
+/// How long its blocks can get when gaps keep coming, in seconds. Gaps that such a block doesn't end have another reason.
+const f64 LONGEST_BLOCK_SECONDS = 0.05;
 
 /// A device and the channels of it that a stream uses.
 public struct AudioEndpoint {
@@ -36,6 +46,25 @@ public struct AudioEndpoint {
 		}
 		self.deviceId = deviceId;
 		self.channels = chosen;
+	}
+
+	/// The same with a list of its own, for another thread.
+	@exclusive AudioEndpoint copy() {
+		return AudioEndpoint(self.deviceId, self.channels.clone());
+	}
+
+	bool isSame(AudioEndpoint other) {
+		bool isSame = self.deviceId == other.deviceId && self.channels.length == other.channels.length;
+		for (i64 i = 0; isSame && i < self.channels.length; i += 1) {
+			isSame = self.channels[i] == other.channels[i];
+		}
+		return isSame;
+	}
+
+	/// Says that the device isn't there.
+	string missing(bool isInput) {
+		string direction = isInput ? "input" : "output";
+		return self.deviceId == "" ? f"there is no default audio {direction}" : f"there is no audio device '{self.deviceId}'";
 	}
 
 	/// The device among `devices`, or `null` when it isn't there.
@@ -88,8 +117,11 @@ public struct AudioStreamConfig {
 	public string name;
 	/// What the sound is for.
 	public AudioPurpose purpose;
+	/// Asks for the shortest blocks that the devices take, for an instrument that is heard while it is played. If gaps keep
+	/// coming because this machine is too slow for them, `AudioDeviceHost.update` makes them twice as long.
+	public bool leastDelay;
 
-	public AudioStreamConfig(AudioEndpoint? output = null, AudioEndpoint? input = null, f64 sampleRate = 0.0, i64 bufferFrames = 0, bool exclusive = false, string name = "", AudioPurpose purpose = AudioPurpose.Music) {
+	public AudioStreamConfig(AudioEndpoint? output = null, AudioEndpoint? input = null, f64 sampleRate = 0.0, i64 bufferFrames = 0, bool exclusive = false, string name = "", AudioPurpose purpose = AudioPurpose.Music, bool leastDelay = false) {
 		if (output == null && input == null) {
 			throw InvalidArgumentError("AudioStreamConfig: a stream needs an output, an input or both");
 		}
@@ -99,6 +131,9 @@ public struct AudioStreamConfig {
 		if (bufferFrames < 0 || bufferFrames > 65536) {
 			throw InvalidArgumentError("AudioStreamConfig: bufferFrames must be in [0, 65536]");
 		}
+		if (leastDelay && bufferFrames != 0) {
+			throw InvalidArgumentError("AudioStreamConfig: leastDelay chooses the length of the blocks, so bufferFrames has to be 0");
+		}
 		self.output = output;
 		self.input = input;
 		self.sampleRate = sampleRate;
@@ -106,12 +141,49 @@ public struct AudioStreamConfig {
 		self.exclusive = exclusive;
 		self.name = name;
 		self.purpose = purpose;
+		self.leastDelay = leastDelay;
 	}
 
-	/// What the backend has to open for this.
-	DeviceRequest request(AudioDevice? output, AudioDevice? input, f64 sampleRate) {
-		return DeviceRequest(output, input, sampleRate, self.bufferFrames, self.exclusive, self.name, self.purpose);
+	/// The same with lists of its own, for another thread.
+	@exclusive AudioStreamConfig copy() {
+		AudioEndpoint? output = self.output;
+		AudioEndpoint? input = self.input;
+		return AudioStreamConfig(output == null ? null : output.copy(), input == null ? null : input.copy(), self.sampleRate, self.bufferFrames, self.exclusive, self.name, self.purpose, self.leastDelay);
 	}
+
+	/// What the backend has to open for this. `lengthening` is how many times as long the blocks are as the shortest ones.
+	DeviceRequest request(AudioDevice? output, AudioDevice? input, f64 sampleRate, i64 lengthening) {
+		i64 frames = self.leastDelay ? shortestBlock(output, input, sampleRate) * lengthening : self.bufferFrames;
+		return DeviceRequest(output, input, sampleRate, frames, self.exclusive, self.name, self.purpose);
+	}
+}
+
+/// The shortest block that is worth asking these devices for, in frames at `sampleRate`: the shortest one of the slower device, or a
+/// power of two, as devices like it, if theirs are too short.
+i64 shortestBlock(AudioDevice? output, AudioDevice? input, f64 sampleRate) {
+	f64 frames = 0.0;
+	if (output != null && output.outputs.sampleRate > 0.0) {
+		frames = f64(output.outputs.minBufferFrames) * sampleRate / output.outputs.sampleRate;
+	}
+	if (input != null && input.inputs.sampleRate > 0.0) {
+		frames = Math.max(frames, f64(input.inputs.minBufferFrames) * sampleRate / input.inputs.sampleRate);
+	}
+	if (frames >= LEAST_BLOCK_SECONDS * sampleRate) {
+		return i64(Math.ceil(frames));
+	}
+	i64 block = 1;
+	while (f64(block) < LEAST_BLOCK_SECONDS * sampleRate) {
+		block *= 2;
+	}
+	return block;
+}
+
+/// The name of `device` if it was the default one and isn't among `devices` any more, or "".
+string goneFrom(Vector<AudioDevice> devices, AudioEndpoint? endpoint, AudioDevice? device) {
+	if (endpoint == null || device == null || endpoint.deviceId != "") {
+		return "";
+	}
+	return devices.filter((each) => each.id == device.id).isEmpty ? device.name : "";
 }
 
 /// What runs on the open devices of a stream.
@@ -202,8 +274,9 @@ public class AudioStream {
 	AudioStreamConfig config;
 	/// The app's callback, while nothing calls it: between two routes.
 	const Slot<IAudioCallback> callback = Slot<IAudioCallback>();
-	const StreamProgress progress = StreamProgress();
-	const StreamFade fade = StreamFade();
+	const StreamProgress progress;
+	const StreamFade fade;
+	const PlayingStream playing;
 	/// The device whose thread calls the app's callback.
 	DeviceStream? device = null;
 	/// The input when it runs on another clock than the output.
@@ -214,17 +287,34 @@ public class AudioStream {
 	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
 	i64 givenBlock = 0;
 	i64 givenInputBlock = 0;
-	/// Why the stream has no device.
+	/// Why the stream has no device, and whether that is because the user or the system doesn't let this program record.
 	string lostReason = "";
+	bool wasRefused = false;
 	/// Whether the host already told that the stream lost its device.
 	bool toldLoss = false;
 	bool isStarted = false;
 	bool isClosed = false;
+	/// How many times as long the blocks are as the shortest ones, for a stream with the least delay, and the devices for which
+	/// that was found out.
+	i64 lengthening = 1;
+	string lengthenedFor = "";
+	/// How many gaps there were at the last look, and whether that look found new ones.
+	i64 seenGaps = 0;
+	bool hadGap = false;
 
-	AudioStream(IAudioDeviceBackend backend, AudioStreamConfig config, @exclusive IAudioCallback callback, Vector<AudioDevice> devices) {
+	/// It throws when it can't be opened on `devices`. Without them it is `Failed` until `reconnect` finds its devices.
+	AudioStream(IAudioDeviceBackend backend, AudioStreamConfig config, @exclusive IAudioCallback callback, Vector<AudioDevice>? devices) {
 		self.backend = backend;
 		self.config = config;
+		StreamFade fade = StreamFade();
+		StreamProgress progress = StreamProgress();
+		self.fade = fade;
+		self.progress = progress;
+		self.playing = PlayingStream(fade, progress);
 		self.callback.put(callback);
+		if (devices == null) {
+			return;
+		}
 		try {
 			self.connect(devices);
 		} catch (IError e) {
@@ -233,7 +323,8 @@ public class AudioStream {
 		}
 	}
 
-	~AudioStream() {
+	/// The last one that has the stream can be a job, so no other thread uses it any more.
+	@send ~AudioStream() {
 		self.close();
 	}
 
@@ -346,7 +437,7 @@ public class AudioStream {
 	}
 
 	/// Fades the sound out, and waits until the device's thread has left the callback for good.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		if (!self.isClosed) {
 			self.disconnect();
 			self.isClosed = true;
@@ -357,6 +448,24 @@ public class AudioStream {
 		if (self.isClosed) {
 			throw StateError("the audio stream is closed");
 		}
+	}
+
+	/// How many channels the blocks of the callback have. Zero until the stream was open.
+	i64 inputChannels { get; private set; } = 0;
+	i64 outputChannels { get; private set; } = 0;
+
+	/// Whether the stream waits for a device that isn't there, so that only another device can change that.
+	bool lacksDevice { get; private set; } = false;
+
+	/// The name of the default device that the stream ran on and that isn't among `devices` any more, or "". The stream would go on with
+	/// another one.
+	string goneDefault(Vector<AudioDevice> devices) {
+		StreamRoute? route = self.route;
+		if (route == null || !self.isLost) {
+			return "";
+		}
+		string output = goneFrom(devices, self.config.output, route.output);
+		return output != "" ? output : goneFrom(devices, self.config.input, route.input);
 	}
 
 	/// Whether a device of the stream is gone.
@@ -375,9 +484,18 @@ public class AudioStream {
 		AudioEndpoint? wantedInput = self.config.input;
 		AudioDevice? output = wantedOutput == null ? null : wantedOutput.find(devices, false);
 		AudioDevice? input = wantedInput == null ? null : wantedInput.find(devices, true);
-		if (wantedOutput != null && output == null || wantedInput != null && input == null || self.runsOn(output, input)) {
+		self.lacksDevice = wantedOutput != null && output == null || wantedInput != null && input == null;
+		if (self.lacksDevice) {
+			if (self.route == null) {
+				self.lostReason = output == null && wantedOutput != null ? wantedOutput.missing(false) : wantedInput != null ? wantedInput.missing(true) : "";
+			}
 			return false;
 		}
+		return !self.runsOn(output, input) && self.connectAgain(devices);
+	}
+
+	/// Lets go of the devices and opens those that the stream should have now. Returns whether it has them.
+	bool connectAgain(Vector<AudioDevice> devices) {
 		self.disconnect();
 		try {
 			self.connect(devices);
@@ -385,13 +503,64 @@ public class AudioStream {
 				self.startDevices();
 			}
 			self.lostReason = "";
+			self.wasRefused = false;
 			return true;
+		} catch (AudioPermissionError refused) {
+			self.lostReason = refused.message();
+			self.wasRefused = true;
 		} catch (IError notYet) {
 			// The device went again, isn't ready or can't do what was asked. The stream is `Failed` until it can.
-			self.disconnect();
 			self.lostReason = notYet.message();
+			self.wasRefused = false;
+		}
+		self.disconnect();
+		return false;
+	}
+
+	/// Goes on with other devices or other channels. What is `null` stays as it is. A stream whose new device isn't there is
+	/// `Failed` until it comes.
+	void move(AudioEndpoint? output, AudioEndpoint? input, Vector<AudioDevice> devices) {
+		self.requireOpen();
+		AudioEndpoint? oldOutput = self.config.output;
+		AudioEndpoint? oldInput = self.config.input;
+		bool isNew = output != null && (oldOutput == null || !output.isSame(oldOutput)) || input != null && (oldInput == null || !input.isSame(oldInput));
+		self.config.output = output || oldOutput;
+		self.config.input = input || oldInput;
+		if (isNew || self.isLost) {
+			self.connectAgain(devices);
+		}
+	}
+
+	/// Starts now, or as soon as the stream has its devices.
+	void startWhenReady() {
+		self.requireOpen();
+		if (self.isLost) {
+			self.isStarted = true;
+			return;
+		}
+		try {
+			self.start();
+		} catch (IError failed) {
+			self.disconnect();
+			self.lostReason = failed.message();
+			self.isStarted = true;
+		}
+	}
+
+	/// Looks for new gaps, and opens the devices with longer blocks if a stream with the least delay had some in this look and in
+	/// the one before. Returns whether it did.
+	bool noteGaps() {
+		i64 gaps = self.xrunCount;
+		bool isAgain = self.hadGap && gaps != self.seenGaps;
+		self.hadGap = gaps != self.seenGaps;
+		self.seenGaps = gaps;
+		if (!self.config.leastDelay || !isAgain || self.isLost || f64(self.givenBlock) * 2.0 > LONGEST_BLOCK_SECONDS * self.sampleRate) {
 			return false;
 		}
+		self.lengthening *= 2;
+		self.hadGap = false;
+		self.connectAgain(self.backend.devices());
+		return true;
 	}
 
 	/// Whether the devices have brought longer or shorter blocks for a while than the stream knew, as happens when another
@@ -437,6 +606,9 @@ public class AudioStream {
 		self.progress.inputBlocks.restart(self.givenInputBlock);
 		self.fade.begin();
 		try {
+			if (route.output != null) {
+				PlayingStreams.add(self.playing, i64((FADE_SECONDS + 3.0 * f64(device.format.bufferFrames) / device.format.sampleRate) * 1000000000.0));
+			}
 			device.start(callback);
 			DeviceStream? feeder = self.feeder;
 			DeviceCallback? fed = feeder == null ? null : route.feeder.take();
@@ -466,6 +638,7 @@ public class AudioStream {
 
 	/// Ends the calls and takes back what the devices called.
 	@noThrow private void endCalls(StreamRoute route) {
+		PlayingStreams.remove(self.playing);
 		DeviceStream? device = self.device;
 		DeviceCallback? called = device == null ? null : device.stop();
 		if (called != null) {
@@ -520,8 +693,7 @@ public class AudioStream {
 		}
 		AudioDevice? device = endpoint.find(devices, isInput);
 		if (device == null) {
-			string direction = isInput ? "input" : "output";
-			throw StateError(endpoint.deviceId == "" ? f"there is no default audio {direction}" : f"there is no audio device '{endpoint.deviceId}'");
+			throw StateError(endpoint.missing(isInput));
 		}
 		endpoint.channelsOf(device, isInput);
 		return device;
@@ -538,7 +710,10 @@ public class AudioStream {
 			self.sampleRate = chosen;
 		}
 		f64 rate = self.sampleRate;
-		DeviceRequest request = config.request(output, input, rate);
+		string names = f"{output == null ? "" : output.id} {input == null ? "" : input.id}";
+		self.lengthening = names == self.lengthenedFor ? self.lengthening : 1;
+		self.lengthenedFor = names;
+		DeviceRequest request = config.request(output, input, rate, self.lengthening);
 		AudioDevice? fed = output != null && input != null && !self.backend.runsTogether(request) ? input : null;
 		if (fed != null) {
 			request.input = null;
@@ -554,13 +729,15 @@ public class AudioStream {
 		}
 		DeviceFormat? source = null;
 		if (fed != null) {
-			DeviceStream feeder = self.backend.open(config.request(null, fed, fed.inputs.sampleRate));
+			DeviceStream feeder = self.backend.open(config.request(null, fed, fed.inputs.sampleRate, self.lengthening));
 			self.feeder = feeder;
 			source = feeder.format;
 		}
 		ChosenChannels outputs = self.channelsOf(config.output, output, false);
 		ChosenChannels inputs = self.channelsOf(config.input, input, true);
 		AudioBlock block = AudioBlock(inputs.numbers.length, outputs.numbers.length, self.bufferFrames, rate);
+		self.inputChannels = inputs.numbers.length;
+		self.outputChannels = outputs.numbers.length;
 		block.place(inputs.positions.clone(), outputs.positions.clone(), self.sideOf(output, outputs, false), self.sideOf(output, outputs, true));
 		// The device gets its samples as `format` says, and the callback's blocks are made of samples like these.
 		DeviceFormat samples = format;
