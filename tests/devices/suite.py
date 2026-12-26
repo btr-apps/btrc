@@ -4,7 +4,8 @@
 
 The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
 a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
-system, or that looks into the files of the build, checks nothing about the device. One line says how each test ended.
+system, or that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has
+started no program on the device. One line says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 """
 
@@ -144,12 +145,13 @@ def follow(before: dict[str, tuple], room: Path, folder: Path) -> None:
 
 
 @contextlib.contextmanager
-def translated(to: int, words: list[tuple[re.Pattern, bytes]]):
-    """A descriptor for output that goes on to `to` with other words in it."""
+def translated(to: int, words: list[tuple[re.Pattern, bytes]], before: Callable[[], None] = lambda: None):
+    """A descriptor for output that goes on to `to` with other words in it. `before` is called before each part of it."""
     source, sink = os.pipe()
 
     def pass_on() -> None:
         while data := os.read(source, 1 << 16):
+            before()
             for pattern, new in words:
                 data = pattern.sub(lambda _, new=new: new, data)
             while data:
@@ -202,6 +204,8 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     here = device(name)
     variables = {key: value for key, value in GIVEN.items() if os.environ.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
+    with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
+        started.write(".")
     if here.shares_files:
         return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
@@ -248,7 +252,9 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
                  (re.compile(re.escape(on_phone).encode() + rb"/room\b"), temporary.encode()),
                  (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
         try:
-            with here.reaching(listening()), translated(1, words) as output, translated(2, words) as errors:
+            # A test that reads the number of a port connects to it at once.
+            with here.reaching(listening()), here.reached(on_phone) as look, translated(
+                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, translated(2, words) as errors:
                 status = here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
                                   {key: there(value) for key, value in variables.items()}, place, on_phone)
             if status == 128 + signal.SIGTERM:
@@ -266,7 +272,7 @@ def listed(name: str) -> list[dict]:
 def judged(name: str, how: str, test: str, why: str) -> list[str]:
     """How a test ended, seen by what `cannot.toml` says of it on this device."""
     reason = next((each["why"] for each in listed(name) if test in each["tests"]), "")
-    if reason and how == "passed":
+    if reason and how in ("passed", "here"):
         return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
@@ -288,7 +294,9 @@ def replace_build(name: str) -> None:
     here.home.mkdir(parents=True, exist_ok=True)
     more = {"BTRC_CC": script(here.home / "cc", command)} | ({"SDKROOT": str(headers)} if headers else {})
     with tempfile.NamedTemporaryFile("w", prefix="btrc-environment-", delete=False) as file:
-        json.dump(dict(os.environ), file)
+        json.dump(dict(os.environ) | {"BTRC_DEVICES_STARTED": f"{file.name}.started"}, file)
+    Lines.started = Path(f"{file.name}.started")
+    Lines.started.touch()
 
     def built(package, store, *words, **options):
         if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
@@ -300,6 +308,9 @@ def replace_build(name: str) -> None:
         return result
 
     build.build = built
+    if not here.shares_files:
+        import shared_tools
+        shared_tools.memory_of = lambda process: here.memory(process.pid)
 
 
 def be_patient(names: list[str]) -> None:
@@ -322,9 +333,14 @@ def be_patient(names: list[str]) -> None:
 class Lines(unittest.TextTestResult):
     """Writes a line for each test: how it ended, its name and the last line of its error."""
 
+    started = Path(os.devnull)  # has a byte for each program that was started on the device
+    prepared = None  # whether that has happened before the first test of the class
+
     def startTest(self, test) -> None:
         super().startTest(test)
-        self.how = "passed", ""
+        self.how, self.before = ("passed", ""), self.started.stat().st_size
+        if self.prepared is None:
+            self.prepared = self.before > 0
 
     def addSubTest(self, test, subtest, error) -> None:
         super().addSubTest(test, subtest, error)
@@ -350,6 +366,8 @@ class Lines(unittest.TextTestResult):
 
     def stopTest(self, test) -> None:
         super().stopTest(test)
+        if self.how[0] == "passed" and not self.prepared and self.started.stat().st_size == self.before:
+            self.how = "here", ""
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
@@ -383,6 +401,9 @@ def main(words: list[str]) -> int:
         replace_build(words[1])
         be_patient(words[2:])
         leave_out(words[1], words[2:])
+        for module in list(sys.modules.values()):  # what this computer has isn't what the device has
+            if hasattr(module, "vulkan_drivers"):
+                module.vulkan_drivers = lambda: [None]
         if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
             spare_others(words[1])
         started(device(words[1]))
@@ -465,7 +486,7 @@ def main(words: list[str]) -> int:
 
     with ThreadPoolExecutor(jobs) as pool:
         every = [line for lines in pool.map(run, classes(names)) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "FAILED", "can't", "skipped")}
+    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
     return 1 if counts["FAILED"] else 0
 

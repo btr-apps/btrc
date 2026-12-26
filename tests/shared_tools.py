@@ -6,6 +6,7 @@ never write it.
 """
 
 import atexit
+import contextlib
 import os
 import subprocess
 import sys
@@ -22,6 +23,19 @@ if "BTRC_TOOL_STORE" not in os.environ:
 # A sanitizer ends a program that asks for more memory than there is, unless this has it answer as the system does.
 for name in ("ASAN_OPTIONS", "TSAN_OPTIONS"):
     os.environ[name] = f"allocator_may_return_null=1:{os.environ.get(name, '')}"
+
+
+def memory_of(process: subprocess.Popen) -> bytes:
+    """What a program on Linux has in the memory that it can write. tests/devices/suite.py reads it on the phone instead."""
+    held = b""
+    with open(f"/proc/{process.pid}/mem", "rb") as opened:
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            start, end = (int(address, 16) for address in line.split()[0].split("-"))
+            if "rw" in line.split()[1]:
+                opened.seek(start)
+                with contextlib.suppress(OSError):
+                    held += opened.read(end - start)
+    return held
 
 
 def own_store(test: unittest.TestCase) -> None:

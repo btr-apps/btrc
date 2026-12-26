@@ -94,15 +94,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at the program's memory in its /proc"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
-	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_private_key_leaves_nothing",
-	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_tls_connection_leaves_nothing",
-]
-
-[[cannot]]
 why = "Android's shell user may make no hard links and no named pipes. tests/system/FileChecks.btrc looks at links and walks there"
 on = ["android", "android-10"]
 tests = [
@@ -139,13 +130,11 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: connects from there to a port of the phone. tests/net has both sides on the phone"
+why = "looks at this computer: sends a datagram or a reset from there, which `adb` doesn't pass on. tests/net has both sides on the phone"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
-	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own",
-	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
 ]
 
 [[cannot]]
