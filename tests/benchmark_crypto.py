@@ -110,7 +110,10 @@ i64 run(string name, i64 items, i64 rounds) {
 	string roots = name.contains("roots") ? made("roots.pem") : made("root.pem");
 	bool checks = name.startsWith("chain");
 	TrustStore store = checks ? TrustStore.fromPEM(roots) : TrustStore();
-	Vector<const MemoryRange<u8>> chain = checks ? [ASN1.decodePEMBlocks(made("leaf.pem"))[0].der] : [];
+	Vector<const MemoryRange<u8>> chain = [];
+	if (checks) {
+		chain.push(ASN1.decodePEMBlocks(made("leaf.pem"))[0].der);
+	}
 	HMAC mac = HMAC(HashAlgorithm.SHA256, key);
 	MemoryRange<u8> curveKey = X25519.publicKey(key);
 	i64 sum = 0;
