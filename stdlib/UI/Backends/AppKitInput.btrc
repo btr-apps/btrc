@@ -44,6 +44,7 @@ class AppKitInput {
 		u64 kind = NSEvent_type(event);
 		if (kind == APPKIT_KEY_DOWN) {
 			self.key(backend, session, window, app, event);
+			session.finishInput();
 			return;
 		}
 		if (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED || kind == APPKIT_MOUSE_UP) {
@@ -57,6 +58,7 @@ class AppKitInput {
 			// A control of AppKit follows the pointer until it is released, and only then this goes on.
 			session.host.commitSlider();
 			AppKitInput.followFocus(backend, session.host, window);
+			session.finishInput();
 		}
 	}
 
