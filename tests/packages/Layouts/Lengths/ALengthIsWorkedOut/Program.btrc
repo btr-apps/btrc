@@ -1,0 +1,38 @@
+//! A length is worked out from numbers, constants and the steps between them.
+
+import LayoutsTests.Lengths.ALengthIsWorkedOut.Sizes;
+import Library.Testing.Test;
+
+const i32 BIG = (1 << 4) - 4 * (HALF - 15);
+
+const f32[HALF * 2] WINDOW = [0.5; FULL];
+
+class Filter { public static const i32 TAPS = HALF - 12; public f32[Filter.TAPS * 2] taps = [1; Filter.TAPS * 2]; }
+
+struct Page { public u8[4 * 1024] bytes = [7; 4 * 1024]; }
+
+class Ring<T, N : Number> {
+	public T[N + 1] items;
+	public Ring(T zero) { self.items = [zero; N + 1]; }
+	public i64 room { get => self.items.length; }
+}
+
+f32[FULL] window() { return WINDOW; }
+
+T[N * 2] twice<T : number, N : Number>(T[N] once) {
+	T[N * 2] made = [once[0]; N * 2];
+	for (i64 i = 0; i < once.length; i += 1) { made[i] = once[i]; made[i + once.length] = once[i]; }
+	return made;
+}
+
+@test void aLengthIsWorkedOut() {
+	Test.prints(["9 32 8 4096 12", "4 17 3 8 32"]);
+	f32[HALF / 2 + 1] bins = [0; 9];
+	i32[Filter.TAPS] taps = [1, 2, 3, 4];
+	i32[8] both = twice(taps);
+	var ring = Ring<i32, HALF>(3);
+	Ring<Ring<i32, 2>, 0x3> rings = Ring<Ring<i32, 2>, 3>(Ring<i32, 2>(8));
+	u8['a' - 'A'] letters = [1; 32];
+	Console.print(f"{bins.length} {window().length} {Filter().taps.length} {Page().bytes.length} {BIG}");
+	Console.print(f"{both[7]} {ring.room} {ring.items[HALF]} {rings.items[3].items[2]} {letters.length}");
+}

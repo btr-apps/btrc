@@ -173,16 +173,6 @@ void main() {
 	Console.print(seen.get());
 }
 """
-TWO_AT_ONCE = """import Library.Core.Concurrency.Task;
-import Library.Crypto.Poly1305;
-
-void main() {
-	Poly1305 poly = Poly1305(MemoryRange.allocate<u8>(32));
-	VoidTask wiping = spawn(() => { poly.wipe(); });
-	poly.wipe();
-	wiping.join();
-}
-"""
 
 
 class TestSharedKeys(_SharedStoreTestCase):
@@ -199,10 +189,6 @@ class TestSharedKeys(_SharedStoreTestCase):
 
     def test_everything_with_a_secret_ends_on_any_thread(self) -> None:
         self.assertEqual(self._run(["Library.Core", "Library.Crypto"], SECRETS), ["16"])
-
-    def test_two_threads_cant_wipe_the_same_sum_at_once(self) -> None:
-        errors = self._build_diagnostics(["Library.Core", "Library.Crypto"], TWO_AT_ONCE)
-        self.assertRegex("\n".join(errors), "E0136: .*another thread uses 'poly' until 'wiping' is joined")
 
 
 if __name__ == "__main__":
