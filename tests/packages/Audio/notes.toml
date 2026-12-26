@@ -45,10 +45,10 @@
 "test_audio_apps.AppTests.test_a_play_button_for_a_file" = ["AudioApps aPlayButtonForAFile"]
 "test_audio_apps.AppTests.test_a_synth_with_a_knob_and_a_list_of_devices" = ["AudioApps aSynthWithAKnobAndAListOfDevices"]
 "test_audio_apps.AppTests.test_a_guitar_amplifier_asks_for_the_microphone_and_plays_with_the_least_delay" = ["AudioApps aGuitarAmplifierAsksForTheMicrophoneAndPlaysWithTheLeastDelay"]
-"test_audio_destructors.DestructorsInside.test_a_state_whose_destructor_edits_is_refused" = ["AudioErrors aStateWhoseDestructorEditsIsRefused"]
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
+"test_audio_destructors.DestructorsInside.test_a_state_whose_destructor_edits_is_refused" = "errors in the library: they are in the modules of Library.Audio.DSP that let go of the state, where a test has no comment to write them in"
 "test_audio_android.AndroidAppTests.test_an_app_on_android_16" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
 "test_audio_android.AndroidAppTests.test_a_music_app_plays_on_while_it_is_put_away_on_android_16" = "another tool: it presses the buttons of Android's emulator from outside, with adb"
 "test_audio_android.AndroidAppTests.test_a_music_app_plays_on_while_it_is_put_away_on_android_10" = "another tool: it presses the buttons of Android's emulator from outside, with adb"

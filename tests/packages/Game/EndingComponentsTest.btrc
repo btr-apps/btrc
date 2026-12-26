@@ -6,6 +6,8 @@ import Library.Testing.Expect;
 
 class Notes {
 	Vector<string> lines = [];
+	/// How many ends found the store out of order, so that a read of it failed.
+	i64 failures = 0;
 	ComponentStore<Item>? store = null;
 }
 
@@ -32,7 +34,7 @@ class Item {
 				self.notes.lines.push(f"{self.name} ends:{names}");
 			}
 		} catch (IError error) {
-			self.notes.lines.push(f"{self.name} failed");
+			self.notes.failures += 1;
 		}
 	}
 }
@@ -67,6 +69,7 @@ class Item {
 	store.set(other, stranger, Item("f", notes));
 	Expect.isTrue(store.length == 1 && store.has(stranger));
 	notes.store = null;
+	Expect.equal(notes.failures, 0);
 	Expect.equalItems(notes.lines.slice(0, 3), ["a1 ends: a0 b1 a2 a3", "a0 ends: a3 b1 a2", "a2 ends: a3 b1"]);
 	// The two values that the store refused, and then the three that it had when it was cleared.
 	Expect.equalItems(notes.lines.slice(3, 5), ["d ends: a3 b1 c2", "e ends: a3 b1 c2"]);
