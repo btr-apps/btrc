@@ -1,0 +1,90 @@
+//! A hash code that throws stops the code that asked for it, whatever kind of key has it.
+
+import Library.Testing.Test;
+
+class Key implements IHashable {
+	public i64 id;
+	public Key(i64 id) {
+		self.id = id;
+	}
+	public u64 hashCode() {
+		Vector<i64> made = [self.id];
+		if (made[0] < 0) {
+			throw StateError("no");
+		}
+		return u64(self.id);
+	}
+}
+
+class Base {}
+
+class Child extends Base implements IHashable {
+	public Child() {
+		super();
+	}
+	public u64 hashCode() {
+		return Key(-3).hashCode();
+	}
+}
+
+struct Own implements IHashable {
+	public i64 id = -1;
+	public u64 hashCode() {
+		return Key(self.id).hashCode();
+	}
+}
+
+struct Plain {
+	public i64 id = 1;
+}
+
+class Never implements IHashable {
+	public u64 hashCode() {
+		Console.print("after the error");
+		return 0;
+	}
+}
+
+struct Holds {
+	public Key key;
+	public Never never = Never();
+}
+
+enum Pick { None, One(Key key) }
+
+class Seen {
+	public static i64 count = 0;
+}
+
+void hash<K>(string name, K key, bool fails) {
+	Seen.count = 0;
+	try {
+		u64 hash = @hashWith<IHashable>(key);
+		Seen.count += 1;
+	} catch (StateError error) {
+		Seen.count += 2;
+	}
+	if (Seen.count == (fails ? 2 : 1)) {
+		Console.print(name);
+	}
+}
+
+@test void aHashCodeThatThrowsStopsTheCodeThatAskedForIt() {
+	Test.prints(["class", "base", "own", "field", "optional", "tuple", "enum", "good", "plain", "text", "number"]);
+	Key bad = Key(-1);
+	Key? some = bad;
+	Base base = Child();
+	(i64, Key) pair = (1, bad);
+	i64 one = 1;
+	hash("class", bad, true);
+	hash("base", base, true);
+	hash("own", Own(), true);
+	hash("field", Holds(bad), true);
+	hash("optional", some, true);
+	hash("tuple", pair, true);
+	hash("enum", Pick.One(bad), true);
+	hash("good", Key(1), false);
+	hash("plain", Plain(), false);
+	hash("text", "a", false);
+	hash("number", one, false);
+}
