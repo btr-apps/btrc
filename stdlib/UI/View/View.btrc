@@ -8,7 +8,7 @@ import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Input.{Drag, Drop, Pinch, Pointer, Stroke};
+import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
@@ -460,6 +460,36 @@ public class View {
 		return self.with((host, node) => {
 			host.handlersFor(node).submit = () => {
 				@weak(host).commands?.press(command.name);
+			};
+			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+		});
+	}
+
+	/// Lets a person select in `list`, which is a view of `UI.items` with a selection, while they type in this field: with the arrow keys up and
+	/// down and the page keys. Return does what a double click on the selected item does.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.{Filtered, Selection, State};
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View finder(State<string> typed, Filtered<string> found, Selection chosen) {
+	/// 	View list = UI.items<string>(found, (name) => UI.label(name.value), ItemLayout.SystemRows, chosen);
+	/// 	return UI.column([UI.searchField(typed, "Find").picksFrom(list), list]);
+	/// }
+	/// ```
+	public View picksFrom(View list) {
+		return self.with((host, node) => {
+			host.onKey(node, (pressed) => {
+				bool isForList = pressed.move == MoveKey.Up || pressed.move == MoveKey.Down || pressed.move == MoveKey.PageUp || pressed.move == MoveKey.PageDown;
+				ControlHost? live = @weak(host);
+				return live != null && isForList && pressed.held(live.isApple) == HeldKeys() && live.giveKey(list.handle, pressed);
+			});
+			host.handlersFor(node).submit = () => {
+				KeyChord? pressed = KeyChord.parse("Return");
+				if (pressed != null) {
+					@weak(host)?.giveKey(list.handle, pressed);
+				}
 			};
 			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
 		});

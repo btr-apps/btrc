@@ -657,7 +657,12 @@ public class ControlHost {
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.
 	bool dispatchKey(KeyChord pressed) {
-		@ui Function<bool(KeyChord)>? press = self.isInteractable(self.focusedHandle) ? self.handlers[self.focusedHandle].key : null;
+		return self.giveKey(self.focusedHandle, pressed);
+	}
+
+	/// Gives a key to `node`, and returns whether it did something with it.
+	bool giveKey(Handle<View> node, KeyChord pressed) {
+		@ui Function<bool(KeyChord)>? press = self.isInteractable(node) ? self.handlers[node].key : null;
 		return press != null && press(pressed);
 	}
 

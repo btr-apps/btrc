@@ -1,0 +1,90 @@
+//! CommandPalette: all that an app can do, found by a part of its name.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.{UI, View};
+
+/// The size of the palette. Where it's a sheet, it's as wide as the window.
+const f64 PALETTE_WIDTH = 460.0;
+const f64 PALETTE_HEIGHT = 320.0;
+
+/// The worst place that a command can have among those that are found.
+const i64 LAST_RANK = 3;
+
+/// How well a command fits the text `wanted`, which is in small letters: 0 when its label begins with it, then a word of the label, any part of
+/// it, and last its name and its description. It's -1 when nothing of it fits.
+i64 rankOf(Command command, string wanted) {
+	string label = command.label.toLowerASCII();
+	if (label.contains(wanted)) {
+		return label.startsWith(wanted) ? 0 : label.contains(f" {wanted}") ? 1 : 2;
+	}
+	return command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted) ? LAST_RANK : -1;
+}
+
+/// Those of `commands` that fit what a person has typed, the best first, and otherwise in their own order.
+StateList<Command> fitting(Vector<Command> commands, string typed) {
+	string wanted = typed.toLowerASCII();
+	Vector<Command> found = [];
+	for (i64 rank = 0; rank <= LAST_RANK; rank += 1) {
+		found.extend(commands.filter((command) => rankOf(command, wanted) == rank));
+	}
+	return StateList<Command>(found);
+}
+
+/// The commands for which the palette has selected the first one already. After that the selection is the person's.
+class PaletteChoice {
+	const Selection chosen = Selection();
+	private StateList<Command>? known = null;
+
+	/// Selects the first of `found` that can run, if they are new.
+	void begin(StateList<Command> found, Commands commands) {
+		if (self.known === found) {
+			return;
+		}
+		self.known = found;
+		self.chosen.clear();
+		for (i64 i = 0; i < found.length; i += 1) {
+			if (commands.isEnabled(found[i].name)) {
+				self.chosen.set<Command>(found.keyAt(i));
+				return;
+			}
+		}
+	}
+}
+
+/// The palette of `UI.commandPalette`.
+View paletteView(Commands commands, State<bool> isOpen) {
+	State<string> typed = State("");
+	PaletteChoice choice = PaletteChoice();
+	Computed<StateList<Command>> found = Computed(() => fitting(isOpen.value ? commands.all() : [], typed.value));
+	View list = UI.items<Command>(found.value, (command) => {
+		@ui Function<void()> run = () => {
+			isOpen.value = false;
+			commands.press(command.value.name);
+		};
+		return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
+			host.onClick(node, (_node) => {
+				run();
+			});
+			// Return does what a double click does.
+			host.onDoubleClick(node, (_node) => {
+				run();
+			});
+		}).enabled(commands.isEnabled(command.value.name));
+	}, ItemLayout.SystemRows, selection = choice.chosen).labeled("Commands").grow();
+	View field = UI.searchField(typed, "Type a command").picksFrom(list).with((host, node) => {
+		host.bind(node, (live) => {
+			if (isOpen.value) {
+				typed.value = "";
+				live.setFocus(node);
+			}
+		});
+		host.bind(node, (_live) => {
+			choice.begin(found.value, commands);
+		});
+	});
+	return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
+}
