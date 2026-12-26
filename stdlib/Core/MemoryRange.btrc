@@ -23,7 +23,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
-	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
+	@when(T : plain) @exclusive public static MemoryRange<T> allocate(i64 count) {
 		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count);
 	}
