@@ -177,14 +177,14 @@ struct Corner {
 	const f64 whole;
 
 	Corner(ShapePoint corner, ShapePoint before, ShapePoint after) {
-		Point toBefore = unitOf(Point(before.x - corner.x, before.y - corner.y));
-		Point toAfter = unitOf(Point(after.x - corner.x, after.y - corner.y));
 		self.place = Point(corner.x, corner.y);
-		self.before = toBefore;
-		self.after = toAfter;
+		Point back = unitOf(Point(before.x - corner.x, before.y - corner.y));
+		Point on = unitOf(Point(after.x - corner.x, after.y - corner.y));
+		self.before = back;
+		self.after = on;
 		self.radius = corner.radius;
 		self.smooth = corner.smooth;
-		f64 cosine = toBefore.x * toAfter.x + toBefore.y * toAfter.y;
+		f64 cosine = back.x * on.x + back.y * on.y;
 		f64 sine = Math.sqrt(Math.max(0.0, 1.0 - cosine * cosine));
 		f64 arc = sine > 1.0e-3 ? corner.radius * (cosine + 1.0) / sine : 0.0;
 		self.arc = arc;

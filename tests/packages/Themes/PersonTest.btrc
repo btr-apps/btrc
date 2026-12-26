@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa};
+import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
