@@ -1,0 +1,465 @@
+//! StructText: the class of a struct that a program makes, which owns the C memory, and the view of one that C lends. Both have a property
+//! for each field that btrc has a type for. The class keeps what its pointers go to. The view has only the address, so that realtime code
+//! can use it, and keeps nothing alive: C says how long the memory is there.
+
+import Binder.{Bound, Calls, Facts, Language, Matching, Overrides, Rows, Rules, Structs, Unit, Words};
+
+/// What a struct's fields have in common for its class and its view.
+class StructFields {
+	const Structs structs;
+	const Matcher matcher;
+	const Language language;
+	const string name;
+	const string cType;
+	const string base;
+	const Map<string, Parameter> fields = {};
+	/// What the manifest says of each, and which one has the count.
+	const Map<string, (string, string)> said = {};
+	private const Set<string> reserved;
+
+	StructFields(Structs structs, StructClass entry, Vector<string> reserved) {
+		self.structs = structs;
+		self.matcher = structs.matcher;
+		self.language = structs.matcher.language;
+		self.name = entry.name;
+		self.cType = entry.cType;
+		self.reserved = structs.matcher.reserved.unionWith(setFrom(reserved));
+		string base = lastPart(entry.cType, " ");
+		self.base = base;
+		TypeName type = structs.leaf(tagged(base, base.length == entry.cType.length ? "" : partBefore(entry.cType, " ")));
+		for each in structs.matcher.types.fieldsOf(type) {
+			if (!each.name.isEmpty) {
+				self.fields[each.name] = each;
+			}
+		}
+		for each in self.fields.keys() {
+			self.said[each] = structs.facts.of(base, each, self.fields.keys());
+		}
+	}
+
+	string given(string name) {
+		return safeName(name, self.reserved);
+	}
+
+	/// The type of the field that has a count.
+	string wholeOf(string name) {
+		Parameter? field = self.fields[name];
+		return field == null ? "" : self.structs.wholeOf(field);
+	}
+
+	/// Whether it is a pointer to a UTF-16 text.
+	bool isWide(TypeName type) {
+		return type.pointers == 1 && type.dimensions.isEmpty && self.matcher.elementOf(type) == self.language.module("rawU16");
+	}
+
+	string left(Vector<string> names) {
+		return names.isEmpty ? "" : self.language.templates.fill("struct_class", "left", {"names": string.join(names, ", ")});
+	}
+}
+
+string lengthsOf(Vector<i64> dimensions) {
+	return string.join(dimensions.map((i64 length) => f"[{length}]"), "");
+}
+
+/// What the property of a pointer or of a library's object keeps, and how it gets the address in it.
+struct Kept {
+	const string type;
+	const string raw;
+	const string address;
+	const string zero;
+	/// Whether C can have written it as well.
+	const bool isGiven;
+
+	Kept(string type, string raw, string address, string zero, bool isGiven = false) {
+		self.type = type;
+		self.raw = raw;
+		self.address = address;
+		self.zero = zero;
+		self.isGiven = isGiven;
+	}
+}
+
+/// A field with a count: the property is written when all pointers that it counts are.
+class Counted {
+	string type = "";
+	Map<string, string> given = {};
+	string tests = "";
+}
+
+class ClassWriter {
+	private const StructFields of;
+	private const Matcher matcher;
+	private const Calls calls;
+	private const Language language;
+	/// The classes by the names that C has for the structs.
+	private const Map<string, string> classes;
+	/// The value of the enum that has the name of each struct.
+	private const Map<string, string> tags;
+	private const Map<string, Counted> counts = {};
+	private string kept = "";
+	private string made = "";
+	private string members = "";
+
+	ClassWriter(StructFields of, Calls calls, Map<string, string> classes, Map<string, string> tags) {
+		self.of = of;
+		self.matcher = of.matcher;
+		self.calls = calls;
+		self.language = of.language;
+		self.classes = classes;
+		self.tags = tags;
+	}
+
+	private string part(string name, Map<string, string> given = {}) {
+		return self.language.templates.fill("struct_class", name, given);
+	}
+
+	private Kept keptObject(string type, string raw, string address, bool isGiven = false) {
+		return Kept(type, raw, self.part(address), self.language.templates.zero(raw), isGiven);
+	}
+
+	private Kept? keptOf(TypeName type, string kind, string count) {
+		const string pointer = self.language.pointer;
+		if (kind == "any") {
+			return self.keptObject(self.part("anyStruct"), pointer, "ofStruct");
+		}
+		string? own = type.pointers == 1 && count.isEmpty ? self.classes[self.of.structs.nameInC(type)] : null;
+		if (own != null) { // and not its view, which keeps nothing alive
+			return self.keptObject(own, pointer, "ofHandle");
+		}
+		HandleClass? handle = type.dimensions.isEmpty ? self.calls.named(kind, type, self.of.name, "") || self.matcher.classOf(type) : null;
+		if (handle != null) {
+			return self.keptObject(handle.name, handle.rawType, "ofHandle", handle.ownership == "borrowed" && handle.memory.isEmpty);
+		}
+		if (count.isEmpty || type.pointers != 1 || !type.dimensions.isEmpty) {
+			return null;
+		}
+		string element = kind == "bytes" ? self.language.byte : self.matcher.severalOf(type) || "";
+		if (element.isEmpty) {
+			return null;
+		}
+		return Kept(self.matcher.range(element, type.isConst), self.matcher.address(element), self.part("ofRange"), self.part("nowhere", {"elem": element}));
+	}
+
+	private Counted counted(string name) {
+		Counted made = self.counts[name] || Counted();
+		self.counts[name] = made;
+		return made;
+	}
+
+	/// Writes what the class has for a field, and returns whether it has anything.
+	private bool add(Parameter field, string kind, string count) {
+		const Matcher matcher = self.matcher;
+		const string byte = self.language.byte;
+		TypeName type = matcher.resolve(field.type);
+		StructField? value = self.of.structs.fieldOf(field);
+		if (type.function != null || field.bits != null || type.dimensions.contains(0)) {
+			return false;
+		}
+		Map<string, string> at = {
+			"field": field.name, "c_type": self.of.cType, "btrc": self.of.given(field.name), "owner": self.of.name, "limit": "", "counted": "",
+		};
+		string limit = "";
+		if (!count.isEmpty) {
+			Range? range = self.language.ranges[self.of.wholeOf(count)];
+			Range? all = self.language.ranges[self.language.module("rawI64")];
+			if (range != null && all != null && range.high.isBelow(all.high)) {
+				at["limit"] = range.high.toString();
+				limit = self.part("limit", at);
+			}
+			at["count"] = self.of.given(count);
+			at["counted"] = self.part("counted", at);
+		}
+		at["limit"] = limit;
+		if (kind == "memory") {
+			string element = type.dimensions.length == 1 ? matcher.severalOf(pointerTo(type.base, type.tag)) || byte : byte;
+			at["type"] = element;
+			at["seen"] = element == byte ? "" : self.part("seen", at);
+			at["type"] = self.language.module("rangeType", {"elem": element});
+			self.members += self.part("memory", at);
+		} else if (kind == "own name") {
+			string? tag = self.tags[self.of.base];
+			refuse(tag == null, () => f"no value of '{type.base}' has the name of '{self.of.base}'");
+			at["type"] = self.of.structs.wholeOf(field);
+			at["value"] = tag || "";
+			self.made += self.part("set", at);
+		} else if (kind == "size") {
+			at["type"] = self.of.structs.wholeOf(field);
+			at["value"] = self.part("size", at);
+			self.made += self.part("set", at);
+		} else if (value != null && !self.counts.has(field.name)) {
+			at["type"] = value.type + lengthsOf(type.dimensions);
+			self.members += self.part("number", at);
+		} else if (value != null) { // its pointers can come after it
+			Counted found = self.counted(field.name);
+			found.type = value.type;
+			found.given = at;
+		} else if (kind == "text" && self.of.isWide(type)) {
+			at["memory"] = self.part("ownStart");
+			at["set"] = "";
+			// A const pointer, even one behind a typedef, stays read-only. Its pointee can be const independently.
+			if (!type.isTopConst && (field.type.pointers > 0 || !field.type.isConst)) {
+				at["type"] = self.language.module("rangeType", {"elem": self.language.module("rawU16")});
+				self.kept += self.part("kept", at);
+				at["set"] = self.part("wideSet", at);
+			}
+			self.members += self.part("wide", at);
+		} else if (matcher.hasRule("text", type, "inp")) {
+			at["type"] = matcher.text;
+			self.kept += self.part("kept", at);
+			self.members += self.part("text", at);
+		} else if (type.pointers == 2 && !count.isEmpty && self.language.isByte(matcher.elementOf(type) || "")) {
+			at["type"] = matcher.texts;
+			self.kept += self.part("keptList", at) + self.part("kept", at);
+			self.members += self.part("texts", at);
+			self.counted(count).tests += self.part("least", at);
+		} else {
+			return self.addObject(type, at, kind, count);
+		}
+		return true;
+	}
+
+	/// The property for a struct inside of this one, for a pointer, and for an object.
+	private bool addObject(TypeName type, Map<string, string> at, string kind, string count) {
+		string? inner = type.pointers == 0 ? self.classes[self.of.structs.nameInC(type)] : null;
+		if (inner != null) {
+			at["type"] = inner;
+			at["count"] = f"{elementsOf(type.dimensions)}";
+			self.kept += self.part("inner", at);
+			self.made += self.part("make", at);
+			return true;
+		}
+		Kept? goes = self.keptOf(type, kind, count);
+		if (goes == null) {
+			return false;
+		}
+		at["type"] = goes.type;
+		at["raw"] = goes.raw;
+		at["address"] = goes.address;
+		at["zero"] = goes.zero;
+		at["given"] = "";
+		self.kept += self.part("kept", at);
+		if (goes.isGiven) {
+			at["none"] = self.language.callback(goes.raw == self.language.pointer ? "nullPointerCheck" : "nullNumberCheck");
+			at["given"] = self.part("given", at);
+		}
+		self.members += self.part("pointer", at);
+		if (!count.isEmpty) {
+			self.counted(count).tests += self.part("least", at);
+		}
+		return true;
+	}
+
+	/// The class. One that C lends too has a property with its view.
+	string text(bool isLent) {
+		for name, said in self.of.said {
+			var (_, count) = said;
+			if (!count.isEmpty) {
+				self.counted(count);
+			}
+		}
+		Vector<string> left = [];
+		for name, field in self.of.fields {
+			var (kind, count) = self.of.said[name] || ("", "");
+			if (!self.add(field, kind, count)) {
+				left.push(name);
+			}
+		}
+		for each in self.counts.values() {
+			each.given["type"] = each.type;
+			each.given["tests"] = each.tests;
+			self.members += self.part("count", each.given);
+		}
+		bool isAnyKept = self.of.structs.facts.isOpen();
+		return self.language.templates.whole("struct_class", {
+			"name": self.of.name, "c_type": self.of.cType, "implements": isAnyKept ? self.part("implements") : "", "left": self.of.left(left),
+			"kept": self.kept, "start": isAnyKept ? self.part("start") : "", "made": self.made,
+			"members": self.members + (isLent ? self.part("view", {"name": self.of.name}) : ""),
+		});
+	}
+}
+
+class ViewWriter {
+	private const StructFields of;
+	private const Matcher matcher;
+	private const Language language;
+	/// The views by the names that C has for the structs.
+	private const Map<string, string> views;
+	private const bool isReadOnly;
+
+	ViewWriter(StructFields of, Map<string, string> views, bool isReadOnly) {
+		self.of = of;
+		self.matcher = of.matcher;
+		self.language = of.language;
+		self.views = views;
+		self.isReadOnly = isReadOnly;
+	}
+
+	private string part(string name, Map<string, string> given = {}) {
+		return self.language.templates.fill("struct_view", name, given);
+	}
+
+	private string memoryView(bool isConst) {
+		string view = self.language.callback(isConst ? "readViewName" : "writeViewName");
+		self.matcher.module.views.add(view);
+		return view;
+	}
+
+	/// The property of a field, or nothing if btrc has no type for it.
+	private string property(Parameter field, string kind, string count) {
+		const Matcher matcher = self.matcher;
+		TypeName type = matcher.resolve(field.type);
+		StructField? value = self.of.structs.fieldOf(field);
+		Map<string, string> at = {"c_type": self.of.cType, "field": field.name, "btrc": self.of.given(field.name)};
+		string length = f"{elementsOf(type.dimensions)}";
+		if (!count.isEmpty) {
+			at["count"] = count;
+			at["type"] = self.of.wholeOf(count);
+			length = self.part("count", at);
+		}
+		at["length"] = length;
+		if (type.function != null || field.bits != null || type.dimensions.contains(0) && count.isEmpty) {
+			return "";
+		}
+		if (type.dimensions.length == 1 && type.base == "char" && count.isEmpty) {
+			at["type"] = self.memoryView(true);
+			return self.part("letters", at);
+		}
+		if (value != null && (type.dimensions.isEmpty || count.isEmpty)) {
+			at["type"] = value.type + lengthsOf(type.dimensions);
+			at["set"] = self.isReadOnly ? "" : self.part("set", at);
+			return self.part("number", at);
+		}
+		if (kind == "text" && self.of.isWide(type)) {
+			at["memory"] = self.language.templates.part("struct_class", "lentStart");
+			at["set"] = "";
+			return self.language.templates.fill("struct_class", "wide", at);
+		}
+		if (type.pointers == 1 && type.dimensions.isEmpty && (kind == "bytes" || kind == "count" && matcher.elementOf(type) != null)) {
+			at["type"] = self.memoryView(type.isConst);
+			if (kind == "count" && matcher.rules.type(type.base)["to"] != self.language.empty) {
+				at["length"] = length + self.language.callback("viewSize", {"c_type": matcher.inC(tagged(type.base, type.tag))});
+			}
+			return self.part("memory", at);
+		}
+		if (matcher.hasRule("text", type, "inp")) {
+			return self.part("text", at);
+		}
+		string? view = type.pointers < 2 ? self.views[self.of.structs.nameInC(type)] : null;
+		if (view == null) {
+			return "";
+		}
+		at["type"] = view;
+		return self.part(type.pointers > 0 ? "there" : "inside", at);
+	}
+
+	string text() {
+		string members = "";
+		Vector<string> left = [];
+		for name, field in self.of.fields {
+			var (kind, count) = self.of.said[name] || ("", "");
+			string made = self.property(field, kind, count);
+			members += made;
+			if (made.isEmpty) {
+				left.push(name);
+			}
+		}
+		return self.language.templates.whole("struct_view", {
+			"name": self.of.name, "c_type": self.of.cType, "members": members, "left": self.of.left(left),
+		});
+	}
+}
+
+/// The number of the enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo.
+Map<string, string> tagsOf(Unit unit, Facts facts) {
+	Map<string, string> made = {};
+	bool isAsked = false;
+	for each in facts.sayings {
+		isAsked = isAsked || each.said == "own name";
+	}
+	Map<string, Map<string, string>> endings = {};
+	for owner in isAsked ? unit.types.names() : [] {
+		CType? known = unit.types[owner];
+		Vector<Parameter> fields = known == null ? [] : known.fields;
+		Vector<string> names = fields.map((Parameter each) => each.name).filter((string each) => !each.isEmpty);
+		for each in fields {
+			if (each.name.isEmpty) {
+				continue;
+			}
+			var (what, _) = facts.of(owner, each.name, names);
+			if (what != "own name") {
+				continue;
+			}
+			string kind = plainName(each.type.base);
+			string own = plainName(owner);
+			Map<string, string> ends = endings[kind] || {};
+			CType? choice = unit.types[each.type.base];
+			if (!endings.has(kind) && choice != null) {
+				for one in choice.variants {
+					string name = plainName(one.name);
+					if (name.startsWith(kind)) {
+						ends[name.sliceFrom(kind.length)] = one.value;
+					}
+				}
+				endings[kind] = ends;
+			}
+			for (i64 at = 1; at < own.length && kind.startsWith(own.slice(0, at)); at += 1) {
+				string? value = ends[own.sliceFrom(at)];
+				if (value != null) {
+					made[owner] = value;
+					break;
+				}
+			}
+		}
+	}
+	return made;
+}
+
+string plainName(string name) {
+	return name.replace("_", "").toLowerASCII();
+}
+
+/// The texts of the classes and views of the module.
+Vector<string> textsOfStructs(Vector<StructClass> structs, Structs types, Calls calls, Overrides overrides, Set<string> values) {
+	const Language language = types.matcher.language;
+	Set<string> owners = values.unionWith(setFrom(structs.map((StructClass each) => lastPart(each.cType, " "))));
+	for name in overrides.names() {
+		Override? said = overrides[name];
+		if (said != null && said.has("of") && owners.has(said["of"])) {
+			overrides.use([name]);
+		}
+	}
+	Map<string, string> classes = {};
+	Map<string, string> views = {};
+	for each in structs {
+		if (each.isLent) {
+			views[each.cType] = each.name;
+		} else {
+			classes[each.cType] = each.name;
+		}
+	}
+	Map<string, string> tags = tagsOf(types.matcher.unit, types.facts);
+	Vector<string> made = [];
+	Vector<string> shown = [];
+	for each in structs {
+		if (!each.isLent) {
+			StructFields of = StructFields(types, each, ["length", "start", "view", "byteSize", "rawHandle", "rawHandleRt"]);
+			made.push(ClassWriter(of, calls, classes, tags).text(views.has(each.cType)));
+		}
+	}
+	for each in structs {
+		if (each.isLent) {
+			StructFields of = StructFields(types, each, ["length", "getUnchecked", "rawHandle", "rawHandleRt"]);
+			shown.push(ViewWriter(of, views, each.isReadOnly).text());
+		}
+	}
+	if (made.isEmpty) {
+		return shown;
+	}
+	Vector<string> all = [language.templates.part("struct_class", "part")];
+	if (types.facts.isOpen()) {
+		all.push(language.templates.part("struct_class", "anyStructs"));
+	}
+	all.extend(made);
+	all.extend(shown);
+	return all;
+}

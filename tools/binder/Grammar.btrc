@@ -5,8 +5,6 @@
 
 import Binder.{Convention, Names, Numbers, Rows, Source};
 
-/// Starts the tag that a struct or an enum without one gets.
-const string ANONYMOUS = "__anon_";
 /// How many types can be inside each other.
 const i64 MAX_DEPTH = 200;
 

@@ -142,6 +142,9 @@ void appendQuoted(StringBuilder all, string text) {
 	all.appendByte('"');
 }
 
+/// Starts the tag that a struct or an enum without one gets.
+const string ANONYMOUS = "__anon_";
+
 /// A type as the header writes it.
 class TypeName {
 	string raw = "";

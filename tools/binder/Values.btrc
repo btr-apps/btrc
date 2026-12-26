@@ -2,9 +2,6 @@
 
 import Binder.{Bound, Language, Rows, Rules, Unit, Words};
 
-/// What starts the tag that the readers give a struct or an enum that has none.
-const string NO_NAME = "__anon_";
-
 /// The names of a struct: its typedefs, and its tag with the word before it, if it has one.
 struct StructNames {
 	const Vector<string> names;
@@ -38,7 +35,7 @@ StructNames namesOfStruct(string name, Rules rules, Unit unit) {
 			return StructNames(names);
 		}
 		if (!target.tag.isEmpty) {
-			bool hasName = target.tag != rules.word("enum_kw") && !target.base.startsWith(NO_NAME);
+			bool hasName = target.tag != rules.word("enum_kw") && !target.base.startsWith(ANONYMOUS);
 			return hasName ? StructNames(names, target.tag, target.base) : StructNames(names);
 		}
 		if (rules.types.has(target.base) || names.contains(target.base)) {
