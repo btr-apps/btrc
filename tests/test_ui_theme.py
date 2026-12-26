@@ -153,6 +153,12 @@ CONTRAST = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()
     "public void setThemeMode(ThemeMode _mode) {}", "public void setThemeMode(ThemeMode mode) { self.mode = mode; }").replace(
     "themeColor(ThemeMode.Dark, ink)", "self.theme?.colorOf(ink, self.mode) || themeColor(self.mode, ink)").replace(
     "public void useTheme(Theme? _theme) {}", "Theme? theme = null;\n\tpublic void useTheme(Theme? theme) { self.theme = theme; }") + WARM + """
+/// Prints the mode of the session, whether the system was told the same, and the color of `link`.
+void tell(UISession session, Told system, View link, string after) {
+	session.sync();
+	Console.print(f"{after}: {session.themeMode}, {system.mode == session.themeMode}, {session.tree.foregroundOf(link.handle) || Color.transparent}");
+}
+
 void main() {
 	for isAtStart in [true, false] {
 		Told system = Told();
@@ -162,21 +168,17 @@ void main() {
 			session.useTheme(warm());
 			View link = UI.label("a link").color(Ink.Accent);
 			UI.window("Contrast", 200.0, 200.0).body(link).mount(session.host);
-			Function<void(string)> tell = (after) => {
-				session.sync();
-				Console.print(f"{after}: {session.themeMode}, {system.mode == session.themeMode}, {session.tree.foregroundOf(link.handle) || Color.transparent}");
-			};
-			tell(isAtStart ? "on at the start" : "off at the start");
+			tell(session, system, link, isAtStart ? "on at the start" : "off at the start");
 			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
-			tell("dark is asked for");
+			tell(session, system, link, "dark is asked for");
 			system.isStrong = !isAtStart;
 			session.readColorsAgain();
-			tell("switched");
+			tell(session, system, link, "switched");
 			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-			tell("light is asked for");
+			tell(session, system, link, "light is asked for");
 			system.isStrong = isAtStart;
 			session.readColorsAgain();
-			tell("switched again");
+			tell(session, system, link, "switched again");
 		} finally { session.close(); }
 	}
 }
