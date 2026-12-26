@@ -135,7 +135,7 @@ symbols = [
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
-	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.title",
+	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.setHasDestructiveAction:", "NSButton.title",
 	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:",

@@ -881,6 +881,8 @@ void main() {
             ("Library.UI", UI_STDLIB),
         ]
         results = tool_commands.run_samples([UI_STDLIB], deps=deps)
+        # A sample that opens a window or a dialog of the system is only shown.
+        results = [item for item in results if item["mode"] != "ignore"]
         self.assertGreaterEqual(len(results), 2)
         for item in results:
             self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")

@@ -25,10 +25,10 @@ DOES_NOT_WAIT = """
     close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
     epoll_create1 epoll_ctl kqueue prctl syscall android_get_device_api_level __android_log_write
-    sigemptyset sigfillset sigaddset sigismember sigpending pthread_sigmask sigaction memmove __errno _exit
+    sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
     posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
     posix_spawn_file_actions_addclose posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addinherit_np
-    posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags
+    posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags posix_spawnattr_setsigdefault posix_spawnattr_setsigmask
     socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket
     WSAStartup WSACleanup
     arc4random_buf BCryptGenRandom Crypto.getRandomValues
