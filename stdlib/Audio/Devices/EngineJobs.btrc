@@ -251,6 +251,7 @@ class EngineJobs {
 				stream.stop();
 			}
 			self.wasRefused = each.records ? stream.wasRefused : self.wasRefused;
+			self.tellAccess();
 			self.report(each, AudioStreamStatus.of(stream));
 		} catch (IError failed) {
 			self.report(each, AudioStreamStatus.failed(failed.message()));
@@ -261,6 +262,7 @@ class EngineJobs {
 	private void open(EngineStream each) {
 		AudioDeviceHost host = self.devices();
 		if (each.records && !self.mayRecord(host)) {
+			self.tellAccess();
 			self.report(each, self.isAsking ? AudioStreamStatus(AudioStreamState.Asking) : AudioStreamStatus.failed(REFUSED_MICROPHONE));
 			return;
 		}
@@ -317,8 +319,9 @@ class EngineJobs {
 		}
 	}
 
-	/// Tells the main thread of new devices and of the user's decision.
-	private void tell() {
+	/// Tells the main thread what the user has decided. This comes before the state of a stream that depends on it, so a window never
+	/// shows a stream that asks beside a microphone that nobody has asked for.
+	private void tellAccess() {
 		AudioDeviceHost? host = self.host;
 		if (host == null) {
 			return;
@@ -329,6 +332,15 @@ class EngineJobs {
 		if (access != self.toldAccess) {
 			self.toldAccess = access;
 			self.link.tell(EngineReport.Microphone(access));
+		}
+	}
+
+	/// Tells the main thread of the user's decision and of new devices.
+	private void tell() {
+		self.tellAccess();
+		AudioDeviceHost? host = self.host;
+		if (host == null) {
+			return;
 		}
 		try {
 			i64 version = host.backend.deviceVersion();
