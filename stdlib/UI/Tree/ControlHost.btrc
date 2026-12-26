@@ -377,7 +377,7 @@ public class ControlHost {
 	}
 
 	/// The handlers of `handle`, which gets some if it has none.
-	private NodeHandlers handlersFor(Handle<View> handle) {
+	NodeHandlers handlersFor(Handle<View> handle) {
 		self.requireValidHandle(handle);
 		NodeHandlers own = self.handlers[handle] || NodeHandlers();
 		self.handlers[handle] = own;

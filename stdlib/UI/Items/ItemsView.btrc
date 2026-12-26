@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.Items.{Item, ItemLayout, ScrollPosition};
+import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
@@ -78,6 +78,8 @@ class ItemsView<T> {
 	/// The item that stays in view until a person scrolls, and the request of the app that was followed last.
 	private Handle<T> revealed = Handle();
 	private i64 followed = 0;
+	/// How many items there were the last time.
+	private i64 count = 0;
 	private Vector<ItemSlot<T>> slots = [];
 	/// The slot of each item that is seen, and the slots that are free.
 	private FlatIntMap slotOf = FlatIntMap();
@@ -169,14 +171,16 @@ class ItemsView<T> {
 				self.slotOf[index] = slot;
 			}
 		}
+		bool isCounted = places.count == self.count;
+		self.count = places.count;
 		if (places.count == 0 && !isRunning) {
 			self.removeSlots(host);
 			return;
 		}
 		for slot in self.slots {
 			// A filter that still runs takes the rows that are read for those that are seen, so nothing else is read then.
-			if (slot.index >= 0 || !isRunning) {
-				self.give(slot, items, first);
+			if ((slot.index >= 0 || !isRunning) && (self.give(slot, items, first) || !isCounted)) {
+				markItem(host, slot.view.handle);
 			}
 		}
 		// An item ends when no slot shows it any more, and what it does then can take this view away.
@@ -426,18 +430,22 @@ class ItemsView<T> {
 	}
 
 	/// Lets a slot show its item as it is now. A free slot goes on with the item that it had. When that is gone it gets the
-	/// one at `first`, so that no slot keeps an item that the list doesn't have.
-	private void give(ItemSlot<T> slot, IItems<T> items, i64 first) {
+	/// one at `first`, so that no slot keeps an item that the list doesn't have. Returns whether it's another item, or at another
+	/// place, or no longer selected or not.
+	private bool give(ItemSlot<T> slot, IItems<T> items, i64 first) {
 		i64 place = slot.index >= 0 ? slot.index : items.placeOf(slot.item.currentKey);
 		i64 index = place >= 0 ? place : first;
 		Handle<T> key = items.keyAt(index);
 		i64 revision = items.revisionAt(index);
-		slot.item.setIndex(index);
 		Selection? selection = self.selection;
-		slot.item.setSelected(selection != null && selection.has<T>(key));
+		bool isSelected = selection != null && selection.has<T>(key);
+		bool isOther = !slot.item.isAt(key, index, isSelected);
+		slot.item.setIndex(index);
+		slot.item.setSelected(isSelected);
 		if (!slot.item.isCurrent(key, revision)) {
 			slot.item.show(items.get(index), key, revision);
 		}
+		return isOther;
 	}
 
 	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
@@ -483,6 +491,12 @@ class ItemsView<T> {
 		if (selection != null) {
 			self.letSelect(view, item, selection);
 		}
+		view.with((live, node) => {
+			live.handlersFor(node).shownItem = () => {
+				ItemsView<T>? list = @weak(self);
+				return ShownItem(item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
+			};
+		});
 		self.reserve(self.slots.length + 1);
 		view.mount(host, self.node);
 		self.slots.push(ItemSlot<T>(item, view));

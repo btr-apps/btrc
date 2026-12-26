@@ -11,7 +11,7 @@ import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
-import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition};
+import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -455,6 +455,11 @@ public class UI {
 			host.bind(row, (live) => {
 				live.tree.setPadding(row, STANDARD_GAP + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, STANDARD_GAP, 0.0);
 			});
+			host.bind(row, (live) => {
+				bool _open = tree.isOpen(node.key) && tree.hasChildren(node.key);
+				markItem(live, row);
+			});
+			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
 		});
 	}
 
