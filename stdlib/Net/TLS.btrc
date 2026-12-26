@@ -7,8 +7,10 @@ import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSHandshake;
 import Library.Net.TLSRecord;
+import Library.Net.TLSServerTerms;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
+import Library.Net.TrustStore;
 
 /// A TLS 1.3 connection of a client or a server over another connection, which it owns.
 public class TLSStream extends ByteStream implements ITransport {
@@ -21,10 +23,6 @@ public class TLSStream extends ByteStream implements ITransport {
 	TLSStream(@closes ITransport transport, SocketAddr? peerAddress, bool isServer) {
 		self.peerAddress = peerAddress;
 		self.engine = TLSRecordEngine(transport, isServer);
-	}
-
-	~TLSStream() {
-		self.engine.close();
 	}
 
 	/// Negotiated TLS 1.3 cipher suite.
@@ -209,8 +207,8 @@ public class TLSStream extends ByteStream implements ITransport {
 	}
 
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
-	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
-		TLSStream stream = TLSStream.startServer(transport, peer, config);
+	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms, TrustStore? clientTrustStore) {
+		TLSStream stream = TLSStream.startServer(transport, peer, terms, clientTrustStore);
 		try {
 			stream.shakeHands(true);
 		} catch (IError e) {
@@ -220,13 +218,23 @@ public class TLSStream extends ByteStream implements ITransport {
 		return stream;
 	}
 
+	/// Gives back the memory for records if none is under way, which is most of what a stream that waits has.
+	void rest() {
+		self.engine.rest();
+	}
+
+	/// Whether it has memory that `rest` could give back.
+	bool isLarge() {
+		return self.engine.isLarge;
+	}
+
 	/// A server's stream over `transport`, whose handshake `shakeHands` runs.
-	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
+	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms, TrustStore? clientTrustStore) {
 		TLSStream stream = TLSStream(transport, peer, true);
 		try {
-			stream.engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
-			stream.engine.startHandshake(config.handshakeTimeoutMs);
-			stream.handshake = TLSServerHandshake(stream.engine, config);
+			stream.engine.setTimeouts(terms.readTimeoutMs(), terms.writeTimeoutMs(), terms.closeTimeoutMs());
+			stream.engine.startHandshake(terms.handshakeTimeoutMs());
+			stream.handshake = TLSServerHandshake(stream.engine, terms, clientTrustStore);
 		} catch (IError e) {
 			stream.close();
 			throw e;

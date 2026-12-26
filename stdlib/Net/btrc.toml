@@ -91,6 +91,12 @@ modules = [
 	"TLSRecord.btrc",
 	"TLS.btrc",
 	"TLSServer.btrc",
+	"TLSServerTerms.btrc",
+	"HTTPService.btrc",
+	"HTTPServerExchange.btrc",
+	"HTTP1Session.btrc",
+	"HTTP2Request.btrc",
+	"HTTP2ServerSession.btrc",
 	"HTTPConnection.btrc",
 	"HTTPServer.btrc",
 ]

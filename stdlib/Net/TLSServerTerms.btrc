@@ -1,0 +1,99 @@
+//! TLSServerTerms: what the handshakes of a server need of its configuration.
+
+import Library.Crypto.X509Key;
+import Library.Net.TLSConfig;
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireCodec;
+import Library.Net.TLSWireTable;
+
+/// A server's configuration, made ready for its handshakes. Nothing of it changes, so any number of threads can shake hands with it at once.
+class TLSServerTerms {
+	private const X509PrivateKey key;
+	/// The message with the server's certificates, which is the same for each client.
+	private const MemoryRange<u8> certificates;
+	private const Vector<TLSCipherSuite> suites;
+	private const Vector<TLSNamedGroup> groups;
+	private const Vector<string> protocols;
+	private const bool demandsCertificate;
+	private const bool retries;
+	private const i64? time;
+	private const i32 handshakeMs;
+	private const i32 readMs;
+	private const i32 writeMs;
+	private const i32 closeMs;
+
+	TLSServerTerms(TLSServerConfig config) {
+		self.key = config.identity.privateKey;
+		self.certificates = TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), config.identity.chainDER);
+		self.suites = config.cipherSuites.clone();
+		self.groups = config.supportedGroups.clone();
+		self.protocols = config.alpnProtocols.clone();
+		self.demandsCertificate = config.requireClientCert;
+		self.retries = config.alwaysRetries;
+		self.time = config.verificationTimeUnix;
+		self.handshakeMs = config.handshakeTimeoutMs;
+		self.readMs = config.readTimeoutMs;
+		self.writeMs = config.writeTimeoutMs;
+		self.closeMs = config.closeTimeoutMs;
+	}
+
+	/// The suites, groups and protocols that the server takes, the one that it likes best first, and null behind the last.
+	@send TLSCipherSuite? cipherSuite(i64 at) {
+		return at < self.suites.length ? self.suites[at] : null;
+	}
+
+	@send TLSNamedGroup? group(i64 at) {
+		return at < self.groups.length ? self.groups[at] : null;
+	}
+
+	@send string? protocol(i64 at) {
+		return at < self.protocols.length ? self.protocols[at] : null;
+	}
+
+	/// What kind of key the server has, and whether that is one of RSA that signs only with PSS.
+	@send X509PublicKeyKind keyKind() {
+		return self.key.kind;
+	}
+
+	@send bool isPSSOnly() {
+		return self.key.isPSSOnly;
+	}
+
+	@exclusive @send MemoryRange<u8> sign(TLSSignatureScheme scheme, @exclusive MemoryRange<u8> content) {
+		return self.key.sign(tlsSignatureSchemeToX509(scheme), content);
+	}
+
+	@exclusive @send MemoryRange<u8> certificateMessage() {
+		return self.certificates.clone();
+	}
+
+	/// Whether a client has to show a certificate, and the time at which that has to be valid if it's another one than now.
+	@send bool requiresClientCert() {
+		return self.demandsCertificate;
+	}
+
+	@send i64? verificationTimeUnix() {
+		return self.time;
+	}
+
+	/// Whether every client has to begin twice, which only tests want.
+	@send bool alwaysRetries() {
+		return self.retries;
+	}
+
+	@send i32 handshakeTimeoutMs() {
+		return self.handshakeMs;
+	}
+
+	@send i32 readTimeoutMs() {
+		return self.readMs;
+	}
+
+	@send i32 writeTimeoutMs() {
+		return self.writeMs;
+	}
+
+	@send i32 closeTimeoutMs() {
+		return self.closeMs;
+	}
+}

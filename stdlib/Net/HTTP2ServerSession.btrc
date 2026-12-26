@@ -180,11 +180,11 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 			}
 			return false;
 		}
-		MemoryRange<u8> room = output.room(H2_FRAME_HEADER_BYTES + most);
-		i64 count = 0;
+		i64 count = Math.min(file == null ? request.left.length : file.left, most);
+		MemoryRange<u8> room = output.room(H2_FRAME_HEADER_BYTES + count);
 		if (file != null) {
 			try {
-				count = file.read(room.subrange(H2_FRAME_HEADER_BYTES, most));
+				count = file.read(room.subrange(H2_FRAME_HEADER_BYTES, count));
 			} catch (IError e) {
 				// The client has a part of the answer. That the rest is missing is all that can still be said.
 				self.service.failure(exchange.request, e);
@@ -194,7 +194,6 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 				return true;
 			}
 		} else {
-			count = Math.min(request.left.length, most);
 			room.copyRange(H2_FRAME_HEADER_BYTES, request.left, 0, count);
 			request.left = request.left.sliceFrom(count);
 		}

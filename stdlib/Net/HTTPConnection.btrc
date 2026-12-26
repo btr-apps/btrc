@@ -4,11 +4,15 @@ import Library.Core.Bytes.ByteQueue;
 import Library.Core.Time.{Clock, Duration};
 import Library.Net.HTTP;
 import Library.Net.HTTP1Session;
+import Library.Net.HTTP2ServerSession;
 import Library.Net.HTTPService;
 import Library.Net.HTTPWire;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
 import Library.Net.TCP;
+import Library.Net.TLS;
+import Library.Net.TLSServerTerms;
+import Library.Net.Transport;
 import Library.System.Poller;
 
 /// How long a connection that is over goes on reading what the client still sends. If it were closed before that, the system would answer
@@ -68,7 +72,7 @@ class HTTPArrival {
 }
 
 /// Where a connection is.
-enum HTTPConnectionStep : i32 { Free = 0, Open = 1, Ending = 2, Lingering = 3 }
+enum HTTPConnectionStep : i32 { Free = 0, Handshake = 1, Open = 2, Ending = 3, Lingering = 4 }
 
 /// Moves bytes between a socket and the protocol that runs over it, and keeps to the time limits. There is one for each place of the server,
 /// which has one client after the other. Whoever calls it has it alone.
@@ -93,6 +97,9 @@ class HTTPConnection {
 	private bool isSending = false;
 	/// When something came or went last.
 	private i64 workedAt = 0;
+	/// The connection, over TLS or not. A `TLSStream` owns the `TCPStream` below it.
+	private ITransport? stream = null;
+	private TLSStream? tls = null;
 	/// The time that the poller has for this place.
 	private i64 alarm = I64_MAX;
 
@@ -122,14 +129,33 @@ class HTTPConnection {
 		self.hasHangUp = false;
 		self.isSending = false;
 		self.alarm = I64_MAX;
-		self.until = null;
 		self.workedAt = now;
-		self.startSession(now);
+		TLSServerTerms? terms = (self.service.tls)();
+		if (terms == null) {
+			self.stream = tcp;
+			self.until = null;
+			self.startSession(now);
+		} else {
+			TLSStream tls = TLSStream.startServer(tcp, arrival.client, terms, null);
+			self.stream = tls;
+			self.tls = tls;
+			self.until = after(now, self.service.limits.headerTimeoutMs);
+			self.step = HTTPConnectionStep.Handshake;
+		}
 		self.place.watch(self.handle);
 	}
 
 	private void startSession(i64 now) {
-		self.session = HTTP1Session(self.service, self.place, self.client, now);
+		TLSStream? tls = self.tls;
+		bool isHTTP2 = tls != null && tls.alpnProtocol == "h2";
+		IHTTPSession session = HTTP1Session(self.service, self.place, self.client, now);
+		if (isHTTP2) {
+			session = HTTP2ServerSession(self.service, self.place, self.client, now);
+		}
+		if (self.isStopping) {
+			session.stop();
+		}
+		self.session = session;
 		self.step = HTTPConnectionStep.Open;
 	}
 
@@ -144,13 +170,14 @@ class HTTPConnection {
 		if (ready.isLate) {
 			self.alarm = I64_MAX;
 		}
-		if (self.isIdle() && now >= self.workedAt + HTTP_REST_NANOS) {
-			self.wire.shrink();
-		}
 		try {
 			self.work(now);
 		} catch (IError lost) {
 			self.close();
+		}
+		if (self.isIdle() && now >= self.workedAt + HTTP_REST_NANOS) {
+			self.wire.shrink();
+			self.tls?.rest();
 		}
 		self.setAlarm(now);
 	}
@@ -167,6 +194,16 @@ class HTTPConnection {
 		}
 		if (self.isTooLate(now)) {
 			return;
+		}
+		if (self.step == HTTPConnectionStep.Handshake) {
+			if (self.tls?.shakeHands(false) != true) {
+				if (self.hasHangUp) {
+					self.close();
+				}
+				return;
+			}
+			self.until = null;
+			self.startSession(now);
 		}
 		for (i64 turn = 0; self.step == HTTPConnectionStep.Open; turn += 1) {
 			if (turn == HTTP_TURNS) {
@@ -248,7 +285,7 @@ class HTTPConnection {
 		if (self.step == HTTPConnectionStep.Open) {
 			next = Math.min(next, self.session?.deadline() || I64_MAX);
 		}
-		if (self.wire.isLarge && self.isIdle()) {
+		if ((self.wire.isLarge || self.tls?.isLarge() == true) && self.isIdle()) {
 			next = Math.min(next, self.workedAt + HTTP_REST_NANOS);
 		}
 		if (next < self.alarm) {
@@ -259,7 +296,7 @@ class HTTPConnection {
 
 	/// Reads what has come, if the protocol can use it and there is room. Returns whether anything came, or the end.
 	private bool read() {
-		TCPStream? stream = self.tcp;
+		ITransport? stream = self.stream;
 		bool wants = self.step != HTTPConnectionStep.Open || self.session?.wantsInput() == true;
 		if (stream == null || self.wire.inputEnded || !wants || !self.wire.hasInputRoom) {
 			return false;
@@ -280,7 +317,7 @@ class HTTPConnection {
 
 	/// Sends what there is room for, and returns whether anything went.
 	private bool write(i64 now) {
-		TCPStream? stream = self.tcp;
+		ITransport? stream = self.stream;
 		ByteQueue output = self.wire.output;
 		if (stream == null || (output.isEmpty && !self.isSending)) {
 			return false;
@@ -302,7 +339,13 @@ class HTTPConnection {
 
 	/// Tells the client that nothing more comes.
 	private void sayEnd() {
-		self.tcp?.shutdown(ShutdownMode.Write);
+		TLSStream? tls = self.tls;
+		if (tls != null) {
+			tls.setCloseTimeout(0);
+			tls.closeWrite();
+		} else {
+			self.tcp?.shutdown(ShutdownMode.Write);
+		}
 	}
 
 	/// Ends the connection at once, and leaves the place free for the next one.
@@ -316,7 +359,14 @@ class HTTPConnection {
 		} catch (IError ignored) {}
 		self.session = null;
 		self.place.unwatch(self.handle);
+		TLSStream? tls = self.tls;
+		if (tls != null) {
+			tls.setCloseTimeout(0);
+			tls.close();
+		}
 		self.tcp?.close();
+		self.stream = null;
+		self.tls = null;
 		self.tcp = null;
 		self.handle = -1;
 		try {

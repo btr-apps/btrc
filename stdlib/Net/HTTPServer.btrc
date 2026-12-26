@@ -34,9 +34,41 @@
 //! 	server.wait();
 //! }
 //! ```
+//!
+//! With a certificate the server speaks TLS 1.3, and HTTP/2 with every client that can. It takes a new certificate while it runs:
+//!
+//! ```btrc
+//! HTTPServer server = HTTPServer.start(SocketAddr.parse("0.0.0.0:443"), routes, tls = TLSServerConfig.fromPEM(File.readText("chain.pem"), File.readText("key.pem")));
+//! server.useTLS(TLSServerConfig.fromPEM(File.readText("chain.pem"), File.readText("key.pem")));
+//! ```
+//!
+//! A function answers before it returns, and a connection waits for it. One that takes long, or that waits for something else, answers later and
+//! from any thread:
+//!
+//! ```btrc
+//! routes.later(HTTPMethod.Get, "/report", (request, answer) => {
+//! 	spawn(() => {
+//! 		answer.send(HTTPResponse.withText(200, makeReport()));
+//! 	});
+//! });
+//! ```
+//!
+//! What has to happen before all functions of a group, such as a login, stands in one place. The routes of the group begin with its path:
+//!
+//! ```btrc
+//! HTTPRoutes inner = routes.group("/inner");
+//! inner.before((request) => {
+//! 	string? user = userOf(request.headers["Authorization"]);
+//! 	return user == null ? HTTPCheck.Answer(HTTPResponse(401)) : HTTPCheck.User(user);
+//! });
+//! inner.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
+//! ```
+//!
+//! An answer that never changes is fastest with `always`: it's made once, and no function runs for it.
 
 import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex, Slot};
 import Library.Core.Time.{Clock, Duration};
+import Library.Crypto.X509Certificate;
 import Library.Net.HTTP;
 import Library.Net.HTTPConnection;
 import Library.Net.HTTPRoutes;
@@ -45,6 +77,7 @@ import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
+import Library.Net.TLSServerTerms;
 import Library.System.Poller;
 
 /// After an error of the system, such as too many open files, the server waits this long before it accepts another client.
@@ -160,6 +193,7 @@ class HTTPServerCore {
 	private const @send Function<string(const MemoryRange<u8>)> allowed;
 	private const @send Function<void(HTTPRequest, IError)>? onError;
 	private const Atomic<bool> isStopping;
+	private const @send Function<TLSServerTerms?()> tls;
 	private const AtomicSlot<HTTPListener> listener = AtomicSlot<HTTPListener>();
 	private const Mutex<HTTPPlaces> places;
 	/// For each place the connection, which whoever is called for it has alone, and a client that it hasn't taken yet.
@@ -177,6 +211,7 @@ class HTTPServerCore {
 		self.allowed = service.allowed;
 		self.onError = service.onError;
 		self.isStopping = service.isStopping;
+		self.tls = service.tls;
 		self.places = Mutex<HTTPPlaces>(HTTPPlaces(capacity, service.limits.maxConnectionsPerAddress));
 		Vector<AtomicSlot<HTTPConnection>> connections = Vector<AtomicSlot<HTTPConnection>>(capacity + 1);
 		Vector<AtomicSlot<HTTPArrival>> arrivals = Vector<AtomicSlot<HTTPArrival>>(capacity + 1);
@@ -235,7 +270,7 @@ class HTTPServerCore {
 
 	@send private void goOnWithConnection(PollPlace place, Readiness ready) {
 		// Nobody else has the connection, since the poller never calls a place twice at once.
-		HTTPConnection connection = self.connections[place.index].tryTake() || HTTPConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping), place);
+		HTTPConnection connection = self.connections[place.index].tryTake() || HTTPConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
 		i64 now = Clock.monotonicNanos();
 		HTTPArrival? arrival = self.arrivals[place.index].tryTake();
 		if (arrival != null) {
@@ -284,6 +319,39 @@ class HTTPServerCore {
 	}
 }
 
+/// What a server shakes hands with now, which can change while it runs.
+class HTTPServerTLS {
+	private const Mutex<TLSServerTerms?> terms;
+
+	HTTPServerTLS(TLSServerConfig? config) {
+		self.terms = Mutex<TLSServerTerms?>(config == null ? null : HTTPServerTLS.termsOf(config));
+	}
+
+	private static TLSServerTerms termsOf(TLSServerConfig config) {
+		if (config.clientTrustStore != null) {
+			throw PlatformError("HTTPServer", kind = ErrorKind.Unsupported, detail = "a server can't ask its clients for certificates yet");
+		}
+		TLSServerConfig own = config;
+		if (config.alpnProtocols.isEmpty) {
+			own.alpnProtocols = ["h2", "http/1.1"];
+		}
+		return TLSServerTerms(own);
+	}
+
+	@send TLSServerTerms? now() {
+		return self.terms.lock().value;
+	}
+
+	@send void change(TLSServerConfig config) {
+		TLSServerTerms fresh = HTTPServerTLS.termsOf(config);
+		MutexGuard<TLSServerTerms?> terms = self.terms.lock();
+		if (terms.value == null) {
+			throw StateError("a server that has begun without TLS stays without it");
+		}
+		terms.value = fresh;
+	}
+}
+
 /// A server for HTTP/1.1, HTTP/2 and web sockets. The functions of its routes run on the threads of the program's pool, and one connection
 /// waits for none of the others.
 public class HTTPServer {
@@ -293,8 +361,10 @@ public class HTTPServer {
 	private const SocketAddr bound;
 	private const Mutex<bool> over = Mutex<bool>(false);
 	private const CondVar ended = CondVar();
+	private const HTTPServerTLS tls;
 
-	private HTTPServer(HTTPService service, HTTPServerCore core, SocketAddr bound, i64 handle) {
+	private HTTPServer(HTTPService service, HTTPServerCore core, HTTPServerTLS tls, SocketAddr bound, i64 handle) {
+		self.tls = tls;
 		self.service = service;
 		self.core = core;
 		self.bound = bound;
@@ -317,20 +387,30 @@ public class HTTPServer {
 	/// it comes from a page that has given its own name the address of this server. `localhost` is always one of them, and so is every address.
 	///
 	/// `onError` gets each error that a function of a route throws, other than an `HTTPError`. It can be called on several threads at once.
-	public static HTTPServer start(SocketAddr address, HTTPRoutes routes, Vector<string>? names = null, HTTPServerLimits limits = HTTPServerLimits(), @send Function<void(HTTPRequest, IError)>? onError = null) {
-		Vector<string> known = (names || Vector<string>()).clone();
+	///
+	/// With `tls` the server speaks TLS 1.3 and shows the certificate that this has. The names of the certificate are the server's then, if
+	/// `names` is null. Clients that can speak HTTP/2 do so, unless `tls` has other `alpnProtocols`.
+	public static HTTPServer start(SocketAddr address, HTTPRoutes routes, Vector<string>? names = null, HTTPServerLimits limits = HTTPServerLimits(), @send Function<void(HTTPRequest, IError)>? onError = null, TLSServerConfig? tls = null) {
+		Vector<string> known = names == null && tls != null ? X509Certificate.parseDER(tls.identity.chainDER[0]).sanDNSNames.clone() : (names || Vector<string>()).clone();
 		known.push("localhost");
+		HTTPServerTLS security = HTTPServerTLS(tls);
 		HTTPHostNames hosts = HTTPHostNames(known);
 		HTTPRouteTable table = HTTPRouteTable(routes);
-		HTTPService service = HTTPService(limits, Atomic<i64>(0), (host) => hosts.has(host), (method, target) => table.find(method, target), (target) => table.allowed(target), onError, Atomic<bool>(false));
+		HTTPService service = HTTPService(limits, Atomic<i64>(0), (host) => hosts.has(host), (method, target) => table.find(method, target), (target) => table.allowed(target), onError, Atomic<bool>(false), () => security.now());
 		HTTPListener listener = HTTPListener(TCPListener.bind(address, HTTP_BACKLOG));
 		SocketAddr bound = listener.address();
 		i64 handle = listener.handle();
-		return HTTPServer(service, HTTPServerCore(service, listener), bound, handle);
+		return HTTPServer(service, HTTPServerCore(service, listener), security, bound, handle);
 	}
 
 	/// The address that the server listens on.
 	public SocketAddr address { get => self.bound; }
+
+	/// Shows the certificate of `config` to all clients that connect from now on, for example a new one before the old one runs out. The others
+	/// go on as they are. The server keeps the names that it answers to.
+	@send public void useTLS(TLSServerConfig config) {
+		self.tls.change(config);
+	}
 
 	/// Waits until another thread has stopped the server.
 	@blocking(threadWait) @send public void wait() {

@@ -11,6 +11,7 @@ import Library.Net.TLSBlocks;
 import Library.Net.TLSConfig;
 import Library.Net.TLSKeySchedule;
 import Library.Net.TLSRecord;
+import Library.Net.TLSServerTerms;
 import Library.Net.TLSWireCodec;
 import Library.Net.TLSWireTable;
 import Library.Net.TLSWireTypes;
@@ -48,7 +49,9 @@ class TLSHandshake {
 	void sendChangeCipherSpec() {
 		if (!self.sentCCS) {
 			self.sentCCS = true;
-			self.stream.sendMiddleboxCCS();
+			MemoryRange<u8> content = MemoryRange.allocate<u8>(1);
+			content[0] = 1;
+			self.stream.sendPlaintextRecord(TLSContentType.ChangeCipherSpec, content);
 		}
 	}
 
@@ -99,8 +102,8 @@ class TLSHandshake {
 	}
 
 	/// Selects a TLS 1.3 `CertificateVerify` signature scheme matching `key` and peer's offered `sigSchemes`.
-	static TLSSignatureScheme? selectSigningScheme(X509PrivateKey key, Vector<TLSSignatureScheme> offered) {
-		switch (key.kind) {
+	static TLSSignatureScheme? selectSigningScheme(X509PublicKeyKind kind, bool isPSSOnly, Vector<TLSSignatureScheme> offered) {
+		switch (kind) {
 			case X509PublicKeyKind.P256:
 				return offered.contains(TLSSignatureScheme.EcdsaSecp256r1Sha256) ? TLSSignatureScheme.EcdsaSecp256r1Sha256 : null;
 			case X509PublicKeyKind.P384:
@@ -109,7 +112,7 @@ class TLSHandshake {
 				return offered.contains(TLSSignatureScheme.Ed25519) ? TLSSignatureScheme.Ed25519 : null;
 			case X509PublicKeyKind.RSA:
 				Vector<TLSSignatureScheme> own = [TLSSignatureScheme.RsaPssRsaeSha256, TLSSignatureScheme.RsaPssRsaeSha384, TLSSignatureScheme.RsaPssRsaeSha512];
-				if (key.isPSSOnly) {
+				if (isPSSOnly) {
 					own = [TLSSignatureScheme.RsaPssPssSha256, TLSSignatureScheme.RsaPssPssSha384, TLSSignatureScheme.RsaPssPssSha512];
 				}
 				for scheme in own {
@@ -341,7 +344,7 @@ class TLSClientHandshake extends TLSHandshake {
 	/// Answers a CertificateRequest with the configured identity, or with no certificate if there is none the server can use.
 	private void sendCertificate(ParsedCertificateRequest request) {
 		X509Identity? identity = self.config.identity;
-		TLSSignatureScheme? scheme = identity == null ? null : TLSHandshake.selectSigningScheme(identity.privateKey, request.sigSchemes);
+		TLSSignatureScheme? scheme = identity == null ? null : TLSHandshake.selectSigningScheme(identity.privateKey.kind, identity.privateKey.isPSSOnly, request.sigSchemes);
 		if (identity == null || scheme == null) {
 			self.send(TLSWireCodec.buildCertificate(request.requestContext, Vector<const MemoryRange<u8>>()));
 			return;
@@ -358,39 +361,48 @@ enum TLSServerStep : i32 { Hello = 0, SecondHello = 1, Certificate = 2, Certific
 ///
 /// It is made of one step for each message of the client, so that a server with many connections can go on whenever one has come.
 class TLSServerHandshake extends TLSHandshake {
-	private static TLSCipherSuite selectSuite(TLSServerConfig config, Vector<u16> clientSuites) {
-		for s in config.cipherSuites {
-			if (clientSuites.contains(u16(s))) {
-				return s;
+	private static TLSCipherSuite selectSuite(TLSServerTerms terms, Vector<u16> offered) {
+		TLSCipherSuite? suite = terms.cipherSuite(0);
+		for (i64 next = 1; suite != null; next += 1) {
+			if (offered.contains(u16(suite))) {
+				return suite;
 			}
+			suite = terms.cipherSuite(next);
 		}
 		throw TLSError("no mutually supported TLS 1.3 cipher suite", TLSAlertDescription.HandshakeFailure);
 	}
 
-	private static string selectALPN(TLSServerConfig config, Vector<const MemoryRange<u8>> offered) {
-		if (config.alpnProtocols.isEmpty || offered.isEmpty) {
+	private static string selectALPN(TLSServerTerms terms, Vector<const MemoryRange<u8>> offered) {
+		string? protocol = terms.protocol(0);
+		if (protocol == null || offered.isEmpty) {
 			return "";
 		}
-		string? chosen = TLSWireCodec.firstOffered(config.alpnProtocols, offered);
-		if (chosen == null) {
-			throw TLSError("no mutually supported ALPN protocol", TLSAlertDescription.NoApplicationProtocol);
+		for (i64 next = 1; protocol != null; next += 1) {
+			if (TLSWireCodec.firstOffered([protocol], offered) != null) {
+				return protocol;
+			}
+			protocol = terms.protocol(next);
 		}
-		return chosen;
+		throw TLSError("no mutually supported ALPN protocol", TLSAlertDescription.NoApplicationProtocol);
 	}
 
 	/// The first of the server's groups that the client has sent a share for, or else the first that the client supports.
-	private static TLSNamedGroup selectGroup(TLSServerConfig config, ParsedClientHello ch) {
-		for g in config.supportedGroups {
-			if (ch.supportedGroups.contains(g) && TLSServerHandshake.findShare(ch.keyShares, g) != null) {
-				return g;
+	private static TLSNamedGroup selectGroup(TLSServerTerms terms, ParsedClientHello ch) {
+		TLSNamedGroup? supported = null;
+		TLSNamedGroup? group = terms.group(0);
+		for (i64 next = 1; group != null; next += 1) {
+			if (ch.supportedGroups.contains(group)) {
+				if (TLSServerHandshake.findShare(ch.keyShares, group) != null) {
+					return group;
+				}
+				supported = supported || group;
 			}
+			group = terms.group(next);
 		}
-		for g in config.supportedGroups {
-			if (ch.supportedGroups.contains(g)) {
-				return g;
-			}
+		if (supported == null) {
+			throw TLSError("no mutually supported key exchange named group", TLSAlertDescription.HandshakeFailure);
 		}
-		throw TLSError("no mutually supported key exchange named group", TLSAlertDescription.HandshakeFailure);
+		return supported;
 	}
 
 	private static const MemoryRange<u8>? findShare(Vector<(TLSNamedGroup, const MemoryRange<u8>)> shares, TLSNamedGroup target) {
@@ -403,7 +415,8 @@ class TLSServerHandshake extends TLSHandshake {
 		return null;
 	}
 
-	private TLSServerConfig config;
+	private const TLSServerTerms terms;
+	private const TrustStore? clientTrustStore;
 	/// The message of the client that is read next, or null once there's none.
 	private TLSServerStep? step = TLSServerStep.Hello;
 	private TLSNamedGroup group = TLSNamedGroup.X25519;
@@ -421,9 +434,10 @@ class TLSServerHandshake extends TLSHandshake {
 	private MemoryRange<u8> clientAppSecret = MemoryRange.allocate<u8>(0);
 	private MemoryRange<u8> exporterSecret = MemoryRange.allocate<u8>(0);
 
-	TLSServerHandshake(TLSRecordEngine stream, TLSServerConfig config) {
+	TLSServerHandshake(TLSRecordEngine stream, TLSServerTerms terms, TrustStore? clientTrustStore) {
 		super(stream, TLSCipherSuite.Aes128GcmSha256);
-		self.config = config;
+		self.terms = terms;
+		self.clientTrustStore = clientTrustStore;
 	}
 
 	@send ~TLSServerHandshake() {
@@ -438,7 +452,7 @@ class TLSServerHandshake extends TLSHandshake {
 
 	/// Takes the client's messages until the last one. Without `waits` it takes only those that have come, and returns whether that is all.
 	bool goOn(bool waits) {
-		if (self.config.requireClientCert && self.config.clientTrustStore == null) {
+		if (self.terms.requiresClientCert() && self.clientTrustStore == null) {
 			throw TLSError("TLSServerConfig requireClientCert requires an explicit clientTrustStore", TLSAlertDescription.InternalError);
 		}
 		while (true) {
@@ -475,8 +489,8 @@ class TLSServerHandshake extends TLSHandshake {
 		return body;
 	}
 
-	private static TLSSignatureScheme selectScheme(TLSServerConfig config, ParsedClientHello hello) {
-		TLSSignatureScheme? scheme = TLSHandshake.selectSigningScheme(config.identity.privateKey, hello.sigSchemes);
+	private static TLSSignatureScheme selectScheme(TLSServerTerms terms, ParsedClientHello hello) {
+		TLSSignatureScheme? scheme = TLSHandshake.selectSigningScheme(terms.keyKind(), terms.isPSSOnly(), hello.sigSchemes);
 		if (scheme == null) {
 			throw TLSError("no mutually supported TLS 1.3 signature scheme", TLSAlertDescription.HandshakeFailure);
 		}
@@ -498,13 +512,13 @@ class TLSServerHandshake extends TLSHandshake {
 	private void takeHello(ParsedClientHello hello, const MemoryRange<u8> message) {
 		self.stream.expectChangeCipherSpec();
 		self.stream.skipEarlyData(hello.offeredEarlyData);
-		self.useSuite(TLSServerHandshake.selectSuite(self.config, hello.cipherSuites));
-		self.group = TLSServerHandshake.selectGroup(self.config, hello);
-		self.sigScheme = TLSServerHandshake.selectScheme(self.config, hello);
-		self.alpn = TLSServerHandshake.selectALPN(self.config, hello.alpnProtocols);
+		self.useSuite(TLSServerHandshake.selectSuite(self.terms, hello.cipherSuites));
+		self.group = TLSServerHandshake.selectGroup(self.terms, hello);
+		self.sigScheme = TLSServerHandshake.selectScheme(self.terms, hello);
+		self.alpn = TLSServerHandshake.selectALPN(self.terms, hello.alpnProtocols);
 		self.transcript.update(message);
 		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(hello.keyShares, self.group);
-		if (clientShare == null || self.config.alwaysRetries) {
+		if (clientShare == null || self.terms.alwaysRetries()) {
 			self.retry(hello, clientShare == null);
 		} else {
 			self.answer(hello, clientShare);
@@ -549,10 +563,10 @@ class TLSServerHandshake extends TLSHandshake {
 		if (second.keyShareCount != (self.asksForShare ? 1 : first.keyShareCount)) {
 			throw TLSError("second ClientHello after HRR has another number of key shares than it was asked for", TLSAlertDescription.IllegalParameter);
 		}
-		if (TLSServerHandshake.selectALPN(self.config, second.alpnProtocols) != self.alpn) {
+		if (TLSServerHandshake.selectALPN(self.terms, second.alpnProtocols) != self.alpn) {
 			throw TLSError("second ClientHello after HRR changed ALPN selection", TLSAlertDescription.IllegalParameter);
 		}
-		if (TLSServerHandshake.selectScheme(self.config, second) != self.sigScheme) {
+		if (TLSServerHandshake.selectScheme(self.terms, second) != self.sigScheme) {
 			throw TLSError("second ClientHello after HRR changed its signature schemes", TLSAlertDescription.IllegalParameter);
 		}
 		self.transcript.update(message);
@@ -600,7 +614,7 @@ class TLSServerHandshake extends TLSHandshake {
 			sharedSecret.wipe();
 			ks.close();
 		}
-		self.step = self.config.clientTrustStore != null ? TLSServerStep.Certificate : TLSServerStep.Finished;
+		self.step = self.clientTrustStore != null ? TLSServerStep.Certificate : TLSServerStep.Finished;
 	}
 
 	/// Sends a ServerHello or HelloRetryRequest, and after the first of them the ChangeCipherSpec that middleboxes look for.
@@ -616,16 +630,17 @@ class TLSServerHandshake extends TLSHandshake {
 	private void sendFlight(const MemoryRange<u8> serverSecret) {
 		MemoryRange<u8> noContext = MemoryRange.allocate<u8>(0);
 		self.send(TLSWireCodec.buildEncryptedExtensions(self.alpn));
-		if (self.config.clientTrustStore != null) {
+		if (self.clientTrustStore != null) {
 			self.send(TLSWireCodec.buildCertificateRequest(noContext));
 		}
-		self.send(TLSWireCodec.buildCertificate(noContext, self.config.identity.chainDER));
-		self.sendCertificateVerify(self.config.identity.privateKey, self.sigScheme, true);
+		self.send(self.terms.certificateMessage());
+		MemoryRange<u8> content = TLSKeySchedule.buildCertificateVerifyContent(true, self.transcriptHash()).clone();
+		self.send(TLSWireCodec.buildCertificateVerify(self.sigScheme, self.terms.sign(self.sigScheme, content)));
 		self.sendFinished(serverSecret);
 	}
 
 	private void takeCertificate(const MemoryRange<u8> body, const MemoryRange<u8> message) {
-		TrustStore? store = self.config.clientTrustStore;
+		TrustStore? store = self.clientTrustStore;
 		if (store == null) {
 			throw TLSError("a client certificate that nobody asked for", TLSAlertDescription.InternalError);
 		}
@@ -635,13 +650,13 @@ class TLSServerHandshake extends TLSHandshake {
 			throw TLSError("client Certificate request_context mismatch", TLSAlertDescription.IllegalParameter);
 		}
 		if (shown.certsDER.isEmpty) {
-			if (self.config.requireClientCert) {
+			if (self.terms.requiresClientCert()) {
 				throw TLSError("client failed to provide required mTLS certificate", TLSAlertDescription.CertificateRequired);
 			}
 			self.step = TLSServerStep.Finished;
 			return;
 		}
-		self.certificate = store.verifyPeerChain(shown.certsDER, "", self.config.verificationTimeUnix, false, true);
+		self.certificate = store.verifyPeerChain(shown.certsDER, "", self.terms.verificationTimeUnix(), false, true);
 		self.step = TLSServerStep.CertificateVerify;
 	}
 

@@ -6,6 +6,7 @@ import Library.Core.Time.Duration;
 import Library.Net.HTTP;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPStatus;
+import Library.Net.TLSServerTerms;
 import Library.Net.WebSocket;
 
 /// What clients of an `HTTPServer` may take of it. All limits are there from the start, and null is for none.
@@ -69,11 +70,18 @@ struct HTTPPace {
 /// The names that a server answers to.
 class HTTPHostNames {
 	private const Vector<string> names;
+	/// What follows the star in names such as `*.example.org`, which stand for all names with one more part.
+	private const Vector<string> families = Vector<string>();
 	private const bool isAny;
 
 	HTTPHostNames(Vector<string> names) {
 		self.names = names.clone();
 		self.isAny = names.contains("*");
+		for name in names {
+			if (name.startsWith("*.")) {
+				self.families.push(name.slice(1, name.length));
+			}
+		}
 	}
 
 	/// Whether the server answers to `host`, which is what a request has as `Host`: a name or an address, with or without a port.
@@ -87,6 +95,12 @@ class HTTPHostNames {
 		const MemoryRange<u8> name = withoutPort(host);
 		for own in self.names {
 			if (isTextIgnoringCase(name, own)) {
+				return true;
+			}
+		}
+		i64 dot = Math.max(name.indexOf('.'), 0);
+		for family in self.families {
+			if (dot > 0 && isTextIgnoringCase(name.sliceFrom(dot), family)) {
 				return true;
 			}
 		}
@@ -109,6 +123,8 @@ struct HTTPService {
 	public const @send Function<void(HTTPRequest, IError)>? onError;
 	/// Whether no connection takes a new request any more.
 	public const Atomic<bool> isStopping;
+	/// What a new connection shakes hands with, or null for a server without TLS.
+	public const @send Function<TLSServerTerms?()> tls;
 
 	/// Checks that a request is for this server, whose names its `Host` has to be one of. With `needsHost` it has to have one.
 	void checkHost(HTTPHeaders headers, bool needsHost) {

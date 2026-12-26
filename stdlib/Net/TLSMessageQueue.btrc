@@ -5,12 +5,14 @@ import Library.Net.TLSKeySchedule;
 import Library.Net.TLSWireTable;
 
 const i64 TLS_MAX_HANDSHAKE_BYTES = 262144;
-const i64 TLS_HANDSHAKE_ROOM_BYTES = 4096;
 const i64 TLS_HANDSHAKE_HEADER_BYTES = 4;
+const u8 TLS_KEY_UPDATE_NOT_REQUESTED = 0;
+const u8 TLS_KEY_UPDATE_REQUESTED = 1;
+const i64 TLS_KEY_UPDATE_BYTES = TLS_HANDSHAKE_HEADER_BYTES + 1;
 
 /// The handshake messages that aren't whole or haven't been read yet. A record can hold several, and a message can lie in several records.
 class TLSMessageQueue {
-	private const ByteQueue bytes = ByteQueue(TLS_HANDSHAKE_ROOM_BYTES, limit = TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES);
+	private const ByteQueue bytes = ByteQueue(0, limit = TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES);
 
 	TLSMessageQueue() {}
 
@@ -60,7 +62,7 @@ class TLSMessageQueue {
 		return message;
 	}
 
-	@noThrow void wipe() {
+	@noThrow @send void wipe() {
 		self.bytes.wipe();
 	}
 }
