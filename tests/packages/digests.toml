@@ -2,6 +2,9 @@
 # move.py writes this file.
 
 [Audio]
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = "08983a9dbd414422"
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = "8ebcb91d88407f3d"
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = "06f3994dfcdeb656"
 "test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = "955742ae1f06ce11"
 "test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = "6389aabc22e20aa3"
 "test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = "6eb411c32c271c90"
@@ -12,9 +15,11 @@
 "test_audio_graph.SoundFileTest.test_flac_files_of_the_reference_encoder_decode" = "500a7cdec87971f8"
 "test_audio_graph.SoundFileTest.test_wav_takes_the_extensible_header_and_every_sample_format" = "f076b44d2cf20583"
 "test_audio_players.PlayerTest.test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there" = "9a790e29050f61e8"
+"test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = "s6a839edbf0643e6"
 "test_audio_players.PlayerTest.test_an_edit_while_a_block_plays_makes_neither_side_wait" = "269ca422ac4b4122"
 "test_audio_players.PlayerTest.test_an_object_comes_back_through_a_base_class" = "d306cf4d90f5570d"
 "test_audio_players.PlayerTest.test_an_object_that_was_handed_over_ends_with_its_new_owner" = "b1bb766843672592"
+"test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = "s797e5bd5d64a501"
 "test_stdlib_audio.TestLibraryAudio.test_a_ducked_bus_plays_at_exactly_the_gain_that_it_reports" = "cd3a5e5fecadc3a3"
 "test_stdlib_audio.TestLibraryAudio.test_a_meter_holds_a_peak_and_remembers_that_the_sound_clipped" = "62b5efa397b86ad4"
 "test_stdlib_audio.TestLibraryAudio.test_a_voice_in_space_is_loud_near_the_listener_and_on_its_side" = "cb54e3188524def9"
@@ -25,10 +30,6 @@
 "test_stdlib_audio.TestLibraryAudio.test_midi_mpe_and_transport" = "a046b9883dfaf4f5"
 "test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = "f2082be4482264f1"
 "test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = "344c4a1de3dd7e01"
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "97b80869f0f502b9"
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = "08983a9dbd414422"
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = "8ebcb91d88407f3d"
-"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = "06f3994dfcdeb656"
 
 [Concurrency]
 "test_threads.Threads.test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes" = "1fd12498ad785bd4"
