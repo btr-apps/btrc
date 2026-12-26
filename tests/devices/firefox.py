@@ -20,7 +20,7 @@ class Firefox(Web):
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
-        with Page(program, arguments, room, memory=4 << 30) as page, web_firefox.Firefox(1000, 700, 1.0, timeout + 60) as firefox:
+        with Page(program, arguments, room, variables, memory=4 << 30) as page, web_firefox.Firefox(1000, 700, 1.0, timeout + 60) as firefox:
             firefox.open(page.url)
             return page.result(timeout, streams, firefox.told)
 
