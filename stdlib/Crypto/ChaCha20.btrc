@@ -304,14 +304,16 @@ abstract class ChaCha20AEAD extends AEAD {
 		self.parts.blocks.xor(text, 1);
 	}
 
-	override (u64, u64) tag(const MemoryRange<u8> text, const MemoryRange<u8> aad) {
-		Poly1305 poly = self.parts.poly;
+	override void startTag(const MemoryRange<u8> aad) {
 		self.parts.startTag();
-		poly.update(aad);
-		poly.updateZeros((0 - aad.length) & (AEAD_TAG_BYTES - 1));
-		poly.update(text);
-		poly.updateZeros((0 - text.length) & (AEAD_TAG_BYTES - 1));
-		return self.parts.finishTag(aad.length, text.length);
+		self.parts.poly.update(aad);
+		self.parts.poly.updateZeros((0 - aad.length) & (AEAD_TAG_BYTES - 1));
+	}
+
+	override (u64, u64) finishTag(const MemoryRange<u8> text, i64 aadLength) {
+		self.parts.poly.update(text);
+		self.parts.poly.updateZeros((0 - text.length) & (AEAD_TAG_BYTES - 1));
+		return self.parts.finishTag(aadLength, text.length);
 	}
 
 	@noThrow override void forget() {

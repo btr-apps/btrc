@@ -11,6 +11,9 @@ public const i64 AEAD_TAG_BYTES = 16;
 ///
 /// A sealed text is as long as the text and the tag behind it. Additional data, `aad`, is checked with it and isn't in it. A nonce must never
 /// be used for two texts under one key. The object wipes its key when it ends, and isn't for two threads at once.
+///
+/// The calls that write into a range of the caller read the nonce, the additional data and the tag before they write anything, so all of
+/// them may lie in that range. A refused call leaves the range as it was, except `openInto` with a wrong tag.
 public abstract class AEAD {
 	/// The cipher's name, for the text of an error.
 	const string title;
@@ -31,8 +34,11 @@ public abstract class AEAD {
 	/// Encrypts or decrypts the text in place.
 	abstract void xor(MemoryRange<u8> text);
 
-	/// The tag of the encrypted text and of `aad`, as two words with the first byte the lowest.
-	abstract (u64, u64) tag(const MemoryRange<u8> text, const MemoryRange<u8> aad);
+	/// Starts the tag of a text with the additional data, before `xor`: in place, `aad` may be a part of the text.
+	abstract void startTag(const MemoryRange<u8> aad);
+
+	/// The tag of the encrypted text and of the `aadLength` bytes before it, as two words with the first byte the lowest.
+	abstract (u64, u64) finishTag(const MemoryRange<u8> text, i64 aadLength);
 
 	/// Wipes what a text left behind.
 	@noThrow abstract void forget();
@@ -60,10 +66,16 @@ public abstract class AEAD {
 			throw InvalidArgumentError("the buffer has no room for a tag");
 		}
 		self.requireText(length);
-		MemoryRange<u8> text = buffer.sliceTo(length);
 		self.start(nonce);
+		self.startTag(aad);
+		self.finishSealing(buffer, length, aad.length);
+	}
+
+	/// Encrypts the first `length` bytes of `buffer` and writes the tag behind them. The cipher and the tag have to have started.
+	private void finishSealing(MemoryRange<u8> buffer, i64 length, i64 aadLength) {
+		MemoryRange<u8> text = buffer.sliceTo(length);
 		self.xor(text);
-		var (low, high) = self.tag(text, aad);
+		var (low, high) = self.finishTag(text, aadLength);
 		Bytes.writeU64LE(buffer, length, low);
 		Bytes.writeU64LE(buffer, length + 8, high);
 	}
@@ -71,7 +83,8 @@ public abstract class AEAD {
 	/// Whether the last 16 bytes of `sealed` are the tag of the `length` before them. Starts the cipher, and wipes its state if they aren't.
 	private bool isGenuine(const MemoryRange<u8> nonce, const MemoryRange<u8> sealed, i64 length, const MemoryRange<u8> aad) {
 		self.start(nonce);
-		var (low, high) = self.tag(sealed.sliceTo(length), aad);
+		self.startTag(aad);
+		var (low, high) = self.finishTag(sealed.sliceTo(length), aad.length);
 		u64 difference = (low ^ Bytes.readU64LE(sealed, length)) | (high ^ Bytes.readU64LE(sealed, length + 8));
 		bool genuine = ConstantTime.isZeroU64(difference) == 1;
 		if (!genuine) {
@@ -95,8 +108,12 @@ public abstract class AEAD {
 		if (out.length - AEAD_TAG_BYTES < text.length) {
 			throw InvalidArgumentError("the output has no room for the text and its tag");
 		}
+		self.requireText(text.length);
+		self.start(nonce);
+		self.startTag(aad);
+		// Only from here on is anything written to `out`, where the nonce and the additional data may lie too.
 		out.copyFrom(text);
-		self.sealInPlace(nonce, out.sliceTo(text.length + AEAD_TAG_BYTES), aad);
+		self.finishSealing(out, text.length, aad.length);
 	}
 
 	/// Checks the tag of `sealed`, and only then decrypts its text to the first bytes of `out`, which may be where `sealed` is.

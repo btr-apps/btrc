@@ -47,6 +47,11 @@ public class AESGCM extends AEAD {
 		self.hash = GHASH();
 	}
 
+	/// With a nonce of another length than 12, the counter is a part of a hash under the key.
+	@send ~AESGCM() {
+		@wipe(self.counter);
+	}
+
 	override void start(const MemoryRange<u8> nonce) {
 		if (nonce.length == 0) {
 			throw InvalidKeyError("AES-GCM nonce must not be empty");
@@ -68,11 +73,14 @@ public class AESGCM extends AEAD {
 		self.blocks.xor(self.key.round, text, self.counter + 1);
 	}
 
-	override (u64, u64) tag(const MemoryRange<u8> text, const MemoryRange<u8> aad) {
+	override void startTag(const MemoryRange<u8> aad) {
 		self.hash.reset();
 		self.hash.update(self.key.hash, aad);
+	}
+
+	override (u64, u64) finishTag(const MemoryRange<u8> text, i64 aadLength) {
 		self.hash.update(self.key.hash, text);
-		self.hash.updateBlock(self.key.hash, u64(aad.length) << 3, u64(text.length) << 3);
+		self.hash.updateBlock(self.key.hash, u64(aadLength) << 3, u64(text.length) << 3);
 		var (high, low) = self.hash.value();
 		var (first, second) = self.blocks.block(self.key.round, self.counter);
 		return (Bits.bswap64(high) ^ first, Bits.bswap64(low) ^ second);
@@ -81,5 +89,6 @@ public class AESGCM extends AEAD {
 	@noThrow override void forget() {
 		self.blocks.wipe();
 		self.hash.wipe();
+		@wipe(self.counter);
 	}
 }
