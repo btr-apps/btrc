@@ -21,6 +21,12 @@ public interface IWriteWatcher {
 	@noThrow void onStateWritten();
 }
 
+/// Hears of each job that is given on a system without threads, where nobody does it until `runNextJob` is called.
+public interface IJobWatcher {
+	/// It's called in the middle of anything, so it only sees to it that the loop comes back soon.
+	@noThrow @realtime @send void onJobGiven();
+}
+
 /// Something that the program itself keeps, such as the app that `UI.run` has started, so that it stays after `main` has returned.
 public interface IKeptByProgram {}
 
