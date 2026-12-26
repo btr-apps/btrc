@@ -1,14 +1,10 @@
-//! AppKitLook: the colors and fonts that macOS has for what an app says they are for, and how its forms look.
+//! AppKitLook: the colors and fonts that macOS has for what an app says they are for, and what its appearance is.
 
 import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
-
-/// The corners of the group behind a section, and the line between two rows, as in the settings of macOS.
-const f64 GROUP_RADIUS = 12.0;
-const f64 LINE_HEIGHT = 1.0;
 
 /// Whether the person has chosen the light or the dark appearance of macOS.
 ThemeMode systemTheme() {
@@ -90,6 +86,7 @@ class AppKitColors {
 	private Vector<Color> known = [];
 	private Vector<CGColor?> made = [];
 	private Color line = Color.transparent;
+	private Color fill = Color.transparent;
 
 	AppKitColors(NSAppearance? appearance) {
 		self.appearance = appearance;
@@ -132,6 +129,7 @@ class AppKitColors {
 		Color window = self.known[i64(Ink.Surface)];
 		self.known[i64(Ink.Elevated)] = colorNow(NSColor_quaternarySystemFillColor()).over(window);
 		self.line = colorNow(NSColor_tertiarySystemFillColor());
+		self.fill = colorNow(NSColor_secondarySystemFillColor());
 	}
 
 	Color colorOf(Ink ink) {
@@ -156,6 +154,14 @@ class AppKitColors {
 		get {
 			self.read();
 			return self.line;
+		}
+	}
+
+	/// The color of a small button in a row.
+	Color fillColor {
+		get {
+			self.read();
+			return self.fill;
 		}
 	}
 }
@@ -197,63 +203,5 @@ f64 weightOf(FontWeight weight) {
 			return NSFontWeightSemibold();
 		case FontWeight.Bold:
 			return NSFontWeightBold();
-	}
-}
-
-/// What macOS draws around the parts of a form: a rounded group behind a section, and a line above a row.
-///
-/// Each row has its line right above itself, and the group cuts off what is outside of it. So the first row shows none, whichever
-/// row that is.
-struct FormPart {
-	const CALayer layer;
-	const ControlKind kind;
-
-	/// What belongs to `view` as a `kind`, or null for one without anything around it.
-	static FormPart? of(NSView view, ControlKind kind) {
-		if (kind != ControlKind.Section && kind != ControlKind.Row) {
-			return null;
-		}
-		NSView_setWantsLayer(view, true);
-		CALayer? own = NSView_layer(view);
-		if (own == null) {
-			throw PlatformError("NSView.layer", -1);
-		}
-		if (kind == ControlKind.Section) {
-			NSView_setClipsToBounds(view, true);
-			CALayer_setCornerRadius(own, GROUP_RADIUS);
-			return FormPart(own, kind);
-		}
-		CALayer line = makeStillLayer();
-		CALayer_addSublayer(own, line);
-		return FormPart(line, kind);
-	}
-
-	void show(AppKitColors colors) {
-		CALayer_setBackgroundColor(self.layer, self.kind == ControlKind.Section ? colors.of(Ink.Elevated) : cgColorOf(colors.lineColor));
-	}
-
-	/// Follows the view, which is `width` wide now. A line leaves `inset` free at both ends.
-	void place(f64 width, f64 inset) {
-		if (self.kind == ControlKind.Row) {
-			CALayer_setFrame(self.layer, CGRect(CGPoint(inset, -LINE_HEIGHT), CGSize(Math.max(0.0, width - 2.0 * inset), LINE_HEIGHT)));
-		}
-	}
-}
-
-/// Shows a control of a row in a form as the settings of macOS do: a small switch, a field without a frame whose text ends where the
-/// row ends, and a picker that shows only its option and its arrows.
-void fitIntoRow(ControlKind kind, NSView view) {
-	switch (kind) {
-		case ControlKind.Switch:
-			NSControl_setControlSize(view, NSControlSizeMini());
-		case ControlKind.TextField:
-			NSTextField_setBezeled(view, false);
-			NSTextField_setDrawsBackground(view, false);
-			NSControl_setAlignment(view, NSTextAlignmentRight());
-			NSView_setFocusRingType(view, NSFocusRingTypeNone());
-		case ControlKind.Picker:
-			NSButton_setBordered(view, false);
-		default:
-			return;
 	}
 }

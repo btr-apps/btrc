@@ -49,7 +49,10 @@
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
 //!   `session.measureAgain()`. It reads `formLook` again as well.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
-//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows.
+//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows. A `Form` fills
+//!   its place and has one `Viewport` in it, in which its sections scroll when they are higher. So the backend paints the ground on
+//!   the `Form`, and it's there too where the content ends or bounces. The layout puts a label above its control when the row is too
+//!   narrow for both. `FormLook.stacks` does that in every row, for a system that wants it for very large texts.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
 //! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows

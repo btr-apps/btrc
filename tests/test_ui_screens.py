@@ -601,7 +601,7 @@ void main() {
 """
 
 MIXER = HEAD + """
-import Library.Commands.{Command, Commands, Parameter};
+import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 
 void main() {

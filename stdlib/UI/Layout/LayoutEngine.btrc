@@ -5,226 +5,27 @@
 //! moved are told to the backend. When nothing could have moved, nothing is solved.
 //!
 //! No width depends on a height. So a label that gets less room than its text wants is broken into lines after the widths are
-//! known, and only when its height is another one than in the last frame everything gets its height again.
+//! known, and only when its height is another one than in the last frame everything gets its height again. In the same way a row whose
+//! label and control don't fit beside each other is stacked.
 
-import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{GridTrack, LayoutAlign, TextMeasurer};
+import Library.UI.Layout.{GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
 const f64 LAYOUT_EPS = 0.001;
 
-const i64 MAX_SOLVER_TRACKS = 128;
-/// The room beside and above the text of a label.
+/// The room between a label and the control below it, in a row that has no room for both beside each other.
+const f64 STACKED_GAP = 4.0;
+/// The part of the width that it likes which a control can do with, if it takes whatever is left of its row.
+const f64 LONG_CONTROL_LEAST = 0.5;
 /// How large a picture or what an app draws is, if the app doesn't say it.
 const Size UNKNOWN_SIZE = Size(80.0, 28.0);
-
-/// Where every node is, by its slot in the tree: now, and when the backend was last told. Also the order in which the nodes
-/// are painted, and those that moved.
-public class LayoutFrame {
-	public i64 capacity { get; private set; }
-	/// The node, its parent and its place as the backend knows them.
-	MemoryRange<Handle<View>> prevHandles;
-	MemoryRange<i64> prevParentSlots;
-	MemoryRange<f64> prevX;
-	MemoryRange<f64> prevY;
-	MemoryRange<f64> prevW;
-	MemoryRange<f64> prevH;
-	MemoryRange<f64> prevRelX;
-	MemoryRange<f64> prevRelY;
-	/// The place in the window, and the one in the parent.
-	MemoryRange<f64> currX;
-	MemoryRange<f64> currY;
-	MemoryRange<f64> currW;
-	MemoryRange<f64> currH;
-	MemoryRange<f64> relX;
-	MemoryRange<f64> relY;
-	/// The size that a node would like to have.
-	MemoryRange<f64> measW;
-	MemoryRange<f64> measH;
-	/// The width that a node can do with, because its texts break. Only a row that has too little room asks for it.
-	MemoryRange<f64> leastW;
-	/// By how much each child of one row can get narrower.
-	MemoryRange<f64> spare;
-	MemoryRange<i64> topoSlots;
-	MemoryRange<i64> dfsStack;
-	MemoryRange<i64> dirtySlots;
-	MemoryRange<f64> colOff;
-	MemoryRange<f64> colSz;
-	MemoryRange<f64> rowOff;
-	MemoryRange<f64> rowSz;
-	MemoryRange<f64> trackAuto;
-	MemoryRange<f64> trackLeast;
-	public i64 visibleNodeCount { get; private set; } = 0;
-	public i64 dirtyRectCount { get; private set; } = 0;
-	public i64 solveCount { get; private set; } = 0;
-	/// Whether a node has to be told of its place again, though nothing has moved.
-	bool hasInvalid = false;
-
-	public LayoutFrame(i64 initialCapacity = 128) {
-		i64 c = i64(Bits.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
-		self.capacity = c;
-		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
-		self.prevParentSlots = MemoryRange.allocate<i64>(c);
-		self.prevX = MemoryRange.allocate<f64>(c);
-		self.prevY = MemoryRange.allocate<f64>(c);
-		self.prevW = MemoryRange.allocate<f64>(c);
-		self.prevH = MemoryRange.allocate<f64>(c);
-		self.prevRelX = MemoryRange.allocate<f64>(c);
-		self.prevRelY = MemoryRange.allocate<f64>(c);
-		self.currX = MemoryRange.allocate<f64>(c);
-		self.currY = MemoryRange.allocate<f64>(c);
-		self.currW = MemoryRange.allocate<f64>(c);
-		self.currH = MemoryRange.allocate<f64>(c);
-		self.relX = MemoryRange.allocate<f64>(c);
-		self.relY = MemoryRange.allocate<f64>(c);
-		self.measW = MemoryRange.allocate<f64>(c);
-		self.measH = MemoryRange.allocate<f64>(c);
-		self.leastW = MemoryRange.allocate<f64>(c);
-		self.spare = MemoryRange.allocate<f64>(Math.max(c, MAX_SOLVER_TRACKS));
-		self.topoSlots = MemoryRange.allocate<i64>(c);
-		self.dfsStack = MemoryRange.allocate<i64>(c);
-		self.dirtySlots = MemoryRange.allocate<i64>(c);
-		self.colOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.colSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.rowOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.rowSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.trackAuto = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.trackLeast = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
-		self.prevParentSlots.fill(-1);
-	}
-
-	/// Makes room for `requiredSlots` nodes. The places that are known stay.
-	public void ensureCapacity(i64 requiredSlots) {
-		if (requiredSlots > MAX_NODE_STORAGE_CAP) {
-			throw OutOfMemory(requiredSlots);
-		}
-		if (requiredSlots <= self.capacity) {
-			return;
-		}
-		// All ranges are there before the first one is stored, so nothing changes when there's no memory for one.
-		LayoutFrame larger = LayoutFrame(requiredSlots);
-		i64 kept = self.capacity;
-		larger.prevHandles.copyRange(0, self.prevHandles, 0, kept);
-		larger.prevParentSlots.copyRange(0, self.prevParentSlots, 0, kept);
-		larger.prevX.copyRange(0, self.prevX, 0, kept);
-		larger.prevY.copyRange(0, self.prevY, 0, kept);
-		larger.prevW.copyRange(0, self.prevW, 0, kept);
-		larger.prevH.copyRange(0, self.prevH, 0, kept);
-		larger.prevRelX.copyRange(0, self.prevRelX, 0, kept);
-		larger.prevRelY.copyRange(0, self.prevRelY, 0, kept);
-		larger.currX.copyRange(0, self.currX, 0, kept);
-		larger.currY.copyRange(0, self.currY, 0, kept);
-		larger.currW.copyRange(0, self.currW, 0, kept);
-		larger.currH.copyRange(0, self.currH, 0, kept);
-		self.prevHandles = larger.prevHandles;
-		self.prevParentSlots = larger.prevParentSlots;
-		self.prevX = larger.prevX;
-		self.prevY = larger.prevY;
-		self.prevW = larger.prevW;
-		self.prevH = larger.prevH;
-		self.prevRelX = larger.prevRelX;
-		self.prevRelY = larger.prevRelY;
-		self.currX = larger.currX;
-		self.currY = larger.currY;
-		self.currW = larger.currW;
-		self.currH = larger.currH;
-		self.relX = larger.relX;
-		self.relY = larger.relY;
-		self.measW = larger.measW;
-		self.measH = larger.measH;
-		self.leastW = larger.leastW;
-		self.spare = larger.spare;
-		self.topoSlots = larger.topoSlots;
-		self.dfsStack = larger.dfsStack;
-		self.dirtySlots = larger.dirtySlots;
-		self.capacity = larger.capacity;
-	}
-
-	/// Ends a solve that found `visible` nodes, of which `dirty` have moved.
-	@inline @ui void endSolve(i64 visible, i64 dirty) {
-		self.visibleNodeCount = visible;
-		self.dirtyRectCount = dirty;
-		self.solveCount = Math.satAdd(self.solveCount, 1);
-		self.hasInvalid = false;
-	}
-
-	/// Ends a solve that wasn't needed, because everything is where it was.
-	@inline @ui void keepPlaces() {
-		self.dirtyRectCount = 0;
-	}
-
-	@inline @ui public void invalidateSlot(i64 slot) {
-		if (slot >= 0 && slot < self.capacity) {
-			self.prevHandles[slot] = Handle();
-			self.prevParentSlots[slot] = -1;
-			self.hasInvalid = true;
-		}
-	}
-
-	/// The place of the node in `slot` in the window.
-	@inline @ui public Rect rectAtSlot(i64 slot) {
-		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
-	}
-
-	/// Keeps the size that the node in `slot` would like to have, and the width that it can do with.
-	@inline @ui void setMeasured(i64 slot, f64 width, f64 height, f64 least) {
-		self.measW[slot] = width;
-		self.measH[slot] = height;
-		self.leastW[slot] = Math.min(width, least);
-	}
-
-	/// How much of its `spare` each of `count` children keeps when all of them have `room` together: those that want little get
-	/// it, and the others share the rest equally.
-	@ui f64 shareOf(i64 count, f64 room) {
-		f64 share = 0.0;
-		for (i64 round = 0; round < count; round += 1) {
-			f64 rest = Math.max(0.0, room);
-			i64 larger = 0;
-			for (i64 i = 0; i < count; i += 1) {
-				f64 spare = self.spare[i];
-				rest -= spare <= share ? spare : 0.0;
-				larger += spare > share ? 1 : 0;
-			}
-			f64 next = larger > 0 ? rest / f64(larger) : share;
-			if (next <= share) {
-				break;
-			}
-			share = next;
-		}
-		return share;
-	}
-
-	/// Gives the node in `slot` its place in its parent.
-	@inline @ui void place(i64 slot, f64 x, f64 y, f64 width, f64 height) {
-		self.relX[slot] = x;
-		self.relY[slot] = y;
-		self.currW[slot] = width;
-		self.currH[slot] = height;
-	}
-
-	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
-	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
-		i64? slot = tree.slotOf(handle);
-		if (slot == null || slot < 0 || slot >= self.capacity || self.prevHandles[slot] != handle) {
-			return null;
-		}
-		return self.rectAtSlot(slot);
-	}
-
-	@inline @ui public i64 topoSlotAt(i64 index) {
-		return self.topoSlots[index];
-	}
-
-	@inline @ui public i64 dirtySlotAt(i64 index) {
-		return self.dirtySlots[index];
-	}
-}
 
 /// The cell of one child of a grid, and how many cells in a row are taken by the children without one of their own.
 struct GridCell {
@@ -238,6 +39,11 @@ struct GridCell {
 /// Whether two places are further apart than what can't be seen.
 @inline @ui bool differs(f64 now, f64 before) {
 	return Math.abs(now - before) > LAYOUT_EPS;
+}
+
+/// Whether a node with these `flags` has its label above its control now.
+@inline @ui bool isStackedRow(u32 flags) {
+	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
 }
 
 /// How far from the start something lies when `free` is left over.
@@ -309,6 +115,67 @@ public class LayoutEngine {
 		return laid;
 	}
 
+	/// How wide the widest word of the label in slot `s` is, which can't be broken without looking wrong.
+	@ui private f64 wordWidth(NodeStorage st, i64 s) {
+		LaidText laid = self.laidText(st, s);
+		if (laid.word > 0.0) {
+			return laid.word;
+		}
+		string text = NodeStorage.shownText(st, s);
+		f64 word = laid.whole.width;
+		if (text.contains(" ")) {
+			word = self.texts.measure(st.slotHandles[s], text.replace(" ", "\n"), st.fonts[s]).width;
+			// A backend counts the lines of the text that it has measured last.
+			self.texts.measure(st.slotHandles[s], text, st.fonts[s]);
+		}
+		st.laidTexts[s] = LaidText(true, laid.whole, laid.width, laid.broken, laid.lines, word);
+		return word;
+	}
+
+	/// How wide the row in slot `s` has to be for its label and its control to lie beside each other without a word that is broken.
+	@ui private f64 leastRowWidth(NodeStorage st, i64 s) {
+		f64 fixed = 0.0;
+		f64 shares = 0.0;
+		f64 perShare = 0.0;
+		i64 kids = 0;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				f64 share = st.flexGrows[ch];
+				bool isText = st.kinds[ch] == ControlKind.Label && st.prefW[ch] <= 0.0;
+				f64 least = isText ? self.wordWidth(st, ch) : self.frame.leastW[ch] * (share > 0.0 ? LONG_CONTROL_LEAST : 1.0);
+				if (share > 0.0) {
+					shares += share;
+					perShare = Math.max(perShare, least / share);
+				} else {
+					fixed += least;
+				}
+				kids += 1;
+			}
+			ch = st.nextSiblings[ch];
+		}
+		return fixed + perShare * shares + st.gaps[s] * f64(Math.max(0, kids - 1));
+	}
+
+	/// Stacks the rows that have too little room, and puts the others back. Returns whether one lies another way now.
+	@ui private bool stackRows(NodeStorage st, i64 count) {
+		LayoutFrame fr = self.frame;
+		bool isOther = false;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 s = fr.topoSlots[i];
+			u32 flags = st.flags[s];
+			if ((flags & NODE_FLAG_STACKS) == 0 || (flags & NODE_FLAG_HORIZONTAL) == 0) {
+				continue;
+			}
+			bool isTight = self.leastRowWidth(st, s) > fr.currW[s] - st.padL[s] - st.padR[s] + LAYOUT_EPS;
+			if (isTight != ((flags & NODE_FLAG_STACKED) != 0)) {
+				st.flags[s] = flags ^ NODE_FLAG_STACKED;
+				isOther = true;
+			}
+		}
+		return isOther;
+	}
+
 	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
 	public Size? textSizeOf(ViewTree tree, Handle<View> label) {
 		i64? slot = tree.slotOf(label);
@@ -359,7 +226,7 @@ public class LayoutEngine {
 				lines = brokenLines;
 			}
 			if (broken != laid.width || lines != laid.lines) {
-				st.laidTexts[s] = LaidText(true, laid.whole, broken, brokenLines, lines);
+				st.laidTexts[s] = LaidText(true, laid.whole, broken, brokenLines, lines, laid.word);
 				isOther = isOther || differs(self.labelHeight(st, s, laid, lines), self.labelHeight(st, s, laid, laid.lines));
 			}
 		}
@@ -465,7 +332,9 @@ public class LayoutEngine {
 			least = usedCols > 0 ? (least * f64(usedCols) + cGap * f64(usedCols - 1)) : 0.0;
 			contentH = totalGridH;
 		} else {
-			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+			bool isStacked = isStackedRow(st.flags[s]);
+			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
+			gap = isStacked ? STACKED_GAP : gap;
 			f64 sumW = 0.0;
 			f64 sumH = 0.0;
 			f64 maxW = 0.0;
@@ -706,9 +575,11 @@ public class LayoutEngine {
 		f64 top = st.padT[s];
 		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
-		f64 gap = st.gaps[s];
-		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+		bool isStacked = isStackedRow(st.flags[s]);
+		f64 gap = isStacked ? STACKED_GAP : st.gaps[s];
+		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
 		LayoutAlign align = st.alignments[s];
+		ViewportMode scrolled = st.viewportModes[s];
 
 		f64 fixedMain = 0.0;
 		f64 totalFlex = 0.0;
@@ -718,7 +589,7 @@ public class LayoutEngine {
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
 			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[ch] == 0 && st.gridRow[ch] == 0)) {
-				f64 fl = st.flexGrows[ch];
+				f64 fl = isStacked ? 0.0 : st.flexGrows[ch];
 				if (fl > 0.0) {
 					totalFlex += fl;
 				} else {
@@ -744,18 +615,23 @@ public class LayoutEngine {
 				f64 wantedW = fr.measW[ch];
 				f64 wantedH = fr.measH[ch];
 				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
+					if (scrolled != ViewportMode.Fixed && st.flexGrows[ch] > 0.0) {
+						// The content of a view that scrolls fills it, and is larger only where it can be scrolled.
+						wantedW = scrolled == ViewportMode.ScrollY ? innerW : Math.max(innerW, wantedW);
+						wantedH = scrolled == ViewportMode.ScrollX ? innerH : Math.max(innerH, wantedH);
+					}
 					fr.place(ch, left + st.posX[ch], top + st.posY[ch], self.limitedWidth(st, ch, wantedW), self.limitedHeight(st, ch, wantedH));
 				} else if (st.gridCol[ch] == 0 && st.gridRow[ch] == 0) {
 					// Lies over the others, and takes no room from them.
 					fr.place(ch, left, top, self.limitedWidth(st, ch, innerW), self.limitedHeight(st, ch, innerH));
 				} else {
-					f64 fl = st.flexGrows[ch];
+					f64 fl = isStacked ? 0.0 : st.flexGrows[ch];
 					f64 mainSz = fl > 0.0 && totalFlex > 0.0 ? (availMain * (fl / totalFlex)) : (horiz ? wantedW : wantedH);
 					if (isTight && fl <= 0.0) {
 						mainSz = fr.leastW[ch] + Math.min(wantedW - fr.leastW[ch], share);
 					}
 					f64 crossAvail = horiz ? innerH : innerW;
-					LayoutAlign childAlign = self.alignOf(st, ch, align);
+					LayoutAlign childAlign = !isStacked ? self.alignOf(st, ch, align) : st.flexGrows[ch] > 0.0 ? LayoutAlign.Stretch : LayoutAlign.Start;
 					f64 crossSz = childAlign == LayoutAlign.Stretch ? crossAvail : Math.min(horiz ? wantedH : wantedW, crossAvail);
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
@@ -899,6 +775,9 @@ public class LayoutEngine {
 
 		// Passes 2 to 4: the size that each node wants, from the leaves up, and then its place in its parent, from the root down.
 		self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
+		if (self.stackRows(st, topoLen)) {
+			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
+		}
 		if (self.breakLabels(st, topoLen, backingScale)) {
 			self.placeAll(tree, st, topoLen, viewportWidth, viewportHeight);
 		}

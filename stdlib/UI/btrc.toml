@@ -44,6 +44,7 @@ modules = [
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
 	"Backends/AppKitBackend.btrc",
+	"Backends/AppKitForm.btrc",
 	"Backends/AppKitWake.btrc",
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
@@ -84,7 +85,7 @@ sdk-header = [
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
-	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
+	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
 	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
@@ -164,7 +165,11 @@ symbols = [
 	"NSAppearance.performAsCurrentDrawingAppearance:", "NSAppearanceCustomization.effectiveAppearance",
 	"NSControl.setControlSize:", "NSControlSizeMini", "NSControl.setAlignment:", "NSTextAlignmentRight",
 	"NSTextField.setBezeled:", "NSTextField.setDrawsBackground:", "NSView.setFocusRingType:", "NSFocusRingTypeNone",
-	"NSButton.setBordered:", "NSValue.valueWithNonretainedObject:", "NSValue.nonretainedObjectValue",
+	"NSButton.setShowsBorderOnlyWhileMouseInside:", "NSColor.secondarySystemFillColor", "CALayer.setHidden:", "CALayer.setMask:",
+	"NSImageSymbolConfiguration.configurationWithPointSize:weight:", "NSImage.imageWithSymbolConfiguration:", "NSImage.size",
+	"NSImage.CGImageForProposedRect:context:hints:", "NSTrackingArea.alloc", "NSTrackingArea.initWithRect:options:owner:userInfo:",
+	"NSTrackingMouseEnteredAndExited", "NSTrackingActiveInKeyWindow", "NSTrackingInVisibleRect", "NSView.addTrackingArea:",
+	"NSView.removeTrackingArea:", "NSValue.valueWithNonretainedObject:", "NSValue.nonretainedObjectValue",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
@@ -242,6 +247,8 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSAppearance.performAsCurrentDrawingAppearance:" = { parameters = { block = "callback_fn:UIWithAppearance" } }
 "NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:UIAppearanceWatch" } }
+"NSImage.CGImageForProposedRect:context:hints:" = { parameters = { proposedDestRect = "nullable_raw_buffer" } }
+"NSTrackingArea.initWithRect:options:owner:userInfo:" = { parameters = { owner = "nullable_handle:UIPointerWatch" } }
 "NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
@@ -299,6 +306,21 @@ thread = "ui"
 super = "NSView"
 methods = [
 	{ name = "onChanged", selector = "viewDidChangeEffectiveAppearance", c-result = "void", result = "void", params = [] },
+]
+
+# AppKit calls it on the main thread when the pointer comes to a view, or leaves it.
+[[native.bindings.delegates]]
+name = "UIPointerWatch"
+objc-name = "BtrcUiPointerWatch"
+thread = "ui"
+super = "NSObject"
+methods = [
+	{ name = "onEntered", selector = "mouseEntered:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "event", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onExited", selector = "mouseExited:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "event", c-type = "uintptr_t", type = "u64" },
+	] },
 ]
 
 [[native.bindings.delegates]]

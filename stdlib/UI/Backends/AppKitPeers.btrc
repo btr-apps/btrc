@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitLook};
+import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
@@ -73,9 +73,15 @@ struct NodePeer {
 		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part);
 	}
 
+	/// The same peer for a control in a row of a form, with what it has around it there.
+	@noThrow NodePeer withPart(FormPart part) {
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part);
+	}
+
 	/// Takes the view out of its parent, and closes what it calls and its menu.
 	void end() {
 		self.menu.menu?.close();
+		self.part?.end();
 		self.canvas?.close();
 		ActionTarget? called = self.target;
 		if (called != null) {
