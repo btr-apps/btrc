@@ -414,6 +414,9 @@ def run(package: str) -> list[tuple[str, str]]:
     done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
     failed = [FAILED.fullmatch(line) for line in done.stdout.splitlines() if line.startswith("FAILED ")]
     print(f"  {package}: {(done.stdout.splitlines() or [done.stderr])[-1]}", flush=True)
+    for line in done.stdout.splitlines():
+        if line.startswith("FAILED "):
+            print(f"    {line[:300]}", flush=True)
     if None in failed or done.returncode and not failed:
         raise SystemExit(done.stdout + done.stderr)
     return [(each[4] or each[1], each[2]) for each in failed]
