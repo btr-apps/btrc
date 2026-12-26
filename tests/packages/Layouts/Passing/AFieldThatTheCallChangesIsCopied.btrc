@@ -1,4 +1,4 @@
-//! Moved from test_layouts.Passing.
+//! A struct or an array of more than 16 bytes goes to a function by its address, and is a copy all the same.
 
 import Library.Core.Collections.Array;
 import Library.Testing.Test;

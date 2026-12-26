@@ -33,7 +33,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from .build import Damaged, kept, opened, packed, stamp_of
+from .build import Damaged, checked, kept, opened, packed, stamp_of, state_key
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
@@ -125,6 +125,37 @@ def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | 
     return stamp
 
 
+def place_of(pieces: dict[str, tuple]) -> str:
+    """The file that a graph's pieces are in, or nothing if none of them has a place yet."""
+    return next((data[0] for data, _ in pieces.values() if isinstance(data, tuple)), "")
+
+
+def other_place(state: str, pieces: dict[str, tuple]) -> str:
+    """The file beside `state` that the pieces go to when they are all written again. Until then nobody needs it."""
+    folder, name = os.path.split(state)
+    first, second = (os.path.join(folder, f"graph-{each}-{name}") for each in "ab")
+    return second if place_of(pieces) == first else first
+
+
+def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
+    """The pieces of a graph, each with its place in a file beside `state` instead of its bytes. Those without a place
+    are written behind the others, so a build writes only what it has changed, and one that ends in the middle changes
+    nothing for the next. If more than half of the file would be of no use, all pieces go to the other one."""
+    new = {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
+    path = place_of(pieces)
+    end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in pieces.values() if isinstance(data, tuple))
+    if not path or os.path.islink(path) or end > 2 * used + sum(map(len, new.values())):
+        path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in pieces.items()}
+        write(path, b"".join(new.values()))
+    else:
+        with open(path, "ab") as file:
+            file.writelines(new.values())
+    places = {**pieces}
+    for name, data in new.items():
+        places[name], end = ((path, end, len(data)), pieces[name][1]), end + len(data)
+    return places
+
+
 def keep(place: str, files: dict[str, bytes]) -> None:
     """Writes a folder of files. It has its name only when it's complete."""
     os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -184,6 +215,14 @@ class Store:
             write(os.path.join(self.root, "blobs", blob[:2], blob), data, again)
         wire = (b"@" if len(data) > INLINE else b"=") + blob.encode() + (b"" if len(data) > INLINE else data)
         write(os.path.join(self.root, "actions", action[:2], action), wire, again)
+
+    def save(self, state: str, data: bytes, pieces: dict[str, tuple]) -> None:
+        """Writes the state of a package, and says that this store wrote it. Then nothing needs the file any more that
+        the pieces of its graph were in before."""
+        write(state, data)
+        write(state_key(self.root, data), b"")
+        with suppress(OSError):
+            os.unlink(other_place(state, pieces))
 
     def sweep(self, keep_seconds: float, own: str = "") -> int:
         """Deletes the packages, tools and actions that no package's build graph uses and that are older than

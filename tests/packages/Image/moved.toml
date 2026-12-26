@@ -41,6 +41,6 @@
 "test_stdlib_media_ml.TestStdlibMedia.test_data_driven_raw_demosaic" = { digest = "ba1bb8a10950c2bb", tests = ["Image dataDrivenRawDemosaic"] }
 "test_stdlib_media_ml.TestStdlibMedia.test_image_buffer_geometry_resampling_and_mipmaps" = { digest = "db9eae72267fc388", tests = ["Image imageBufferGeometryResamplingAndMipmaps"] }
 "test_stdlib_media_ml.TestStdlibMedia.test_qoi_codec_and_typed_exif_le_be_parsing" = { digest = "5f0991be51d46fd7", tests = ["Image qoiCodecAndTypedExifLeBeParsing"] }
-"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = { digest = "862b953810d1288e", tests = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"] }
+"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = { digest = "s8edf10410e32b88", tests = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"] }
 
 [left]

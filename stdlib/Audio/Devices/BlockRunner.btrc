@@ -115,7 +115,7 @@ class BlockRunner extends DeviceCallback {
 				return;
 			}
 			i64 later = i64(f64(done) * self.frameNanoseconds);
-			block.begin(count, self.progress.frameCount, inputTime == 0 ? 0 : inputTime + later, outputTime == 0 ? 0 : outputTime + later, self.gain == 0.0);
+			block.begin(count, self.progress.frameCount, now, inputTime == 0 ? 0 : inputTime + later, outputTime == 0 ? 0 : outputTime + later, self.gain == 0.0);
 			self.unpack(done, count);
 			for (i64 c = 0; c < outputs.length; c += 1) {
 				outputs[c].tryFillRange(0.0, 0, count);

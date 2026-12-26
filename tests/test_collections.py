@@ -22,42 +22,6 @@ NOTE = (
 
 
 class Collections(Case):
-    def test_vector_literals_build_vectors_and_infer_types(self):
-        before = (
-            "i64 total(Vector<i64> xs) {\n"
-            "\ti64 sum = 0;\n"
-            "\tfor (i64 i = 0; i < xs.length; i += 1) {\n"
-            "\t\tsum += xs.get(i);\n"
-            "\t}\n"
-            "\treturn sum;\n"
-            "}\n\n"
-            "Vector<i64> empty() {\n"
-            "\treturn [];\n"
-            "}\n\n"
-        )
-        self.prints(
-            ["2", "kick", "snare", "6", "0", "30", "3", "true", "false", "10", "3", "2"],
-            'var names = ["kick", "snare"];',
-            "Console.print(names.length);",
-            "Console.print(names.get(0));",
-            "Console.print(names.get(1));",
-            "Vector<i64> numbers = [1, 2, 3];",
-            "Console.print(total(numbers));",
-            "Console.print(empty().length);",
-            "Console.print(total([10, 20]));",
-            "var widened = [i32(1), i64(2)];",
-            "Console.print(total(widened));",
-            "Vector<i64?> maybe = [1, null];",
-            "Console.print(maybe.get(0) != null);",
-            "Console.print(maybe.get(1) != null);",
-            "Vector<Vector<i64>> grid = [[1, 2], [3, 4]];",
-            "Console.print(total(grid.get(0)) + total(grid.get(1)));",
-            "Vector<i64>? optional = [1, 2, 3];",
-            "Console.print(optional.length);",
-            "numbers = [100, 200];",
-            "Console.print(numbers.length);",
-            before=before, corpus="Gallery")
-
     def test_a_list_in_a_call_takes_the_type_of_its_items_from_an_interface(self):
         self.prints(["3", "0"], "Console.print(sum([1, 2]));", "Console.print(sum([]));",
                     before="""i32 sum(IIterable<i32> items) {

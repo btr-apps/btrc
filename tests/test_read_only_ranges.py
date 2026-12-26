@@ -40,17 +40,6 @@ RANGE = "MemoryRange<f32> a = MemoryRange.allocate<f32>(4);", "a.fill(2.0);", "c
 
 
 class ReadOnlyRanges(Case):
-    def test_a_range_goes_where_a_read_only_one_is_expected(self):
-        """And a read-only one sees what is written through the other: it is the same memory."""
-        self.prints(["2", "2", "-1", "2", "1", "7", "7", "8", "16", "0", "true"], *RANGE,
-                    "Console.print(maybe(a));", "Console.print(maybe(b));", "Console.print(maybe());",
-                    "Held h = Held(a);", "Console.print(h.all[1]);", "Console.print(h.from(3).length);", "a[0] = 7.0;",
-                    "Console.print(b[0]);", "Function<f32(const MemoryRange<f32>)> f = peak;", "Console.print(f(a));",
-                    "Function<f32()> g = () => b[0] + 1.0;", "Console.print(g());",
-                    "Console.print(b.asBytes().length);",
-                    "Picture q = Picture(MemoryRange.allocate<u8>(4));", "q.clear();", "const Picture r = q;",
-                    "Console.print(r.at(0));", "Console.print(a == b && b == a);", before=BEFORE, corpus="Gallery")
-
     def test_an_interface_keeps_a_borrowed_result_read_only(self):
         self.prints(["2"], *RANGE, "IIterable<f32> items = b;", "Console.print(items.get(0));",
                     before="", corpus="Gallery")
@@ -72,54 +61,6 @@ struct Rows implements IRows {
                 result = self.program(('Console.print("1");',), before, "Gallery", {}).build()
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
                 self.assertIn(f"error E0103: expected {target}, found const Rows", result.diagnostics[0])
-
-    def test_a_copy_of_a_read_only_range_can_be_written(self):
-        self.prints(["2", "9"], *RANGE, "MemoryRange<f32> c = b.clone();", "c[0] = 9.0;", "Console.print(b[0]);",
-                    "Console.print(c[0]);", before=BEFORE, corpus="Gallery")
-
-    def test_optionals_and_lists_of_read_only_ranges(self):
-        self.prints(["2", "2", "2", "8", "4"], *RANGE, "const MemoryRange<f32>? c = a;",
-                    "if (c != null) { Console.print(peak(c)); }", "MemoryRange<f32>? d = a;",
-                    "Console.print(maybe(d));",
-                    "Optional<const MemoryRange<f32>> e = null;", "e = b;", "Console.print(maybe(e));",
-                    "Vector<const MemoryRange<f32>> list = [a];", "list.push(b);", "Console.print(total(list));",
-                    "Console.print(Named(a, 1).data.length);", before=BEFORE, corpus="Gallery")
-
-    def test_a_list_literal_has_the_element_type_that_is_expected(self):
-        self.prints(["8", "7", "7", "8"], *RANGE, "Console.print(count([Square(), Square()]));",
-                    "IShape triangle = Triangle();", "Vector<IShape> some = [triangle, Square()];",
-                    "Console.print(count(some));", "Vector<IShape> mixed = [Square(), Triangle()];",
-                    "Console.print(count(mixed));",
-                    "Console.print(total([a, b]));", before=BEFORE, corpus="Gallery")
-        self.reports("Program.btrc:29:14: error E0106: no '[' takes (Square, Triangle)",
-                     "var mixed = [Square(), Triangle()];", before=BEFORE, corpus="Gallery")
-
-    def test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked(self):
-        self.prints(["2"], "bool? on = count([]) == 0;",
-                    'Map<string, bool>? states = on != null ? {"on": !on} : null;',
-                    "Vector<Square>? some = on != null ? [Square()] : null;",
-                    "Console.print((states == null ? 0 : states.length) + (some == null ? 0 : some.length));",
-                    before=BEFORE, corpus="Gallery")
-
-    def test_a_function_that_gives_one_and_a_property_that_keeps_one(self):
-        """In C an optional of a read-only range is the same as one of a range."""
-        before = BEFORE + """
-class Kept {
-    public MemoryRange<f32>? own { get; private set; } = null;
-    public Optional<const MemoryRange<f32>> lent { get; private set; } = null;
-    public void keep(MemoryRange<f32>? r) { self.own = r; self.lent = r; }
-}
-class Handler { public Function<void(f32)>? heard = null; }
-bool hears(Handler? h) { return h.heard != null; }
-(i64, i64, i64) three() { return (1, 1, 0); }
-f32 first(Function<const MemoryRange<f32>?()> next) { return maybe(next()); }
-MemoryRange<f32>? nothing() { return null; }
-"""
-        self.prints(["2", "2", "2", "-1", "1", "false", "true"], *RANGE, "Kept k = Kept();", "k.keep(a);",
-                    "Console.print(maybe(k.own));", "Console.print(maybe(k.lent));", "Console.print(first(() => a));",
-                    "Console.print(first(() => nothing()));", "var (x, y, z) = three();", "Console.print(x * y + z);",
-                    "Handler h = Handler();", "Console.print(hears(h));", "h.heard = (f32 v) => { };",
-                    "Console.print(hears(h));", before=before, corpus="Gallery")
 
     def test_code_that_writes_through_a_read_only_range(self):
         """Each function has one error."""

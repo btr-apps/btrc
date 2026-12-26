@@ -1,4 +1,5 @@
-//! Moved from test_native.Native.
+//! Functions that the target supplies: a package that says `@native` declares one with no code, and the target's file has the code that a
+//! call of it becomes.
 
 @natives i64 ticks() { return 3; } // 2: error E0101: unknown annotation '@natives'
 

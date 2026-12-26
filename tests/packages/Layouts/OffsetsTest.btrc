@@ -1,4 +1,4 @@
-//! Moved from test_layouts.Offsets.
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
 
 import Library.Testing.Test;
 

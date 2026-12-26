@@ -1,0 +1,5 @@
+//! Walls. The package Parts.Rooms uses this module, and this package uses Parts.Rooms.
+
+public i64 wall() {
+	return 5;
+}

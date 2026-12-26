@@ -1,4 +1,4 @@
-//! Moved from test_threads.Threads.
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Atomic;
@@ -34,6 +34,7 @@ import Library.Testing.Test;
 	Console.print(sum.get());
 }
 
+/// `+=` locks once, holds the lock for the read and the write, and lets it go at the end of the statement.
 @test void aNumberChangesUnderALockForOneStatement() {
 	Test.prints(["40010"]);
 	Mutex<i64> total = Mutex<i64>(1);
