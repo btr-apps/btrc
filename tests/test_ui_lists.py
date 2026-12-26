@@ -392,6 +392,7 @@ void main() {
 """
 
 INDEX = """import Library.Core.Math.Random;
+import Library.Testing.Measure;
 import Library.UI.Virtual.VirtualIndex;
 
 /// Whether the index answers as the sums of `heights` do.
@@ -431,6 +432,31 @@ void main() {
 	}
 	index.remove(0, index.itemCount);
 	Console.print(f"{wrong} wrong, {index.itemCount} left, {index.totalHeight} high, {index.itemAtOffset(5.0)}");
+	// With a limit: a person looks at 40 items here and there, and others come. All together stay as high as they are.
+	VirtualIndex few = VirtualIndex.variable(100000, 8.0);
+	few.keep(60);
+	f64 sum = 800000.0;
+	Vector<f64> here = [];
+	here.resize(40, 0.0);
+	bool isExact = true;
+	i64 before = Measure.allocations();
+	for (i64 turn = 0; turn < 2000; turn += 1) {
+		i64 first = random.nextRange(0, 99000);
+		for (i64 i = 0; i < 40; i += 1) {
+			here[i] = f64(random.nextRange(1, 40));
+			sum += here[i] - few.heightOf(first + i);
+			few.updateHeight(first + i, here[i]);
+		}
+		if (turn % 5 == 0) {
+			few.insert(first + 20, 3);
+			sum += 24.0;
+			isExact = isExact && few.heightOf(first + 21) == 8.0;
+		}
+		for (i64 i = 0; i < 20; i += 1) {
+			isExact = isExact && few.heightOf(first + i) == here[i] && few.itemAtOffset(few.offsetOf(first + i) + 0.5) == first + i;
+		}
+	}
+	Console.print(f"with a limit: exact {isExact}, sum {Math.abs(few.totalHeight - sum) < 0.01}, {few.itemCount} items, {Measure.allocations() - before} allocations");
 }
 """
 
@@ -637,8 +663,8 @@ class Lists(test_stdlib_ui.UiProgram):
             "Primary+A: 20000: 8 18 28 38 48 58 68 78, had to end true", "Down: 1: 10, had to end false"] * 2)
 
     def test_items_of_the_index_come_and_go(self):
-        self.assertEqual(self._run_ui_prog(INDEX), ["0 wrong, 0 left, 0 high, 0"])
-
+        self.assertEqual(self._run_ui_prog(INDEX), [
+            "0 wrong, 0 left, 0 high, 0", "with a limit: exact true, sum true, 101200 items, 0 allocations"])
 
     def test_the_bar_while_a_filter_runs(self):
         self.maxDiff = None

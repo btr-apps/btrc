@@ -7,11 +7,16 @@ const f64 VISIBLE_BOTTOM_EPS = 0.0001;
 /// How many items a page has room for.
 const i64 PAGE_ROOM = 256;
 
-/// Items that follow each other, with the number and the place of the first one. Without a page, which is -1, all of them have
-/// the usual height.
+/// How many pages an index with a limit has at least, and how many of them are free before a change.
+const i64 LEAST_PAGES = 8;
+const i64 SPARE_PAGES = 3;
+
+/// Items that follow each other, with the number and the place of the first one. Without a page, which is -1, all of them are
+/// `each` high.
 struct HeightRun {
 	i64 count;
 	i64 page;
+	f64 each;
 	i64 first = 0;
 	f64 top = 0.0;
 }
@@ -21,6 +26,9 @@ struct HeightRun {
 /// Only an item that got another height than the usual one takes memory, in a page with those beside it. A change moves at most the
 /// others of its page, and then the pages are added up again. So a list of 100,000 items in which a person has looked at 1,000
 /// has about four pages, and each call takes less than a microsecond.
+///
+/// With `keep` an index gets a limit, and then it never takes more memory: it knows the heights of the items around the last change,
+/// and of those far away only how high they are together.
 ///
 /// ```btrc
 /// import Library.UI.Virtual.VirtualIndex;
@@ -41,6 +49,8 @@ public class VirtualIndex {
 	private Vector<f64> heights = [];
 	private Vector<f64> starts = [];
 	private Vector<i64> freePages = [];
+	/// How many pages there are at most, or 0 for any number.
+	private i64 mostPages = 0;
 	/// How many items there are.
 	public i64 itemCount { get; private set; } = 0;
 	/// How high all items are together.
@@ -64,6 +74,59 @@ public class VirtualIndex {
 		return made;
 	}
 
+	/// Limits the memory to what `items` heights beside each other need, and some around them. It's taken now, and only a larger
+	/// number takes more later.
+	public void keep(i64 items) {
+		i64 pages = Math.max(LEAST_PAGES, 2 * (Math.max(0, items) / PAGE_ROOM + 2) + SPARE_PAGES);
+		if (pages <= self.mostPages) {
+			return;
+		}
+		i64 known = self.heights.length / PAGE_ROOM;
+		self.freePages.reserve(Math.max(pages, known));
+		self.runs.reserve(2 * Math.max(pages, known) + 3);
+		if (pages > known) {
+			self.heights.resize(pages * PAGE_ROOM, self.usual);
+			self.starts.resize(pages * PAGE_ROOM, 0.0);
+			for (i64 page = known; page < pages; page += 1) {
+				self.freePages.push(page);
+			}
+		}
+		self.mostPages = pages;
+	}
+
+	/// Frees pages far away from the item at `index`, until a change there has enough of them.
+	private void makeRoom(i64 index) {
+		while (self.mostPages > 0 && self.freePages.length < SPARE_PAGES) {
+			i64 low = 0;
+			while (low < self.runs.length && self.runs[low].page < 0) {
+				low += 1;
+			}
+			i64 high = self.runs.length - 1;
+			while (high > low && self.runs[high].page < 0) {
+				high -= 1;
+			}
+			if (low >= self.runs.length) {
+				return;
+			}
+			HeightRun after = self.runs[high];
+			bool isLowFarther = index - self.runs[low].first > after.first + after.count - 1 - index;
+			self.flatten(isLowFarther ? low : high);
+		}
+	}
+
+	/// Takes the page of a run away. Its items stay as high together as they were.
+	private void flatten(i64 rank) {
+		HeightRun run = self.runs[rank];
+		self.freePage(run.page);
+		self.runs[rank] = HeightRun(run.count, -1, self.extentOf(run) / f64(run.count));
+		self.tidy(rank);
+	}
+
+	/// How high each item is when `count` that are `each` high and `more` that are `other` high share their height.
+	private static f64 shared(i64 count, f64 each, i64 more, f64 other) {
+		return each == other ? each : (f64(count) * each + f64(more) * other) / f64(count + more);
+	}
+
 	/// An index of items that are as high as `itemHeights` says.
 	public static VirtualIndex fromHeights(const MemoryRange<f64> itemHeights) {
 		VirtualIndex made = VirtualIndex.variable(itemHeights.length, 1.0);
@@ -74,7 +137,7 @@ public class VirtualIndex {
 			for (i64 i = 0; i < count; i += 1) {
 				made.heights[page * PAGE_ROOM + i] = VirtualIndex.checked(itemHeights[from + i]);
 			}
-			made.runs.push(HeightRun(count, page));
+			made.runs.push(HeightRun(count, page, made.usual));
 			made.addUpPage(page, 0, count);
 		}
 		made.addUp(0);
@@ -132,7 +195,7 @@ public class VirtualIndex {
 	/// How high all items of a run are together.
 	private f64 extentOf(HeightRun run) {
 		if (run.page < 0) {
-			return f64(run.count) * self.usual;
+			return f64(run.count) * run.each;
 		}
 		i64 last = run.page * PAGE_ROOM + run.count - 1;
 		return self.starts[last] + self.heights[last];
@@ -163,7 +226,7 @@ public class VirtualIndex {
 	@ui public f64 heightOf(i64 index) {
 		self.check(index, self.itemCount);
 		HeightRun run = self.runs[self.runAt(index)];
-		return run.page < 0 ? self.usual : self.heights[run.page * PAGE_ROOM + index - run.first];
+		return run.page < 0 ? run.each : self.heights[run.page * PAGE_ROOM + index - run.first];
 	}
 
 	/// Gives the item at `index` another height.
@@ -175,6 +238,8 @@ public class VirtualIndex {
 		}
 		i64 rank = self.runAt(index);
 		if (self.runs[rank].page < 0) {
+			self.makeRoom(index);
+			rank = self.runAt(index);
 			rank = self.openPage(rank, index - self.runs[rank].first);
 		}
 		HeightRun run = self.runs[rank];
@@ -190,15 +255,15 @@ public class VirtualIndex {
 		i64 count = Math.min(PAGE_ROOM, run.count - before);
 		i64 page = self.takePage();
 		for (i64 i = page * PAGE_ROOM; i < page * PAGE_ROOM + count; i += 1) {
-			self.heights[i] = self.usual;
+			self.heights[i] = run.each;
 		}
 		self.addUpPage(page, 0, count);
-		self.runs[rank] = HeightRun(count, page);
+		self.runs[rank] = HeightRun(count, page, run.each);
 		if (before + count < run.count) {
-			self.runs.insert(rank + 1, HeightRun(run.count - before - count, -1));
+			self.runs.insert(rank + 1, HeightRun(run.count - before - count, -1, run.each));
 		}
 		if (before > 0) {
-			self.runs.insert(rank, HeightRun(before, -1));
+			self.runs.insert(rank, HeightRun(before, -1, run.each));
 		}
 		self.addUp(rank);
 		return before > 0 ? rank + 1 : rank;
@@ -213,11 +278,12 @@ public class VirtualIndex {
 		if (count == 0) {
 			return;
 		}
+		self.makeRoom(index);
 		i64 rank = self.runs.isEmpty ? 0 : self.runAt(Math.min(index, self.itemCount - 1));
 		i64 at = self.runs.isEmpty ? 0 : index - self.runs[rank].first;
-		HeightRun run = self.runs.isEmpty ? HeightRun(0, -1) : self.runs[rank];
+		HeightRun run = self.runs.isEmpty ? HeightRun(0, -1, self.usual) : self.runs[rank];
 		if (run.page < 0 && run.count > 0) {
-			self.runs[rank] = HeightRun(run.count + count, -1);
+			self.runs[rank] = HeightRun(run.count + count, -1, VirtualIndex.shared(run.count, run.each, count, self.usual));
 		} else if (run.count > 0 && run.count + count <= PAGE_ROOM) {
 			i64 base = run.page * PAGE_ROOM;
 			for (i64 i = run.count - 1; i >= at; i -= 1) {
@@ -226,15 +292,15 @@ public class VirtualIndex {
 			for (i64 i = at; i < at + count; i += 1) {
 				self.heights[base + i] = self.usual;
 			}
-			self.runs[rank] = HeightRun(run.count + count, run.page);
+			self.runs[rank] = HeightRun(run.count + count, run.page, run.each);
 			self.addUpPage(run.page, at, run.count + count);
 		} else if (at == 0 || at == run.count) {
 			rank += at == 0 ? 0 : 1;
-			self.runs.insert(rank, HeightRun(count, -1));
+			self.runs.insert(rank, HeightRun(count, -1, self.usual));
 		} else {
 			self.split(rank, at);
 			rank += 1;
-			self.runs.insert(rank, HeightRun(count, -1));
+			self.runs.insert(rank, HeightRun(count, -1, self.usual));
 		}
 		self.tidy(rank);
 	}
@@ -246,8 +312,8 @@ public class VirtualIndex {
 		for (i64 i = at; i < run.count; i += 1) {
 			self.heights[page * PAGE_ROOM + i - at] = self.heights[run.page * PAGE_ROOM + i];
 		}
-		self.runs[rank] = HeightRun(at, run.page);
-		self.runs.insert(rank + 1, HeightRun(run.count - at, page));
+		self.runs[rank] = HeightRun(at, run.page, run.each);
+		self.runs.insert(rank + 1, HeightRun(run.count - at, page, run.each));
 		self.addUpPage(page, 0, run.count - at);
 	}
 
@@ -265,6 +331,7 @@ public class VirtualIndex {
 			self.addUp(0);
 			return;
 		}
+		self.makeRoom(index);
 		while (left > 0) {
 			i64 rank = self.runAt(index);
 			HeightRun run = self.runs[rank];
@@ -282,7 +349,7 @@ public class VirtualIndex {
 					}
 					self.addUpPage(run.page, at, run.count - gone);
 				}
-				self.runs[rank] = HeightRun(run.count - gone, run.page);
+				self.runs[rank] = HeightRun(run.count - gone, run.page, run.each);
 			}
 			self.addUp(rank);
 		}
@@ -310,16 +377,16 @@ public class VirtualIndex {
 			}
 			i64 page = self.takePage();
 			for (i64 i = 0; i < count; i += 1) {
-				i64 from = i < run.count ? run.page : next.page;
+				HeightRun from = i < run.count ? run : next;
 				i64 number = i < run.count ? i : i - run.count;
-				self.heights[page * PAGE_ROOM + i] = from < 0 ? self.usual : self.heights[from * PAGE_ROOM + number];
+				self.heights[page * PAGE_ROOM + i] = from.page < 0 ? from.each : self.heights[from.page * PAGE_ROOM + number];
 			}
 			self.freePage(run.page);
 			self.freePage(next.page);
 			self.addUpPage(page, 0, count);
-			self.runs[rank] = HeightRun(count, page);
+			self.runs[rank] = HeightRun(count, page, run.each);
 		} else {
-			self.runs[rank] = HeightRun(count, -1);
+			self.runs[rank] = HeightRun(count, -1, VirtualIndex.shared(run.count, run.each, next.count, next.each));
 		}
 		self.runs.removeAt(rank + 1);
 	}
@@ -336,7 +403,7 @@ public class VirtualIndex {
 
 	/// How far item number `at` of a run is from the start of the run.
 	private f64 startIn(HeightRun run, i64 at) {
-		return run.page < 0 ? f64(at) * self.usual : self.starts[run.page * PAGE_ROOM + at];
+		return run.page < 0 ? f64(at) * run.each : self.starts[run.page * PAGE_ROOM + at];
 	}
 
 	/// The index of the item that is at `scrollY`, or of the first or the last one for a place before or behind all of them.
@@ -362,7 +429,7 @@ public class VirtualIndex {
 		high = run.count - 1;
 		if (run.page < 0) {
 			// The division can be off by one item, because it's rounded.
-			i64 near = i64((scrollY - run.top) / self.usual);
+			i64 near = i64((scrollY - run.top) / run.each);
 			low = Math.clamp(near - 1, 0, high);
 			high = Math.clamp(near + 1, 0, high);
 		}

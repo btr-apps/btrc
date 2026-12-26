@@ -160,6 +160,7 @@ class ItemsView<T> {
 		self.barLength = barLength;
 		self.first = places.firstInView(from);
 		self.room = Math.max(places.room, end - self.first);
+		places.heights?.keep(self.room);
 		if (bar != wanted) {
 			self.scrolled.value = bar;
 		}
