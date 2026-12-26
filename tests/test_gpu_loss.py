@@ -60,7 +60,7 @@ u8 through(GPUDevice dev) {
 	} finally { b.close(); } } finally { a.close(); }
 }
 
-void again(GPUDevice dev) {
+void again(@closes GPUDevice dev) {
 	try {
 		Console.print(f"{through(dev)} through the new device");
 	} finally { dev.close(); }
