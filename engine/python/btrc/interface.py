@@ -6,6 +6,7 @@ uses from other declarations.
 """
 
 from collections.abc import Callable
+from functools import cache
 
 from . import fields
 from .fields import settled_default
@@ -76,11 +77,6 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     if node[0] not in (NODE, MANY):
         node[position] = number(node[position])
     return node
-
-
-def operator_arity(language: Language, owner: str | None, declared: dict) -> int | None:
-    """The parameter count of a member operator declaration, or None for any other declaration."""
-    return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
@@ -380,6 +376,7 @@ def mentioned(language: Language) -> list[list[tuple]]:
     return found
 
 
+@cache
 def asked(language: Language, pattern: int) -> tuple:
     """What `mentions` asks about a pattern, the same at each of its nodes: the names it uses by itself, for each
     kind, whether it begins a scope, the names of its `self`, and what each of its children is."""
@@ -405,9 +402,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if scopes is None:
         scopes = [set()]
         fields.uses(language, node, found)
-    if node[1] not in language.asks:
-        language.asks[node[1]] = asked(language, node[1])
-    names, pushed, own, children = language.asks[node[1]]
+    names, pushed, own, children = asked(language, node[1])
     for kind, each in names:
         found.setdefault(kind, set()).update(each)
     first = language.grammar.patterns[node[1]][0]

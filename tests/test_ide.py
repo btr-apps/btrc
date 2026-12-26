@@ -201,6 +201,24 @@ class IdeTests(unittest.TestCase):
             self.assertEqual(len(parsed["diagnostics"]), 1)
             self.assertEqual(parsed["diagnostics"][0][2], "E0001")
 
+    def test_what_is_right_in_a_file_with_many_mistakes(self):
+        ws = Workspace(self)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        # Only so many places of one declaration are repaired. The next one that starts with a word of the language is read.
+        server.set_buffer("Two.btrc", "i64 one() {\n" + "\ti64 x = ;\n" * 40 + "}\n\nclass Later {\n\tpublic i64 n = 1;\n}\n")
+        self.assertIn("Later", [each["name"] for each in server.symbols("Two.btrc")])
+        self.assertEqual({each["message"] for each in server.diagnostics("Two.btrc")}, {"expected an expression, found ';'"})
+        # Two mistakes on a line are one error, and the declaration stays.
+        server.set_buffer("Two.btrc", "i64 one() {\n\ti64 x = (1 + ; i64 y = [3 ;\n\treturn 1;\n}\n")
+        self.assertEqual([each["name"] for each in server.symbols("Two.btrc")], ["one"])
+        self.assertEqual([(each["line"], each["column"]) for each in server.diagnostics("Two.btrc")], [(2, 15)])
+        # Without a module that it imports, nothing in a file is checked, so there is nothing to show at a place.
+        server.set_buffer("Two.btrc", "import Nowhere;\n\ni64 one(i64 x) { return x; }\n")
+        self.assertEqual([each["code"] for each in server.diagnostics("Two.btrc")], ["E0112"])
+        self.assertIsNone(server.hover("Two.btrc", 3, 25))
+        self.assertEqual(ide.dispatch(server, {"id": 7, "query": "nothing"}), ({"id": 7, "error": "unknown query 'nothing'"}, False))
+
     def test_edit_invalidation_and_shifted_fact_cache(self):
         ws = Workspace(self)
         source = (
