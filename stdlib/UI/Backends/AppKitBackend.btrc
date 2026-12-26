@@ -13,7 +13,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitInput, AppKitPeers, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitInput, AppKitPeers, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
@@ -46,6 +46,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	Handle<View> focusShown = Handle();
 	Handle<View> windowNodeHandle = Handle();
 	public ThemeMode themeMode { get; private set; }
+	/// The colors that canvases draw with.
+	private const InkColors inks;
 	f64? scaleOverride = null;
 	NSString runLoopDefaultModeStr;
 	public i64 batchArrangeDepth { get; private set; } = 0;
@@ -56,6 +58,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
 		self.themeMode = theme;
+		self.inks = InkColors(theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		MainThread.wakeWith(() => {
 			wakeAppKit();
@@ -234,13 +237,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (hw != null && !hw.isClosed) {
 			hw.setThemeMode(theme);
 		}
+		self.inks.setTheme(theme);
 		NSAppearance? app = appearanceForTheme(theme);
-		if (app == null) {
-			return;
-		}
 		for peer in self.peers.slots {
 			if (peer != null) {
-				NSAppearanceCustomization_setAppearance(peer.view, app);
+				peer.canvas?.redraw();
+				if (app != null) {
+					NSAppearanceCustomization_setAppearance(peer.view, app);
+				}
 			}
 		}
 	}
@@ -388,11 +392,15 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		return null;
 	}
 
-	/// Returns whether an `Image` / `Canvas` `NSImageView` currently has a non-null native `NSImage`.
+	/// Whether AppKit shows a picture or an icon in an image, or a picture in a canvas.
 	public bool nativeHasImageOf(Handle<View> handle) {
 		self.ensureOpen();
-		NSView? v = self.viewOf(handle, ControlKind.Image) || self.viewOf(handle, ControlKind.Canvas);
-		return v != null && NSImageView_image(v) != null;
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return false;
+		}
+		PictureLayer? picture = peer.picture;
+		return picture != null && !picture.isEmpty || peer.kind == ControlKind.Image && NSImageView_image(peer.view) != null;
 	}
 
 	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
@@ -564,7 +572,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			self.scrollers.push(handle);
 		}
 		if (!isInteractiveAppKitControl(kind)) {
-			self.peers[handle] = NodePeer(kind, made, null, scroll);
+			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.inks) : null;
+			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(made) : null;
+			try {
+				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture);
+			} catch (IError error) {
+				canvas?.close();
+				throw error;
+			}
 			self.windowNodeHandle = kind == ControlKind.Window ? handle : self.windowNodeHandle;
 			return;
 		}
@@ -723,6 +738,18 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 		}
 		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.themeMode);
+		PictureLayer? picture = peer.picture;
+		if (picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
+			CATransaction_begin();
+			CATransaction_setDisableActions(true);
+			try {
+				picture.show(tree.imageOf(handle), tree.imageFitOf(handle));
+				picture.place(self.rectOf(handle).size || Size(), self.backingScale);
+				peer.canvas?.show(tree.drawingOf(handle), self.backingScale);
+			} finally {
+				CATransaction_commit();
+			}
+		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
 		}
@@ -755,6 +782,11 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
+		PictureLayer? picture = peer.picture;
+		if (picture != null) {
+			picture.place(Size(width, height), self.backingScale);
+			peer.canvas?.setScale(self.backingScale);
+		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));

@@ -101,7 +101,8 @@ public class Canvas {
 		self.shapes.push(Shape(ShapeKind.Text, ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1));
 	}
 
-	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes.
+	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes. The backend may keep a copy of its
+	/// pixels for as long as the canvas draws it, so give it another picture to show other pixels.
 	public void picture(Image picture, Rect area) {
 		self.pictures.push(picture);
 		self.shapes.push(Shape(ShapeKind.Picture, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), content = self.pictures.length - 1));

@@ -170,8 +170,8 @@ ObjcSel actionSelector() {
 	}
 }
 
-/// An `NSImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
-NSImage? nsImageOf(Image image) {
+/// A `CGImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
+CGImage? cgImageOf(Image image) {
 	NSData? data = NSData_dataWithBytes_length(image.bytes);
 	if (data == null) {
 		return null;
@@ -180,21 +180,12 @@ NSImage? nsImageOf(Image image) {
 	if (provider == null) {
 		return null;
 	}
-	CGColorSpace? cs = CGColorSpaceCreateDeviceRGB();
+	// Named, so that a display with more colors shows the same ones.
+	CGColorSpace? cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB());
 	if (cs == null) {
 		return null;
 	}
-	CGImage? cgImg = CGImageCreate(image.width, image.height, RGBA_BITS_PER_COMPONENT, RGBA_BITS_PER_PIXEL, image.strideBytes, cs, CG_IMAGE_ALPHA_LAST, provider, null, true, CG_RENDERING_INTENT_DEFAULT);
-	if (cgImg == null) {
-		return null;
-	}
-	f64 lw = f64(image.width) / image.backingScale;
-	f64 lh = f64(image.height) / image.backingScale;
-	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
-		return null;
-	}
-	NSImage? made = NSImage_alloc();
-	return made != null ? NSImage_initWithCGImage_size(made, cgImg, CGSize(lw, lh)) : null;
+	return CGImageCreate(image.width, image.height, RGBA_BITS_PER_COMPONENT, RGBA_BITS_PER_PIXEL, image.strideBytes, cs, CG_IMAGE_ALPHA_LAST, provider, null, true, CG_RENDERING_INTENT_DEFAULT);
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.
@@ -266,11 +257,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 			}
 			return iv;
 		case ControlKind.Canvas:
-			NSView? cv = NSImageView_new();
-			if (cv != null) {
-				NSImageView_setImageScaling(cv, APPKIT_IMAGE_SCALE_AXES);
-			}
-			return cv;
+			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.WebView:
 			return makeFlippedView("BtrcUiFlippedView");
 	}
@@ -427,22 +414,10 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSButton_setImage(v, null);
 		}
 	}
-	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
-		Image? image = tree.imageOf(handle);
-		if (image != null) {
-			NSImage? uploaded = nsImageOf(image);
-			if (uploaded != null) {
-				NSImageView_setImage(v, uploaded);
-			}
-		} else {
-			IconKind ic = tree.iconOf(handle);
-			if (kind == ControlKind.Image && ic != IconKind.None) {
-				NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
-				NSImageView_setImage(v, sym);
-			} else {
-				NSImageView_setImage(v, null);
-			}
-		}
+	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && kind == ControlKind.Image) {
+		// A picture has a layer of its own, which `PictureLayer` shows over this.
+		IconKind ic = tree.imageOf(handle) == null ? tree.iconOf(handle) : IconKind.None;
+		NSImageView_setImage(v, ic == IconKind.None ? null : NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null));
 	}
 	if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog)) {
 		MaterialKind mat = tree.materialOf(handle);

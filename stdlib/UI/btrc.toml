@@ -25,6 +25,7 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
+	"Backends/AppKitDrawing.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitWake.btrc",
 	"Backends/AppKitWindow.btrc",
@@ -49,7 +50,8 @@ sdk-header = [
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
-	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h",
+	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
+	"Foundation/NSNull.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTStringAttributes.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
@@ -69,7 +71,16 @@ symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
 	"CGDataProviderCreateWithCFData", "CGImageCreate",
 	"CGBitmapContextCreate", "CGContextSetFillColorWithColor", "CGContextFillRect", "CGContextFlush",
-	"CGContextTranslateCTM", "CGContextScaleCTM",
+	"CGContextTranslateCTM", "CGContextScaleCTM", "CGContextSaveGState", "CGContextRestoreGState", "CGContextClipToRect",
+	"CGContextMoveToPoint", "CGContextAddLineToPoint", "CGContextAddArcToPoint", "CGContextAddRect", "CGContextClosePath",
+	"CGContextFillPath", "CGContextStrokePath", "CGContextSetLineWidth", "CGContextSetStrokeColorWithColor",
+	"CGContextDrawImage", "CGContextSetTextPosition",
+	"CGColorSpaceCreateWithName", "kCGColorSpaceSRGB",
+	"CTLineCreateWithAttributedString", "CTLineGetTypographicBounds", "CTLineDraw",
+	"kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
+	"NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:", "NSMutableDictionary.dictionaryWithCapacity:",
+	"NSMutableDictionary.setObject:forKey:", "NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:",
+	"NSNumber.numberWithBool:", "NSNull.null",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
@@ -126,6 +137,10 @@ symbols = [
 	"NSScrollView.setDrawsBackground:",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
+	"CALayer.layer", "CALayer.setDelegate:", "CALayer.setActions:", "CALayer.setNeedsDisplay", "CALayer.setNeedsDisplayOnBoundsChange:",
+	"CALayer.setContents:", "CALayer.setContentsScale:", "CALayer.contentsScale", "CALayer.contentsAreFlipped", "CALayer.bounds",
+	"CALayer.setFrame:", "CALayer.addSublayer:", "CALayer.setMasksToBounds:", "CALayer.setMagnificationFilter:",
+	"kCAFilterNearest", "kCAFilterLinear", "NSView.setLayer:",
 	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
 	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
@@ -155,7 +170,12 @@ NSView = { types = [
 ] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
-NSString = { types = ["NSString"] }
+NSString = { types = ["NSString", "CFStringRef"] }
+NSFont = { types = ["NSFont"] }
+NSNumber = { types = ["NSNumber"] }
+NSNull = { types = ["NSNull"] }
+NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
+NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSMenuItem = { types = ["NSMenuItem"] }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
@@ -175,6 +195,13 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
+CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
+"CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
+"CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
+# All three put a value into a dictionary. Each has one type of value here.
+"NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
+"NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
+"NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
 "NSText.delegate" = { result = "nullable_handle:NSView" }
 "NSWindow.fieldEditor:forObject:" = { parameters = { object = "nullable_handle:NSView" } }
 "NSStandardKeyBindingResponding.insertText:" = { parameters = { insertString = "handle:NSString" } }
@@ -270,6 +297,20 @@ methods = [
 	] },
 	{ name = "onEnded", selector = "controlTextDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# Core Animation calls it on the main thread when a canvas has to be drawn.
+[[native.bindings.delegates]]
+name = "UICanvasPainter"
+objc-name = "BtrcUiCanvasPainter"
+thread = "ui"
+super = "NSObject"
+protocols = ["CALayerDelegate"]
+methods = [
+	{ name = "onDraw", selector = "drawLayer:inContext:", c-result = "void", result = "void", encoding = "v@:@^v", params = [
+		{ name = "layer", c-type = "uintptr_t", type = "u64" },
+		{ name = "context", c-type = "struct CGContext *", role = "handle", handle = "CGContext" },
 	] },
 ]
 
