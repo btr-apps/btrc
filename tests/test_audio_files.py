@@ -396,15 +396,17 @@ void main() {
 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 16);
 	AudioEngine audio = engineOf(devices);
 	AudioPlayer player = audio.openFile(path);
+	player.seconds.value = 30.0;
 	player.play();
 	for (i64 i = 0; i < 10; i += 1) {
 		i64 place = 1 + i % 2 * 50;
-		until(devices, f"sound {i}", () => player.sound.state == AudioStreamState.Running && last(devices, 0) != 0.0);
+		until(devices, f"sound {i}", () => player.sound.state == AudioStreamState.Running && frameOf(last(devices, 0)) > 240000);
 		player.seconds.value = f64(place);
-		// Stops within the fade: the last sample is between two places then.
-		i64 end = Clock.monotonicNanos() + 2000000000;
+		// Stops within the fade: the last sample is between two places then. The sound itself gets to frame 265,000 only after three
+		// seconds, which is more than these blocks.
 		bool isMixed = false;
-		while (!isMixed && Clock.monotonicNanos() < end) {
+		for (i64 block = 0; !isMixed && block < 8000; block += 1) {
+			MainThread.waitForValues(300000);
 			devices.run(0.0003);
 			f64 frame = f64(last(devices, 0)) * 8388608.0;
 			isMixed = frame > 20000.0 && frame < 230000.0 || frame > 265000.0 && frame < 395000.0;
