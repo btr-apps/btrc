@@ -244,12 +244,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     if setter:
         feature.setter_for = str(setter.values[0])
         feature.part, feature.part_call = setter.named.get("part"), setter.named.get("around")
-    feature.unwritten = [index for index, p in enumerate(feature.parameters)
-                         if any(each.name in UNWRITTEN for each in p.annotations)
-                         or (p.has("binds") and p.takes == "Number")
-                         or (p.has("variant") and p.takes == "Number")
-                         or (p.has("result") and p.takes == "Variable")
-                         or (p.has("super") and not p.has("memberOf"))]
+    feature.unwritten = [index for index, p in enumerate(feature.parameters) if any(
+        each.name in UNWRITTEN for each in p.annotations) or p.has("super") and not p.has("memberOf") or (
+        p.has("binds") or p.has("variant")) and p.takes == "Number" or p.has("result") and p.takes == "Variable"]
     if feature.variadic is not None:
         for index, p in enumerate(feature.parameters):
             is_var_bind = (p.has("binds") and p.takes == "code"

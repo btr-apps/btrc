@@ -1,0 +1,658 @@
+//! CxxHeaders: the classes, functions and enums in the preprocessed headers of a C++ library.
+//!
+//! It reads only what a binding can use, and passes over templates and private parts. The types stay as the headers write them: what
+//! they are is a question for the compiler, which `CxxQuestions` asks.
+
+import DeclarationReaders.CxxTokens;
+
+public enum CxxAccess { Public, Protected, Private }
+
+public class CxxParameter {
+	/// As the header has it, or "".
+	public string name = "";
+	/// The tokens of its type with a space between them.
+	public string type = "";
+	/// The tokens of its default value, or "".
+	public string value = "";
+
+	public CxxParameter() {}
+}
+
+public class CxxFunction {
+	/// The class with its namespaces, such as `QWidget` or `pugi::xml_node`, or "" for a function outside of one.
+	public const string owner;
+	public const string name;
+	public string result = "";
+	public Vector<CxxParameter> parameters = [];
+	public CxxAccess access = CxxAccess.Public;
+	public bool isConst = false;
+	public bool isStatic = false;
+	/// Whether a class can replace it. One that replaces another without saying so isn't known here.
+	public bool isVirtual = false;
+	/// Whether there is none, or it can't be called.
+	public bool isDeleted = false;
+	/// Whether an object tells others with it that something has happened, as the convention's mark says.
+	public bool isSignal = false;
+	/// Whether the headers have what it does, so that the library may not have it.
+	public bool isInHeaders = false;
+	/// Why a binding can't have it, or "".
+	public string trouble = "";
+
+	public CxxFunction(string owner, string name) {
+		self.owner = owner;
+		self.name = name;
+	}
+
+	public bool isConstructor { get => self.name == lastName(self.owner); }
+
+	/// The types of its parameters without `const` and `&`, as a name in `symbols` has them: `int,Qt::GlobalColor`.
+	public string signature { get => string.join(self.parameters.map<string>((each) => plainType(each.type)), ","); }
+}
+
+public class CxxClass {
+	public const string name;
+	/// The classes that are named as its public bases.
+	public const Vector<string> bases = [];
+	public const Vector<CxxFunction> functions = [];
+	/// What an object has in memory beside its bases: each name with its type.
+	public const Vector<CxxParameter> fields = [];
+	/// Whether there is something else in it, such as an array or a union, or a field of a few bits.
+	public bool hasOtherFields = false;
+	/// Whether no class can have it as its base.
+	public bool isFinal = false;
+	/// Whether only the library may end its objects.
+	public bool hasPrivateEnd = false;
+
+	public CxxClass(string name) {
+		self.name = name;
+	}
+}
+
+public class CxxEnum {
+	/// The names of its values.
+	public const Vector<string> values = [];
+	/// Whether the values belong to the enum, as in `enum class`.
+	public const bool isScoped;
+
+	public CxxEnum(bool isScoped) {
+		self.isScoped = isScoped;
+	}
+}
+
+/// The last part of a name: `xml_node` of `pugi::xml_node`.
+public string lastName(string name) {
+	i64 at = name.lastIndexOf("::");
+	return at < 0 ? name : name.sliceFrom(at + 2);
+}
+
+/// The type `const QString &` as `QString`, without spaces.
+public string plainType(string type) {
+	return string.join(type.split(" ").filter((word) => word != "const" && word != "&" && word != "&&"), "");
+}
+
+/// Whether a class can begin with `word`.
+bool isClassWord(string word) {
+	switch (word) {
+		case "class", "struct", "union":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether `word` stands before a declaration and says nothing of its type.
+bool isPlainWord(string word) {
+	switch (word) {
+		case "virtual", "static", "inline", "constexpr", "consteval", "constinit", "explicit", "extern", "friend", "mutable", "__inline", "__inline__", "__extension__", "thread_local":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether a group in round brackets after `word` isn't the parameters of a function.
+bool isGroupWord(string word) {
+	switch (word) {
+		case "__attribute__", "alignas", "decltype", "noexcept", "__declspec", "explicit", "requires":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether `word` is in the name of a type of C++ itself, which can have several.
+bool isTypeWord(string word) {
+	switch (word) {
+		case "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "wchar_t", "char8_t", "char16_t", "char32_t", "auto", "__int128":
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether `word` stands before the name of a type.
+bool isTypeMark(string word) {
+	switch (word) {
+		case "const", "volatile", "struct", "class", "enum", "union", "typename":
+			return true;
+		default:
+			return false;
+	}
+}
+
+public class CxxHeaders {
+	public const Map<string, CxxClass> classes = {};
+	public const Map<string, CxxEnum> enums = {};
+	/// The functions outside of classes.
+	public const Vector<CxxFunction> functions = [];
+	/// The functions of classes that the headers define outside of the class.
+	public const Set<string> defined = Set<string>();
+	private const CxxTokens tokens;
+	private const Vector<string> words;
+	/// The words after `public` that mark signals.
+	private const Set<string> signalMarks;
+
+	public CxxHeaders(string text, Set<string> signalMarks, Set<string> folders) {
+		CxxTokens tokens = CxxTokens(text, folders);
+		self.tokens = tokens;
+		self.words = tokens.words;
+		self.signalMarks = signalMarks;
+		self.scope("", null, 0, tokens.words.length);
+	}
+
+	private string wordAt(i64 at) {
+		return at < self.words.length ? self.words[at] : "";
+	}
+
+	/// Reads the declarations from `start` to `end`, in a namespace or, with `owner`, in a class.
+	private void scope(string prefix, CxxClass? owner, i64 start, i64 end) {
+		CxxAccess access = owner == null ? CxxAccess.Public : CxxAccess.Private;
+		bool isSignal = false;
+		i64 at = start;
+		while (at < end) {
+			string word = self.words[at];
+			CxxAccess? said = accessNamed(word);
+			if (word == ";") {
+				at += 1;
+			} else if (said != null) {
+				i64 colon = at + 1;
+				isSignal = false;
+				while (colon < end && self.words[colon] != ":") {
+					isSignal = isSignal || self.signalMarks.has(self.words[colon]);
+					colon += 1;
+				}
+				access = said;
+				at = colon + 1;
+			} else if (word == "namespace" || word == "inline" && self.wordAt(at + 1) == "namespace") {
+				at = self.namespace(prefix, at, end);
+			} else if (word == "extern" && self.wordAt(at + 1).startsWith("\"") && self.wordAt(at + 2) == "{") {
+				self.scope(prefix, owner, at + 3, self.tokens.ends[at + 2]);
+				at = self.tokens.ends[at + 2] + 1;
+			} else if (word == "template") {
+				at = self.after(self.tokens.afterAngles(at + 1, end), end);
+			} else if (word == "using" || word == "typedef" || word == "static_assert") {
+				at = self.afterStatement(at, end);
+			} else if (word == "enum") {
+				at = self.enumeration(prefix, at, end);
+			} else if (isClassWord(word) && self.bodyOf(at, end) > 0) {
+				at = self.classAt(prefix, at, end, access != CxxAccess.Private);
+			} else {
+				i64 next = self.after(at, end);
+				if (word != "friend") {
+					self.member(prefix, owner, access, isSignal, at, next);
+				}
+				at = next;
+			}
+		}
+	}
+
+	private i64 namespace(string prefix, i64 start, i64 end) {
+		i64 at = self.words[start] == "inline" ? start + 2 : start + 1;
+		string name = "";
+		while (at < end && self.words[at] != "{" && self.words[at] != ";" && self.words[at] != "=") {
+			if (self.words[at] == "::" || self.tokens.isWord(at) && !isGroupWord(self.words[at])) {
+				name = f"{name}{self.words[at]}";
+			}
+			at = self.tokens.ends[at] + 1;
+		}
+		if (self.wordAt(at) != "{") {
+			return self.afterStatement(at, end);
+		}
+		self.scope(name.isEmpty || self.words[start] == "inline" ? prefix : f"{prefix}{name}::", null, at + 1, self.tokens.ends[at]);
+		return self.tokens.ends[at] + 1;
+	}
+
+	/// The place after the next `;` that is in no brackets.
+	private i64 afterStatement(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end && self.words[at] != ";") {
+			at = self.tokens.ends[at] + 1;
+		}
+		return at + 1;
+	}
+
+	/// The place after the declaration at `start`, which ends with a `;` or with the body of a function or a class.
+	private i64 after(i64 start, i64 end) {
+		i64 at = start;
+		bool isClass = false;
+		bool hasInit = false;
+		bool isOperator = false;
+		bool hasGroup = false;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == ";") {
+				return at + 1;
+			}
+			isClass = isClass || isClassWord(word) && !hasGroup || word == "enum" && !hasGroup;
+			isOperator = isOperator || word == "operator";
+			hasInit = hasInit || word == "=" && !hasGroup && !isOperator;
+			hasGroup = hasGroup || word == "(";
+			if (word == "{" && !isClass && !hasInit) {
+				// `: name{value}` gives a field its value. The body comes after the last of them.
+				bool isValue = at > start && (self.tokens.isWord(at - 1) || self.words[at - 1] == ">") && self.hasFields(start, at);
+				if (!isValue) {
+					return self.tokens.ends[at] + 1;
+				}
+			}
+			bool isOpening = word == "<" && at > start && self.tokens.isWord(at - 1) && !isOperator && !hasGroup;
+			at = isOpening ? self.tokens.afterAngles(at, end) : self.tokens.ends[at] + 1;
+		}
+		return end;
+	}
+
+	/// Whether the values of fields begin between `start` and `end`: a `:` after the parameters.
+	private bool hasFields(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			if (self.words[at] == ":") {
+				return true;
+			}
+			at = self.tokens.ends[at] + 1;
+		}
+		return false;
+	}
+
+	/// Where the body of the class begins that is declared at `start`, or 0 if there is none here.
+	private i64 bodyOf(i64 start, i64 end) {
+		i64 at = start + 1;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == "{") {
+				return at;
+			}
+			if (word == ";" || word == "(" && !isGroupWord(self.words[at - 1]) || word == "=" || word == "*" || word == "&") {
+				return 0;
+			}
+			at = word == "<" ? self.tokens.afterAngles(at, end) : self.tokens.ends[at] + 1;
+		}
+		return 0;
+	}
+
+	private i64 classAt(string prefix, i64 start, i64 end, bool isSeen) {
+		i64 body = self.bodyOf(start, end);
+		i64 close = self.tokens.ends[body];
+		string name = "";
+		bool isFinal = false;
+		bool isTemplate = false;
+		i64 at = start + 1;
+		while (at < body && self.words[at] != ":") {
+			string word = self.words[at];
+			if (word == "final") {
+				isFinal = true;
+			} else if (word == "::") {
+				name = f"{name}::";
+			} else if (word == "<") {
+				isTemplate = true;
+			} else if (self.tokens.isWord(at) && !isGroupWord(word)) {
+				name = name.endsWith("::") ? f"{name}{word}" : word;
+			}
+			at = self.tokens.ends[at] + 1;
+		}
+		if (!name.isEmpty && !isTemplate && isSeen) {
+			CxxClass made = CxxClass(f"{prefix}{name}");
+			made.isFinal = isFinal;
+			self.basesOf(made, at + 1, body, self.words[start] != "class");
+			self.classes[made.name] = made;
+			// What stands before the first `public:` in a struct is public.
+			if (self.words[start] == "class") {
+				self.scope(f"{made.name}::", made, body + 1, close);
+			} else {
+				self.structScope(made, body + 1, close);
+			}
+		}
+		i64 next = self.afterStatement(close + 1, end);
+		if (next > close + 2 && prefix.endsWith("::")) { // a field whose type stands before it
+			CxxClass? around = self.classes[prefix.slice(0, prefix.length - 2)];
+			if (around != null) {
+				around.hasOtherFields = true;
+			}
+		}
+		return next;
+	}
+
+	/// The body of a struct, which begins with public declarations.
+	private void structScope(CxxClass made, i64 start, i64 end) {
+		i64 at = start;
+		while (at < end && accessNamed(self.words[at]) == null) {
+			at = self.words[at] == "<" ? self.tokens.afterAngles(at, end) : self.tokens.ends[at] + 1;
+		}
+		self.scope(f"{made.name}::", made, at, end);
+		self.publicPart(made, start, at);
+	}
+
+	private void publicPart(CxxClass made, i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == ";") {
+				at += 1;
+			} else if (word == "template") {
+				at = self.after(self.tokens.afterAngles(at + 1, end), end);
+			} else if (word == "using" || word == "typedef" || word == "static_assert") {
+				at = self.afterStatement(at, end);
+			} else if (word == "enum") {
+				at = self.enumeration(f"{made.name}::", at, end);
+			} else if (isClassWord(word) && self.bodyOf(at, end) > 0) {
+				at = self.classAt(f"{made.name}::", at, end, true);
+			} else {
+				i64 next = self.after(at, end);
+				if (word != "friend") {
+					self.member("", made, CxxAccess.Public, false, at, next);
+				}
+				at = next;
+			}
+		}
+	}
+
+	private void basesOf(CxxClass made, i64 start, i64 end, bool isStruct) {
+		string name = "";
+		bool isPublic = isStruct;
+		i64 at = start;
+		while (at <= end) {
+			string word = self.words[at];
+			CxxAccess? said = accessNamed(word);
+			if (at == end || word == ",") {
+				if (!name.isEmpty && isPublic) {
+					made.bases.push(name);
+				}
+				name = "";
+				isPublic = isStruct;
+				at += 1;
+				continue;
+			}
+			if (said != null) {
+				isPublic = said == CxxAccess.Public;
+			} else if (word == "<") {
+				i64 after = self.tokens.afterAngles(at, end);
+				name = f"{name}{string.join(self.words.slice(at, after), " ")}";
+				at = after;
+				continue;
+			} else if (word != "virtual") {
+				name = f"{name}{word}";
+			}
+			at += 1;
+		}
+	}
+
+	private i64 enumeration(string prefix, i64 start, i64 end) {
+		i64 at = start + 1;
+		bool isScoped = isClassWord(self.wordAt(at));
+		at += isScoped ? 1 : 0;
+		string name = "";
+		while (at < end && self.words[at] != "{" && self.words[at] != ";") {
+			if (name.isEmpty && self.tokens.isWord(at) && !isGroupWord(self.words[at])) {
+				name = self.words[at];
+			}
+			at = self.tokens.ends[at] + 1;
+		}
+		if (self.wordAt(at) != "{") {
+			return at + 1;
+		}
+		i64 close = self.tokens.ends[at];
+		CxxEnum made = CxxEnum(isScoped);
+		bool isName = true;
+		for (i64 i = at + 1; i < close; i = self.tokens.ends[i] + 1) {
+			if (isName && self.tokens.isWord(i)) {
+				made.values.push(self.words[i]);
+				isName = false;
+			}
+			isName = isName || self.words[i] == ",";
+		}
+		if (!name.isEmpty) {
+			self.enums[f"{prefix}{name}"] = made;
+		}
+		return self.afterStatement(close + 1, end);
+	}
+
+	/// Reads the declaration of a function or a field from `start` to `end`.
+	private void member(string prefix, CxxClass? owner, CxxAccess access, bool isSignal, i64 start, i64 end) {
+		i64 open = self.parametersOf(start, end);
+		if (open > 0 && access != CxxAccess.Private) {
+			self.function(prefix, owner, access, isSignal, start, open, end);
+		} else if (open > 1 && owner != null) {
+			owner.hasPrivateEnd = owner.hasPrivateEnd || self.words[open - 2] == "~";
+		} else if (open == 0 && owner != null) {
+			self.field(owner, start, end);
+		}
+	}
+
+	private void field(CxxClass owner, i64 start, i64 end) {
+		Vector<string> type = [];
+		i64 at = start;
+		while (at < end && self.words[at] != ";" && self.words[at] != "=" && self.words[at] != "{") {
+			string word = self.words[at];
+			if (word == "static" || word == "Q_OBJECT") {
+				return;
+			}
+			if (word == "[" && self.wordAt(at + 1) == "[") {
+				at = self.tokens.ends[at] + 1;
+				continue;
+			}
+			if (word == ":" || word == "," || word == "[" || word == "(") {
+				owner.hasOtherFields = true;
+				return;
+			}
+			if (!isPlainWord(word)) {
+				type.push(word);
+			}
+			at += 1;
+		}
+		if (type.length < 2) {
+			return;
+		}
+		CxxParameter field = CxxParameter();
+		field.name = type[type.length - 1];
+		type.pop();
+		field.type = string.join(type, " ");
+		owner.fields.push(field);
+	}
+
+	private void function(string prefix, CxxClass? owner, CxxAccess access, bool isSignal, i64 start, i64 open, i64 end) {
+		i64 first = open - 1;
+		string name = self.words[first];
+		for (i64 i = start; i < open; i += 1) {
+			if (self.words[i] == "operator") {
+				first = i;
+				name = string.join(self.words.slice(i, open), "");
+				break;
+			}
+		}
+		bool isDestructor = first > start && self.words[first - 1] == "~";
+		if (first > start && self.words[first - 1] == "::") { // what is declared elsewhere gets its body here
+			i64 from = first;
+			while (from >= start + 2 && self.words[from - 1] == "::") {
+				from -= 2;
+			}
+			self.defined.add(f"{prefix}{string.join(self.words.slice(from, first + 1), "")}");
+			return;
+		}
+		CxxFunction made = CxxFunction(owner == null ? "" : owner.name, isDestructor ? f"~{name}" : (owner == null ? f"{prefix}{name}" : name));
+		made.access = access;
+		made.isSignal = isSignal;
+		i64 last = isDestructor ? first - 1 : first;
+		Vector<string> result = [];
+		i64 at = start;
+		while (at < last) {
+			string word = self.words[at];
+			made.isStatic = made.isStatic || word == "static";
+			made.isVirtual = made.isVirtual || word == "virtual";
+			if (word == "[" || isGroupWord(word) && word != "decltype") {
+				at = self.tokens.ends[word == "[" ? at : at + 1] + 1;
+				continue;
+			}
+			if (!isPlainWord(word)) {
+				result.push(word);
+			}
+			at += 1;
+		}
+		made.result = string.join(result, " ");
+		self.readParameters(made, open + 1, self.tokens.ends[open]);
+		self.readRest(made, self.tokens.ends[open] + 1, end);
+		if (made.result.isEmpty && !made.isConstructor && !isDestructor) {
+			return; // a macro with a value
+		}
+		if (owner != null) {
+			owner.functions.push(made);
+		} else {
+			self.functions.push(made);
+		}
+	}
+
+	/// Where the parameters begin in the declaration of a function, or 0 if it's one of something else.
+	private i64 parametersOf(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == "operator") {
+				i64 open = self.wordAt(at + 1) == "(" ? at + 3 : at + 1;
+				while (open < end && self.words[open] != "(") {
+					open += 1;
+				}
+				return open < end ? open : 0;
+			}
+			if (word == ";" || word == "=" || word == "{" || word == ":") {
+				return 0;
+			}
+			if (word == "(") {
+				bool isNamed = at > start && self.tokens.isWord(at - 1) && !isTypeWord(self.words[at - 1]);
+				return isNamed ? at : 0;
+			}
+			if (isGroupWord(word) && self.wordAt(at + 1) == "(") {
+				at = self.tokens.ends[at + 1] + 1;
+			} else {
+				at = word == "<" ? self.tokens.afterAngles(at, end) : self.tokens.ends[at] + 1;
+			}
+		}
+		return 0;
+	}
+
+	private void readParameters(CxxFunction made, i64 start, i64 end) {
+		i64 begin = start;
+		i64 at = start;
+		while (at <= end) {
+			if (at == end || self.words[at] == ",") {
+				if (at > begin) {
+					self.parameter(made, begin, at);
+				}
+				begin = at + 1;
+				at += 1;
+			} else {
+				at = self.words[at] == "<" && self.tokens.isWord(at - 1) ? self.tokens.afterAngles(at, end) : self.tokens.ends[at] + 1;
+			}
+		}
+		if (made.parameters.length == 1 && made.parameters[0].type == "void") {
+			made.parameters.clear();
+		}
+	}
+
+	private void parameter(CxxFunction made, i64 start, i64 end) {
+		CxxParameter parameter = CxxParameter();
+		i64 stop = start;
+		while (stop < end && self.words[stop] != "=") {
+			stop = self.words[stop] == "<" ? self.tokens.afterAngles(stop, end) : self.tokens.ends[stop] + 1;
+		}
+		if (stop < end) {
+			parameter.value = string.join(self.words.slice(stop + 1, end), " ");
+		}
+		Vector<string> type = [];
+		i64 at = start;
+		while (at < stop) {
+			string word = self.words[at];
+			if (word == "[" && self.wordAt(at + 1) == "[") {
+				at = self.tokens.ends[at] + 1;
+				continue;
+			}
+			if (word == "(" || word == "[" || word == "...") {
+				made.trouble = f"its parameter '{string.join(self.words.slice(start, stop), " ")}' is a function, an array or a list";
+			}
+			type.push(word);
+			at += 1;
+		}
+		if (hasName(type)) {
+			parameter.name = type[type.length - 1];
+			type.pop();
+		}
+		parameter.type = string.join(type, " ");
+		made.parameters.push(parameter);
+	}
+
+	/// What stands after the parameters: `const`, `override`, `= 0` and so on.
+	private void readRest(CxxFunction made, i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == "const") {
+				made.isConst = true;
+			} else if (word == "override" || word == "final") {
+				made.isVirtual = true;
+			} else if (word == "->") {
+				i64 from = at + 1;
+				while (at < end && self.words[at] != "{" && self.words[at] != ";") {
+					at += 1;
+				}
+				made.isInHeaders = self.wordAt(at) == "{";
+				made.result = string.join(self.words.slice(from, at), " ");
+				return;
+			} else if (word == "=") {
+				made.isDeleted = self.wordAt(at + 1) == "delete";
+				made.isInHeaders = self.wordAt(at + 1) == "default";
+				return;
+			} else if (word == "{" || word == ";" || word == ":") {
+				made.isInHeaders = word != ";";
+				return;
+			}
+			at = self.tokens.ends[at] + 1;
+		}
+	}
+}
+
+CxxAccess? accessNamed(string word) {
+	switch (word) {
+		case "public":
+			return CxxAccess.Public;
+		case "protected":
+			return CxxAccess.Protected;
+		case "private":
+			return CxxAccess.Private;
+		default:
+			return null;
+	}
+}
+
+/// Whether the last word of a parameter is its name, and not a part of its type.
+bool hasName(Vector<string> type) {
+	if (type.length < 2) {
+		return false;
+	}
+	string last = type[type.length - 1];
+	string before = type[type.length - 2];
+	if (!isNameByte(last.byteAt(0)) || isTypeWord(last) || isTypeMark(last) || before == "::") {
+		return false;
+	}
+	for (i64 i = 0; i < type.length - 1; i += 1) {
+		if (isNameByte(type[i].byteAt(0)) && !isTypeMark(type[i])) {
+			return true;
+		}
+	}
+	return false;
+}

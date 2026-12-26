@@ -1,0 +1,61 @@
+//! The Windows Runtime: how the types in a file with metadata (`.winmd`) are written in C and in btrc.
+//!
+//! No build reads such a file. `btrc-build bind` has tools/declaration-readers make a package of it, by these words: C declarations,
+//! which are COM's, for a class of the Windows Runtime is a set of COM interfaces, and the classes of btrc over them.
+
+@reader(winmd)
+convention winrt;
+
+// A type of the metadata, how it's written where the number of an interface is made of it, its type in C, and in btrc.
+// `-` is for a record that C gets as the one number in it: its name is made of its fields.
+@syntax("Boolean b1 bool bool", "Char16 c2 uint16_t u16", "Int8 i1 int8_t i8", "UInt8 u1 uint8_t u8",
+	"Int16 i2 int16_t i16", "UInt16 u2 uint16_t u16", "Int32 i4 int32_t i32", "UInt32 u4 uint32_t u32",
+	"Int64 i8 int64_t i64", "UInt64 u8 uint64_t u64", "Single f4 float f32", "Double f8 double f64",
+	"String string HSTRING string", "Object cinterface(IInspectable) IWinRT_Object* RuntimeObject?",
+	"System.Guid g16 WinRT_GUID WinRT_GUID", "Windows.Foundation.EventRegistrationToken - int64_t i64",
+	"Windows.Foundation.TimeSpan - int64_t i64", "Windows.Foundation.DateTime - int64_t i64")
+syntax runtime_types;
+
+// How an array of numbers is read out of memory: the type in btrc, its size, and the function.
+@syntax("u8 1 readByteAt", "u16 2 readU16At", "i32 4 readI32At", "u32 4 readU32At", "i64 8 readI64At", "u64 8 readU64At", "f32 4 readF32At",
+	"f64 8 readF64At")
+syntax runtime_reads;
+
+// What each file of declarations begins with, a name and its declaration.
+@syntax("HRESULT typedef long HRESULT;", "HSTRING typedef struct HSTRING__ *HSTRING;",
+	"WinRT_Memory typedef struct WinRT_Memory WinRT_Memory;",
+	"WinRT_GUID typedef struct WinRT_GUID { uint32_t Data1; uint16_t Data2; uint16_t Data3; uint8_t Data4[8]; } WinRT_GUID;")
+syntax runtime_declarations;
+
+// The interfaces of lists and maps, whose classes get all of their members, and the four that a list of the program has.
+@syntax("Windows.Foundation.Collections.IVector`1", "Windows.Foundation.Collections.IVectorView`1", "Windows.Foundation.Collections.IIterable`1",
+	"Windows.Foundation.Collections.IIterator`1", "Windows.Foundation.Collections.IMap`2", "Windows.Foundation.Collections.IMapView`2",
+	"Windows.Foundation.Collections.IKeyValuePair`2")
+syntax runtime_collections;
+@syntax("Windows.Foundation.Collections.IVector`1", "Windows.Foundation.Collections.IVectorView`1", "Windows.Foundation.Collections.IIterable`1",
+	"Windows.Foundation.Collections.IIterator`1")
+syntax runtime_list;
+
+// The functions that begin the table of every interface: three of IUnknown, and three of IInspectable, which a delegate lacks.
+@syntax("QueryInterface", "AddRef", "Release")
+syntax runtime_unknown;
+@syntax("GetIids", "GetRuntimeClassName", "GetTrustLevel")
+syntax runtime_inspectable;
+// The numbers of IUnknown and IInspectable, which the object of a program around one of Windows is itself.
+@syntax("00000000-0000-0000-c000-000000000046", "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90")
+syntax runtime_outer_ids;
+
+// The numbers of interfaces that every handler has beside its own: IAgileObject, for any thread may call one.
+@syntax("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90")
+syntax runtime_handler_ids;
+
+// The attributes of a class that name an interface to make an object with, or one with its static functions.
+@syntax("ActivatableAttribute")
+syntax runtime_activatable;
+@syntax("ComposableAttribute")
+syntax runtime_composable;
+@syntax("StaticAttribute")
+syntax runtime_static;
+// The attribute of an interface of a class whose functions a program can replace, with an object around the one of the class.
+@syntax("OverridableAttribute")
+syntax runtime_overridable;

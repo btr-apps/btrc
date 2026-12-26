@@ -836,15 +836,15 @@ def find_cuda_driver() -> Path | None:
 WINE_TELLS = {"WINEDEBUG": "fixme-all,err+all,warn+d3d,warn+d3d12,warn+dxgi,warn+vulkan", "VKD3D_DEBUG": "warn"}
 
 
-def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str]:
+def run_windows_program(exe: Path, tmp: Path, other_clears: int = 0) -> subprocess.CompletedProcess[str]:
     """Runs `exe` on Windows, or with Wine and no display. `driver_log` of the result has what Wine and vkd3d wrote.
-    An error that Direct3D's debug layer found fails the test."""
+    What Direct3D's debug layer found fails the test. `without_layer` says what `other_clears` is."""
     wine = find_wine()
     env = {k: x for k, x in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env |= {"WINEPREFIX": str(tmp / "wine"), "WINE_D3D_CONFIG": "renderer=vulkan", **WINE_TELLS, "WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}
     if wine is None:
         ran = subprocess.run([exe], capture_output=True, text=True, timeout=300, env=env)
-        ran.stdout = without_layer(ran.stdout)
+        ran.stdout = without_layer(ran.stdout, other_clears)
         return ran
     # Wine writes its own setup and font warnings to the host's stderr. Redirect inside Windows
     # so the test still sees every byte the program writes, including when it succeeds.
@@ -856,7 +856,7 @@ def run_windows_program(exe: Path, tmp: Path) -> subprocess.CompletedProcess[str
         raise RuntimeError(f"Wine did not launch {exe.name}: {ran.stderr}")
     ran.driver_log = "\n".join(line for line in ran.stderr.splitlines() if "Unsupported format" not in line)
     ran.stderr = errors.read_text()
-    ran.stdout = without_layer(ran.stdout)
+    ran.stdout = without_layer(ran.stdout, other_clears)
     return ran
 
 
@@ -868,7 +868,8 @@ class GpuD3d12LiveTests(unittest.TestCase):
             no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp)
+            # One scene has a background of its own.
+            proc = run_windows_program(build_d3d12_program(tmp, "LiveD3d12", LIVE_D3D12_SRC), tmp, other_clears=1)
         needs_gpu(proc)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         device, *lines = proc.stdout.splitlines()

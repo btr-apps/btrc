@@ -22,6 +22,8 @@ import Library.GPU.VulkanResources;
 struct VkStageSource {
 	const MemoryRange<u8> code;
 	string entryPoint;
+	/// What messages call the shader.
+	string name;
 	SPIRVInterface declared;
 
 	/// Reads `shader`'s SPIR-V for a device with `limits`.
@@ -35,10 +37,11 @@ struct VkStageSource {
 		}
 		self.code = bytes;
 		self.entryPoint = shader.entryPoint;
-		SPIRVInterface declared = reflectSPIRV(bytes, shader.entryPoint);
-		requireFloatModes(declared.floatModes, limits.floatModes, shader.entryPoint);
-		requireOneWay(declared.floatModes, SPV_MODE_DENORM_PRESERVE, SPV_MODE_DENORM_FLUSH_TO_ZERO, limits.denormsApart, shader.entryPoint);
-		requireOneWay(declared.floatModes, SPV_MODE_ROUNDING_RTE, SPV_MODE_ROUNDING_RTZ, limits.roundingApart, shader.entryPoint);
+		self.name = shader.name;
+		SPIRVInterface declared = reflectSPIRV(bytes, shader.entryPoint, shader.name);
+		requireFloatModes(declared.floatModes, limits.floatModes, shader.name);
+		requireOneWay(declared.floatModes, SPV_MODE_DENORM_PRESERVE, SPV_MODE_DENORM_FLUSH_TO_ZERO, limits.denormsApart, shader.name);
+		requireOneWay(declared.floatModes, SPV_MODE_ROUNDING_RTE, SPV_MODE_ROUNDING_RTZ, limits.roundingApart, shader.name);
 		self.declared = declared;
 	}
 
@@ -48,7 +51,7 @@ struct VkStageSource {
 		ci.pCode = number == 0 && self.declared.pushSlot == null ? self.code : self.declared.placeInSet(self.code, number);
 		VkShaderModule? mod = vkCreateShaderModule(dev, ci);
 		if (mod == null) {
-			throw StateError(f"vkCreateShaderModule returned null for '{self.entryPoint}'");
+			throw StateError(f"vkCreateShaderModule returned null for '{self.name}'");
 		}
 		return mod;
 	}
@@ -145,7 +148,7 @@ struct VkLayoutCache {
 				i64 at = i64(b.slot);
 				i64 first = bindingNumber(b.kind, 0);
 				if (at < first || at >= first + GPU_BIND_SLOTS) {
-					throw InvalidArgumentError(f"SPIR-V entry point '{source.entryPoint}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
+					throw InvalidArgumentError(f"SPIR-V entry point '{source.name}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
 				}
 				types[at] = vkDescriptorType(b.kind);
 				if (b.byteSize == 0) {

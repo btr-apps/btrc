@@ -1,0 +1,89 @@
+//! QtLives: the objects of Qt that the program knows, by their addresses, and the ones that it may have to end.
+
+import Library.Interop.Qt.{QtMemory, QtObject, Raw};
+
+class QtLives {
+	private const QtMemory memory;
+	private const Map<u64, QtLife> known = {};
+	/// The ones that the program has no reference to since the last look at them.
+	private const Vector<QtLife> left = [];
+	/// Asks for a call of `look` from the loop of Qt.
+	@ui Function<void()>? onLeft = null;
+	/// How many there may be before the ones that Qt has ended are taken out.
+	private i64 most = 64;
+
+	QtLives(QtMemory memory) {
+		self.memory = memory;
+	}
+
+	/// The life of the object at `address`, which is new if the program has just made it there.
+	QtLife begin(u64 address, bool isMade) {
+		QtLife? known = self.known[address];
+		if (known != null && !known.isOver) {
+			return known;
+		}
+		if (self.known.length >= self.most) {
+			self.sweep();
+		}
+		QtLife made = QtLife(self.memory, address, isMade);
+		self.known[address] = made;
+		return made;
+	}
+
+	private void sweep() {
+		Vector<u64> over = [];
+		for address, life in self.known {
+			if (life.isOver) {
+				over.push(address);
+			}
+		}
+		for address in over {
+			self.known.remove(address);
+		}
+		self.most = Math.max(64, self.known.length * 2);
+	}
+
+	/// The object of the program that stands for the one at `address`, or null.
+	QtObject? objectAt(u64 address) {
+		QtLife? life = self.known[address];
+		return life == null || life.isOver ? null : life.object;
+	}
+
+	QtLife? lifeAt(u64 address) {
+		return self.known[address];
+	}
+
+	/// An object of the program that stood for `life` is gone. Whether that ends the one of Qt shows a little later, because a
+	/// function may be giving it a parent just now.
+	void leave(QtLife life) {
+		if (life.count > 0) {
+			return;
+		}
+		if (!life.isMade) {
+			if (life.connections.isEmpty && self.known[life.address] === life) {
+				self.known.remove(life.address);
+			}
+			return;
+		}
+		if (life.isOver) {
+			return;
+		}
+		self.left.push(life);
+		@ui Function<void()>? onLeft = self.onLeft;
+		if (onLeft != null) {
+			onLeft();
+		}
+	}
+
+	/// Ends the objects that nobody has any more, neither the program nor a parent.
+	void look() {
+		Vector<QtLife> left = self.left.slice(0, self.left.length);
+		self.left.clear();
+		for life in left {
+			if (life.count == 0 && !life.isOver && life.parent == 0) {
+				self.known.remove(life.address);
+				QObject_deleteLater(life.address);
+			}
+		}
+	}
+}

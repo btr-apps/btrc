@@ -278,6 +278,10 @@ const i32 UIA_TREE = 50023;
 const i32 UIA_TREE_ITEM = 50024;
 const u32 DWMWA_TEXT_COLOR = 36;
 const u32 DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
+/// With `SetWindowThemeAttribute`: a title bar without the picture of the program, and without the menu behind it.
+const i32 WTA_NONCLIENT = 1;
+const u32 WTNCA_NODRAWICON = 2;
+const u32 WTNCA_NOSYSMENU = 4;
 const u32 WM_TIMER = 0x0113;
 const u32 WM_CUT = 0x0300;
 const u32 WM_PASTE = 0x0302;
