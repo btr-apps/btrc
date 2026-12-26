@@ -22,9 +22,9 @@ from test_interop_safety import Interop  # noqa: E402
 from btrc import bind_headers, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
-TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
+TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android29",
            "web": "wasm32-wasi", "linux aarch64": "aarch64-linux-gnu", "windows aarch64": "aarch64-windows-gnu",
-           "android x86_64": "x86_64-linux-android28"}
+           "android x86_64": "x86_64-linux-android29"}
 if sys.platform == "darwin":
     TRIPLES.update(macos="arm64-apple-macosx", ios="arm64-apple-ios")  # the target's flags say which version
 # What depends on the version of a compiler or on its flags, and isn't in the tables. Zig, the compiler for Windows,
