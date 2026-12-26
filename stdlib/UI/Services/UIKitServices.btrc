@@ -67,8 +67,11 @@ class UIKitMenu implements IMenuPeer {
 
 	public void show(Vector<MenuEntry> entries) {
 		if (!self.isClosed) {
+			bool isOther = self.bar != null && !haveSameRows(self.entries, entries);
 			self.entries = entries;
-			self.bar?.renew();
+			if (isOther) {
+				self.bar?.renew();
+			}
 		}
 	}
 
@@ -88,6 +91,16 @@ class UIKitMenu implements IMenuPeer {
 			}
 		}
 		return false;
+	}
+
+	/// What the row of `name` is called.
+	string labelOf(string name) {
+		for entry in self.entries {
+			if (entry.name == name) {
+				return entry.label;
+			}
+		}
+		return "";
 	}
 
 	/// The rows that open a menu, and the others.

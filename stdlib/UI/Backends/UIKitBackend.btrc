@@ -51,6 +51,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// The ring around the control with the focus, while the person uses keys and doesn't touch the display.
 	private const UIKitFocusRing ring = UIKitFocusRing();
 	private bool usesKeys = false;
+	/// Whether the session knows that the window has the keys.
+	private bool isActive = false;
 	/// How wide forms are in the window as it was last.
 	private FormWidth formWidth = FormWidth();
 	/// Whether the person wants more contrast.
@@ -74,10 +76,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		window.events = UIKitWindowEvents(() => {
 			@weak(self)?.followWindow();
 		}, () => {
-			@weak(self)?.followTheme();
-		}, (key) => @weak(self)?.pressKey(key) == true, () => {
-			@weak(self)?.takeCommands();
-		});
+			UIKitBackend? backend = @weak(self);
+			backend?.followTheme();
+			backend?.followKeys();
+		}, (key) => @weak(self)?.pressKey(key) == true);
 		self.input = UIKitInput(self, window.root);
 		self.menus = UIKitMenus(window.root, (at) => @weak(self)?.menuAt(at));
 		self.frames = UIKitFrames((seenAt) => {
@@ -120,6 +122,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	public void showWindow() {
 		self.ensureOpen();
 		self.window.show();
+		self.followKeys();
 	}
 
 	public void closeWindow() {
@@ -155,12 +158,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Says that a person uses this window now, so that the app asks its questions and tells its errors here.
-	void takeCommands() {
-		UISession? session = self.live;
-		RunningApp? app = session != null ? session.app : null;
-		if (session != null && app != null) {
-			app.use(session);
+	/// Tells the session when the system gives the window the keys, and when it takes them away.
+	private void followKeys() {
+		bool isActive = self.window.isActive;
+		if (isActive != self.isActive) {
+			self.isActive = isActive;
+			self.live?.setActive(isActive);
 		}
 	}
 
@@ -221,7 +224,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// Follows a touch in the window, which comes before what the touch does.
 	void takeTouch() {
 		self.useKeys(false);
-		self.takeCommands();
 	}
 
 	/// Shows the ring from the first key on, and takes it away at the next touch.
@@ -232,12 +234,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Puts the ring around the control that has the focus. A field shows its cursor instead.
+	/// Puts the ring around what has the focus. A field shows its cursor instead, and a web page has marks of its own.
 	private void showRing() {
 		UISession? session = self.live;
 		Handle<View> node = session != null && self.usesKeys ? session.host.focusedHandle : Handle();
 		NodePeer? peer = self.peers[node];
-		if (peer == null || isTextControl(peer.kind) || !(isUsedControl(peer.kind) || peer.scroll != null)) {
+		if (peer == null || isTextControl(peer.kind) || peer.kind == ControlKind.WebView) {
 			self.ring.hide();
 		} else {
 			self.ring.show(node, peer.view, peer.scroll != null, cgColorOf(self.colorOf(Ink.Accent)));
@@ -256,7 +258,17 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (isTyped) {
 			return false;
 		}
-		return session.pressKey(pressed);
+		return session.pressKey(pressed) || stepByKey(session.host, session.host.focusedHandle, pressed) || self.openByKey(session.host.focusedHandle, pressed);
+	}
+
+	/// Opens the menu of the picker `node` for Return or Space. UIKit can do that from iOS 17.4 on.
+	private bool openByKey(Handle<View> node, KeyChord pressed) {
+		NodePeer? peer = self.peers[node];
+		bool isForMenu = peer != null && peer.kind == ControlKind.Picker && (pressed.key == "return" || pressed.key == "space");
+		if (peer != null && isForMenu && class_respondsToSelector(object_getClass(peer.view), sel_registerName("performPrimaryAction"))) {
+			UIControl_performPrimaryAction(peer.view);
+		}
+		return isForMenu;
 	}
 
 	public void setThemeMode(ThemeMode theme) {

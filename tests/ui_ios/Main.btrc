@@ -124,5 +124,5 @@ void main() {
 			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
 		]));
 		return hasTwo ? [phone, UI.window("Second", 390.0, 800.0).body(UI.label("The second window"))] : [phone];
-	});
+	}, newWindow = (_commands) => UI.window("Another", 390.0, 800.0).body(UI.label("One more window")));
 }

@@ -15,8 +15,8 @@ public void writeApp(string package, string program, string out) {
 	string executable = Path.fileName(program);
 	string inside = isOnMac ? Path.join(out, "Contents") : out;
 	string folder = isOnMac ? Path.join(inside, "MacOS") : out;
-	if (Path.exists(out)) {
-		if (!Path.exists(Path.join(inside, "Info.plist"))) {
+	if (File.exists(out)) {
+		if (!File.exists(Path.join(inside, "Info.plist"))) {
 			throw StateError(f"{out} is there already and isn't an app");
 		}
 		Directory.removeAll(out);

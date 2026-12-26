@@ -33,7 +33,7 @@ sdk-header = [
 	"UIKit/UIKit.h", "UIKit/UIGestureRecognizerSubclass.h",
 ]
 symbols = [
-	"exit", "objc_lookUpClass", "object_getClass", "class_getName", "sel_registerName",
+	"exit", "objc_lookUpClass", "object_getClass", "class_getName", "class_respondsToSelector", "sel_registerName",
 	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
 	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"CGColorSpaceCreateDeviceRGB", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGColorCreateSRGB",
@@ -106,7 +106,7 @@ symbols = [
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
-	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.layoutDirection",
+	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.activeAppearance", "UITraitCollection.layoutDirection",
 	# The numbers and the look of a table, for forms.
 	"UITableView.alloc", "UITableView.initWithFrame:style:", "UITableView.setDataSource:", "UITableView.rectForSection:",
 	"UITableView.rectForHeaderInSection:", "UITableView.cellForRowAtIndexPath:", "UITableView.headerViewForSection:",
@@ -187,7 +187,7 @@ symbols = [
 	"UIMenuSystem.setNeedsRebuild", "UIMenuBuilder.menuForIdentifier:", "UIMenuBuilder.insertElements:atStartOfMenuForIdentifier:",
 	"UIMenuBuilder.insertSiblingMenu:afterMenuForIdentifier:",
 	"UIMenuFile", "UIMenuEdit", "UIMenuFormat", "UIMenuView", "UIMenuWindow", "UIMenuHelp",
-	"UICommand.commandWithTitle:image:action:propertyList:", "UICommand.propertyList", "UICommand.setState:", "UICommand.setAttributes:",
+	"UICommand.commandWithTitle:image:action:propertyList:", "UICommand.propertyList", "UICommand.setState:", "UICommand.setAttributes:", "UICommand.setTitle:", "UIMenuUndoRedo", "UIMenuBuilder.removeMenuForIdentifier:",
 	"UIKeyCommand.commandWithTitle:image:action:input:modifierFlags:propertyList:",
 	"UIKeyInputUpArrow", "UIKeyInputDownArrow", "UIKeyInputLeftArrow", "UIKeyInputRightArrow", "UIKeyInputEscape", "UIKeyInputPageUp",
 	"UIKeyInputPageDown", "UIKeyInputHome", "UIKeyInputEnd", "UIKeyInputDelete",

@@ -304,6 +304,9 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 		UIButtonConfiguration_setBaseForegroundColor(look, shownColor(tree.foregroundInkOf(handle), own));
 	} else if (isInRow && isPicker) {
 		UIButtonConfiguration_setBaseForegroundColor(look, UIColor_secondaryLabelColor());
+	} else if (fill == null && tree.isDestructive(handle)) {
+		// The role alone changes nothing outside of a menu.
+		UIButtonConfiguration_setBaseForegroundColor(look, UIColor_systemRedColor());
 	}
 	UIButton_setConfiguration(view, look);
 	UIControl_setContentHorizontalAlignment(view, !isInRow ? ALIGN_CENTER : isPicker ? ALIGN_TRAILING : ALIGN_LEADING);

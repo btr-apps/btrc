@@ -41,12 +41,14 @@ class UIKitMenuBar {
 		}
 	}
 
-	/// Lets UIKit ask for all menus again.
+	/// Lets UIKit ask for all menus again, for other rows. It asks for the names of the rows by itself.
 	void renew() {
 		UIMenuSystem_setNeedsRebuild(UIMainMenuSystem_sharedSystem());
 	}
 
 	private void fill(UIMenuBuilder builder) {
+		// The app has its own two, with the name of the step.
+		UIMenuBuilder_removeMenuForIdentifier(builder, UIMenuUndoRedo());
 		NSString before = UIMenuView();
 		UIKitMenu? root = self.root;
 		for entry in root != null ? root.menus : [] {
@@ -83,12 +85,15 @@ class UIKitMenuBar {
 		}
 	}
 
-	/// Shows in `row` whether its command can run now and whether it's on.
+	/// Shows in `row` what its command is called now, whether it can run and whether it's on.
 	void validate(UIMenuElement row) {
+		// UIKit doesn't say that a menu opens. It asks about the rows then, so the app's newest commands come from here.
+		self.root?.update();
 		(UIKitMenu, string)? command = self.commandOf(row);
 		if (command != null) {
 			var (menu, name) = command;
 			var (canRun, isOn) = menu.stateNow(name);
+			UICommand_setTitle(row, makeNSString(menu.labelOf(name)));
 			UICommand_setAttributes(row, canRun ? 0 : MENU_DISABLED);
 			UICommand_setState(row, isOn ? MENU_ON : 0);
 		}
@@ -108,6 +113,26 @@ class UIKitMenuBar {
 			tell(bar, row);
 		}
 	});
+}
+
+/// Whether two menus have the same rows and keys, whatever the rows are called.
+bool haveSameRows(Vector<MenuEntry> left, Vector<MenuEntry> right) {
+	for (i64 i = 0; left.length == right.length && i < left.length; i += 1) {
+		MenuEntry a = left[i];
+		MenuEntry b = right[i];
+		UIKitMenu? inA = a.submenu as UIKitMenu?;
+		UIKitMenu? inB = b.submenu as UIKitMenu?;
+		bool isSame = a.name == b.name && a.shortcut == b.shortcut && a.isLine == b.isLine;
+		if (inA != null && inB != null) {
+			isSame = isSame && inA.title == inB.title && haveSameRows(inA.menus, inB.menus);
+		} else {
+			isSame = isSame && inA == null && inB == null;
+		}
+		if (!isSame) {
+			return false;
+		}
+	}
+	return left.length == right.length;
 }
 
 /// The menu of the system that has this title too, or null.

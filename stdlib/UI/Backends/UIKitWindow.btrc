@@ -11,6 +11,8 @@ import Library.UI.UIKit.RawUIKit;
 
 /// `UIViewLayoutRegionAdaptivityAxisVertical`: what the system has in a corner of the window makes room above the content.
 const u64 BELOW_CORNERS = 2;
+/// `UIUserInterfaceActiveAppearanceInactive`.
+const i64 LOOKS_INACTIVE = 0;
 
 /// Calls `changed` from UIKit, which can't take an error.
 @noThrow void quietly(@ui Function<void()> changed) {
@@ -25,18 +27,15 @@ const u64 BELOW_CORNERS = 2;
 class UIKitWindowEvents {
 	/// Its size, its display or what covers it may be others.
 	const @ui Function<void()> changed;
-	/// The person has chosen the light or the dark appearance of the system.
-	const @ui Function<void()> themeChosen;
+	/// The person has chosen the light or the dark appearance of the system, or the keys go to this window now or to another one.
+	const @ui Function<void()> looksChanged;
 	/// A key was pressed that no field took. Returns whether it was for something.
 	const @ui Function<bool(UIKey)> keyPressed;
-	/// The menu bar is opened or used while this is the window in front.
-	const @ui Function<void()> menuUsed;
 
-	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> themeChosen, @ui Function<bool(UIKey)> keyPressed, @ui Function<void()> menuUsed) {
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(UIKey)> keyPressed) {
 		self.changed = changed;
-		self.themeChosen = themeChosen;
+		self.looksChanged = looksChanged;
 		self.keyPressed = keyPressed;
-		self.menuUsed = menuUsed;
 	}
 }
 
@@ -79,15 +78,13 @@ class UIKitWindow {
 		}, (_before) => {
 			UIKitWindowEvents? events = @weak(self).events;
 			if (events != null) {
-				quietly(events.themeChosen);
+				quietly(events.looksChanged);
 			}
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
 		}, (row) => {
-			@weak(self)?.tellMenuUsed();
 			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
 		}, (row) => {
-			@weak(self)?.tellMenuUsed();
 			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
 		});
 		self.host = host;
@@ -100,13 +97,6 @@ class UIKitWindow {
 		} catch (IError error) {
 			host.close();
 			throw error;
-		}
-	}
-
-	@noThrow private void tellMenuUsed() {
-		UIKitWindowEvents? events = self.events;
-		if (events != null) {
-			quietly(events.menuUsed);
 		}
 	}
 
@@ -143,9 +133,13 @@ class UIKitWindow {
 	/// Whether the window needs a scene: it has asked for its first one, or the system has taken the last one away.
 	bool isWaiting { get => self.isLeft || self.scene == null; }
 
+	/// Whether the keys of a keyboard go to this window, of all that are on the display.
+	bool isActive { get => !self.isWaiting && UITraitCollection_activeAppearance(UIView_traitCollection(self.root)) != LOOKS_INACTIVE; }
+
 	/// Takes note that the system has taken the scene away, from an app in the background or because a person has closed it.
 	void leaveScene() {
 		self.isLeft = true;
+		self.tellChanged();
 	}
 
 	/// Whether the system still has the scene, or keeps it to bring it back.

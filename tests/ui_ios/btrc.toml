@@ -4,6 +4,10 @@
 name = "PhoneApp"
 stdlib = ["Library.Core", "Library.Commands", "Library.UI"]
 
+[app]
+name = "Phone App"
+many-windows = true
+
 [[native.libraries]]
 os = ["ios", "ipados"]
 modules = ["PhoneApp.RawFinger"]
