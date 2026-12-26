@@ -171,6 +171,11 @@ public class Qt {
 		return RawLibrary.isLoaded();
 	}
 
+	/// Whether this computer has a Qt that classes made with the version `bound` can use.
+	public static bool isNewEnough(string bound) {
+		return RawLibrary.isLoaded() && isAsNew(qVersion() || "", bound);
+	}
+
 	/// Gets ready for classes that were made with the version `bound` of Qt. It's an error if this computer has an older one.
 	public static Qt start(string bound) {
 		if (!RawLibrary.isLoaded()) {
