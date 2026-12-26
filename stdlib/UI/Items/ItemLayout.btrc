@@ -88,6 +88,14 @@ struct ItemPlaces {
 		}
 	}
 
+	/// Where the item after the last one would start.
+	f64 behind {
+		get {
+			VirtualIndex? heights = self.heights;
+			return heights != null ? heights.totalHeight : f64(self.lines) * self.step;
+		}
+	}
+
 	/// How far it can be scrolled.
 	f64 end { get => Math.max(0.0, self.length - self.shown); }
 
@@ -120,6 +128,9 @@ struct ItemPlaces {
 
 	/// The first item in view when it's scrolled to `from`. `seen` begins some lines above it.
 	i64 firstInView(f64 from) {
+		if (from >= self.behind) {
+			return self.count;
+		}
 		VirtualIndex? heights = self.heights;
 		i64 first = heights != null ? heights.itemAtOffset(Math.max(0.0, from)) : i64(from / self.step) * self.columns;
 		return Math.clamp(first, 0, self.count);

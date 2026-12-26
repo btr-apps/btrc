@@ -474,6 +474,7 @@ void main() {
 BAR = HEAD + """
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Reactive.Filtered;
+import Library.Core.Time.Clock;
 
 /// The song in this row.
 string songIn(UISession session, Handle<View> row) {
@@ -579,9 +580,45 @@ void fitted(bool onThreads) {
 	} finally { session.close(); }
 }
 
+/// The first row that is seen goes, and the next one that fits is found long after some above it.
+void waiting(ItemLayout layout) {
+	StateList<string> list = StateList<string>();
+	for (i64 i = 0; i < 4000; i += 1) { list.add(i >= 1980 && i < 2000 || i >= 3990 ? f"Song {i}!" : f"Song {i}"); }
+	State<string> end = State("");
+	Filtered<string> some = list.filteredBy(() => {
+		string wanted = end.value;
+		return (song) => {
+			i64 until = Clock.monotonicNanos() + (song.startsWith("Song 2") || song.startsWith("Song 3") ? 20000 : 0);
+			while (wanted != "" && Clock.monotonicNanos() < until) {}
+			return song.endsWith(wanted);
+		};
+	});
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), layout);
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 2100.0 * 20.0));
+		session.sync();
+		end.value = "!";
+		session.sync();
+		bool isStill = true;
+		while (some.isRunning) {
+			string seen = topRow(session, rows);
+			isStill = isStill && (seen == "none" || seen == "Song 3990! at 0");
+			MainThread.waitForValues(10000000);
+			session.sync();
+		}
+		Console.print(f"the next row is far below: {topRow(session, rows)}, and no other was there before {isStill}");
+	} finally { session.close(); }
+}
+
 void main() {
 	fitted(false);
 	fitted(true);
+	waiting(ItemLayout.Rows(20.0));
+	waiting(ItemLayout.FittedRows(20.0));
 	for onThreads in [false, true] {
 		StateList<string> list = named(200000);
 		State<string> end = State("");
@@ -688,7 +725,8 @@ class Lists(test_stdlib_ui.UiProgram):
             "'0007' ran on true: 1 bar, as before true; 1 first row; then 180 of 380, Song 100007 at 0; Song 100007 has the focus true",
             "'' ran on true: 1 bar, as before false; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
             "from 2000140 of 4000000, Song 100007 at 0 to 2000180 of 4000000, Song 100027 at 0, runs true"]
-        self.assertEqual(self._run_ui_prog(BAR), ["rows of different heights: Song 100002, by two people 100002 at -8, stays and has no gaps true"] * 2 + half * 2)
+        self.assertEqual(self._run_ui_prog(BAR), ["rows of different heights: Song 100002, by two people 100002 at -8, stays and has no gaps true"] * 2 + [
+            "the next row is far below: Song 3990! at 0, and no other was there before true"] * 2 + half * 2)
 
 
 if __name__ == "__main__":
