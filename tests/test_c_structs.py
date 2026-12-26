@@ -11,7 +11,7 @@ from unittest import mock
 
 import manifests
 from native_sdks import _script
-from test_interop_safety import ROOT, Interop
+from test_interop_safety import BOX, ROOT, Interop
 
 from btrc import build
 
@@ -453,18 +453,26 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
     def test_c_gets_a_copy_of_a_struct_that_is_an_object(self):
-        """As the VARIANT of Windows: a kind, and a union with a text in it. What C writes stays in its own copy."""
+        """As the VARIANT of Windows: a kind, and a union with a text in it. What C writes stays in its own copy, and what the object
+        owns is still its own after a call, so it ends once."""
         self.prints(
-            ["5", "40 2", "0", "half"],
-            'symbols = ["difference", "kind_of", "text_of"]\n[native.bindings.fields]\n"Any.text" = "text"\n',
-            "#include <stdint.h>\ntypedef struct tagAny {\n\tuint16_t kind;\n\tuint16_t rest[3];\n"
-            "\tunion { int64_t number; double real; const char *text; struct { void *a; void *b; } two; };\n} Any;\n"
+            ["5", "40 2", "0", "half", "14", "close 7", "after"],
+            'symbols = ["difference", "kind_of", "text_of", "box_in", "box_open"]\n[native.bindings.fields]\n"Any.text" = "text"\n',
+            BOX + "typedef struct tagAny {\n\tuint16_t kind;\n\tuint16_t rest[3];\n"
+            "\tunion { int64_t number; double real; const char *text; Box *box; struct { void *a; void *b; } two; };\n} Any;\n"
             "static inline double any_real(Any a) { return a.kind == 1 ? (double)a.number : a.real; }\n"
             "static inline double difference(int32_t scale, Any before, const Any after) {\n"
             "\tdouble made = scale * (any_real(after) - any_real(before));\n\tbefore.number = 99;\n\treturn made + (double)(before.number - 99);\n}\n"
             "static inline uint16_t kind_of(struct tagAny value) { return value.kind; }\n"
-            "static inline const char *text_of(Any value) { return value.text; }\n",
-            """void main() {
+            "static inline const char *text_of(Any value) { return value.text; }\n"
+            "static inline int32_t box_in(Any value) { return value.box->value; }\n",
+            """void twice() {
+	Any held = Any();
+	held.box = box_open(7);
+	Console.print(box_in(held) + box_in(held));
+}
+
+void main() {
 	Any before = Any();
 	before.kind = 1;
 	before.number = 40;
@@ -477,6 +485,8 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
 	Any text = Any();
 	text.text = "half";
 	Console.print(text_of(text) || "none");
+	twice();
+	Console.print("after");
 }
 """)
 
