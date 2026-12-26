@@ -1,7 +1,0 @@
-# The look window with Win32.
-[package]
-name = "Win32Look"
-stdlib = ["Library.Core", "Library.UI"]
-
-[dependencies]
-UILook = { path = "../ui_look" }

@@ -1,0 +1,15 @@
+//! Look: the window with all that an app's theme, the motion and the look of Windows touch, which looks at pictures of itself.
+
+import Library.UI.Backends.PlatformApplication;
+import UILook.Look;
+
+/// Shows it in all its steps, and says whether each one looks right. What doesn't is printed.
+bool isLookRight() {
+	LookWindow made = LookWindow();
+	made.weakLines = [];
+	Win32Application system = Win32Application();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	return made.finish();
+}
