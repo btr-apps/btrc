@@ -23,6 +23,13 @@ const Tone CLAY_HOVER = Tone(0xC86641FF, 0xC86641FF);
 const Tone BLUE = Tone(0x2C84DBFF, 0x2C84DBFF);
 const Tone DANGER = Tone(0x8A2424FF, 0xFE8181FF);
 const Tone DANGER_FILL = Tone(0xB53333FF, 0xDD5353FF);
+const Tone INFO = Tone(0x3266ADFF, 0x80AADDFF);
+const Tone INFO_SOFT = Tone(0xD3E5F8FF, 0x1C3F62FF);
+const Tone DONE = Tone(0x437426FF, 0x7AB948FF);
+const Tone DONE_SOFT = Tone(0xE7F1DAFF, 0x004708FF);
+const Tone WARNING = Tone(0x875A08FF, 0xD1A041FF);
+const Tone WARNING_SOFT = Tone(0xF8EEDDFF, 0x4B3902FF);
+const Tone FAILED_SOFT = Tone(0xF9ECECFF, 0x682626FF);
 /// The lines are one color with 15 or 30 percent of its strength.
 const Tone LINE = Tone(0x1F1E1D26, 0xDEDCD126);
 const Tone STRONG_LINE = Tone(0x1F1E1D4D, 0xDEDCD14D);
@@ -74,12 +81,12 @@ public class SoMa extends DrawnTheme {
 		self.color(Ink.TextPrimary, Color.hex(TEXT.light), Color.hex(TEXT.dark));
 		self.color(Ink.TextSecondary, Color.hex(SECONDARY.light), Color.hex(SECONDARY.dark));
 		// The blue of a text, which can be read. A switch has a stronger one.
-		self.color(Ink.Accent, Color.hex(0x3266ADFF), Color.hex(0x80AADDFF));
+		self.color(Ink.Accent, Color.hex(INFO.light), Color.hex(INFO.dark));
 		self.color(Ink.AccentForeground, Color.white, Color.hex(0x141413FF));
 		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
 		self.color(Ink.Danger, Color.hex(DANGER.light), Color.hex(DANGER.dark));
-		self.color(Ink.Warning, Color.hex(0x875A08FF), Color.hex(0xD1A041FF));
-		self.color(Ink.Success, Color.hex(0x437426FF), Color.hex(0x7AB948FF));
+		self.color(Ink.Warning, Color.hex(WARNING.light), Color.hex(WARNING.dark));
+		self.color(Ink.Success, Color.hex(DONE.light), Color.hex(DONE.dark));
 		self.color(Ink.Selection, Color.hex(SELECTED.light), Color.hex(SELECTED.dark));
 		self.corner(Corner.Small, 4.0);
 		self.corner(Corner.Medium, 8.0);
@@ -156,6 +163,7 @@ public class SoMa extends DrawnTheme {
 		bool isLarge = part.scale == Scale.Large;
 		Edge edge = self.line(part, part.isWrong ? DANGER_FILL : isActive ? STRONG_LINE : LINE);
 		Look look = self.plate(part, RAISED, TEXT, isLarge ? 18.0 : 8.0).bordered(edge);
+		look = look.withQuiet(self.ink(part, TERTIARY));
 		return self.usable(isLarge ? look.shadowed(isActive ? self.writingActiveDepth : self.writingDepth) : look, part);
 	}
 
@@ -226,7 +234,8 @@ public class SoMa extends DrawnTheme {
 	public override Look menuItem(Part part) {
 		bool isActive = part.isHovered || part.isFocused || part.isOpen;
 		Tone text = part.role == Role.Danger ? DANGER : isActive ? TEXT : SECONDARY;
-		return self.usable(isActive ? self.plate(part, HOVER, text, 8.0) : Look.bare(self.ink(part, text)).round(Corners.all(8.0)), part);
+		Look look = isActive ? self.plate(part, HOVER, text, 8.0) : Look.bare(self.ink(part, text)).round(Corners.all(8.0));
+		return self.usable(look.withQuiet(self.ink(part, TERTIARY)), part);
 	}
 
 	/// Selected and under the pointer are steps of the gray. The words get no other weight and no color.
@@ -264,7 +273,7 @@ public class SoMa extends DrawnTheme {
 	}
 
 	public override Look tooltip(Part part) {
-		return self.plate(part, TOOLTIP, ON_TOOLTIP, 6.0);
+		return self.plate(part, TOOLTIP, ON_TOOLTIP, 6.0).withQuiet(self.ink(part, ON_TOOLTIP).faded(0.6));
 	}
 
 	public override Look message(Part part) {
@@ -272,7 +281,18 @@ public class SoMa extends DrawnTheme {
 	}
 
 	public override Look badge(Part part) {
-		return self.plate(part, SELECTED, SECONDARY, 6.0);
+		switch (part.meaning) {
+			case Meaning.None:
+				return self.plate(part, SELECTED, SECONDARY, 6.0);
+			case Meaning.Info:
+				return self.plate(part, INFO_SOFT, INFO, 6.0);
+			case Meaning.Done:
+				return self.plate(part, DONE_SOFT, DONE, 6.0);
+			case Meaning.Warning:
+				return self.plate(part, WARNING_SOFT, WARNING, 6.0);
+			case Meaning.Failed:
+				return self.plate(part, FAILED_SOFT, DANGER, 6.0);
+		}
 	}
 
 	/// A menu and a dialog come out of a slightly smaller one, and a message from the edge of the window.
@@ -309,31 +329,33 @@ public class SoMa extends DrawnTheme {
 		}
 	}
 
-	/// Weights are lighter in the dark, where letters look bolder.
-	public override TextStyle text(Font role, TextUse use, Part part) {
+	/// Weights are lighter in the dark, where letters look bolder. The label of a button is a little stronger than other texts.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		bool isDark = part.mode != ThemeMode.Light;
 		if (use == TextUse.Reading && role == Font.Body) {
 			return TextStyle(self.serif, 16.0, 24.0, isDark ? 390.0 : 440.0, -0.0172, -0.0446, 24.0);
 		}
+		if (role == Font.Caption || piece == Piece.Tooltip || piece == Piece.Badge || piece == Piece.Header) {
+			return TextStyle(self.sans, 12.0, 16.8, isDark ? 410.0 : 440.0, 0.006, -0.0705);
+		}
+		if (role == Font.Subheadline || role == Font.Body && piece == Piece.Button) {
+			return TextStyle(self.sans, 14.0, 19.6, isDark ? 480.0 : 520.0, 0.0082, -0.0746);
+		}
 		switch (role) {
-			case Font.Caption:
-				return TextStyle(self.sans, 12.0, 16.8, isDark ? 410.0 : 440.0, 0.006, -0.0705);
-			case Font.Body:
-				return part.place == Place.Sidebar ? TextStyle(self.sans, 13.0, 18.2, 410.0, 0.0049, -0.0682) : TextStyle(self.sans, 14.0, 19.6, isDark ? 410.0 : 440.0, 0.006, -0.0702);
-			case Font.Subheadline:
-				return TextStyle(self.sans, 14.0, 19.6, isDark ? 480.0 : 520.0, 0.0082, -0.0746);
 			case Font.Headline:
 				return TextStyle(self.sans, 16.0, 22.4, isDark ? 620.0 : 680.0, 0.0117, -0.0811);
 			case Font.Title:
 				// The title of a dialog is something to act on, and that of a page speaks.
-				return part.place == Place.Dialog ? TextStyle(self.sans, 20.0, 28.0, isDark ? 620.0 : 670.0, 0.0119, -0.0835) : TextStyle(self.serif, 28.0, 36.4, isDark ? 510.0 : 550.0, -0.0089, -0.0587, 24.0);
+				return piece == Piece.Dialog || part.place == Place.Dialog ? TextStyle(self.sans, 20.0, 28.0, isDark ? 620.0 : 670.0, 0.0119, -0.0835) : TextStyle(self.serif, 28.0, 36.4, isDark ? 510.0 : 550.0, -0.0089, -0.0587, 24.0);
 			case Font.LargeTitle:
 				return TextStyle(self.serif, 38.0, 45.6, isDark ? 320.0 : 360.0, -0.0089, -0.0587, 24.0);
+			default:
+				return part.place == Place.Sidebar ? TextStyle(self.sans, 13.0, 18.2, 410.0, 0.0049, -0.0682) : TextStyle(self.sans, 14.0, 19.6, isDark ? 410.0 : 440.0, 0.006, -0.0702);
 		}
 	}
 
 	/// Outlines with thin lines. Only the two signs for playing and pausing are filled.
-	public override Glyph glyph(IconKind icon, Part part) {
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		GlyphForm form = icon == IconKind.Play || icon == IconKind.Pause ? GlyphForm.Filled : GlyphForm.Outline;
 		return part.place == Place.Sidebar || part.scale == Scale.Small ? Glyph(icon, 16.0, form, 1.25) : Glyph(icon, 20.0, form, 1.0);
 	}

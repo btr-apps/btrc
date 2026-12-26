@@ -149,13 +149,13 @@ public class DrawnTheme extends Theme {
 		return ColorMixing.Stored;
 	}
 
-	/// How a text for `role` is set.
-	public TextStyle text(Font role, TextUse use, Part part) {
+	/// How a text for `role` is set on `piece`. The piece of a label is the one that it stands on, such as a row or a card.
+	public TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		return TextStyle.of(role);
 	}
 
-	/// How `icon` is drawn.
-	public Glyph glyph(IconKind icon, Part part) {
+	/// How `icon` is drawn on `piece`.
+	public Glyph glyph(Piece piece, IconKind icon, Part part) {
 		return Glyph(icon, 16.0);
 	}
 

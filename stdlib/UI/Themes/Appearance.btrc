@@ -43,13 +43,13 @@ public class Appearance {
 		return self.theme.mixing();
 	}
 
-	/// How a text for `role` is set.
-	public TextStyle text(Font role, TextUse use, Part part) {
-		return self.theme.text(role, use, part);
+	/// How a text for `role` is set on `piece`.
+	public TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		return self.theme.text(piece, role, use, part);
 	}
 
-	/// How `icon` is drawn.
-	public Glyph glyph(IconKind icon, Part part) {
-		return self.theme.glyph(icon, part);
+	/// How `icon` is drawn on `piece`.
+	public Glyph glyph(Piece piece, IconKind icon, Part part) {
+		return self.theme.glyph(piece, icon, part);
 	}
 }
