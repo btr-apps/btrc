@@ -14,7 +14,7 @@ const f64 SAME = 0.03;
 
 /// The part of a picture's name after which it's written into the folder `THEME_PICTURES`, if that's set: the prototype at the left, ours in the
 /// middle, and at the right how far they are apart, four times as strong.
-void write(string name, const Image sheet, Rect place, const Image made, f64 scale) {
+void write(string name, Image sheet, Rect place, Image made, f64 scale) {
 	string folder = Env.getOr("THEME_PICTURES", "");
 	if (folder == "") {
 		return;
@@ -36,13 +36,13 @@ void write(string name, const Image sheet, Rect place, const Image made, f64 sca
 }
 
 /// Draws every cell of `name`, and fails with the list of those that are too far from the prototype.
-void compare(string name, DrawnTheme theme, const Map<string, Palette> palettes = {}) {
+void compare(string name, DrawnTheme theme, Map<string, Palette> palettes = {}) {
 	LookPictures pictures = LookPictures(theme);
 	Vector<string> wrong = [];
 	f64 all = 0.0;
 	i64 count = 0;
 	for mode in [ThemeMode.Light, ThemeMode.Dark] {
-		for scale in [1, 2] {
+		for (i64 scale = 1; scale <= 2; scale += 1) {
 			PrototypeSheet sheet = PrototypeSheet(name, mode, scale, palettes);
 			for cell in sheet.cells {
 				Image made = pictures.draw(cell.parts, Size(cell.place.width, cell.place.height), cell.ground, sheet.scale);

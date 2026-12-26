@@ -5,7 +5,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
+import Library.UI.Themes.{DrawnTheme, MountainView, Part, SanJose, SoMa};
 import Library.UI.Themes.Gallery.{LookPictures, PartStates, ThemeGallery};
 import ThemePicturesTests.Difference;
 
@@ -20,7 +20,7 @@ Vector<GalleryTheme> allThemes() {
 }
 
 /// The largest contrast that a pixel of `image` has with `ground`.
-f64 mostContrast(const Image image, Color ground) {
+f64 mostContrast(Image image, Color ground) {
 	f64 most = 1.0;
 	for (i64 y = 0; y < image.height; y += 1) {
 		for (i64 x = 0; x < image.width; x += 1) {

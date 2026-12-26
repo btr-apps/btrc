@@ -5,8 +5,9 @@ import Library.Core.Reactive.{Background, StateList};
 import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, Look, Part};
+import Library.UI.Themes.{DrawnTheme, Paint, Part};
 import Library.UI.Themes.Gallery.{LookPictures, PartStates};
 import Library.UI.View.{UI, View, Window};
 
@@ -59,11 +60,11 @@ public class ThemeGallery {
 		View list = UI.items<GalleryCell>(cells, (cell) => {
 			CellPicture picture = CellPicture();
 			return UI.column([
-				UI.spacer(), UI.image(() => picture.of(themes[theme.value], cell.value, MODES[mode.value])).align(LayoutAlign.Center),
-				UI.label(() => cell.value.name).font(Font.Caption).align(LayoutAlign.Center), UI.spacer(),
+				UI.spacer(), UI.image(picture.of(themes[theme.value], cell.value, MODES[mode.value])).align(LayoutAlign.Center),
+				UI.label(cell.value.name).font(Font.Caption).align(LayoutAlign.Center), UI.spacer(),
 			], gap = 4.0);
 		}, ItemLayout.Grid(CELL));
-		return UI.window(() => theme.text, 1000.0, 760.0).body(UI.column([UI.row([UI.picker(theme), UI.picker(mode, PickerStyle.Segments), UI.spacer()], gap = 12.0).pad(12.0), list.grow()], gap = 0.0));
+		return UI.window(f"Themes: {theme.text}", 1000.0, 760.0).body(UI.column([UI.row([UI.picker(theme), UI.picker(mode, PickerStyle.Segments), UI.spacer()], gap = 12.0).pad(12.0), list.grow()], gap = 0.0));
 	}
 }
 
@@ -105,6 +106,6 @@ public Image lineOf(DrawnTheme theme, Piece piece, ThemeMode mode) {
 
 /// The color of a window of `theme`.
 public Color groundOf(DrawnTheme theme, ThemeMode mode) {
-	Look window = theme.look(Piece.Window, theme.part(Piece.Window, 0.0, mode));
-	return window.ground?.from || themeColor(mode, Ink.Surface);
+	Paint? ground = theme.look(Piece.Window, theme.part(Piece.Window, 0.0, mode)).ground;
+	return ground == null ? themeColor(mode, Ink.Surface) : ground.from;
 }

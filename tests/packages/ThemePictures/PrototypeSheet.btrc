@@ -29,7 +29,7 @@ class PrototypeSheet {
 	const Vector<PrototypeCell> cells;
 
 	/// Reads `data/<theme>.json` and the sheet beside it. A part whose ground has colors of its own names one of `palettes`.
-	PrototypeSheet(string theme, ThemeMode mode, i64 scale, const Map<string, Palette> palettes) {
+	PrototypeSheet(string theme, ThemeMode mode, i64 scale, Map<string, Palette> palettes) {
 		string word = mode == ThemeMode.Light ? "light" : "dark";
 		string name = f"{theme}-{word}-{scale}x";
 		self.name = name;
@@ -82,7 +82,7 @@ T named<T : discrete>(string name) {
 }
 
 /// The facts of a part, by the names that `Part` has for them.
-Part partOf(JSONNode node, ThemeMode mode, const Map<string, Palette> palettes) {
+Part partOf(JSONNode node, ThemeMode mode, Map<string, Palette> palettes) {
 	Part part = Part();
 	part.mode = mode;
 	for field in node.fields {

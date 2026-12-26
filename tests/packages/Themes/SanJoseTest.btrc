@@ -4,12 +4,13 @@ import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{Look, Move, Part, SanJose};
+import Library.UI.Themes.{Look, Move, Paint, Part, SanJose};
 
 @test void aPressPushesASmallControlFurther() {
 	SanJose theme = SanJose();
 	// How large a control is while it's held down, by its height, as measured at the maker's own.
-	for pair in [(Scale.Small, 24.0 / 26.0), (Scale.Regular, 32.0 / 34.0), (Scale.Large, 40.0 / 42.0), (Scale.Huge, 48.0 / 50.0)] {
+	Vector<(Scale, f64)> sizes = [(Scale.Small, 24.0 / 26.0), (Scale.Regular, 32.0 / 34.0), (Scale.Large, 40.0 / 42.0), (Scale.Huge, 48.0 / 50.0)];
+	for pair in sizes {
 		var (scale, size) = pair;
 		Part part = Part();
 		part.scale = scale;
@@ -54,18 +55,23 @@ import Library.UI.Themes.{Look, Move, Part, SanJose};
 	}
 }
 
+EdgeSpan? spanOf(Look look) {
+	Edge? edge = look.edge;
+	return edge == null ? null : edge.span;
+}
+
 @test void selectedRowsBesideEachOtherAreOneShape() {
 	SanJose theme = SanJose();
 	Part part = theme.part(Piece.Row, 400.0);
 	part.place = Place.List;
 	part.isOn = true;
 	Expect.equal(theme.row(part).corner.topStart, 5.0);
-	Expect.equal(theme.row(part).edge?.span || EdgeSpan.Top, EdgeSpan.All);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.All);
 	part.isOnBefore = true;
 	Expect.equal(theme.row(part).corner.topStart, 0.0);
 	Expect.equal(theme.row(part).corner.bottomStart, 5.0);
-	Expect.equal(theme.row(part).edge?.span || EdgeSpan.All, EdgeSpan.NoTop);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.NoTop);
 	part.isOnAfter = true;
 	Expect.equal(theme.row(part).corner.bottomStart, 0.0);
-	Expect.equal(theme.row(part).edge?.span || EdgeSpan.All, EdgeSpan.Sides);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.Sides);
 }

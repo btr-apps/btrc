@@ -45,7 +45,7 @@ public class LookPictures {
 	}
 
 	/// A picture of `size` points with `scale` pixels for each, where `parts` lie on `ground`, the first one lowest.
-	public Image draw(const Vector<PlacedPart> parts, Size size, Color ground, f64 scale) {
+	public Image draw(Vector<PlacedPart> parts, Size size, Color ground, f64 scale) {
 		self.rows.fit(parts.length);
 		for (i64 i = 0; i < parts.length; i += 1) {
 			Part part = parts[i].part;
