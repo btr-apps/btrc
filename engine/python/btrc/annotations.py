@@ -86,10 +86,11 @@ class Annotations:
         declaration with that. The accessors of a property that is a field of its own are inline, so that it costs
         what a field does, unless the program replaces a property of that name."""
         known = yield from self.meant(path, declared)
-        [replaced] = (yield [("replaced",)]) if any("stored" in each["declares"] for each in declared) else [()]
         found = [settle(each["declares"], known) for each in declared]
+        names = sorted({each["name"] for each in found if "stored" in each})
+        replaced = dict(zip(names, (yield [("is replaced", name) for name in names]))) if names else {}
         return known, [{**each, "inline": False, "virtual": each["stored"]}
-                       if "stored" in each and each["name"] in replaced else each for each in found]
+                       if "stored" in each and replaced[each["name"]] else each for each in found]
 
     def replaces(self, path: str):
         """The properties of a parent class that a module replaces, by name."""
@@ -101,3 +102,7 @@ class Annotations:
         """The names of all properties that the program replaces."""
         [modules] = yield [("reachable",)]
         return sorted({name for names in (yield [("replaces", path) for path in modules]) for name in names})
+
+    def is_replaced(self, name: str):
+        """Whether the program replaces a property of this name."""
+        return name in (yield [("replaced",)])[0]

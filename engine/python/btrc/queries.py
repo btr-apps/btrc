@@ -40,38 +40,54 @@ VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 # group of these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one
 # of its own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be
 # wrong, and tests/test_edits.py fails. This is for changes that begin with one of the queries in BEGIN.
-BEGIN = {"parse", "package", "table", "compiler", "replaced", "instances used"}
+BEGIN = {"parse", "package", "table", "compiler", "replaced", "is replaced", "instances used"}
 SIGNATURES = (("package", "compiler"), ("bind entry",), ("table",), ("home", "module"),
-              ("declarations", "imports", "parsed ok", "replaces"), ("replaced",), ("declaration", "signatures"))
+              ("declarations", "imports", "parsed ok", "replaces"), ("replaced",), ("is replaced",),
+              ("declaration", "signatures"))
 FIRST = (*SIGNATURES, ("used",), ("instances used",))
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
 # file's own queries read. The others say what the file is for the rest of the program.
 EACH = {"file", "home", "module", "declarations", "diagnostics", "text", "object", "instances", "instance objects",
-        "harmless", "keeps", "libraries", "bind entry"}
+        "harmless", "keeps", "libraries", "bind entry", "is replaced"}
 OWN = {"parse", "declaration", "check", "forward", "used", "used instance"}
 WHOLE = {"check uses", "module effects"}  # what the whole program is asked about, which is little beside the checks
+BRIEF = {"scope", "replaces", "used", "instances of"}  # and what a new or another program asks of each of its files
 
 
 class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one file is in three parts for it, and the
-    rest in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
-    unpacks and packs the parts that it reaches, and copies the others. One that began as the graph of the standard
-    library also names nodes that it doesn't have, of packages that this program doesn't use."""
+    """The nodes of a graph. A saved one has them in parts: what is about one file is in four parts for it, and the
+    rest in one, which each build reads. A part stays as it was saved until something asks for a node in it, and it's
+    packed again only if a node in it is `written`. So an edit unpacks the parts that it reaches, packs those that it
+    changes, and copies the others. One that began as the graph of the standard library also names nodes that it
+    doesn't have, of packages that this program doesn't use."""
 
     def __init__(self, saved: dict[str, tuple], nodes: dict[tuple, list] | None = None):
         super().__init__(nodes or {})  # those that it begins with
-        self.saved = saved
+        self.saved, self.unpacked, self.changed = saved, {}, {*map(self.part, nodes or ())}
 
     @staticmethod
     def part(node: tuple) -> str:
         if node[0] in EACH or not node[1:]:
             return ""
-        return f"own {node[1]}" if node[0] in OWN else f"whole {node[1]}" if node[0] in WHOLE else node[1]
+        return next((f"{kind} {node[1]}" for kind, names in (
+            ("own", OWN), ("whole", WHOLE), ("brief", BRIEF)) if node[0] in names), node[1])
 
     def load(self, part: str) -> None:
         if part in self.saved:
-            self.update(opened(self.saved.pop(part)))
+            self.unpacked[part] = self.saved.pop(part)
+            self.update(opened(self.unpacked[part]))
+
+    def written(self, node: tuple) -> list:
+        """The entry of a node, for a change of what is in it."""
+        self.changed.add(self.part(node))
+        return self[node]
+
+    def lent(self, node: tuple) -> bool:
+        """Whether a node is in a part that is still the library's. Nothing deletes what is in it, so it can name a
+        reader that is gone."""
+        piece = self.saved.get(self.part(node))
+        return piece is not None and type(piece[0]) is tuple
 
     def __missing__(self, node: tuple) -> list:
         if (entry := self.get(node)) is None:
@@ -93,11 +109,13 @@ class Graph(dict):
         return [node for node in self if node[0] in names]
 
     def packed(self) -> dict[str, tuple]:
-        parts = {}
+        parts: dict[str, dict] = {}
         for node, entry in self.items():
-            parts.setdefault(self.part(node), {})[node] = entry
-        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest())
-                             for part, nodes in parts.items()}
+            if (part := self.part(node)) in self.changed:
+                parts.setdefault(part, {})[node] = entry
+        same = {part: piece for part, piece in self.unpacked.items() if part not in self.changed}
+        return self.saved | same | {part: (data := marshal.dumps(nodes), sha256(data).digest())
+                                    for part, nodes in parts.items()}
 
 
 class Untracked(list):
@@ -155,7 +173,7 @@ class Engine:
         entry = self.graph.get(node)
         if entry is None or entry[VALUE] == value:
             return
-        entry[VALUE] = value
+        self.graph.written(node)[VALUE] = value
         self.done[node] = True
         self.changed.append(node)
 
@@ -304,12 +322,14 @@ class Engine:
         dependents, before = (entry[DEPENDENTS], entry[DEPENDENCIES]) if entry is not None else ({}, ())
         if dependencies != before:
             for gone in set(before).difference(dependencies):
-                if gone in self.graph:
-                    self.graph[gone][DEPENDENTS].pop(node, None)
+                if not self.graph.lent(gone) and gone in self.graph:
+                    self.graph.written(gone)[DEPENDENTS].pop(node, None)
                     self.touched.append(gone)
             for new in set(dependencies).difference(before):
-                self.graph[new][DEPENDENTS][node] = None
-        self.graph[node] = [value, dependencies, dependents, actions, steps]
+                self.graph.written(new)[DEPENDENTS][node] = None
+        if changed or dependencies != before or [actions, steps] != entry[ACTIONS:]:
+            self.graph[node] = [value, dependencies, dependents, actions, steps]
+            self.graph.written(node)
         self.done[node] = changed
         for wait in self.waits.pop(node, ()):
             wait.remaining -= 1
@@ -340,10 +360,11 @@ class Engine:
             entry = self.graph.get(node)
             if entry is None or entry[DEPENDENTS] or node in roots:
                 continue
+            self.graph.written(node)
             del self.graph[node]
             removed.append(node)
             for dependency in entry[DEPENDENCIES]:
-                if dependency in self.graph:
-                    self.graph[dependency][DEPENDENTS].pop(node, None)
+                if not self.graph.lent(dependency) and dependency in self.graph:
+                    self.graph.written(dependency)[DEPENDENTS].pop(node, None)
                     pending.append(dependency)
         return removed

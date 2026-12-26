@@ -39,6 +39,21 @@ def begin(run) -> Graph | None:
     return None
 
 
+def shared(value, known: dict):
+    """The same value with one object for all strings, and tuples of strings and numbers, that are equal. So marshal
+    writes each of them once, and the names of nodes take little."""
+    if type(value) is str:
+        return known.setdefault(value, value)
+    if type(value) is tuple:
+        made = tuple([shared(each, known) for each in value])
+        return known.setdefault(made, made) if {*map(type, made)} <= {str, int} else made
+    if type(value) is list:
+        return [shared(each, known) for each in value]
+    if type(value) is dict:
+        return {shared(name, known): shared(each, known) for name, each in value.items()}
+    return value
+
+
 def make(work: str, store: str, target: str = "", profile: str = "", packages: tuple = ()) -> list[str]:
     """Checks a package that uses these packages of the library, or all of them, with the store `work`. Writes the
     graph into `store`, with the tables of the language and the parse of each file, which an instance for a program's
@@ -78,12 +93,12 @@ def make(work: str, store: str, target: str = "", profile: str = "", packages: t
         return ""
 
     for node, entry in graph.items():
-        if (root := home(node)) in parts and (root or node[0] == "file"):
+        if (root := home(node)) in parts and (root or node[0] in ("file", "is replaced")):
             part = node[1] in table["owner"] and graph.part(node) or f"all {root}"
             parts[root].setdefault(part, {})[node] = entry
             wanted.update(each for each in entry[DEPENDENCIES] if not each[1:])
     parts[""].setdefault("all ", {}).update((node, graph[node]) for node in wanted)
-    pieces = {name: (data := marshal.dumps(nodes), sha256(data).digest())
+    pieces = {name: (data := marshal.dumps(shared(nodes, {})), sha256(data).digest())
               for each in parts.values() for name, nodes in each.items()}
     write(os.path.join(store, "graphs", name(run)), packed(
         {"inputs": {path: stamp for path, stamp in run.stamps.items() if path not in {*run.inputs.engine}},

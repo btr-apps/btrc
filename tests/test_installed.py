@@ -19,7 +19,7 @@ from test_build import build
 
 from btrc import ide, installed
 
-PROGRAM = """import Numbers;
+PROGRAM = """import Hello.Numbers;
 
 void main() {
 	Vector<i64> all = [1, 2, 3];
@@ -67,14 +67,15 @@ class Installed(unittest.TestCase):
     def test_the_first_check_does_what_is_the_programs_own(self):
         said, ran = self.check()
         self.assertEqual([], said)
-        self.assertEqual((2, 2), (ran["parse"], ran["check"]), ran)
+        self.assertEqual(2, ran["parse"], ran)
+        self.assertLessEqual(ran["check"], 4, "both functions, and what no package had with these types")
 
     def test_an_edit_after_the_first_check(self):
         """It has the errors that a check without the library's graph has, and the next edit has none."""
         self.check()
         for numbers, program in ((NUMBERS.replace("i64 of", "string of"), PROGRAM),
                                  (NUMBERS, PROGRAM.replace("all[1]", "all.first")), (NUMBERS, PROGRAM),
-                                 (NUMBERS, PROGRAM.replace("Vector<i64>", "Set<i64>").replace("all[1]", "2"))):
+                                 (NUMBERS, PROGRAM.replace("all.length", "all.contains(2)"))):
             self.write("Numbers.btrc", numbers)
             self.write("Program.btrc", program)
             said, ran = self.check()
@@ -102,7 +103,7 @@ class Installed(unittest.TestCase):
         (copied / "graphs" / graph.name).write_bytes(whole)
         self.assertEqual([], self.check("new")[0])
         (copied / "graphs" / graph.name).unlink()
-        self.write("Program.btrc", PROGRAM.replace("Vector<i64>", "Set<i64>").replace("all[1]", "2"))
+        self.write("Program.btrc", PROGRAM.replace("all.length", "all.contains(2)"))
         self.assertEqual([], self.check("new")[0])
 
     def test_an_editor_begins_with_the_graph(self):

@@ -71,7 +71,8 @@ class Stages(Annotations, Constants, Modules, Run):
     def rules(self) -> dict:
         return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
             self.parse, self.declarations, self.declaration, self.signatures, self.replaces, self.replaced,
-            self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
+            self.is_replaced, self.annotations, self.annotation, self.rule_names, self.exported_types,
+            self.module_variables,
             self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
             self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
 
