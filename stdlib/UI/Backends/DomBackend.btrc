@@ -37,8 +37,7 @@ class DomBackend implements IUIBackend {
 	@weak UISession? session = null;
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
-	/// The dialogs that have to open when they are in the page and have their place.
-	private Vector<Handle<View>> opening = [];
+	private Vector<Handle<View>> dialogs = [];
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
@@ -64,6 +63,11 @@ class DomBackend implements IUIBackend {
 			UISession? session = @weak(self).session;
 			if (session != null) {
 				session.showFrame(seenAt);
+				try {
+					@weak(self)?.showDialogs();
+				} catch (IError error) {
+					session.report(error);
+				}
 			}
 			jobs.goOn();
 		}, (_rate) => {
@@ -116,7 +120,7 @@ class DomBackend implements IUIBackend {
 
 	public void showWindow() {
 		self.window.show();
-		self.openDialogs();
+		self.showDialogs();
 	}
 
 	/// A browser doesn't let a page close a window that a person has opened.
@@ -178,6 +182,9 @@ class DomBackend implements IUIBackend {
 		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind));
 		Element_setId(peer.element, f"n{handle.slot}");
 		self.peers[handle] = peer;
+		if (kind == ControlKind.Dialog) {
+			self.dialogs.push(handle);
+		}
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -186,6 +193,10 @@ class DomBackend implements IUIBackend {
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		if (peer != null) {
 			self.takeFromScroll(peer.parent, handle);
+			i64 dialog = peer.kind == ControlKind.Dialog ? self.dialogs.indexOf(handle) : -1;
+			if (dialog >= 0) {
+				self.dialogs.removeAt(dialog);
+			}
 			peer.menu.menu?.close();
 			if (peer.kind == ControlKind.Window) {
 				Node_setTextContent(peer.element, "");
@@ -216,9 +227,6 @@ class DomBackend implements IUIBackend {
 			scroll.children.push(child);
 		}
 		Node_appendChild(scroll != null ? scroll.document : above.element, peer.element);
-		if (peer.kind == ControlKind.Dialog) {
-			self.opening.push(child);
-		}
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -264,12 +272,8 @@ class DomBackend implements IUIBackend {
 			self.painter.follow(tree, handle, peer);
 			self.painter.draw(peer, self.window.scale);
 		}
-		if (kind == ControlKind.Dialog && (dirtyMask & PROP_BIT_VISIBLE) != 0) {
-			if (tree.isVisible(handle)) {
-				self.opening.push(handle);
-			} else {
-				HTMLDialogElement_close(peer.element);
-			}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			peer.isHidden = !tree.isVisible(handle);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
@@ -360,7 +364,6 @@ class DomBackend implements IUIBackend {
 
 	public void endBatchArrange() {
 		self.measurer.endFrame();
-		self.openDialogs();
 	}
 
 	/// A view that a finger drags or zooms gets the moves of the finger, which would scroll the page or zoom it otherwise.
@@ -372,23 +375,56 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
-	/// Opens the dialogs that are in the page now. The browser gives the keys to something in them, so what the session has said
-	/// comes after that.
-	private void openDialogs() {
-		if (self.opening.isEmpty || self.session == null) {
+	/// Whether `node` and all views around it are shown.
+	private bool isSeen(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		while (peer != null) {
+			if (peer.isHidden) {
+				return false;
+			}
+			if (peer.kind == ControlKind.Window) {
+				return true;
+			}
+			peer = self.peers[peer.parent];
+		}
+		return false;
+	}
+
+	/// Opens the dialogs that are seen now, and closes the others: an open one takes all presses of the page. The browser gives the
+	/// keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after that.
+	void showDialogs() {
+		if (self.session == null) {
 			return;
 		}
-		for node in self.opening {
+		bool hasChanged = false;
+		for node in self.dialogs {
 			DomPeer? peer = self.peers[node];
-			if (peer != null && !HTMLDialogElement_open(peer.element)) {
+			bool isSeen = self.isSeen(node);
+			if (peer == null || isSeen == peer.isOpen) {
+				continue;
+			}
+			peer.isOpen = isSeen;
+			hasChanged = true;
+			if (isSeen) {
 				HTMLDialogElement_showModal(peer.element);
+			} else {
+				HTMLDialogElement_close(peer.element);
 			}
 		}
-		self.opening.clear();
-		DomPeer? focused = self.peers[self.focusShown];
+		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
 		if (focused != null) {
 			HTMLElement_focus(focused.element);
 		}
+	}
+
+	/// The browser has closed the dialog `node` by itself, as it does when a person presses Escape twice. Returns whether it was open.
+	bool followClosed(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		bool wasOpen = peer != null && peer.isOpen;
+		if (peer != null) {
+			peer.isOpen = false;
+		}
+		return wasOpen;
 	}
 
 	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,

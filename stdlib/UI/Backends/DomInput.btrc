@@ -122,6 +122,13 @@ class DomInput {
 				session.pressKey(KeyChord(KeyName.of("escape")));
 			}
 		});
+		self.on(root, "close", (live, session, event) => {
+			Handle<View> node = live.nodeOf(Event_target(event));
+			if (live.kindOf(node) == ControlKind.Dialog && live.followClosed(node)) {
+				session.pressKey(KeyChord(KeyName.of("escape")));
+				live.showDialogs();
+			}
+		});
 		self.on(page, "keydown", (live, session, event) => {
 			self.key(live, session, event);
 		});

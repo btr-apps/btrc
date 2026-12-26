@@ -47,7 +47,7 @@ string domSheet() {
 		"@supports (font:-apple-system-body){@media (pointer:coarse){html{font:-apple-system-body}}}",
 		"html{background:var(--ink0);color:var(--ink3);accent-color:var(--ink5)}",
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
-		"main,main *{box-sizing:border-box}",
+		"main,main *,.ruler *{box-sizing:border-box}",
 		"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}",
 		".n{position:absolute;margin:0;font-family:inherit}",
 		".n:not([style]){display:none}",
@@ -178,9 +178,13 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	f64 width = tree.borderWidthOf(node);
 	if (material != MaterialKind.None) {
 		style.append(f"-webkit-backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);");
-		behind = behind || materialTint(theme, material);
-		width = border == null ? 1.0 : width;
-		border = border || materialBorder(theme, material);
+		if (behind == null) {
+			f64 share = f64(materialTint(theme, material).a) / 2.55;
+			style.append(f"background:color-mix(in srgb,{cssInk(Ink.Elevated)} {share}%,transparent);");
+		}
+		if (border == null) {
+			style.append(f"outline:1px solid {cssInk(Ink.Border)};outline-offset:-1px;");
+		}
 	}
 	if (behind != null) {
 		Ink? role = tree.backgroundInkOf(node);
@@ -193,7 +197,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	}
 	f64 radius = tree.cornerRadiusOf(node);
 	// A browser draws its own look only for a control whose edge no page has changed.
-	if (radius > 0.0 && (behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
+	if (radius > 0.0 && (material != MaterialKind.None || behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		style.append(f"border-radius:{radius}px;");
 	}
 	return style.toString();

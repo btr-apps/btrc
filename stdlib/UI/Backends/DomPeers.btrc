@@ -50,6 +50,9 @@ class DomPeer {
 	/// What a canvas or an image shows.
 	DomShown? shown = null;
 	KeptMenu? menu = null;
+	/// Whether the app hides this view itself, and whether the browser has it open as a dialog.
+	bool isHidden = false;
+	bool isOpen = false;
 	/// Whether a row of a form has another one above it.
 	bool isBelow = false;
 
