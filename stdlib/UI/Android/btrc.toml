@@ -29,6 +29,8 @@ symbols = [
 	"android/content/Context.getColor", "android/content/Context.getContentResolver", "android/content/Context.checkUriPermission(Landroid/net/Uri;III)I",
 	"android/content/res/TypedArray.getColor", "android/content/res/TypedArray.getDimension", "android/content/res/TypedArray.getInt", "android/content/res/TypedArray.getBoolean", "android/content/res/TypedArray.getDrawable",
 	"android/content/res/TypedArray.recycle", "android/content/res/Resources.getDisplayMetrics", "android/content/res/Resources.getConfiguration", "android/content/res/Configuration.getLayoutDirection", "android/view/View.setLayoutDirection",
+	"android/content/Context.getMainExecutor", "android/app/UiModeManager.getContrast", "android/app/UiModeManager.addContrastChangeListener", "android/app/UiModeManager.removeContrastChangeListener",
+	"android/view/accessibility/AccessibilityManager.isHighContrastTextEnabled", "android/view/accessibility/AccessibilityManager.addHighContrastTextStateChangeListener", "android/view/accessibility/AccessibilityManager.removeHighContrastTextStateChangeListener",
 	"android/content/res/Resources.getIdentifier", "android/util/TypedValue.applyDimension", "android/content/res/ColorStateList.valueOf",
 	"android/content/res/TypedArray.getResourceId", "android/R$attr.isLightTheme", "android/R$style.Theme_DeviceDefault_DayNight",
 	"android/view/ViewConfiguration.get", "android/view/ViewConfiguration.getScaledTouchSlop", "android/view/ViewConfiguration.getLongPressTimeout", "android/view/ViewConfiguration.getDoubleTapTimeout",
@@ -38,10 +40,10 @@ symbols = [
 	"android/view/Choreographer.removeFrameCallback", "android/os/Looper.getMainLooper", "android/os/Handler.new(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", "android/os/Handler.sendEmptyMessage",
 	"android/os/Handler.sendEmptyMessageDelayed", "android/os/Handler.removeMessages(I)V",
 	# What every view has.
-	"android/view/View.new(Landroid/content/Context;)V", "android/view/View.setId", "android/view/View.getId", "android/view/View.setX", "android/view/View.setY", "android/view/View.setVisibility", "android/view/View.setTransitionVisibility", "android/view/View.onTouchEvent", "android/view/View.setEnabled",
+	"android/view/View.new(Landroid/content/Context;)V", "android/view/View.setId", "android/view/View.getId", "android/view/View.setTranslationX", "android/view/View.setTranslationY", "android/view/View.setVisibility", "android/view/View.setTransitionVisibility", "android/view/View.onTouchEvent", "android/view/View.setEnabled",
 	"android/view/View.setAlpha", "android/view/View.setElevation", "android/view/View.setBackground", "android/view/View.setBackgroundColor", "android/view/View.setForeground", "android/view/View.setClipToOutline",
-	"android/view/View.setLayoutParams", "android/view/View.requestLayout", "android/view/View.invalidate()V", "android/view/View.setMinimumWidth", "android/view/View.setMinimumHeight",
-	"android/view/View.setPadding", "android/view/View.getPaddingLeft", "android/view/View.getPaddingTop", "android/view/View.getPaddingRight", "android/view/View.getPaddingBottom",
+	"android/view/View.setLayoutParams", "android/view/View.offsetLeftAndRight", "android/view/View.offsetTopAndBottom", "android/view/View.setRevealOnFocusHint", "android/view/ViewGroup$MarginLayoutParams.setMargins", "android/widget/ScrollView.setSmoothScrollingEnabled", "android/view/View.requestLayout", "android/view/View.invalidate()V", "android/view/View.setMinimumWidth", "android/view/View.setMinimumHeight",
+	"android/view/View.setPadding", "android/view/View.setPaddingRelative", "android/view/View.setTextAlignment", "android/view/View.getPaddingLeft", "android/view/View.getPaddingTop", "android/view/View.getPaddingRight", "android/view/View.getPaddingBottom",
 	"android/view/View.getWidth", "android/view/View.getHeight", "android/view/View.measure", "android/view/View.layout", "android/view/View.getMeasuredWidth", "android/view/View.getMeasuredHeight",
 	"android/view/View.getDisplay", "android/view/View.getRootWindowInsets", "android/view/View.requestApplyInsets", "android/view/View.setSystemUiVisibility", "android/view/View.getWindowToken",
 	"android/view/View.setFocusable(Z)V", "android/view/View.setFocusableInTouchMode", "android/view/View.requestFocus()Z", "android/view/View.clearFocus", "android/view/View.isFocused", "android/view/View.hasFocus",
@@ -112,7 +114,7 @@ symbols = [
 	"android/R$layout.simple_spinner_item", "android/R$layout.simple_spinner_dropdown_item", "android/R$attr.state_checked", "android/R$attr.state_enabled", "android/R$attr.state_expanded",
 	"android/R$attr.dialogCornerRadius", "android/R$attr.backgroundDimAmount", "android/R$attr.alertDialogTheme", "android/R$attr.groupIndicator", "android/R$attr.expandableListViewStyle",
 	# A sheet comes up and goes down.
-	"android/view/View.animate", "android/view/ViewPropertyAnimator.y", "android/view/ViewPropertyAnimator.alpha", "android/view/ViewPropertyAnimator.withEndAction", "android/view/ViewPropertyAnimator.cancel",
+	"android/view/View.animate", "android/view/ViewPropertyAnimator.translationY", "android/view/ViewPropertyAnimator.alpha", "android/view/ViewPropertyAnimator.withEndAction", "android/view/ViewPropertyAnimator.cancel",
 ]
 
 # One class of btrc for all views, since a method of `View` works on each of them. What the UI library has a class for as well is called
@@ -124,7 +126,7 @@ AndroidView = { types = [
 	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/FrameLayout;", "Landroid/widget/ScrollView;", "Landroid/widget/HorizontalScrollView;", "Landroid/widget/TextView;", "Landroid/widget/Button;", "Landroid/widget/EditText;",
 	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;", "Landroid/widget/CheckBox;", "Landroid/widget/AbsSeekBar;",
 ] }
-LayoutParams = { types = ["Landroid/view/ViewGroup$LayoutParams;", "Landroid/widget/FrameLayout$LayoutParams;", "Landroid/widget/LinearLayout$LayoutParams;"] }
+LayoutParams = { types = ["Landroid/view/ViewGroup$LayoutParams;", "Landroid/view/ViewGroup$MarginLayoutParams;", "Landroid/widget/FrameLayout$LayoutParams;", "Landroid/widget/LinearLayout$LayoutParams;"] }
 Drawable = { types = ["Landroid/graphics/drawable/Drawable;", "Landroid/graphics/drawable/GradientDrawable;", "Landroid/graphics/drawable/RippleDrawable;", "Landroid/graphics/drawable/LayerDrawable;", "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/StateListDrawable;", "Landroid/graphics/drawable/InsetDrawable;"] }
 Paint = { types = ["Landroid/graphics/Paint;", "Landroid/text/TextPaint;"] }
 TextLayout = { types = ["Landroid/text/Layout;", "Landroid/text/StaticLayout;"] }
@@ -138,10 +140,13 @@ Handler = { types = ["Landroid/os/Handler;"], send = true }
 ContentResolver = { types = ["Landroid/content/ContentResolver;"], send = true }
 Uri = { types = ["Landroid/net/Uri;"], send = true }
 Cursor = { types = ["Landroid/database/Cursor;"], send = true }
+# `recycle` ends it on every Android. After that `close`, which it has since 12, would be an error.
+TypedArray = { types = ["Landroid/content/res/TypedArray;"], closes = false }
 ParcelFileDescriptor = { types = ["Landroid/os/ParcelFileDescriptor;"], send = true }
 StringArray = { types = ["[Ljava/lang/String;"], send = true }
 # What `Context.getSystemService` gives, by its name.
-SystemService = { types = ["Ljava/lang/Object;", "Landroid/view/inputmethod/InputMethodManager;", "Landroid/content/ClipboardManager;", "Landroid/hardware/display/DisplayManager;"] }
+SystemService = { types = ["Ljava/lang/Object;", "Landroid/view/inputmethod/InputMethodManager;", "Landroid/content/ClipboardManager;", "Landroid/hardware/display/DisplayManager;", "Landroid/app/UiModeManager;", "Landroid/view/accessibility/AccessibilityManager;"] }
+Executor = { types = ["Ljava/util/concurrent/Executor;"] }
 
 # Android's class files say of few parameters whether they can be null.
 [native.bindings.overrides]
@@ -278,6 +283,22 @@ thread = "ui"
 protocols = ["android/view/View$OnUnhandledKeyEventListener"]
 methods = [
 	{ name = "pressed", selector = "onUnhandledKeyEvent" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidContrastLevels"
+thread = "caller"
+protocols = ["android/app/UiModeManager$ContrastChangeListener"]
+methods = [
+	{ name = "changed", selector = "onContrastChanged" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidTextOutlines"
+thread = "caller"
+protocols = ["android/view/accessibility/AccessibilityManager$HighContrastTextStateChangeListener"]
+methods = [
+	{ name = "changed", selector = "onHighContrastTextStateChanged" },
 ]
 
 [[native.bindings.delegates]]

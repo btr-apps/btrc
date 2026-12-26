@@ -21,6 +21,7 @@ const i32 FOCUS_LINE_ID = 0x7FFFFF;
 /// `Gravity`: in the middle from top to bottom, and at the start of the line, at its end, or in its middle.
 const i32 GRAVITY_START = 0x800013;
 const i32 GRAVITY_END = 0x800015;
+const i32 GRAVITY_END_ABOVE = 0x800035;
 const i32 GRAVITY_CENTER = 0x11;
 /// `InputType.TYPE_CLASS_TEXT`, and `EditorInfo`: Return searches, or is done, and no keyboard covers the whole window.
 const i32 TYPES_TEXT = 1;
@@ -39,6 +40,12 @@ const f64 ICON_GAP = 8.0;
 const f64 ICON_ROOM = 12.0;
 /// What the colors of a button depend on.
 const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
+/// The room behind the arrow of the system's picker and behind the line of its field, and how wide the arrow is, by Material.
+const f64 ARROW_ROOM = 19.0;
+const f64 FIELD_ROOM = 4.0;
+const f64 ARROW_WIDTH = 10.0;
+/// `View.TEXT_ALIGNMENT_VIEW_END`.
+const i32 TEXT_AT_END = 6;
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 /// The corner of a segment, and the shadows of what lies over the window, in points.
@@ -149,6 +156,11 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 	}
 }
 
+/// How much room Android leaves behind what it draws in a control of this `kind`, in points.
+@noThrow f64 roomInRow(ControlKind kind) {
+	return kind == ControlKind.Picker ? ARROW_ROOM : isTextControl(kind) ? FIELD_ROOM : 0.0;
+}
+
 /// How large the view of a control likes to be, in points. In a row of a form the row gives it the room for a finger.
 Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 	View_measure(view, 0, 0);
@@ -179,7 +191,7 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 			}
 			return Size(Math.ceil(f64(widest * count) / density), isInRow ? height : Math.max(FINGER, height));
 		default:
-			return Size(width, isInRow ? height : Math.max(FINGER, height));
+			return Size(width - (isInRow ? roomInRow(kind) : 0.0), isInRow ? height : Math.max(FINGER, height));
 	}
 }
 
@@ -391,9 +403,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
-			if (isTextControl(kind) && place == ButtonPlace.InRow) {
+			if (place == ButtonPlace.InRow) {
 				// What a row shows ends at its end.
-				TextView_setGravity(view, GRAVITY_END);
+				TextView_setGravity(view, kind == ControlKind.Label ? GRAVITY_END_ABOVE : GRAVITY_END);
 			}
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
@@ -402,6 +414,11 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 				showIcon(tree, handle, view, look);
 			}
 		case ControlKind.Picker:
+			if (place == ButtonPlace.InRow && (dirty & (PROP_BIT_CHILDREN | PROP_BIT_OPTIONS)) != 0) {
+				// The text stands beside the arrow, also when it's shorter than another option. It has a little room of its own.
+				View_setTextAlignment(view, TEXT_AT_END);
+				View_setPaddingRelative(view, 0, View_getPaddingTop(view), i32(Math.round((ARROW_ROOM + ARROW_WIDTH) * look.density)), View_getPaddingBottom(view));
+			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
 				showOptions(tree, handle, view, look, dirty);
 			}

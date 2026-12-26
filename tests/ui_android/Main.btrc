@@ -114,7 +114,9 @@ Window controls(Commands commands, i64 count) {
 		Console.print(f"> {done}: {shown[0].text} to {last.text}, {shown.length < 40 ? "only those in the window" : "too many"}, the last is {finger.spokenPlaceOf(last.view)}");
 	};
 	MainThread.keep(Steps([
-		(activity) => { Finger(activity).tap("Start Muted"); },
+		(activity) => {
+			Finger(activity).tap("Start Muted");
+		},
 		(activity) => {
 			Finger finger = Finger(activity);
 			say(finger, "switch");
@@ -170,7 +172,9 @@ Window controls(Commands commands, i64 count) {
 			commands.undo();
 			commands.undo();
 		},
-		(activity) => { say(Finger(activity), "undo of both"); },
+		(activity) => {
+			say(Finger(activity), "undo of both");
+		},
 	]));
 	return UI.window("Controls", 390.0, 800.0).body(UI.column([
 		UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
@@ -283,7 +287,9 @@ class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
 
 	Ticks(@ui Function<void()> work) {
-		MainQueue<bool> times = MainQueue<bool>((_time) => { work(); });
+		MainQueue<bool> times = MainQueue<bool>((_time) => {
+			work();
+		});
 		self.times = times;
 		MainSender<bool> sender = times.sender;
 		VoidTask ticking = spawn(() => {
@@ -301,9 +307,15 @@ class Ticks implements IKeptByProgram {
 Window touches(Commands commands) {
 	State<bool> isCovered = State(true);
 	State<bool> isOpen = State(false);
-	Command cover = commands.action("touch.cover", "Cover", () => { isCovered.value = false; });
-	Command behind = commands.action("touch.behind", "Behind", () => { Console.print("> behind: pressed"); });
-	Command open = commands.action("touch.open", "Open", () => { isOpen.value = true; });
+	Command cover = commands.action("touch.cover", "Cover", () => {
+		isCovered.value = false;
+	});
+	Command behind = commands.action("touch.behind", "Behind", () => {
+		Console.print("> behind: pressed");
+	});
+	Command open = commands.action("touch.open", "Open", () => {
+		isOpen.value = true;
+	});
 	Vector<string> names = [];
 	for (i64 i = 1; i <= 100; i += 1) {
 		names.push(f"Row {i}");
@@ -334,7 +346,9 @@ Window touches(Commands commands) {
 			fingers.push(finger);
 		},
 		(_activity) => {},
-		(activity) => { Finger(activity).press("Open"); },
+		(activity) => {
+			Finger(activity).press("Open");
+		},
 		(_activity) => {},
 		(activity) => {
 			say(activity, "sheet");
@@ -355,7 +369,9 @@ Window touches(Commands commands) {
 			say(activity, "a pull down at the top");
 			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
 		},
-		(activity) => { Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open"); },
+		(activity) => {
+			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
+		},
 	]));
 	return UI.window("Touches", 390.0, 800.0).body(UI.column([
 		// It takes so long that a busy phone has time to press while it fades.
@@ -377,7 +393,9 @@ Window files(Commands commands) {
 		FilePicker.open(FilePickerOptions(), (found) => {
 			PickedFile file = found[0];
 			bool isKept = file.keep() != null;
-			file.read((part) => { Console.print(f"> read '{string.fromBytes(part)}'"); }, () => {
+			file.read((part) => {
+				Console.print(f"> read '{string.fromBytes(part)}'");
+			}, () => {
 				say(f"opened {file.name}, {file.size || -1} bytes, kept {isKept}");
 			});
 		});
@@ -402,7 +420,9 @@ void main() {
 			return [files(commands)];
 		}
 		if (part == "contract") {
-			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
+			MainThread.keep(Steps([(_activity) => {
+				Console.print(f"> {halfOf(f64(words.length) - 9.0)}");
+			}]));
 			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
 		}
 		if (part == "touches") {
