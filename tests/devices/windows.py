@@ -155,6 +155,8 @@ class Guest(Device):
         brought = Path(program).parent / "Files"  # links to what the app brings
         found = [(f"work/{file.relative_to(room)}", file) for file in sorted(room.rglob("*"))]
         found += [(f"Files/{file.relative_to(brought)}", file) for file in sorted(brought.rglob("*", recurse_symlinks=True))]
+        if wrong := next((name for name, _ in found if any(re.search(r'[<>:"|?*\\\0-\x1f]|[ .]$', part) for part in name.split("/"))), None):
+            raise RuntimeError(f"Windows allows no file named {wrong!r}")
         files, data = [{"name": name, "size": -1} for name in ("work", *["Files"] * brought.exists())], []
         for name, file in found:
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere

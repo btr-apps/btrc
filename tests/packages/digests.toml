@@ -864,7 +864,7 @@
 "test_ui_scrolling.Scrolling.test_a_press_beside_a_list_goes_to_what_a_person_sees_there" = "4bd6084872e45639"
 "test_ui_scrolling.Scrolling.test_a_quiet_scroll_moves_the_content_without_calling_the_app" = "6b47cc99e45e0752"
 "test_ui_scrolling.Scrolling.test_a_resize_error_belongs_to_the_frame_that_ran_the_handler" = "e2afd373dabd7940"
-"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = "76bfe3523e049433"
+"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = "e47ccdd92f674144"
 "test_ui_scrolling.Scrolling.test_a_scroll_goes_on_to_the_nearest_container_that_can_move" = "416cb979061a20aa"
 "test_ui_scrolling.Scrolling.test_a_scroll_moves_the_content_as_far_as_the_finger_at_every_zoom" = "59903bd045a2d1eb"
 "test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = "65192a2afafc7d83"

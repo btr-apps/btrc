@@ -1,0 +1,7 @@
+# The look window with WinUI 3.
+[package]
+name = "WinUILook"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

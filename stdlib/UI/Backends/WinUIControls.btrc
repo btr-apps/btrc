@@ -1,0 +1,398 @@
+//! WinUIControls: gives the controls and the texts of WinUI what the view tree says, and reads from them what a person has done.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Program, Win32Text, Win32TextLayout, Win32Words, WinUILook, WinUIPeers, WinUIViews};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
+
+/// How much room WinUI leaves above and below the switch that a person sees.
+const f64 SWITCH_ROOM = 10.0;
+/// How much wider than its letters a text may be. WinUI rounds its places to the pixels, and would cut off a letter.
+const f64 TEXT_ROOM = 1.0;
+/// How many steps a slider has, and how far a key moves it.
+const f64 SLIDER_PARTS = 10000.0;
+const f64 SLIDER_KEY_PARTS = 100.0;
+const u64 RANGE_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE;
+
+class WinUIControls {
+	private const WinUIViews views;
+	private const Win32TextMeasurer texts;
+	private const SystemFonts fonts;
+	private const Win32Palette colors;
+	/// Windows' own words for what a button does that opens a row, and closes it.
+	private const string openWord;
+	private const string closeWord;
+
+	WinUIControls(WinUIViews views, Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
+		self.openWord = readerWord(WORD_OPEN);
+		self.closeWord = readerWord(WORD_CLOSE);
+		self.views = views;
+		self.texts = texts;
+		self.fonts = program.fonts;
+		self.colors = colors;
+	}
+
+	/// Shows what has changed of `node`.
+	void update(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
+		if ((changed & PROP_BIT_FONT) != 0) {
+			self.setFont(tree, node, peer);
+		}
+		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
+			self.dress(tree, node, peer);
+		}
+		if ((changed & PROP_BIT_CORNER_RADIUS) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
+			Control? control = peer.core as Control?;
+			if (control != null) {
+				self.views.setCorners(control, tree.cornerRadiusOf(node));
+			}
+		}
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label && peer.kind != ControlKind.Disclosure) {
+			string name = spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node));
+			self.views.setName(peer.core, name);
+		}
+		switch (peer.kind) {
+			case ControlKind.Label:
+				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
+					self.fitLabel(tree, node, peer);
+				}
+			case ControlKind.Button:
+				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT)) != 0) {
+					self.fillButton(tree, node, peer);
+				}
+			case ControlKind.Disclosure:
+				// A closed row is what a new view begins with, so nothing says that it is one.
+				if (peer.sign == null || (changed & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+					self.tellOpener(tree, node, peer);
+				}
+			case ControlKind.Switch:
+				self.tellSwitch(tree, node, peer);
+			case ControlKind.TextField, ControlKind.SearchField:
+				self.tellField(tree, node, peer, changed);
+			case ControlKind.Slider:
+				if ((changed & RANGE_BITS) != 0) {
+					self.tellSlider(tree, node, peer);
+				}
+			case ControlKind.Picker:
+				self.tellPicker(tree, node, peer, changed);
+			case ControlKind.SegmentedControl:
+				self.tellSegments(tree, node, peer, changed);
+			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				self.tellLevel(tree, node, peer);
+			default:
+				return;
+		}
+	}
+
+	private void setFont(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Control? control = isWinUIControl(peer.kind) ? peer.core as Control? : null;
+		if (control != null) {
+			SystemFont font = self.fonts.of(tree.fontOf(node));
+			self.views.setControlFont(control, font.family, font.size, font.weight);
+		}
+		self.dressSegments(tree, node, peer);
+	}
+
+	/// Gives the segments the font and the color of the control around them. WinUI's style of a segment has its own of both, so it takes
+	/// neither from there.
+	private void dressSegments(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		SelectorBar? bar = peer.core as SelectorBar?;
+		VectorOfSelectorBarItem? items = bar.items;
+		if (items == null) {
+			return;
+		}
+		SystemFont font = self.fonts.of(tree.fontOf(node));
+		Color? color = tree.foregroundOf(node);
+		for (u32 i = 0; i < items.size; i += 1) {
+			SelectorBarItem? item = items.getAt(i);
+			if (item != null) {
+				self.views.setControlFont(item, font.family, font.size, font.weight);
+				if (color != null) {
+					item.foreground = self.views.brushOf(packedColor(color));
+				}
+			}
+		}
+	}
+
+	/// Gives a text or a control its colors. A control without one of the app's own has WinUI's.
+	void dress(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		TextBlock? text = peer.core as TextBlock?;
+		if (text != null) {
+			text.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary)));
+			return;
+		}
+		Control? control = isWinUIControl(peer.kind) ? peer.core as Control? : null;
+		if (control == null) {
+			return;
+		}
+		FontIcon? sign = peer.sign;
+		if (sign != null) {
+			sign.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary)));
+		}
+		// In a high contrast only the person's own colors are shown.
+		bool isRed = peer.kind == ControlKind.Button && tree.isDestructive(node) && self.colors.theme != ThemeMode.HighContrast;
+		if (tree.foregroundOf(node) != null || isRed || peer.hasOwnColor) {
+			peer.hasOwnColor = tree.foregroundOf(node) != null || isRed;
+			u32 color = packedColor(tree.foregroundOf(node) || self.colors.of(isRed ? Ink.Danger : Ink.TextPrimary));
+			control.foreground = self.views.brushOf(color);
+			self.dressSegments(tree, node, peer);
+			Button? button = peer.core as Button?;
+			if (button != null) {
+				self.views.setButtonColor(button, peer.hasOwnColor ? color : null);
+			}
+		}
+		if (tree.backgroundOf(node) != null) {
+			control.background = self.views.brushOf(packedColor(tree.backgroundOf(node)));
+		}
+	}
+
+	/// Breaks the text of a label for its place, as it was measured. What is too much is cut off, with an ellipsis at its end.
+	void fitLabel(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		TextBlock? label = peer.core as TextBlock?;
+		if (label == null) {
+			return;
+		}
+		string text = tree.textOf(node);
+		text = (text.isEmpty ? tree.titleOf(node) : text).replace("\0", "");
+		SetText set = self.texts.setText(node, text, tree.fontOf(node));
+		self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
+		if (label.text != text) {
+			label.text = text;
+		}
+		if (peer.rect.width <= 0.0) {
+			return;
+		}
+		i64 lines = set.linesIn(peer.rect.width);
+		i64 own = set.linesIn(f64(ENDLESS));
+		i64 room = Math.max(1, i64(Math.floor((peer.rect.height + 0.5) / set.font.lineHeight)));
+		i64 most = tree.mostLinesOf(node);
+		i64 shown = most > 0 ? Math.min(most, room) : room;
+		label.textWrapping = lines > own && shown > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
+		label.textTrimming = lines > shown ? TextTrimming.CharacterEllipsis : TextTrimming.None;
+		label.maxLines = lines > shown ? i32(shown) : 0;
+	}
+
+	private void fillButton(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Button? button = peer.core as Button?;
+		if (button != null) {
+			IconKind icon = tree.iconOf(node);
+			SystemFont font = self.fonts.of(tree.fontOf(node));
+			self.views.setContent(button, tree.titleOf(node), icon == IconKind.None ? "" : symbolOf(icon), self.fonts.symbolsOf(font.size + 2.0).family, font.size);
+			if (tree.titleOf(node).isEmpty) {
+				self.views.setPadding(button, 0.0, 0.0, 0.0, 0.0);
+			}
+		}
+	}
+
+	/// Turns the arrow of a button that opens a row, and says to a screen reader what a press does.
+	private void tellOpener(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Button? button = peer.core as Button?;
+		if (button == null) {
+			return;
+		}
+		string arrow = characterOf(i32(tree.isChecked(node) ? DOWN_ARROW : OPENS_ARROW));
+		FontIcon? sign = peer.sign;
+		if (sign == null) {
+			sign = self.views.icon(arrow, self.fonts.symbolsOf(OPENER_SIGN).family, OPENER_SIGN);
+			sign.foreground = self.views.brushOf(packedColor(tree.foregroundOf(node) || self.colors.of(Ink.TextSecondary)));
+			button.content = sign;
+			peer.sign = sign;
+		} else {
+			sign.glyph = arrow;
+		}
+		self.nameOpener(tree, node, peer);
+	}
+
+	/// Names the arrow `node` by what a press does and by its row.
+	void nameOpener(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		self.views.setName(peer.core, openerNameOf(tree, node, self.openWord, self.closeWord));
+	}
+
+	private void tellSwitch(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
+		if (toggle != null && toggle.isOn != tree.isChecked(node)) {
+			toggle.isOn = tree.isChecked(node);
+		}
+	}
+
+	private void tellField(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
+		TextBox? field = peer.core as TextBox?;
+		if (field == null) {
+			return;
+		}
+		string text = tree.textOf(node).replace("\0", "");
+		// What a person has typed is there already, and setting it again would move the cursor.
+		if ((changed & PROP_BIT_TEXT) != 0 && field.text != text) {
+			field.text = text;
+		}
+		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
+			field.placeholderText = tree.placeholderOf(node);
+		}
+	}
+
+	private void tellSlider(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Slider? slider = peer.core as Slider?;
+		if (slider == null) {
+			return;
+		}
+		f64 low = tree.minValueOf(node);
+		f64 high = tree.maxValueOf(node);
+		f64 span = Math.max(high - low, 0.0);
+		if (slider.minimum != low || slider.maximum != high) {
+			// WinUI moves one end along when the other one gets past it.
+			slider.maximum = Math.max(high, slider.minimum);
+			slider.minimum = low;
+			slider.maximum = high;
+			slider.stepFrequency = span / SLIDER_PARTS;
+			slider.smallChange = span / SLIDER_KEY_PARTS;
+			slider.largeChange = 10.0 * span / SLIDER_KEY_PARTS;
+		}
+		f64 value = Math.clamp(tree.valueOf(node), low, Math.max(low, high));
+		if (Math.abs(slider.value - value) > span / SLIDER_PARTS) {
+			slider.value = value;
+		}
+	}
+
+	private void tellPicker(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
+		ComboBox? picker = peer.core as ComboBox?;
+		if (picker == null) {
+			return;
+		}
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			picker.items?.clear();
+			for option in tree.optionsOf(node) {
+				self.views.addOption(picker, option);
+			}
+		}
+		if ((changed & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			i64 index = tree.selectedIndexOf(node);
+			picker.selectedIndex = index < tree.optionsOf(node).length ? i32(index) : -1;
+		}
+	}
+
+	private void tellSegments(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
+		SelectorBar? bar = peer.core as SelectorBar?;
+		VectorOfSelectorBarItem? items = bar.items;
+		if (bar == null || items == null) {
+			return;
+		}
+		if ((changed & PROP_BIT_OPTIONS) != 0) {
+			items.clear();
+			for option in tree.optionsOf(node) {
+				items.append(self.views.segment(option));
+			}
+			self.dressSegments(tree, node, peer);
+			self.fitSegments(peer);
+		}
+		i64 index = tree.selectedIndexOf(node);
+		if ((changed & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0 && index != self.chosenSegment(peer)) {
+			bar.selectedItem = index >= 0 && index < i64(items.size) ? items.getAt(u32(index)) : null;
+		}
+	}
+
+	/// The index of the segment that WinUI shows as the chosen one, or -1.
+	i64 chosenSegment(WinUIPeer peer) {
+		SelectorBar? bar = peer.core as SelectorBar?;
+		VectorOfSelectorBarItem? items = bar.items;
+		SelectorBarItem? chosen = bar.selectedItem;
+		if (items == null || chosen == null) {
+			return -1;
+		}
+		var (index, isThere) = items.indexOf(chosen);
+		return isThere ? i64(index) : -1;
+	}
+
+	/// Makes the segments as high as the room in the control. Each is as wide as its text wants.
+	private void fitSegments(WinUIPeer peer) {
+		SelectorBar? bar = peer.core as SelectorBar?;
+		VectorOfSelectorBarItem? items = bar.items;
+		if (bar == null || items == null || items.size == 0 || peer.rect.width <= 0.0) {
+			return;
+		}
+		for (u32 i = 0; i < items.size; i += 1) {
+			SelectorBarItem? item = items.getAt(i);
+			if (item != null) {
+				item.height = Math.max(0.0, peer.rect.height - self.views.paddingAcross(bar));
+			}
+		}
+	}
+
+	private void tellLevel(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		ProgressBar? level = peer.core as ProgressBar?;
+		if (level == null) {
+			return;
+		}
+		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
+		if (peer.kind == ControlKind.LevelIndicator) {
+			f64 low = tree.minValueOf(node);
+			f64 span = tree.maxValueOf(node) - low;
+			f64 value = tree.valueOf(node);
+			if (span > 0.0 && Math.isFinite(value) && (low != 0.0 || span != 1.0 || value != 0.0)) {
+				part = Math.clamp((value - low) / span, 0.0, 1.0);
+			}
+			Ink ink = part >= LEVEL_DANGER ? Ink.Danger : (part >= LEVEL_WARNING ? Ink.Warning : Ink.Success);
+			level.foreground = self.views.brushOf(packedColor(self.colors.of(ink)));
+		}
+		level.maximum = 1.0;
+		level.value = part;
+	}
+
+	/// Where the element of a control has to be so that a person sees the control at `rect`.
+	Rect frameFor(ControlKind kind, Rect rect) {
+		if (kind == ControlKind.Switch) {
+			f64 above = Math.max(0.0, (rect.height - SWITCH_HEIGHT) * 0.5) - SWITCH_ROOM;
+			return Rect(rect.x, rect.y + above, SWITCH_WIDTH, SWITCH_HEIGHT + 2.0 * SWITCH_ROOM);
+		}
+		return kind == ControlKind.Label ? Rect(rect.x, rect.y, rect.width + TEXT_ROOM, rect.height) : rect;
+	}
+
+	/// Fits the parts of a view that has another size now.
+	void fit(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		if (peer.kind == ControlKind.Label) {
+			self.fitLabel(tree, node, peer);
+		} else if (peer.kind == ControlKind.SegmentedControl) {
+			self.fitSegments(peer);
+		} else if (peer.kind == ControlKind.SearchField) {
+			self.fitSearch(peer);
+		}
+	}
+
+	/// Puts the sign in front of the text of a search field.
+	private void fitSearch(WinUIPeer peer) {
+		TextBox? field = peer.core as TextBox?;
+		FontIcon? sign = peer.sign;
+		if (field != null && sign == null) {
+			sign = self.views.icon(symbolOf(IconKind.Search), self.fonts.symbolsOf(SEARCH_SIGN).family, SEARCH_SIGN);
+			sign.foreground = self.views.brushOf(packedColor(self.colors.of(Ink.TextSecondary)));
+			self.views.setPadding(field, SEARCH_ROOM, 5.0, 6.0, 6.0);
+			peer.sign = sign;
+		}
+		if (sign != null) {
+			self.views.move(sign, FIELD_INSET, Math.max(0.0, (peer.rect.height - SEARCH_SIGN) * 0.5));
+		}
+	}
+
+	/// Whether a pointer still moves the slider of `peer`.
+	bool isSliderHeld(WinUIPeer peer) {
+		Slider? slider = peer.core as Slider?;
+		if (slider == null) {
+			return false;
+		}
+		if (peer.knobs.isEmpty) {
+			peer.knobs = self.views.knobsOf(slider);
+		}
+		for knob in peer.knobs {
+			if (knob.isDragging || hasPointer(knob)) {
+				return true;
+			}
+		}
+		return hasPointer(slider);
+	}
+}

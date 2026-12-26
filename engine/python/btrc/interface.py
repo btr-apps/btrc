@@ -9,6 +9,7 @@ from collections.abc import Callable
 from functools import cache
 
 from . import fields
+from .features import holds
 from .fields import settled_default
 from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
@@ -187,9 +188,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "Variable":
                 found["whole"] = value
         elif parameter.has("declares") and parameter.kind == "Field":
-            uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
-            found["fields"].append(
-                [child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1], weak])
+            initial = next((tree for each, tree in parameters if each.takes == "value" and nodes(tree)), None)
+            type = next((tree for each, tree in parameters if each.kind == TYPE), None)
+            found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, initial is None, child[1],
+                                    weak, type, initial])
         elif parameter.has("declares") and parameter.kind == "Variable" and found.get("kind") == "TypeName":
             found.setdefault("static_fields", []).append(
                 [child[2], types.get(parameter.of, parameter.of), access, parameter.has("immutable"), child[1]])
@@ -233,73 +235,40 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.setdefault("consts", {}).update(dict.fromkeys(consts, None if const else rng))
     closed = [e[0] for e in named if feature.closes and "." not in e[0] and found.get("reference_counted") is True]
     lazy, exclusive = feature.annotation("lazy") is not None, feature.annotation("exclusive")
-    fine, alone = len(found["errors"]) == before, by_itself(language, node) is not None
-    on_parameter, of_type = not alone and len(found["parameters"]) > before_params, found.get("kind") == "TypeName"
-    function = alone and found.get("kind") == "Function" and not found.get("constructor")
-    takes = exclusive is not None and (not alone or found.get("accessor") == "set")
-    bad_acc = (acc and fine and (
-        found.get("kind") != "Function" or not found["object"] or found.get("constructor")
-        or found["generics"] or found["defaults"] or found["name"] in language.operators
-        or len(found["parameters"]) != (0 if acc == "get" else 1)
-        or (acc == "set" and found.get("result") != language.void_type)))
-    role = "getter with no parameters" if acc == "get" else f"{language.void_type} setter with one parameter".strip()
-    checks = [
-        (said and feature.kind == language.top and found["name"] is None,
-         f"'{feature.label}' is for a declaration with a name, which other code can use"),
-        (feature.annotation("abstract") is not None and "TypeName" not in feature.declares
-         and (not of_type or not found.get("constructed") or found.get("reference_counted") is not True),
-         f"'{feature.label}' can't go on '{found['name']}'" if of_type
-         else f"'{feature.label}' is for the declaration of a type"),
-        ((feature.align_wrap or derives) and fine and (not of_type or found.get("reference_counted") is True),
-         f"'{feature.label}' is for a value type declaration"),
-        (feature.mutating_wrap and fine and (not function or not found["object"] or found.get("accessor")
-                                             or found.get("overrides") or not found.get("body")),
-         f"'{feature.label}' is for a value type member function"),
-        (is_inline and (not found.get("body") or found["name"] is None or of_type
-                        or any(e in found.get("forbids", ()) for e in found.get("effects", ()))),
-         f"'{feature.label}' is for a function or property with a body"),
-        (is_effect_wrap and (not alone or of_type or (found["name"] is None and not found.get("body"))),
-         f"'{eff_label or feature.label}' is for a function or property"),
-        (bool(feature.forbids) and not is_effect_wrap and feature.kind == language.top
-         and ((found.get("kind") != "Function" and not found["entry"]) or not found.get("body")),
-         f"'{feature.label}' is for a function with a body"),
-        (feature.contract and (not alone or not found.get("body") or of_type),
-         f"'{feature.label}' is for a function or constructor with a body"),
-        (feature.constraint and fine and (not function or found.get("overrides")
-                                          or (not found.get("body") and "names" not in found)),
-         f"'{feature.label}' is for a non-overriding member function"),
-        (feature.closes and fine and not (on_parameter or closed or (function and found["object"] and not accessor)),
-         f"'{feature.label}' is for a function or a field of an object, or a parameter"),
-        (lazy and fine and (found.get("kind") != "Function" or not reads(language, found["parameters"][-1])),
-         f"'{feature.label}' is for a parameter that is a function with a result"),
-        (feature.bounds in ("min", "range") and fine and not (consts or on_parameter or function),
-         f"'{feature.label}' is for a function, property, parameter or const field"),
-        (feature.proven and fine and not function, f"'{feature.label}' is for a member function"),
-        (exclusive is not None and fine and not takes and (not function or found.get("result") == language.void_type),
-         f"'{feature.label}' is for a parameter, or a function with a result"),
-        (bad_acc, f"'{feature.label}' is for an object property {role}"),
-        (feature.annotation("test") is not None and len(found["errors"]) == before and (
-            found.get("kind") != "Function" or not found.get("body") or found.get("constructor") or found["parameters"]
-            or found["generics"] or found.get("accessor") or found.get("result") != language.void_type
-            or found["object"] != (feature.kind != language.top)),
-         f"'{feature.label}' is for a function or a member function that takes nothing and returns nothing"),
-        (exported and len(found["errors"]) == before and (
-            found.get("kind") != "Function" or found["access"] != "public" or not found.get("body") or found["generics"]
-            or found.get("inline")),
-         f"'{feature.label}' is for a function that other packages can use, without type parameters and not inline"),
-    ]
-    found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
+    alone = by_itself(language, node) is not None
+    if is_effect_wrap and (not alone or found.get("kind") == "TypeName" or not (found["name"] or found.get("body"))):
+        found["errors"].append([node[2], f"'{eff_label or feature.label}' is for a function or property"])
+    if feature.asks and len(found["errors"]) == before:
+        words = {"label": feature.label, "void": language.void_type, "name": found["name"]}
+        facts = placed(language, found, alone=alone, const=bool(consts), field=bool(closed),
+                       parameter=not alone and len(found["parameters"]) > before_params,
+                       operator=found["name"] in language.operators)
+        found["errors"] += [
+            [node[2], says.format(**words)] for needs, says in feature.asks if not holds(facts, needs)]
     if closed:
         found.setdefault("closing", []).extend(closed)
     if feature.contract:
         found.setdefault("contracts", []).append(node[2])
     if lazy:
         found.setdefault("lazy", []).append(len(found["parameters"]) - 1)
-    if takes:
+    if exclusive is not None and (not alone or found.get("accessor") == "set"):
         found.setdefault("exclusive_params", []).append(len(found["parameters"]) - 1)
     elif exclusive is not None:
         found["exclusive"] = "self" if exclusive.values else "result"
     return found
+
+
+def placed(language: Language, found: dict, **where: bool) -> dict[str, int]:
+    """What the table `uses` of spec/schema/features.toml can ask about the declaration that a feature is on, and
+    `where` it is on that."""
+    given, forbids = found["parameters"], found.get("forbids", ())
+    return {**where, "native": "names" in found, "void": found.get("result") == language.void_type,
+            "result": bool(given and language.block_lambda) and reads(language, given[-1]),
+            "refused effect": any(each in forbids for each in found.get("effects", ())),
+            **{f"{key} {found.get(key)}": True for key in ("kind", "accessor", "access")},
+            **{key: len(found[key]) for key in ("parameters", "generics", "defaults")},
+            **{key: bool(found.get(key)) for key in ("name", "object", "body", "constructor", "accessor", "overrides",
+                                                     "inline", "constructed", "entry", "reference_counted")}}
 
 
 def unfit(language: Language, target, own: dict, known: dict[str, str]) -> str:
