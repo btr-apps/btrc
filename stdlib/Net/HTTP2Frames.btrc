@@ -118,9 +118,18 @@ struct HTTP2Window {
 
 	/// Notes that `count` bytes came. Returns whether they were allowed.
 	@mut bool take(i64 count) {
+		self.free(count);
+		return self.hold(count);
+	}
+
+	/// The same for bytes that wait in memory. `free` says when they don't any more, and only then others may come in their place.
+	@mut bool hold(i64 count) {
 		self.left -= count;
-		self.used += count;
 		return self.left >= 0;
+	}
+
+	@mut void free(i64 count) {
+		self.used += count;
 	}
 
 	/// How many bytes the other side may send again, once it's worth a frame, or else 0.

@@ -1,58 +1,59 @@
-//! HTTPCall: one request of an `HTTPClient` on its way to a server, and the answer on its way back.
+//! HTTPCall: where a request of an `HTTPClient` goes, and what became of it there.
 
+import Library.Core.Concurrency.Slot;
 import Library.Net.HTTP;
-import Library.Net.HTTPFraming;
+import Library.Net.HTTP2Answer;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.URL;
 
-/// Whoever has it has it alone, so it can go from one thread to another.
-class HTTPCall {
+/// Where a request goes, and how long it may take.
+struct HTTPCall {
 	const URL url;
 	const u16 port;
 	/// Whether the server may see the client's certificate, which it may not after a redirect to another one.
 	const bool showsIdentity;
-	/// When the answer has to be there, as a time of `Clock.monotonicNanos()`, or null.
+	/// When the head of the answer has to be there, as a time of `Clock.monotonicNanos()`, or null.
 	const i64? deadlineNs;
-	/// What is asked. After an answer that isn't a redirect it's empty.
-	HTTPRequest request;
-	HTTPResponse? response = null;
-	/// Whether the answer is to be decompressed, because the client has asked for that and not the program.
-	bool takesCompressed = false;
-
-	HTTPCall(URL url, u16 port, bool showsIdentity, i64? deadlineNs, HTTPRequest request) {
-		self.url = url;
-		self.port = port;
-		self.showsIdentity = showsIdentity;
-		self.deadlineNs = deadlineNs;
-		self.request = request;
-	}
-
-	/// The call with its answer, which has nothing in common with this one. Only a redirect needs the request once more.
-	@exclusive HTTPCall after(@exclusive HTTPResponse response) {
-		HTTPRequest rest = HTTPRequest(self.request.method, "");
-		if (HTTPFraming.isRedirect(response.statusCode)) {
-			rest.headers = self.request.headers.clone();
-			rest.body = self.request.body.clone();
-			if (self.takesCompressed) {
-				// The client has added it, and does so again. Left here it would look like the program's own.
-				rest.headers.remove("Accept-Encoding");
-			}
-		}
-		HTTPCall done = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, rest);
-		done.takesCompressed = self.takesCompressed;
-		done.response = response;
-		return done;
-	}
-
-	/// The same call once more, which has nothing in common with this one.
-	@exclusive HTTPCall again() {
-		HTTPRequest same = HTTPRequest(self.request.method, self.request.target, self.request.headers.clone(), self.request.body.clone());
-		HTTPCall next = HTTPCall(URL.parse(self.url.toString()), self.port, self.showsIdentity, self.deadlineNs, same);
-		next.takesCompressed = self.takesCompressed;
-		return next;
-	}
+	/// Whether the body of the answer has to be there by then too. If not, the program reads it itself.
+	const bool coversBody;
 
 	/// What tells the connections apart that this call can use from the others.
-	string origin() {
+	@send string origin() {
 		return f"{self.url.scheme} {self.url.host.toLowerASCII()} {self.port} {self.showsIdentity}";
+	}
+}
+
+/// What became of a request over one connection.
+class HTTPAttempt {
+	/// The answer without its body, or null if the server hasn't dealt with the request, so that it can go out again.
+	const HTTPResponse? head;
+	/// How long the body of the answer is, or null if the server doesn't say, and what it comes from.
+	const i64? length;
+	const IHTTPAnswerBody? body;
+	/// The request if it may have to go out again, or else the answer over HTTP/2 that gives it back.
+	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
+	private const HTTP2Answer? holder;
+
+	HTTPAttempt(HTTPResponse? head, i64? length, IHTTPAnswerBody? body, @exclusive HTTPRequest? request, HTTP2Answer? holder) {
+		self.head = head;
+		self.length = length;
+		self.body = body;
+		self.holder = holder;
+		if (request != null) {
+			self.request.put(request);
+		}
+	}
+
+	/// The request, to send it once more. If a connection still sends it, this waits for the end of that.
+	@exclusive HTTPRequest takeRequest(HTTPCall call) {
+		HTTPRequest? request = self.request.take();
+		if (request != null) {
+			return request;
+		}
+		HTTP2Answer? holder = self.holder;
+		if (holder == null) {
+			throw StateError("a request is given back once");
+		}
+		return holder.awaitRequest(call.url.toString(), call.deadlineNs);
 	}
 }

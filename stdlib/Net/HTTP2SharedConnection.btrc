@@ -1,7 +1,13 @@
 //! HTTP2SharedConnection: a client's connection over HTTP/2, as the threads see it that send their requests over it.
 
+import Library.Core.Bytes.ByteQueue;
 import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue, Mutex, Slot};
 import Library.Core.Time.Clock;
+import Library.Net.HTTP;
+import Library.Net.HTTP2Answer;
+import Library.Net.HTTP2ClientStream;
+import Library.Net.HTTP2Frames;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPCall;
 import Library.Net.SocketDeadline;
 import Library.System.Poller;
@@ -9,76 +15,53 @@ import Library.System.Poller;
 /// How many servers a client remembers what they speak.
 const i64 HTTP_KNOWN_ORIGINS = 256;
 
-/// What became of a request: its answer, an error, or neither if the server hasn't dealt with it, so that it can go out again.
-class HTTP2Outcome {
-	private const Slot<HTTPCall> call = Slot<HTTPCall>();
-	/// What went wrong, or null. `kind` is null if the server has broken a rule.
-	private const string? problem;
-	private const ErrorKind? kind;
+/// A request on its way out, and its headers in the form of HPACK.
+class HTTP2Sending {
+	const HTTPMethod method;
+	const MemoryRange<u8> headers;
+	/// How long its body is.
+	const i64 length;
+	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
 
-	private HTTP2Outcome(string? problem, ErrorKind? kind) {
-		self.problem = problem;
-		self.kind = kind;
+	HTTP2Sending(@exclusive HTTPRequest request) {
+		self.method = request.method;
+		self.headers = http2HeadersOf(request);
+		self.length = request.body.length;
+		self.request.put(request);
 	}
 
-	/// The call with its answer, or as it was before.
-	@exclusive static HTTP2Outcome of(@exclusive HTTPCall call) {
-		HTTP2Outcome outcome = HTTP2Outcome(null, null);
-		outcome.call.put(call);
-		return outcome;
+	/// The `count` bytes of the body from `start` on.
+	const MemoryRange<u8> part(i64 start, i64 count) {
+		HTTPRequest? request = self.request.peek();
+		return request == null ? MemoryRange.allocate<u8>(0) : request.body.subrange(start, count);
 	}
 
-	@exclusive static HTTP2Outcome failed(string problem, ErrorKind? kind) {
-		return HTTP2Outcome(problem, kind);
-	}
-
-	/// The call, or the error that ended it.
-	@exclusive HTTPCall take(string url) {
-		string? problem = self.problem;
-		ErrorKind? kind = self.kind;
-		if (problem != null && kind != null) {
-			throw PlatformError("HTTPClient", path = url, kind = kind, detail = problem);
-		}
-		HTTPCall? call = self.call.take();
-		if (call == null) {
-			throw FormatError(problem || "a request without an answer");
-		}
-		return call;
+	/// The request for whoever has given it, once nothing more of it is sent.
+	@exclusive HTTPRequest? takeRequest() {
+		return self.request.take();
 	}
 }
 
-/// A request that a thread waits for, until the connection has an outcome for it.
+/// A request that a thread waits for, and its answer.
 class HTTP2Order {
-	private const AtomicSlot<HTTPCall> call = AtomicSlot<HTTPCall>();
-	private const BlockingQueue<HTTP2Outcome> outcome = BlockingQueue<HTTP2Outcome>();
-	private const Atomic<bool> givenUp = Atomic<bool>(false);
+	private const AtomicSlot<HTTP2Sending> sending = AtomicSlot<HTTP2Sending>();
+	const HTTP2Answer answer = HTTP2Answer();
 
-	HTTP2Order(@exclusive HTTPCall call) {
-		self.call.tryPut(call);
+	HTTP2Order(@exclusive HTTP2Sending sending) {
+		self.sending.tryPut(sending);
 	}
 
 	/// The request, for the first who asks.
-	@exclusive @send HTTPCall? take() {
-		return self.call.tryTake();
+	@exclusive @send HTTP2Sending? take() {
+		return self.sending.tryTake();
 	}
 
-	@send void finish(@exclusive HTTP2Outcome outcome) {
-		self.outcome.push(outcome);
-	}
-
-	/// Whether nobody waits for it any more.
-	@noThrow @realtime @send bool isGivenUp { get => self.givenUp.get(); }
-
-	/// Waits for the outcome until `deadlineNs`, and gives the request up if there is none by then.
-	@exclusive @blocking(threadWait) @send HTTP2Outcome? await(i64? deadlineNs) {
-		if (deadlineNs == null) {
-			return self.outcome.pop();
+	/// Notes that nothing more happens with the request, for the reason `problem` or because this is all.
+	@send void end(@exclusive HTTPRequest? request, string? problem = null, ErrorKind? kind = null) {
+		if (request != null) {
+			self.answer.returnRequest(request);
 		}
-		HTTP2Outcome? outcome = self.outcome.popWithin(Math.max(deadlineNs - Clock.monotonicNanos(), 0));
-		if (outcome == null) {
-			self.givenUp.set(true);
-		}
-		return outcome;
+		self.answer.end(problem, kind);
 	}
 }
 
@@ -98,24 +81,37 @@ class HTTP2SharedConnection {
 		return !self.closed.get(MemoryOrder.SequentiallyConsistent);
 	}
 
-	/// Has `call` answered. The call comes back without an answer if the server hasn't dealt with it.
-	@exclusive @blocking(threadWait) @send HTTPCall run(@exclusive HTTPCall call) {
+	/// Sends `request`, and waits for the head of the answer. A server that sends nothing of its body for
+	/// `readTimeoutMs` has given up.
+	@exclusive @blocking(threadWait) @send HTTPAttempt run(HTTPCall call, @exclusive HTTPRequest request, i32? readTimeoutMs) {
 		string url = call.url.toString();
-		i64? deadlineNs = call.deadlineNs;
-		HTTP2Order order = HTTP2Order(call);
+		HTTPMethod method = request.method;
+		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
+		HTTP2Answer answer = order.answer;
 		self.orders.push(order);
 		// Either this sees that the connection has closed, or `close` finds the request.
 		if (!self.isOpen()) {
 			self.returnOrders();
 		}
 		self.place.call();
-		HTTP2Outcome? outcome = order.await(deadlineNs);
-		if (outcome == null) {
-			self.hasGivenUp.set(true);
-			self.place.call();
-			throw SocketDeadline.timeOut("HTTPClient", url);
+		i64? deadlineNs = call.deadlineNs;
+		HTTPResponse? head = null;
+		i64? length = 0;
+		try {
+			head = answer.awaitHead(url, deadlineNs);
+			if (head != null && HTTPCodec.mayHaveBody(head.statusCode, method)) {
+				string? text = head.headers.get("Content-Length");
+				length = text == null ? null : HTTPCodec.parseDecimalLength(text, "Content-Length");
+			}
+		} catch (IError e) {
+			answer.giveUp();
+			self.noteGivenUp();
+			throw e;
 		}
-		return outcome.take(url);
+		if (head == null) {
+			return HTTPAttempt(null, null, null, null, answer);
+		}
+		return HTTPAttempt(head, length, HTTP2AnswerBody(self, answer, url, readTimeoutMs, call.coversBody ? deadlineNs : null), null, answer);
 	}
 
 	/// The next request, or null if none waits. Only the session calls this and what follows.
@@ -123,9 +119,22 @@ class HTTP2SharedConnection {
 		return self.orders.tryPop();
 	}
 
-	/// Whether a thread has given its request up since the last time.
+	/// Whether somebody has given a request up since the last time.
 	@noThrow @realtime @send bool takeGivenUp() {
 		return self.hasGivenUp.trySet(true, false);
+	}
+
+	/// Has the session look at how much of the answers was read.
+	@send void noteRead() {
+		self.place.call();
+	}
+
+	/// Has the session look for requests that nobody waits for any more.
+	@noThrow @send void noteGivenUp() {
+		self.hasGivenUp.set(true);
+		try {
+			self.place.call();
+		} catch (IError ignored) {}
 	}
 
 	/// Takes no more requests, and gives those back that wait.
@@ -137,12 +146,76 @@ class HTTP2SharedConnection {
 	@send private void returnOrders() {
 		HTTP2Order? order = self.orders.tryPop();
 		while (order != null) {
-			HTTPCall? call = order.take();
-			if (call != null) {
-				order.finish(HTTP2Outcome.of(call));
+			HTTP2Sending? sending = order.take();
+			if (sending != null) {
+				order.end(sending.takeRequest());
 			}
 			order = self.orders.tryPop();
 		}
+	}
+}
+
+/// The body of an answer over HTTP/2, for the thread that reads it.
+class HTTP2AnswerBody implements IHTTPAnswerBody {
+	private const HTTP2SharedConnection connection;
+	private const HTTP2Answer answer;
+	private const string url;
+	private const i32? readTimeoutMs;
+	private const i64? deadlineNs;
+	/// What this thread has of the body and hasn't read.
+	private const Slot<ByteQueue> bytes = Slot<ByteQueue>();
+	/// How many bytes were read since the connection heard of any.
+	private i64 untold = 0;
+	private bool isOver = false;
+
+	HTTP2AnswerBody(HTTP2SharedConnection connection, HTTP2Answer answer, string url, i32? readTimeoutMs, i64? deadlineNs) {
+		self.connection = connection;
+		self.answer = answer;
+		self.url = url;
+		self.readTimeoutMs = readTimeoutMs;
+		self.deadlineNs = deadlineNs;
+		self.bytes.put(HTTP2AnswerState.newQueue());
+	}
+
+	~HTTP2AnswerBody() {
+		self.letGo();
+	}
+
+	public const MemoryRange<u8>? next(i64 most) {
+		if (self.isOver) {
+			return null;
+		}
+		ByteQueue? bytes = self.bytes.peek();
+		if (bytes == null || bytes.isEmpty) {
+			i64? untilNs = SocketDeadline.earlier(self.deadlineNs, SocketDeadline.after(self.readTimeoutMs));
+			ByteQueue? full = self.answer.awaitBytes(self.bytes.take() || HTTP2AnswerState.newQueue(), self.url, untilNs);
+			if (full == null) {
+				self.isOver = true;
+				return null;
+			}
+			self.bytes.put(full);
+			bytes = self.bytes.peek();
+		}
+		if (bytes == null) {
+			return null;
+		}
+		i64 count = Math.min(most, bytes.length);
+		self.answer.noteRead(count);
+		self.untold += count;
+		if (self.untold >= H2_CLIENT_WINDOW / 2) {
+			self.untold = 0;
+			self.connection.noteRead();
+		}
+		return bytes.take(count);
+	}
+
+	@noThrow public void letGo() {
+		if (self.isOver) {
+			return;
+		}
+		self.isOver = true;
+		self.answer.giveUp();
+		self.connection.noteGivenUp();
 	}
 }
 

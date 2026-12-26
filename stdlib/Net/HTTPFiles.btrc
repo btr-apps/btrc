@@ -276,44 +276,29 @@ class HTTPFolder {
 	}
 }
 
-/// An upload that goes into a file. It writes a file with a name of its own, which takes the right name at the end.
-class HTTPFileUpload implements IHTTPUpload {
+/// A file that gets its name only once all of it is there. Until then it has one of its own, and it goes away with this.
+class HTTPPartFile {
 	private File? file;
 	private const string partPath;
 	private const string path;
-	private const Function<HTTPResponse()> finishing;
 
-	HTTPFileUpload(string folder, string name, Function<HTTPResponse()> finish) {
-		if (!Path.isSafeRelative(name) || name.endsWith("/") || !HTTPFolder.isPublic(name)) {
-			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
-		}
-		string path = Path.join(folder, name);
-		string parent = Path.parent(path);
-		if (!isInside(folder, parent)) {
-			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
-		}
+	HTTPPartFile(string path) {
+		string partPath = Path.join(Path.parent(path), f".{Hex.encode(SystemRandom.bytes(HTTP_PART_NAME_BYTES))}.part");
 		self.path = path;
-		string partPath = Path.join(parent, f".{Hex.encode(SystemRandom.bytes(HTTP_PART_NAME_BYTES))}.part");
 		self.partPath = partPath;
-		self.finishing = finish;
 		self.file = File.createNew(partPath);
 	}
 
-	@send ~HTTPFileUpload() {
-		File? file = self.file;
-		if (file != null) {
-			file.close();
-			try {
-				File.remove(self.partPath);
-			} catch (IError ignored) {}
-		}
+	@send ~HTTPPartFile() {
+		self.discard();
 	}
 
-	public void receive(const MemoryRange<u8> bytes) {
+	void write(const MemoryRange<u8> bytes) {
 		self.file?.writeAll(bytes);
 	}
 
-	public HTTPResponse finish() {
+	/// Gives the file its name, in place of an old one.
+	void finish() {
 		File? file = self.file;
 		self.file = null;
 		file?.close();
@@ -323,10 +308,10 @@ class HTTPFileUpload implements IHTTPUpload {
 			File.remove(self.partPath);
 			throw e;
 		}
-		return self.finishing();
 	}
 
-	@noThrow public void cancel() {
+	/// Leaves nothing of it, unless it has its name already.
+	@noThrow @send void discard() {
 		File? file = self.file;
 		self.file = null;
 		if (file != null) {
@@ -335,5 +320,36 @@ class HTTPFileUpload implements IHTTPUpload {
 				File.remove(self.partPath);
 			} catch (IError ignored) {}
 		}
+	}
+}
+
+/// An upload that goes into a file.
+class HTTPFileUpload implements IHTTPUpload {
+	private const HTTPPartFile file;
+	private const Function<HTTPResponse()> finishing;
+
+	HTTPFileUpload(string folder, string name, Function<HTTPResponse()> finish) {
+		if (!Path.isSafeRelative(name) || name.endsWith("/") || !HTTPFolder.isPublic(name)) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		string path = Path.join(folder, name);
+		if (!isInside(folder, Path.parent(path))) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		self.finishing = finish;
+		self.file = HTTPPartFile(path);
+	}
+
+	public void receive(const MemoryRange<u8> bytes) {
+		self.file.write(bytes);
+	}
+
+	public HTTPResponse finish() {
+		self.file.finish();
+		return self.finishing();
+	}
+
+	@noThrow public void cancel() {
+		self.file.discard();
 	}
 }

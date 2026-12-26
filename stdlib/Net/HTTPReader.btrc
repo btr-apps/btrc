@@ -12,9 +12,13 @@ const i64 HTTP_READ_AHEAD_BYTES = 16384;
 const i64 HTTP_LARGE_READ_BYTES = 262144;
 
 /// Reads each byte of a message once, looking for line ends only in what is new.
-class HTTPReader {
+class HTTPReader implements IHTTPBodySource {
 	private ITransport? transport;
 	private ByteQueue buffer;
+	/// The body that it reads now, whose length is known or not, and whether it goes on until the connection ends.
+	private HTTPBodyDecoder body = HTTPBodyDecoder();
+	i64? length { get; private set; } = 0;
+	private bool goesOn = false;
 	private i64 readAhead;
 	private i64? deadlineNs;
 	private bool isLate = false;
@@ -40,7 +44,12 @@ class HTTPReader {
 
 	@inline @realtime i64 buffered { get => self.buffer.length; }
 
-	private i64 read(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
+	/// Takes away the time by which everything has to be over.
+	void dropDeadline() {
+		self.deadlineNs = null;
+	}
+
+	private i64 receive(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {
 		if (self.isLate) {
 			throw SocketDeadline.timeOut("HTTP read");
 		}
@@ -69,7 +78,7 @@ class HTTPReader {
 		// The buffer grows with a long head, but what one read may take doesn't.
 		i64 most = wanted == null ? self.readAhead : Math.min(wanted, HTTP_LARGE_READ_BYTES);
 		MemoryRange<u8> room = self.buffer.room(wanted == null ? 1 : most);
-		i64 count = self.read(from, room.sliceTo(Math.min(room.length, most)), untilNs);
+		i64 count = self.receive(from, room.sliceTo(Math.min(room.length, most)), untilNs);
 		self.buffer.keep(Math.max(count, 0));
 		return count > 0;
 	}
@@ -194,42 +203,39 @@ class HTTPReader {
 		return !headers.has("Transfer-Encoding") && !headers.has("Content-Length");
 	}
 
-	/// The body of a message with `headers`. Without a length a response goes on until the connection ends, which `untilEnd` says, and a request
-	/// has no body.
-	@exclusive MemoryRange<u8> readBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
-		bool toEnd = untilEnd && HTTPReader.goesToEnd(headers);
-		i64? length = HTTPReader.bodyLength(headers, version, toEnd ? I64_MAX : 0);
-		if (length != null && !toEnd && length > maxBodyBytes) {
-			throw FormatError(f"HTTP body of {length} bytes exceeds {maxBodyBytes} bytes");
-		}
-		HTTPBodyDecoder decoder = HTTPBodyDecoder(maxTrailerBytes);
-		decoder.start(length);
-		// The body gets its bytes from views of the buffer, so nothing of it belongs to the reader.
-		i64 most = Math.min(length || I64_MAX, maxBodyBytes);
-		MemoryRange<u8> body = MemoryRange.allocate<u8>(Math.min(most, HTTP_BODY_FIRST_BYTES));
-		i64 used = 0;
-		while (!decoder.isOver) {
-			const MemoryRange<u8>? part = decoder.next(self.buffer);
+	/// Begins with the body of a message with `headers`, which `read` gives. Without a length a response goes on until the connection ends, which
+	/// `untilEnd` says, and a request has no body.
+	void startBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxTrailerBytes) {
+		self.goesOn = untilEnd && HTTPReader.goesToEnd(headers);
+		i64? length = HTTPReader.bodyLength(headers, version, self.goesOn ? I64_MAX : 0);
+		self.length = self.goesOn ? null : length;
+		self.body = HTTPBodyDecoder(maxTrailerBytes);
+		self.body.start(length);
+	}
+
+	/// Whether all of the body was read.
+	bool isAtEnd { get => self.body.isOver; }
+
+	public const MemoryRange<u8>? next(i64 most) {
+		while (!self.body.isOver) {
+			const MemoryRange<u8>? part = self.body.next(self.buffer, most);
 			if (part != null) {
-				if (part.length > maxBodyBytes - used) {
-					throw FormatError(f"HTTP body exceeds {maxBodyBytes} bytes");
+				return part;
+			}
+			if (!self.body.isOver && !self.fill(null, self.body.wanted())) {
+				if (!self.goesOn) {
+					throw FormatError("truncated HTTP body");
 				}
-				if (part.length > body.length - used) {
-					bool isKnown = length != null && !toEnd;
-					MemoryRange<u8> larger = MemoryRange.allocate<u8>(isKnown ? most : Math.min(most, Math.max(2 * body.length, used + part.length)));
-					larger.copyRange(0, body, 0, used);
-					body = larger;
-				}
-				body.copyRange(used, part, 0, part.length);
-				used += part.length;
-			} else if (!decoder.isOver && !self.fill(null, decoder.wanted())) {
-				if (toEnd) {
-					break;
-				}
-				throw FormatError("truncated HTTP body");
+				self.body.start(0);
 			}
 		}
-		return body.sliceTo(used);
+		return null;
+	}
+
+	/// The body of a message with `headers`, as `startBody` takes them, with `maxBodyBytes` at most.
+	@exclusive MemoryRange<u8> readBody(HTTPHeaders headers, string version, bool untilEnd, i64 maxBodyBytes, i64 maxTrailerBytes) {
+		self.startBody(headers, version, untilEnd, maxTrailerBytes);
+		return readWholeBody(self, self.length, maxBodyBytes);
 	}
 
 	/// The bytes that have come behind the message.

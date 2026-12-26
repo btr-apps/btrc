@@ -219,7 +219,7 @@ public struct URL implements IFormattable {
 	}
 
 	/// Explicit port, or the scheme's default well-known port (`null` if unknown).
-	public u16? effectivePort {
+	@send public u16? effectivePort {
 		get {
 			u16? p = self.port;
 			if (p != null) {
@@ -241,7 +241,7 @@ public struct URL implements IFormattable {
 	}
 
 	/// Serializes this URL back into canonical RFC 3986 string form.
-	public string toString() {
+	@send public string toString() {
 		StringBuilder sb = StringBuilder();
 		if (!self.scheme.isEmpty) {
 			sb.append(self.scheme);
@@ -333,7 +333,7 @@ public struct URL implements IFormattable {
 	}
 
 	/// Resolves a relative or absolute RFC 3986 reference against `self` as base URL.
-	public URL resolve(string reference) {
+	@send public URL resolve(string reference) {
 		URL.rejectControlOrSpace(reference, "URL reference");
 		URL r = URL.parseParts(reference, false);
 		if (!r.scheme.isEmpty) {

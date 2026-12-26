@@ -3,6 +3,7 @@
 import Library.Core.Concurrency.{Atomic, Mutex};
 import Library.Core.Time.Clock;
 import Library.Net.HTTP;
+import Library.Net.HTTP1ClientConnection;
 import Library.Net.HTTP2ClientSession;
 import Library.Net.HTTP2SharedConnection;
 import Library.Net.HTTPAnswer;
@@ -44,7 +45,7 @@ class PlatformHTTPTransport {
 	/// What the client shakes hands with, and the same without its certificate, for a server that a redirect has led to.
 	private const HTTPClientTerms terms;
 	private const HTTPClientTerms anonymous;
-	private const Mutex<HTTPKeptConnections> kept = Mutex<HTTPKeptConnections>(HTTPKeptConnections());
+	private const HTTPKeptConnections kept = HTTPKeptConnections();
 	private const HTTPOrigins origins = HTTPOrigins();
 	/// Have the web sockets and the connections over HTTP/2, and are made for the first one.
 	private const Mutex<HTTPClientPoller?> sockets = Mutex<HTTPClientPoller?>(null);
@@ -75,82 +76,91 @@ class PlatformHTTPTransport {
 		return tls;
 	}
 
-	/// Sends the request of `call`, and returns the call with the answer.
+	/// Adds what a request needs beside the caller's headers, and returns whether its answer may come compressed without the caller having
+	/// asked for that. If the program reads the body itself, nobody would decompress it.
+	static bool prepare(HTTPCall call, HTTPRequest request, HTTPClientRules rules) {
+		if (!call.coversBody && !request.headers.has("Accept-Encoding")) {
+			request.headers.set("Accept-Encoding", "identity");
+		}
+		bool isCompressed = HTTPFraming.addHeaders(request, call.url, call.port, rules);
+		validateRequestToken(request.target, "request target");
+		return isCompressed;
+	}
+
+	/// Sends `request`, and returns the answer once its head is there.
 	///
 	/// With a server that speaks HTTP/2 all requests share one connection. Over HTTP/1.1 each has one of its own, and leaves it to the next.
 	///
 	/// A connection that has waited may be closed by the server at the same moment. So if one ends without an answer, the request goes out
 	/// again over a new one, and only one that may be sent twice (RFC 9110, 9.2.2) goes over a kept connection of HTTP/1.1 at all. A server
 	/// that speaks HTTP/2 says which requests it hasn't looked at. Those go out again whatever they are.
-	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
-		call.takesCompressed = HTTPFraming.addHeaders(call.request, call.url, call.port, self.rules);
-		validateRequestToken(call.request.target, "request target");
-		string url = call.url.toString();
+	@exclusive @send HTTPAttempt run(HTTPCall call, @exclusive HTTPRequest request) {
 		string origin = call.origin();
 		HTTPClientPoller? poller = call.url.scheme == "https" ? self.livePoller(self.shared, false) : null;
-		HTTPCall tried = call;
+		HTTPRequest next = request;
 		for (i64 i = 0; i < HTTP_MOST_ATTEMPTS; i += 1) {
-			HTTP2SharedConnection? known = poller == null ? null : self.origins.find(origin, tried.deadlineNs);
-			tried = known == null ? self.runAlone(tried, origin, poller, i == 0) : known.run(tried);
-			if (tried.response != null) {
+			HTTP2SharedConnection? known = poller == null ? null : self.origins.find(origin, call.deadlineNs);
+			HTTPAttempt tried = known == null ? self.runAlone(call, next, origin, poller, i == 0) : known.run(call, next, self.rules.readTimeoutMs);
+			if (tried.head != null) {
 				return tried;
 			}
+			next = tried.takeRequest(call);
 		}
-		throw PlatformError("HTTPClient", path = url, kind = ErrorKind.BrokenPipe, detail = f"the server has ended {HTTP_MOST_ATTEMPTS} connections without an answer");
+		throw PlatformError("HTTPClient", path = call.url.toString(), kind = ErrorKind.BrokenPipe, detail = f"the server has ended {HTTP_MOST_ATTEMPTS} connections without an answer");
 	}
 
-	/// Has `call` answered over a connection that no other request uses now. If a new one turns out to speak HTTP/2, others can share it from
+	/// Has `request` answered over a connection that no other one uses now. If a new one turns out to speak HTTP/2, others can share it from
 	/// then on. `poller` is null without TLS.
-	@exclusive @send private HTTPCall runAlone(@exclusive HTTPCall call, string origin, HTTPClientPoller? poller, bool usesKept) {
+	@exclusive @send private HTTPAttempt runAlone(HTTPCall call, @exclusive HTTPRequest request, string origin, HTTPClientPoller? poller, bool usesKept) {
 		HTTPConnecting connecting = HTTPConnecting(self.origins, origin);
-		HTTPSocket? kept = usesKept && HTTPFraming.mayRepeat(call.request.method) ? self.takeKept(origin) : null;
+		HTTP1ClientConnection? kept = usesKept && HTTPFraming.mayRepeat(request.method) ? self.takeKept(origin) : null;
 		if (kept != null) {
 			connecting.settle(null);
-			return self.exchange(call, kept, true);
+			return self.exchange(call, request, kept, true);
 		}
 		HTTPReservation? reserved = poller == null ? null : poller.reserve();
 		HTTPSocket fresh = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, reserved != null, call.deadlineNs);
 		if (reserved == null || fresh.protocol() != "h2") {
 			connecting.settle(null);
-			return self.exchange(call, fresh, false);
+			return self.exchange(call, request, HTTP1ClientConnection(fresh), false);
 		}
 		HTTP2SharedConnection connection = HTTP2SharedConnection(reserved.place);
 		HTTP2ClientSession session = HTTP2ClientSession(connection, self.rules.limits, self.rules.readTimeoutMs, self.rules.writeTimeoutMs, Clock.monotonicNanos());
 		reserved.use(HTTPArrival.made(fresh, session, MemoryRange.allocate<u8>(0)));
 		connecting.settle(connection);
-		return connection.run(call);
+		return connection.run(call, request, self.rules.readTimeoutMs);
 	}
 
-	/// Has `call` answered over `connection`, and keeps that for the next one if it can. After a connection that `wasKept` and that has ended
-	/// without an answer, the call comes back without one.
-	@exclusive @send private HTTPCall exchange(@exclusive HTTPCall call, @exclusive HTTPSocket connection, bool wasKept) {
-		HTTPRequest request = call.request;
-		HTTPExchange exchange = HTTPExchange(connection.stream, request.method, self.rules.limits, false, call.deadlineNs);
-		HTTPCall? done = null;
+	/// Has `request` answered over `connection`, which waits for the next one after the answer if it can. There is no answer if a connection
+	/// that `wasKept` has ended without one.
+	@exclusive @send private HTTPAttempt exchange(HTTPCall call, @exclusive HTTPRequest request, @exclusive HTTP1ClientConnection connection, bool wasKept) {
+		HTTPLimits limits = self.rules.limits;
+		i64? deadlineNs = call.deadlineNs;
+		HTTPResponse? head = null;
 		try {
-			exchange.send(HTTPCodec.encodeRequestHead(request), request.body, true);
-			HTTPResponse response = exchange.receive();
-			// The call goes away with the connection, so the caller gets another one with what a redirect needs of it.
-			done = call.after(response);
+			head = connection.begin(request, limits, deadlineNs);
 		} catch (IError e) {
 			connection.close(false);
-			if (!wasKept || exchange.hasAnswer || HTTPExchange.isTimeOut(e) || SocketDeadline.isOver(call.deadlineNs)) {
+			if (!wasKept || connection.hasAnswer || HTTPExchange.isTimeOut(e) || SocketDeadline.isOver(deadlineNs)) {
 				throw e;
 			}
-			return call;
+			return HTTPAttempt(null, null, null, request, null);
 		}
-		if (exchange.persists && !request.headers.lists("Connection", "close")) {
-			self.kept.lock().value.put(call.origin(), connection);
-		} else {
-			connection.close(exchange.sentAll);
+		if (!call.coversBody) {
+			connection.answer().dropDeadline();
 		}
-		return done;
+		i64? length = connection.answer().length;
+		bool mayKeep = !request.headers.lists("Connection", "close");
+		HTTPRequest? again = null;
+		if (HTTPFraming.isRedirect(head.statusCode)) {
+			again = HTTPRequest(request.method, request.target, request.headers.clone(), request.body.clone());
+		}
+		return HTTPAttempt(head, length, HTTP1AnswerBody(connection, self.kept, call.origin(), mayKeep), again, null);
 	}
 
 	/// Asks the server of `call` for a web socket, waits for its answer, and lets the poller go on with the connection. `listen` gets the
 	/// messages.
-	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
-		HTTPRequest request = call.request;
+	@exclusive @send WebSocketSender openWebSocket(HTTPCall call, @exclusive HTTPRequest request, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
 		HTTPFraming.addHeaders(request, call.url, call.port, self.rules);
 		string key = webSocketKey();
 		askForWebSocket(request.headers, key);
@@ -189,15 +199,15 @@ class PlatformHTTPTransport {
 		shared?.stop(graceMillis);
 		HTTPClientPoller? sockets = self.sockets.lock().value;
 		sockets?.stop(graceMillis);
-		self.kept.lock().value.clear();
+		self.kept.clear();
 	}
 
 	/// A connection to `origin` that waits, and that the server hasn't closed as far as anybody knows.
-	@exclusive @send private HTTPSocket? takeKept(string origin) {
-		HTTPSocket? kept = self.kept.lock().value.take(origin);
+	@exclusive @send private HTTP1ClientConnection? takeKept(string origin) {
+		HTTP1ClientConnection? kept = self.kept.take(origin);
 		while (kept != null && !kept.isQuiet()) {
 			kept.close(false);
-			kept = self.kept.lock().value.take(origin);
+			kept = self.kept.take(origin);
 		}
 		return kept;
 	}

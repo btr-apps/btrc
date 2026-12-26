@@ -1,6 +1,7 @@
 //! HTTPExchange: one HTTP/1.1 request over an open connection and its answer, which may come before the whole request is out.
 
 import Library.Net.HTTP;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPFraming;
 import Library.Net.HTTPReader;
 import Library.Net.SocketDeadline;
@@ -24,8 +25,8 @@ class HTTPExchange {
 	bool sentAll { get; private set; } = false;
 	/// Whether anything of an answer has come.
 	bool hasAnswer { get; private set; } = false;
-	/// Whether the connection can carry another request after the answer.
-	bool persists { get; private set; } = false;
+	/// Whether the head of the answer lets the connection carry another request.
+	private bool mayPersist = false;
 
 	/// `handsOver` says that the server may turn the connection into something else, so that nothing after the answer may be read from it.
 	/// Everything ends at `deadlineNs`, a time of `Clock.monotonicNanos()`. `asksForOther` is for the same case when `rest` gives what follows
@@ -142,8 +143,8 @@ class HTTPExchange {
 		return self.reader.rest();
 	}
 
-	/// Reads the answer, passing over interim ones.
-	@exclusive HTTPResponse receive() {
+	/// Reads the head of the answer, passing over interim ones, and returns it without its body, which `read` gives then.
+	@exclusive HTTPResponse receiveHead() {
 		self.hasAnswer = self.reader.buffered > 0 || self.reader.fill();
 		MemoryRange<u8> head = self.reader.readHead(self.limits.maxHeaderBytes);
 		while (HTTPExchange.isInterim(HTTPReader.startLine(head))) {
@@ -156,9 +157,37 @@ class HTTPExchange {
 		}
 		HTTPHeaders headers = HTTPReader.headersOf(head, true);
 		bool hasBody = HTTPCodec.mayHaveBody(statusCode, self.method);
-		MemoryRange<u8> body = hasBody ? self.reader.readBody(headers, version, true, self.limits.maxBodyBytes, self.limits.maxTrailerBytes) : MemoryRange.allocate<u8>(0);
+		if (hasBody) {
+			self.reader.startBody(headers, version, true, self.limits.maxTrailerBytes);
+		}
 		bool isDelimited = !hasBody || !HTTPReader.goesToEnd(headers);
-		self.persists = self.sentAll && isDelimited && version == "HTTP/1.1" && !headers.lists("Connection", "close") && self.reader.buffered == 0;
-		return HTTPResponse(statusCode, reason, headers.clone(), body, version);
+		self.mayPersist = self.sentAll && isDelimited && version == "HTTP/1.1" && !headers.lists("Connection", "close");
+		return HTTPResponse(statusCode, reason, headers.clone(), null, version);
+	}
+
+	/// How long the body of the answer is, or null if the server doesn't say.
+	i64? length { get => self.reader.length; }
+
+	/// The next bytes of the body, as `IHTTPBodySource` gives them.
+	const MemoryRange<u8>? next(i64 most) {
+		return self.reader.next(most);
+	}
+
+	/// Whether all of the answer was read.
+	bool isOver { get => self.reader.isAtEnd; }
+
+	/// Whether the connection can carry another request, once `isOver`.
+	bool persists { get => self.mayPersist && self.reader.buffered == 0; }
+
+	/// Takes away the time by which everything has to be over.
+	void dropDeadline() {
+		self.reader.dropDeadline();
+	}
+
+	/// Reads the answer, passing over interim ones.
+	@exclusive HTTPResponse receive() {
+		HTTPResponse head = self.receiveHead();
+		MemoryRange<u8> body = readWholeBody(self.reader, self.length, self.limits.maxBodyBytes);
+		return HTTPResponse(head.statusCode, head.reasonPhrase, head.headers.clone(), body, head.version);
 	}
 }

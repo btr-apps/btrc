@@ -2,6 +2,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.Net.HTTP;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
 import Library.Net.RawHTTPWeb;
@@ -25,7 +26,13 @@ class PlatformHTTPTransport {
 		self.leavesCertificates = config.verifyCertificates && config.certificateVerifier == null && config.pinnedRootsDER == null && config.verificationTimeUnix == null && config.identity == null;
 	}
 
-	@exclusive @send HTTPCall run(@exclusive HTTPCall call) {
+	/// The browser adds what a request needs, and decompresses the answer.
+	static bool prepare(HTTPCall call, HTTPRequest request, HTTPClientRules rules) {
+		return false;
+	}
+
+	/// The browser gives an answer only once all of it is there, so its body waits in memory.
+	@exclusive @send HTTPAttempt run(HTTPCall call, @exclusive HTTPRequest asked) {
 		string address = call.url.toString();
 		if (!Runtime.hasThreads()) {
 			throw notInPage(address, "a page without threads can't wait for an answer");
@@ -36,7 +43,6 @@ class PlatformHTTPTransport {
 		if (!self.rules.followRedirects) {
 			throw notInPage(address, "a browser follows redirects itself");
 		}
-		HTTPRequest asked = call.request;
 		XMLHttpRequest request = XMLHttpRequest_constructor();
 		XMLHttpRequest_open(request, httpMethodName(asked.method), address, false);
 		XMLHttpRequest_setResponseType(request, "arraybuffer");
@@ -54,17 +60,33 @@ class PlatformHTTPTransport {
 			throw SocketDeadline.isOver(call.deadlineNs) ? SocketDeadline.timeOut("HTTPClient.send", address) : PlatformError("HTTPClient.send", path = address, detail = "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page");
 		}
 		MemoryRange<u8> answer = XMLHttpRequest_response(request).toBytes();
-		if (answer.length > self.rules.limits.maxBodyBytes) {
-			throw FormatError(f"HTTP body exceeds the limit of {self.rules.limits.maxBodyBytes} bytes");
-		}
-		return call.after(HTTPResponse(status, XMLHttpRequest_statusText(request), headersIn(XMLHttpRequest_getAllResponseHeaders(request)), answer));
+		HTTPResponse head = HTTPResponse(status, XMLHttpRequest_statusText(request), headersIn(XMLHttpRequest_getAllResponseHeaders(request)));
+		return HTTPAttempt(head, answer.length, HTTPReceivedBody(answer), null, null);
 	}
 
-	@exclusive @send WebSocketSender openWebSocket(@exclusive HTTPCall call, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
+	@exclusive @send WebSocketSender openWebSocket(HTTPCall call, @exclusive HTTPRequest request, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
 		throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
 	}
 
 	@send void stop(i64 graceMillis) {}
+}
+
+/// The body of an answer that is there in full.
+class HTTPReceivedBody implements IHTTPAnswerBody {
+	private MemoryRange<u8> left;
+
+	HTTPReceivedBody(MemoryRange<u8> body) {
+		self.left = body;
+	}
+
+	public const MemoryRange<u8>? next(i64 most) {
+		MemoryRange<u8> left = self.left;
+		i64 count = Math.min(most, left.length);
+		self.left = left.sliceFrom(count);
+		return count == 0 ? null : left.sliceTo(count);
+	}
+
+	@noThrow public void letGo() {}
 }
 
 PlatformError notInPage(string address, string why) {

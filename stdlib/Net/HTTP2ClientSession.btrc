@@ -3,7 +3,6 @@
 import Library.Core.Bytes.ByteQueue;
 import Library.Core.Time.Duration;
 import Library.Net.HPACK;
-import Library.Net.HPACKTables;
 import Library.Net.HTTP;
 import Library.Net.HTTP1Session;
 import Library.Net.HTTP2ClientStream;
@@ -11,7 +10,6 @@ import Library.Net.HTTP2Frames;
 import Library.Net.HTTP2Link;
 import Library.Net.HTTP2SharedConnection;
 import Library.Net.HTTP2Stream;
-import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
 import Library.Net.HTTPKeptConnections;
 import Library.Net.HTTPWire;
@@ -37,8 +35,8 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	private const Vector<HTTP2ClientStream> streams = Vector<HTTP2ClientStream>();
 	/// Which of them has its turn to send.
 	private i64 turn = 0;
-	/// The headers of a request on their way into frames.
-	private const ByteQueue block = ByteQueue(256);
+	/// What goes in front of the headers of the first request.
+	private const ByteQueue first = ByteQueue();
 	/// The number of the next stream, and how many the server takes at once.
 	private i64 nextStream = 1;
 	private i64 mostStreams = H2_FIRST_STREAMS;
@@ -79,9 +77,12 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 		return null;
 	}
 
-	/// When a stream has waited too long for the server, or `I64_MAX`.
+	/// When a stream has waited too long for the server, or `I64_MAX`. Whoever reads the body of an answer looks after its time.
 	private i64 end(HTTP2ClientStream stream) {
-		return after(stream.workedAt, stream.left.isEmpty ? self.readTimeoutMs : self.writeTimeoutMs) || I64_MAX;
+		if (stream.left == 0 && stream.hasAnswer) {
+			return I64_MAX;
+		}
+		return after(stream.workedAt, stream.left == 0 ? self.readTimeoutMs : self.writeTimeoutMs) || I64_MAX;
 	}
 
 	public i64? deadline() {
@@ -103,10 +104,13 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 			output.push(H2_PREFACE.toBytes());
 			HTTP2Frames.addSettings(output, [(H2_SETTING_PUSH, 0), (H2_SETTING_WINDOW, H2_CLIENT_WINDOW), (H2_SETTING_HEADERS_SIZE, self.limits.maxHeaderBytes)]);
 			HTTP2Frames.addWindowUpdate(output, 0, H2_CLIENT_WINDOW - H2_FIRST_WINDOW);
-			HPACKEncoder.begin(self.block);
+			HPACKEncoder.begin(self.first);
 		}
 		i64 waiting = wire.input.length;
 		self.link.read(wire, now, self);
+		for stream in self.streams {
+			stream.tellNews();
+		}
 		if (wire.input.length < waiting) {
 			self.heardAt = now;
 		}
@@ -136,11 +140,11 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 			if (order == null) {
 				return;
 			}
-			HTTPCall? call = order.isGivenUp ? null : order.take();
-			if (call == null) {
+			HTTP2Sending? sending = order.answer.isGivenUp ? null : order.take();
+			if (sending == null) {
 				continue;
 			}
-			HTTP2ClientStream stream = HTTP2ClientStream(order, call, self.nextStream, self.link.firstSendWindow, self.limits, self.now);
+			HTTP2ClientStream stream = HTTP2ClientStream(order, sending, self.nextStream, self.link.firstSendWindow, self.limits, self.now);
 			self.nextStream += 2;
 			self.streams.push(stream);
 			self.sendHeaders(stream, wire.output);
@@ -152,33 +156,9 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	}
 
 	private void sendHeaders(HTTP2ClientStream stream, ByteQueue output) {
-		HTTPRequest request = stream.call.request;
-		HTTPHeaders headers = request.headers;
-		ByteQueue block = self.block;
-		switch (request.method) {
-			case HTTPMethod.Get:
-				HPACKEncoder.addKnown(block, HPACK_METHOD);
-			case HTTPMethod.Post:
-				HPACKEncoder.addKnown(block, HPACK_POST);
-			default:
-				HPACKEncoder.addValue(block, HPACK_METHOD, httpMethodName(request.method).toBytes());
-		}
-		HPACKEncoder.addKnown(block, HPACK_HTTPS);
-		HPACKEncoder.addValue(block, HPACK_AUTHORITY, headers.bytesOf("Host") || MemoryRange.allocate<u8>(0));
-		HPACKEncoder.addValue(block, HPACK_PATH, request.targetRange());
-		for (i64 i = 0; i < headers.length; i += 1) {
-			MemoryRange<u8> name = headers.nameAt(i);
-			MemoryRange<u8> value = headers.valueAt(i);
-			bool isOther = isAboutConnection(name) || isTextIgnoringCase(name, "host") || (isTextIgnoringCase(name, "te") && !isTextIgnoringCase(value, "trailers"));
-			if (!isOther) {
-				HPACKEncoder.add(block, name, value);
-			}
-		}
-		if (HTTPCodec.needsLength(request.method) || !request.body.isEmpty) {
-			HPACKEncoder.addNumber(block, HPACK_CONTENT_LENGTH, request.body.length);
-		}
-		HTTP2Frames.addHeaders(output, stream.stream, block.waiting(), request.body.isEmpty, self.link.mostInFrame);
-		block.drop(block.length);
+		self.first.push(stream.sending.headers);
+		HTTP2Frames.addHeaders(output, stream.stream, self.first.waiting(), stream.left == 0, self.link.mostInFrame);
+		self.first.drop(self.first.length);
 	}
 
 	/// Lets the requests take turns until there's no room in the output or nothing that can be sent.
@@ -193,16 +173,16 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 
 	/// Sends the next frame of a request, and lets the server send more of the answer. Returns whether there was anything to say.
 	private bool sendNext(HTTP2ClientStream stream, HTTPWire wire) {
-		i64 back = stream.window.giveBack();
+		i64 back = stream.giveBack();
 		if (back > 0) {
 			HTTP2Frames.addWindowUpdate(wire.output, stream.stream, back);
 		}
 		i64 window = Math.min(self.link.sendWindow, stream.sendWindow);
-		i64 count = Math.min(stream.left.length, Math.min(window, Math.min(H2_SEND_BYTES, wire.outputRoom())));
+		i64 count = Math.min(stream.left, Math.min(window, Math.min(H2_SEND_BYTES, wire.outputRoom())));
 		if (count <= 0) {
 			return back > 0;
 		}
-		HTTP2Frames.addData(wire.output, stream.stream, stream.left.sliceTo(count), count == stream.left.length);
+		HTTP2Frames.addData(wire.output, stream.stream, stream.nextBytes(count), count == stream.left);
 		self.link.noteData(count);
 		stream.noteSent(count, self.now);
 		return true;
@@ -222,7 +202,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	/// Ends the requests that nobody waits for any more.
 	private void dropGivenUp(ByteQueue output) {
 		for (i64 i = self.streams.length - 1; i >= 0; i -= 1) {
-			if (self.streams[i].order.isGivenUp) {
+			if (self.streams[i].order.answer.isGivenUp) {
 				self.cancel(i, output);
 			}
 		}
@@ -246,7 +226,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 			if (problem != null) {
 				stream.fail(problem, null);
 			} else if (stream.mayRepeat()) {
-				stream.giveBack();
+				stream.finish();
 			} else {
 				stream.fail("the connection has ended before the answer", ErrorKind.BrokenPipe);
 			}
@@ -267,7 +247,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	private void finishIfDone(i64 place) {
 		if (self.streams[place].isDone) {
 			HTTP2ClientStream stream = self.remove(place);
-			if (!stream.left.isEmpty) {
+			if (stream.left > 0) {
 				self.early.push(stream.stream);
 			}
 			stream.finish();
@@ -316,7 +296,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 		}
 		HTTP2ClientStream ended = self.remove(place);
 		if (code == u32(HTTP2Code.RefusedStream) && !ended.hasAnswer) {
-			ended.giveBack();
+			ended.finish();
 		} else {
 			ended.fail(f"the server has given up the answer (HTTP/2 code {code})", ErrorKind.BrokenPipe);
 		}
@@ -349,7 +329,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 		for (i64 i = self.streams.length - 1; i >= 0; i -= 1) {
 			if (self.streams[i].stream > last) {
 				// The server hasn't looked at it, and never will.
-				self.remove(i).giveBack();
+				self.remove(i).finish();
 			}
 		}
 	}

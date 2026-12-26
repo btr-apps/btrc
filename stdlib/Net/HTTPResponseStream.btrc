@@ -1,0 +1,154 @@
+//! HTTPResponseStream: the answer to a request of an `HTTPClient`, whose body is read while it comes.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPBodyDecoder;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPReader;
+
+
+/// An answer whose head is there and whose body comes piece by piece, so that it never has to fit into memory. `HTTPClient.open` gives it.
+///
+/// ```btrc
+/// import Library.Net.{HTTP, HTTPClient, HTTPResponseStream, HTTPRoutes, HTTPServer, SocketAddr};
+///
+/// void main() {
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.get("/numbers", (request) => HTTPResponse.withText(200, "1 2 3 4 5 6 7 8 9"));
+/// 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+/// 	HTTPClient client = HTTPClient();
+/// 	HTTPResponseStream answer = client.open(HTTPMethod.Get, f"http://{server.address}/numbers");
+/// 	try {
+/// 		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(8);
+/// 		i64 count = answer.read(buffer);
+/// 		while (count > 0) {
+/// 			Console.print(string.fromBytes(buffer.sliceTo(count)));
+/// 			count = answer.read(buffer);
+/// 		}
+/// 	} finally {
+/// 		answer.close();
+/// 		client.stop();
+/// 		server.stop();
+/// 	}
+/// }
+/// // => 1 2 3 4 
+/// // => 5 6 7 8 
+/// // => 9
+/// ```
+///
+/// Whoever reads slowly slows down only this answer. The server sends no more than what fits into a fixed amount of memory until some of it is
+/// read. Whoever doesn't want the rest closes the answer, and then the server is told to stop.
+public class HTTPResponseStream {
+	public const i32 statusCode;
+	public const string reasonPhrase;
+	public const string version;
+	public const HTTPHeaders headers;
+	/// How many bytes the body has, or null if the server doesn't say.
+	public const i64? length;
+	/// How many of them have been read.
+	public i64 received { get; private set; } = 0;
+	/// Whether the client has asked for a compressed body by itself.
+	const bool isCompressed;
+	/// Null once this is closed.
+	private IHTTPAnswerBody? source;
+
+	/// `head` is the answer without its body.
+	HTTPResponseStream(HTTPResponse head, i64? length, IHTTPAnswerBody source, bool isCompressed) {
+		self.statusCode = head.statusCode;
+		self.reasonPhrase = head.reasonPhrase;
+		self.version = head.version;
+		self.headers = head.headers;
+		self.length = length;
+		self.isCompressed = isCompressed;
+		self.source = source;
+	}
+
+	~HTTPResponseStream() {
+		self.letGo();
+	}
+
+	/// Waits for the next bytes of the body, writes as many as there are and `into` has room for to its start, and returns how many. 0 is the
+	/// end.
+	///
+	/// A server that sends nothing for `HTTPClientConfig.readTimeoutMs` is a `PlatformError` of kind `TimedOut`, and a body that ends too early
+	/// is an error too. After an error the answer is closed.
+	public i64 read(MemoryRange<u8> into) {
+		if (into.isEmpty) {
+			return 0;
+		}
+		try {
+			const MemoryRange<u8>? part = self.live().next(into.length);
+			if (part == null) {
+				return 0;
+			}
+			into.copyFrom(part);
+			self.received += part.length;
+			return part.length;
+		} catch (IError e) {
+			self.letGo();
+			throw e;
+		}
+	}
+
+	private IHTTPAnswerBody live() {
+		IHTTPAnswerBody? source = self.source;
+		if (source == null) {
+			throw StateError("this answer is closed");
+		}
+		return source;
+	}
+
+	/// The rest of the body. More than `maxBytes` are a `FormatError`, so that no server can fill the memory.
+	@exclusive public MemoryRange<u8> readAll(i64 maxBytes) {
+		i64? length = self.length;
+		MemoryRange<u8>? rest = null;
+		try {
+			rest = readWholeBody(self.live(), length == null ? null : length - self.received, maxBytes);
+		} catch (IError e) {
+			self.letGo();
+			throw e;
+		}
+		self.received += rest.length;
+		return rest;
+	}
+
+	/// Writes the rest of the body into the file at `path`, and returns whether all of it is there. The file appears, or takes the place of the
+	/// old one, only then.
+	///
+	/// `goesOn` hears after each piece how many bytes of the body have come, and how many there are if the server says so. Once it returns
+	/// false, the answer is closed and nothing of the file is left.
+	public bool saveTo(string path, Function<bool(i64, i64?)>? goesOn = null) {
+		HTTPPartFile file = HTTPPartFile(path);
+		try {
+			while (true) {
+				const MemoryRange<u8>? part = self.live().next(HTTP_LARGE_READ_BYTES);
+				if (part == null) {
+					file.finish();
+					return true;
+				}
+				file.write(part);
+				self.received += part.length;
+				if (goesOn != null && !goesOn(self.received, self.length)) {
+					self.letGo();
+					return false;
+				}
+			}
+			return false;
+		} catch (IError e) {
+			self.letGo();
+			throw e;
+		} finally {
+			file.discard();
+		}
+	}
+
+	@noThrow private void letGo() {
+		IHTTPAnswerBody? source = self.source;
+		self.source = null;
+		source?.letGo();
+	}
+
+	/// Lets go of the answer. If its body isn't at its end, the server hears that nobody wants the rest. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.letGo();
+	}
+}
