@@ -155,15 +155,22 @@ class Inference(TypeCode):
                 if each.get("exclusive") == "result" and each["access"] == "public" and not each["parameters"]
                 and (type.signature(each)[-1] == expected or self.types.subtype(type.signature(each)[-1], expected))
                 ] if isinstance(type, UserType) else []
-        return CheckError(word, "E0103", f"expected {self.language.spell(expected, full)}, found "
-                                         f"{self.language.spell(found, full)}"
-                                         f"{f": its '{ways[0]}()' gives one" if ways else ""}")
+        return CheckError(word, "E0103", f"expected {self.language.spell(expected, full)}, found {self.language.spell(
+            found, full)}{f": its '{ways[0]}()' gives one" if ways else ""}")
 
     def category(self, core: Core, type: str) -> str | None:
         """The category of a type that isn't inferred yet: its type parameter's, or the one that
         the generic type is in."""
         generic = self.types.generic.get(split(type)[0])
         return core.generics[type] if type in core.generics else generic.category if generic else None
+
+    def wants(self, core: Core, type: str, found=None) -> str:
+        """What an error says is expected where a type isn't inferred yet: the category of its type parameter or of a
+        type of the language, unless what was `found` is in it too, or else the type itself. It asks nothing of the
+        program's own types, since which of them are loaded here isn't the same in every build."""
+        own = self.language.generic.get(split(type)[0])
+        category = core.generics.get(type) or (own.category if own else "<" not in type and core.category)
+        return a(category) if category and not (found and category in found.categories) else self.language.spell(type)
 
     def known(self, core: Core, type: str, word: Word) -> str:
         """A type that another declaration's interface names, which can have that declaration's
@@ -199,11 +206,10 @@ class Inference(TypeCode):
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
             elif found is not None and (cat := self.category(core, type)) is not None:
-                fine = (self.narrower(cat, found) is not None
-                        or any(split(each.result)[0] == split(type)[0] for each, *_ in value.others)
-                        or (cat in self.language.wraps and found in self.language.wraps))
+                fine = self.narrower(cat, found) is not None or {cat, found} <= self.language.wraps or any(
+                    split(each.result)[0] == split(type)[0] for each, *_ in value.others)
             if not fine:
-                expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
+                expected = self.language.spell(type) if known else self.wants(core, type)
                 raise CheckError(value.word, "E0103", f"expected {expected}, found "
                                                       f"{value.described(self.language.spell)}")
 
@@ -440,10 +446,9 @@ class Inference(TypeCode):
             if head == found:
                 raise CheckError(word, "E0103",
                                  f"expected {len(arguments)} elements, found {self.language.spell(type)}")
-            category, has = self.category(core, expected), self.types.get(type)
-            if category and (has is None or category not in has.categories):
-                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
-            raise self.mismatch(word, expected, type)
+            wants, found = self.wants(core, expected, self.types.get(type)), self.language.spell(type)
+            raise self.mismatch(word, expected, type) if wants == self.language.spell(expected) else CheckError(
+                word, "E0103", f"expected {wants}, found {found}")
         child_top = top and head in self.language.flattens
         for each, given in zip(arguments, types):
             self.bind(core, each, given, word, child_top)
@@ -472,9 +477,8 @@ class Inference(TypeCode):
                 where, others, miss = (value, (), None) if isinstance(value, Word) else (
                     value.word, value.others, value.miss)
                 missing = [self.missing_prelude(feature.sig_prelude, where) for feature, *_ in others]
-                raise miss or next(filter(None, missing), None) or CheckError(
-                    where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
-                    + both_ways(self.language, value))
+                raise miss or next(filter(None, missing), None) or CheckError(where, "E0104", f"can't infer which {
+                    category + ' ' if category else ''}type this is{both_ways(self.language, value)}")
         if core.pending is None and core.generics.keys() - core.types.keys() - core.feature.generics.keys():
             raise unknown(core)
 

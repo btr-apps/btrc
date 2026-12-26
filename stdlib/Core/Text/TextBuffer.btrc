@@ -65,7 +65,7 @@ public class TextBuffer {
 		TextWriter writer = given;
 		i64 room = writer.room;
 		if (self.writing > 0 || self.written || room == 0) {
-			return writer.finish();
+			return writer.finishHere();
 		}
 		self.written = true;
 		self.before = self.last;

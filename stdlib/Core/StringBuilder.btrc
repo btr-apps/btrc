@@ -115,6 +115,6 @@ public class StringBuilder {
 	/// The built text as an immutable string. It is the memory that the text was written to, unless that has much room
 	/// to spare: then it is a copy.
 	public string toString() {
-		return self.writer.finish();
+		return self.writer.finishHere();
 	}
 }

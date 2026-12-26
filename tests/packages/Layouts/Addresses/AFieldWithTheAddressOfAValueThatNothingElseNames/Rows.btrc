@@ -1,0 +1,4 @@
+public class Pixels { public MemoryRange<u32x4> cells; public Pixels(MemoryRange<u32x4> cells) { self.cells = cells; } }
+public struct Node { public i64 n = 0; public MemoryRange<Node?>? children = null; }
+public class Pairs { public i64 n = 0; public MemoryRange<(i32, Node)>? pairs = null; }
+public struct Rows { public MemoryRange<f32[4]> rows; public MemoryRange<f64x2> twos; public MemoryRange<i64?> some; }

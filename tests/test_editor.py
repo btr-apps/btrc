@@ -52,6 +52,74 @@ void main() {
 	Console.print(f"{sign} {sum}");
 }
 """
+KIT = """//! Kit: what real files have beside plain classes.
+
+/// How loud something is.
+public class Meter {
+	/// The highest level of all meters.
+	public static i64 most = 9;
+
+	/// The level now.
+	public i64 level { get; set; } = 0;
+
+	/// Whether it's as loud as any meter has been.
+	public bool isLoudest { get => self.level == Meter.most; }
+
+	/// How far two are apart.
+	public Meter operator -(Meter other) {
+		return self.at(self.level - other.level);
+	}
+
+	/// The other way round.
+	public Meter operator -() {
+		return self.at(-self.level);
+	}
+
+	Meter at(i64 level) {
+		Meter made = Meter();
+		made.level = level;
+		return made;
+	}
+}
+
+/// Two of a kind.
+public class Pair<T> {
+	public T left;
+	public T right;
+
+	public Pair(T left, T right) {
+		self.left = left;
+		self.right = right;
+	}
+
+	/// One of the two.
+	public T side(bool isLeft) {
+		return isLeft ? self.left : self.right;
+	}
+}
+
+/// How something is played.
+public enum Stroke {
+	/// Hardly touched.
+	Soft,
+	Hard
+}
+"""
+PLAY = """//! Play: uses all of a kit.
+
+import Drums.Kit;
+
+public class Cymbal extends Meter {}
+
+public bool play(Vector<Meter> others) {
+	Pair<Meter> pair = Pair<Meter>(Meter(), others[0]);
+	pair.side(true).level = Meter.most - 4;
+	Stroke stroke = pair.left.isLoudest ? Stroke.Hard : Stroke.Soft;
+	Meter apart = pair.left - -pair.right;
+	Console.print(f"{apart.level} {Meter.most}");
+	return stroke == Stroke.Soft;
+}
+"""
 WINDOWS = "public i64 far(i64 x) {\n\treturn x;\n}\n"
 PLATFORM = '\n[[platform.modules]]\nmodule = "Drums.Far"\nos = ["windows"]\nfile = "FarWindows.btrc"\n'
 TESTS = """import Drums.Track;
@@ -194,7 +262,7 @@ class EditorServer(unittest.TestCase):
         self.package = home / "Drum kit"
         self.package.mkdir()
         (self.package / "btrc.toml").write_text(manifest("Drums", "Library.Core") + PLATFORM)
-        for name, text in (("Track", TRACK), ("Main", MAIN), ("FarWindows", WINDOWS)):
+        for name, text in (("Track", TRACK), ("Main", MAIN), ("Kit", KIT), ("Play", PLAY), ("FarWindows", WINDOWS)):
             (self.package / f"{name}.btrc").write_text(text)
         self.editor = Editor(self.program, self.environment)
         self.addCleanup(self.editor.process.stdout.close)
@@ -310,6 +378,66 @@ class EditorServer(unittest.TestCase):
         self.assertEqual(editor.ask("textDocument/hover", self.at("Main", 6, 38))["error"]["code"], -32600)
         editor.send("exit")
         self.assertEqual(editor.process.wait(20), 0)
+
+    def test_names_of_each_kind(self):
+        """What real files have beside plain classes and functions answers like those, also with a new name."""
+        editor, texts = self.editor, {"Kit": KIT, "Play": PLAY}
+        editor.answer("initialize", {"capabilities": {}})
+        editor.send("initialized", {})
+        for name, text in texts.items():
+            self.open(name, text)
+            editor.shown(self.uri(name), lambda errors: errors == [])
+
+        def at(name: str, before: str, word: str = "") -> dict:
+            """The place of a word in the first text like `before`, or the place after that."""
+            offset = texts[name].index(before) + (before.index(word) if word else len(before))
+            return self.at(name, texts[name].count("\n", 0, offset), offset - texts[name].rfind("\n", 0, offset) - 1)
+
+        for before, word, detail, declared in (
+                ("Meter.most", "most", "i64 Meter.most", "static i64 most"),
+                ("(true).level", "level", "i64 Meter.level", "i64 level"),
+                ("apart.level", "level", "i64 Meter.level", "i64 level"),
+                ("left.isLoudest", "isLoudest", "bool Meter.isLoudest", "bool isLoudest"),
+                ("pair.side", "side", "T Pair.side(bool isLeft)", "T side"),
+                ("pair.left", "left", "Meter Pair.left", "T left"),
+                ("Stroke.Soft", "Soft", "Stroke Stroke.Soft", "\tSoft"),
+                ("Vector<Meter>", "Meter", "Meter", "class Meter"),
+                ("extends Meter", "Meter", "Meter", "class Meter"),
+                ("left - -", " - ", "Meter Meter.operator -(Meter other)", "operator -(Meter"),
+                ("- -pair", "-pair", "Meter Meter.operator -()", "operator -()")):
+            place = at("Play", before, word)
+            place["position"]["character"] += word == " - "
+            shown = editor.answer("textDocument/hover", place)
+            self.assertIn(detail, shown["contents"]["value"], before)
+            found = editor.answer("textDocument/definition", place)
+            last = declared.split()[-1].lstrip("\t") if word[0].isalpha() else "operator"
+            self.assertEqual((found["uri"], found["range"]["start"]), (
+                self.uri("Kit"), at("Kit", declared, last)["position"]), before)
+        for declared, word, detail in (("i64 level {", "level", "i64 Meter.level"), ("T side(", "side", "T Pair.side(bool isLeft)")):
+            self.assertIn(detail, editor.answer("textDocument/hover", at("Kit", declared, word))["contents"]["value"])
+
+        for before, labels in (("(true).", ["at", "isLoudest", "level"]), ("Meter.", ["most"]), ("? Stroke.", ["Hard", "Soft"]),
+                               ("pair.", ["left", "right", "side"]), ("Console.", ["print", "printError"])):
+            items = editor.answer("textDocument/completion", at("Play", before))
+            self.assertEqual(sorted(each["label"] for each in items), labels, before)
+
+        for place, name, pattern in (
+                (at("Play", "Meter.most", "most"), "highest", "most"), (at("Kit", "i64 most", "most"), "highest", "most"),
+                (at("Play", "apart.level", "level"), "loudness", r"(?<=\.)level|level(?= \{)"),
+                (at("Kit", "i64 level {", "level"), "loudness", r"(?<=\.)level|level(?= \{)"),
+                (at("Play", "left.isLoudest", "isLoudest"), "isTop", "isLoudest"),
+                (at("Play", "Stroke.Soft", "Soft"), "Gentle", "Soft"), (at("Play", "pair.side", "side"), "part", "side"),
+                (at("Kit", "class Meter", "Meter"), "Gauge", "Meter"), (at("Play", "Pair<", "Pair"), "Couple", "Pair")):
+            made = editor.answer("textDocument/rename", {**place, "newName": name})["changes"]
+            for file, text in texts.items():
+                lines = text.split("\n")
+                for each in sorted(made[self.uri(file)], key=lambda each: [*each["range"]["start"].values()], reverse=True):
+                    start, end = each["range"]["start"], each["range"]["end"]
+                    row = lines[start["line"]]
+                    lines[start["line"]] = row[:start["character"]] + each["newText"] + row[end["character"]:]
+                self.assertEqual("\n".join(lines), re.sub(rf"\b(?:{pattern})\b", name, text), (name, file))
+        refused = editor.ask("textDocument/rename", {**at("Play", "left.isLoudest", "isLoudest"), "newName": "most"})["error"]
+        self.assertIn("Kit.btrc:12: 'Meter.most' is already declared", refused["message"])
 
     def test_tests_and_a_program_that_runs(self):
         """A mark at each test and sample, which runs it, and a program that gets each edit while it runs."""
