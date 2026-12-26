@@ -64,10 +64,35 @@ public class UI {
 	/// the windows and what they show, so nothing has to stay in a variable of `main`. What has to happen at the end stands in
 	/// `atEnd`. A phone can end an app without saying so, so save what a person does when they do it.
 	///
-	/// Both may read files and start tasks, as `main` may. But nobody sees a window before `open` returns, so let a `Background` do what
-	/// takes its time.
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null) {
-		startApp(applicationOfProgram(), open, atEnd);
+	/// These functions may read files and start tasks, as `main` may. But nobody sees a window before `open` returns, so let a
+	/// `Background` do what takes its time.
+	///
+	/// An app whose windows can be there more than once gives `newWindow`, which makes one more:
+	///
+	/// ```btrc ignore
+	/// void main() {
+	/// 	Studio? studio = null;
+	/// 	UI.run((commands) => {
+	/// 		studio = Studio(commands);
+	/// 		return [studio.window()];
+	/// 	}, newWindow = (_commands) => studio.window());
+	/// }
+	/// ```
+	///
+	/// The app then has the command `window.new`, "New Window", which stands first in the menu "File" and is there over MCP too. Its
+	/// shortcut is Primary+N, or Primary+Shift+N in an app that uses that one for something else. A person also finds it where the
+	/// system has it:
+	/// - macOS: "New Window" in the app's menu in the Dock.
+	/// - iPad: "+" where the system shows the windows of the app.
+	/// - Windows: "New Window" in the menu of the app's button in the taskbar.
+	/// - Linux: "New Window" in the menu of the app's icon.
+	/// - Android: the system's entry for one more window of the app, on tablets and phones that have it.
+	/// - Web: the command opens the page in a new tab. That is a program of its own, so there `open` runs again, and `newWindow` never.
+	///
+	/// On an iPhone an app has one window, so the command isn't there, as in an app without `newWindow`. A new window is no step of
+	/// undo, and neither is closing it.
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null) {
+		startApp(applicationOfProgram(), open, atEnd, newWindow);
 	}
 
 	private static f64 spacing(f64? gap) {
