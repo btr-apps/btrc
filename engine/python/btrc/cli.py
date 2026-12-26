@@ -1,6 +1,7 @@
 """usage: btrc-build <command> <path...> [options]
 
 Commands:
+  new <folder>      Write an app with a window and a test, to start from. The folder's name is the app's
   build <pkg>       Build a package's program, or with --as KIND a library for C. --target names another system, and
                     --processor one of its processors, such as aarch64
   run <pkg>         Build and run a package, with the arguments behind `--`
@@ -43,7 +44,7 @@ VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
 TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "dap": "btrc-editor",
-         "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
+         "new": "btrc-dev", "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 CHANGES = "add update".split()  # the commands that change what a package depends on
 
 

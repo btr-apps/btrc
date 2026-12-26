@@ -1,0 +1,140 @@
+//! NewPackage: the files that a new app starts with: a window, what it shows, what the app knows, and a test of that.
+
+import Library.System.{Directory, File, Path};
+
+/// Where the name of the package stands in the texts below.
+const string NAME = "NAME";
+
+const Vector<string> MANIFEST = [
+	"[package]",
+	"name = \"NAME\"",
+	"stdlib = [\"Library.Core\", \"Library.Commands\", \"Library.UI\"]",
+];
+
+const Vector<string> MAIN = [
+	"//! Main: opens the app's window.",
+	"",
+	"import NAME.{Model, Page};",
+	"import Library.UI.View.UI;",
+	"",
+	"void main() {",
+	"	UI.run((commands) => {",
+	"		Model model = Model(commands);",
+	"		return [UI.window(\"NAME\", 480, 320).body(page(model))];",
+	"	});",
+	"}",
+];
+
+const Vector<string> PAGE = [
+	"//! Page: what the window shows. `btrc-build live` shows each edit of it while the app runs.",
+	"",
+	"import NAME.Model;",
+	"import Library.UI.View.{UI, View};",
+	"",
+	"public View page(Model model) {",
+	"	return UI.column([",
+	"		UI.label(f\"{model.celsius.text} °C is {model.fahrenheit} °F\"),",
+	"		UI.slider(model.celsius),",
+	"	]);",
+	"}",
+];
+
+const Vector<string> MODEL = [
+	"//! Model: what the app knows, and what a person can change.",
+	"",
+	"import Library.Commands.{Commands, Parameter};",
+	"",
+	"public class Model {",
+	"	/// A command sets it too, and each change can be undone.",
+	"	public const Parameter celsius;",
+	"",
+	"	public Model(Commands commands) {",
+	"		self.celsius = commands.number(\"celsius\", \"Celsius\", 20, min = -40, max = 100);",
+	"	}",
+	"",
+	"	public i64 fahrenheit { get => i64(Math.round(self.celsius.value * 9.0 / 5.0 + 32.0)); }",
+	"}",
+];
+
+const Vector<string> TESTS_MANIFEST = [
+	"[package]",
+	"name = \"NAMETests\"",
+	"stdlib = [\"Library.Core\", \"Library.Commands\", \"Library.Testing\"]",
+	"",
+	"[dependencies]",
+	"NAME = { path = \"..\" }",
+];
+
+const Vector<string> TESTS_MAIN = [
+	"//! Main: runs the tests of this package.",
+	"",
+	"import Library.Testing.TestRunner;",
+	"",
+	"i32 main(Vector<string> args) {",
+	"	TestSuite suite = TestSuite(\"NAME\");",
+	"	for test in @tests() {",
+	"		suite.add(test.name, test.body, test.at);",
+	"	}",
+	"	TestSummary summary = suite.run(args.length > 1 ? args[1] : \"\");",
+	"	Console.print(summary.toHumanSummary());",
+	"	return summary.allPassed ? 0 : 1;",
+	"}",
+];
+
+const Vector<string> MODEL_TEST = [
+	"//! ModelTest: whether the model calculates right.",
+	"",
+	"import NAME.Model;",
+	"import Library.Commands.Commands;",
+	"import Library.Core.Data.JSON;",
+	"import Library.Testing.Expect;",
+	"",
+	"class ModelTest {",
+	"	@test void boilsAt212Fahrenheit() {",
+	"		Commands commands = Commands();",
+	"		Model model = Model(commands);",
+	"		commands.execute(\"celsius\", {\"value\": JSONValue.Number(100.0)});",
+	"		Expect.equal(model.fahrenheit, 212);",
+	"		commands.undo();",
+	"		Expect.equal(model.fahrenheit, 68);",
+	"	}",
+	"}",
+];
+
+/// The files of a new package, each with its lines.
+const Vector<(string, Vector<string>)> FILES = [
+	("btrc.toml", MANIFEST), ("Main.btrc", MAIN), ("Page.btrc", PAGE), ("Model.btrc", MODEL), (".gitignore", ["build/"]), ("tests/btrc.toml", TESTS_MANIFEST),
+	("tests/Main.btrc", TESTS_MAIN), ("tests/ModelTest.btrc", MODEL_TEST),
+];
+
+/// Whether modules can be called by this name: letters and digits, and a capital letter first.
+bool isName(string text) {
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 letter = text.byteAt(i);
+		bool isCapital = letter >= 'A' && letter <= 'Z';
+		if (!isCapital && (i == 0 || !(letter >= 'a' && letter <= 'z') && !(letter >= '0' && letter <= '9'))) {
+			return false;
+		}
+	}
+	return !text.isEmpty;
+}
+
+/// Writes a new app into `folder`, which has its name, and returns the paths of the files. Nothing that is there already is changed.
+Vector<string> writePackage(string folder) {
+	string name = Path.fileName(Path.normalize(folder));
+	if (!isName(name)) {
+		throw InvalidArgumentError(f"'{name}' can't be the name of a package: it has a capital letter first, and then letters and digits, such as MyApp");
+	}
+	if (File.exists(folder)) {
+		throw StateError(f"{folder} is there already");
+	}
+	Vector<string> written = [];
+	for each in FILES {
+		var (path, lines) = each;
+		string file = Path.join(folder, path);
+		Directory.createAll(Path.parent(file));
+		File.writeText(file, f"{string.join(lines, "\n")}\n".replace(NAME, name));
+		written.push(file);
+	}
+	return written;
+}
