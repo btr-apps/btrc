@@ -1,0 +1,83 @@
+//! MIDIBackend: what a system's MIDI library has to do for `MIDIEngine`, which does the rest for all of them.
+//!
+//! A backend lists the devices, passes on what one plays, and sends to one. Which devices are used, when they are opened again and which notes
+//! have to end are decided above it. Jobs call it, one at a time.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.MIDIBus;
+import Library.Audio.MIDIDevices.MIDIDevice;
+
+/// Where a backend puts what a device plays.
+public class MIDISource {
+	private const MIDIBus bus;
+	private const i32 port;
+
+	MIDISource(MIDIBus bus, i32 port) {
+		self.bus = bus;
+		self.port = port;
+	}
+
+	/// Passes on a message. `time` is when it was played, on the system's monotonic clock in nanoseconds. It never waits, and any thread can
+	/// call it, but the messages of one device have to come in order.
+	@realtime @send public void play(MIDIMessage message, i64 time) {
+		MIDIMessage played = message.at(time);
+		played.port = self.port;
+		self.bus.push(played);
+	}
+
+	/// Says that something the device played was lost, so that all of its notes end instead of one that never does.
+	@realtime @send public void lose() {
+		self.bus.push(MIDIMessage.gone(self.port));
+	}
+}
+
+/// A device that is open. For an input it's enough to close it.
+public abstract class MIDIConnection {
+	public MIDIConnection() {}
+
+	/// Whether the device went away.
+	@send public bool isLost { get => false; }
+
+	/// Sends a message, to be heard at `message.time`, or at once if that's 0. A backend whose system can't wait gets it when it's due.
+	@send public void send(MIDIMessage message) {}
+
+	/// Takes back what the system hasn't sent yet, as far as it can.
+	@send public void cancel() {}
+
+	/// Lets go of the device. After it returned, nothing more comes from it.
+	@closes @noThrow @send public abstract void close();
+}
+
+/// The MIDI library of one system, or another way to reach a device.
+public interface IMIDIBackend {
+	/// Every device there is now, for both directions.
+	@exclusive Vector<MIDIDevice> devices();
+
+	/// Has `changed` called, on any thread, whenever a device came, went or changed. It throws if the system can't say so.
+	void listen(@realtime @send Function<void()> changed);
+
+	/// How long to wait before the next look, in nanoseconds, or null if the system says when something changes.
+	i64? lookPause { get; }
+
+	/// Whether the system sends a message at the time that it has. Otherwise it's asked for each one when it's due.
+	bool keepsTime { get; }
+
+	/// Lets `source` have what the device plays from now on. It throws when the device isn't there, or can't be used.
+	@exclusive MIDIConnection openInput(MIDIDevice device, MIDISource source);
+
+	/// Opens a device to send to.
+	@exclusive MIDIConnection openOutput(MIDIDevice device);
+}
+
+/// How many data bytes follow a status byte of MIDI 1.0, for backends that send one message at a time.
+i32 dataBytesOf(u8 status) {
+	u32 kind = u32(status) >> 4;
+	return kind == 0xF ? (status == 0xF2 ? 2 : status == 0xF1 || status == 0xF3 ? 1 : 0) : kind == 0xC || kind == 0xD ? 1 : 2;
+}
+
+/// The error of a system on which there is no MIDI.
+public class MIDIUnsupportedError extends Error {
+	public MIDIUnsupportedError(string message) {
+		super(message);
+	}
+}

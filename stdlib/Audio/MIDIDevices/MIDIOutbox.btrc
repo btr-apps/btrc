@@ -1,0 +1,273 @@
+//! MIDIOutbox: the way of a message from the app to a device. No thread that puts one in waits.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIBus, MIDIReader};
+import Library.Core.Concurrency.{Atomic, JobTable, MPSCRing, Mutex, Timer};
+import Library.Core.Time.Clock;
+import Library.System.ProgramEnd;
+
+/// How many messages wait for the job that sends them. A callback asks for that job with its first message.
+const i64 OUTBOX_ROOM = 4096;
+
+/// How far ahead the system gets a message that it sends itself, in nanoseconds. A song that is sent as a whole would fill the memory of
+/// some systems, and what the system has is harder to take back.
+const i64 SENT_AHEAD = 1000000000;
+
+/// A key that is down, or a pedal, until somebody says otherwise.
+const i64 FOR_EVER = I64_MAX;
+
+/// Until when each key and pedal of a device sounds, so that closing it leaves no note behind.
+class SentKeys {
+	private MemoryRange<i64> until = MemoryRange.allocate<i64>(HELD);
+
+	SentKeys() {}
+
+	void note(MIDIMessage message) {
+		MIDIKind kind = message.kind;
+		i64 channel = i64(message.channel);
+		bool ends = kind == MIDIKind.NoteOff || kind != MIDIKind.NoteOn && message.isAtRest;
+		i64 place = restPlace(kind, message.control);
+		i64 at = kind == MIDIKind.NoteOn || kind == MIDIKind.NoteOff ? channel * 128 + i64(message.note) : place < 0 ? -1 : KEYS + channel * RESTING + place;
+		if (at >= 0 && (!ends || self.until[at] != 0)) {
+			self.until[at] = ends ? message.time : FOR_EVER;
+		}
+	}
+
+	/// Forgets everything, for another device.
+	void clear() {
+		self.until.fill(0);
+	}
+
+	/// Ends on `connection` what sounds later than now.
+	void end(MIDIConnection connection) {
+		i64 now = Clock.monotonicNanos();
+		for (i64 at = 0; at < self.until.length; at += 1) {
+			if (self.until[at] > now) {
+				connection.send(endOf(at, 0));
+			}
+		}
+	}
+}
+
+/// Messages on their way to the jobs. Any thread can put some in.
+class MIDIOutbox {
+	private const i64 ownNumber;
+	private const MPSCRing<MIDIMessage> ring = MPSCRing<MIDIMessage>(OUTBOX_ROOM);
+	/// Whether somebody waits for a job that hasn't taken the `OutputLine` yet.
+	private const Atomic<bool> asked = Atomic<bool>(false);
+	/// Asks for a job that calls `OutputLines.send`, and returns false if there's no room for it.
+	private const @realtime @send Function<bool()> ask;
+
+	MIDIOutbox(i64 number, @realtime @send Function<bool()> ask) {
+		self.ownNumber = number;
+		self.ask = ask;
+	}
+
+	/// The number of its line in `OutputLines`.
+	@noThrow @realtime @send i64 number { get => self.ownNumber; }
+
+	/// The end for the jobs. Only the first call returns it.
+	@exclusive @send MPSCReader<MIDIMessage> takeReader() {
+		return self.ring.takeReader();
+	}
+
+	/// Gives a message to the jobs. It returns false if there was no room for it.
+	@realtime @send bool send(MIDIMessage message) {
+		bool isIn = self.ring.tryPush(message);
+		self.wake();
+		return isIn;
+	}
+
+	/// Asks for a job, unless one is on its way.
+	@realtime @send void wake() {
+		if (self.asked.trySet(false, true)) {
+			self.askAgain();
+		}
+	}
+
+	/// Asks for another job if the last one found that somebody else had the line.
+	@realtime @send void askAgain() {
+		if (self.asked.get() && !self.ask()) {
+			self.asked.set(false);
+		}
+	}
+
+	/// Notes that a job has the line, and sees all that was put in before.
+	@realtime @send void begin() {
+		self.asked.set(false);
+	}
+}
+
+/// What the jobs have of an output. One of them at a time uses it.
+class OutputLine {
+	const MIDIOutbox outbox;
+	private const MPSCReader<MIDIMessage> outgoing;
+	/// The device, while one is open.
+	MIDIConnection? connection = null;
+	/// Whether the system sends each message at its time.
+	bool keepsTime = true;
+	private const SentKeys sent = SentKeys();
+	/// What the system doesn't have yet, the next one first.
+	private Vector<MIDIMessage> waiting = [];
+	private Timer? timer = null;
+
+	OutputLine(MIDIOutbox outbox, @exclusive MPSCReader<MIDIMessage> outgoing) {
+		self.outbox = outbox;
+		self.outgoing = outgoing;
+	}
+
+	@send ~OutputLine() {
+		self.finish();
+	}
+
+	i64 number { get => self.outbox.number; }
+
+	/// Whether a device is open, and hasn't gone.
+	bool isOpen {
+		get {
+			MIDIConnection? connection = self.connection;
+			return connection != null && !connection.isLost;
+		}
+	}
+
+	/// Ends all notes and lets go of the device. Another one can follow.
+	void close() {
+		self.finish();
+		self.connection = null;
+		self.waiting = [];
+		self.sent.clear();
+	}
+
+	@noThrow private void finish() {
+		MIDIConnection? connection = self.connection;
+		if (connection == null) {
+			return;
+		}
+		try {
+			connection.cancel();
+			self.sent.end(connection);
+		} catch (IError gone) {} // A device that was pulled out makes no sound any more.
+		connection.close();
+	}
+
+	/// Sends what is there. What comes while no device is open is lost: nobody wants to hear it later.
+	void send() {
+		self.outbox.begin();
+		MIDIConnection? connection = self.connection;
+		MIDIMessage? next = self.outgoing.tryPop();
+		while (next != null) {
+			if (connection != null) {
+				i64 at = self.waiting.length;
+				while (at > 0 && self.waiting[at - 1].time > next.time) {
+					at -= 1;
+				}
+				self.waiting.insert(at, next);
+			}
+			next = self.outgoing.tryPop();
+		}
+		if (connection == null) {
+			return;
+		}
+		i64 due = Clock.monotonicNanos() + (self.keepsTime ? SENT_AHEAD : 0);
+		i64 count = 0;
+		while (count < self.waiting.length && self.waiting[count].time <= due) {
+			self.sent.note(self.waiting[count]);
+			connection.send(self.waiting[count]);
+			count += 1;
+		}
+		self.waiting.removeWhere((each) => each.time <= due);
+		if (!self.waiting.isEmpty) {
+			MIDIOutbox outbox = self.outbox;
+			Timer timer = self.timer || Timer(() => {
+				outbox.wake();
+			});
+			self.timer = timer;
+			timer.setAfter(self.waiting[0].time - due);
+		}
+	}
+}
+
+/// How long the end of the program waits for a job that is just sending, in nanoseconds.
+const i64 LAST_SENDING = 100000000;
+
+/// The lines of all outputs of the program. A job takes one out and gives it back.
+class OutputLines {
+	private static JobTable<OutputLine> all = JobTable<OutputLine>();
+	private static Mutex<Vector<i64>> numbers = Mutex<Vector<i64>>([]);
+	private static Atomic<bool> isArmed = Atomic<bool>(false);
+
+	@send static void add(@exclusive OutputLine line) {
+		if (OutputLines.isArmed.trySet(false, true)) {
+			ProgramEnd.call(LastNotes());
+		}
+		OutputLines.numbers.lock().value.push(line.number);
+		OutputLines.all.put(line.number, line);
+	}
+
+	/// The line of an output, or null if another job has it.
+	@exclusive @send static OutputLine? tryTake(i64 number) {
+		return OutputLines.all.tryTake(number);
+	}
+
+	/// Waits for another job that has the line. It's null if there is none.
+	@exclusive @send static OutputLine? take(i64 number) {
+		i64 end = Clock.monotonicNanos() + LAST_SENDING;
+		OutputLine? line = OutputLines.all.tryTake(number);
+		while (line == null && Clock.monotonicNanos() < end) {
+			Clock.sleepMillis(1);
+			line = OutputLines.all.tryTake(number);
+		}
+		return line;
+	}
+
+	/// Gives a line back. Whoever wanted it meanwhile gets another job.
+	@send static void giveBack(MIDIOutbox outbox, @exclusive OutputLine line) {
+		OutputLines.all.put(outbox.number, line);
+		outbox.askAgain();
+	}
+
+	/// Ends the notes of an output for good.
+	@noThrow @send static void end(i64 number) {
+		try {
+			OutputLines.numbers.lock().value.removeWhere((each) => each == number);
+			OutputLines.take(number)?.close();
+		} catch (IError neverComes) {}
+	}
+
+	@send static void endAll() {
+		for number in OutputLines.numbers.lock().value.clone() {
+			OutputLines.end(number);
+		}
+	}
+}
+
+/// Ends all notes when the program ends.
+class LastNotes implements IProgramEndWork {
+	LastNotes() {}
+
+	@send public void run() {
+		OutputLines.endAll();
+	}
+}
+
+/// Sends to the device of a `MIDIOutput` from any thread, such as an audio callback. It never waits.
+public class MIDIWriter {
+	private const MIDIOutbox outbox;
+
+	MIDIWriter(MIDIOutbox outbox) {
+		self.outbox = outbox;
+	}
+
+	/// Has the device play `message` when the frame `frame` of `block` is heard, so that both sound together. It returns false if 4096
+	/// messages wait already.
+	@realtime @send public bool sendWith(MIDIMessage message, AudioBlock block, i64 frame) {
+		i64 start = block.outputTime != 0 ? block.outputTime : Clock.monotonicNanos();
+		return self.outbox.send(message.at(start + i64(f64(frame) * 1000000000.0 / block.sampleRate)));
+	}
+
+	/// Sends a message, to be heard at `message.time` on the system's monotonic clock, or at once if that's 0.
+	@realtime @send public bool send(MIDIMessage message) {
+		return self.outbox.send(message);
+	}
+}

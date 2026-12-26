@@ -1,0 +1,201 @@
+//! VirtualMIDIBackend: MIDI devices in memory, for tests. Any thread can use it, so a test keeps it while a `MIDIEngine` has it.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
+import Library.Core.Concurrency.{JobTable, Mutex};
+import Library.Core.Time.Clock;
+
+/// Who listens to a device.
+class VirtualMIDIListener {
+	/// The number of the connection.
+	const i64 number;
+	const MIDISource source;
+
+	VirtualMIDIListener(i64 number, MIDISource source) {
+		self.number = number;
+		self.source = source;
+	}
+}
+
+/// A device in memory.
+class VirtualMIDIDevice {
+	const MIDIDevice device;
+	bool isPluggedIn = true;
+	/// Why nobody can open it, or "".
+	string refusal = "";
+	Vector<VirtualMIDIListener> listeners = [];
+	Vector<MIDIMessage> received = [];
+	i64 openCount = 0;
+
+	VirtualMIDIDevice(MIDIDevice device) {
+		self.device = device;
+	}
+}
+
+class VirtualMIDIDevices {
+	Vector<VirtualMIDIDevice> known = [];
+	Vector<@realtime @send Function<void()>> watchers = [];
+
+	VirtualMIDIDevices() {}
+
+	VirtualMIDIDevice require(string id, bool isInput) {
+		for each in self.known {
+			if (each.device.id == id && each.device.isInput == isInput) {
+				return each;
+			}
+		}
+		throw InvalidArgumentError(f"there is no virtual MIDI device '{id}'");
+	}
+
+	/// Ends the connection with a number.
+	void close(string id, bool isInput, i64 number) {
+		VirtualMIDIDevice device = self.require(id, isInput);
+		device.openCount -= 1;
+		device.listeners.removeWhere((each) => each.number == number);
+	}
+
+	void tell() {
+		for changed in self.watchers {
+			changed();
+		}
+	}
+}
+
+/// One end of a virtual device that is open.
+class VirtualMIDIConnection extends MIDIConnection {
+	private const Mutex<VirtualMIDIDevices> all;
+	private const string id;
+	private const bool isInput;
+	private const i64 number;
+
+	VirtualMIDIConnection(Mutex<VirtualMIDIDevices> all, string id, bool isInput, i64 number) {
+		super();
+		self.all = all;
+		self.id = id;
+		self.isInput = isInput;
+		self.number = number;
+	}
+
+	@send public override bool isLost { get => !self.all.lock().value.require(self.id, self.isInput).isPluggedIn; }
+
+	@send public override void send(MIDIMessage message) {
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		VirtualMIDIDevice device = guard.value.require(self.id, false);
+		if (device.isPluggedIn) {
+			device.received.push(message);
+		}
+	}
+
+	@send public override void cancel() {
+		i64 now = Clock.monotonicNanos();
+		self.all.lock().value.require(self.id, false).received.removeWhere((each) => each.time > now);
+	}
+
+	@closes @noThrow @send public override void close() {
+		try {
+			MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+			guard.value.close(self.id, self.isInput, self.number);
+		} catch (IError neverComes) {}
+	}
+}
+
+/// Devices that a test makes up.
+public class VirtualMIDIBackend implements IMIDIBackend {
+	private const Mutex<VirtualMIDIDevices> all = Mutex<VirtualMIDIDevices>(VirtualMIDIDevices());
+	private const bool isPunctual;
+
+	/// With `keepsTime` the devices play a message at its time, as those of most systems do. Without it they play it when they get it.
+	public VirtualMIDIBackend(bool keepsTime = true) {
+		self.isPunctual = keepsTime;
+	}
+
+	/// Plugs a device in, also one that was there before.
+	@send public void plugIn(MIDIDevice device) {
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		for each in guard.value.known {
+			if (each.device.id == device.id && each.device.isInput == device.isInput) {
+				each.isPluggedIn = true;
+				guard.value.tell();
+				return;
+			}
+		}
+		guard.value.known.push(VirtualMIDIDevice(device));
+		guard.value.tell();
+	}
+
+	/// Pulls the plug of a device, in both directions.
+	@send public void unplug(string id) {
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		for each in guard.value.known {
+			each.isPluggedIn = each.isPluggedIn && each.device.id != id;
+		}
+		guard.value.tell();
+	}
+
+	/// Has a device refuse whoever wants to open it, with this reason, or with "" take everybody again.
+	@send public void refuse(string id, bool isInput, string reason) {
+		self.all.lock().value.require(id, isInput).refusal = reason;
+	}
+
+	/// Has a device play a message, now or at a time on the system's monotonic clock.
+	@send public void play(string id, MIDIMessage message, i64? time = null) {
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		VirtualMIDIDevice device = guard.value.require(id, true);
+		if (device.isPluggedIn) {
+			for each in device.listeners {
+				each.source.play(message, time || Clock.monotonicNanos());
+			}
+		}
+	}
+
+	/// What a device has got so far, with the time at which it should be heard.
+	@send @exclusive public Vector<MIDIMessage> received(string id) {
+		return self.all.lock().value.require(id, false).received.clone();
+	}
+
+	/// How often a device is open now.
+	@send public i64 openCount(string id, bool isInput) {
+		return self.all.lock().value.require(id, isInput).openCount;
+	}
+
+	@send @exclusive public Vector<MIDIDevice> devices() {
+		Vector<MIDIDevice> devices = [];
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		for each in guard.value.known {
+			if (each.isPluggedIn) {
+				devices.push(each.device);
+			}
+		}
+		return devices;
+	}
+
+	@send public void listen(@realtime @send Function<void()> changed) {
+		self.all.lock().value.watchers.push(changed);
+	}
+
+	@realtime @send public i64? lookPause { get => null; }
+
+	@realtime @send public bool keepsTime { get => self.isPunctual; }
+
+	@exclusive @send public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		return self.open(device.id, source);
+	}
+
+	@exclusive @send public MIDIConnection openOutput(MIDIDevice device) {
+		return self.open(device.id, null);
+	}
+
+	@exclusive @send private MIDIConnection open(string id, MIDISource? source) {
+		i64 number = newJobNumber();
+		MutexGuard<VirtualMIDIDevices> guard = self.all.lock();
+		VirtualMIDIDevice device = guard.value.require(id, source != null);
+		if (!device.isPluggedIn || device.refusal != "") {
+			throw StateError(device.refusal == "" ? f"'{device.device.name}' isn't plugged in" : device.refusal);
+		}
+		device.openCount += 1;
+		if (source != null) {
+			device.listeners.push(VirtualMIDIListener(number, source));
+		}
+		return VirtualMIDIConnection(self.all, id, source != null, number);
+	}
+}

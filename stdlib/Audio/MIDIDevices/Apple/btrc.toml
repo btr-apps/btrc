@@ -1,0 +1,52 @@
+# The C interface of CoreMIDI, which `Library.Audio.MIDIDevices` uses on macOS, iOS and iPadOS.
+[package]
+name = "Library.Audio.MIDIDevices.Apple"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Apple.RawCoreMIDI"
+os = ["macos", "ios", "ipados"]
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "CoreMIDI/MIDIServices.h"]
+symbols = [
+	"MIDIClientCreateWithBlock", "MIDIInputPortCreateWithProtocol", "MIDIOutputPortCreate", "MIDIPortConnectSource", "MIDIPortDispose",
+	"MIDIGetNumberOfSources", "MIDIGetSource", "MIDIGetNumberOfDestinations", "MIDIGetDestination", "MIDIEndpointGetEntity",
+	"MIDIObjectGetIntegerProperty", "MIDIObjectGetStringProperty",
+	"MIDISendEventList", "MIDIFlushOutput", "MIDIEventList",
+	"kMIDIPropertyUniqueID", "kMIDIPropertyDisplayName", "kMIDIPropertyManufacturer", "kMIDIPropertyDriverOwner", "kMIDIPropertyOffline",
+	"kMIDIPropertyPrivate", "kMIDIProtocol_2_0",
+	"NSString.stringWithUTF8String:", "NSString.UTF8String",
+]
+
+[native.bindings.resources]
+AppleRef = { types = ["CFStringRef", "NSString", "id"], retain = "CFRetain", release = "CFRelease", send = true }
+
+[native.bindings.overrides]
+MIDIClientCreateWithBlock = { parameters = { outClient = "out", notifyBlock = "callback_fn:MIDIChangeBlock" } }
+MIDIInputPortCreateWithProtocol = { parameters = { outPort = "out", receiveBlock = "callback_fn:MIDIPlayedBlock" } }
+MIDIOutputPortCreate = { parameters = { outPort = "out" } }
+MIDIPortConnectSource = { parameters = { connRefCon = "null" } }
+MIDIEndpointGetEntity = { parameters = { outEntity = "out" } }
+MIDIObjectGetIntegerProperty = { parameters = { outValue = "out" } }
+# The caller releases the text.
+MIDIObjectGetStringProperty = { parameters = { str = "out" } }
+
+# "This block is called on an arbitrary thread" (MIDIServices.h).
+[[native.bindings.callbacks]]
+name = "MIDIChangeBlock"
+thread = "worker"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "message", c-type = "const MIDINotification *", role = "view", view = "ForeignReadView" }]
+
+# MIDIServices.h declares it `MIDI_REALTIME_API`.
+[[native.bindings.callbacks]]
+name = "MIDIPlayedBlock"
+realtime = true
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "evtlist", c-type = "const MIDIEventList *", role = "view", view = "ForeignReadView" },
+	{ name = "srcConnRefCon", c-type = "void *", role = "view", view = "ForeignReadView" },
+]

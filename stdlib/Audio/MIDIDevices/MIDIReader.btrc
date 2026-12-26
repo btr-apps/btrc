@@ -1,0 +1,318 @@
+//! MIDIReader: the notes and controls of a `MIDIInput` for an audio callback, each at its exact place in the block.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDITables;
+import Library.Audio.MIDIDevices.MIDIBus;
+import Library.Core.Concurrency.BroadcastRing;
+
+/// How many messages a block can have. What is more comes with the next one.
+const i64 BLOCK_ROOM = 1024;
+
+/// A key that went down longer ago than this, in nanoseconds, isn't played any more: the stream has stood still meanwhile. That is on top of
+/// two blocks.
+const i64 LATE_NOTE = 100000000;
+
+/// How long the reader takes to forget that the way to the speaker was longer, in nanoseconds.
+const f64 DELAY_MEMORY = 1000000000.0;
+
+/// The keys, and the controls that go back to rest when a device goes.
+const i64 KEYS = 2048;
+const i64 RESTING = 8;
+const i64 HELD = KEYS + 16 * RESTING;
+
+/// Which keys are down and which pedals and wheels are moved, and on which device. So a device that goes leaves no note behind.
+class HeldKeys {
+	/// For each key of each channel, and then for each control in `restOf`: the device that has it, as its port and group, or 0.
+	private MemoryRange<i64> holders = MemoryRange.allocate<i64>(HELD);
+	/// How many of them are held.
+	private i64 count = 0;
+	/// Where `release` goes on.
+	private i64 next = HELD;
+
+	HeldKeys() {}
+
+	@dsp void note(MIDIMessage message) {
+		MIDIKind kind = message.kind;
+		i64 channel = i64(message.channel);
+		i64 holder = i64(message.port) << 4 | i64(message.group);
+		if (kind == MIDIKind.NoteOn || kind == MIDIKind.NoteOff) {
+			self.hold(channel * 128 + i64(message.note), kind == MIDIKind.NoteOn ? holder : 0);
+			return;
+		}
+		i64 place = restPlace(kind, message.control);
+		if (place >= 0) {
+			self.hold(KEYS + channel * RESTING + place, message.isAtRest ? 0 : holder);
+		}
+	}
+
+	@dsp private void hold(i64 at, i64 holder) {
+		if (at >= 0 && at < self.holders.length) {
+			self.count += (holder != 0 ? 1 : 0) - (self.holders[at] != 0 ? 1 : 0);
+			self.holders[at] = holder;
+		}
+	}
+
+	/// Has `release` look at everything that is held.
+	@dsp void beginRelease() {
+		self.next = 0;
+	}
+
+	/// A message that ends something that `gone` holds, or a device which an input that listens to `chosen` doesn't hear. It's null once
+	/// there's nothing left since `beginRelease`.
+	@dsp MIDIMessage? release(i32 chosen, i32 own, i32 gone) {
+		for (i64 at = self.next; self.count > 0 && at < self.holders.length; at += 1) {
+			self.next = at + 1;
+			i64 holder = at >= 0 ? self.holders[at] : 0;
+			i32 port = i32(holder >> 4);
+			if (holder != 0 && (port == gone || !hears(chosen, own, port))) {
+				self.hold(at, 0);
+				MIDIMessage end = endOf(at, u32(holder & 0xF));
+				end.port = port;
+				return end;
+			}
+		}
+		return null;
+	}
+}
+
+/// Which of the controls that go back to rest this is, or -1.
+@dsp i64 restPlace(MIDIKind kind, i32 control) {
+	if (kind == MIDIKind.PitchBend) {
+		return 0;
+	}
+	if (kind == MIDIKind.Pressure) {
+		return 1;
+	}
+	if (kind != MIDIKind.Control) {
+		return -1;
+	}
+	switch (control) {
+		case 1:
+			return 2;
+		case 2:
+			return 3;
+		case 64:
+			return 4;
+		case 66:
+			return 5;
+		case 67:
+			return 6;
+		case 69:
+			return 7;
+		default:
+			return -1;
+	}
+}
+
+/// The message that ends what is held at a place of `HeldKeys`.
+@dsp MIDIMessage endOf(i64 at, u32 group) {
+	MIDIMessage end = at < KEYS ? MIDIMessage.noteOff(i32(at & 127), 0.0, i32(at >> 7)) : restOf((at - KEYS) % RESTING, i32((at - KEYS) / RESTING));
+	return MIDIMessage(end.first | group << 24, end.second);
+}
+
+@dsp MIDIMessage restOf(i64 place, i32 channel) {
+	switch (place) {
+		case 0:
+			return MIDIMessage.pitchBend(0.0, channel);
+		case 1:
+			return MIDIMessage.pressure(0.0, channel);
+		case 2:
+			return MIDIMessage.controlChange(MIDIController.ModWheel, 0.0, channel);
+		case 3:
+			return MIDIMessage.controlChange(MIDIController.Breath, 0.0, channel);
+		case 4:
+			return MIDIMessage.controlChange(MIDIController.Sustain, 0.0, channel);
+		case 5:
+			return MIDIMessage.controlChange(MIDIController.Sostenuto, 0.0, channel);
+		case 6:
+			return MIDIMessage.controlChange(MIDIController.Soft, 0.0, channel);
+		default:
+			return MIDIMessage.controlChange(MIDIController.Hold2, 0.0, channel);
+	}
+}
+
+/// Takes from the bus what an input hears, and ends the notes of a device that goes. One thread at a time uses it.
+class MIDIFilter {
+	private const BroadcastReader incoming;
+	private const MIDIChoice choice;
+	private const HeldKeys held = HeldKeys();
+	/// What the input heard the last time.
+	private i32 chosen;
+	private i64 misses = 0;
+	/// The port whose notes end now, or `NO_PORT`.
+	private i32 gone = NO_PORT;
+	/// A message that has to wait until other notes have ended.
+	private MIDIMessage? next = null;
+
+	MIDIFilter(@exclusive BroadcastReader incoming, MIDIChoice choice) {
+		self.incoming = incoming;
+		self.choice = choice;
+		self.chosen = choice.port;
+	}
+
+	/// The next message, or null if there is none now. Its time is 0 if it ends what a device that is gone has held.
+	@dsp MIDIMessage? tryNext() {
+		for (i64 tries = 0; tries <= BUS_ROOM; tries += 1) {
+			i32 chosen = self.choice.port;
+			if (chosen != self.chosen) {
+				self.chosen = chosen;
+				self.held.beginRelease();
+			}
+			MIDIMessage? end = self.held.release(self.isLost ? CLOSED_PORT : chosen, self.choice.own, self.gone);
+			if (end != null) {
+				return end;
+			}
+			self.gone = NO_PORT;
+			self.isLost = false;
+			MIDIMessage? message = self.next || self.pop();
+			self.next = null;
+			if (message == null) {
+				return null;
+			}
+			if (self.isLost) {
+				self.next = message; // Something was lost before it, which may have been the end of a note.
+				continue;
+			}
+			if (message.kind == MIDIKind.Gone) {
+				self.gone = message.port;
+				self.held.beginRelease();
+			} else if (hears(chosen, self.choice.own, message.port)) {
+				self.held.note(message);
+				return message;
+			}
+		}
+		return null;
+	}
+
+	/// Whether messages were lost, so that no note is sure to end.
+	private bool isLost = false;
+
+	@dsp private MIDIMessage? pop() {
+		Vec4<i64>? item = self.incoming.tryPop();
+		if (self.incoming.missCount != self.misses) {
+			self.misses = self.incoming.missCount;
+			self.isLost = true;
+			self.held.beginRelease();
+		}
+		return item == null ? null : messageOf(item);
+	}
+}
+
+/// The messages of a block, in the order in which they are heard.
+public struct MIDIMessages implements IIterable<MIDIMessage> {
+	private const MemoryRange<MIDIMessage> messages;
+	private const i64 count;
+
+	@noThrow MIDIMessages(const MemoryRange<MIDIMessage> messages, i64 count) {
+		self.messages = messages;
+		self.count = count;
+	}
+
+	@inline @realtime @range(min = 0) public i64 length {
+		get {
+			i64 count = self.count;
+			return count >= 0 ? count : 0;
+		}
+	}
+
+	@inline @realtime public MIDIMessage get(i64 index) {
+		return index >= 0 && index < self.messages.length ? self.messages[index] : MIDIMessage(0);
+	}
+}
+
+/// Gives an audio callback what a `MIDIInput` hears. `MIDIInput.takeReader` returns it, and the callback has it alone:
+///
+/// ```btrc norun
+/// class Synth implements IAudioCallback {
+/// 	const MIDIReader keys;
+///
+/// 	Synth(@exclusive MIDIReader keys) { self.keys = keys; }
+///
+/// 	@dsp public void process(AudioBlock block) {
+/// 		i64 from = 0;
+/// 		for message in self.keys.read(block) {
+/// 			self.play(block, from, message.frame); // What sounded before it.
+/// 			self.change(message);
+/// 			from = message.frame;
+/// 		}
+/// 		self.play(block, from, block.frames);
+/// 	}
+/// }
+/// ```
+///
+/// Every key is heard the same time after it was pressed, so the rhythm stays as it was played, however long the blocks are. That time is
+/// a block and the way to the speaker.
+public class MIDIReader {
+	private const MIDIFilter filter;
+	private MemoryRange<MIDIMessage> messages = MemoryRange.allocate<MIDIMessage>(BLOCK_ROOM);
+	/// Messages whose time hasn't come, the next one first.
+	private MemoryRange<MIDIMessage> waiting = MemoryRange.allocate<MIDIMessage>(BLOCK_ROOM);
+	private i64 waitingCount = 0;
+	/// Nanoseconds from a key to the speaker.
+	private i64 delay = 0;
+
+	MIDIReader(@exclusive MIDIFilter filter) {
+		self.filter = filter;
+	}
+
+	/// What is to be heard in this block. `MIDIMessage.frame` says from which frame on. The callback calls it once for each block, and
+	/// the messages are there until the next call.
+	///
+	/// A device that was pulled out has ended its notes here, and a pedal or wheel that it held is back at rest.
+	@dsp public MIDIMessages read(AudioBlock block) {
+		i64 now = block.time;
+		f64 frameNanoseconds = 1000000000.0 / block.sampleRate;
+		i64 length = i64(f64(block.frames) * frameNanoseconds);
+		// When the block is heard, or for a stream that only records, when it came in.
+		i64 start = block.outputTime != 0 ? block.outputTime : now;
+		self.follow(start - now + length, length);
+		self.collect(now, now - 2 * length - LATE_NOTE);
+		i64 count = 0;
+		i64 last = 0;
+		while (count < self.waitingCount && count < self.messages.length && count < self.waiting.length) {
+			MIDIMessage message = self.waiting[count];
+			i64 frame = i64(Math.floor(f64(message.time + self.delay - start) / frameNanoseconds + 0.5));
+			if (frame >= block.frames) {
+				break;
+			}
+			last = Math.max(last, frame);
+			message.frame = i32(last);
+			self.messages[count] = message;
+			count += 1;
+		}
+		self.waitingCount -= count;
+		self.waiting.tryCopyRange(0, self.waiting, count, self.waitingCount);
+		return MIDIMessages(self.messages, count);
+	}
+
+	/// Follows how long it takes to the speaker. A key that is pressed just after a block began has to wait for the next one, so the
+	/// delay is a block longer than the way. It's the longest of the last ones, because a block comes now a little earlier and now later.
+	@dsp private void follow(i64 needed, i64 length) {
+		i64 above = self.delay - needed;
+		self.delay = above <= 0 ? needed : self.delay - i64(f64(above) * Math.min(f64(length) / DELAY_MEMORY, 1.0));
+	}
+
+	/// Takes what has come and puts it in order of time.
+	@dsp private void collect(i64 now, i64 oldest) {
+		for (i64 most = self.waiting.length; most > 0 && self.waitingCount < self.waiting.length; most -= 1) {
+			MIDIMessage? next = self.filter.tryNext();
+			if (next == null) {
+				return;
+			}
+			if (next.time != 0 && next.time < oldest && next.kind == MIDIKind.NoteOn) {
+				continue;
+			}
+			MIDIMessage message = next.time == 0 ? next.at(now) : next;
+			i64 at = self.waitingCount;
+			// Two devices take turns, and a program can say something ahead of time. Mostly the last place is right.
+			for (; at > 0 && at < self.waiting.length && self.waiting[at - 1].time > message.time; at -= 1) {
+				self.waiting[at] = self.waiting[at - 1];
+			}
+			if (at >= 0 && at < self.waiting.length) {
+				self.waiting[at] = message;
+			}
+			self.waitingCount += 1;
+		}
+	}
+}
