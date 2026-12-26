@@ -15,11 +15,18 @@ import unittest
 from pathlib import Path
 
 from gpu_expected import needs_gpu, no_gpu
+from gpu_failing_driver import NO_BYTES_C, Changed, rebuild
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_faults import vulkan_drivers, vulkan_layer
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
+
+# Every barrier waits for nothing, as if none had been recorded, and still changes the layouts. 1 is the top of the pipe.
+NO_WAITS = Changed("Library.GPU.RawVulkan", {"raw_vkCmdPipelineBarrier": """
+	srcStageMask = 1;
+	for (int64_t i = 0; i < pMemoryBarriers_len; i += 1) { ((VkMemoryBarrier *)pMemoryBarriers)[i].srcAccessMask = 0; }
+	for (int64_t i = 0; i < pImageMemoryBarriers_len; i += 1) { ((VkImageMemoryBarrier *)pImageMemoryBarriers)[i].srcAccessMask = 0; }"""})
 
 GONE = "has no content at mip level 0 of layer 0: a render pass gave it away with GPUStoreOp.DontCare, so store it there"
 
@@ -488,6 +495,13 @@ class Contents(GpuCase):
                     self.run_here(executable, **more, **vulkan_layer(tmp))
                     said = tmp / "layer.txt"
                     self.assertEqual(said.read_text() if said.exists() else "", "")
+            with self.subTest("the layer notices barriers that don't wait"):
+                driver, layer = vulkan_drivers()[-1], vulkan_layer(tmp)
+                if not driver or not layer:
+                    self.skipTest("needs lavapipe and Khronos' validation layer")
+                cc = [program_builder.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"]
+                self.run_here(str(rebuild(tmp / "Contents", NO_BYTES_C, [NO_WAITS], cc, ["-lm", "-lpthread"])), LD_LIBRARY_PATH=str(loader), VK_DRIVER_FILES=driver, **layer)
+                self.assertIn("SYNC-HAZARD", said.read_text())
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):
