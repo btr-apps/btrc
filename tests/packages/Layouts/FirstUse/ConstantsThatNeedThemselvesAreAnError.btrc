@@ -1,0 +1,18 @@
+//! Moved from test_static_fields.FirstUse.
+
+import Library.Testing.Test;
+
+const i32 A = B + C;
+
+const i32 B = C * C;
+
+const i32 C = 2;
+
+class Row { public static const i32 a = A; public static const i32 b = Row.a + Table.c; }
+
+struct Table { public static const i32 c = Row.a + 1; }
+
+@test void constantsThatNeedThemselvesAreAnError() {
+	Test.prints(["6 13 7"]);
+	Console.print(f"{A} {Row.b} {Table.c}");
+}
