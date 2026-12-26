@@ -1,5 +1,8 @@
 //! Windows target overlay extending `c`: Win32 `<windows.h>` threading, CPU count, and live DLL loader
 //! in ISO C11, with `.exe` output suffix and zero hand-written C shims.
+//!
+//! A program or a library of any profile without `-g`, so also of `release`, has no names of its functions. A crash report from a
+//! customer's computer then has only addresses. The profile `debug` keeps the names, and its program has other addresses.
 
 @extends(c)
 @default(system = "Windows_NT")
