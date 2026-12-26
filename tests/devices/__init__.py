@@ -115,6 +115,10 @@ class Device:
         """Where the threads are of the program whose command line has `process`, for a device that can tell."""
         return ""
 
+    def senders(self) -> str:
+        """Who sent SIGTERM to a program last, for a device that can tell."""
+        return ""
+
     def tidy(self) -> None:
         """Ends what was left there when a test ended the command that had started it."""
 

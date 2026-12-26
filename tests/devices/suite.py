@@ -27,6 +27,7 @@ import threading
 import time
 import tomllib
 import unittest
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -186,12 +187,12 @@ def kept(here) -> None:
             print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
 
 
-def report(here, words: list[str], folder: str) -> None:
-    """Adds to `waits.txt`, beside the output of the tests, where a program and its command are after four minutes. The test ends them soon."""
-    with (HOME / "logs" / here.name / "waits.txt").open("a") as file:
+def report(here, words: list[str], what: Callable[[], str]) -> None:
+    """Adds to `reports.txt`, beside the output of the tests, what the device says of a program, and where this process is."""
+    with (HOME / "logs" / here.name / "reports.txt").open("a") as file:
         print(f"\n==== {time.strftime('%m-%d %H:%M:%S')}", *words, file=file, flush=True)
         faulthandler.dump_traceback(file)
-        print(here.threads(folder), file=file)
+        print(what(), file=file)
 
 
 def program(name: str, executable: str, arguments: list[str]) -> int:
@@ -235,7 +236,7 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
             runs.chmod(0o755)
         on_phone = here.folder()
-        late = threading.Timer(PATIENCE - 60, report, [here, [executable, *arguments], on_phone])
+        late = threading.Timer(PATIENCE - 60, report, [here, [executable, *arguments], lambda: here.threads(on_phone)])  # the test ends it soon
         late.daemon = True
         late.start()
         awaited(here)
@@ -246,8 +247,11 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
                  (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
         try:
             with here.reaching(listening()), translated(1, words) as output, translated(2, words) as errors:
-                return here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
-                                {key: there(value) for key, value in variables.items()}, place, on_phone)
+                status = here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
+                                  {key: there(value) for key, value in variables.items()}, place, on_phone)
+            if status == 128 + signal.SIGTERM:
+                report(here, [executable, *arguments], here.senders)
+            return status
         finally:
             follow(given, room, Path(temporary))
 

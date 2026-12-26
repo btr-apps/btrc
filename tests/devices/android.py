@@ -61,6 +61,11 @@ echo 10000 32000 > /proc/sys/net/ipv4/ip_local_port_range
 back="POSTROUTING -s 127.0.0.1 -d 10.0.2.2 -j MASQUERADE"
 iptables -w 60 -t nat -C $back 2> /dev/null || iptables -w 60 -t nat -A $back
 """
+# Lets the kernel note who sends SIGTERM to whom.
+NOTING = """cd /sys/kernel/tracing 2> /dev/null && [ -e events ] || cd /sys/kernel/debug/tracing || exit 0
+echo 'sig == 15' > events/signal/signal_generate/filter
+echo 1 > events/signal/signal_generate/enable
+echo 1 > tracing_on"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
@@ -219,6 +224,7 @@ class Emulator(Device):
         for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.adb("shell", "settings", "put", "global", setting, 0)
         self.adb("shell", "svc power stayon true; wm dismiss-keyguard")
+        self.adb("shell", f"su 0 sh -c {shlex.quote(NOTING)}")
 
     def stop(self) -> None:
         process = self.home / f"{self.name}.pid"  # `adb emu kill` needs a password from the home folder, which another emulator may have changed
@@ -302,6 +308,11 @@ class Emulator(Device):
         """Where the threads of a program are, and which processes there are for it."""
         return self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done; "
                                  f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
+
+    def senders(self) -> str:
+        """Who sent SIGTERM last, and which processes the system itself has ended."""
+        noted = "cat /sys/kernel/tracing/trace /sys/kernel/debug/tracing/trace 2> /dev/null | grep sig=15 | tail -n 20; cut -d ' ' -f 1 /proc/uptime"
+        return self.adb("shell", f"su 0 sh -c {shlex.quote(noted)}; logcat -d -v time | grep -iE 'lmkd|lowmemorykiller|killing' | tail -n 20", check=False)
 
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
         """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
